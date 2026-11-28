@@ -455,8 +455,10 @@ for int i in [0:15] {{ U({c}, {a}, {b}) q[i]; }}
     let seeded = params.bind(&template, &[0.9, -0.4, 1.6]).unwrap();
     let mut prepared = PreparedCircuit::new(seeded, params.clone()).unwrap();
     assert!(prepared.reuses_fusion_plan());
-    let mut refusing = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
+    let mut from_zero = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
+    assert!(from_zero.reuses_fusion_plan());
     for values in [
+        [0.0, 0.0, 0.0],
         [0.3, 1.1, -0.7],
         [-1.7, 0.25, 2.2],
         [2.9, -4.0, 0.0],
@@ -467,8 +469,8 @@ for int i in [0:15] {{ U({c}, {a}, {b}) q[i]; }}
         let expected = common::run_and_state(&literal);
         let rebound = common::run_and_state(prepared.bind_fused(&values).unwrap());
         common::assert_amps_close(&rebound, &expected, SV_EPS, "bind_fused");
-        let fresh = common::run_and_state(refusing.bind_fused(&values).unwrap());
-        common::assert_amps_close(&fresh, &expected, SV_EPS, "fusion per binding");
+        let fresh = common::run_and_state(from_zero.bind_fused(&values).unwrap());
+        common::assert_amps_close(&fresh, &expected, SV_EPS, "bind_fused from zero template");
     }
 }
 

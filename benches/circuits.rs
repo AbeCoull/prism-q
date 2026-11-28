@@ -558,6 +558,61 @@ fn bench_parameter_sweep(c: &mut Criterion) {
         });
     }
 
+    // OpenQASM 3.0 parametric U + cp template: default 0.0 placeholder angles exercise
+    // capture recovery on a template whose initial binding collapses to identity.
+    {
+        use std::fmt::Write as _;
+        let (n, layers) = (16usize, 5usize);
+        let mut source = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
+        let mut body = format!("qubit[{n}] q;\n");
+        let mut p = 0usize;
+        for _ in 0..layers {
+            for q in 0..n {
+                let (a, b, c) = (p, p + 1, p + 2);
+                p += 3;
+                let _ = writeln!(
+                    source,
+                    "input float[64] p{a};\ninput float[64] p{b};\ninput float[64] p{c};"
+                );
+                let _ = writeln!(body, "U(p{a}, p{b}, p{c}) q[{q}];");
+            }
+            for q in 0..n - 1 {
+                let k = p;
+                p += 1;
+                let _ = writeln!(source, "input float[64] p{k};");
+                let _ = writeln!(body, "cp(p{k}) q[{q}], q[{}];", q + 1);
+            }
+        }
+        source.push_str(&body);
+        let (template, params) = prism_q::circuit::openqasm::parse_parametric(&source).unwrap();
+        let points: Vec<Vec<f64>> = (0..POINTS)
+            .map(|k| {
+                let mut rng = ChaCha8Rng::seed_from_u64(SEED.wrapping_add(k as u64));
+                (0..params.num_slots())
+                    .map(|_| rng.random::<f64>() * std::f64::consts::TAU)
+                    .collect()
+            })
+            .collect();
+
+        group.bench_function(BenchmarkId::new("rebuild", format!("qasm_u_cp/{n}")), |b| {
+            b.iter(|| {
+                for values in &points {
+                    let circuit = params.bind(&template, values).unwrap();
+                    black_box(fuse_circuit(&circuit, true).into_owned());
+                }
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("bind", format!("qasm_u_cp/{n}")), |b| {
+            let mut prepared = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
+            b.iter(|| {
+                for values in &points {
+                    black_box(prepared.bind_fused(values).unwrap().instructions.len());
+                }
+            });
+        });
+    }
+
     group.finish();
 }
 

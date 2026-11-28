@@ -1,9 +1,9 @@
 //! Width ceiling of the sparse basis index.
 //!
-//! Sparse gate kernels mask the global basis index with `1usize << qubit`, so a
-//! wider circuit aliases qubits onto each other. Release builds mask the shift
-//! count and return a wrong answer; debug builds panic. Every assertion here is
-//! on the rejection or on the routing, so both profiles test the same thing.
+//! Sparse gate kernels mask the global basis index with a 64-bit key up to 64
+//! qubits and a 128-bit key from 65 to 128 qubits, so a wider circuit aliases
+//! qubits onto each other. Every assertion here is on the rejection or on the
+//! routing, so both profiles test the same thing.
 
 use prism_q::backend::sparse::SparseBackend;
 use prism_q::gates::Gate;
@@ -12,7 +12,7 @@ use prism_q::{
     BackendKind, Circuit, NoiseModel, PauliObservable, PauliTerm, PrismError, run_on, sim,
 };
 
-const WIDTH: usize = usize::BITS as usize;
+const WIDTH: usize = u128::BITS as usize;
 
 // Sparse-friendly (every gate is diagonal or a permutation), entangling, and
 // not Clifford, so `Auto` reaches the width branch rather than the stabilizer

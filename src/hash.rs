@@ -49,6 +49,12 @@ impl Hasher for FxHasher {
     }
 
     #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.write_u64(i as u64);
+        self.write_u64((i >> 64) as u64);
+    }
+
+    #[inline]
     fn write_usize(&mut self, i: usize) {
         self.hash = (self.hash.rotate_left(5) ^ i as u64).wrapping_mul(Self::SEED);
     }

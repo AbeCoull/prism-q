@@ -14,6 +14,7 @@ use crate::gates::Gate;
 /// Heisenberg-picture backward propagation of a Pauli through a Clifford gate,
 /// `P <- U†·P·U`, up to sign: the frame carries no phase, so `HYH = -Y` lands
 /// as `Y`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn propagate_backward(pauli: &mut PauliVec, gate: &Gate, targets: &[usize]) {
     propagate_backward_words(&mut pauli.x, &mut pauli.z, gate, targets);

@@ -1,0 +1,8 @@
+R 0 1 2
+H 0 1
+T 0
+CX 0 1
+T_DAG 1
+M 2
+POSTSELECT(0) rec[-1]
+EXP_VAL(0.75) X0*Z1

@@ -1546,6 +1546,10 @@ pub(super) fn colmajor_forward_sim(
 #[path = "propagation_tests.rs"]
 mod tests;
 
+#[cfg(any(kani, test))]
+#[path = "propagation_proofs.rs"]
+mod simd_proofs;
+
 // For every `a != b` among up to four rows of up to two words: no panic, and the rows
 // returned are rows `a` and `b`, in bounds and disjoint.
 #[cfg(kani)]

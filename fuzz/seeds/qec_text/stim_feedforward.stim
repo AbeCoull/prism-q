@@ -1,0 +1,9 @@
+QUBIT_COORDS(0, 0) 0
+QUBIT_COORDS(1, 0) 1
+H 0
+CX 0 1
+M(0.02) !0 1
+CX rec[-2] 1
+SHIFT_COORDS(1, 0)
+DETECTOR(0, 1) rec[-1] rec[-2]
+OBSERVABLE_INCLUDE(0) rec[-1]

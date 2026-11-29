@@ -765,30 +765,17 @@ pub(super) fn inspect<S>(
                             check_probability_width(&p, terminal.circuit.num_qubits, limits, false)
                                 .err();
                     }
+                    let fallback = inspect_per_shot_plan(kind, circuit, limits)?;
                     p.fallbacks.push(PlanFallback {
-                        backend: p.backend,
+                        backend: fallback.backend,
                         rule: RouteRule::PerShot,
-                        exactness: p.exactness,
-                        placement: p.placement,
-                        would_fail: None,
+                        exactness: fallback.exactness,
+                        placement: fallback.placement,
+                        would_fail: fallback.would_fail,
                     });
                     Ok(p)
                 }
-                ShotRoute::PerShot => {
-                    let rewritten = if has_temporal_clifford_opportunity(kind, circuit, limits) {
-                        None
-                    } else {
-                        parity_rewrite(kind, circuit)
-                    };
-                    let mut p = inspect_probability(
-                        kind,
-                        rewritten.as_ref().unwrap_or(circuit),
-                        limits,
-                        false,
-                    )?;
-                    p.rule = RouteRule::PerShot;
-                    Ok(p)
-                }
+                ShotRoute::PerShot => inspect_per_shot_plan(kind, circuit, limits),
             }
         }
         Query::Marginals => inspect_marginal(
@@ -974,6 +961,29 @@ fn check_diagnostic_plan_caps(
         }
         _ => {}
     }
+}
+
+fn inspect_per_shot_plan(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+) -> Result<Plan> {
+    let temporal = has_temporal_clifford_opportunity(kind, circuit, limits);
+    let rewritten = if temporal {
+        None
+    } else {
+        parity_rewrite(kind, circuit)
+    };
+    let target = rewritten.as_ref().unwrap_or(circuit);
+    let mut p = inspect_probability(kind, target, limits, false)?;
+    if !temporal
+        && p.backend == ResolvedBackend::FactoredStabilizer
+        && analyze_independence(target).0.is_some()
+    {
+        p.backend = ResolvedBackend::Decomposed;
+    }
+    p.rule = RouteRule::PerShot;
+    Ok(p)
 }
 
 fn inspect_probability(
@@ -1313,6 +1323,21 @@ fn inspect_marginal(
             let mut p = inspect_probability(kind, circuit, limits, true)?;
             if p.would_fail.is_none() {
                 p.would_fail = check_probability_width(&p, circuit.num_qubits, limits, false).err();
+            }
+            if p.would_fail.is_none()
+                && circuit.num_qubits >= usize::BITS as usize
+                && matches!(
+                    p.backend,
+                    ResolvedBackend::Decomposed | ResolvedBackend::FactoredStabilizer
+                )
+            {
+                p.would_fail = Some(PrismError::BackendUnsupported {
+                    backend: "simulate".into(),
+                    operation: format!(
+                        "marginals for {} qubits without backend probability output",
+                        circuit.num_qubits
+                    ),
+                });
             }
             Ok(p)
         }

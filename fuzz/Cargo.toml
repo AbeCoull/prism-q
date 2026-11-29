@@ -46,3 +46,10 @@ path = "fuzz_targets/simulate.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "qec_text"
+path = "fuzz_targets/qec_text.rs"
+test = false
+doc = false
+bench = false

@@ -1122,13 +1122,13 @@ fn parse_dynamic_declines_what_has_no_runtime_form() {
     let prologue = "OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nint n = 0;\nc[0] = measure q[0];\nif (c[0]) n = 1;\n";
     for (body, needle) in [
         ("h q[n];", "parse-time constant"),
-        ("float t = sin(n);", "builtin `sin`"),
+        ("float t = mod(n, 2);", "builtin `mod`"),
         ("n = measure q[1];", "measurement into variable"),
         (
             "while (n < 2) { bit[1] d; n += 1; }",
             "inside a `while` loop",
         ),
-        ("u3(n, 0, 0) q[1];", "runtime angle on `u3`"),
+        ("ms(n, 0, 0) q[0], q[1];", "runtime angle on `ms`"),
         ("array[int, 2] a; if (c[1]) { a[0] = 1; }", "array `a`"),
         ("const int k = n;", "parse-time constant"),
     ] {
@@ -1141,6 +1141,288 @@ fn parse_dynamic_declines_what_has_no_runtime_form() {
         }
     }
     assert!(openqasm::parse_dynamic("OPENQASM 3.0; input float t; qubit q; rx(t) q;").is_err());
+}
+
+#[test]
+fn for_loops_over_float_sets_arrays_and_bit_registers_execute_accurately() {
+    let num_shots = 8000;
+    let p_one = (1.5f64 / 2.0).sin().powi(2);
+
+    // Typed float set and named array produce Rx(0.5) followed by Rx(1.0) = Rx(1.5).
+    for source in [
+        "OPENQASM 3.0;
+         qubit q;
+         bit c;
+         for float[64] t in {0.5, 1.0} { rx(t) q; }
+         c = measure q;",
+        "OPENQASM 3.0;
+         qubit q;
+         bit c;
+         array[float[64], 2] a = {0.5, 1.0};
+         for float[64] t in a { rx(t) q; }
+         c = measure q;",
+    ] {
+        let static_circuit = openqasm::parse(source).unwrap();
+        let probs = simulate(&static_circuit.without_measurements())
+            .seed(SEED)
+            .run()
+            .unwrap()
+            .probabilities
+            .unwrap()
+            .to_vec();
+        assert!((probs[1] - p_one).abs() < 1e-12, "{source}");
+
+        let program = parse(source);
+        let runs = shots(&program, num_shots);
+        assert_distribution(
+            &histogram(&values(&runs, 0..1)),
+            &[(0, 1.0 - p_one), (1, p_one)],
+            num_shots,
+        );
+    }
+
+    // `for bit b in c` static guard lowering: flips q once per set bit of c (XOR parity).
+    let parity_guard = "OPENQASM 3.0;
+        qubit[3] q;
+        bit[2] c;
+        bit out;
+        h q[0];
+        h q[1];
+        c[0] = measure q[0];
+        c[1] = measure q[1];
+        for bit b in c { if (b) x q[2]; }
+        out = measure q[2];";
+    let static_circuit = openqasm::parse(parity_guard).unwrap();
+    let static_runs = simulate(&static_circuit).seed(SEED).shots(400).unwrap();
+    let dyn_runs = shots(&parse(parity_guard), 400);
+    assert_eq!(static_runs.shots, dyn_runs);
+    assert!(dyn_runs.iter().all(|shot| shot[2] == (shot[0] ^ shot[1])));
+
+    // `for bit b in c` dynamic lowering accumulating into a runtime counter.
+    let dynamic_count = "OPENQASM 3.0;
+         qubit[4] q;
+         bit[2] c;
+         bit[2] out;
+         h q[0];
+         h q[1];
+         c[0] = measure q[0];
+         c[1] = measure q[1];
+         uint[2] ones = 0;
+         for bit b in c { if (b) { ones += 1; } }
+         out = ones;";
+    let runs = shots(&parse(dynamic_count), 400);
+    for shot in &runs {
+        let expected = u64::from(shot[0]) + u64::from(shot[1]);
+        let actual = u64::from(shot[2]) + 2 * u64::from(shot[3]);
+        assert_eq!(actual, expected, "{shot:?}");
+    }
+
+    // `for bit b in c` inside a runtime `def` taking a `bit[2]` parameter by value.
+    let def_bit_loop = "OPENQASM 3.0;
+        qubit[3] q;
+        bit[2] c;
+        bit out;
+        def count_parity(bit[2] bits, qubit target) {
+            uint[2] k = 0;
+            for bit b in bits { if (b) { k += 1; } }
+            if (k == 1) { x target; }
+        }
+        h q[0];
+        h q[1];
+        c[0] = measure q[0];
+        c[1] = measure q[1];
+        count_parity(c, q[2]);
+        out = measure q[2];";
+    let runs = shots(&parse(def_bit_loop), 400);
+    assert!(runs.iter().all(|shot| shot[2] == (shot[0] ^ shot[1])));
+}
+
+#[test]
+fn runtime_angles_on_standard_1q_and_2q_gates_match_static_circuits() {
+    let num_shots = 8000;
+
+    // Direct pin case: `u3(n, 0, 0) q[1];` where `n` is a runtime variable.
+    let u3_pin = "OPENQASM 3.0;
+        qubit[2] q;
+        bit[2] c;
+        float n = 0.0;
+        x q[0];
+        c[0] = measure q[0];
+        if (c[0]) { n = pi; }
+        u3(n, 0, 0) q[1];
+        c[1] = measure q[1];";
+    assert!(
+        shots(&parse(u3_pin), 64)
+            .iter()
+            .all(|shot| shot[0] && shot[1])
+    );
+
+    // Verify full 1q and 2q gates (including relative phase via trailing Hadamards)
+    // against exact static circuit probabilities.
+    let cases = [
+        (
+            "u3",
+            "h q[1]; u3(a, b, d) q[1]; h q[1];",
+            "h q[1]; u3(1.1, 0.7, 0.4) q[1]; h q[1];",
+        ),
+        (
+            "u",
+            "h q[1]; u(a, b, d) q[1]; h q[1];",
+            "h q[1]; u(1.1, 0.7, 0.4) q[1]; h q[1];",
+        ),
+        (
+            "u2",
+            "ry(0.6) q[1]; u2(b, d) q[1]; h q[1];",
+            "ry(0.6) q[1]; u2(0.7, 0.4) q[1]; h q[1];",
+        ),
+        (
+            "u1_and_phase",
+            "h q[1]; u1(a) q[1]; phase(b) q[1]; h q[1];",
+            "h q[1]; u1(1.1) q[1]; phase(0.7) q[1]; h q[1];",
+        ),
+        (
+            "r",
+            "h q[1]; r(a, b) q[1]; h q[1];",
+            "h q[1]; r(1.1, 0.7) q[1]; h q[1];",
+        ),
+        (
+            "cp",
+            "h q[1]; h q[2]; cp(a) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; h q[2]; cp(1.1) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "cphase",
+            "h q[1]; h q[2]; cphase(a) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; h q[2]; cphase(1.1) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "crx",
+            "h q[1]; ry(0.5) q[2]; crx(a) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; ry(0.5) q[2]; crx(1.1) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "cry",
+            "h q[1]; rx(0.5) q[2]; cry(a) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; rx(0.5) q[2]; cry(1.1) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "crz",
+            "h q[1]; h q[2]; crz(a) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; h q[2]; crz(1.1) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "cu",
+            "h q[1]; ry(0.5) q[2]; cu(a, b, d, 0.3) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; ry(0.5) q[2]; cu(1.1, 0.7, 0.4, 0.3) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "cu3",
+            "h q[1]; ry(0.5) q[2]; cu3(a, b, d) q[1], q[2]; h q[1]; h q[2];",
+            "h q[1]; ry(0.5) q[2]; cu3(1.1, 0.7, 0.4) q[1], q[2]; h q[1]; h q[2];",
+        ),
+        (
+            "rxx_and_ryy",
+            "ry(0.4) q[1]; rx(0.3) q[2]; rxx(a) q[1], q[2]; ryy(b) q[1], q[2];",
+            "ry(0.4) q[1]; rx(0.3) q[2]; rxx(1.1) q[1], q[2]; ryy(0.7) q[1], q[2];",
+        ),
+    ];
+
+    for (label, dyn_body, static_body) in cases {
+        let dyn_source = format!(
+            "OPENQASM 3.0;
+             qubit[3] q;
+             bit[3] c;
+             float a = 0.0;
+             float b = 0.0;
+             float d = 0.0;
+             x q[0];
+             c[0] = measure q[0];
+             if (c[0]) {{ a = 1.1; b = 0.7; d = 0.4; }}
+             {dyn_body}
+             c[1] = measure q[1];
+             c[2] = measure q[2];"
+        );
+        let static_source = format!(
+            "OPENQASM 3.0;
+             qubit[3] q;
+             x q[0];
+             {static_body}"
+        );
+        let static_circuit = openqasm::parse(&static_source).unwrap();
+        let probs = simulate(&static_circuit)
+            .seed(SEED)
+            .run()
+            .unwrap()
+            .probabilities
+            .unwrap()
+            .to_vec();
+        let expected: Vec<(u64, f64)> = (0..4u64)
+            .map(|bits| {
+                // Qubit 0 is always |1>; bits 1 and 2 sit in positions 1 and 2.
+                let state = (bits << 1) | 1;
+                (bits, probs[state as usize])
+            })
+            .filter(|&(_, p)| p > 1e-12)
+            .collect();
+        let runs = shots(&parse(&dyn_source), num_shots);
+        assert_distribution(&histogram(&values(&runs, 1..3)), &expected, num_shots);
+        let _ = label;
+    }
+}
+
+#[test]
+fn runtime_math_builtins_compute_rotation_angles() {
+    let num_shots = 8000;
+
+    // Pin case: `float t = sin(n); rx(t) q;` where `n` is a runtime variable.
+    let sin_pin = "OPENQASM 3.0;
+        qubit[2] q;
+        bit[2] c;
+        float n = 0.0;
+        x q[0];
+        c[0] = measure q[0];
+        if (c[0]) { n = 1.0; }
+        float t = sin(n);
+        rx(t) q[1];
+        c[1] = measure q[1];";
+    let expected_p1 = (1.0f64.sin() / 2.0).sin().powi(2);
+    let runs = shots(&parse(sin_pin), num_shots);
+    assert_distribution(
+        &histogram(&values(&runs, 1..2)),
+        &[(0, 1.0 - expected_p1), (1, expected_p1)],
+        num_shots,
+    );
+
+    // Exercise all runtime math builtins in one shot and verify the combined angle.
+    let all_builtins = "OPENQASM 3.0;
+        qubit[2] q;
+        bit[2] c;
+        float n = 0.0;
+        x q[0];
+        c[0] = measure q[0];
+        if (c[0]) { n = 0.5; }
+        float a = sin(n) + cos(n) + tan(n);
+        float b = arcsin(n) + arccos(n) + arctan(n);
+        float d = asin(n) + acos(n) + atan(n);
+        float e = exp(n) + sqrt(n) + log(n + 1.0) + ln(n + 1.0);
+        float f = abs(-n) + floor(n + 0.8) + ceiling(n) + ceil(n) + pow(n, 2);
+        float theta = (a + b + d + e + f) / 10.0;
+        ry(theta) q[1];
+        c[1] = measure q[1];";
+    let n = 0.5f64;
+    let a = n.sin() + n.cos() + n.tan();
+    let b = n.asin() + n.acos() + n.atan();
+    let d = b;
+    let e = n.exp() + n.sqrt() + (n + 1.0).ln() + (n + 1.0).ln();
+    let f = (-n).abs() + (n + 0.8).floor() + n.ceil() + n.ceil() + n.powi(2);
+    let theta = (a + b + d + e + f) / 10.0;
+    let p1 = (theta / 2.0).sin().powi(2);
+    let runs = shots(&parse(all_builtins), num_shots);
+    assert_distribution(
+        &histogram(&values(&runs, 1..2)),
+        &[(0, 1.0 - p1), (1, p1)],
+        num_shots,
+    );
 }
 
 #[test]

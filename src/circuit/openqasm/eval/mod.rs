@@ -1149,10 +1149,7 @@ impl<'a> Parser<'a> {
                 variable,
                 range,
                 body,
-            } => {
-                let ty = self.classical_type(ty, width.as_ref(), line)?;
-                self.exec_for(stmt, variable, ty, range, body, line, out)
-            }
+            } => self.exec_for(stmt, ty, width.as_ref(), variable, range, body, line, out),
             StmtKind::Switch { target, arms } if self.switch_needs_graph(stmt, target) => {
                 self.exec_switch_branches(target, arms, line)
             }

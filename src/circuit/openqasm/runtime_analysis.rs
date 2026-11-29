@@ -521,7 +521,13 @@ impl<'a> Walk<'_, 'a> {
                 self.needs_call = true;
                 depth > 0
             }
-            StmtKind::For { variable, body, .. } => {
+            StmtKind::For {
+                ty,
+                variable,
+                range,
+                body,
+                ..
+            } => {
                 self.conditional += 1;
                 // A pass a measurement may cut short leaves every write in the
                 // body, and every pass after it, decided at runtime. A loop
@@ -531,8 +537,20 @@ impl<'a> Walk<'_, 'a> {
                 let inner = depth + usize::from(unrolled);
                 self.loops.push(inner);
                 let outer_exit = std::mem::replace(&mut self.runtime_exit, false);
+                let binding = match range {
+                    ast::ForRange::Iterable(expr) if self.expr_reads(expr).bits => {
+                        if *ty == "bit" {
+                            Binding::Bits
+                        } else {
+                            let decl = key(stmt);
+                            self.mark(decl);
+                            Binding::Var { decl, depth: inner }
+                        }
+                    }
+                    _ => Binding::Constant,
+                };
                 self.scopes.push(HashMap::new());
-                self.bind(variable, Binding::Constant);
+                self.bind(variable, binding);
                 let mut needs = self.block(body, inner);
                 self.scopes.pop();
                 if self.runtime_exit {

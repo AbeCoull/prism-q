@@ -2,6 +2,30 @@
 
 use super::*;
 
+enum ForItems {
+    Values {
+        ty: ClassicalType,
+        values: Vec<ClassicalValue>,
+    },
+    Bits(Vec<usize>),
+    Runtime {
+        ty: ClassicalType,
+        runtime_ty: RuntimeType,
+        bit_value: bool,
+        values: Vec<ClassicalExpr>,
+    },
+}
+
+impl ForItems {
+    fn len(&self) -> usize {
+        match self {
+            ForItems::Values { values, .. } => values.len(),
+            ForItems::Bits(bits) => bits.len(),
+            ForItems::Runtime { values, .. } => values.len(),
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn exec_if(
         &mut self,
@@ -185,30 +209,31 @@ impl<'a> Parser<'a> {
     pub(super) fn exec_for(
         &mut self,
         stmt: &Stmt<'a>,
+        ty: &str,
+        width: Option<&Expr<'a>>,
         variable: &'a str,
-        ty: ClassicalType,
         range: &ForRange<'a>,
         body: &Block<'a>,
         line: usize,
         out: &mut Vec<Instruction>,
     ) -> Result<()> {
         let range = self.resolve_range_calls(range, line, out)?;
-        let values = self.for_values(&range, line)?;
-        if values.len() as i64 > MAX_FOR_ITERATIONS {
+        let items = self.for_items(ty, width, &range, line)?;
+        if items.len() as i64 > MAX_FOR_ITERATIONS {
             return Err(parse_error(
                 line,
                 format!(
                     "for loop iterates {} times (max {MAX_FOR_ITERATIONS})",
-                    values.len()
+                    items.len()
                 ),
             ));
         }
-        // The loop variable may shadow an outer name, whose value comes back
+        // The loop variable may shadow an outer name, whose binding comes back
         // once the loop ends.
         let shadowed = self
             .param_vars
-            .as_ref()
-            .and_then(|vars| vars.get(variable).copied());
+            .as_mut()
+            .and_then(|vars| vars.remove(variable));
         let runtime_binding = self
             .dynamic
             .as_mut()
@@ -217,14 +242,39 @@ impl<'a> Parser<'a> {
             .dynamic
             .as_mut()
             .and_then(|state| state.bit_values.remove(variable));
-        let shadowed_decl = Rc::make_mut(&mut self.classical).insert(
-            variable,
-            ClassicalDecl {
-                ty,
-                constant: false,
-                value: None,
-            },
-        );
+        let shadowed_param = self.params.remove(variable);
+        let shadowed_creg = if self.cregs.contains_key(variable) {
+            Rc::make_mut(&mut self.cregs).remove(variable)
+        } else {
+            None
+        };
+        let shadowed_decl = match &items {
+            ForItems::Values { ty, .. } | ForItems::Runtime { ty, .. } => {
+                Rc::make_mut(&mut self.classical).insert(
+                    variable,
+                    ClassicalDecl {
+                        ty: *ty,
+                        constant: false,
+                        value: None,
+                    },
+                )
+            }
+            ForItems::Bits(_) => {
+                if self.classical.contains_key(variable) {
+                    Rc::make_mut(&mut self.classical).remove(variable)
+                } else {
+                    None
+                }
+            }
+        };
+        let runtime_var = match &items {
+            ForItems::Runtime {
+                runtime_ty,
+                bit_value,
+                ..
+            } => Some(self.declare_for_runtime_var(variable, *runtime_ty, *bit_value, line)?),
+            _ => None,
+        };
         let scope = self.open_scope();
         let mut result = Ok(());
         self.enter_static_loop();
@@ -238,7 +288,28 @@ impl<'a> Parser<'a> {
             frames: self.graph_depth(),
             graph,
         });
-        for (pass, value) in values.into_iter().enumerate() {
+        let passes = items.len();
+        let mut values = match items {
+            ForItems::Values { ty, values } => (
+                Some(ty),
+                values.into_iter(),
+                Vec::new().into_iter(),
+                Vec::new().into_iter(),
+            ),
+            ForItems::Bits(bits) => (
+                None,
+                Vec::new().into_iter(),
+                bits.into_iter(),
+                Vec::new().into_iter(),
+            ),
+            ForItems::Runtime { values, .. } => (
+                None,
+                Vec::new().into_iter(),
+                Vec::new().into_iter(),
+                values.into_iter(),
+            ),
+        };
+        for pass in 0..passes {
             if let Err(error) = self.charge(1, line) {
                 result = Err(error);
                 break;
@@ -253,9 +324,25 @@ impl<'a> Parser<'a> {
             }
             // Each pass drops what the body declared, so a declaration binds
             // for one pass, while a write to an outer name carries on.
-            self.param_vars
-                .get_or_insert_with(HashMap::new)
-                .insert(variable, ty.store(ClassicalValue::Int(i128::from(value))));
+            if let Some(ty) = values.0 {
+                let value = values.1.next().expect("pass within length");
+                self.param_vars
+                    .get_or_insert_with(HashMap::new)
+                    .insert(variable, ty.store(value));
+            } else if let Some(var) = runtime_var {
+                let expr = values.3.next().expect("pass within length");
+                self.flush(std::mem::take(out));
+                self.assign_for_runtime_var(var, expr);
+            } else {
+                let bit = values.2.next().expect("pass within length");
+                self.params.insert(
+                    variable,
+                    Alias {
+                        kind: ast::RegisterKind::Classical,
+                        indices: vec![bit],
+                    },
+                );
+            }
             let was_nested = std::mem::replace(&mut self.nested, true);
             let produced = self.execute(body);
             self.nested = was_nested;
@@ -316,19 +403,42 @@ impl<'a> Parser<'a> {
         }
         self.leave_static_loop();
         if let Some(state) = self.dynamic.as_mut() {
-            if let Some(var) = runtime_binding {
-                state.vars.insert(variable, var);
+            match runtime_binding {
+                Some(var) => {
+                    state.vars.insert(variable, var);
+                }
+                None => {
+                    state.vars.remove(variable);
+                }
             }
-            if let Some(width) = bit_binding {
-                state.bit_values.insert(variable, width);
+            match bit_binding {
+                Some(width) => {
+                    state.bit_values.insert(variable, width);
+                }
+                None => {
+                    state.bit_values.remove(variable);
+                }
             }
+        }
+        match shadowed_param {
+            Some(alias) => {
+                self.params.insert(variable, alias);
+            }
+            None => {
+                self.params.remove(variable);
+            }
+        }
+        if let Some(register) = shadowed_creg {
+            Rc::make_mut(&mut self.cregs).insert(variable, register);
         }
         match shadowed_decl {
             Some(decl) => {
                 Rc::make_mut(&mut self.classical).insert(variable, decl);
             }
             None => {
-                Rc::make_mut(&mut self.classical).remove(variable);
+                if self.classical.contains_key(variable) {
+                    Rc::make_mut(&mut self.classical).remove(variable);
+                }
             }
         }
         if let Some(vars) = self.param_vars.as_mut() {
@@ -357,6 +467,7 @@ impl<'a> Parser<'a> {
             ForRange::Range { start, step, stop } => {
                 calls_def(start) || step.as_ref().is_some_and(calls_def) || calls_def(stop)
             }
+            ForRange::Iterable(expr) => calls_def(expr),
         };
         if !any_call {
             return Ok(Cow::Borrowed(range));
@@ -376,16 +487,171 @@ impl<'a> Parser<'a> {
                     .transpose()?,
                 stop: self.resolve_calls(stop, line, out)?,
             },
+            ForRange::Iterable(expr) => ForRange::Iterable(self.resolve_calls(expr, line, out)?),
         }))
     }
 
-    fn for_values(&self, range: &ForRange, line: usize) -> Result<Vec<i64>> {
+    fn loop_scalar_type(
+        &self,
+        ty: &str,
+        width: Option<&Expr>,
+        line: usize,
+    ) -> Result<ClassicalType> {
+        if ty == "bit" {
+            if width.is_some() {
+                return Err(parse_error(line, "`for bit` loop variable takes no width"));
+            }
+            return Ok(ClassicalType::Int(RuntimeType::Uint { width: 1 }));
+        }
+        let kind = self.classical_type(ty, width, line)?;
+        if matches!(
+            kind,
+            ClassicalType::Complex(_) | ClassicalType::Duration | ClassicalType::Stretch
+        ) {
+            return Err(unsupported(line, format!("`for {ty}` loop variable")));
+        }
+        Ok(kind)
+    }
+
+    fn iterable_bits(&self, expr: &Expr<'a>, line: usize) -> Result<Option<Vec<usize>>> {
+        let operand = match expr {
+            Expr::Ident(name) if self.is_bit_name(name) => Operand {
+                name: OperandName::Register(name),
+                index: None,
+                line,
+            },
+            Expr::Element(element) if self.is_bit_name(element.array) => {
+                let [index] = element.indices.as_slice() else {
+                    return Err(parse_error(
+                        line,
+                        format!("`{expr}` indexes a bit register more than once"),
+                    ));
+                };
+                let index = match index {
+                    Expr::Range(range) => Index::Range(range.clone()),
+                    Expr::Set(entries) => Index::Set(entries.clone()),
+                    single => Index::Single(single.clone()),
+                };
+                Operand {
+                    name: OperandName::Register(element.array),
+                    index: Some(index),
+                    line,
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(self.bits_of(&operand)?.into_vec()))
+    }
+
+    fn for_items(
+        &self,
+        ty: &str,
+        width: Option<&Expr<'a>>,
+        range: &ForRange<'a>,
+        line: usize,
+    ) -> Result<ForItems> {
         match range {
-            ForRange::Set(entries) => entries
-                .iter()
-                .map(|entry| self.integer_of(entry, line))
-                .collect(),
+            ForRange::Iterable(expr) => {
+                if let Some((bit_width, word)) =
+                    self.runtime_bit_argument(&Argument::Value(expr.clone()), line)?
+                {
+                    let kind = self.loop_scalar_type(ty, width, line)?;
+                    let (runtime_ty, bit_value) = if ty == "bit" {
+                        (RuntimeType::Uint { width: 1 }, true)
+                    } else {
+                        (self.runtime_type(ty, width, line)?, false)
+                    };
+                    let values = (0..bit_width)
+                        .map(|at| {
+                            ClassicalExpr::binary(
+                                BinaryOp::BitAnd,
+                                ClassicalExpr::binary(
+                                    BinaryOp::Shr,
+                                    word.clone(),
+                                    ClassicalExpr::Const(ClassicalValue::Int(at as i128)),
+                                ),
+                                ClassicalExpr::Const(ClassicalValue::Int(1)),
+                            )
+                        })
+                        .collect();
+                    return Ok(ForItems::Runtime {
+                        ty: kind,
+                        runtime_ty,
+                        bit_value,
+                        values,
+                    });
+                }
+                if let Some(bits) = self.iterable_bits(expr, line)? {
+                    if ty == "bit" {
+                        if width.is_some() {
+                            return Err(parse_error(
+                                line,
+                                "`for bit` loop variable takes no width",
+                            ));
+                        }
+                        return Ok(ForItems::Bits(bits));
+                    }
+                    let kind = self.loop_scalar_type(ty, width, line)?;
+                    if self.dynamic.is_none() {
+                        return Err(unsupported(
+                            line,
+                            format!(
+                                "`for {ty}` over classical register `{expr}`, which reads \
+                                 classical bits as values; use `for bit` or \
+                                 `openqasm::parse_dynamic`"
+                            ),
+                        ));
+                    }
+                    let runtime_ty = self.runtime_type(ty, width, line)?;
+                    let values = bits.into_iter().map(ClassicalExpr::Bit).collect();
+                    return Ok(ForItems::Runtime {
+                        ty: kind,
+                        runtime_ty,
+                        bit_value: false,
+                        values,
+                    });
+                }
+                if let Some(array) = self.array_value(expr, line)? {
+                    if array.dims.len() != 1 {
+                        return Err(parse_error(
+                            line,
+                            format!(
+                                "cannot iterate {}-dimensional array `{expr}` with a scalar loop \
+                                 variable",
+                                array.dims.len()
+                            ),
+                        ));
+                    }
+                    let kind = self.loop_scalar_type(ty, width, line)?;
+                    let mut values = Vec::with_capacity(array.values.len());
+                    for value in array.values {
+                        if matches!(kind, ClassicalType::Int(_) | ClassicalType::Bool)
+                            && matches!(value, ClassicalValue::Float(f) if !f.is_finite() || f.fract() != 0.0)
+                        {
+                            return Err(parse_error(
+                                line,
+                                format!("expected an integer, got {}", value.to_float()),
+                            ));
+                        }
+                        values.push(kind.store(value));
+                    }
+                    return Ok(ForItems::Values { ty: kind, values });
+                }
+                Err(parse_error(
+                    line,
+                    format!("`{expr}` is not an array or classical register"),
+                ))
+            }
+            ForRange::Set(entries) => {
+                let kind = self.loop_scalar_type(ty, width, line)?;
+                let values = entries
+                    .iter()
+                    .map(|entry| self.fold_typed(kind, entry, line))
+                    .collect::<Result<_>>()?;
+                Ok(ForItems::Values { ty: kind, values })
+            }
             ForRange::Range { start, step, stop } => {
+                let kind = self.loop_scalar_type(ty, width, line)?;
                 let first = self.integer_of(start, line)?;
                 let last = self.integer_of(stop, line)?;
                 let stride = match step {
@@ -398,7 +664,7 @@ impl<'a> Parser<'a> {
                 let mut values = Vec::new();
                 let mut at = first;
                 while (stride > 0 && at <= last) || (stride < 0 && at >= last) {
-                    values.push(at);
+                    values.push(kind.store(ClassicalValue::Int(i128::from(at))));
                     if values.len() as i64 > MAX_FOR_ITERATIONS {
                         return Err(parse_error(
                             line,
@@ -410,7 +676,7 @@ impl<'a> Parser<'a> {
                     };
                     at = next;
                 }
-                Ok(values)
+                Ok(ForItems::Values { ty: kind, values })
             }
         }
     }
@@ -628,6 +894,10 @@ impl<'a> Parser<'a> {
                 let mut resolved: Vec<usize> = Vec::with_capacity(bits.len());
                 for bit in bits {
                     if bit.index.is_none() {
+                        if let Some(single) = self.single_bit(bit) {
+                            resolved.push(single);
+                            continue;
+                        }
                         return Err(parse_error(
                             line,
                             format!("`{}` is a register where a bit belongs", bit.describe()),
@@ -680,13 +950,24 @@ impl<'a> Parser<'a> {
                         name: lhs.describe(),
                         line,
                     })?;
-                let register =
-                    self.cregs
-                        .get(name)
-                        .ok_or_else(|| PrismError::UndefinedRegister {
-                            name: name.to_string(),
-                            line,
-                        })?;
+                let Some(register) = self.cregs.get(name) else {
+                    if let Some(bit) = self.single_bit(lhs) {
+                        return Ok(match (value, negate) {
+                            (0, false) | (1, true) => ClassicalCondition::BitIsZero(bit),
+                            (1, false) | (0, true) => ClassicalCondition::BitIsOne(bit),
+                            (other, _) => {
+                                return Err(parse_error(
+                                    line,
+                                    format!("bit comparison must be against 0 or 1, got `{other}`"),
+                                ));
+                            }
+                        });
+                    }
+                    return Err(PrismError::UndefinedRegister {
+                        name: name.to_string(),
+                        line,
+                    });
+                };
                 Ok(if negate {
                     ClassicalCondition::RegisterNotEquals {
                         offset: register.offset,

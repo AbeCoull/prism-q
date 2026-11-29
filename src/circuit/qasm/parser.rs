@@ -719,10 +719,15 @@ fn comparison<'a>(stream: &mut Stream<'_, 'a>) -> Result<Option<(CmpOp, Expr<'a>
 fn for_loop<'a>(stream: &mut Stream<'_, 'a>) -> Result<StmtKind<'a>> {
     stream.advance();
     let (mut ty, mut width) = ("int", None);
-    if stream.kind() == Kind::Ident && matches!(stream.peek().text, "int" | "uint") {
+    if stream.kind() == Kind::Ident
+        && matches!(
+            stream.peek().text,
+            "int" | "uint" | "float" | "angle" | "bool" | "bit"
+        )
+    {
         let mark = stream.mark();
         let typed = typename(stream)?;
-        if stream.kind() == Kind::Ident {
+        if stream.kind() == Kind::Ident && !stream.is_keyword("in") {
             (ty, width) = typed;
         } else {
             stream.rewind(mark);
@@ -752,26 +757,29 @@ fn for_range<'a>(stream: &mut Stream<'_, 'a>) -> Result<ForRange<'a>> {
         stream.expect(Kind::RBrace)?;
         return Ok(ForRange::Set(entries));
     }
-    if !stream.eat(Kind::LBracket) {
-        return Err(unsupported(
-            stream.line(),
-            format!(
-                "for loop range starting with {} (only `[start:stop]`, `[start:step:stop]`, \
-                 or `{{a,b,c}}` supported)",
-                stream.peek().describe()
-            ),
-        ));
+    if stream.eat(Kind::LBracket) {
+        let start = expr::parse(stream)?;
+        stream.expect(Kind::Colon)?;
+        let second = expr::parse(stream)?;
+        let (step, stop) = if stream.eat(Kind::Colon) {
+            (Some(second), expr::parse(stream)?)
+        } else {
+            (None, second)
+        };
+        stream.expect(Kind::RBracket)?;
+        return Ok(ForRange::Range { start, step, stop });
     }
-    let start = expr::parse(stream)?;
-    stream.expect(Kind::Colon)?;
-    let second = expr::parse(stream)?;
-    let (step, stop) = if stream.eat(Kind::Colon) {
-        (Some(second), expr::parse(stream)?)
-    } else {
-        (None, second)
-    };
-    stream.expect(Kind::RBracket)?;
-    Ok(ForRange::Range { start, step, stop })
+    if stream.kind() == Kind::Ident {
+        return Ok(ForRange::Iterable(value(stream)?));
+    }
+    Err(unsupported(
+        stream.line(),
+        format!(
+            "for loop range starting with {} (only `[start:stop]`, `[start:step:stop]`, \
+             `{{a,b,c}}`, or an array or register name supported)",
+            stream.peek().describe()
+        ),
+    ))
 }
 
 fn switch<'a>(stream: &mut Stream<'_, 'a>) -> Result<StmtKind<'a>> {

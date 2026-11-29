@@ -187,8 +187,9 @@ impl DynamicProgramBuilder {
     ///
     /// # Errors
     ///
-    /// [`PrismError::Parse`] for text that is not an expression, an unknown
-    /// name, or a builtin function over a runtime value.
+    /// [`PrismError::Parse`] for text that is not an expression or an unknown
+    /// name, and [`PrismError::UnsupportedConstruct`] for a builtin without a
+    /// runtime form.
     pub fn expr(&self, text: &str) -> Result<ClassicalExpr> {
         crate::circuit::openqasm::builder_expr(text, self)
     }

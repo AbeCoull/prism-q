@@ -1190,10 +1190,22 @@ pub prism_q::circuit::dynamic::Terminator::Branch::then: prism_q::circuit::dynam
 pub prism_q::circuit::dynamic::Terminator::End
 pub prism_q::circuit::dynamic::Terminator::Jump(prism_q::circuit::dynamic::BlockId)
 #[non_exhaustive] pub enum prism_q::circuit::dynamic::UnaryOp
+pub prism_q::circuit::dynamic::UnaryOp::Abs
+pub prism_q::circuit::dynamic::UnaryOp::Acos
+pub prism_q::circuit::dynamic::UnaryOp::Asin
+pub prism_q::circuit::dynamic::UnaryOp::Atan
 pub prism_q::circuit::dynamic::UnaryOp::BitNot
+pub prism_q::circuit::dynamic::UnaryOp::Ceil
+pub prism_q::circuit::dynamic::UnaryOp::Cos
+pub prism_q::circuit::dynamic::UnaryOp::Exp
+pub prism_q::circuit::dynamic::UnaryOp::Floor
+pub prism_q::circuit::dynamic::UnaryOp::Ln
 pub prism_q::circuit::dynamic::UnaryOp::Neg
 pub prism_q::circuit::dynamic::UnaryOp::Not
 pub prism_q::circuit::dynamic::UnaryOp::Popcount
+pub prism_q::circuit::dynamic::UnaryOp::Sin
+pub prism_q::circuit::dynamic::UnaryOp::Sqrt
+pub prism_q::circuit::dynamic::UnaryOp::Tan
 pub struct prism_q::circuit::dynamic::BasicBlock
 pub prism_q::circuit::dynamic::BasicBlock::actions: alloc::vec::Vec<prism_q::circuit::dynamic::Action>
 pub prism_q::circuit::dynamic::BasicBlock::circuit: prism_q::circuit::Circuit

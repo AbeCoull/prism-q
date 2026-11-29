@@ -711,13 +711,54 @@ thread_local! {
     };
 }
 
+/// Deterministic non-Clifford angles for retrying capture when a template's
+/// default angles collapse parameterized blocks to identity or named gates.
+fn probe_binding_values(num_slots: usize) -> Vec<f64> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..num_slots)
+        .map(|_| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let unit = (z >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
+            0.13 + unit * (std::f64::consts::TAU - 0.26)
+        })
+        .collect()
+}
+
 impl FusionPlan {
     /// Settle the fused structure of `template` for a `state_qubits`-wide buffer
     /// under `params` and record how to rebuild the angle-derived payloads.
     ///
     /// Returns the fused skeleton, and the plan when every payload in it has a
-    /// recipe. A `None` plan means a binding has to run fusion itself.
+    /// recipe. When the template's initial angles collapse a parameterized run
+    /// to the identity or a named gate, retries once at a deterministic generic
+    /// binding so later generic bindings can still replay. A `None` plan means
+    /// a binding has to run fusion itself.
     pub(super) fn capture_with_params(
+        template: &Circuit,
+        params: &Parameters,
+        state_qubits: usize,
+        profile: super::fusion::FusionProfile,
+    ) -> (Circuit, Option<FusionPlan>) {
+        let (fused, plan) = Self::capture_once(template, params, state_qubits, profile);
+        if plan.is_some() || params.is_empty() {
+            return (fused, plan);
+        }
+        let probe_values = probe_binding_values(params.num_slots());
+        if let Ok(probed) = params.bind(template, &probe_values) {
+            let (probe_fused, probe_plan) =
+                Self::capture_once(&probed, params, state_qubits, profile);
+            if probe_plan.is_some() {
+                return (probe_fused, probe_plan);
+            }
+        }
+        (fused, None)
+    }
+
+    pub(super) fn capture_once(
         template: &Circuit,
         params: &Parameters,
         state_qubits: usize,

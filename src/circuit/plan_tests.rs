@@ -256,14 +256,38 @@ fn constant_named_and_identity_runs_preserve_replay() {
 }
 
 #[test]
-fn parameter_dependent_named_and_identity_runs_decline_capture() {
+fn parameter_dependent_named_and_identity_runs_recover_via_probe() {
     for angle in [0.0, std::f64::consts::FRAC_PI_4] {
         let mut template = Circuit::new(4, 0);
         template.add_gate(Gate::P(angle), &[0]);
         template.add_gate(Gate::P(angle), &[0]);
-        let (_, plan) = FusionPlan::capture(&template, 16, FusionProfile::Host);
-        assert!(plan.is_none());
+        let params = Parameters::all_rotations(&template);
+        assert!(
+            FusionPlan::capture_once(&template, &params, 16, FusionProfile::Host)
+                .1
+                .is_none()
+        );
+        let (mut fused, plan) = FusionPlan::capture(&template, 16, FusionProfile::Host);
+        let plan = plan.expect("probe retry recovers a plan for generic bindings");
+        let generic = params.bind(&template, &[0.31, 0.47]).unwrap();
+        assert!(plan.replay(&generic, &mut fused));
+        assert_states(&fused, &generic);
+        let degenerate = params.bind(&template, &[angle, angle]).unwrap();
+        assert!(!plan.replay(&degenerate, &mut fused));
     }
+
+    // Identically cancelling affine links (theta + (-theta) == 0) still decline.
+    let mut always_id = Circuit::new(4, 0);
+    always_id.add_gate(Gate::P(0.0), &[0]);
+    always_id.add_gate(Gate::P(0.0), &[0]);
+    let mut linked = Parameters::new(1);
+    linked.link_affine(0, 0, 1.0, 0.0);
+    linked.link_affine(1, 0, -1.0, 0.0);
+    assert!(
+        FusionPlan::capture_with_params(&always_id, &linked, 16, FusionProfile::Host)
+            .1
+            .is_none()
+    );
 }
 
 #[test]
@@ -296,13 +320,18 @@ fn link_aware_constant_sources_capture_partially_bound_templates() {
     template.add_gate(Gate::Ry(0.35), &[2]);
     template.add_gate(Gate::Rz(0.25), &[2]);
 
-    // Linking every rotation declines capture because the unlinked P pairs collapse.
+    // Linking every rotation declines direct capture because the P pairs collapse on
+    // the template; probe retry recovers a plan that falls back on the template itself.
     let all = Parameters::all_rotations(&template);
     assert!(
-        FusionPlan::capture_with_params(&template, &all, 16, FusionProfile::Host)
+        FusionPlan::capture_once(&template, &all, 16, FusionProfile::Host)
             .1
             .is_none()
     );
+    let (mut all_fused, all_plan) =
+        FusionPlan::capture_with_params(&template, &all, 16, FusionProfile::Host);
+    let all_plan = all_plan.expect("probe retry captures full plan");
+    assert!(!all_plan.replay(&template, &mut all_fused));
 
     // Linking only the active Ry/Rz pair marks the P pairs constant and captures a plan.
     let partial = Parameters::from_links(

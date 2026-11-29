@@ -58,11 +58,13 @@ pub(crate) use defer::{
     DeferredCircuit, Guard, GuardedEvent, GuardedKind, defer_clifford_t_circuit,
     defer_guarded_circuit, defer_measure_reset_circuit, defer_noisy_circuit,
 };
+#[cfg(test)]
+pub(crate) use propagation::propagate_backward;
+pub(crate) use propagation::propagate_backward_words;
 pub(crate) use propagation::{
     batch_propagate_backward, batch_propagate_backward_flat, pair_rows_mut,
 };
 use propagation::{build_measurement_rows, compute_reference_bits};
-pub(crate) use propagation::{propagate_backward, propagate_backward_words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PauliVec {

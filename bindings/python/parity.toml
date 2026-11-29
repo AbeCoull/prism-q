@@ -93,6 +93,7 @@ exclude = [
 "compile_qec_program_rows" = { rust_only = "QEC compiler internals" }
 "default_limits" = "default_limits"
 "density_matrix_expectation_values" = "Simulation.expectation"
+"gpu::cusolver_available" = { rust_only = "cuSOLVER availability check for optional GPU MPS SVD offload" }
 "gpu::is_available" = "GpuContext.is_available"
 "gpu::min_qubits" = { rust_only = "crossover read from PRISM_GPU_MIN_QUBITS, which Python sets directly" }
 "gpu::nvrtc_available" = { rust_only = "gpu_info reports why a device is unusable" }

@@ -116,3 +116,68 @@ fn alloc_driver_err_maps_cuda_oom_to_resource_limit() {
                 && limit.required == (1u128 << 30)
     ));
 }
+
+#[test]
+fn try_svd_complex_returns_false_on_stub_context() {
+    let ctx = GpuContext::stub_for_tests();
+    let a = [Complex64::new(1.0, 0.0); 4];
+    let (mut u, mut s, mut vt) = (Vec::new(), Vec::new(), Vec::new());
+    assert!(
+        !ctx.try_svd_complex(&a, 2, 2, &mut u, &mut s, &mut vt)
+            .unwrap()
+    );
+}
+
+#[test]
+fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
+    let require_gpu = std::env::var("PRISM_REQUIRE_GPU").is_ok_and(|v| v == "1");
+    if !GpuContext::is_available() || !cusolver_available() {
+        assert!(
+            !require_gpu,
+            "PRISM_REQUIRE_GPU=1 set but CUDA device or cuSOLVER is unavailable"
+        );
+        return;
+    }
+    let ctx = GpuContext::new(0).expect("CUDA device 0 opens");
+    for &(m, n) in &[(64usize, 64usize), (96, 48), (48, 96)] {
+        let mut a = Vec::with_capacity(m * n);
+        for c in 0..n {
+            for r in 0..m {
+                let phase = ((r * 31 + c * 17) % 97) as f64 * 0.13;
+                a.push(Complex64::new(phase.cos(), (phase * 0.7).sin()));
+            }
+        }
+        let cpu = crate::backend::mps::svd(&a, m, n);
+        let (mut u, mut s, mut vt) = (Vec::new(), Vec::new(), Vec::new());
+        let ok = ctx
+            .try_svd_complex(&a, m, n, &mut u, &mut s, &mut vt)
+            .expect("cuSOLVER SVD succeeds");
+        assert!(ok, "cuSOLVER returned fallback on {m}x{n}");
+        let k = m.min(n);
+        assert_eq!(s.len(), k);
+        for (i, (&got, &want)) in s.iter().zip(&cpu.s).enumerate() {
+            assert!(
+                (got - want).abs() <= 1e-11 * cpu.s[0],
+                "{m}x{n} s[{i}]: got {got} vs {want}"
+            );
+        }
+        let mut err_sq = 0.0;
+        let mut norm_sq = 0.0;
+        for c in 0..n {
+            for r in 0..m {
+                let mut sum = Complex64::new(0.0, 0.0);
+                for g in 0..k {
+                    sum += u[g * m + r] * s[g] * vt[g * n + c];
+                }
+                let orig = a[c * m + r];
+                err_sq += (sum - orig).norm_sqr();
+                norm_sq += orig.norm_sqr();
+            }
+        }
+        let rel = (err_sq / norm_sq).sqrt();
+        assert!(
+            rel < 1e-12,
+            "{m}x{n} cuSOLVER reconstruction error {rel:.3e}"
+        );
+    }
+}

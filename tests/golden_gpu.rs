@@ -5296,3 +5296,44 @@ fn statevector_gpu_sampled_noisy_expectations_match_cpu_and_density_matrix() {
         assert!((c - g).abs() < 1e-9, "obs {i}: cpu {c} vs gpu {g}");
     }
 }
+
+#[test]
+fn mps_with_gpu_matches_cpu_on_brickwork() {
+    use prism_q::{MpsBackend, PauliTerm};
+
+    let Some(f) = Fixture::try_new() else { return };
+    assert!(
+        prism_q::gpu::cusolver_available(),
+        "cuSOLVER should load on a CUDA host"
+    );
+
+    // 16 qubits at depth 16 with cap 128 reaches 256x256 cuts, crossing the default
+    // cuSOLVER element floor without needing an environment override.
+    let n = 16;
+    let circuit = prism_q::circuits::brickwork_circuit(n, 16, 42);
+
+    let mut cpu = MpsBackend::new(42, 128);
+    cpu.init(n, 0).unwrap();
+    cpu.apply_instructions(&circuit.instructions).unwrap();
+
+    let mut gpu = MpsBackend::new(42, 128).with_gpu(f.ctx.clone());
+    gpu.init(n, 0).unwrap();
+    gpu.apply_instructions(&circuit.instructions).unwrap();
+
+    let obs = [
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(7), PauliTerm::z(8)],
+        vec![PauliTerm::x(7), PauliTerm::y(8)],
+    ];
+    let cpu_vals = cpu.pauli_expectations(&obs).unwrap();
+    let gpu_vals = gpu.pauli_expectations(&obs).unwrap();
+    for (i, (&c, &g)) in cpu_vals.iter().zip(&gpu_vals).enumerate() {
+        assert!((c - g).abs() < 1e-10, "obs {i}: cpu {c} vs gpu {g}");
+    }
+    assert!(
+        (cpu.truncation_discarded() - gpu.truncation_discarded()).abs() < 1e-10,
+        "discarded cpu {} vs gpu {}",
+        cpu.truncation_discarded(),
+        gpu.truncation_discarded()
+    );
+}

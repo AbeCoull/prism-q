@@ -31,6 +31,7 @@ const WEIGHTS: [f64; 2] = [0.25 + SQRT3_OVER_6, 0.25 - SQRT3_OVER_6];
 pub(super) struct Plan<'a> {
     levels: Vec<usize>,
     strides: Vec<usize>,
+    comp_indices: Vec<usize>,
     dim: usize,
     timeline: Timeline<'a>,
     substeps: usize,
@@ -39,8 +40,92 @@ pub(super) struct Plan<'a> {
     site_hz: Vec<f64>,
     frame_hz: f64,
     static_phase: Vec<Complex64>,
+    dissipators: Vec<SiteDissipator>,
     #[cfg(test)]
     reuse: bool,
+}
+
+/// Result of Lindblad propagation over a schedule.
+pub(super) struct OpenEvolution {
+    pub(super) propagator: Vec<Complex64>,
+    pub(super) choi: Vec<Complex64>,
+    pub(super) leakage: Vec<[f64; 2]>,
+    pub(super) comp_leakage: Vec<f64>,
+}
+
+/// Exact half segment exponential of amplitude damping (`L_1 = sqrt(1/T1) a`) and pure
+/// dephasing (`L_phi = sqrt(2 gamma_phi) n`) on one transmon site.
+///
+/// The two dissipators commute because lowering preserves `k - l`, and `a` never steps
+/// above `levels - 1`, so truncation is exact.
+struct SiteDissipator {
+    levels: usize,
+    stride: usize,
+    p_decay: f64,
+    exp_half_k: Vec<f64>,
+    dephase: Vec<f64>,
+}
+
+impl SiteDissipator {
+    fn new(levels: usize, stride: usize, t1: f64, t2: f64, half_segment: f64) -> Self {
+        let gamma1 = 1.0 / t1;
+        let gamma_phi = (1.0 / t2 - 0.5 / t1).max(0.0);
+        let p_decay = -(-gamma1 * half_segment).exp_m1();
+        let exp_half_k = (0..levels)
+            .map(|k| (-0.5 * gamma1 * half_segment * k as f64).exp())
+            .collect();
+        let dephase = (0..levels)
+            .map(|diff| (-gamma_phi * half_segment * (diff * diff) as f64).exp())
+            .collect();
+        SiteDissipator {
+            levels,
+            stride,
+            p_decay,
+            exp_half_k,
+            dephase,
+        }
+    }
+
+    /// Apply `exp(half_segment * L_site)` in place to a column-major `dim x dim` matrix.
+    fn apply(&self, rho: &mut [Complex64], dim: usize) {
+        let d = self.levels;
+        let stride = self.stride;
+        let block = stride * d;
+        let outer_count = dim / block;
+        let p = self.p_decay;
+
+        for c_outer in 0..outer_count {
+            let c_outer_base = c_outer * block;
+            for c_inner in 0..stride {
+                let c_base = c_outer_base + c_inner;
+                for l in 0..d {
+                    let col_l = c_base + l * stride;
+                    for r_outer in 0..outer_count {
+                        let r_outer_base = r_outer * block;
+                        for r_inner in 0..stride {
+                            let r_base = r_outer_base + r_inner;
+                            for k in 0..d {
+                                let row_k = r_base + k * stride;
+                                let max_m = (d - 1 - k).min(d - 1 - l);
+                                let mut sum = rho[col_l * dim + row_k];
+                                let mut factor = 1.0;
+                                for m in 1..=max_m {
+                                    factor *= (((k + m) * (l + m)) as f64).sqrt() / (m as f64) * p;
+                                    let src_col = col_l + m * stride;
+                                    let src_row = row_k + m * stride;
+                                    sum += rho[src_col * dim + src_row] * factor;
+                                }
+                                let decay = self.exp_half_k[k]
+                                    * self.exp_half_k[l]
+                                    * self.dephase[k.abs_diff(l)];
+                                rho[col_l * dim + row_k] = sum * decay;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl<'a> Plan<'a> {
@@ -79,6 +164,17 @@ impl<'a> Plan<'a> {
                 value: g,
             });
         }
+        for (site, relaxation) in device.relaxations().iter().enumerate() {
+            if let Some((t1, t2)) = *relaxation
+                && !(t1.is_finite()
+                    && t1 > 0.0
+                    && t2.is_finite()
+                    && t2 > 0.0
+                    && t2 <= 2.0 * t1 * (1.0 + 1e-12))
+            {
+                return Err(PulseError::InvalidRelaxation { site, t1, t2 });
+            }
+        }
         let dim = device.dimension();
         if dim > MAX_DIMENSION {
             return Err(PulseError::DimensionTooLarge(dim));
@@ -90,10 +186,27 @@ impl<'a> Plan<'a> {
 
         let levels: Vec<usize> = sites.iter().map(|site| site.levels).collect();
         let strides = device.strides();
+        let comp_indices = device.computational_indices();
         let site_hz: Vec<f64> = sites.iter().map(|site| site.frequency).collect();
         let period = schedule.sample_period();
         let segment = period / substeps as f64;
         let frame_hz = reference_frequency(&timeline, &site_hz);
+
+        let dissipators = device
+            .relaxations()
+            .iter()
+            .enumerate()
+            .filter_map(|(site, relaxation)| {
+                let (t1, t2) = (*relaxation)?;
+                Some(SiteDissipator::new(
+                    levels[site],
+                    strides[site],
+                    t1,
+                    t2,
+                    0.5 * segment,
+                ))
+            })
+            .collect();
 
         let mut static_phase = vec![ZERO; dim * dim];
         for index in 0..dim {
@@ -122,6 +235,7 @@ impl<'a> Plan<'a> {
         Ok(Plan {
             levels,
             strides,
+            comp_indices,
             dim,
             timeline,
             substeps,
@@ -130,6 +244,7 @@ impl<'a> Plan<'a> {
             site_hz,
             frame_hz,
             static_phase,
+            dissipators,
             #[cfg(test)]
             reuse: true,
         })
@@ -152,16 +267,131 @@ impl<'a> Plan<'a> {
             multiply_into(step, &total, &mut product, dim);
             std::mem::swap(&mut total, &mut product);
         });
-        for row in 0..dim {
-            let angle: f64 = (0..self.levels.len())
-                .map(|site| lags[site] * ((row / self.strides[site]) % self.levels[site]) as f64)
-                .sum();
-            let phase = Complex64::from_polar(1.0, angle);
+        for (row, phase) in self.frame_phases(&lags).into_iter().enumerate() {
             for column in 0..dim {
                 total[column * dim + row] *= phase;
             }
         }
         total
+    }
+
+    /// Lindblad channel via second-order Strang splitting per segment, evolving the upper
+    /// triangular computational basis operators `|i><j|` (`i <= j`) alongside the coherent
+    /// propagator.
+    pub(super) fn channel(&self) -> OpenEvolution {
+        let dim = self.dim;
+        let sites = self.levels.len();
+        let width = 1usize << sites;
+        let comp_indices = &self.comp_indices;
+
+        let mut pairs = Vec::with_capacity(width * (width + 1) / 2);
+        let mut diag_slot = vec![0usize; width];
+        let mut basis_ops = Vec::with_capacity(width * (width + 1) / 2);
+        for i in 0..width {
+            for j in i..width {
+                if i == j {
+                    diag_slot[i] = pairs.len();
+                }
+                pairs.push((i, j));
+                let mut op = vec![ZERO; dim * dim];
+                op[comp_indices[j] * dim + comp_indices[i]] = ONE;
+                basis_ops.push(op);
+            }
+        }
+
+        let mut total = vec![ZERO; dim * dim];
+        for index in 0..dim {
+            total[index * dim + index] = ONE;
+        }
+        let mut product = vec![ZERO; dim * dim];
+        let mut u_first = vec![ZERO; dim * dim];
+        let mut u_seg = vec![ZERO; dim * dim];
+        let mut tmp = vec![ZERO; dim * dim];
+        let mut is_first_half = true;
+
+        let lags = self.walk(|half_step, _| {
+            if is_first_half {
+                u_first.copy_from_slice(half_step);
+                is_first_half = false;
+            } else {
+                multiply_into(half_step, &u_first, &mut u_seg, dim);
+                is_first_half = true;
+
+                multiply_into(&u_seg, &total, &mut product, dim);
+                std::mem::swap(&mut total, &mut product);
+
+                for rho in &mut basis_ops {
+                    self.strang_step(&u_seg, rho, &mut tmp);
+                }
+            }
+        });
+
+        let phases = self.frame_phases(&lags);
+
+        for (row, &phase) in phases.iter().enumerate() {
+            for column in 0..dim {
+                total[column * dim + row] *= phase;
+            }
+        }
+
+        let n = width * width;
+        let mut choi = vec![ZERO; n * n];
+        let mut comp_leakage = vec![0.0; width];
+        let is_computational = |row: usize| -> bool {
+            (0..sites).all(|site| (row / self.strides[site]) % self.levels[site] < 2)
+        };
+
+        for (&(i, j), rho) in pairs.iter().zip(&basis_ops) {
+            if i == j {
+                comp_leakage[i] = (0..dim)
+                    .filter(|&row| !is_computational(row))
+                    .map(|row| rho[row * dim + row].re.max(0.0))
+                    .sum();
+                for r in 0..width {
+                    let dr = comp_indices[r];
+                    for c in 0..width {
+                        let dc = comp_indices[c];
+                        let m_rc = phases[dr] * rho[dc * dim + dr] * phases[dc].conj();
+                        let m_cr = phases[dc] * rho[dr * dim + dc] * phases[dr].conj();
+                        choi[(i * width + c) * n + (i * width + r)] = (m_rc + m_cr.conj()) * 0.5;
+                    }
+                }
+            } else {
+                for r in 0..width {
+                    let dr = comp_indices[r];
+                    for c in 0..width {
+                        let dc = comp_indices[c];
+                        let entry = phases[dr] * rho[dc * dim + dr] * phases[dc].conj();
+                        choi[(j * width + c) * n + (i * width + r)] = entry;
+                        choi[(i * width + r) * n + (j * width + c)] = entry.conj();
+                    }
+                }
+            }
+        }
+
+        let leakage = (0..sites)
+            .map(|site| {
+                [0, 1].map(|level| {
+                    let packed = if level == 1 {
+                        1usize << (sites - 1 - site)
+                    } else {
+                        0
+                    };
+                    let rho = &basis_ops[diag_slot[packed]];
+                    (0..dim)
+                        .filter(|&row| (row / self.strides[site]) % self.levels[site] >= 2)
+                        .map(|row| rho[row * dim + row].re.max(0.0))
+                        .sum()
+                })
+            })
+            .collect();
+
+        OpenEvolution {
+            propagator: total,
+            choi,
+            leakage,
+            comp_leakage,
+        }
     }
 
     pub(super) fn populations(&self, initial: &[Complex64]) -> Vec<Vec<f64>> {
@@ -179,6 +409,63 @@ impl<'a> Plan<'a> {
             }
         });
         rows
+    }
+
+    pub(super) fn open_populations(&self, initial: &[Complex64]) -> Vec<Vec<f64>> {
+        let dim = self.dim;
+        let mut rho = vec![ZERO; dim * dim];
+        for column in 0..dim {
+            let col_conj = initial[column].conj();
+            for row in 0..dim {
+                rho[column * dim + row] = initial[row] * col_conj;
+            }
+        }
+        let mut u_first = vec![ZERO; dim * dim];
+        let mut u_seg = vec![ZERO; dim * dim];
+        let mut tmp = vec![ZERO; dim * dim];
+        let mut is_first_half = true;
+        let mut rows = Vec::with_capacity(self.timeline.samples);
+
+        self.walk(|half_step, sample_end| {
+            if is_first_half {
+                u_first.copy_from_slice(half_step);
+                is_first_half = false;
+            } else {
+                multiply_into(half_step, &u_first, &mut u_seg, dim);
+                is_first_half = true;
+                self.strang_step(&u_seg, &mut rho, &mut tmp);
+                if sample_end {
+                    rows.push((0..dim).map(|k| rho[k * dim + k].re.max(0.0)).collect());
+                }
+            }
+        });
+        rows
+    }
+
+    fn frame_phases(&self, lags: &[f64]) -> Vec<Complex64> {
+        let sites = self.levels.len();
+        (0..self.dim)
+            .map(|row| {
+                let angle: f64 = (0..sites)
+                    .map(|site| {
+                        lags[site] * ((row / self.strides[site]) % self.levels[site]) as f64
+                    })
+                    .sum();
+                Complex64::from_polar(1.0, angle)
+            })
+            .collect()
+    }
+
+    fn strang_step(&self, u_seg: &[Complex64], rho: &mut [Complex64], tmp: &mut [Complex64]) {
+        let dim = self.dim;
+        for dissipator in &self.dissipators {
+            dissipator.apply(rho, dim);
+        }
+        multiply_into(u_seg, rho, tmp, dim);
+        multiply_adjoint_into(tmp, u_seg, rho, dim);
+        for dissipator in &self.dissipators {
+            dissipator.apply(rho, dim);
+        }
     }
 
     /// Hand every exponential to `step` in time order, two per segment, flagging the last
@@ -373,6 +660,19 @@ fn multiply_into(a: &[Complex64], b: &[Complex64], out: &mut [Complex64], dim: u
     }
 }
 
+/// `a * b^dagger` for column-major square matrices.
+fn multiply_adjoint_into(a: &[Complex64], b: &[Complex64], out: &mut [Complex64], dim: usize) {
+    out.fill(ZERO);
+    for k in 0..dim {
+        for column in 0..dim {
+            let scale = b[k * dim + column].conj();
+            for row in 0..dim {
+                out[column * dim + row] += a[k * dim + row] * scale;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Envelope, Transmon};
@@ -444,5 +744,55 @@ mod tests {
                 assert!(same_bits(a, b));
             }
         }
+    }
+
+    #[test]
+    fn site_dissipator_matches_three_level_closed_form() {
+        let (t1, t2, dt) = (40e-6_f64, 30e-6_f64, 1e-6_f64);
+        let gamma1 = 1.0 / t1;
+        let gamma_phi = 1.0 / t2 - 0.5 / t1;
+        let p = -(-gamma1 * dt).exp_m1();
+        let q = (-gamma1 * dt).exp();
+        let dissipator = SiteDissipator::new(3, 1, t1, t2, dt);
+
+        // Starting from |2><2|: populations follow Binomial(2, p).
+        let mut rho = vec![ZERO; 9];
+        rho[2 * 3 + 2] = ONE;
+        dissipator.apply(&mut rho, 3);
+        assert!((rho[2 * 3 + 2].re - q * q).abs() < 1e-14);
+        assert!((rho[3 + 1].re - 2.0 * q * p).abs() < 1e-14);
+        assert!((rho[0].re - p * p).abs() < 1e-14);
+
+        // Starting from |0><2|: off-diagonal decays as exp(-(gamma1 + 4 gamma_phi) dt).
+        let mut coh = vec![ZERO; 9];
+        coh[2 * 3] = ONE;
+        dissipator.apply(&mut coh, 3);
+        let expected = (-(gamma1 + 4.0 * gamma_phi) * dt).exp();
+        assert!((coh[2 * 3].re - expected).abs() < 1e-14);
+    }
+
+    #[test]
+    fn driven_x_gate_raw_choi_matrix_is_positive_semidefinite() {
+        let device = Device::new([transmon(5.0e9)]).relaxation(0, 20e-6, 15e-6);
+        let duration = 20.0 * NS;
+        let mut schedule = Schedule::new(NS);
+        schedule.play(
+            0,
+            0.0,
+            duration,
+            Envelope::Constant {
+                amp: 0.5 / duration,
+            },
+        );
+        let plan = Plan::new(&device, &schedule, 8).unwrap();
+        let open = plan.channel();
+        let (values, _) = hermitian_eigen(&open.choi, 4);
+        assert!(
+            values[0] >= -1e-12,
+            "raw Choi matrix has negative eigenvalue {:e}",
+            values[0]
+        );
+        let trace: f64 = values.iter().sum();
+        assert!(trace > 1.9 && trace <= 2.0 + 1e-12, "trace {trace}");
     }
 }

@@ -1,8 +1,9 @@
-//! A compiled propagator, its computational block and what the gate level takes from it.
+//! A compiled propagator or Lindblad channel, its computational block and what the gate
+//! level takes from it.
 
 use num_complex::Complex64;
 
-use super::integrate::multiply;
+use super::integrate::{OpenEvolution, multiply};
 use super::{Device, PulseError};
 use crate::gates::spectral::{hermitian_eigen, spectral_map};
 use crate::{Gate, NoiseChannel};
@@ -13,6 +14,10 @@ const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 /// worth reporting.
 const MIN_SINGULAR_VALUE: f64 = 1e-6;
 
+/// Eigenvalues of the computational Choi matrix at or below this floor are dropped as
+/// numerical rounding noise when extracting the minimal Kraus set.
+const KRAUS_EIGENVALUE_TOL: f64 = 1e-13;
+
 /// The result of [`compile`](super::compile).
 ///
 /// Every matrix is row major. [`CompiledGate::propagator`] is in the device basis of
@@ -22,12 +27,12 @@ const MIN_SINGULAR_VALUE: f64 = 1e-6;
 ///
 /// # Panics
 ///
-/// [`CompiledGate::average_fidelity`] and [`CompiledGate::error_after`] panic when the
-/// ideal gate's width differs from the number of sites, or on a three-qubit gate other
-/// than [`Gate::Unitary`] and [`Gate::Mcu`]; [`CompiledGate::error_after`] also panics on
-/// a three-site device, which no [`NoiseChannel`] variant can carry.
-/// [`CompiledGate::leakage_from`] panics unless `levels` names one level per site, each
-/// below that site's truncation.
+/// [`CompiledGate::average_fidelity`], [`CompiledGate::error_after`] and
+/// [`CompiledGate::pauli_rates`] panic when the ideal gate's width differs from the number
+/// of sites, or on a three-qubit gate other than [`Gate::Unitary`] and [`Gate::Mcu`];
+/// [`CompiledGate::error_after`] and [`CompiledGate::pauli_rates`] also panic on a
+/// three-site device. [`CompiledGate::leakage_from`] panics unless `levels` names one
+/// level per site, each below that site's truncation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledGate {
     sites: usize,
@@ -36,6 +41,9 @@ pub struct CompiledGate {
     subspace: Vec<Complex64>,
     unitary: Vec<Complex64>,
     leakage: Vec<[f64; 2]>,
+    choi: Option<Vec<Complex64>>,
+    kraus: Option<Vec<Vec<Complex64>>>,
+    comp_leakage: Option<Vec<f64>>,
 }
 
 impl CompiledGate {
@@ -45,20 +53,7 @@ impl CompiledGate {
         let dim = propagator.len().isqrt();
         let strides = device.strides();
         let width = 1usize << sites;
-        let device_index = |packed: usize| -> usize {
-            (0..sites)
-                .filter(|&site| (packed >> (sites - 1 - site)) & 1 == 1)
-                .map(|site| strides[site])
-                .sum()
-        };
-
-        let mut block = vec![ZERO; width * width];
-        for column in 0..width {
-            for row in 0..width {
-                block[column * width + row] =
-                    propagator[device_index(column) * dim + device_index(row)];
-            }
-        }
+        let block = computational_block(device, &propagator);
         let unitary = nearest_unitary(&block, width)?;
 
         let leakage = (0..sites)
@@ -80,6 +75,35 @@ impl CompiledGate {
             subspace: to_row_major(&block, width),
             unitary: to_row_major(&unitary, width),
             leakage,
+            choi: None,
+            kraus: None,
+            comp_leakage: None,
+        })
+    }
+
+    pub(super) fn with_channel(device: &Device, open: OpenEvolution) -> Result<Self, PulseError> {
+        let levels: Vec<usize> = device.sites().iter().map(|site| site.levels).collect();
+        let sites = levels.len();
+        let dim = open.propagator.len().isqrt();
+        let width = 1usize << sites;
+        let block = computational_block(device, &open.propagator);
+        let unitary = nearest_unitary(&block, width)?;
+        let kraus = if sites <= 2 {
+            Some(kraus_from_choi(&open.choi, width)?)
+        } else {
+            None
+        };
+
+        Ok(CompiledGate {
+            sites,
+            levels,
+            propagator: to_row_major(&open.propagator, dim),
+            subspace: to_row_major(&block, width),
+            unitary: to_row_major(&unitary, width),
+            leakage: open.leakage,
+            choi: Some(open.choi),
+            kraus,
+            comp_leakage: Some(open.comp_leakage),
         })
     }
 
@@ -132,6 +156,12 @@ impl CompiledGate {
             stride *= truncation;
         }
         let dim = stride;
+        if let Some(comp_leakage) = &self.comp_leakage
+            && levels.iter().all(|&level| level < 2)
+        {
+            let packed = levels.iter().fold(0usize, |acc, &level| (acc << 1) | level);
+            return comp_leakage[packed];
+        }
         (0..dim)
             .filter(|&row| {
                 let mut rest = row;
@@ -145,48 +175,234 @@ impl CompiledGate {
             .sum()
     }
 
-    /// Average gate fidelity of [`CompiledGate::subspace`] against `ideal`, counting
-    /// leakage out of the subspace as error.
+    /// Average gate fidelity against `ideal`, counting leakage out of the computational
+    /// subspace and any configured relaxation as error.
     pub fn average_fidelity(&self, ideal: &Gate) -> f64 {
         let target = ideal_matrix(ideal, self.sites);
         let width = 1usize << self.sites;
+        let d = width as f64;
+        if let Some(choi) = &self.choi {
+            let n = width * width;
+            let mut u = vec![ZERO; n];
+            for col in 0..width {
+                for row in 0..width {
+                    u[col * width + row] = target[row * width + col];
+                }
+            }
+            let retained: f64 = (0..n).map(|a| choi[a * n + a].re).sum();
+            let overlap: f64 = (0..n)
+                .map(|b| {
+                    let inner: Complex64 = (0..n).map(|a| u[a].conj() * choi[b * n + a]).sum();
+                    (u[b] * inner).re
+                })
+                .sum();
+            return (retained + overlap) / (d * (d + 1.0));
+        }
         let overlap: Complex64 = (0..width * width)
             .map(|index| target[index].conj() * self.subspace[index])
             .sum();
         let retained: f64 = self.subspace.iter().map(Complex64::norm_sqr).sum();
-        let d = width as f64;
         (retained + overlap.norm_sqr()) / (d * (d + 1.0))
     }
 
-    /// The coherent residual `E` with `E * ideal` equal to [`CompiledGate::unitary`], as a
-    /// one-operator Kraus set to attach after `ideal`.
+    /// The trace-preserving residual channel to attach after `ideal`.
+    ///
+    /// Without relaxation this is the single coherent operator `unitary * ideal^dagger`.
+    /// With relaxation it is the minimal Kraus set extracted from the computational Choi
+    /// matrix and composed with `ideal^dagger`.
     pub fn error_after(&self, ideal: &Gate) -> NoiseChannel {
         assert!(
             self.sites <= 2,
             "error_after needs one or two sites; no channel carries a three-qubit Kraus set"
         );
-        let target = ideal_matrix(ideal, self.sites);
-        let width = 1usize << self.sites;
-        let residual = |row: usize, column: usize| -> Complex64 {
-            (0..width)
-                .map(|k| self.unitary[row * width + k] * target[column * width + k].conj())
-                .sum()
-        };
+        let residuals = self.residual_kraus(ideal);
         if self.sites == 1 {
             NoiseChannel::Custom {
-                kraus: vec![[
-                    [residual(0, 0), residual(0, 1)],
-                    [residual(1, 0), residual(1, 1)],
-                ]],
+                kraus: residuals
+                    .into_iter()
+                    .map(|k| [[k[0], k[1]], [k[2], k[3]]])
+                    .collect(),
             }
         } else {
             NoiseChannel::Kraus2q {
-                kraus: vec![std::array::from_fn(|row| {
-                    std::array::from_fn(|column| residual(row, column))
-                })],
+                kraus: residuals
+                    .into_iter()
+                    .map(|k| std::array::from_fn(|row| std::array::from_fn(|col| k[row * 4 + col])))
+                    .collect(),
             }
         }
     }
+
+    /// Non-identity Pauli twirl error rates of [`CompiledGate::error_after`] against
+    /// `ideal`.
+    ///
+    /// Returns `[px, py, pz]` for one site, or 15 rates in
+    /// [`QecNoise::PauliChannel2`](crate::QecNoise::PauliChannel2) order (`IX, IY, IZ, XI,
+    /// XX, XY, XZ, YI, YX, YY, YZ, ZI, ZX, ZY, ZZ`) for two sites.
+    pub fn pauli_rates(&self, ideal: &Gate) -> Vec<f64> {
+        assert!(
+            self.sites <= 2,
+            "pauli_rates needs one or two sites; got {} sites",
+            self.sites
+        );
+        let residuals = self.residual_kraus(ideal);
+        if self.sites == 1 {
+            (1..4)
+                .map(|p| {
+                    let sum: f64 = residuals
+                        .iter()
+                        .map(|k| trace_pauli_1q(p, k).norm_sqr())
+                        .sum();
+                    sum * 0.25
+                })
+                .collect()
+        } else {
+            (1..16)
+                .map(|sample| {
+                    let p0 = sample / 4;
+                    let p1 = sample % 4;
+                    let sum: f64 = residuals
+                        .iter()
+                        .map(|k| trace_pauli_2q(p0, p1, k).norm_sqr())
+                        .sum();
+                    sum / 16.0
+                })
+                .collect()
+        }
+    }
+
+    fn residual_kraus(&self, ideal: &Gate) -> Vec<Vec<Complex64>> {
+        let target = ideal_matrix(ideal, self.sites);
+        let width = 1usize << self.sites;
+        let compose = |op: &[Complex64]| -> Vec<Complex64> {
+            let mut out = vec![ZERO; width * width];
+            for row in 0..width {
+                for column in 0..width {
+                    out[row * width + column] = (0..width)
+                        .map(|k| op[row * width + k] * target[column * width + k].conj())
+                        .sum();
+                }
+            }
+            out
+        };
+        match &self.kraus {
+            Some(kraus) => kraus.iter().map(|op| compose(op)).collect(),
+            None => vec![compose(&self.unitary)],
+        }
+    }
+}
+
+fn computational_block(device: &Device, propagator: &[Complex64]) -> Vec<Complex64> {
+    let dim = propagator.len().isqrt();
+    let indices = device.computational_indices();
+    let width = indices.len();
+    let mut block = vec![ZERO; width * width];
+    for column in 0..width {
+        for row in 0..width {
+            block[column * width + row] = propagator[indices[column] * dim + indices[row]];
+        }
+    }
+    block
+}
+
+/// Extract trace-preserving row-major Kraus operators from a column-major computational
+/// Choi matrix by eigendecomposition, clipping rounding eigenvalues and applying polar
+/// renormalization `(sum_k K_k^dagger K_k)^(-1/2)` to absorb leakage.
+fn kraus_from_choi(choi: &[Complex64], width: usize) -> Result<Vec<Vec<Complex64>>, PulseError> {
+    let n = width * width;
+    let (values, vectors) = hermitian_eigen(choi, n);
+    let mut raw_kraus = Vec::new();
+    for k in (0..n).rev() {
+        let value = values[k];
+        if value <= KRAUS_EIGENVALUE_TOL {
+            continue;
+        }
+        let scale = value.sqrt();
+        let vec_slice = &vectors[k * n..k * n + n];
+        raw_kraus.push(
+            vec_slice
+                .iter()
+                .map(|&entry| entry * scale)
+                .collect::<Vec<_>>(),
+        );
+    }
+    if raw_kraus.is_empty() {
+        return Err(PulseError::Leaked(0.0));
+    }
+
+    let mut gram = vec![ZERO; width * width];
+    for op in &raw_kraus {
+        let prod = multiply(&adjoint(op, width), op, width);
+        for (g, p) in gram.iter_mut().zip(&prod) {
+            *g += p;
+        }
+    }
+    for col in 0..width {
+        for row in col..width {
+            let avg = (gram[col * width + row] + gram[row * width + col].conj()) * 0.5;
+            gram[col * width + row] = avg;
+            gram[row * width + col] = avg.conj();
+        }
+    }
+
+    let (s_vals, s_vecs) = hermitian_eigen(&gram, width);
+    let smallest = s_vals[0].max(0.0).sqrt();
+    if smallest < MIN_SINGULAR_VALUE {
+        return Err(PulseError::Leaked(smallest));
+    }
+    let inverse_root = spectral_map(&s_vals, &s_vecs, width, |value| {
+        Complex64::new(1.0 / value.sqrt(), 0.0)
+    });
+    Ok(raw_kraus
+        .iter()
+        .map(|op| to_row_major(&multiply(op, &inverse_root, width), width))
+        .collect())
+}
+
+fn pauli_entry(pauli: usize, row: usize) -> (usize, Complex64) {
+    match pauli {
+        0 => (row, Complex64::new(1.0, 0.0)),
+        1 => (row ^ 1, Complex64::new(1.0, 0.0)),
+        2 => (
+            row ^ 1,
+            if row == 0 {
+                Complex64::new(0.0, -1.0)
+            } else {
+                Complex64::new(0.0, 1.0)
+            },
+        ),
+        _ => (
+            row,
+            if row == 0 {
+                Complex64::new(1.0, 0.0)
+            } else {
+                Complex64::new(-1.0, 0.0)
+            },
+        ),
+    }
+}
+
+fn trace_pauli_1q(pauli: usize, matrix: &[Complex64]) -> Complex64 {
+    let mut sum = ZERO;
+    for row in 0..2 {
+        let (col, val) = pauli_entry(pauli, row);
+        sum += val * matrix[col * 2 + row];
+    }
+    sum
+}
+
+fn trace_pauli_2q(p0: usize, p1: usize, matrix: &[Complex64]) -> Complex64 {
+    let mut sum = ZERO;
+    for r0 in 0..2 {
+        let (c0, v0) = pauli_entry(p0, r0);
+        for r1 in 0..2 {
+            let (c1, v1) = pauli_entry(p1, r1);
+            let u = (r0 << 1) | r1;
+            let v = (c0 << 1) | c1;
+            sum += v0 * v1 * matrix[v * 4 + u];
+        }
+    }
+    sum
 }
 
 /// `ideal` as a row-major matrix in the [`Gate::unitary`] packing.

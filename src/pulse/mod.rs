@@ -1,6 +1,7 @@
-//! Gate-level unitaries and leakage rates compiled from a pulse schedule on a model of one
-//! to three transmons, closed system only. Unstable: outside the crate's stability
-//! promise, so any item here may change or go in a minor release.
+//! Gate-level unitaries, channels, Pauli rates and leakage compiled from a pulse schedule
+//! on a model of one to three transmons, with optional T1/T2 Lindblad relaxation.
+//! Unstable: outside the crate's stability promise, so any item here may change or go in
+//! a minor release.
 
 mod compiled;
 mod device;
@@ -60,10 +61,14 @@ pub enum PulseError {
     /// computational state leaks almost entirely.
     #[error("the computational block has smallest singular value {0:e}; it leaked")]
     Leaked(f64),
+
+    /// Relaxation times that are non-finite, non-positive, or violate `t2 <= 2 t1`.
+    #[error("invalid relaxation on site {site}: t1 = {t1} s, t2 = {t2} s (need 0 < t2 <= 2 t1)")]
+    InvalidRelaxation { site: usize, t1: f64, t2: f64 },
 }
 
 /// Integrate `schedule` on `device` with `substeps` segments per sample period and
-/// project the propagator onto the computational subspace.
+/// project the propagator or Lindblad channel onto the computational subspace.
 ///
 /// Each site's frame at the end is its drive line's frame, so a net
 /// [`Schedule::shift_phase`] shows up in the result as a Z rotation, the virtual Z
@@ -75,15 +80,22 @@ pub enum PulseError {
 /// length, and a drive on another carrier rotates within each segment: a DRAG pi pulse
 /// 300 MHz off the integration frame lands within 1.1e-7 of its converged unitary at 16
 /// substeps per ns, and within 1.8e-6 at 8. Raise `substeps` for schedules that mix
-/// carriers far apart.
+/// carriers far apart. When any site sets [`Device::relaxation`], each segment brackets
+/// the coherent step with symmetric half steps of the Lindblad dissipators (Strang
+/// splitting) to build the computational Choi matrix and Kraus channel.
 pub fn compile(
     device: &Device,
     schedule: &Schedule,
     substeps: usize,
 ) -> Result<CompiledGate, PulseError> {
     let plan = integrate::Plan::new(device, schedule, substeps)?;
-    let propagator = plan.propagator();
-    CompiledGate::new(device, propagator)
+    if device.has_relaxation() {
+        let evolution = plan.channel();
+        CompiledGate::with_channel(device, evolution)
+    } else {
+        let propagator = plan.propagator();
+        CompiledGate::new(device, propagator)
+    }
 }
 
 /// Populations of the device basis after each sample period, starting from `initial`.
@@ -108,5 +120,9 @@ pub fn evolve(
         initial.len(),
         plan.dimension()
     );
-    Ok(plan.populations(initial))
+    if device.has_relaxation() {
+        Ok(plan.open_populations(initial))
+    } else {
+        Ok(plan.populations(initial))
+    }
 }

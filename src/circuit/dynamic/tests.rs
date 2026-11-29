@@ -248,8 +248,43 @@ fn builder_expressions_read_variables_and_bits() {
         b.expr("2 * pi").unwrap(),
         ClassicalExpr::Const(ClassicalValue::Float(std::f64::consts::TAU))
     );
+    assert_eq!(
+        b.expr("sin(n)")
+            .unwrap()
+            .eval(&[false, false, false], &vars)
+            .unwrap(),
+        ClassicalValue::Float(2.0f64.sin())
+    );
     assert!(b.expr("m + 1").is_err());
-    assert!(b.expr("sin(n)").is_err());
+    assert!(b.expr("mod(n, 2)").is_err());
+}
+
+#[test]
+fn unary_math_builtins_evaluate_against_f64() {
+    let cases = [
+        (UnaryOp::Sin, 0.7, 0.7f64.sin()),
+        (UnaryOp::Cos, 0.7, 0.7f64.cos()),
+        (UnaryOp::Tan, 0.7, 0.7f64.tan()),
+        (UnaryOp::Asin, 0.5, 0.5f64.asin()),
+        (UnaryOp::Acos, 0.5, 0.5f64.acos()),
+        (UnaryOp::Atan, 0.5, 0.5f64.atan()),
+        (UnaryOp::Exp, 0.5, 0.5f64.exp()),
+        (UnaryOp::Sqrt, 2.25, 1.5),
+        (UnaryOp::Ln, std::f64::consts::E, 1.0),
+        (UnaryOp::Abs, -1.25, 1.25),
+        (UnaryOp::Floor, 1.75, 1.0),
+        (UnaryOp::Ceil, 1.25, 2.0),
+    ];
+    for (op, input, expected) in cases {
+        let expr = ClassicalExpr::unary(op, ClassicalExpr::from(input));
+        let ClassicalValue::Float(actual) = eval(&expr, &[], &[]) else {
+            panic!("{op:?} did not return a float");
+        };
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{op:?}({input}): {actual} vs {expected}"
+        );
+    }
 }
 
 #[test]

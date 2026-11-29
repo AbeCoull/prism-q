@@ -468,7 +468,7 @@ impl<'a> Parser<'a> {
     /// The array `expr` names, copied out: a whole array, a slice or a
     /// partial subscript of one, or arrays joined with `++` along their first
     /// dimension. `None` when `expr` is a single value.
-    fn array_value(&self, expr: &Expr, line: usize) -> Result<Option<ArrayValue>> {
+    pub(super) fn array_value(&self, expr: &Expr, line: usize) -> Result<Option<ArrayValue>> {
         with_stack(|| match expr {
             Expr::Ident(name) => Ok(self.arrays.get(name).map(|array| ArrayValue {
                 dims: array.dims.clone(),

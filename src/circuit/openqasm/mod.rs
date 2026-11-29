@@ -63,7 +63,7 @@
 //! | Subroutine result | `def mx(qubit a) -> bit { h a; return measure a; }` then `c[0] = mx(q[0]);` | A `bit` or `bit[n]` result lands on the assigned bits. Return a measurement or a local bit; `parse_dynamic` also accepts computed bit values, a dropped result, and local bits the body measures into without returning, none of which a shot reports |
 //! | Scalar subroutine result | `def f(int n) -> int[8] { if (n > 0) return n; return 0; }` | Results fold at parse time when known; `parse_dynamic` supports runtime numerical results and early returns. Calls may appear in expressions, branches and loop tests. Durations remain static |
 //! | Extern function | `extern f(int[8], float) -> bool;` | Bound by name to a function in [`Externs`]. A call on constants runs at parse time; [`parse_dynamic_with_externs`] also lowers one over a measured value into the program |
-//! | Static for loop | `for int i in [0:n] { ... }` | Inclusive ranges, optional step, set form `{a,b,c}` |
+//! | Static for loop | `for int i in [0:n] { ... }` `for float[64] t in a { ... }` `for bit b in c { ... }` | Inclusive ranges, optional step, typed sets `{a,b,c}`, 1D arrays, and classical registers |
 //! | Barrier | `barrier q[0], q[1];` | |
 //! | Line comments | `// comment` | |
 //! | Names | `qubit γ;` `gate rr(θ) a { ... }` | Any Unicode letter may open or continue a name |

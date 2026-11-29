@@ -70,22 +70,27 @@ fn scalar_runtime_type(kind: ClassicalType, line: usize) -> Result<RuntimeType> 
 /// Reads everything [`parse`] reads, plus `while` loops, `break`, `continue` and
 /// `end` under a measured branch, conditions and assignments over the full
 /// classical operator set (`&&`, `||`, `!`, comparisons, `&`, `|`, `^`, `~`,
-/// shifts), classical bits and registers read as values, writes to a variable
-/// under a measured `if`, a runtime value as the angle of `rx`, `ry`, `rz`, `p`
-/// or `rzz`, and runtime arguments and return values in `def` calls. A variable
-/// written only where its value is known at parse time still folds there, so a
-/// program `parse` accepts lowers to one block holding the same circuit.
+/// shifts), runtime math builtins (`sin`, `cos`, `tan`, `arcsin`/`asin`,
+/// `arccos`/`acos`, `arctan`/`atan`, `exp`, `sqrt`, `log`/`ln`, `abs`, `floor`,
+/// `ceiling`/`ceil`, `pow`, `popcount`), classical bits and registers read as
+/// values, writes to a variable under a measured `if`, runtime angles on
+/// standard rotations and controlled rotations (`rx`, `ry`, `rz`, `p`/`phase`/
+/// `u1`, `u2`, `u3`/`u`/`U`, `r`/`prx`, `rzz`/`rxx`/`ryy`, `cp`/`cphase`/`cu1`,
+/// `crx`, `cry`, `crz`, `cu`, `cu3`), and runtime arguments and return values
+/// in `def` calls. A variable written only where its value is known at parse
+/// time still folds there, so a program `parse` accepts lowers to one block
+/// holding the same circuit.
 ///
 /// An `input` needs a value from [`parse_dynamic_with_inputs`]: a program
 /// holds no slot to bind, so an unsupplied `float` or `angle` input returns
 /// [`PrismError::UnsupportedConstruct`].
 ///
 /// Declined, each with [`PrismError::UnsupportedConstruct`]: a register or
-/// array whose contents a loop or measurement
-/// decides, a runtime value where a parse-time constant belongs (an index, a
-/// loop bound, a gate angle outside the five above), a runtime argument to a
-/// `def` written as a gate application rather than a call, a builtin function
-/// over a runtime value, and a measurement into a variable rather than a bit.
+/// array whose contents a loop or measurement decides, a runtime value where a
+/// parse-time constant belongs (an index, a loop bound, a gate angle outside
+/// the standard rotations above), a runtime argument to a `def` written as a
+/// gate application rather than a call, a builtin without a runtime form, and a
+/// measurement into a variable rather than a bit.
 ///
 /// # Errors
 ///
@@ -343,6 +348,25 @@ pub(super) fn reads_leaf(
     })
 }
 
+fn runtime_unary_builtin(name: &str) -> Option<UnaryOp> {
+    Some(match name {
+        "popcount" => UnaryOp::Popcount,
+        "sin" => UnaryOp::Sin,
+        "cos" => UnaryOp::Cos,
+        "tan" => UnaryOp::Tan,
+        "arcsin" | "asin" => UnaryOp::Asin,
+        "arccos" | "acos" => UnaryOp::Acos,
+        "arctan" | "atan" => UnaryOp::Atan,
+        "exp" => UnaryOp::Exp,
+        "sqrt" => UnaryOp::Sqrt,
+        "log" | "ln" => UnaryOp::Ln,
+        "abs" => UnaryOp::Abs,
+        "floor" => UnaryOp::Floor,
+        "ceiling" | "ceil" => UnaryOp::Ceil,
+        _ => return None,
+    })
+}
+
 /// Lower `expr`, folding every subtree with no runtime leaf through `fold`. A
 /// call `function` names lowers to an `extern` call.
 fn lower(
@@ -375,14 +399,37 @@ fn lower(
             }
             Expr::Call(call) => {
                 let Some(function) = function(call.name) else {
-                    if let ("popcount", [arg]) = (call.name, call.args.as_slice()) {
-                        return Ok(ClassicalExpr::unary(UnaryOp::Popcount, recurse(arg)?));
+                    if let Some(op) = runtime_unary_builtin(call.name) {
+                        let [arg] = call.args.as_slice() else {
+                            return Err(parse_error(
+                                line,
+                                format!(
+                                    "`{}` takes 1 argument(s), got {}",
+                                    call.name,
+                                    call.args.len()
+                                ),
+                            ));
+                        };
+                        return Ok(ClassicalExpr::unary(op, recurse(arg)?));
+                    }
+                    if call.name == "pow" {
+                        let [base, exp] = call.args.as_slice() else {
+                            return Err(parse_error(
+                                line,
+                                format!("`pow` takes 2 argument(s), got {}", call.args.len()),
+                            ));
+                        };
+                        return Ok(ClassicalExpr::binary(
+                            BinaryOp::Pow,
+                            recurse(base)?,
+                            recurse(exp)?,
+                        ));
                     }
                     return Err(unsupported(
                         line,
                         format!(
-                            "builtin `{}` over a runtime value; only operators, `popcount` \
-                             and `extern` calls run at runtime",
+                            "builtin `{}` over a runtime value; only operators, math builtins, \
+                             `popcount` and `extern` calls run at runtime",
                             call.name
                         ),
                     ));
@@ -415,6 +462,42 @@ fn lower(
             }
         })
     })
+}
+
+/// `(param_count, qubit_arity, budget_units)` for standard gates lowered with
+/// runtime angles.
+fn runtime_gate_shape(name: &str) -> Option<(usize, usize, usize)> {
+    Some(match name {
+        "rx" | "ry" | "rz" | "p" | "phase" | "phaseshift" | "u1" => (1, 1, 1),
+        "rzz" | "zz" => (1, 2, 1),
+        "u2" | "r" | "prx" => (2, 1, 3),
+        "u3" | "u" | "U" => (3, 1, 3),
+        "cp" | "cphase" | "cphaseshift" | "cu1" => (1, 2, 3),
+        "crz" => (1, 2, 2),
+        "crx" => (1, 2, 4),
+        "cry" => (1, 2, 6),
+        "rxx" | "xx" => (1, 2, 5),
+        "ryy" | "yy" => (1, 2, 9),
+        "cu" => (4, 2, 8),
+        "cu3" => (3, 2, 8),
+        _ => return None,
+    })
+}
+
+fn expr_neg(expr: ClassicalExpr) -> ClassicalExpr {
+    ClassicalExpr::unary(UnaryOp::Neg, expr)
+}
+
+fn expr_scale(expr: ClassicalExpr, factor: f64) -> ClassicalExpr {
+    ClassicalExpr::binary(BinaryOp::Mul, expr, ClassicalExpr::from(factor))
+}
+
+fn expr_add(lhs: ClassicalExpr, rhs: ClassicalExpr) -> ClassicalExpr {
+    ClassicalExpr::binary(BinaryOp::Add, lhs, rhs)
+}
+
+fn expr_sub(lhs: ClassicalExpr, rhs: ClassicalExpr) -> ClassicalExpr {
+    ClassicalExpr::binary(BinaryOp::Sub, lhs, rhs)
 }
 
 /// The decline for a complex value a measurement or a loop decides, which the
@@ -1124,22 +1207,53 @@ impl<'a> Parser<'a> {
 
     /// A classical bit or bits a name stands for, read as a value.
     fn bit_leaf(&self, name: &str, line: usize) -> Result<Option<ClassicalExpr>> {
+        if let Some(alias) = self.params.get(name) {
+            return Self::alias_bit_leaf(name, alias, line);
+        }
         if let Some(register) = self.cregs.get(name) {
             return register_read(register.offset, register.size, line).map(Some);
         }
-        match self.alias(name) {
-            Some(alias) if alias.kind == ast::RegisterKind::Classical => {
-                let contiguous = alias.indices.windows(2).all(|pair| pair[1] == pair[0] + 1);
-                if !contiguous {
-                    return Err(unsupported(
-                        line,
-                        format!("alias `{name}` read as a value; its bits do not run in order"),
-                    ));
-                }
-                register_read(alias.indices[0], alias.indices.len(), line).map(Some)
-            }
-            _ => Ok(None),
+        match self.aliases.get(name) {
+            Some(alias) => Self::alias_bit_leaf(name, alias, line),
+            None => Ok(None),
         }
+    }
+
+    fn alias_bit_leaf(name: &str, alias: &Alias, line: usize) -> Result<Option<ClassicalExpr>> {
+        if alias.kind != ast::RegisterKind::Classical {
+            return Ok(None);
+        }
+        let contiguous = alias.indices.windows(2).all(|pair| pair[1] == pair[0] + 1);
+        if !contiguous {
+            return Err(unsupported(
+                line,
+                format!("alias `{name}` read as a value; its bits do not run in order"),
+            ));
+        }
+        register_read(alias.indices[0], alias.indices.len(), line).map(Some)
+    }
+
+    pub(super) fn declare_for_runtime_var(
+        &mut self,
+        name: &'a str,
+        ty: RuntimeType,
+        bit_value: bool,
+        line: usize,
+    ) -> Result<VarId> {
+        self.require_streaming("a runtime loop variable", line)?;
+        let var = self
+            .state()
+            .builder
+            .declare(name, ty, ClassicalValue::Int(0));
+        self.state().vars.insert(name, var);
+        if bit_value {
+            self.state().bit_values.insert(name, 1);
+        }
+        Ok(var)
+    }
+
+    pub(super) fn assign_for_runtime_var(&mut self, var: VarId, value: ClassicalExpr) {
+        self.state().builder.assign(var, value);
     }
 
     /// The runtime value an identifier or an element stands for, `None` when
@@ -1411,7 +1525,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A gate whose one angle is computed at runtime.
+    /// A gate whose angle or angles are computed at runtime.
     pub(super) fn exec_runtime_rotation(
         &mut self,
         modifiers: &[ast::Modifier],
@@ -1421,49 +1535,49 @@ impl<'a> Parser<'a> {
         line: usize,
         out: &mut Vec<Instruction>,
     ) -> Result<()> {
-        let kind = match name {
-            "rx" => Some(RotationKind::Rx),
-            "ry" => Some(RotationKind::Ry),
-            "rz" => Some(RotationKind::Rz),
-            "p" | "phase" => Some(RotationKind::Phase),
-            "rzz" => Some(RotationKind::Rzz),
-            _ => None,
-        };
         if self.def_defs.contains_key(name) {
             return Err(unsupported(
                 line,
                 format!("a runtime value as an argument to def `{name}`"),
             ));
         }
-        let kind = match kind {
-            Some(kind) if modifiers.is_empty() && !self.gate_defs.contains_key(name) => kind,
-            _ => {
-                return Err(unsupported(
-                    line,
-                    format!(
-                        "a runtime angle on `{name}`; one drives an unmodified `rx`, `ry`, \
-                         `rz`, `p` or `rzz`"
-                    ),
-                ));
-            }
+        let shape = if modifiers.is_empty() && !self.gate_defs.contains_key(name) {
+            runtime_gate_shape(name)
+        } else {
+            None
         };
-        let [param] = params else {
-            return Err(parse_error(
+        let Some((expected_params, arity, ops_per_site)) = shape else {
+            return Err(unsupported(
                 line,
-                format!("`{name}` takes one angle, got {}", params.len()),
+                format!(
+                    "a runtime angle on `{name}`; only unmodified standard rotations and \
+                     controlled rotations take runtime angles"
+                ),
             ));
         };
-        let angle = match param {
-            ast::Argument::Value(expr) => self.lower_expr(expr, line)?,
-            ast::Argument::Operand(operand) => self.lower_expr(&operand_expr(operand)?, line)?,
-        };
+        if params.len() != expected_params {
+            return Err(parse_error(
+                line,
+                format!(
+                    "`{name}` takes {expected_params} angle(s), got {}",
+                    params.len()
+                ),
+            ));
+        }
+        let angles: SmallVec<[ClassicalExpr; 4]> = params
+            .iter()
+            .map(|param| match param {
+                ast::Argument::Value(expr) => self.lower_expr(expr, line),
+                ast::Argument::Operand(operand) => self.lower_expr(&operand_expr(operand)?, line),
+            })
+            .collect::<Result<_>>()?;
         self.require_streaming("a runtime angle", line)?;
         let resolved: SmallVec<[SmallVec<[usize; 4]>; 4]> = operands
             .iter()
             .map(|operand| self.qubits_of(operand))
             .collect::<Result<_>>()?;
         let width = self.broadcast_length(&resolved, name, line)?;
-        self.charge(width, line)?;
+        self.charge(width.saturating_mul(ops_per_site), line)?;
         self.flush(std::mem::take(out));
         for at in 0..width {
             let qubits: SmallVec<[usize; 4]> = resolved
@@ -1476,7 +1590,6 @@ impl<'a> Parser<'a> {
                     }
                 })
                 .collect();
-            let arity = if kind == RotationKind::Rzz { 2 } else { 1 };
             if qubits.len() != arity {
                 return Err(PrismError::GateArity {
                     gate: name.to_string(),
@@ -1485,11 +1598,194 @@ impl<'a> Parser<'a> {
                 });
             }
             Self::check_distinct_qubits(name, &qubits, 0, line)?;
-            self.state()
-                .builder
-                .add_rotation(kind, &qubits, angle.clone());
+            self.emit_runtime_gate(name, &angles, &qubits);
         }
         Ok(())
+    }
+
+    fn emit_runtime_rot(&mut self, kind: RotationKind, targets: &[usize], angle: ClassicalExpr) {
+        if !matches!(&angle, ClassicalExpr::Const(v) if v.to_float() == 0.0) {
+            self.state().builder.add_rotation(kind, targets, angle);
+        }
+    }
+
+    fn emit_runtime_euler(
+        &mut self,
+        theta: ClassicalExpr,
+        phi: ClassicalExpr,
+        lam: ClassicalExpr,
+        qubit: usize,
+    ) {
+        self.emit_runtime_rot(RotationKind::Phase, &[qubit], lam);
+        self.emit_runtime_rot(RotationKind::Ry, &[qubit], theta);
+        self.emit_runtime_rot(RotationKind::Phase, &[qubit], phi);
+    }
+
+    fn emit_runtime_crz(&mut self, theta: &ClassicalExpr, control: usize, target: usize) {
+        let half = expr_scale(theta.clone(), 0.5);
+        let neg_half = expr_scale(theta.clone(), -0.5);
+        self.emit_runtime_rot(RotationKind::Rz, &[target], half);
+        self.emit_runtime_rot(RotationKind::Rzz, &[control, target], neg_half);
+    }
+
+    fn emit_runtime_cu(
+        &mut self,
+        theta: &ClassicalExpr,
+        phi: &ClassicalExpr,
+        lam: &ClassicalExpr,
+        gamma: Option<&ClassicalExpr>,
+        control: usize,
+        target: usize,
+    ) {
+        let half_lam = expr_scale(lam.clone(), 0.5);
+        let half_phi = expr_scale(phi.clone(), 0.5);
+        let sum_half = expr_add(half_lam.clone(), half_phi.clone());
+        let on_control = match gamma {
+            Some(gamma) => expr_add(gamma.clone(), sum_half.clone()),
+            None => sum_half.clone(),
+        };
+        let on_target = expr_sub(half_lam, half_phi);
+        let neg_sum_half = expr_neg(sum_half);
+        let neg_half_theta = expr_scale(theta.clone(), -0.5);
+        let half_theta = expr_scale(theta.clone(), 0.5);
+        self.emit_runtime_rot(RotationKind::Phase, &[control], on_control);
+        self.emit_runtime_rot(RotationKind::Phase, &[target], on_target);
+        self.state().builder.add_gate(Gate::Cx, &[control, target]);
+        self.emit_runtime_euler(
+            neg_half_theta,
+            ClassicalExpr::from(0.0),
+            neg_sum_half,
+            target,
+        );
+        self.state().builder.add_gate(Gate::Cx, &[control, target]);
+        self.emit_runtime_euler(half_theta, phi.clone(), ClassicalExpr::from(0.0), target);
+    }
+
+    fn emit_runtime_gate(&mut self, name: &str, angles: &[ClassicalExpr], qubits: &[usize]) {
+        match name {
+            "rx" => {
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Rx, qubits, angles[0].clone());
+            }
+            "ry" => {
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Ry, qubits, angles[0].clone());
+            }
+            "rz" => {
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Rz, qubits, angles[0].clone());
+            }
+            "p" | "phase" | "phaseshift" | "u1" => {
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Phase, qubits, angles[0].clone());
+            }
+            "rzz" | "zz" => {
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Rzz, qubits, angles[0].clone());
+            }
+            "u2" => {
+                self.emit_runtime_euler(
+                    ClassicalExpr::from(std::f64::consts::FRAC_PI_2),
+                    angles[0].clone(),
+                    angles[1].clone(),
+                    qubits[0],
+                );
+            }
+            "u3" | "u" | "U" => {
+                self.emit_runtime_euler(
+                    angles[0].clone(),
+                    angles[1].clone(),
+                    angles[2].clone(),
+                    qubits[0],
+                );
+            }
+            "r" | "prx" => {
+                self.emit_runtime_rot(RotationKind::Rz, qubits, expr_neg(angles[1].clone()));
+                self.emit_runtime_rot(RotationKind::Rx, qubits, angles[0].clone());
+                self.emit_runtime_rot(RotationKind::Rz, qubits, angles[1].clone());
+            }
+            "rxx" | "xx" => {
+                let (q0, q1) = (qubits[0], qubits[1]);
+                self.state()
+                    .builder
+                    .add_gate(Gate::H, &[q0])
+                    .add_gate(Gate::H, &[q1]);
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Rzz, &[q0, q1], angles[0].clone());
+                self.state()
+                    .builder
+                    .add_gate(Gate::H, &[q0])
+                    .add_gate(Gate::H, &[q1]);
+            }
+            "ryy" | "yy" => {
+                let (q0, q1) = (qubits[0], qubits[1]);
+                self.state()
+                    .builder
+                    .add_gate(Gate::Sdg, &[q0])
+                    .add_gate(Gate::H, &[q0])
+                    .add_gate(Gate::Sdg, &[q1])
+                    .add_gate(Gate::H, &[q1]);
+                self.state()
+                    .builder
+                    .add_rotation(RotationKind::Rzz, &[q0, q1], angles[0].clone());
+                self.state()
+                    .builder
+                    .add_gate(Gate::H, &[q0])
+                    .add_gate(Gate::S, &[q0])
+                    .add_gate(Gate::H, &[q1])
+                    .add_gate(Gate::S, &[q1]);
+            }
+            "cp" | "cphase" | "cphaseshift" | "cu1" => {
+                let half = expr_scale(angles[0].clone(), 0.5);
+                let neg_half = expr_scale(angles[0].clone(), -0.5);
+                self.emit_runtime_rot(RotationKind::Phase, &qubits[..1], half.clone());
+                self.emit_runtime_rot(RotationKind::Rz, &qubits[1..], half);
+                self.emit_runtime_rot(RotationKind::Rzz, qubits, neg_half);
+            }
+            "crz" => {
+                self.emit_runtime_crz(&angles[0], qubits[0], qubits[1]);
+            }
+            "crx" => {
+                let (c, t) = (qubits[0], qubits[1]);
+                self.state().builder.add_gate(Gate::H, &[t]);
+                self.emit_runtime_crz(&angles[0], c, t);
+                self.state().builder.add_gate(Gate::H, &[t]);
+            }
+            "cry" => {
+                let (c, t) = (qubits[0], qubits[1]);
+                self.state()
+                    .builder
+                    .add_gate(Gate::Sdg, &[t])
+                    .add_gate(Gate::H, &[t]);
+                self.emit_runtime_crz(&angles[0], c, t);
+                self.state()
+                    .builder
+                    .add_gate(Gate::H, &[t])
+                    .add_gate(Gate::S, &[t]);
+            }
+            "cu" => {
+                self.emit_runtime_cu(
+                    &angles[0],
+                    &angles[1],
+                    &angles[2],
+                    Some(&angles[3]),
+                    qubits[0],
+                    qubits[1],
+                );
+            }
+            "cu3" => {
+                self.emit_runtime_cu(
+                    &angles[0], &angles[1], &angles[2], None, qubits[0], qubits[1],
+                );
+            }
+            _ => unreachable!("checked by runtime_gate_shape"),
+        }
     }
 
     // ---------------------------------------------------------- control flow

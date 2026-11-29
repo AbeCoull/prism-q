@@ -419,6 +419,8 @@ pub(crate) enum ForRange<'a> {
     },
     /// `{a, b, c}`.
     Set(Vec<Expr<'a>>),
+    /// A named array, array slice or classical bit register.
+    Iterable(Expr<'a>),
 }
 
 #[derive(Clone, Debug)]

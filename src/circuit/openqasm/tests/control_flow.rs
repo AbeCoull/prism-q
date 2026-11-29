@@ -819,3 +819,146 @@ fn end_in_a_def_call_stops_the_rest_of_its_statement() {
         "OPENQASM 3.0;\nqubit[4] q;\nx q[3];",
     );
 }
+
+#[test]
+fn for_loop_iterates_typed_float_angle_bool_and_bit_sets() {
+    for (looped, reference) in [
+        (
+            "qubit q; for float[64] t in {0.5, 1.0} { rx(t) q; }",
+            "qubit q; rx(0.5) q; rx(1.0) q;",
+        ),
+        (
+            "qubit q; for angle t in {-pi / 2, pi / 2} { rz(t) q; }",
+            "qubit q; rz(3 * pi / 2) q; rz(pi / 2) q;",
+        ),
+        (
+            "qubit q; for bool f in {true, false} { if (f) x q; }",
+            "qubit q; x q;",
+        ),
+        (
+            "qubit q; for bit b in {0, 1} { if (b) x q; }",
+            "qubit q; x q;",
+        ),
+    ] {
+        let src = format!("OPENQASM 3.0;\n{looped}");
+        let expected = parse(&format!("OPENQASM 3.0;\n{reference}")).unwrap();
+        let circuit = parse(&src).unwrap();
+        let program = parse_dynamic(&src).unwrap();
+        for actual in [&circuit, program.static_circuit().expect("static loop")] {
+            assert_eq!(
+                format!("{:?}", actual.instructions),
+                format!("{:?}", expected.instructions),
+                "{looped}"
+            );
+        }
+    }
+}
+
+#[test]
+fn for_loop_iterates_named_arrays_and_slices() {
+    for (looped, reference) in [
+        (
+            "qubit q; array[float[64], 2] a = {0.5, 1.0}; for float[64] t in a { rx(t) q; }",
+            "qubit q; rx(0.5) q; rx(1.0) q;",
+        ),
+        (
+            "qubit[3] q; array[int, 3] idx = {2, 0, 1}; for int k in idx { h q[k]; }",
+            "qubit[3] q; h q[2]; h q[0]; h q[1];",
+        ),
+        (
+            "qubit q; array[float[64], 2, 2] m = {{0.1, 0.2}, {0.3, 0.4}};\n\
+             for float[64] t in m[1] { ry(t) q; }",
+            "qubit q; ry(0.3) q; ry(0.4) q;",
+        ),
+        (
+            "qubit q; array[float[64], 3] a = {0.1, 0.2, 0.3};\n\
+             for float[64] t in a[0:1] { rz(t) q; }",
+            "qubit q; rz(0.1) q; rz(0.2) q;",
+        ),
+        (
+            "qubit q; array[float[64], 1] a = {0.25}; array[float[64], 1] b = {0.75};\n\
+             for float[64] t in a ++ b { rx(t) q; }",
+            "qubit q; rx(0.25) q; rx(0.75) q;",
+        ),
+    ] {
+        let src = format!("OPENQASM 3.0;\n{looped}");
+        let expected = parse(&format!("OPENQASM 3.0;\n{reference}")).unwrap();
+        let circuit = parse(&src).unwrap();
+        let program = parse_dynamic(&src).unwrap();
+        for actual in [&circuit, program.static_circuit().expect("static loop")] {
+            assert_eq!(
+                format!("{:?}", actual.instructions),
+                format!("{:?}", expected.instructions),
+                "{looped}"
+            );
+        }
+    }
+}
+
+#[test]
+fn for_loop_iterates_classical_bit_registers_and_aliases() {
+    for (looped, reference) in [
+        (
+            "qubit q; bit[2] c; for bit b in c { if (b) x q; }",
+            "qubit q; bit[2] c; if (c[0]) x q; if (c[1]) x q;",
+        ),
+        (
+            "qubit q; bit[2] c; for bit b in c { if (!b) z q; if (b == 1) x q; }",
+            "qubit q; bit[2] c; if (!c[0]) z q; if (c[0] == 1) x q; \
+             if (!c[1]) z q; if (c[1] == 1) x q;",
+        ),
+        (
+            "qubit q; bit[3] c; for bit b in c[1:2] { if (b) x q; }",
+            "qubit q; bit[3] c; if (c[1]) x q; if (c[2]) x q;",
+        ),
+        (
+            "qubit q; bit[3] c; let sub = c[{2, 0}]; for bit b in sub { if (b) x q; }",
+            "qubit q; bit[3] c; if (c[2]) x q; if (c[0]) x q;",
+        ),
+        (
+            "qubit q; bit[2] c; for bit c in c { if (c) x q; } if (c[1]) z q;",
+            "qubit q; bit[2] c; if (c[0]) x q; if (c[1]) x q; if (c[1]) z q;",
+        ),
+    ] {
+        let src = format!("OPENQASM 3.0;\n{looped}");
+        let expected = parse(&format!("OPENQASM 3.0;\n{reference}")).unwrap();
+        let circuit = parse(&src).unwrap();
+        let program = parse_dynamic(&src).unwrap();
+        for actual in [&circuit, program.static_circuit().expect("bit loop guard")] {
+            assert_eq!(
+                format!("{:?}", actual.instructions),
+                format!("{:?}", expected.instructions),
+                "{looped}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_for_loop_iterables_reject_with_clear_errors() {
+    let head = "OPENQASM 3.0;\nqubit q;\nbit[2] c;\n";
+    for (body, needle) in [
+        (
+            "array[float, 2, 2] m; for float t in m { rx(t) q; }",
+            "2-dimensional array",
+        ),
+        (
+            "for int i in q { h q; }",
+            "not an array or classical register",
+        ),
+        ("for bit[2] b in c { x q; }", "takes no width"),
+    ] {
+        match parse(&format!("{head}{body}")) {
+            Err(PrismError::Parse { message, .. }) => {
+                assert!(message.contains(needle), "`{body}`: {message}");
+            }
+            other => panic!("`{body}` should be a parse error, got {other:?}"),
+        }
+    }
+    match parse(&format!("{head}for int k in c {{ x q; }}")) {
+        Err(PrismError::UnsupportedConstruct { construct, .. }) => {
+            assert!(construct.contains("parse_dynamic"), "{construct}");
+        }
+        other => panic!("expected unsupported construct, got {other:?}"),
+    }
+}

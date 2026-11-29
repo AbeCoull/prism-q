@@ -185,6 +185,19 @@ pub enum UnaryOp {
     BitNot,
     /// Set bits of a non-negative integer, as OpenQASM `popcount` counts them.
     Popcount,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Exp,
+    Sqrt,
+    /// Natural logarithm (`log` / `ln`).
+    Ln,
+    Abs,
+    Floor,
+    Ceil,
 }
 
 /// Binary operators. Arithmetic on two integers stays integral, with `/`
@@ -466,6 +479,18 @@ impl ClassicalExpr {
                     UnaryOp::BitNot => Ok(ValueKind::Int),
                     UnaryOp::Popcount if kind == ValueKind::Float => Err(float_operand("popcount")),
                     UnaryOp::Popcount => Ok(ValueKind::Int),
+                    UnaryOp::Sin
+                    | UnaryOp::Cos
+                    | UnaryOp::Tan
+                    | UnaryOp::Asin
+                    | UnaryOp::Acos
+                    | UnaryOp::Atan
+                    | UnaryOp::Exp
+                    | UnaryOp::Sqrt
+                    | UnaryOp::Ln
+                    | UnaryOp::Abs
+                    | UnaryOp::Floor
+                    | UnaryOp::Ceil => Ok(ValueKind::Float),
                 }
             }
             ClassicalExpr::Binary { op, lhs, rhs } => {
@@ -638,6 +663,18 @@ pub(crate) fn unary(op: UnaryOp, value: ClassicalValue) -> Result<ClassicalValue
                 })?;
             ClassicalValue::Int(i128::from(value.count_ones()))
         }
+        (UnaryOp::Sin, value) => ClassicalValue::Float(value.to_float().sin()),
+        (UnaryOp::Cos, value) => ClassicalValue::Float(value.to_float().cos()),
+        (UnaryOp::Tan, value) => ClassicalValue::Float(value.to_float().tan()),
+        (UnaryOp::Asin, value) => ClassicalValue::Float(value.to_float().asin()),
+        (UnaryOp::Acos, value) => ClassicalValue::Float(value.to_float().acos()),
+        (UnaryOp::Atan, value) => ClassicalValue::Float(value.to_float().atan()),
+        (UnaryOp::Exp, value) => ClassicalValue::Float(value.to_float().exp()),
+        (UnaryOp::Sqrt, value) => ClassicalValue::Float(value.to_float().sqrt()),
+        (UnaryOp::Ln, value) => ClassicalValue::Float(value.to_float().ln()),
+        (UnaryOp::Abs, value) => ClassicalValue::Float(value.to_float().abs()),
+        (UnaryOp::Floor, value) => ClassicalValue::Float(value.to_float().floor()),
+        (UnaryOp::Ceil, value) => ClassicalValue::Float(value.to_float().ceil()),
     })
 }
 

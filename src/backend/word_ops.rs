@@ -194,6 +194,10 @@ pub(crate) fn avx512_test_host() -> bool {
     detected
 }
 
+#[cfg(any(kani, test))]
+#[path = "word_ops_proofs.rs"]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;

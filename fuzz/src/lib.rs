@@ -1,6 +1,14 @@
 //! Input decoders and checks shared by the fuzz targets and the replay test in
 //! `tests/integration/fuzz_replay.rs`, which includes this file by path.
 
+#[path = "oracles.rs"]
+pub mod oracles;
+#[path = "qec.rs"]
+pub mod qec;
+
+pub use oracles::{check_gradient, check_wide_simulate};
+pub use qec::{check_qec_builder, check_qec_text, check_qec_tokens};
+
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use num_complex::Complex64;
@@ -1989,6 +1997,14 @@ fn check_batch_oracle(
 }
 
 /// Decode and check one fuzzer input.
+///
+/// Header bytes `0xF0..=0xF7` route to the wide cheap class (60 to 70 qubits) and
+/// `0xF8..=0xFF` route to the parametric gradient oracle; all earlier Stage 1 and Stage 2
+/// encodings are preserved unchanged.
 pub fn check_simulate(data: &[u8]) {
-    check_simulate_case(&simulate_case_from_bytes(data));
+    match data.first().copied() {
+        Some(tag) if (tag & 0xF8) == 0xF0 => oracles::check_wide_simulate(&data[1..]),
+        Some(tag) if (tag & 0xF8) == 0xF8 => oracles::check_gradient(&data[1..]),
+        _ => check_simulate_case(&simulate_case_from_bytes(data)),
+    }
 }

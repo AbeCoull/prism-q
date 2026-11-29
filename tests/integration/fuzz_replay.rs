@@ -7,8 +7,9 @@ mod fuzz_checks;
 use std::path::Path;
 
 use fuzz_checks::{
-    FuzzQuery, check_fusion, check_parse, check_parse_bytes, check_parse_tokens, check_simulate,
-    check_simulate_case, simulate_case_from_bytes,
+    FuzzQuery, check_fusion, check_gradient, check_parse, check_parse_bytes, check_parse_tokens,
+    check_qec_builder, check_qec_text, check_qec_tokens, check_simulate, check_simulate_case,
+    check_wide_simulate, simulate_case_from_bytes,
 };
 use prism_q::simulate;
 
@@ -177,5 +178,68 @@ fn distributed_serial_simulate_cases_match_the_reference() {
             context: DistributedContext::serial(),
         };
         check_simulate_case(&case);
+    }
+}
+
+#[test]
+fn seeded_qec_text_and_builder_never_panic() {
+    let corpus = seeds("qec_text");
+    assert!(
+        corpus.len() >= 5,
+        "qec_text seed corpus holds {} files",
+        corpus.len()
+    );
+    for seed in &corpus {
+        check_qec_text(seed);
+        for cut in (0..seed.len()).step_by(7) {
+            check_qec_text(&seed[..cut]);
+        }
+    }
+    let mut rng = SplitMix(42);
+    for _ in 0..160 {
+        let len = rng.below(64);
+        check_qec_tokens(&rng.bytes(len));
+    }
+    for _ in 0..120 {
+        let len = 8 + rng.below(96);
+        check_qec_builder(&rng.bytes(len));
+    }
+    for _ in 0..120 {
+        let len = rng.below(80);
+        check_qec_text(&rng.bytes(len));
+    }
+}
+
+#[test]
+fn seeded_wide_simulate_cases_stay_in_bounds_and_match_plan() {
+    let mut rng = SplitMix(42);
+    for _ in 0..160 {
+        let len = 16 + rng.below(96);
+        let bytes = rng.bytes(len);
+        check_wide_simulate(&bytes);
+    }
+    // Exercise routing through the simulate target header too.
+    for _ in 0..24 {
+        let len = 16 + rng.below(80);
+        let mut bytes = rng.bytes(len);
+        bytes[0] = 0xF0 | (bytes[0] & 0x07);
+        check_simulate(&bytes);
+    }
+}
+
+#[test]
+fn seeded_gradient_cases_match_shift_and_finite_differences() {
+    let mut rng = SplitMix(42);
+    for _ in 0..160 {
+        let len = 24 + rng.below(96);
+        let bytes = rng.bytes(len);
+        check_gradient(&bytes);
+    }
+    // Exercise routing through the simulate target header too.
+    for _ in 0..24 {
+        let len = 24 + rng.below(80);
+        let mut bytes = rng.bytes(len);
+        bytes[0] = 0xF8 | (bytes[0] & 0x07);
+        check_simulate(&bytes);
     }
 }

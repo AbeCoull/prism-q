@@ -34,6 +34,8 @@ jobs:
             flags: ''
           - target: simulate
             flags: ''
+          - target: qec_text
+            flags: ''
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly

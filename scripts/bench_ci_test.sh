@@ -2,14 +2,16 @@
 # Verify the FAIL confirmation in scripts/bench_ci.sh against a stub bench_ab.sh.
 #
 # Each case copies bench_ci.sh into a scratch tree beside a stub that writes a
-# canned report and exit status for the first and the confirming run, then
-# checks the gate's exit status. A first FAIL may clear only on a valid second
-# result: a PASS, or a FAIL on disjoint rows. RERUN, NO DATA, host-busy and a
-# missing report leave it standing. A FAIL report carries a second verdict line
-# below the first, as a report with a follow-up section does, so the gate must
-# read the first. The stub exits 99 unless the gate passes --no-confirm. A
-# regression on a `report` row alone passes without a second run, and each case
-# checks the outcome file the CI verdict job reads.
+# canned report and exit status for the first and the second run, then checks
+# the gate's exit status. A first FAIL may clear only on a valid second result:
+# a PASS, or a FAIL on disjoint rows. RERUN, NO DATA, host-busy and a missing
+# report leave it standing. A first RERUN (exit 3) runs the set once more and
+# passes on PASS, CONTROL, or a FAIL touching only report rows; any other retry
+# outcome stays invalid. A FAIL report carries a second verdict line below the
+# first, as a report with a follow-up section does, so the gate must read the
+# first. The stub exits 99 unless the gate passes --no-confirm. A regression on
+# a `report` row alone passes without a second run, and each case checks the
+# outcome file the CI verdict job reads.
 #
 # Usage: scripts/bench_ci_test.sh
 
@@ -84,7 +86,12 @@ STUB
 echo "=== bench_ci FAIL confirmation ==="
 
 check first-pass                     0/pass            0/none            0 1 pass
-check first-rerun-blocks             3/rerun           0/none            1 1 invalid
+check first-rerun-retry-passes       3/rerun           0/pass            0 2 pass
+check first-rerun-retry-control      3/rerun           0/control         0 2 pass
+check first-rerun-retry-report-row   3/rerun           1/fail:r/1        0 2 pass
+check first-rerun-retry-rerun        3/rerun           3/rerun           1 2 invalid
+check first-rerun-retry-fail         3/rerun           1/fail:a/1        1 2 invalid
+check first-rerun-retry-no-report    3/rerun           0/none            1 2 invalid
 check first-host-busy-blocks         2/none            0/none            1 1 invalid
 check first-smoke-test-blocks        4/none            0/none            1 1 invalid
 check first-report-row-passes        1/fail:r/1        0/none            0 1 pass

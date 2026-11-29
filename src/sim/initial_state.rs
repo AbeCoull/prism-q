@@ -44,7 +44,7 @@ pub(super) fn check_initial_state_len(state: StartState<'_>, num_qubits: usize) 
 
 /// Check `kind` and the width of `state` against `circuit`, then plan the backend that
 /// loads it.
-fn start_state_plan(
+pub(super) fn start_state_plan(
     kind: &BackendKind,
     circuit: &Circuit,
     state: StartState<'_>,

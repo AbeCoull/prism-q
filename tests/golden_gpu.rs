@@ -5186,6 +5186,68 @@ fn stabilizer_gpu_native_overlap_and_init_from_tableau_at_500_qubits() {
 }
 
 #[test]
+fn stabilizer_gpu_import_resumes_cpu_tableau_500q() {
+    use prism_q::backend::stabilizer::StabilizerBackend;
+    use prism_q::{Circuit, Placement, circuits};
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    let Some(f) = Fixture::try_new() else { return };
+    let n = 500;
+    let num_measure = 200;
+    let gates = circuits::clifford_random_pairs(n, 6, common::SEED).instructions;
+    let mid = gates.len() / 2;
+    let mut rng = ChaCha8Rng::seed_from_u64(common::SEED);
+
+    let mut first = Circuit::new(n, 0);
+    first.instructions = gates[..mid].to_vec();
+
+    let mut second = Circuit::new(n, num_measure);
+    let per = (gates.len() - mid) / num_measure;
+    let mut bit = 0;
+    for (i, inst) in gates[mid..].iter().enumerate() {
+        second.instructions.push(inst.clone());
+        if i % per == per - 1 && bit < num_measure {
+            second.add_measure(rng.random_range(0..n), bit);
+            bit += 1;
+        }
+    }
+    assert_eq!(bit, num_measure);
+
+    let mut full = Circuit::new(n, num_measure);
+    full.instructions = first
+        .instructions
+        .iter()
+        .chain(&second.instructions)
+        .cloned()
+        .collect();
+
+    let mut reference = StabilizerBackend::new(common::SEED);
+    reference.init(n, num_measure).unwrap();
+    reference.apply_instructions(&full.instructions).unwrap();
+    let expected = reference.classical_results().to_vec();
+    assert!(
+        expected.iter().any(|&b| b) && expected.iter().any(|&b| !b),
+        "reference outcomes should contain both 0 and 1"
+    );
+
+    let mut cpu_prep = StabilizerBackend::new(common::SEED);
+    cpu_prep.init(n, 0).unwrap();
+    cpu_prep.apply_instructions(&first.instructions).unwrap();
+    let (words, phases) = cpu_prep.export_tableau().unwrap();
+
+    let mut gpu_resumed = StabilizerBackend::new(common::SEED).with_gpu(f.ctx.clone());
+    gpu_resumed
+        .init_from_tableau(n, words, phases, num_measure)
+        .unwrap();
+    assert_eq!(gpu_resumed.placement(), Placement::Device);
+    gpu_resumed
+        .apply_instructions(&second.instructions)
+        .unwrap();
+    assert_eq!(gpu_resumed.classical_results(), expected.as_slice());
+}
+
+#[test]
 fn statevector_gpu_sampled_noisy_expectations_match_cpu_and_density_matrix() {
     use prism_q::{
         BackendKind, Circuit, GateFilter, NoiseBuilder, NoiseChannel, PauliTerm, Placement,

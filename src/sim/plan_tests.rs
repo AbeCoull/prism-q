@@ -306,3 +306,27 @@ fn mps_density_save_plan_checks_static_chi_one_lower_bound() {
         Some(PrismError::ResourceLimit(_))
     ));
 }
+
+#[cfg(feature = "gpu")]
+#[test]
+fn statevector_gpu_run_plan_enforces_probability_cap_on_device() {
+    let n = crate::gpu::min_qubits().max(3);
+    let circuit = ghz(n, 0);
+    let limits = Limits::new().max_probability_qubits(2);
+    let plan = simulate(&circuit)
+        .backend(BackendKind::StatevectorGpu {
+            context: crate::gpu::GpuContext::stub_for_tests(),
+        })
+        .limits(limits)
+        .plan(Query::Run)
+        .unwrap();
+    assert_eq!(plan.placement, Placement::Device);
+    match plan.would_fail {
+        Some(PrismError::ResourceLimit(data)) => {
+            assert_eq!(data.knob, Some(crate::limits::LimitKnob::ProbabilityQubits));
+            assert_eq!(data.required, n as u128);
+            assert_eq!(data.limit, 2);
+        }
+        other => panic!("expected ProbabilityQubits ResourceLimit, got {other:?}"),
+    }
+}

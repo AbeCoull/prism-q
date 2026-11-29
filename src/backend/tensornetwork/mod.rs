@@ -128,10 +128,10 @@ mod tensor;
 use expectation::{
     GateTensorOp, append_gate_tensor, for_each_gate_tensor, observable_axes, pauli_tensor,
 };
-use plan::{TensorMeta, greedy_contract, plan_pairs};
+use plan::greedy_contract;
 use slice::{
     CachedPlan, ContractionLimits, contract_cached, contract_cached_with_frontier,
-    doubled_metadata_fingerprint, last_discarded, try_contract_frontier,
+    doubled_metadata_fingerprint, last_discarded, preflight_peak, try_contract_frontier,
 };
 use tensor::{Tensor, contract, transpose};
 
@@ -375,10 +375,13 @@ impl TensorNetworkBackend {
         }
 
         let network = self.double_for_partial_trace(&[0]);
-        let slots: Vec<TensorMeta> = network.iter().map(TensorMeta::of).collect();
-        let plan =
-            plan_pairs(slots, None, usize::MAX, usize::MAX).expect("unbounded pass completes");
-        let probe_len = plan.peak.min(self.contraction_limits().peak_cap);
+        let probe_len = preflight_peak(
+            &network,
+            plans.as_deref_mut().map(|slots| &mut slots[0]),
+            self.contraction_limits(),
+            self.name(),
+            "native sampling",
+        )?;
         let mut probe: Vec<Complex64> = Vec::new();
         reserve_dense_output(&mut probe, probe_len, self.name(), "native sampling")?;
         drop(probe);

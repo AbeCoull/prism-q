@@ -362,6 +362,11 @@ fn plan_names_the_save_that_the_backend_cannot_read() {
             prism_q::Limits::new(),
         ),
         (
+            BackendKind::Mpo { max_bond_dim: 8 },
+            SaveSpec::StateVector,
+            prism_q::Limits::new(),
+        ),
+        (
             BackendKind::TensorNetwork,
             SaveSpec::Probabilities,
             prism_q::Limits::new().max_export_qubits(1),

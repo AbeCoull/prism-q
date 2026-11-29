@@ -339,7 +339,7 @@ fn check_run_saves(
     for (spec, label) in circuit.save_points() {
         let backend = format!("{:?}", plan.backend);
         let result = match spec {
-            SaveSpec::StateVector if plan.backend == DensityMatrix => {
+            SaveSpec::StateVector if matches!(plan.backend, DensityMatrix | Mpo) => {
                 Err(PrismError::BackendUnsupported {
                     backend,
                     operation: "statevector export".into(),
@@ -639,22 +639,21 @@ pub(super) fn inspect<S>(
         };
         reject_readout_at(circuit, model, terminal)?;
         require_exact_mixture(kind, terminal)?;
+        if matches!(query, Query::Entropy(_)) {
+            return Err(PrismError::BackendUnsupported {
+                backend: "density_matrix".into(),
+                operation: "Schmidt values of a mixed state".into(),
+            });
+        }
         noise::validate_mixture_inputs(circuit, Some(model), request.initial_state)?;
         let backend = plan_for_family(kind, Family::DensityMatrix, n, limits);
-        match query {
-            Query::ReducedDensityMatrix(qubits) => check_diagnostic_width(
+        if let Query::ReducedDensityMatrix(qubits) = query {
+            check_diagnostic_width(
                 "density_matrix",
                 Diagnostic::ReducedDensityMatrix,
                 qubits.len(),
                 limits,
-            )?,
-            Query::Entropy(_) => {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "density_matrix".into(),
-                    operation: "entanglement entropy".into(),
-                });
-            }
-            _ => {}
+            )?;
         }
         let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::ExactMixture);
         check_diagnostic_plan_caps(&mut plan, &backend, query, n, limits);

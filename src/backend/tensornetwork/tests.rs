@@ -2,12 +2,12 @@ use std::cmp::Reverse;
 
 use super::expectation::{FUSED_PLAN_TOTAL, ScalarExpectationNetwork};
 use super::plan::{
-    PLANNER_CALLS, RESTART_PEAK_THRESHOLD, contract_meta, contraction_result_size,
-    plan_with_restarts,
+    PLANNER_CALLS, RESTART_PEAK_THRESHOLD, TensorMeta, contract_meta, contraction_result_size,
+    plan_pairs, plan_with_restarts,
 };
 use super::slice::{
     SLICE_SEARCHES, cached_plan, choose_slices, contract_slices, contract_within, kept_rank,
-    pin_axes, replay_plan, split_bond,
+    pin_axes, preflight_peak, replay_plan, split_bond,
 };
 use super::*;
 use crate::backend::Backend;
@@ -1715,4 +1715,82 @@ fn test_sample_native_restores_is_unitary_across_shots() {
     let _ = tn.sample_native(4, 42).unwrap();
     assert_eq!(planner_calls() - before, n);
     assert!(tn.is_unitary.iter().all(|&u| u));
+}
+
+#[test]
+fn test_sample_sweep_preflight_respects_cap_slices_and_tolerance() {
+    let n = 6;
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, 4, 42);
+
+    // Find the unsliced peak of qubit 0's marginal and pick a cap strictly below it.
+    let base = loaded_backend(&circuit);
+    let network = base.double_for_partial_trace(&[0]);
+    let unsliced_peak = plan_with_restarts(&network).peak;
+    let cap_qubits = (unsliced_peak.ilog2() as usize) - 1;
+    assert!(
+        unsliced_peak > (1 << cap_qubits),
+        "unsliced peak {unsliced_peak}"
+    );
+
+    // 1. Exact with enough slice budget: preflight computes the sliced peak (<= cap).
+    let sliced_limits = ResolvedLimits::resolve(Some(
+        &crate::Limits::new()
+            .max_tn_peak_qubits(cap_qubits)
+            .max_tn_slices(1024),
+    ));
+    let mut sliced_tn = TensorNetworkBackend::with_limits(42, None, &sliced_limits);
+    sliced_tn.init(n, 0).unwrap();
+    for inst in &circuit.instructions {
+        sliced_tn.apply(inst).unwrap();
+    }
+    let mut slot = None;
+    let sliced_probe = preflight_peak(
+        &network,
+        Some(&mut slot),
+        sliced_tn.contraction_limits(),
+        sliced_tn.name(),
+        "native sampling",
+    )
+    .expect("sliceable marginal passes preflight");
+    assert!(sliced_probe <= sliced_limits.tn_peak_elements());
+    assert!(sliced_probe < unsliced_peak);
+    assert!(sliced_tn.sample_native(2, 42).is_ok());
+
+    // 2. Exact with slice budget 1 (cannot slice): preflight fails with ResourceLimit.
+    let unsliced_limits = ResolvedLimits::resolve(Some(
+        &crate::Limits::new()
+            .max_tn_peak_qubits(cap_qubits)
+            .max_tn_slices(1),
+    ));
+    let mut unsliced_tn = TensorNetworkBackend::with_limits(42, None, &unsliced_limits);
+    unsliced_tn.init(n, 0).unwrap();
+    for inst in &circuit.instructions {
+        unsliced_tn.apply(inst).unwrap();
+    }
+    let err = unsliced_tn.sample_native(2, 42).unwrap_err();
+    match err {
+        crate::error::PrismError::ResourceLimit(data) => {
+            assert_eq!(data.knob, Some(crate::limits::LimitKnob::TnPeakQubits));
+            assert!(data.operation.contains("native sampling"));
+        }
+        other => panic!("expected TnPeakQubits ResourceLimit, got {other:?}"),
+    }
+
+    // 3. Bounded with tolerance and slice budget 1: preflight respects tolerance and
+    // caps the reservation at peak_cap rather than rejecting on slice budget.
+    let mut bounded_tn = TensorNetworkBackend::with_limits(42, Some(0.5), &unsliced_limits);
+    bounded_tn.init(n, 0).unwrap();
+    for inst in &circuit.instructions {
+        bounded_tn.apply(inst).unwrap();
+    }
+    let bounded_probe = preflight_peak(
+        &network,
+        None,
+        bounded_tn.contraction_limits(),
+        bounded_tn.name(),
+        "native sampling",
+    )
+    .expect("bounded contraction passes preflight");
+    assert_eq!(bounded_probe, unsliced_limits.tn_peak_elements());
+    bounded_tn.sample_native(2, 42).unwrap();
 }

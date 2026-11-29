@@ -36,6 +36,8 @@ pub enum ResolvedBackend {
     FactoredStabilizer,
     Sparse,
     Mps,
+    /// Matrix Product Operator mixed-state engine.
+    Mpo,
     Factored,
     TensorNetwork,
     Statevector,

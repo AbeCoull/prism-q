@@ -13,7 +13,9 @@ use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::sim::compiled::{PauliVec, flip_bit, get_bit};
-use crate::sim::noise::{NoiseChannel, NoiseModel, thermal_relaxation_rates};
+use crate::sim::noise::{
+    AnalyticalPauliChannel, NoiseChannel, NoiseModel, analytical_pauli_channel,
+};
 
 const PTM_EPS_SQ: f64 = 1e-30;
 
@@ -195,64 +197,21 @@ fn build_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction {
 /// The backward action of `channel`, or `None` for a channel with no
 /// Pauli-basis form.
 fn channel_action(channel: &NoiseChannel) -> Option<ChannelAction> {
-    let damping = |gamma: f64| {
-        let keep = (1.0 - gamma).max(0.0);
-        ChannelAction::Local {
-            lambda: [keep.sqrt(), keep.sqrt(), keep],
-            z_to_identity: gamma,
-        }
-    };
+    if let Some(form) = analytical_pauli_channel(channel) {
+        return Some(match form {
+            AnalyticalPauliChannel::Local1q { lambda, z_shift } => ChannelAction::Local {
+                lambda,
+                z_to_identity: z_shift,
+            },
+            AnalyticalPauliChannel::Depolarizing2q { lambda } => {
+                ChannelAction::Depolarizing2q { lambda }
+            }
+        });
+    }
     match channel {
-        NoiseChannel::Pauli { px, py, pz } => {
-            let pi = 1.0 - px - py - pz;
-            Some(ChannelAction::Local {
-                lambda: [pi + px - py - pz, pi + py - px - pz, pi + pz - px - py],
-                z_to_identity: 0.0,
-            })
-        }
-        NoiseChannel::Depolarizing { p } => {
-            let lambda = 1.0 - 4.0 * p / 3.0;
-            Some(ChannelAction::Local {
-                lambda: [lambda; 3],
-                z_to_identity: 0.0,
-            })
-        }
-        NoiseChannel::PhaseDamping { gamma } => {
-            let keep = (1.0 - gamma).max(0.0).sqrt();
-            Some(ChannelAction::Local {
-                lambda: [keep, keep, 1.0],
-                z_to_identity: 0.0,
-            })
-        }
-        NoiseChannel::AmplitudeDamping { gamma } => Some(damping(*gamma)),
-        NoiseChannel::ThermalRelaxation {
-            t1,
-            t2,
-            gate_time,
-            excited_population,
-        } => {
-            let (gad, gpd) = thermal_relaxation_rates(*t1, *t2, *gate_time);
-            let dephase = (1.0 - gpd).max(0.0).sqrt();
-            let ChannelAction::Local { lambda, .. } = damping(gad) else {
-                unreachable!("amplitude damping is a local action")
-            };
-            Some(ChannelAction::Local {
-                lambda: [lambda[0] * dephase, lambda[1] * dephase, lambda[2]],
-                // The identity the `Z` letter picks up is the steady-state
-                // polarization, `1 - 2 * excited`, so it vanishes at the
-                // maximally mixed steady state and inverts above it.
-                z_to_identity: gad * (1.0 - 2.0 * *excited_population),
-            })
-        }
-        NoiseChannel::TwoQubitDepolarizing { p } => Some(ChannelAction::Depolarizing2q {
-            lambda: 1.0 - 16.0 * p / 15.0,
-        }),
         NoiseChannel::Custom { kraus } => Some(build_ptm_1q(kraus)),
         NoiseChannel::Kraus2q { kraus } => Some(build_ptm_2q(kraus)),
-        NoiseChannel::Leakage { .. }
-        | NoiseChannel::Seepage { .. }
-        | NoiseChannel::LeakageTransport { .. }
-        | NoiseChannel::QuasiStatic { .. } => None,
+        _ => None,
     }
 }
 

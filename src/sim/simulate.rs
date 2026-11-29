@@ -222,6 +222,21 @@ impl<'c> Simulate<'c, Seeded> {
         }
         if let Some(noise_model) = self.noise_model {
             self.reject_saves("a noisy run")?;
+            if let BackendKind::Mpo { max_bond_dim } = self.kind {
+                reject_mpo_initial_state(self.initial_state)?;
+                reject_readout_at(self.circuit, noise_model, "a single run")?;
+                let mpo = evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
+                let probabilities = Probabilities::Dense(mpo.probabilities()?);
+                let classical_bits =
+                    sample_exact_noisy_shots(&probabilities, self.circuit, noise_model, 1, seed)
+                        .swap_remove(0);
+                return Ok(RunOutcome {
+                    classical_bits,
+                    probabilities: Some(probabilities),
+                    metadata: mpo_metadata(&mpo),
+                    saves: Vec::new(),
+                });
+            }
             require_exact_mixture(&self.kind, "a single run")?;
             reject_readout_at(self.circuit, noise_model, "a single run")?;
             let probabilities = exact_noisy_probabilities(
@@ -354,6 +369,20 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         if let Some(noise_model) = self.noise_model {
+            if let BackendKind::Mpo { max_bond_dim } = self.kind {
+                if self.require_exact {
+                    self.reject_planned_approximation(Query::Marginals)?;
+                }
+                reject_mpo_initial_state(self.initial_state)?;
+                reject_readout_at(self.circuit, noise_model, "marginals")?;
+                let mpo = evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
+                let metadata = mpo_metadata(&mpo);
+                ensure_exact_result(self.require_exact, &metadata)?;
+                return Ok(MarginalsResult {
+                    marginals: mpo.marginals(),
+                    metadata,
+                });
+            }
             require_exact_mixture(&self.kind, "marginals")?;
             reject_readout_at(self.circuit, noise_model, "marginals")?;
             let probs = exact_noisy_probabilities(
@@ -436,6 +465,24 @@ impl<'c> Simulate<'c, Seeded> {
                 epsilon,
                 max_terms,
             );
+        }
+        if let BackendKind::Mpo { max_bond_dim } = self.kind
+            && self.noise_model.is_some()
+        {
+            if self.require_exact {
+                reject_approximate_route(&self.kind, self.circuit, limits)?;
+            }
+            reject_mpo_initial_state(self.initial_state)?;
+            let result = mpo_expectations(
+                self.circuit,
+                self.noise_model,
+                observables,
+                max_bond_dim,
+                seed,
+                limits,
+            )?;
+            ensure_exact_result(self.require_exact, &result.metadata)?;
+            return Ok(result);
         }
         if evolves_resets_as_channels(&self.kind, self.circuit) {
             let result = reset_channel_expectations(
@@ -663,6 +710,24 @@ impl<'c> Simulate<'c, Seeded> {
                 epsilon,
                 max_terms,
             );
+        }
+        if let BackendKind::Mpo { max_bond_dim } = self.kind
+            && self.noise_model.is_some()
+        {
+            if self.require_exact {
+                reject_approximate_route(&self.kind, self.circuit, limits)?;
+            }
+            reject_mpo_initial_state(self.initial_state)?;
+            let result = mpo_observable(
+                self.circuit,
+                self.noise_model,
+                observable,
+                max_bond_dim,
+                seed,
+                limits,
+            )?;
+            ensure_exact_result(self.require_exact, &result.metadata)?;
+            return Ok(result);
         }
         if evolves_resets_as_channels(&self.kind, self.circuit) {
             let result = reset_channel_expectations(
@@ -894,6 +959,19 @@ impl<'c> Simulate<'c, Seeded> {
         if let Some(noise_model) = self.noise_model {
             noise_model.validate_for(self.circuit)?;
             reject_readout_at(self.circuit, noise_model, terminal)?;
+            if let BackendKind::Mpo { max_bond_dim } = self.kind {
+                reject_mpo_initial_state(self.initial_state)?;
+                let mut mpo =
+                    evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
+                let data = mpo.reduced_density_matrix(qubits)?;
+                let metadata = mpo_metadata(&mpo);
+                ensure_exact_result(self.require_exact, &metadata)?;
+                return Ok(ReducedDensityMatrix {
+                    qubits: qubits.to_vec(),
+                    data,
+                    metadata,
+                });
+            }
             require_exact_mixture(&self.kind, terminal)?;
             let mut mixture = noise::evolve_density_matrix(
                 &self.kind,
@@ -962,6 +1040,12 @@ impl<'c> Simulate<'c, Seeded> {
         if let Some(noise_model) = self.noise_model {
             noise_model.validate_for(self.circuit)?;
             reject_readout_at(self.circuit, noise_model, terminal)?;
+            if matches!(self.kind, BackendKind::Mpo { .. }) {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "mpo".into(),
+                    operation: "Schmidt values of a mixed state".into(),
+                });
+            }
             require_exact_mixture(&self.kind, terminal)?;
             return Err(PrismError::BackendUnsupported {
                 backend: "density_matrix".into(),

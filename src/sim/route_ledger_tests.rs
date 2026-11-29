@@ -99,6 +99,7 @@ const LEDGER: &[Entry] = &[
     here("run", "ResolvedBackend::Factored", Sv, "run_direct_families_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Sparse", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Mps", Sv, "run_explicit_backends_match_the_unfused_statevector"),
+    here("run", "ResolvedBackend::Mpo", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::TensorNetwork", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::DensityMatrix", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ProbabilityRoute::Decomposed", Sv, "run_decomposed_matches_the_unfused_statevector"),
@@ -300,6 +301,7 @@ route_keys!(resolved_key, resolved_keys, ResolvedBackend, {
     ResolvedBackend::FactoredStabilizer => "ResolvedBackend::FactoredStabilizer",
     ResolvedBackend::Sparse => "ResolvedBackend::Sparse",
     ResolvedBackend::Mps => "ResolvedBackend::Mps",
+    ResolvedBackend::Mpo => "ResolvedBackend::Mpo",
     ResolvedBackend::Factored => "ResolvedBackend::Factored",
     ResolvedBackend::TensorNetwork => "ResolvedBackend::TensorNetwork",
     ResolvedBackend::Statevector => "ResolvedBackend::Statevector",
@@ -699,6 +701,7 @@ fn run_explicit_backends_match_the_unfused_statevector() {
     let kinds = [
         (BackendKind::Sparse, ResolvedBackend::Sparse),
         (BackendKind::Mps { max_bond_dim: 64 }, ResolvedBackend::Mps),
+        (BackendKind::Mpo { max_bond_dim: 64 }, ResolvedBackend::Mpo),
         (BackendKind::TensorNetwork, ResolvedBackend::TensorNetwork),
         (
             BackendKind::TensorNetworkBounded { tolerance: 1e-12 },

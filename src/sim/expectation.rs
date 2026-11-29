@@ -94,6 +94,102 @@ pub(super) fn pauli_path_metadata(total_discarded: f64) -> RunMetadata {
     metadata.with_reason(RouteRule::ExplicitBackend)
 }
 
+pub(super) fn reject_mpo_initial_state(state: Option<StartState<'_>>) -> Result<()> {
+    match state {
+        Some(_) => Err(PrismError::IncompatibleBackend {
+            backend: "Mpo".into(),
+            reason: "MPO evolution starts from |0...0><0...0| and does not accept a start state"
+                .into(),
+        }),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn evolve_mpo(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    max_bond_dim: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<crate::backend::mpo::MpoBackend> {
+    let mut mpo = crate::backend::mpo::MpoBackend::with_limits(seed, max_bond_dim, limits);
+    mpo.evolve_with_noise(circuit, noise)?;
+    Ok(mpo)
+}
+
+pub(super) fn mpo_metadata(mpo: &crate::backend::mpo::MpoBackend) -> RunMetadata {
+    backend_metadata(mpo).with_reason(RouteRule::ExplicitBackend)
+}
+
+pub(super) fn mpo_expectations(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    observables: &[Vec<PauliTerm>],
+    max_bond_dim: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ExpectationResult> {
+    let mpo = evolve_mpo(circuit, noise, max_bond_dim, seed, limits)?;
+    let values = mpo.pauli_expectations(observables)?;
+    Ok(analytic_expectations(values, mpo_metadata(&mpo)))
+}
+
+pub(super) fn mpo_observable(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    observable: &PauliObservable,
+    max_bond_dim: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ObservableExpectation> {
+    let result = mpo_expectations(
+        circuit,
+        noise,
+        &observable_vecs(observable),
+        max_bond_dim,
+        seed,
+        limits,
+    )?;
+    Ok(weighted_observable_result(
+        observable,
+        &result.values,
+        None,
+        result.metadata,
+    ))
+}
+
+pub(super) fn mpo_shots_noisy(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    max_bond_dim: usize,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotsResult> {
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut mpo = evolve_mpo(circuit, Some(noise), max_bond_dim, seed, limits)?;
+    let metadata = mpo_metadata(&mpo);
+    let basis = mpo.sample_basis_states(num_shots, seed)?;
+    let readout = trajectory::written_readout(circuit, &noise.readout);
+    let has_readout = readout.iter().any(Option::is_some);
+    let mut ro_rng = ChaCha8Rng::seed_from_u64(seed);
+    ro_rng.set_stream(1);
+
+    let mut shots = shots_from_basis_samples(
+        &basis,
+        &circuit.measurement_map(),
+        circuit.num_classical_bits,
+    );
+    if has_readout {
+        for bits in &mut shots {
+            trajectory::apply_readout_errors(bits, &readout, &mut ro_rng);
+        }
+    }
+    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
+}
+
 /// Expectation values on the evolved density matrix of a circuit with resets,
 /// with the provenance the same circuit without its resets reports: the exact
 /// mixture's with noise, otherwise the start state's or the explicit backend's.

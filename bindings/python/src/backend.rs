@@ -78,6 +78,14 @@ impl PyBackendKind {
         Self(BackendKind::Mps { max_bond_dim })
     }
 
+    /// Matrix Product Operator mixed-state simulation with bounded operator
+    /// bond dimension. Never selected by `auto()`.
+    #[staticmethod]
+    #[pyo3(signature = (max_bond_dim = 64))]
+    fn mpo(max_bond_dim: usize) -> Self {
+        Self(BackendKind::Mpo { max_bond_dim })
+    }
+
     #[staticmethod]
     #[pyo3(signature = (num_samples = 1000))]
     fn stochastic_pauli(num_samples: usize) -> Self {

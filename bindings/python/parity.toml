@@ -272,6 +272,7 @@ exclude = [
 "BackendKind::DeterministicPauli" = "BackendKind.deterministic_pauli"
 "BackendKind::Factored" = "BackendKind.factored"
 "BackendKind::FactoredStabilizer" = "BackendKind.factored_stabilizer"
+"BackendKind::Mpo" = "BackendKind.mpo"
 "BackendKind::Mps" = "BackendKind.mps"
 "BackendKind::PauliPath" = "BackendKind.pauli_path"
 "BackendKind::ProductState" = "BackendKind.product_state"

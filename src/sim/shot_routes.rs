@@ -926,6 +926,10 @@ pub(crate) fn run_shots_with_noise(
             limits,
         );
     }
+    if let BackendKind::Mpo { max_bond_dim } = kind {
+        validate_kind_parameters(&kind)?;
+        return mpo_shots_noisy(circuit, noise_model, max_bond_dim, num_shots, seed, limits);
+    }
     let plan = match decide_noisy(&kind, circuit, noise_model, limits)? {
         NoisyRoute::Mixture => {
             let probs = exact_noisy_probabilities(&kind, circuit, noise_model, None, seed, limits)?;

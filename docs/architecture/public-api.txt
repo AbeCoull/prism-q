@@ -185,6 +185,59 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::support
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_two_qubit_kraus(&self) -> bool
+pub mod prism_q::backend::mpo
+pub struct prism_q::backend::mpo::MpoBackend
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
+pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
+pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
+pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::mpo::MpoBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::mpo::MpoBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::mpo::MpoBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::mpo::MpoBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::mpo::MpoBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
+pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::mpo::MpoBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::mpo::MpoBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::mpo::MpoBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_two_qubit_kraus(&self) -> bool
 pub mod prism_q::backend::mps
 pub struct prism_q::backend::mps::MpsBackend
 impl prism_q::backend::mps::MpsBackend
@@ -666,6 +719,45 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::support
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_two_qubit_kraus(&self) -> bool
+impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::mpo::MpoBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::mpo::MpoBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::mpo::MpoBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::mpo::MpoBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::mpo::MpoBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
+pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::mpo::MpoBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::mpo::MpoBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::mpo::MpoBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_two_qubit_kraus(&self) -> bool
 impl prism_q::backend::Backend for prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mps::MpsBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -2450,6 +2542,8 @@ pub prism_q::sim::BackendKind::DeterministicPauli
 pub prism_q::sim::BackendKind::DeterministicPauli::truncation: prism_q::SpdTruncation
 pub prism_q::sim::BackendKind::Factored
 pub prism_q::sim::BackendKind::FactoredStabilizer
+pub prism_q::sim::BackendKind::Mpo
+pub prism_q::sim::BackendKind::Mpo::max_bond_dim: usize
 pub prism_q::sim::BackendKind::Mps
 pub prism_q::sim::BackendKind::Mps::max_bond_dim: usize
 pub prism_q::sim::BackendKind::PauliPath
@@ -2532,6 +2626,7 @@ pub prism_q::sim::ResolvedBackend::DeterministicPauli
 pub prism_q::sim::ResolvedBackend::Distributed
 pub prism_q::sim::ResolvedBackend::Factored
 pub prism_q::sim::ResolvedBackend::FactoredStabilizer
+pub prism_q::sim::ResolvedBackend::Mpo
 pub prism_q::sim::ResolvedBackend::Mps
 pub prism_q::sim::ResolvedBackend::Other(&'static str)
 pub prism_q::sim::ResolvedBackend::PauliPath
@@ -2778,6 +2873,8 @@ pub prism_q::BackendKind::DeterministicPauli
 pub prism_q::BackendKind::DeterministicPauli::truncation: prism_q::SpdTruncation
 pub prism_q::BackendKind::Factored
 pub prism_q::BackendKind::FactoredStabilizer
+pub prism_q::BackendKind::Mpo
+pub prism_q::BackendKind::Mpo::max_bond_dim: usize
 pub prism_q::BackendKind::Mps
 pub prism_q::BackendKind::Mps::max_bond_dim: usize
 pub prism_q::BackendKind::PauliPath
@@ -3148,6 +3245,7 @@ pub prism_q::ResolvedBackend::DeterministicPauli
 pub prism_q::ResolvedBackend::Distributed
 pub prism_q::ResolvedBackend::Factored
 pub prism_q::ResolvedBackend::FactoredStabilizer
+pub prism_q::ResolvedBackend::Mpo
 pub prism_q::ResolvedBackend::Mps
 pub prism_q::ResolvedBackend::Other(&'static str)
 pub prism_q::ResolvedBackend::PauliPath
@@ -3758,6 +3856,58 @@ pub fn prism_q::gates::McuData::num_controls(&self) -> u8
 pub struct prism_q::MemoryEstimate
 pub prism_q::MemoryEstimate::bytes: core::option::Option<u128>
 pub prism_q::MemoryEstimate::kind: prism_q::MemoryEstimateKind
+pub struct prism_q::MpoBackend
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
+pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
+pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
+pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::mpo::MpoBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::mpo::MpoBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::mpo::MpoBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::mpo::MpoBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::mpo::MpoBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
+pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::mpo::MpoBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::mpo::MpoBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::mpo::MpoBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::mpo::MpoBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::mpo::MpoBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::MpsBackend
 impl prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::current_max_bond_dim(&self) -> usize

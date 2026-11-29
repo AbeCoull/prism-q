@@ -43,6 +43,7 @@ pub(super) fn plan_answers(plan: &BackendPlan, diagnostic: Diagnostic) -> bool {
                     | BackendPlan::Sparse
                     | BackendPlan::Factored
                     | BackendPlan::Mps { .. }
+                    | BackendPlan::Mpo { .. }
                     | BackendPlan::TensorNetwork { .. }
                     | BackendPlan::ProductState
                     | BackendPlan::DensityMatrix { .. }
@@ -67,9 +68,10 @@ pub(super) fn plan_answers(plan: &BackendPlan, diagnostic: Diagnostic) -> bool {
                     | BackendPlan::FactoredStabilizer
             )
         }
-        Diagnostic::StateVector | Diagnostic::Overlap => {
-            !matches!(plan, BackendPlan::DensityMatrix { .. })
-        }
+        Diagnostic::StateVector | Diagnostic::Overlap => !matches!(
+            plan,
+            BackendPlan::DensityMatrix { .. } | BackendPlan::Mpo { .. }
+        ),
     }
 }
 

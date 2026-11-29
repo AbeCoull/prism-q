@@ -452,3 +452,191 @@ fn auto_answers_the_entropy_on_the_factored_route() {
         result.entropy
     );
 }
+
+#[test]
+fn noisy_entanglement_entropy_declines_without_recommending_density_matrix_or_evolving() {
+    let circuit = clifford_t_chain(4);
+    let noise = noise::NoiseBuilder::new()
+        .after_gates(
+            noise::GateFilter::all(),
+            noise::NoiseChannel::Depolarizing { p: 0.02 },
+        )
+        .build(&circuit)
+        .unwrap();
+    let tight = Limits::new().max_density_matrix_qubits(1);
+
+    for kind in [BackendKind::Auto, BackendKind::Statevector] {
+        let planned = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&noise)
+            .limits(tight)
+            .plan(Query::Entropy(&[0, 1]))
+            .unwrap();
+        let actual = simulate(&circuit)
+            .backend(kind)
+            .noise(&noise)
+            .limits(tight)
+            .seed(42)
+            .entanglement_entropy(&[0, 1])
+            .unwrap_err();
+        for err in [planned.would_fail.unwrap(), actual] {
+            match err {
+                PrismError::IncompatibleBackend { reason, .. } => {
+                    assert!(
+                        !reason.contains("DensityMatrix") && !reason.contains("density-matrix"),
+                        "noisy entropy must not recommend DensityMatrix: {reason}"
+                    );
+                }
+                other => panic!("expected IncompatibleBackend, got {other:?}"),
+            }
+        }
+    }
+
+    // With max_density_matrix_qubits(1) on a 4q circuit, evolving the mixture
+    // would fail with ResourceLimit; BackendUnsupported proves evolution never ran.
+    let planned_dm = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .limits(tight)
+        .plan(Query::Entropy(&[0, 1]))
+        .unwrap();
+    let actual_dm = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .limits(tight)
+        .seed(42)
+        .entanglement_entropy(&[0, 1])
+        .unwrap_err();
+    let expected = PrismError::BackendUnsupported {
+        backend: "density_matrix".to_string(),
+        operation: "Schmidt values of a mixed state".to_string(),
+    };
+    assert_eq!(planned_dm.would_fail.unwrap(), expected);
+    assert_eq!(actual_dm, expected);
+}
+
+#[test]
+fn unsupported_explicit_diagnostics_decline_before_executing_circuit() {
+    // A 3-qubit dense unitary causes MpoBackend::apply to fail with
+    // "3-qubit dense unitary gate". Getting the diagnostic decline instead
+    // proves the circuit was never executed.
+    let mut with_3q_unitary = Circuit::new(3, 0);
+    let mut identity_8 = vec![Complex64::new(0.0, 0.0); 64];
+    for i in 0..8 {
+        identity_8[i * 8 + i] = Complex64::new(1.0, 0.0);
+    }
+    with_3q_unitary.add_gate(Gate::unitary(identity_8, 3).unwrap(), &[0, 1, 2]);
+    let mpo = BackendKind::Mpo { max_bond_dim: 4 };
+
+    let sv_plan = simulate(&with_3q_unitary)
+        .backend(mpo.clone())
+        .plan(Query::StateVector)
+        .unwrap();
+    assert!(matches!(
+        sv_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert_eq!(
+        simulate(&with_3q_unitary)
+            .backend(mpo.clone())
+            .seed(42)
+            .state_vector()
+            .unwrap_err(),
+        PrismError::BackendUnsupported {
+            backend: "mpo".to_string(),
+            operation: "statevector export of a mixed state".to_string(),
+        }
+    );
+
+    let entropy_plan = simulate(&with_3q_unitary)
+        .backend(mpo.clone())
+        .plan(Query::Entropy(&[0]))
+        .unwrap();
+    assert!(matches!(
+        entropy_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert_eq!(
+        simulate(&with_3q_unitary)
+            .backend(mpo.clone())
+            .seed(42)
+            .entanglement_entropy(&[0])
+            .unwrap_err(),
+        PrismError::BackendUnsupported {
+            backend: "mpo".to_string(),
+            operation: "Schmidt values of a mixed state".to_string(),
+        }
+    );
+
+    assert_eq!(
+        simulate(&with_3q_unitary)
+            .backend(mpo.clone())
+            .seed(42)
+            .overlap(simulate(&with_3q_unitary).backend(mpo).seed(42))
+            .unwrap_err(),
+        PrismError::BackendUnsupported {
+            backend: "mpo".to_string(),
+            operation: "state overlap".to_string(),
+        }
+    );
+
+    let circuit = clifford_t_chain(4);
+    for (query, expected_op) in [
+        (Query::StateVector, "statevector export"),
+        (Query::Entropy(&[0, 1]), "Schmidt values of a mixed state"),
+    ] {
+        let plan = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .plan(query)
+            .unwrap();
+        assert!(matches!(
+            plan.would_fail,
+            Some(PrismError::BackendUnsupported { .. })
+        ));
+        let err = match query {
+            Query::StateVector => simulate(&circuit)
+                .backend(BackendKind::DensityMatrix)
+                .seed(42)
+                .state_vector()
+                .unwrap_err(),
+            Query::Entropy(sub) => simulate(&circuit)
+                .backend(BackendKind::DensityMatrix)
+                .seed(42)
+                .entanglement_entropy(sub)
+                .unwrap_err(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            err,
+            PrismError::BackendUnsupported {
+                backend: "density_matrix".to_string(),
+                operation: expected_op.to_string(),
+            }
+        );
+    }
+
+    let small = clifford_t_chain(2);
+    let mut rho = vec![Complex64::new(0.0, 0.0); 16];
+    rho[0] = Complex64::new(1.0, 0.0);
+    let init_plan = simulate(&small)
+        .backend(BackendKind::DensityMatrix)
+        .initial_density_matrix(&rho)
+        .plan(Query::Entropy(&[0]))
+        .unwrap();
+    assert!(matches!(
+        init_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert_eq!(
+        simulate(&small)
+            .backend(BackendKind::DensityMatrix)
+            .initial_density_matrix(&rho)
+            .seed(42)
+            .entanglement_entropy(&[0])
+            .unwrap_err(),
+        PrismError::BackendUnsupported {
+            backend: "density_matrix".to_string(),
+            operation: "Schmidt values of a mixed state".to_string(),
+        }
+    );
+}

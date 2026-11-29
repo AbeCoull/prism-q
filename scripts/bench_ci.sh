@@ -16,7 +16,9 @@
 # at +5.3% against a 4.2% control spread. Confirmation costs nothing on a green
 # run and one extra set on a red one. Only a valid second result clears the
 # first: a PASS, or a FAIL on disjoint rows. A RERUN, NO DATA, a busy host or a
-# missing report leaves the FAIL standing. `scripts/bench_ci_test.sh` covers each.
+# missing report leaves the FAIL standing. A first-run RERUN (exit 3) also runs
+# the set once more and passes if the retry passes or regresses only on report
+# rows. `scripts/bench_ci_test.sh` covers each.
 #
 # Each run passes `--no-confirm`, so bench_ab.sh does not also re-run the
 # regressed rows itself. The whole-set rerun here is the stronger check, and the
@@ -165,11 +167,47 @@ regressed_rows() {
     ' "$1"
 }
 
-if bash "$SCRIPT_DIR/bench_ab.sh" "${args[@]}" --out "$FIRST"; then
+FIRST_STATUS=0
+bash "$SCRIPT_DIR/bench_ab.sh" "${args[@]}" --out "$FIRST" || FIRST_STATUS=$?
+if [[ "$FIRST_STATUS" -eq 0 ]]; then
     finish pass
 fi
 
-if ! grep -q '^\*\*Regression verdict\*\*: FAIL' "$FIRST"; then
+if [[ "$FIRST_STATUS" -eq 3 ]]; then
+    echo
+    echo "First run returned RERUN. Running the set once more."
+    echo
+
+    RETRY_STATUS=0
+    bash "$SCRIPT_DIR/bench_ab.sh" "${args[@]}" --out "$CONFIRM" || RETRY_STATUS=$?
+
+    RETRY_VERDICT=""
+    if [[ -f "$CONFIRM" ]]; then
+        RETRY_VERDICT="$(sed -n 's/^\*\*Regression verdict\*\*: \([A-Z][A-Z ]*[A-Z]\).*/\1/p' "$CONFIRM" | head -n 1)"
+    fi
+
+    case "$RETRY_STATUS/$RETRY_VERDICT" in
+        0/PASS|0/CONTROL)
+            echo "Retry passes."
+            finish pass
+            ;;
+        1/FAIL)
+            RETRY_ROWS="$(regressed_rows "$CONFIRM")"
+            if [[ -n "$RETRY_ROWS" && -z "$(gating "$RETRY_ROWS")" ]]; then
+                echo "Only report rows regressed on retry. Nothing to block."
+                finish pass
+            fi
+            echo "Retry did not pass (exit $RETRY_STATUS, verdict ${RETRY_VERDICT:-none})." >&2
+            finish invalid
+            ;;
+        *)
+            echo "Retry gave no valid result (exit $RETRY_STATUS, verdict ${RETRY_VERDICT:-none})." >&2
+            finish invalid
+            ;;
+    esac
+fi
+
+if [[ ! -f "$FIRST" ]] || ! grep -q '^\*\*Regression verdict\*\*: FAIL' "$FIRST"; then
     finish invalid
 fi
 

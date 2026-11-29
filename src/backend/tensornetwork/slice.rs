@@ -52,7 +52,6 @@ pub(super) struct SlicePlan {
     legs: SmallVec<[LegId; 4]>,
     dims: SmallVec<[usize; 4]>,
     pub(super) count: usize,
-    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     pub(super) peak: usize,
 }
 
@@ -174,6 +173,14 @@ pub(super) fn choose_slices(
 ) -> Option<SlicePlan> {
     #[cfg(test)]
     SLICE_SEARCHES.with(|calls| calls.set(calls.get() + 1));
+    search_slices(metas, plan, limits)
+}
+
+fn search_slices(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    limits: ContractionLimits,
+) -> Option<SlicePlan> {
     let candidates = sliceable_legs(metas);
     let mut legs: SmallVec<[LegId; 4]> = SmallVec::new();
     let mut dims: SmallVec<[usize; 4]> = SmallVec::new();
@@ -987,6 +994,72 @@ pub(super) fn contract_cached_with_frontier(
     };
     cached.frontier = Some(CleanFrontier { dirty_hash, kind });
     Ok(result)
+}
+
+/// Peak intermediate element count [`contract_cached`] allocates for `tensors`
+/// under `limits`, or the peak error when exact slicing cannot reach the cap.
+///
+/// When `slot` is given, the planned tree and any exact slice choice are stored
+/// in it so the first shot reuses both without replanning or re-searching.
+pub(super) fn preflight_peak(
+    tensors: &[Tensor],
+    slot: Option<&mut Option<CachedPlan>>,
+    limits: ContractionLimits,
+    backend: &str,
+    operation: &str,
+) -> Result<usize> {
+    if let Some(slot) = slot {
+        let cached = cached_plan(tensors, slot);
+        if cached.plan.peak <= limits.peak_cap {
+            return Ok(cached.plan.peak);
+        }
+        if limits.tolerance.is_some() {
+            return Ok(limits.peak_cap);
+        }
+        let key = slice_key(tensors, &cached.plan, limits);
+        if cached.slices.as_ref().is_none_or(|held| held.key != key) {
+            let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
+            cached.slices = Some(CachedSlices {
+                key,
+                slice: choose_slices(&metas, &cached.plan, limits),
+            });
+        }
+        return match cached
+            .slices
+            .as_ref()
+            .expect("cache filled above")
+            .slice
+            .as_ref()
+        {
+            Some(slice) => Ok(slice.peak),
+            None => Err(tensor_peak_error(
+                backend,
+                operation,
+                cached.plan.peak,
+                limits.peak_cap,
+                limits.peak_source,
+            )),
+        };
+    }
+
+    let plan = plan_with_restarts(tensors);
+    if plan.peak <= limits.peak_cap {
+        return Ok(plan.peak);
+    }
+    if limits.tolerance.is_some() {
+        return Ok(limits.peak_cap);
+    }
+    let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
+    match search_slices(&metas, &plan, limits) {
+        Some(slice) => Ok(slice.peak),
+        None => Err(tensor_peak_error(
+            backend,
+            operation,
+            plan.peak,
+            limits.peak_cap,
+            limits.peak_source,
+        )),
+    }
 }
 
 /// [`contract_within`] on the plan cached in `slot`, which also keeps the slice

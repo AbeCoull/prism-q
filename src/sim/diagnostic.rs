@@ -121,6 +121,30 @@ pub(super) fn check_diagnostic_width(
     }
 }
 
+fn decline_unsupported_diagnostic(
+    plan: &BackendPlan,
+    backend_name: &str,
+    diagnostic: Diagnostic,
+) -> Result<()> {
+    if plan_answers(plan, diagnostic) {
+        return Ok(());
+    }
+    let operation = match (plan, diagnostic) {
+        (BackendPlan::DensityMatrix { .. } | BackendPlan::Mpo { .. }, Diagnostic::Entropy) => {
+            "Schmidt values of a mixed state"
+        }
+        (BackendPlan::Mpo { .. }, Diagnostic::StateVector) => "statevector export of a mixed state",
+        (_, Diagnostic::StateVector) => "statevector export",
+        (_, Diagnostic::ReducedDensityMatrix) => "reduced density matrix",
+        (_, Diagnostic::Entropy) => "Schmidt values",
+        (_, Diagnostic::Overlap) => "state overlap",
+    };
+    Err(PrismError::BackendUnsupported {
+        backend: backend_name.to_string(),
+        operation: operation.to_string(),
+    })
+}
+
 /// Build the backend `kind` resolves to, run `circuit` on it, and hand it back
 /// for one terminal read of its state.
 ///
@@ -129,7 +153,8 @@ pub(super) fn check_diagnostic_width(
 /// holds one per independent block. Under [`BackendKind::Auto`] a resolved
 /// plan that cannot answer `diagnostic` is replaced by the statevector while
 /// the circuit fits its cap, since the route was the dispatcher's choice and
-/// not the caller's; an explicit kind keeps its backend and declines.
+/// not the caller's; an explicit kind keeps its backend and declines before
+/// allocating or running the circuit.
 pub(super) fn diagnostic_backend(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -140,14 +165,25 @@ pub(super) fn diagnostic_backend(
     limits: &ResolvedLimits,
 ) -> Result<(Box<dyn Backend>, RouteRule)> {
     if let Some(state) = initial_state {
-        let (mut backend, reason) = backend_from_initial_state(kind, circuit, state, seed, limits)?;
+        let plan = start_state_plan(kind, circuit, state, limits)?;
+        match state {
+            StartState::Amplitudes(a) => crate::backend::validate_initial_amplitudes(a)?,
+            StartState::DensityMatrix(rho) => {
+                crate::backend::validate_initial_density_matrix(rho)?;
+            }
+        }
+        let mut backend = plan.build(seed, limits);
         check_diagnostic_width(backend.name(), diagnostic, subsystem_len, limits)?;
+        decline_unsupported_diagnostic(&plan, backend.name(), diagnostic)?;
+        state.load(&mut *backend, circuit.num_classical_bits)?;
+        let reason = route_metadata(&*backend, plan.is_gpu(), RouteRule::StartState).reason;
         apply_fused_without_saves(&mut *backend, circuit, "state diagnostics")?;
         return Ok((backend, reason));
     }
     let (plan, rule) = decide_diagnostic(kind, circuit, None, diagnostic, limits)?;
     let mut backend: Box<dyn Backend> = plan.build(seed, limits);
     check_diagnostic_width(backend.name(), diagnostic, subsystem_len, limits)?;
+    decline_unsupported_diagnostic(&plan, backend.name(), diagnostic)?;
     execute(&mut *backend, circuit, &SimOptions::classical_only())?;
     let reason = route_metadata(&*backend, plan.is_gpu(), rule).reason;
     Ok((backend, reason))

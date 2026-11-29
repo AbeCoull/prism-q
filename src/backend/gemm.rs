@@ -1,5 +1,5 @@
-//! Row-major complex matrix products for the MPS and tensor network backends: faer
-//! at or above `MIN_FAER_GEMM_WORK`, scalar loops below it.
+//! Row-major complex and real matrix products for the MPS, MPO, and tensor network
+//! backends: faer at or above the work thresholds, scalar loops below them.
 
 use num_complex::Complex64;
 
@@ -157,6 +157,76 @@ pub(crate) fn gemm_nh(
     }
 }
 
+#[cfg(feature = "parallel")]
+const MIN_FAER_REAL_GEMM_WORK: usize = 1 << 17;
+
+/// `out = x * y` over row-major real `x` (`m` by `k`), `y` (`k` by `n`), and
+/// `out` (`m` by `n`).
+pub(crate) fn gemm_nn_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: usize, n: usize) {
+    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, k * n, m * n));
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        out.fill(0.0);
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
+        use faer::linalg::matmul::matmul;
+        use faer::{Accum, MatMut, MatRef, Par};
+        matmul(
+            MatMut::from_column_major_slice_mut(out, n, m),
+            Accum::Replace,
+            MatRef::from_column_major_slice(y, n, k),
+            MatRef::from_column_major_slice(x, k, m),
+            1.0,
+            Par::rayon(0),
+        );
+        return;
+    }
+    out.fill(0.0);
+    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
+        for (&xv, y_row) in x_row.iter().zip(y.chunks_exact(n)) {
+            for (o, &yv) in out_row.iter_mut().zip(y_row) {
+                *o += xv * yv;
+            }
+        }
+    }
+}
+
+/// `out = x * y^T` over row-major real `x` (`m` by `k`), `y` (`n` by `k`), and
+/// `out` (`m` by `n`).
+pub(crate) fn gemm_nt_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: usize, n: usize) {
+    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, n * k, m * n));
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        out.fill(0.0);
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
+        use faer::linalg::matmul::matmul;
+        use faer::{Accum, MatMut, MatRef, Par};
+        matmul(
+            MatMut::from_column_major_slice_mut(out, n, m),
+            Accum::Replace,
+            MatRef::from_column_major_slice(y, k, n).transpose(),
+            MatRef::from_column_major_slice(x, k, m),
+            1.0,
+            Par::rayon(0),
+        );
+        return;
+    }
+    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
+        for (o, y_row) in out_row.iter_mut().zip(y.chunks_exact(k)) {
+            *o = x_row.iter().zip(y_row).map(|(&xv, &yv)| xv * yv).sum();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +302,39 @@ mod tests {
                     assert!(
                         (out_nh[i * n + j] - ref_val).norm() < 1e-12,
                         "gemm_nh ({m},{k},{n})[{i},{j}]"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_f64_matches_reference_across_threshold() {
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        for &(m, k, n) in &[(7, 5, 11), (32, 32, 32), (64, 64, 64)] {
+            let x: Vec<f64> = (0..m * k).map(|_| rng.random::<f64>() - 0.5).collect();
+            let y_nn: Vec<f64> = (0..k * n).map(|_| rng.random::<f64>() - 0.5).collect();
+            let mut out_nn = vec![1.0; m * n];
+            gemm_nn_f64(&mut out_nn, &x, &y_nn, m, k, n);
+            for i in 0..m {
+                for j in 0..n {
+                    let ref_val: f64 = (0..k).map(|p| x[i * k + p] * y_nn[p * n + j]).sum();
+                    assert!(
+                        (out_nn[i * n + j] - ref_val).abs() < 1e-12,
+                        "gemm_nn_f64 ({m},{k},{n})[{i},{j}]"
+                    );
+                }
+            }
+
+            let y_nt: Vec<f64> = (0..n * k).map(|_| rng.random::<f64>() - 0.5).collect();
+            let mut out_nt = vec![1.0; m * n];
+            gemm_nt_f64(&mut out_nt, &x, &y_nt, m, k, n);
+            for i in 0..m {
+                for j in 0..n {
+                    let ref_val: f64 = (0..k).map(|p| x[i * k + p] * y_nt[j * k + p]).sum();
+                    assert!(
+                        (out_nt[i * n + j] - ref_val).abs() < 1e-12,
+                        "gemm_nt_f64 ({m},{k},{n})[{i},{j}]"
                     );
                 }
             }

@@ -80,12 +80,16 @@ pub(crate) use svd::svd_singular_values;
 #[doc(hidden)]
 pub use svd::{SvdResult, svd, svd_jacobi};
 
+#[cfg(feature = "parallel")]
+pub(in crate::backend) use svd::ensure_mem_stack;
+pub(in crate::backend) use svd::{WeightSide, scratch_slice, truncated_svd_rank};
+
 #[cfg(test)]
 use svd::l2_norm;
 use svd::{
-    SvdWorkspace, ThinQr, WeightSide, cut_rank, discards_resolvable_weight,
-    fill_isometry_site_data, fill_scaled_u_site_data, fill_scaled_vt_data, fill_vt_site_data,
-    scratch_slice, svd_singular_values_with_workspace, svd_with_workspace, truncated_svd_rank,
+    SvdWorkspace, ThinQr, cut_rank, discards_resolvable_weight, fill_isometry_site_data,
+    fill_scaled_u_site_data, fill_scaled_vt_data, fill_vt_site_data,
+    svd_singular_values_with_workspace, svd_with_workspace,
 };
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);

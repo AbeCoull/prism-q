@@ -77,7 +77,7 @@ pub(crate) fn swap_qubit_order_4x4(mat: &[[Complex64; 4]; 4]) -> [[Complex64; 4]
     mat_mul_4x4(&swap, &mat_mul_4x4(mat, &swap))
 }
 
-pub(super) fn adjoint_4x4(m: &[[Complex64; 4]; 4]) -> [[Complex64; 4]; 4] {
+pub(crate) fn adjoint_4x4(m: &[[Complex64; 4]; 4]) -> [[Complex64; 4]; 4] {
     let mut result = [[Complex64::new(0.0, 0.0); 4]; 4];
     for i in 0..4 {
         for j in 0..4 {
@@ -87,7 +87,7 @@ pub(super) fn adjoint_4x4(m: &[[Complex64; 4]; 4]) -> [[Complex64; 4]; 4] {
     result
 }
 
-pub(super) fn adjoint_2x2(m: &[[Complex64; 2]; 2]) -> [[Complex64; 2]; 2] {
+pub(crate) fn adjoint_2x2(m: &[[Complex64; 2]; 2]) -> [[Complex64; 2]; 2] {
     [
         [m[0][0].conj(), m[1][0].conj()],
         [m[0][1].conj(), m[1][1].conj()],

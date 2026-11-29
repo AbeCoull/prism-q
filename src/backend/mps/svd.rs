@@ -47,7 +47,7 @@ pub(super) struct SvdWorkspace {
 }
 
 #[cfg(feature = "parallel")]
-fn ensure_mem_stack(
+pub(in crate::backend) fn ensure_mem_stack(
     slot: &mut Option<faer::dyn_stack::MemBuffer>,
     req: faer::dyn_stack::StackReq,
 ) -> &mut faer::dyn_stack::MemStack {
@@ -111,9 +111,13 @@ pub(crate) fn svd_singular_values(a: &[Complex64], m: usize, n: usize) -> Vec<f6
 /// Return a length-`len` window of `buf`, growing it only past its high-water
 /// mark, so a steady-state call allocates and clears nothing. Callers
 /// overwrite every element of the window before reading it.
-pub(super) fn scratch_slice(buf: &mut Vec<Complex64>, len: usize) -> &mut [Complex64] {
+#[inline(always)]
+pub(in crate::backend) fn scratch_slice<T: Copy + Default>(
+    buf: &mut Vec<T>,
+    len: usize,
+) -> &mut [T] {
     if buf.len() < len {
-        buf.resize(len, ZERO);
+        buf.resize(len, T::default());
     }
     &mut buf[..len]
 }
@@ -355,7 +359,7 @@ pub(super) fn discards_resolvable_weight(singular_values: &[f64], chi: usize) ->
     }
 }
 
-pub(super) fn truncated_svd_rank(
+pub(in crate::backend) fn truncated_svd_rank(
     singular_values: &[f64],
     epsilon: f64,
     max_bond_dim: usize,
@@ -418,8 +422,8 @@ pub(super) fn fill_scaled_vt_data(
 /// Which site of an adjacent pair carries the singular weight after a
 /// two-site update. The partner comes out an isometry, so the weight site is
 /// the orthogonality center the update leaves behind.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum WeightSide {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::backend) enum WeightSide {
     Left,
     Right,
 }

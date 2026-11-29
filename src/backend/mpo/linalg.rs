@@ -1,9 +1,10 @@
-//! Real `f64` GEMM, thin QR, and thin SVD kernels for the Pauli-basis MPO engine.
+//! Real `f64` thin QR and thin SVD kernels for the Pauli-basis MPO engine.
 
 use crate::backend::NORM_CLAMP_MIN;
-
 #[cfg(feature = "parallel")]
-const MIN_FAER_REAL_GEMM_WORK: usize = 1 << 17;
+use crate::backend::mps::ensure_mem_stack;
+use crate::backend::mps::scratch_slice;
+
 #[cfg(feature = "parallel")]
 const QR_FAER_MIN_ELEMS: usize = 4096;
 #[cfg(feature = "parallel")]
@@ -15,96 +16,9 @@ const QR_MAX_PASSES: usize = 3;
 const QR_PASS_RETAIN: f64 = 0.5;
 const QR_RANK_REL_TOL: f64 = 1e-14;
 
-pub(super) fn scratch_f64(buf: &mut Vec<f64>, len: usize) -> &mut [f64] {
-    if buf.len() < len {
-        buf.resize(len, 0.0);
-    }
-    &mut buf[..len]
-}
-
 #[inline]
-pub(super) fn l2_norm_f64(v: &[f64]) -> f64 {
+fn l2_norm_f64(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
-/// Row-major `out = x * y` for `x` (`m` by `k`), `y` (`k` by `n`), `out` (`m` by `n`).
-pub(super) fn gemm_nn_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: usize, n: usize) {
-    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, k * n, m * n));
-    if m == 0 || n == 0 {
-        return;
-    }
-    if k == 0 {
-        out.fill(0.0);
-        return;
-    }
-    #[cfg(feature = "parallel")]
-    if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
-        use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef};
-        matmul(
-            MatMut::from_column_major_slice_mut(out, n, m),
-            Accum::Replace,
-            MatRef::from_column_major_slice(y, n, k),
-            MatRef::from_column_major_slice(x, k, m),
-            1.0,
-            faer::get_global_parallelism(),
-        );
-        return;
-    }
-    out.fill(0.0);
-    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
-        for (&xv, y_row) in x_row.iter().zip(y.chunks_exact(n)) {
-            for (o, &yv) in out_row.iter_mut().zip(y_row) {
-                *o += xv * yv;
-            }
-        }
-    }
-}
-
-/// Row-major `out = x * y^T` for `x` (`m` by `k`), `y` (`n` by `k`), `out` (`m` by `n`).
-pub(super) fn gemm_nt_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: usize, n: usize) {
-    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, n * k, m * n));
-    if m == 0 || n == 0 {
-        return;
-    }
-    if k == 0 {
-        out.fill(0.0);
-        return;
-    }
-    #[cfg(feature = "parallel")]
-    if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
-        use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef};
-        matmul(
-            MatMut::from_column_major_slice_mut(out, n, m),
-            Accum::Replace,
-            MatRef::from_column_major_slice(y, k, n).transpose(),
-            MatRef::from_column_major_slice(x, k, m),
-            1.0,
-            faer::get_global_parallelism(),
-        );
-        return;
-    }
-    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
-        for (o, y_row) in out_row.iter_mut().zip(y.chunks_exact(k)) {
-            *o = x_row.iter().zip(y_row).map(|(&xv, &yv)| xv * yv).sum();
-        }
-    }
-}
-
-#[cfg(feature = "parallel")]
-fn ensure_mem_stack(
-    slot: &mut Option<faer::dyn_stack::MemBuffer>,
-    req: faer::dyn_stack::StackReq,
-) -> &mut faer::dyn_stack::MemStack {
-    use faer::dyn_stack::{MemBuffer, MemStack};
-    let needs_alloc = slot
-        .as_mut()
-        .is_none_or(|buf| !MemStack::new(buf).can_hold(req));
-    if needs_alloc {
-        *slot = Some(MemBuffer::new(req));
-    }
-    MemStack::new(slot.as_mut().expect("buffer initialized above"))
 }
 
 /// Real thin QR factorization with reusable buffers: `q` is column-major `rows x rank`,
@@ -149,9 +63,9 @@ impl RealThinQr {
         let block_size = recommended_block_size::<f64>(rows, cols);
         let par = faer::get_global_parallelism();
 
-        let qr_work = scratch_f64(&mut self.qr_work, rows * cols);
+        let qr_work = scratch_slice(&mut self.qr_work, rows * cols);
         qr_work.copy_from_slice(&a[..rows * cols]);
-        let q_coeff = scratch_f64(&mut self.q_coeff, block_size * k);
+        let q_coeff = scratch_slice(&mut self.q_coeff, block_size * k);
         q_coeff.fill(0.0);
 
         let req = StackReq::any_of(&[
@@ -170,7 +84,7 @@ impl RealThinQr {
             Default::default(),
         );
 
-        let r = scratch_f64(&mut self.r, k * cols);
+        let r = scratch_slice(&mut self.r, k * cols);
         r.fill(0.0);
         for (j, col) in qr_work[..rows * cols].chunks_exact(rows).enumerate() {
             for (i, &val) in col.iter().take(k.min(j + 1)).enumerate() {
@@ -178,7 +92,7 @@ impl RealThinQr {
             }
         }
 
-        let q = scratch_f64(&mut self.q, rows * k);
+        let q = scratch_slice(&mut self.q, rows * k);
         q.fill(0.0);
         for i in 0..k {
             q[i * rows + i] = 1.0;
@@ -196,9 +110,9 @@ impl RealThinQr {
 
     fn factorize_gram_schmidt(&mut self, a: &[f64], rows: usize, cols: usize) {
         let rank_cap = rows.min(cols);
-        let q = scratch_f64(&mut self.q, rows * rank_cap);
-        let r = scratch_f64(&mut self.r, rank_cap * cols);
-        let v = scratch_f64(&mut self.v, rows);
+        let q = scratch_slice(&mut self.q, rows * rank_cap);
+        let r = scratch_slice(&mut self.r, rank_cap * cols);
+        let v = scratch_slice(&mut self.v, rows);
         r.fill(0.0);
         let mut rank = 0usize;
 
@@ -392,7 +306,7 @@ fn svd_real_jacobi_into(ws: &mut RealSvdWorkspace, a: &[f64], m: usize, n: usize
     let transposed = m < n;
     let (work_m, work_n) = if transposed { (n, m) } else { (m, n) };
 
-    let work = scratch_f64(&mut ws.jacobi_work, work_m * work_n);
+    let work = scratch_slice(&mut ws.jacobi_work, work_m * work_n);
     if transposed {
         for c in 0..n {
             for r in 0..m {
@@ -403,7 +317,7 @@ fn svd_real_jacobi_into(ws: &mut RealSvdWorkspace, a: &[f64], m: usize, n: usize
         work.copy_from_slice(&a[..m * n]);
     }
 
-    let v = scratch_f64(&mut ws.jacobi_v, work_n * work_n);
+    let v = scratch_slice(&mut ws.jacobi_v, work_n * work_n);
     v.fill(0.0);
     for i in 0..work_n {
         v[i * work_n + i] = 1.0;
@@ -459,7 +373,7 @@ fn svd_real_jacobi_into(ws: &mut RealSvdWorkspace, a: &[f64], m: usize, n: usize
     }
 
     ws.jacobi_s.clear();
-    let ju = scratch_f64(&mut ws.jacobi_u, work_m * work_n);
+    let ju = scratch_slice(&mut ws.jacobi_u, work_m * work_n);
     for col in 0..work_n {
         let col_slice = &work[col * work_m..(col + 1) * work_m];
         let sigma = l2_norm_f64(col_slice);
@@ -505,20 +419,4 @@ fn svd_real_jacobi_into(ws: &mut RealSvdWorkspace, a: &[f64], m: usize, n: usize
                 .copy_from_slice(&v[old_idx * work_n..(old_idx + 1) * work_n]);
         }
     }
-}
-
-pub(super) fn truncated_rank(singular_values: &[f64], epsilon: f64, max_bond_dim: usize) -> usize {
-    let Some(&s_max) = singular_values.first() else {
-        return 1;
-    };
-    if s_max <= 0.0 {
-        return 1;
-    }
-    let cutoff = epsilon * s_max;
-    let keep = singular_values
-        .iter()
-        .take(max_bond_dim)
-        .take_while(|&&s| s > cutoff)
-        .count();
-    keep.max(1)
 }

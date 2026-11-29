@@ -47,13 +47,15 @@ use rand_chacha::ChaCha8Rng;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use crate::backend::gemm::{gemm_nn_f64, gemm_nt_f64};
+use crate::backend::mps::{WeightSide, scratch_slice, truncated_svd_rank};
 use crate::backend::{
     Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, reduced_density,
     reserve_dense_output, schmidt,
 };
-use crate::circuit::{Circuit, Instruction};
+use crate::circuit::{Circuit, Instruction, pauli_rotation_lowering};
 use crate::error::{PrismError, Result};
-use crate::gates::Gate;
+use crate::gates::{Gate, adjoint_2x2, cu_matrix_4x4};
 use crate::limits::ResolvedLimits;
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
@@ -62,10 +64,7 @@ use crate::sim::{BondReport, Exactness, ResolvedBackend};
 mod linalg;
 mod ptm;
 
-use linalg::{
-    RealSvdWorkspace, RealThinQr, gemm_nn_f64, gemm_nt_f64, scratch_f64, svd_real_into,
-    truncated_rank,
-};
+use linalg::{RealSvdWorkspace, RealThinQr, svd_real_into};
 use ptm::{
     ChannelPtm, PAULI_1Q, RESET_PTM_1Q, channel_ptm, permute_ptm_2q_qubits, ptm_1q_from_unitary,
     ptm_2q_from_unitary, swap_ptm_2q_gate,
@@ -76,10 +75,16 @@ const EXACT_DISCARD_BOUND: f64 = DEFAULT_SVD_EPSILON * DEFAULT_SVD_EPSILON;
 #[cfg(feature = "parallel")]
 const MIN_SHOTS_FOR_PAR: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WeightSide {
-    Left,
-    Right,
+#[inline]
+fn with_narrow_pool<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    #[cfg(feature = "parallel")]
+    {
+        crate::backend::hybrid::on_narrow_pool(true, f)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        f()
+    }
 }
 
 #[derive(Clone)]
@@ -199,18 +204,23 @@ impl MpoBackend {
 
     /// Trace `Tr(rho)` of the density operator (`1.0` when untruncated).
     pub fn trace(&self) -> f64 {
+        self.contract_pauli_chain(|_| 0)
+    }
+
+    fn contract_pauli_chain(&self, pauli_at: impl Fn(usize) -> usize) -> f64 {
         if self.num_qubits == 0 {
             return 1.0;
         }
         let mut vec = vec![1.0f64];
         let mut next = Vec::new();
-        for site in &self.sites {
+        for (k, site) in self.sites.iter().enumerate() {
             let bl = site.bond_left;
             let br = site.bond_right;
+            let p = pauli_at(k);
             next.clear();
             next.resize(br, 0.0);
             for (alpha, &v) in vec.iter().enumerate().take(bl) {
-                let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
+                let row = &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
                 let scaled = v * SQRT_2;
                 for (dst, &w) in next.iter_mut().zip(row) {
                     *dst += scaled * w;
@@ -276,7 +286,7 @@ impl MpoBackend {
                 self.apply_1q_ptm(site, &ptm);
                 Ok(())
             }
-            ChannelPtm::TwoQ(ptm) => self.apply_2q_ptm(&ptm, qubits[0], qubits[1], false),
+            ChannelPtm::TwoQ(ptm) => self.apply_2q_ptm(&ptm, qubits[0], qubits[1]),
         }
     }
 
@@ -304,43 +314,21 @@ impl MpoBackend {
         }
 
         self.init(circuit.num_qubits, circuit.num_classical_bits)?;
-        if let Some(model) = noise {
-            #[cfg(feature = "parallel")]
-            return crate::backend::hybrid::on_narrow_pool(true, || {
+        with_narrow_pool(|| {
+            if let Some(model) = noise {
                 for (inst, events) in circuit.instructions.iter().zip(&model.after_gate) {
                     self.apply_circuit_instruction(inst)?;
                     for event in events {
                         self.apply_noise_event(event)?;
                     }
                 }
-                Ok(())
-            });
-            #[cfg(not(feature = "parallel"))]
-            {
-                for (inst, events) in circuit.instructions.iter().zip(&model.after_gate) {
+            } else {
+                for inst in &circuit.instructions {
                     self.apply_circuit_instruction(inst)?;
-                    for event in events {
-                        self.apply_noise_event(event)?;
-                    }
                 }
-                return Ok(());
-            }
-        }
-
-        #[cfg(feature = "parallel")]
-        return crate::backend::hybrid::on_narrow_pool(true, || {
-            for inst in &circuit.instructions {
-                self.apply_circuit_instruction(inst)?;
             }
             Ok(())
-        });
-        #[cfg(not(feature = "parallel"))]
-        {
-            for inst in &circuit.instructions {
-                self.apply_circuit_instruction(inst)?;
-            }
-            Ok(())
-        }
+        })
     }
 
     fn apply_measure(&mut self, qubit: usize, classical_bit: usize) -> Result<()> {
@@ -471,7 +459,7 @@ impl MpoBackend {
         let rows = bl * 4;
 
         let data = &self.sites[site].data;
-        let mat = scratch_f64(&mut self.scratch_mat, rows * bond);
+        let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
         for alpha in 0..bl {
             for p in 0..4 {
                 let row = alpha * 4 + p;
@@ -510,7 +498,7 @@ impl MpoBackend {
         let rows = 4 * br;
 
         let data = &self.sites[site].data;
-        let mat = scratch_f64(&mut self.scratch_mat, rows * bond);
+        let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
         mat.copy_from_slice(&data[..rows * bond]);
 
         self.qr.factorize(mat, rows, bond);
@@ -571,7 +559,7 @@ impl MpoBackend {
         };
 
         let chunk_size = 16 * br;
-        let theta = scratch_f64(&mut self.scratch_theta, bl * chunk_size);
+        let theta = scratch_slice(&mut self.scratch_theta, bl * chunk_size);
         gemm_nn_f64(
             theta,
             &self.sites[left_site].data,
@@ -585,7 +573,7 @@ impl MpoBackend {
         let rows = bl * 4;
         let cols = 4 * br;
         let theta = &self.scratch_theta[..bl * chunk_size];
-        let mat = scratch_f64(&mut self.scratch_mat, rows * cols);
+        let mat = scratch_slice(&mut self.scratch_mat, rows * cols);
 
         for alpha in 0..bl {
             let base = alpha * chunk_size;
@@ -610,7 +598,7 @@ impl MpoBackend {
         }
 
         svd_real_into(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
-        let chi_new = truncated_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
+        let chi_new = truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
         self.record_truncation(chi_new);
 
         let mut left_data = std::mem::take(&mut self.sites[left_site].data);
@@ -658,14 +646,7 @@ impl MpoBackend {
         self.truncation_discarded += dropped / total;
     }
 
-    fn apply_2q_ptm(
-        &mut self,
-        ptm: &[[f64; 16]; 16],
-        q0: usize,
-        q1: usize,
-        is_unitary: bool,
-    ) -> Result<()> {
-        let _ = is_unitary;
+    fn apply_2q_ptm(&mut self, ptm: &[[f64; 16]; 16], q0: usize, q1: usize) -> Result<()> {
         let p0 = self.site_for_logical(q0);
         let p1 = self.site_for_logical(q1);
         let k = p0.min(p1);
@@ -692,7 +673,7 @@ impl MpoBackend {
 
     fn apply_2q_unitary(&mut self, u: &[[Complex64; 4]; 4], q0: usize, q1: usize) -> Result<()> {
         let ptm = ptm_2q_from_unitary(u);
-        self.apply_2q_ptm(&ptm, q0, q1, true)
+        self.apply_2q_ptm(&ptm, q0, q1)
     }
 
     /// Barenco decomposition of any 2-control unitary `CCu` via `V = sqrt(U)`:
@@ -705,18 +686,34 @@ impl MpoBackend {
         u: &[[Complex64; 2]; 2],
     ) -> Result<()> {
         let v = unitary_2x2_sqrt(u);
-        let v_dag = [
-            [v[0][0].conj(), v[1][0].conj()],
-            [v[0][1].conj(), v[1][1].conj()],
-        ];
-        let cv = Gate::Cu(Box::new(v)).matrix_4x4();
-        let cv_dag = Gate::Cu(Box::new(v_dag)).matrix_4x4();
+        let cv = cu_matrix_4x4(&v);
+        let cv_dag = cu_matrix_4x4(&adjoint_2x2(&v));
         let cx = Gate::Cx.matrix_4x4();
         self.apply_2q_unitary(&cv, c1, target)?;
         self.apply_2q_unitary(&cx, c0, c1)?;
         self.apply_2q_unitary(&cv_dag, c1, target)?;
         self.apply_2q_unitary(&cx, c0, c1)?;
         self.apply_2q_unitary(&cv, c0, target)
+    }
+
+    fn apply_pauli_rotation(
+        &mut self,
+        theta: f64,
+        targets: &[usize],
+        axes: &[PauliAxis],
+    ) -> Result<()> {
+        let mut error = None;
+        pauli_rotation_lowering(theta, targets, axes, |gate, tgts| {
+            if error.is_none()
+                && let Err(err) = self.dispatch_gate(&gate, tgts)
+            {
+                error = Some(err);
+            }
+        });
+        match error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
@@ -742,7 +739,7 @@ impl MpoBackend {
             }
             Gate::Swap => {
                 let ptm = swap_ptm_2q_gate();
-                self.apply_2q_ptm(&ptm, targets[0], targets[1], true)
+                self.apply_2q_ptm(&ptm, targets[0], targets[1])
             }
             Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
                 self.apply_2q_unitary(&gate.matrix_4x4(), targets[0], targets[1])
@@ -772,7 +769,7 @@ impl MpoBackend {
                         [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
                         [Complex64::new(0.0, 0.0), phase],
                     ];
-                    self.apply_2q_unitary(&Gate::Cu(Box::new(u)).matrix_4x4(), ctrl, tgt)?;
+                    self.apply_2q_unitary(&cu_matrix_4x4(&u), ctrl, tgt)?;
                 }
                 Ok(())
             }
@@ -791,11 +788,7 @@ impl MpoBackend {
                     self.apply_1q_unitary(targets[0], &data.mat);
                     Ok(())
                 }
-                2 => self.apply_2q_unitary(
-                    &Gate::Cu(Box::new(data.mat)).matrix_4x4(),
-                    targets[0],
-                    targets[1],
-                ),
+                2 => self.apply_2q_unitary(&cu_matrix_4x4(&data.mat), targets[0], targets[1]),
                 3 => self.apply_ccu(targets[0], targets[1], targets[2], &data.mat),
                 n => Err(PrismError::BackendUnsupported {
                     backend: "mpo".into(),
@@ -827,37 +820,23 @@ impl MpoBackend {
                             theta,
                         } => {
                             let u = Gate::P(theta).matrix_2x2();
-                            self.apply_2q_unitary(
-                                &Gate::Cu(Box::new(u)).matrix_4x4(),
-                                control,
-                                target,
-                            )?;
+                            self.apply_2q_unitary(&cu_matrix_4x4(&u), control, target)?;
                         }
                         QftTextbookStep::Swap(q0, q1) => {
                             let ptm = swap_ptm_2q_gate();
-                            self.apply_2q_ptm(&ptm, q0, q1, true)?;
+                            self.apply_2q_ptm(&ptm, q0, q1)?;
                         }
                     }
                 }
                 Ok(())
             }
-            Gate::PauliRot(data) => {
-                let mut tmp = Circuit::new(self.num_qubits, 0);
-                let terms: Vec<PauliTerm> = targets
-                    .iter()
-                    .zip(&data.axes)
-                    .map(|(&qubit, &axis)| PauliTerm { qubit, axis })
-                    .collect();
-                tmp.add_pauli_rotation(data.theta, &terms);
-                let expanded = crate::circuit::expand_pauli_rotations(&tmp);
-                for inst in &expanded.instructions {
-                    self.apply(inst)?;
-                }
-                Ok(())
-            }
+            Gate::PauliRot(data) => self.apply_pauli_rotation(data.theta, targets, &data.axes),
             Gate::MultiPauliRot(data) => {
+                let mut rot_targets = Vec::new();
+                let mut rot_axes = Vec::new();
                 for &(xmask, zmask, theta) in &data.rotations {
-                    let mut terms = Vec::new();
+                    rot_targets.clear();
+                    rot_axes.clear();
                     let mut rest = xmask | zmask;
                     while rest != 0 {
                         let q = rest.trailing_zeros() as usize;
@@ -867,14 +846,10 @@ impl MpoBackend {
                             (1, _) => PauliAxis::X,
                             _ => PauliAxis::Z,
                         };
-                        terms.push(PauliTerm { qubit: q, axis });
+                        rot_targets.push(q);
+                        rot_axes.push(axis);
                     }
-                    let mut tmp = Circuit::new(self.num_qubits, 0);
-                    tmp.add_pauli_rotation(theta, &terms);
-                    let expanded = crate::circuit::expand_pauli_rotations(&tmp);
-                    for inst in &expanded.instructions {
-                        self.apply(inst)?;
-                    }
+                    self.apply_pauli_rotation(theta, &rot_targets, &rot_axes)?;
                 }
                 Ok(())
             }
@@ -926,23 +901,7 @@ impl MpoBackend {
     }
 
     fn pauli_string_raw(&self, paulis_by_site: &[usize]) -> f64 {
-        let mut v = vec![1.0f64];
-        let mut next = Vec::new();
-        for (site, &p) in self.sites.iter().zip(paulis_by_site) {
-            let bl = site.bond_left;
-            let br = site.bond_right;
-            next.clear();
-            next.resize(br, 0.0);
-            for (alpha, &va) in v.iter().enumerate().take(bl) {
-                let row = &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
-                let scaled = va * SQRT_2;
-                for (dst, &w) in next.iter_mut().zip(row) {
-                    *dst += scaled * w;
-                }
-            }
-            std::mem::swap(&mut v, &mut next);
-        }
-        v[0]
+        self.contract_pauli_chain(|k| paulis_by_site[k])
     }
 
     /// Per-qubit `(P(0), P(1))` marginals in `O(n * chi^2)` without forming a dense vector.
@@ -1139,12 +1098,7 @@ impl Backend for MpoBackend {
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
         match instruction {
             Instruction::Gate { gate, targets } => self.dispatch_gate(gate, targets),
-            Instruction::Reset { qubit } => {
-                let site = self.site_for_logical(*qubit);
-                self.invalidate_center_unless(site);
-                self.apply_1q_ptm(site, &RESET_PTM_1Q);
-                Ok(())
-            }
+            Instruction::Reset { qubit } => self.reset(*qubit),
             Instruction::Barrier { .. } => Ok(()),
             Instruction::Measure {
                 qubit,
@@ -1169,20 +1123,12 @@ impl Backend for MpoBackend {
     }
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
-        #[cfg(feature = "parallel")]
-        return crate::backend::hybrid::on_narrow_pool(true, || {
+        with_narrow_pool(|| {
             for inst in instructions {
                 self.apply(inst)?;
             }
             Ok(())
-        });
-        #[cfg(not(feature = "parallel"))]
-        {
-            for inst in instructions {
-                self.apply(inst)?;
-            }
-            Ok(())
-        }
+        })
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
@@ -1230,6 +1176,9 @@ impl Backend for MpoBackend {
     }
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+        for obs in observables {
+            crate::sim::validate_observable(obs, self.num_qubits)?;
+        }
         if self.num_qubits == 0 {
             return Ok(vec![1.0; observables.len()]);
         }
@@ -1321,12 +1270,7 @@ impl Backend for MpoBackend {
             return Ok(samples);
         }
         let (_, right) = self.trace_environments();
-        let max_bond = self
-            .sites
-            .iter()
-            .map(|s| s.bond_left.max(s.bond_right))
-            .max()
-            .unwrap_or(1);
+        let max_bond = self.current_max_bond_dim();
 
         let words_per_shot = samples.words_per_shot();
         let sample_shot = |shot: usize,
@@ -1439,5 +1383,4 @@ impl Backend for MpoBackend {
 }
 
 #[cfg(test)]
-#[path = "mpo_tests.rs"]
 mod tests;

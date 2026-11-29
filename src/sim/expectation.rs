@@ -177,30 +177,15 @@ pub(super) fn mpo_shots_noisy(
     let mut ro_rng = ChaCha8Rng::seed_from_u64(seed);
     ro_rng.set_stream(1);
 
-    let meas_map: Vec<(usize, usize)> = circuit
-        .instructions
-        .iter()
-        .filter_map(|inst| match inst {
-            Instruction::Measure {
-                qubit,
-                classical_bit,
-            } => Some((*qubit, *classical_bit)),
-            _ => None,
-        })
-        .collect();
-
-    let mut shots = Vec::with_capacity(num_shots);
-    let words_per_shot = basis.words_per_shot();
-    for s in 0..num_shots {
-        let words = &basis.words()[s * words_per_shot..(s + 1) * words_per_shot];
-        let mut bits = vec![false; circuit.num_classical_bits];
-        for &(q, cb) in &meas_map {
-            bits[cb] = (words[q / 64] >> (q % 64)) & 1 == 1;
+    let mut shots = shots_from_basis_samples(
+        &basis,
+        &circuit.measurement_map(),
+        circuit.num_classical_bits,
+    );
+    if has_readout {
+        for bits in &mut shots {
+            trajectory::apply_readout_errors(bits, &readout, &mut ro_rng);
         }
-        if has_readout {
-            trajectory::apply_readout_errors(&mut bits, &readout, &mut ro_rng);
-        }
-        shots.push(bits);
     }
     Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
 }

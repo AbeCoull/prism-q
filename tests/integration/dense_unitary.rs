@@ -117,6 +117,9 @@ fn assert_matches_gate_sequence(k: usize, targets: &[usize]) {
 
     let mut dm = DensityMatrixBackend::new(SEED);
     assert_probs_close(&probs(&mut dm, &dense), &expected, DM_EPS, "density matrix");
+
+    let mut sparse = SparseBackend::new(SEED);
+    assert_probs_close(&probs(&mut sparse, &dense), &expected, SV_EPS, "sparse");
 }
 
 #[test]
@@ -193,7 +196,6 @@ fn backends_without_a_dense_path_decline_by_name() {
     let circuit = decline_circuit(false);
 
     let cases: Vec<(&str, Box<dyn Backend>)> = vec![
-        ("sparse", Box::new(SparseBackend::new(SEED))),
         ("productstate", Box::new(ProductStateBackend::new(SEED))),
         ("stabilizer", Box::new(StabilizerBackend::new(SEED))),
         (

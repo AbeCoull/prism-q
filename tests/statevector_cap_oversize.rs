@@ -129,7 +129,7 @@ fn require_exact_rejects_the_approximate_route() {
 #[test]
 fn require_exact_accepts_a_wide_basis_preserving_circuit() {
     small_sv_cap();
-    const WIDE: usize = 66;
+    const WIDE: usize = 130;
     let mut circuit = Circuit::new(WIDE, 0);
     circuit.add_gate(Gate::X, &[0]);
     for q in 1..WIDE {
@@ -161,7 +161,7 @@ fn require_exact_accepts_a_wide_basis_preserving_circuit() {
 #[test]
 fn require_exact_still_rejects_a_wide_superposing_circuit() {
     small_sv_cap();
-    const WIDE: usize = 66;
+    const WIDE: usize = 130;
     let mut circuit = Circuit::new(WIDE, 0);
     circuit.add_gate(Gate::H, &[0]);
     for q in 1..WIDE {

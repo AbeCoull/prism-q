@@ -498,16 +498,6 @@ pub(super) fn validate_explicit_backend(
                 reason: "circuit contains entangling gates".into(),
             });
         }
-        BackendKind::Sparse => {
-            if crate::circuit::any_gate(&circuit.instructions, &mut |gate| {
-                matches!(gate, Gate::Unitary(_))
-            }) {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "sparse".into(),
-                    operation: "dense multi-qubit gate `Unitary`".into(),
-                });
-            }
-        }
         BackendKind::StabilizerRank if !circuit.has_t_gates() => {
             return Err(PrismError::IncompatibleBackend {
                 backend: "stabilizer_rank".into(),

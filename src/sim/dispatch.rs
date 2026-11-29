@@ -206,6 +206,16 @@ pub enum BackendKind {
     Mps {
         max_bond_dim: usize,
     },
+    /// Matrix Product Operator mixed-state simulation with a bounded operator
+    /// bond dimension.
+    ///
+    /// Explicit-dispatch only: [`BackendKind::Auto`] never selects it. Evolves
+    /// the density operator directly in the real Pauli basis under noiseless
+    /// circuits and memoryless 1-qubit and 2-qubit noise channels past the
+    /// dense [`BackendKind::DensityMatrix`] qubit ceiling.
+    Mpo {
+        max_bond_dim: usize,
+    },
     /// Per-qubit product state for circuits without entangling gates.
     ProductState,
     /// Deferred-contraction tensor network for low-treewidth circuits.
@@ -375,6 +385,7 @@ impl BackendKind {
                 | BackendKind::StochasticPauli { .. }
                 | BackendKind::DeterministicPauli { .. }
                 | BackendKind::PauliPath { .. }
+                | BackendKind::Mpo { .. }
         ) && !self.is_density_matrix()
     }
 
@@ -397,6 +408,7 @@ impl BackendKind {
             | BackendKind::Statevector
             | BackendKind::Sparse
             | BackendKind::Mps { .. }
+            | BackendKind::Mpo { .. }
             | BackendKind::ProductState
             | BackendKind::Factored
             | BackendKind::TensorNetwork
@@ -465,6 +477,11 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
         BackendKind::Mps { max_bond_dim: 0 } => {
             return Err(PrismError::InvalidParameter {
                 message: "MPS max_bond_dim must be at least 1, got 0".into(),
+            });
+        }
+        BackendKind::Mpo { max_bond_dim: 0 } => {
+            return Err(PrismError::InvalidParameter {
+                message: "MPO max_bond_dim must be at least 1, got 0".into(),
             });
         }
         BackendKind::DeterministicPauli { truncation } => {
@@ -860,6 +877,9 @@ pub(super) enum BackendPlan {
     Mps {
         max_bond_dim: usize,
     },
+    Mpo {
+        max_bond_dim: usize,
+    },
     Stabilizer {
         accel: Accel,
         lazy: bool,
@@ -913,6 +933,7 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
             BackendPlan::TensorNetwork { tolerance: y },
         ) => x == y,
         (BackendPlan::Mps { max_bond_dim: x }, BackendPlan::Mps { max_bond_dim: y }) => x == y,
+        (BackendPlan::Mpo { max_bond_dim: x }, BackendPlan::Mpo { max_bond_dim: y }) => x == y,
         (
             BackendPlan::Stabilizer {
                 accel: ax,
@@ -938,7 +959,8 @@ impl BackendPlan {
             | Self::Sparse
             | Self::TensorNetwork { .. }
             | Self::Factored
-            | Self::Mps { .. } => true,
+            | Self::Mps { .. }
+            | Self::Mpo { .. } => true,
             #[cfg(feature = "distributed")]
             Self::Distributed(_) => true,
             _ => false,
@@ -955,6 +977,7 @@ impl BackendPlan {
             BackendPlan::Factored => ResolvedBackend::Factored,
             BackendPlan::FactoredStabilizer => ResolvedBackend::FactoredStabilizer,
             BackendPlan::Mps { .. } => ResolvedBackend::Mps,
+            BackendPlan::Mpo { .. } => ResolvedBackend::Mpo,
             BackendPlan::Stabilizer { .. } => ResolvedBackend::Stabilizer,
             BackendPlan::Statevector { .. } => ResolvedBackend::Statevector,
             BackendPlan::DensityMatrix { .. } => ResolvedBackend::DensityMatrix,
@@ -981,6 +1004,9 @@ impl BackendPlan {
             BackendPlan::Mps { max_bond_dim } => {
                 Box::new(MpsBackend::with_limits(seed, *max_bond_dim, limits))
             }
+            BackendPlan::Mpo { max_bond_dim } => Box::new(
+                crate::backend::mpo::MpoBackend::with_limits(seed, *max_bond_dim, limits),
+            ),
             BackendPlan::Stabilizer { accel, lazy } => {
                 Box::new(build_stabilizer(accel, *lazy, seed, limits))
             }
@@ -1023,6 +1049,7 @@ impl BackendPlan {
             BackendPlan::Factored => Family::Factored,
             BackendPlan::FactoredStabilizer => Family::FactoredStabilizer,
             BackendPlan::Mps { .. } => Family::Mps,
+            BackendPlan::Mpo { .. } => Family::DensityMatrix,
             BackendPlan::Stabilizer { .. } => Family::Stabilizer,
             BackendPlan::Statevector { .. } => Family::Statevector,
             BackendPlan::DensityMatrix { .. } => Family::DensityMatrix,
@@ -1083,6 +1110,12 @@ pub(super) fn approximate_route_name(
                 return None;
             }
             return Some("Mps");
+        }
+        BackendKind::Mpo { .. } => {
+            if mps_is_exact {
+                return None;
+            }
+            return Some("Mpo");
         }
         BackendKind::TensorNetworkBounded { .. } => return Some("TensorNetworkBounded"),
         BackendKind::StochasticPauli { .. } => return Some("StochasticPauli"),
@@ -1187,6 +1220,14 @@ pub(super) fn resolve_with_probe(
         BackendKind::Mps { max_bond_dim } => {
             return (
                 ExecutionPlan::Backend(BackendPlan::Mps {
+                    max_bond_dim: *max_bond_dim,
+                }),
+                None,
+            );
+        }
+        BackendKind::Mpo { max_bond_dim } => {
+            return (
+                ExecutionPlan::Backend(BackendPlan::Mpo {
                     max_bond_dim: *max_bond_dim,
                 }),
                 None,

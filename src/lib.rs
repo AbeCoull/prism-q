@@ -77,6 +77,7 @@ pub use backend::density_matrix::DensityMatrixBackend;
 pub use backend::distributed_statevector::DistributedStatevectorBackend;
 pub use backend::factored::FactoredBackend;
 pub use backend::factored_stabilizer::FactoredStabilizerBackend;
+pub use backend::mpo::MpoBackend;
 pub use backend::mps::MpsBackend;
 pub use backend::product::ProductStateBackend;
 pub use backend::sparse::SparseBackend;

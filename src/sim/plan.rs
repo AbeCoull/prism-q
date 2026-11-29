@@ -247,6 +247,12 @@ impl<SeedState> Simulate<'_, SeedState> {
                 },
                 ResolvedBackend::Mps,
             ),
+            (
+                BackendKind::Mpo {
+                    max_bond_dim: limits.auto_mps_bond_dim.value,
+                },
+                ResolvedBackend::Mpo,
+            ),
             (BackendKind::TensorNetwork, ResolvedBackend::TensorNetwork),
             (
                 BackendKind::StochasticPauli { num_samples: 1000 },
@@ -513,6 +519,62 @@ pub(super) fn inspect<S>(
         return Ok(plan);
     }
     if let Some(model) = request.noise_model {
+        if let BackendKind::Mpo { max_bond_dim } = kind {
+            if matches!(query, Query::StateVector | Query::Gradient { .. }) {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: format!("{kind:?}"),
+                    reason: "this terminal requires a pure state without noise".into(),
+                });
+            }
+            if matches!(query, Query::Shots(_) | Query::Counts(_)) {
+                if request.initial_state.is_some() {
+                    return Err(reject_initial_state(
+                        kind,
+                        "shot sampling",
+                        "noise trajectories start from the zero state",
+                    ));
+                }
+            } else {
+                reject_mpo_initial_state(request.initial_state)?;
+                let terminal = if matches!(query, Query::Entropy(_)) {
+                    "entanglement entropy"
+                } else {
+                    "the planned terminal"
+                };
+                reject_readout_at(circuit, model, terminal)?;
+            }
+            if matches!(query, Query::Entropy(_)) {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "mpo".into(),
+                    operation: "entanglement entropy".into(),
+                });
+            }
+            model.validate_for(circuit)?;
+            model.ensure_memoryless("mpo")?;
+            let backend = BackendPlan::Mpo {
+                max_bond_dim: *max_bond_dim,
+            };
+            let mut p = backend_plan(&backend, kind, circuit, limits, RouteRule::ExplicitBackend);
+            if !circuit.has_terminal_measurements_under_reset_channel() {
+                p.would_fail = Some(PrismError::IncompatibleBackend {
+                    backend: "Mpo".into(),
+                    reason: "MPO mixed-state evolution holds every branch at once; move \
+                             measurements to the end of the circuit without classical conditionals"
+                        .into(),
+                });
+            } else if let Query::ReducedDensityMatrix(qubits) = query {
+                p.would_fail = check_diagnostic_width(
+                    "mpo",
+                    Diagnostic::ReducedDensityMatrix,
+                    qubits.len(),
+                    limits,
+                )
+                .err();
+            } else if matches!(query, Query::Run) {
+                p.would_fail = crate::backend::dense_probability_len("mpo", n, limits).err();
+            }
+            return Ok(p);
+        }
         if matches!(query, Query::Shots(_) | Query::Counts(_)) {
             if request.initial_state.is_some() {
                 return Err(reject_initial_state(
@@ -1054,6 +1116,11 @@ fn backend_plan(
         BackendPlan::Mps { .. } if !circuit.is_sparse_friendly() => {
             p.exactness = PlannedExactness::Approximate {
                 bound_reported: true,
+            }
+        }
+        BackendPlan::Mpo { .. } if !circuit.is_sparse_friendly() => {
+            p.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
             }
         }
         BackendPlan::TensorNetwork { tolerance: Some(_) } => {

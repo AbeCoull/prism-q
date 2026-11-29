@@ -1,6 +1,9 @@
 //! Pauli path engine: the SPD weighted sum carried backward through a noise model
 //! as well as the circuit.
 
+use num_complex::Complex64;
+use smallvec::SmallVec as SmallVecArray;
+
 use super::spd::{
     InlinePauli, SpdKey, SpdTruncation, WeightedPauliSum, weighted_sum, with_spd_key,
 };
@@ -12,14 +15,19 @@ use crate::gates::Gate;
 use crate::sim::compiled::{PauliVec, flip_bit, get_bit};
 use crate::sim::noise::{NoiseChannel, NoiseModel, thermal_relaxation_rates};
 
+const PTM_EPS_SQ: f64 = 1e-30;
+
+type PtmRow1q = SmallVecArray<[(u8, Complex64); 4]>;
+type PtmRow2q = Vec<(u8, Complex64)>;
+
 /// Backward action of one noise channel on a weighted Pauli sum.
 ///
 /// A unital Pauli channel scales each letter by its own Pauli eigenvalue.
 /// Amplitude damping is not unital: its adjoint sends `Z` to
 /// `(1 - gamma) Z + gamma I`, and the sum carries that identity branch as a
 /// second term rather than dropping it, so the engine stays exact on the
-/// channel rather than on its unital part.
-#[derive(Clone, Copy)]
+/// channel rather than on its unital part. General 1q and 2q Kraus channels
+/// store their sparse adjoint transfer matrix in the ordered `X^x Z^z` basis.
 enum ChannelAction {
     /// Eigenvalues for `X`, `Y`, `Z` on one qubit, plus the identity weight the
     /// `Z` letter picks up.
@@ -29,6 +37,159 @@ enum ChannelAction {
     },
     /// One eigenvalue for every restriction to the pair that is not `I (x) I`.
     Depolarizing2q { lambda: f64 },
+    /// Sparse adjoint transfer matrix in the ordered `{I, Z, X, XZ}` basis.
+    Ptm1q {
+        rows: Box<[PtmRow1q; 4]>,
+        diagonal: bool,
+    },
+    /// Sparse adjoint transfer matrix in the ordered `{I, Z, X, XZ}^2` basis,
+    /// with `qubits[0]` in the high two bits (`code = (a0 << 2) | a1`).
+    Ptm2q {
+        rows: Box<[PtmRow2q; 16]>,
+        diagonal: bool,
+    },
+}
+
+fn supports_pauli_path_channel(channel: &NoiseChannel) -> bool {
+    matches!(
+        channel,
+        NoiseChannel::Pauli { .. }
+            | NoiseChannel::Depolarizing { .. }
+            | NoiseChannel::PhaseDamping { .. }
+            | NoiseChannel::AmplitudeDamping { .. }
+            | NoiseChannel::ThermalRelaxation { .. }
+            | NoiseChannel::TwoQubitDepolarizing { .. }
+            | NoiseChannel::Custom { .. }
+            | NoiseChannel::Kraus2q { .. }
+    )
+}
+
+#[inline]
+fn ordered_pauli_1q(code: usize) -> [[Complex64; 2]; 2] {
+    const Z: Complex64 = Complex64::new(0.0, 0.0);
+    const P: Complex64 = Complex64::new(1.0, 0.0);
+    const N: Complex64 = Complex64::new(-1.0, 0.0);
+    match code {
+        0 => [[P, Z], [Z, P]],
+        1 => [[P, Z], [Z, N]],
+        2 => [[Z, P], [P, Z]],
+        3 => [[Z, N], [P, Z]],
+        _ => unreachable!(),
+    }
+}
+
+fn ordered_pauli_2q(code: usize) -> [[Complex64; 4]; 4] {
+    let hi = ordered_pauli_1q(code >> 2);
+    let lo = ordered_pauli_1q(code & 3);
+    let mut out = [[Complex64::new(0.0, 0.0); 4]; 4];
+    for r0 in 0..2 {
+        for r1 in 0..2 {
+            for c0 in 0..2 {
+                for c1 in 0..2 {
+                    out[r0 * 2 + r1][c0 * 2 + c1] = hi[r0][c0] * lo[r1][c1];
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_ptm_1q(kraus: &[[[Complex64; 2]; 2]]) -> ChannelAction {
+    let basis: [[[Complex64; 2]; 2]; 4] = std::array::from_fn(ordered_pauli_1q);
+    let mut rows: [PtmRow1q; 4] = Default::default();
+    let mut diagonal = true;
+
+    for (a, oa) in basis.iter().enumerate() {
+        let mut adj = [[Complex64::new(0.0, 0.0); 2]; 2];
+        for k in kraus {
+            let mut oak = [[Complex64::new(0.0, 0.0); 2]; 2];
+            for r in 0..2 {
+                for c in 0..2 {
+                    oak[r][c] = oa[r][0] * k[0][c] + oa[r][1] * k[1][c];
+                }
+            }
+            for r in 0..2 {
+                for c in 0..2 {
+                    adj[r][c] += k[0][r].conj() * oak[0][c] + k[1][r].conj() * oak[1][c];
+                }
+            }
+        }
+        for (b, ob) in basis.iter().enumerate() {
+            let mut tr = Complex64::new(0.0, 0.0);
+            for r in 0..2 {
+                for c in 0..2 {
+                    tr += ob[r][c].conj() * adj[r][c];
+                }
+            }
+            let entry = tr * 0.5;
+            if entry.norm_sqr() > PTM_EPS_SQ {
+                if b != a {
+                    diagonal = false;
+                }
+                rows[a].push((b as u8, entry));
+            }
+        }
+    }
+
+    ChannelAction::Ptm1q {
+        rows: Box::new(rows),
+        diagonal,
+    }
+}
+
+fn build_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction {
+    let basis: [[[Complex64; 4]; 4]; 16] = std::array::from_fn(ordered_pauli_2q);
+    let mut rows: [Vec<(u8, Complex64)>; 16] = std::array::from_fn(|_| Vec::new());
+    let mut diagonal = true;
+
+    for (a, oa) in basis.iter().enumerate() {
+        let mut adj = [[Complex64::new(0.0, 0.0); 4]; 4];
+        for k in kraus {
+            let mut oak = [[Complex64::new(0.0, 0.0); 4]; 4];
+            for r in 0..4 {
+                for m in 0..4 {
+                    let o_rm = oa[r][m];
+                    if o_rm == Complex64::new(0.0, 0.0) {
+                        continue;
+                    }
+                    for c in 0..4 {
+                        oak[r][c] += o_rm * k[m][c];
+                    }
+                }
+            }
+            for r in 0..4 {
+                for m in 0..4 {
+                    let kd_rm = k[m][r].conj();
+                    if kd_rm == Complex64::new(0.0, 0.0) {
+                        continue;
+                    }
+                    for c in 0..4 {
+                        adj[r][c] += kd_rm * oak[m][c];
+                    }
+                }
+            }
+        }
+        for (b, ob) in basis.iter().enumerate() {
+            let mut tr = Complex64::new(0.0, 0.0);
+            for r in 0..4 {
+                for c in 0..4 {
+                    tr += ob[r][c].conj() * adj[r][c];
+                }
+            }
+            let entry = tr * 0.25;
+            if entry.norm_sqr() > PTM_EPS_SQ {
+                if b != a {
+                    diagonal = false;
+                }
+                rows[a].push((b as u8, entry));
+            }
+        }
+    }
+
+    ChannelAction::Ptm2q {
+        rows: Box::new(rows),
+        diagonal,
+    }
 }
 
 /// The backward action of `channel`, or `None` for a channel with no
@@ -86,13 +247,37 @@ fn channel_action(channel: &NoiseChannel) -> Option<ChannelAction> {
         NoiseChannel::TwoQubitDepolarizing { p } => Some(ChannelAction::Depolarizing2q {
             lambda: 1.0 - 16.0 * p / 15.0,
         }),
-        NoiseChannel::Custom { .. }
-        | NoiseChannel::Kraus2q { .. }
-        | NoiseChannel::Leakage { .. }
+        NoiseChannel::Custom { kraus } => Some(build_ptm_1q(kraus)),
+        NoiseChannel::Kraus2q { kraus } => Some(build_ptm_2q(kraus)),
+        NoiseChannel::Leakage { .. }
         | NoiseChannel::Seepage { .. }
         | NoiseChannel::LeakageTransport { .. }
         | NoiseChannel::QuasiStatic { .. } => None,
     }
+}
+
+/// Ordered-basis code `(x << 1) | z` for `qubit` (`0=I, 1=Z, 2=X, 3=XZ`).
+#[inline(always)]
+fn ordered_code<K: SpdKey>(pauli: &K, qubit: usize) -> usize {
+    ((get_bit(pauli.x(), qubit) as usize) << 1) | (get_bit(pauli.z(), qubit) as usize)
+}
+
+#[inline(always)]
+fn set_bit(words: &mut [u64], qubit: usize, val: bool) {
+    let w = &mut words[qubit / 64];
+    let mask = 1u64 << (qubit % 64);
+    if val {
+        *w |= mask;
+    } else {
+        *w &= !mask;
+    }
+}
+
+#[inline(always)]
+fn set_ordered_code<K: SpdKey>(pauli: &mut K, qubit: usize, code: u8) {
+    let (x, z) = pauli.words_mut();
+    set_bit(x, qubit, (code & 2) != 0);
+    set_bit(z, qubit, (code & 1) != 0);
 }
 
 /// Index into [`ChannelAction::Local`]'s eigenvalue triple for the letter on
@@ -113,8 +298,8 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     /// The unital part scales coefficients in place. The amplitude-damping
     /// identity branch merges into a term already present or appends one.
     fn apply_backward_channel(&mut self, action: &ChannelAction, qubits: &[usize]) {
-        match *action {
-            ChannelAction::Local {
+        match action {
+            &ChannelAction::Local {
                 lambda,
                 z_to_identity,
             } => {
@@ -129,13 +314,84 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     }
                 }
             }
-            ChannelAction::Depolarizing2q { lambda } => {
+            &ChannelAction::Depolarizing2q { lambda } => {
                 let (a, b) = (qubits[0], qubits[1]);
                 for (pauli, coeff) in self.terms.iter_mut() {
                     if pauli_letter(pauli, a).is_some() || pauli_letter(pauli, b).is_some() {
                         *coeff *= lambda;
                     }
                 }
+            }
+            ChannelAction::Ptm1q { rows, diagonal } => {
+                let q = qubits[0];
+                if *diagonal {
+                    for (pauli, coeff) in self.terms.iter_mut() {
+                        let a = ordered_code(pauli, q);
+                        *coeff *= rows[a]
+                            .first()
+                            .map_or(Complex64::new(0.0, 0.0), |&(_, f)| f);
+                    }
+                    self.terms.retain(|(_, c)| c.norm_sqr() > 0.0);
+                    return;
+                }
+                let prev = std::mem::take(&mut self.terms);
+                self.index.clear();
+                self.index.reserve(prev.len());
+                for (pauli, coeff) in prev {
+                    let a = ordered_code(&pauli, q);
+                    for &(b, factor) in &rows[a] {
+                        let contrib = coeff * factor;
+                        if contrib.norm_sqr() == 0.0 {
+                            continue;
+                        }
+                        let mut key = pauli.clone();
+                        set_ordered_code(&mut key, q, b);
+                        if let Some(&pos) = self.index.get(&key) {
+                            self.terms[pos].1 += contrib;
+                        } else {
+                            let pos = self.terms.len();
+                            self.index.insert(key.clone(), pos);
+                            self.terms.push((key, contrib));
+                        }
+                    }
+                }
+                self.terms.retain(|(_, c)| c.norm_sqr() > 0.0);
+            }
+            ChannelAction::Ptm2q { rows, diagonal } => {
+                let (q0, q1) = (qubits[0], qubits[1]);
+                if *diagonal {
+                    for (pauli, coeff) in self.terms.iter_mut() {
+                        let a = (ordered_code(pauli, q0) << 2) | ordered_code(pauli, q1);
+                        *coeff *= rows[a]
+                            .first()
+                            .map_or(Complex64::new(0.0, 0.0), |&(_, f)| f);
+                    }
+                    self.terms.retain(|(_, c)| c.norm_sqr() > 0.0);
+                    return;
+                }
+                let prev = std::mem::take(&mut self.terms);
+                self.index.clear();
+                self.index.reserve(prev.len());
+                for (pauli, coeff) in prev {
+                    let a = (ordered_code(&pauli, q0) << 2) | ordered_code(&pauli, q1);
+                    for &(b, factor) in &rows[a] {
+                        let contrib = coeff * factor;
+                        if contrib.norm_sqr() == 0.0 {
+                            continue;
+                        }
+                        let mut key = pauli.clone();
+                        set_ordered_code(&mut key, q0, b >> 2);
+                        set_ordered_code(&mut key, q1, b & 3);
+                        if let Some(&pos) = self.index.get(&key) {
+                            self.terms[pos].1 += contrib;
+                        } else {
+                            let pos = self.terms.len();
+                            self.index.insert(key.clone(), pos);
+                            self.terms.push((key, contrib));
+                        }
+                    }
+                }
+                self.terms.retain(|(_, c)| c.norm_sqr() > 0.0);
             }
         }
     }
@@ -197,7 +453,7 @@ enum PathOp {
 pub(crate) fn validate_pauli_path_noise(noise: &NoiseModel, backend: &str) -> Result<()> {
     for events in &noise.after_gate {
         for event in events {
-            if channel_action(&event.channel).is_none() {
+            if !supports_pauli_path_channel(&event.channel) {
                 return Err(PrismError::BackendUnsupported {
                     backend: backend.to_string(),
                     operation: format!(
@@ -309,8 +565,9 @@ pub struct PauliPathResult {
 ///
 /// Rejects a circuit carrying measurements, resets, or conditionals, a gate that
 /// is neither Clifford nor a Pauli rotation, and a noise channel with no
-/// Pauli-basis form (custom Kraus, two-qubit Kraus, readout error), naming the
-/// density matrix as the route that serves those.
+/// Pauli-basis form (leakage, seepage, leakage transport, quasi-static drift,
+/// readout error). Custom 1q and 2q Kraus channels execute through their exact
+/// adjoint Pauli transfer matrix.
 pub fn run_pauli_path_observable(
     circuit: &Circuit,
     noise: &NoiseModel,

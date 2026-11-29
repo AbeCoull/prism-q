@@ -234,13 +234,144 @@ fn truncation_error_stays_inside_the_discarded_mass() {
 }
 
 #[test]
-fn custom_kraus_is_rejected_naming_the_density_matrix() {
-    let circuit = circuits::hardware_efficient_ansatz(4, 1, SEED);
-    let kraus = vec![[
-        [Complex64::new(0.9, 0.0), Complex64::new(0.0, 0.0)],
-        [Complex64::new(0.0, 0.0), Complex64::new(0.9, 0.0)],
-    ]];
+fn custom_1q_kraus_matches_density_matrix() {
+    let n = 4;
+    let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+    // Rotated amplitude damping mixes X, Y, Z, and I with complex phases in the
+    // ordered XZ basis, testing non-unital and coherence-mixing PTM entries.
+    let g = 0.17f64;
+    let (s, c) = (0.63f64 / 2.0).sin_cos();
+    let rx = [
+        [Complex64::new(c, 0.0), Complex64::new(0.0, -s)],
+        [Complex64::new(0.0, -s), Complex64::new(c, 0.0)],
+    ];
+    let rx_dag = [
+        [Complex64::new(c, 0.0), Complex64::new(0.0, s)],
+        [Complex64::new(0.0, s), Complex64::new(c, 0.0)],
+    ];
+    let mul2 = |a: [[Complex64; 2]; 2], b: [[Complex64; 2]; 2]| {
+        let mut out = [[Complex64::new(0.0, 0.0); 2]; 2];
+        for r in 0..2 {
+            for col in 0..2 {
+                out[r][col] = a[r][0] * b[0][col] + a[r][1] * b[1][col];
+            }
+        }
+        out
+    };
+    let k0 = [
+        [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+        [
+            Complex64::new(0.0, 0.0),
+            Complex64::new((1.0 - g).sqrt(), 0.0),
+        ],
+    ];
+    let k1 = [
+        [Complex64::new(0.0, 0.0), Complex64::new(g.sqrt(), 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+    ];
+    let kraus = vec![mul2(rx, mul2(k0, rx_dag)), mul2(rx, mul2(k1, rx_dag))];
     let noise = noise_after_every_gate(&circuit, NoiseChannel::Custom { kraus });
+
+    let observables = vec![
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(1)],
+        vec![PauliTerm::z(2)],
+        vec![PauliTerm::x(0), PauliTerm::y(1)],
+        vec![PauliTerm::y(1), PauliTerm::z(2)],
+        vec![PauliTerm::z(0), PauliTerm::x(3)],
+    ];
+    let got = pauli_path_values(&circuit, &noise, &observables);
+    let want = density_matrix_values(&circuit, &noise, &observables);
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() < EXACT,
+            "1q custom Kraus observable {i} gave {g}, density matrix gave {w}"
+        );
+    }
+}
+
+#[test]
+fn kraus_2q_diagonal_and_general_match_density_matrix() {
+    let n = 4;
+    let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+
+    // Correlated ZZ dephasing exercises the diagonal Ptm2q fast path.
+    let p = 0.09f64;
+    let diag4 = |scale: f64, signs: [f64; 4]| {
+        let mut m = [[Complex64::new(0.0, 0.0); 4]; 4];
+        for (i, sign) in signs.iter().enumerate() {
+            m[i][i] = Complex64::new(scale * sign, 0.0);
+        }
+        m
+    };
+    let zz_kraus = NoiseChannel::Kraus2q {
+        kraus: vec![
+            diag4((1.0 - p).sqrt(), [1.0, 1.0, 1.0, 1.0]),
+            diag4(p.sqrt(), [1.0, -1.0, -1.0, 1.0]),
+        ],
+    };
+
+    // Asymmetric non-unital 2q Kraus channel: CX-conjugated amplitude damping on
+    // the high qubit with coherent phase kick on the low qubit.
+    let g = 0.14f64;
+    let phase = Complex64::from_polar(1.0, 0.37);
+    let mut k0 = [[Complex64::new(0.0, 0.0); 4]; 4];
+    k0[0][0] = Complex64::new(1.0, 0.0);
+    k0[1][1] = phase;
+    k0[2][3] = Complex64::new((1.0 - g).sqrt(), 0.0);
+    k0[3][2] = Complex64::new((1.0 - g).sqrt(), 0.0) * phase;
+    let mut k1 = [[Complex64::new(0.0, 0.0); 4]; 4];
+    k1[0][3] = Complex64::new(g.sqrt(), 0.0);
+    k1[1][2] = Complex64::new(g.sqrt(), 0.0) * phase;
+    let general_kraus = NoiseChannel::Kraus2q {
+        kraus: vec![k0, k1],
+    };
+
+    let mut noise = NoiseModel {
+        after_gate: vec![Vec::new(); circuit.instructions.len()],
+        readout: vec![None; circuit.num_classical_bits],
+    };
+    let mut toggle = false;
+    for (inst, events) in circuit.instructions.iter().zip(&mut noise.after_gate) {
+        if let Instruction::Gate { targets, .. } = inst
+            && targets.len() == 2
+        {
+            let (channel, pair) = if toggle {
+                // Reversed pair order checks high-bit / low-bit qubit mapping.
+                (general_kraus.clone(), [targets[1], targets[0]])
+            } else {
+                (zz_kraus.clone(), [targets[0], targets[1]])
+            };
+            toggle = !toggle;
+            events.push(NoiseEvent {
+                channel,
+                qubits: pair.into_iter().collect(),
+            });
+        }
+    }
+
+    let observables = vec![
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(1)],
+        vec![PauliTerm::z(2)],
+        vec![PauliTerm::x(0), PauliTerm::y(1)],
+        vec![PauliTerm::y(1), PauliTerm::z(2)],
+        vec![PauliTerm::z(0), PauliTerm::x(2), PauliTerm::y(3)],
+    ];
+    let got = pauli_path_values(&circuit, &noise, &observables);
+    let want = density_matrix_values(&circuit, &noise, &observables);
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() < EXACT,
+            "2q Kraus observable {i} gave {g}, density matrix gave {w}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_channel_is_rejected_naming_the_density_matrix() {
+    let circuit = circuits::hardware_efficient_ansatz(4, 1, SEED);
+    let noise = noise_after_every_gate(&circuit, NoiseChannel::Leakage { p: 0.05 });
     let err = sim::simulate(&circuit)
         .backend(BackendKind::PauliPath {
             epsilon: 0.0,

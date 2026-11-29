@@ -254,9 +254,9 @@ readout error, and leaves exact mixture evaluation to `BackendKind::DensityMatri
 ## Gates compiled from pulses
 
 The `unstable-pulse` feature adds `prism_q::pulse`, which integrates a pulse schedule on
-a model of one to three transmons once and hands the result to the gate level. It is
-closed-system only and outside the [stability promise](compatibility.md#feature-flags):
-its items may change in any release.
+a model of one to three transmons once and hands the result to the gate level. It sits
+outside the [stability promise](compatibility.md#feature-flags): its items may change in
+any release.
 
 ```bash
 cargo add prism-q --features unstable-pulse
@@ -266,7 +266,8 @@ cargo add prism-q --features unstable-pulse
 use prism_q::pulse::{compile, Device, Envelope, Schedule, Transmon};
 use prism_q::{Circuit, Gate};
 
-let device = Device::new([Transmon { frequency: 5e9, anharmonicity: -300e6, levels: 3 }]);
+let device = Device::new([Transmon { frequency: 5e9, anharmonicity: -300e6, levels: 3 }])
+    .relaxation(0, 50e-6, 30e-6);
 let mut schedule = Schedule::new(1e-9);
 let drag = Envelope::Drag { amp: 50e6, sigma: 5e-9, beta: 1.0 / (2.0 * std::f64::consts::PI * 300e6) };
 schedule.play(0, 0.0, 20e-9, drag);
@@ -274,9 +275,12 @@ let gate = compile(&device, &schedule, 16)?;
 let mut circuit = Circuit::new(1, 0);
 circuit.add_unitary(gate.unitary(), &[0])?;
 let residual = gate.error_after(&Gate::X);
+let pauli = gate.pauli_rates(&Gate::X);
 ```
 
-Frequencies and amplitudes are in Hz and times in seconds. The three outputs:
+Frequencies and amplitudes are in Hz and times in seconds. Calling `Device::relaxation`
+adds T1 amplitude damping and T2 pure dephasing to a site, switching `compile` to a
+Lindblad channel integrator. The outputs:
 
 - `unitary()`: the nearest unitary to the propagator restricted to `|0>` and `|1>` on
   every site, packed for `Gate::unitary` and `Circuit::add_unitary` with site 0 on the
@@ -289,9 +293,12 @@ Frequencies and amplitudes are in Hz and times in seconds. The three outputs:
   the `Leakage` channel above, take the mean of `leakage_from` over the computational
   inputs. From an input with a site at `|2>` or above, one minus `leakage_from` is the
   probability of returning, a value for `Seepage`.
-- `error_after(ideal)`: the coherent difference between the pulse and the gate it stands
-  for, as a one-operator `Custom` or `Kraus2q` channel to attach after that gate with a
-  `NoiseBuilder`.
+- `error_after(ideal)`: the residual channel to attach after `ideal` with a
+  `NoiseBuilder`, as a `Custom` or `Kraus2q` Kraus set. Without relaxation this holds a
+  single coherent operator; with relaxation it holds the minimal Kraus set extracted from
+  the computational Choi matrix.
+- `pauli_rates(ideal)`: the Pauli twirl of `error_after(ideal)`, returning `[px, py, pz]`
+  for one site or 15 rates in `QecNoise::PauliChannel2` order for two sites.
 
 `evolve` returns the populations after each sample period instead, for Rabi or leakage
 curves.

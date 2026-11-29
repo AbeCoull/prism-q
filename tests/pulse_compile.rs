@@ -13,7 +13,10 @@ use prism_q::gates::Gate;
 use prism_q::pulse::{
     CompiledGate, Device, Envelope, PulseError, Schedule, Transmon, compile, evolve,
 };
-use prism_q::{Circuit, NoiseChannel};
+use prism_q::{
+    Circuit, GateFilter, NoiseBuilder, NoiseChannel, PauliTerm, QecNoise, QecProgram,
+    density_matrix_expectation_values,
+};
 
 const NS: f64 = 1e-9;
 const ALPHA: f64 = -300e6;
@@ -679,4 +682,408 @@ fn full_leak_from_one_has_no_nearest_unitary() {
         compile_err(&device, &schedule),
         PulseError::Leaked(_)
     ));
+}
+
+fn apply_kraus_1q(kraus: &[[[Complex64; 2]; 2]], rho: [[Complex64; 2]; 2]) -> [[Complex64; 2]; 2] {
+    let mut out = [[Complex64::new(0.0, 0.0); 2]; 2];
+    for op in kraus {
+        for r in 0..2 {
+            for c in 0..2 {
+                for a in 0..2 {
+                    for b in 0..2 {
+                        out[r][c] += op[r][a] * rho[a][b] * op[c][b].conj();
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn idle_relaxation_matches_thermal_relaxation_channel() {
+    let (t1, t2, duration) = (10e-6, 6e-6, 100.0 * NS);
+    let device = Device::new([transmon(5e9, 3)]).relaxation(0, t1, t2);
+    let mut schedule = Schedule::new(NS);
+    schedule.play(0, 0.0, duration, Envelope::Constant { amp: 0.0 });
+    let compiled = compile(&device, &schedule, 4).unwrap();
+
+    let channel = compiled.error_after(&Gate::Id);
+    channel.validate().unwrap();
+    let NoiseChannel::Custom { ref kraus } = channel else {
+        panic!("expected a one-qubit Kraus set");
+    };
+    assert_eq!(
+        kraus.len(),
+        3,
+        "T1 + pure dephasing should have 3 Kraus ops"
+    );
+
+    // Populations from |1><1| decay as exp(-t / T1).
+    let one = [
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(1.0, 0.0)],
+    ];
+    let after_one = apply_kraus_1q(kraus, one);
+    let exp_t1 = (-duration / t1).exp();
+    let exp_t2 = (-duration / t2).exp();
+    assert!((after_one[1][1].re - exp_t1).abs() < 1e-12);
+    assert!((after_one[0][0].re - (1.0 - exp_t1)).abs() < 1e-12);
+    assert!(after_one[0][1].norm() < 1e-12);
+
+    // Coherences from |+><+| decay as exp(-t / T2).
+    let plus = [[Complex64::new(0.5, 0.0); 2]; 2];
+    let after_plus = apply_kraus_1q(kraus, plus);
+    assert!((after_plus[1][1].re - 0.5 * exp_t1).abs() < 1e-12);
+    assert!((after_plus[0][1].re - 0.5 * exp_t2).abs() < 1e-12);
+    assert!(after_plus[0][1].im.abs() < 1e-12);
+
+    // Compare directly against NoiseChannel::ThermalRelaxation on DensityMatrixBackend.
+    let mut circuit = Circuit::new(1, 0);
+    circuit.add_gate(Gate::Ry(1.1), &[0]);
+    circuit.add_gate(Gate::Rz(0.7), &[0]);
+    circuit.add_gate(Gate::Id, &[0]);
+    let pulse_noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all().named(Gate::Id.name()), channel.clone())
+        .build(&circuit)
+        .unwrap();
+    let thermal_noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().named(Gate::Id.name()),
+            NoiseChannel::ThermalRelaxation {
+                t1,
+                t2,
+                gate_time: duration,
+                excited_population: 0.0,
+            },
+        )
+        .build(&circuit)
+        .unwrap();
+    let obs = [
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(0)],
+        vec![PauliTerm::z(0)],
+    ];
+    let got = density_matrix_expectation_values(&circuit, &obs, Some(&pulse_noise), 42).unwrap();
+    let want = density_matrix_expectation_values(&circuit, &obs, Some(&thermal_noise), 42).unwrap();
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "got {g}, want {w}");
+    }
+
+    // Check open-system evolve() populations match exp(-t / T1) at every sample.
+    let rows = evolve(&device, &schedule, &basis(3, 1), 2).unwrap();
+    assert_eq!(rows.len(), 100);
+    let worst = rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| {
+            let t = (k + 1) as f64 * NS;
+            (row[1] - (-t / t1).exp()).abs()
+        })
+        .fold(0.0f64, f64::max);
+    assert!(worst < 1e-12, "evolve population error {worst:e}");
+
+    // Average gate fidelity and Pauli twirl rates match closed form.
+    let expected_fidelity = 0.5 + exp_t1 / 6.0 + exp_t2 / 3.0;
+    assert!((compiled.average_fidelity(&Gate::Id) - expected_fidelity).abs() < 1e-12);
+
+    let rates = compiled.pauli_rates(&Gate::Id);
+    assert_eq!(rates.len(), 3);
+    let expected_xy = 0.25 * (1.0 - exp_t1);
+    let expected_z = 0.25 * (1.0 + exp_t1 - 2.0 * exp_t2);
+    assert!((rates[0] - expected_xy).abs() < 1e-12);
+    assert!((rates[1] - expected_xy).abs() < 1e-12);
+    assert!((rates[2] - expected_z).abs() < 1e-12);
+    NoiseChannel::Pauli {
+        px: rates[0],
+        py: rates[1],
+        pz: rates[2],
+    }
+    .validate()
+    .unwrap();
+
+    // Pure T1 limit (t2 = 2 * t1) needs only 2 Kraus operators.
+    let pure_t1 = Device::new([transmon(5e9, 3)]).relaxation(0, t1, 2.0 * t1);
+    let NoiseChannel::Custom { kraus: pure_kraus } = compile(&pure_t1, &schedule, 2)
+        .unwrap()
+        .error_after(&Gate::Id)
+    else {
+        panic!("expected a one-qubit Kraus set");
+    };
+    assert_eq!(pure_kraus.len(), 2);
+}
+
+#[test]
+fn driven_x_gate_with_relaxation_produces_valid_kraus_and_pauli_rates() {
+    let closed_device = Device::new([transmon(5e9, 3)]);
+    let open_device = closed_device.clone().relaxation(0, 20e-6, 15e-6);
+    let closed = pi_pulse(&closed_device, drag_beta());
+    let open = pi_pulse(&open_device, drag_beta());
+
+    let ideal = Gate::Rx(PI);
+    let channel = open.error_after(&ideal);
+    channel.validate().unwrap();
+    let NoiseChannel::Custom { kraus } = channel else {
+        panic!("expected a one-qubit Kraus set");
+    };
+    assert!(kraus.len() >= 2 && kraus.len() <= 4);
+
+    let rates = open.pauli_rates(&ideal);
+    assert_eq!(rates.len(), 3);
+    assert!(rates.iter().all(|&p| p >= 0.0));
+    NoiseChannel::Pauli {
+        px: rates[0],
+        py: rates[1],
+        pz: rates[2],
+    }
+    .validate()
+    .unwrap();
+
+    // Sum of non-identity Pauli rates equals 1 - p_I = 1 - F_ent.
+    let p_i: f64 = kraus
+        .iter()
+        .map(|k| (k[0][0] + k[1][1]).norm_sqr())
+        .sum::<f64>()
+        * 0.25;
+    let rate_sum: f64 = rates.iter().sum();
+    assert!(
+        (rate_sum - (1.0 - p_i)).abs() < 1e-12,
+        "sum {rate_sum:e}, 1 - F_ent {:e}",
+        1.0 - p_i
+    );
+    let f_avg_from_ent = (2.0 * p_i + 1.0) / 3.0;
+    let avg_leak = 0.5 * (open.leakage_from(&[0]) + open.leakage_from(&[1]));
+    // Dephasing during the pulse prevents full DRAG cancellation of the transient |2>
+    // amplitude, leaving ~4e-6 residual leakage that average_fidelity counts as error
+    // while the trace-preserving Kraus channel absorbs it by polar renormalization.
+    assert!(avg_leak > 1e-6 && avg_leak < 1e-4, "avg_leak {avg_leak:e}");
+    assert!(
+        ((f_avg_from_ent - open.average_fidelity(&ideal)) - avg_leak).abs() < 1e-6,
+        "open fidelity {}, from F_ent {f_avg_from_ent}, avg_leak {avg_leak:e}",
+        open.average_fidelity(&ideal)
+    );
+    assert!(open.average_fidelity(&ideal) < closed.average_fidelity(&ideal));
+    assert!(open.average_fidelity(&ideal) > 0.99);
+
+    // Without a third level there is no leakage, so F_avg and F_ent match to machine
+    // precision.
+    let two_level = Device::new([transmon(5e9, 2)]).relaxation(0, 20e-6, 15e-6);
+    let open_2l = pi_pulse(&two_level, 0.0);
+    let rates_2l = open_2l.pauli_rates(&ideal);
+    let f_ent_2l = 1.0 - rates_2l.iter().sum::<f64>();
+    let f_avg_2l = (2.0 * f_ent_2l + 1.0) / 3.0;
+    assert!(
+        (open_2l.average_fidelity(&ideal) - f_avg_2l).abs() < 1e-12,
+        "2-level fidelity {}, from F_ent {f_avg_2l}",
+        open_2l.average_fidelity(&ideal)
+    );
+}
+
+#[test]
+fn strang_splitting_converges_at_second_order() {
+    // Strongly damped driven Rabi pulse so splitting error between the drive and
+    // dissipator dominates: halving the segment cuts the error by 4x.
+    let device = Device::new([transmon(5e9, 2)]).relaxation(0, 200.0 * NS, 150.0 * NS);
+    let duration = 20.0 * NS;
+    let mut schedule = Schedule::new(4.0 * NS);
+    schedule.play(
+        0,
+        0.0,
+        duration,
+        Envelope::Constant {
+            amp: 0.5 / duration,
+        },
+    );
+    let rate_at = |substeps: usize| -> Vec<f64> {
+        compile(&device, &schedule, substeps)
+            .unwrap()
+            .pauli_rates(&Gate::Rx(PI))
+    };
+    let coarse = rate_at(1);
+    let medium = rate_at(2);
+    let fine = rate_at(16);
+    let err = |a: &[f64], b: &[f64]| -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max)
+    };
+    let e1 = err(&coarse, &fine);
+    let e2 = err(&medium, &fine);
+    assert!(e1 > 1e-9 && e2 > 0.0, "e1 {e1:e}, e2 {e2:e}");
+    assert!(e1 / e2 > 3.8, "ratio {}, e1 {e1:e}, e2 {e2:e}", e1 / e2);
+}
+
+#[test]
+fn two_transmon_relaxation_matches_pauli_channel2_order_and_kraus2q() {
+    let (t1_0, t2_0) = (20e-6, 12e-6);
+    let (t1_1, t2_1) = (30e-6, 18e-6);
+    let duration = 100.0 * NS;
+    let mut idle = Schedule::new(NS);
+    idle.play(0, 0.0, duration, Envelope::Constant { amp: 0.0 });
+
+    let pta = |t1: f64, t2: f64| -> [f64; 3] {
+        let e1 = (-duration / t1).exp();
+        let e2 = (-duration / t2).exp();
+        let xy = 0.25 * (1.0 - e1);
+        let z = 0.25 * (1.0 + e1 - 2.0 * e2);
+        [xy, xy, z]
+    };
+
+    let identity_2q = {
+        let mut eye = vec![Complex64::new(0.0, 0.0); 16];
+        for i in 0..4 {
+            eye[i * 4 + i] = Complex64::new(1.0, 0.0);
+        }
+        Gate::unitary(eye, 2).unwrap()
+    };
+
+    // Relaxation only on site 0 populates XI (3), YI (7), ZI (11).
+    let dev0 = Device::new([transmon(5.0e9, 3), transmon(4.9e9, 3)]).relaxation(0, t1_0, t2_0);
+    let rates0 = compile(&dev0, &idle, 2).unwrap().pauli_rates(&identity_2q);
+    let [px0, py0, pz0] = pta(t1_0, t2_0);
+    for (idx, &rate) in rates0.iter().enumerate() {
+        let expected = match idx {
+            3 => px0,
+            7 => py0,
+            11 => pz0,
+            _ => 0.0,
+        };
+        assert!(
+            (rate - expected).abs() < 1e-12,
+            "site 0 index {idx}: got {rate:e}, expected {expected:e}"
+        );
+    }
+
+    // Relaxation only on site 1 populates IX (0), IY (1), IZ (2).
+    let dev1 = Device::new([transmon(5.0e9, 3), transmon(4.9e9, 3)]).relaxation(1, t1_1, t2_1);
+    let rates1 = compile(&dev1, &idle, 2).unwrap().pauli_rates(&identity_2q);
+    let [px1, py1, pz1] = pta(t1_1, t2_1);
+    for (idx, &rate) in rates1.iter().enumerate() {
+        let expected = match idx {
+            0 => px1,
+            1 => py1,
+            2 => pz1,
+            _ => 0.0,
+        };
+        assert!(
+            (rate - expected).abs() < 1e-12,
+            "site 1 index {idx}: got {rate:e}, expected {expected:e}"
+        );
+    }
+
+    // Relaxation on both sites gives product rate on ZZ (index 14).
+    let dev_both = dev0.relaxation(1, t1_1, t2_1);
+    let rates_both = compile(&dev_both, &idle, 2)
+        .unwrap()
+        .pauli_rates(&identity_2q);
+    assert!((rates_both[14] - pz0 * pz1).abs() < 1e-12);
+
+    // Coupled two-transmon cross-resonance gate with relaxation on both sites.
+    let closed_cr = cross_resonance();
+    let ideal = Gate::unitary(closed_cr.unitary(), 2).unwrap();
+    let cr_device = Device::new([transmon(CR_CONTROL, 3), transmon(CR_TARGET, 3)])
+        .couple(0, 1, CR_G)
+        .relaxation(0, 40e-6, 30e-6)
+        .relaxation(1, 50e-6, 35e-6);
+    let mut schedule = Schedule::new(NS);
+    schedule
+        .set_frequency(0, 0.0, CR_TARGET)
+        .play(
+            0,
+            0.0,
+            300.0 * NS,
+            Envelope::GaussianSquare {
+                amp: CR_AMP,
+                sigma: 10.0 * NS,
+                width: 260.0 * NS,
+            },
+        )
+        .shift_phase(0, 300.0 * NS, 0.5);
+    let open_cr = compile(&cr_device, &schedule, 4).unwrap();
+
+    let channel = open_cr.error_after(&ideal);
+    channel.validate().unwrap();
+    let NoiseChannel::Kraus2q { kraus } = channel else {
+        panic!("expected a two-qubit Kraus set");
+    };
+    assert!(kraus.len() > 1 && kraus.len() <= 16);
+
+    let rates = open_cr.pauli_rates(&ideal);
+    assert_eq!(rates.len(), 15);
+    assert!(rates.iter().all(|&p| p >= 0.0));
+    let p_i: f64 = kraus
+        .iter()
+        .map(|k| (k[0][0] + k[1][1] + k[2][2] + k[3][3]).norm_sqr())
+        .sum::<f64>()
+        / 16.0;
+    let rate_sum: f64 = rates.iter().sum();
+    assert!(
+        (rate_sum - (1.0 - p_i)).abs() < 1e-12,
+        "2q sum {rate_sum:e}, 1 - F_ent {:e}",
+        1.0 - p_i
+    );
+
+    let arr: [f64; 15] = rates.try_into().unwrap();
+    let mut program = QecProgram::new(2);
+    program
+        .noise(QecNoise::PauliChannel2(Box::new(arr)), &[0, 1])
+        .unwrap();
+    assert!(open_cr.average_fidelity(&ideal) < closed_cr.average_fidelity(&ideal));
+}
+
+#[test]
+fn closed_system_pauli_rates_match_coherent_overrotation() {
+    let device = Device::new([transmon(5e9, 2)]);
+    let duration = 20.0 * NS;
+    let delta = 0.1;
+    let mut schedule = Schedule::new(NS);
+    schedule.play(
+        0,
+        0.0,
+        duration,
+        Envelope::Constant {
+            amp: (PI + delta) / (TAU * duration),
+        },
+    );
+    let compiled = compile(&device, &schedule, 1).unwrap();
+    let rates = compiled.pauli_rates(&Gate::Rx(PI));
+    assert_eq!(rates.len(), 3);
+    assert!((rates[0] - (0.5 * delta).sin().powi(2)).abs() < 1e-12);
+    assert!(rates[1] < 1e-12);
+    assert!(rates[2] < 1e-12);
+}
+
+#[test]
+fn invalid_relaxation_is_rejected() {
+    let schedule = constant_schedule(0, 0.0, NS);
+    let bad = [
+        (0.0, 10e-6),
+        (-10e-6, 10e-6),
+        (10e-6, 0.0),
+        (10e-6, -5e-6),
+        (10e-6, 21e-6),
+        (f64::NAN, 10e-6),
+        (10e-6, f64::INFINITY),
+    ];
+    for (t1, t2) in bad {
+        let device = Device::new([transmon(5e9, 3)]).relaxation(0, t1, t2);
+        assert!(
+            matches!(
+                compile_err(&device, &schedule),
+                PulseError::InvalidRelaxation { site: 0, .. }
+            ),
+            "expected InvalidRelaxation for ({t1}, {t2})"
+        );
+        assert!(matches!(
+            evolve(&device, &schedule, &basis(3, 0), 1).unwrap_err(),
+            PulseError::InvalidRelaxation { site: 0, .. }
+        ));
+    }
+}
+
+#[test]
+#[should_panic(expected = "relaxation names site 1")]
+fn relaxation_panics_on_missing_site() {
+    let _ = Device::new([transmon(5e9, 3)]).relaxation(1, 20e-6, 20e-6);
 }

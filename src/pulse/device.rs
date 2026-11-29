@@ -20,19 +20,23 @@ pub struct Transmon {
 ///
 /// # Panics
 ///
-/// [`Device::couple`] panics on a site index past the last site or on a pair naming one
-/// site twice.
+/// [`Device::couple`] and [`Device::relaxation`] panic on a site index past the last site;
+/// [`Device::couple`] also panics on a pair naming one site twice.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     sites: Vec<Transmon>,
     couplings: Vec<(usize, usize, f64)>,
+    relaxation: Vec<Option<(f64, f64)>>,
 }
 
 impl Device {
     pub fn new(sites: impl IntoIterator<Item = Transmon>) -> Self {
+        let sites: Vec<Transmon> = sites.into_iter().collect();
+        let relaxation = vec![None; sites.len()];
         Device {
-            sites: sites.into_iter().collect(),
+            sites,
             couplings: Vec::new(),
+            relaxation,
         }
     }
 
@@ -45,6 +49,18 @@ impl Device {
         );
         assert_ne!(a, b, "a coupling needs two distinct sites, got ({a}, {a})");
         self.couplings.push((a, b, g));
+        self
+    }
+
+    /// Set amplitude damping time `t1` and coherence time `t2` in seconds on `site`
+    /// (`0 < t2 <= 2 t1`).
+    pub fn relaxation(mut self, site: usize, t1: f64, t2: f64) -> Self {
+        let sites = self.sites.len();
+        assert!(
+            site < sites,
+            "relaxation names site {site} past the last of {sites}"
+        );
+        self.relaxation[site] = Some((t1, t2));
         self
     }
 
@@ -64,6 +80,14 @@ impl Device {
         &self.couplings
     }
 
+    pub(super) fn relaxations(&self) -> &[Option<(f64, f64)>] {
+        &self.relaxation
+    }
+
+    pub(super) fn has_relaxation(&self) -> bool {
+        self.relaxation.iter().any(Option::is_some)
+    }
+
     /// Basis index step of one level on each site.
     pub(super) fn strides(&self) -> Vec<usize> {
         self.sites
@@ -72,6 +96,21 @@ impl Device {
                 let current = *stride;
                 *stride *= site.levels;
                 Some(current)
+            })
+            .collect()
+    }
+
+    /// Device basis index for each computational state in [`Gate::unitary`](crate::Gate::unitary)
+    /// packing (site 0 the most significant bit).
+    pub(super) fn computational_indices(&self) -> Vec<usize> {
+        let sites = self.sites.len();
+        let strides = self.strides();
+        (0..1usize << sites)
+            .map(|packed| {
+                (0..sites)
+                    .filter(|&site| (packed >> (sites - 1 - site)) & 1 == 1)
+                    .map(|site| strides[site])
+                    .sum()
             })
             .collect()
     }

@@ -53,3 +53,10 @@ path = "fuzz_targets/qec_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "qasm_roundtrip"
+path = "fuzz_targets/qasm_roundtrip.rs"
+test = false
+doc = false
+bench = false

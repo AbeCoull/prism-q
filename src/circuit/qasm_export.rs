@@ -232,6 +232,11 @@ fn spell_1q(mat: &[[Complex64; 2]; 2]) -> Option<String> {
     if gamma.abs() < EPS && close_2x2(&gate_library::u_matrix(theta, phi, lam), mat) {
         return Some(format!("u({theta}, {phi}, {lam})"));
     }
+    if (gamma.abs() - PI).abs() < EPS
+        && close_2x2(&gate_library::u_matrix(theta + TAU, phi, lam), mat)
+    {
+        return Some(format!("u({}, {phi}, {lam})", theta + TAU));
+    }
     [Gate::SX, Gate::SXdg]
         .iter()
         .find(|gate| close_2x2(&gate.matrix_2x2(), mat))

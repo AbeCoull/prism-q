@@ -5,10 +5,14 @@
 //! `kernel_parallel_qubits()`.
 
 mod batch_tables;
+#[cfg(test)]
+mod geometry_tests;
 mod mixed;
 mod pauli_rot;
 mod qft;
 mod tiling;
+#[cfg(any(kani, test))]
+mod unitary_proofs;
 
 pub(crate) use batch_tables::*;
 use pauli_rot::*;

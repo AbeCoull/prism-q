@@ -8,8 +8,9 @@ use std::path::Path;
 
 use fuzz_checks::{
     FuzzQuery, check_fusion, check_gradient, check_parse, check_parse_bytes, check_parse_tokens,
-    check_qec_builder, check_qec_text, check_qec_tokens, check_simulate, check_simulate_case,
-    check_wide_simulate, simulate_case_from_bytes,
+    check_qasm_export_roundtrip, check_qasm_gate_inline, check_qasm_roundtrip, check_qec_builder,
+    check_qec_text, check_qec_tokens, check_simulate, check_simulate_case, check_wide_simulate,
+    simulate_case_from_bytes,
 };
 use prism_q::simulate;
 
@@ -241,5 +242,27 @@ fn seeded_gradient_cases_match_shift_and_finite_differences() {
         let mut bytes = rng.bytes(len);
         bytes[0] = 0xF8 | (bytes[0] & 0x07);
         check_simulate(&bytes);
+    }
+}
+
+#[test]
+fn seeded_qasm_roundtrip_and_gate_inlining_match_reference() {
+    let corpus = seeds("qasm_roundtrip");
+    assert!(
+        corpus.len() >= 6,
+        "qasm_roundtrip seed corpus holds {} files",
+        corpus.len()
+    );
+    for seed in &corpus {
+        check_qasm_roundtrip(seed);
+    }
+    let mut rng = SplitMix(42);
+    for _ in 0..120 {
+        let len = 16 + rng.below(96);
+        check_qasm_gate_inline(&rng.bytes(len));
+    }
+    for _ in 0..120 {
+        let len = 16 + rng.below(96);
+        check_qasm_export_roundtrip(&rng.bytes(len));
     }
 }

@@ -124,6 +124,8 @@
 //! every rank compares its draw against the same value.
 
 mod layout;
+#[cfg(test)]
+mod loopback_fuzz_tests;
 mod plan;
 mod shard;
 #[cfg(test)]

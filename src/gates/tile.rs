@@ -23,13 +23,13 @@ pub(crate) const MULTI_2Q_HIGH_BUDGET: usize = MULTI_2Q_MAX_TILE_BITS - MULTI_2Q
 /// more high qubit a pass over the state can serve: at 24 qubits a quantum
 /// volume circuit went from 88 passes to 54 and ran 10% faster against 10.
 /// `PRISM_MULTI_2Q_LOW_BITS` overrides it, clamped to
-/// `MULTI_2Q_MIN_LOW_BITS..tile_bits`.
+/// `MULTI_2Q_MIN_LOW_BITS..MULTI_2Q_MIN_TILE_BITS`.
 pub(crate) fn multi_2q_low_bits() -> usize {
     static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
         crate::env_knobs::usize_override("PRISM_MULTI_2Q_LOW_BITS", 1)
             .unwrap_or(6)
-            .clamp(MULTI_2Q_MIN_LOW_BITS, multi_2q_tile_bits() - 1)
+            .clamp(MULTI_2Q_MIN_LOW_BITS, MULTI_2Q_MIN_TILE_BITS - 1)
     })
 }
 
@@ -54,6 +54,23 @@ pub(crate) fn multi_2q_tile_bits() -> usize {
     })
 }
 
+/// Pure tile-width calculation for [`multi_2q_tile_bits_for`], parameterized so
+/// geometry tests can sweep every valid platform configuration.
+#[cfg_attr(not(any(feature = "parallel", test)), allow(dead_code))]
+#[inline]
+pub(crate) fn multi_2q_tile_bits_for_with(
+    num_qubits: usize,
+    base_tile_bits: usize,
+    min_parallel_tiles: usize,
+    parallel_threshold: usize,
+) -> usize {
+    if num_qubits >= parallel_threshold {
+        let pool_bits = num_qubits.saturating_sub(min_parallel_tiles.ilog2() as usize);
+        return base_tile_bits.min(pool_bits).max(MULTI_2Q_MIN_TILE_BITS);
+    }
+    base_tile_bits
+}
+
 /// [`multi_2q_tile_bits`] for a `num_qubits` statevector: cut, down to
 /// [`MULTI_2Q_MIN_TILE_BITS`], so a parallel pass gathers at least
 /// `cache::min_parallel_tiles` subcubes instead of leaving workers idle at the widths
@@ -62,10 +79,15 @@ pub(crate) fn multi_2q_tile_bits() -> usize {
 pub(crate) fn multi_2q_tile_bits_for(num_qubits: usize) -> usize {
     let bits = multi_2q_tile_bits();
     #[cfg(feature = "parallel")]
-    if num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
-        let pool_bits = num_qubits - crate::backend::cache::min_parallel_tiles().ilog2() as usize;
-        return bits.min(pool_bits).max(MULTI_2Q_MIN_TILE_BITS);
+    {
+        multi_2q_tile_bits_for_with(
+            num_qubits,
+            bits,
+            crate::backend::cache::min_parallel_tiles(),
+            crate::backend::PARALLEL_THRESHOLD_QUBITS,
+        )
     }
+    #[cfg(not(feature = "parallel"))]
     bits
 }
 
@@ -86,6 +108,19 @@ pub(crate) fn multi_2q_join(
     pauli_rot_join(high, [q0, q1], num_qubits)
 }
 
+/// Parameterized [`multi_2q_join`] with explicit `low_bits` and `budget`.
+#[cfg(test)]
+#[inline]
+pub(crate) fn multi_2q_join_with(
+    high: &[usize],
+    q0: usize,
+    q1: usize,
+    low_bits: usize,
+    budget: usize,
+) -> Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>> {
+    pauli_rot_join_with(high, [q0, q1], low_bits, budget)
+}
+
 /// [`multi_2q_join`] for the X and Y qubits of a Pauli string, which a
 /// `MultiPauliRot` batch needs inside its tile.
 pub(crate) fn pauli_rot_join(
@@ -93,8 +128,21 @@ pub(crate) fn pauli_rot_join(
     qubits: impl IntoIterator<Item = usize>,
     num_qubits: usize,
 ) -> Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>> {
-    let budget = multi_2q_high_budget_for(num_qubits);
-    let low_bits = multi_2q_low_bits();
+    pauli_rot_join_with(
+        high,
+        qubits,
+        multi_2q_low_bits(),
+        multi_2q_high_budget_for(num_qubits),
+    )
+}
+
+/// Parameterized [`pauli_rot_join`] with explicit `low_bits` and `budget`.
+pub(crate) fn pauli_rot_join_with(
+    high: &[usize],
+    qubits: impl IntoIterator<Item = usize>,
+    low_bits: usize,
+    budget: usize,
+) -> Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>> {
     let mut joined: smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> =
         high.iter().copied().collect();
     for q in qubits {

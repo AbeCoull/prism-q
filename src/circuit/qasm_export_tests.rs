@@ -30,12 +30,14 @@ fn angles_survive_exactly() {
 
 #[test]
 fn u3_matrix_round_trips() {
-    let mat = gate_library::u_matrix(0.7, -1.3, 2.1);
-    let round = reparse(&one_gate(Gate::Fused(Box::new(mat)), &[0]));
-    let Instruction::Gate { gate, .. } = &round.instructions[0] else {
-        panic!("expected a gate");
-    };
-    assert!(close_2x2(&gate.matrix_2x2(), &mat));
+    for (theta, phi, lam) in [(0.7, -1.3, 2.1), (4.0, 0.5, -0.3), (-3.5, 1.1, 0.2)] {
+        let mat = gate_library::u_matrix(theta, phi, lam);
+        let round = reparse(&one_gate(Gate::Fused(Box::new(mat)), &[0]));
+        let Instruction::Gate { gate, .. } = &round.instructions[0] else {
+            panic!("expected a gate");
+        };
+        assert!(close_2x2(&gate.matrix_2x2(), &mat));
+    }
 }
 
 #[test]

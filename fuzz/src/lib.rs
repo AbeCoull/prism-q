@@ -3,10 +3,13 @@
 
 #[path = "oracles.rs"]
 pub mod oracles;
+#[path = "qasm_gen.rs"]
+pub mod qasm_gen;
 #[path = "qec.rs"]
 pub mod qec;
 
 pub use oracles::{check_gradient, check_wide_simulate};
+pub use qasm_gen::{check_qasm_export_roundtrip, check_qasm_gate_inline, check_qasm_roundtrip};
 pub use qec::{check_qec_builder, check_qec_text, check_qec_tokens};
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};

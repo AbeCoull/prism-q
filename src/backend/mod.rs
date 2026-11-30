@@ -1159,3 +1159,259 @@ mod insert_zero_bit_proofs {
         assert!(insert_zero_bit(a, bit_pos) < insert_zero_bit(b, bit_pos));
     }
 }
+
+// Rust mirrors of the CUDA device index helpers in `src/gpu/kernels/dense.cu`
+// (`expand_2q`, `insert_zero_bits`, and `apply_multi_1q_tiled`'s pair map).
+// Lives outside `src/gpu/` so `cargo kani --no-default-features` proves it
+// without CUDA.
+#[cfg(any(kani, test))]
+mod gpu_index_proofs {
+    use super::insert_zero_bit;
+
+    /// Mirror of `expand_2q` in `src/gpu/kernels/dense.cu`.
+    fn gpu_expand_2q(k: u64, q0: u32, q1: u32) -> u64 {
+        let lo_q = q0.min(q1);
+        let hi_q = q0.max(q1);
+        let lo_mask = (1u64 << lo_q) - 1;
+        let lo = k & lo_mask;
+        let mid_hi = (k >> lo_q) << 1;
+        let base = (mid_hi << lo_q) | lo;
+        let hi_mask = (1u64 << hi_q) - 1;
+        let low = base & hi_mask;
+        let high = base >> hi_q;
+        (high << (hi_q + 1)) | low
+    }
+
+    /// Mirror of `insert_zero_bits` in `src/gpu/kernels/dense.cu`.
+    fn gpu_insert_zero_bits(mut idx: u64, sorted: &[u32]) -> u64 {
+        for &bit in sorted {
+            let mask_lo = (1u64 << bit) - 1;
+            let lo = idx & mask_lo;
+            let hi = idx >> bit;
+            idx = (hi << (bit + 1)) | lo;
+        }
+        idx
+    }
+
+    /// Mirror of the tiled 1q pair index in `apply_multi_1q_tiled` (`src/gpu/kernels/dense.cu`).
+    fn gpu_tiled_1q_pair(k: u32, t: u32) -> (u32, u32) {
+        let mask = (1u32 << t) - 1;
+        let i0 = ((k & !mask) << 1) | (k & mask);
+        let i1 = i0 | (1u32 << t);
+        (i0, i1)
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    fn gpu_expand_2q_matches_chained_insert_zero_bit() {
+        let n: u32 = kani::any();
+        kani::assume((2..=60).contains(&n));
+        let q0: u32 = kani::any();
+        let q1: u32 = kani::any();
+        kani::assume(q0 < n && q1 < n && q0 != q1);
+
+        let pairs = 1u64 << (n - 2);
+        let k1: u64 = kani::any();
+        let k2: u64 = kani::any();
+        kani::assume(k1 < pairs && k2 < pairs);
+
+        let idx1 = gpu_expand_2q(k1, q0, q1);
+        let idx2 = gpu_expand_2q(k2, q0, q1);
+        let lo = q0.min(q1) as usize;
+        let hi = q0.max(q1) as usize;
+        let chained = insert_zero_bit(insert_zero_bit(k1 as usize, lo), hi) as u64;
+
+        assert_eq!(idx1, chained);
+        assert_eq!((idx1 >> q0) & 1, 0);
+        assert_eq!((idx1 >> q1) & 1, 0);
+        let b0 = 1u64 << q0;
+        let b1 = 1u64 << q1;
+        assert!((idx1 | b0 | b1) < (1u64 << n));
+        assert_eq!(idx1 == idx2, k1 == k2);
+    }
+
+    #[cfg(kani)]
+    fn remove_zero_bit_u64(val: u64, bit: u32) -> u64 {
+        let mask = (1u64 << bit) - 1;
+        (val & mask) | ((val >> (bit + 1)) << bit)
+    }
+
+    #[cfg(kani)]
+    fn prove_gpu_insert_zero_bits<const K: usize>() {
+        let n: u32 = kani::any();
+        kani::assume((K as u32) <= n && n <= 60);
+
+        let mut sorted = [0u32; K];
+        let mut mask = 0u64;
+        for i in 0..K {
+            sorted[i] = kani::any();
+            kani::assume(sorted[i] < n);
+            if i > 0 {
+                kani::assume(sorted[i - 1] < sorted[i]);
+            }
+            mask |= 1u64 << sorted[i];
+        }
+
+        let iters = 1u64 << (n - K as u32);
+        let k: u64 = kani::any();
+        kani::assume(k < iters);
+
+        let idx = gpu_insert_zero_bits(k, &sorted);
+        let mut chained = k as usize;
+        for &bit in &sorted {
+            chained = insert_zero_bit(chained, bit as usize);
+        }
+
+        assert_eq!(idx, chained as u64);
+        assert_eq!(idx & mask, 0);
+        assert!((idx | mask) < (1u64 << n));
+
+        // Exact left inverse proves injectivity across all thread indices `k`.
+        let mut recovered = idx;
+        for i in (0..K).rev() {
+            recovered = remove_zero_bit_u64(recovered, sorted[i]);
+        }
+        assert_eq!(recovered, k);
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn gpu_insert_zero_bits_k1() {
+        prove_gpu_insert_zero_bits::<1>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn gpu_insert_zero_bits_k2() {
+        prove_gpu_insert_zero_bits::<2>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn gpu_insert_zero_bits_k3() {
+        prove_gpu_insert_zero_bits::<3>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn gpu_insert_zero_bits_k4() {
+        prove_gpu_insert_zero_bits::<4>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    fn gpu_tiled_1q_pair_partitions_tile() {
+        let tile_bits: u32 = kani::any();
+        kani::assume((1..=12).contains(&tile_bits));
+        let t: u32 = kani::any();
+        kani::assume(t < tile_bits);
+
+        let half = 1u32 << (tile_bits - 1);
+        let k1: u32 = kani::any();
+        let k2: u32 = kani::any();
+        kani::assume(k1 < half && k2 < half);
+
+        let (i0, i1) = gpu_tiled_1q_pair(k1, t);
+        let (j0, j1) = gpu_tiled_1q_pair(k2, t);
+        let tile_size = 1u32 << tile_bits;
+
+        assert_eq!(i0, insert_zero_bit(k1 as usize, t as usize) as u32);
+        assert!(i0 < i1 && i1 < tile_size);
+        assert_eq!((i0 >> t) & 1, 0);
+        assert_eq!((i1 >> t) & 1, 1);
+        if k1 != k2 {
+            assert_ne!(i0, j0);
+            assert_ne!(i0, j1);
+            assert_ne!(i1, j0);
+            assert_ne!(i1, j1);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn gpu_expand_2q_is_exhaustive_bijection() {
+            for n in 2u32..=6 {
+                let dim = 1usize << n;
+                let pairs = 1u64 << (n - 2);
+                for q0 in 0..n {
+                    for q1 in 0..n {
+                        if q0 == q1 {
+                            continue;
+                        }
+                        let mut seen = vec![false; dim];
+                        for k in 0..pairs {
+                            let idx = gpu_expand_2q(k, q0, q1);
+                            let chained = insert_zero_bit(
+                                insert_zero_bit(k as usize, q0.min(q1) as usize),
+                                q0.max(q1) as usize,
+                            ) as u64;
+                            assert_eq!(idx, chained);
+                            for c in [
+                                idx,
+                                idx | (1u64 << q0),
+                                idx | (1u64 << q1),
+                                idx | (1u64 << q0) | (1u64 << q1),
+                            ] {
+                                let ci = c as usize;
+                                assert!(ci < dim);
+                                assert!(!seen[ci]);
+                                seen[ci] = true;
+                            }
+                        }
+                        assert!(seen.iter().all(|&s| s));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn gpu_insert_zero_bits_matches_chained_up_to_4_bits() {
+            for n in 1u32..=6 {
+                for mask in 1u32..(1u32 << n) {
+                    if mask.count_ones() > 4 {
+                        continue;
+                    }
+                    let sorted: Vec<u32> = (0..n).filter(|&b| (mask >> b) & 1 == 1).collect();
+                    let count = sorted.len() as u32;
+                    let iters = 1u64 << (n - count);
+                    for k in 0..iters {
+                        let got = gpu_insert_zero_bits(k, &sorted);
+                        let expected = sorted
+                            .iter()
+                            .fold(k as usize, |acc, &b| insert_zero_bit(acc, b as usize))
+                            as u64;
+                        assert_eq!(got, expected);
+                        assert_eq!(got & u64::from(mask), 0);
+                        assert!((got | u64::from(mask)) < (1u64 << n));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn gpu_tiled_1q_pair_partitions_every_tile_width() {
+            for tile_bits in 1u32..=11 {
+                let tile_size = 1usize << tile_bits;
+                let half = 1u32 << (tile_bits - 1);
+                for t in 0..tile_bits {
+                    let mut seen = vec![false; tile_size];
+                    for k in 0..half {
+                        let (i0, i1) = gpu_tiled_1q_pair(k, t);
+                        assert!(i0 < i1 && (i1 as usize) < tile_size);
+                        assert!(!seen[i0 as usize] && !seen[i1 as usize]);
+                        seen[i0 as usize] = true;
+                        seen[i1 as usize] = true;
+                    }
+                    assert!(seen.iter().all(|&s| s));
+                }
+            }
+        }
+    }
+}

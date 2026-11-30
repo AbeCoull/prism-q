@@ -36,6 +36,8 @@ jobs:
             flags: ''
           - target: qec_text
             flags: ''
+          - target: qasm_roundtrip
+            flags: ''
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly

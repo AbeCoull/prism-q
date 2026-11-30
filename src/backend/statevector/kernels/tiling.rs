@@ -47,13 +47,26 @@ pub(crate) fn multi_2q_ordered_prefix(
     gates: &[(usize, usize, [[Complex64; 4]; 4])],
     num_qubits: usize,
 ) -> usize {
-    let tile_bits = multi_2q_tile_bits_for(num_qubits);
-    let budget = multi_2q_high_budget_for(num_qubits);
-    let low_bits = multi_2q_low_bits();
+    multi_2q_ordered_prefix_with(
+        gates.iter().map(|&(q0, q1, _)| (q0, q1)),
+        multi_2q_tile_bits_for(num_qubits),
+        multi_2q_low_bits(),
+        multi_2q_high_budget_for(num_qubits),
+    )
+}
+
+/// Parameterized [`multi_2q_ordered_prefix`] over qubit pairs with explicit tile geometry.
+pub(super) fn multi_2q_ordered_prefix_with(
+    pairs: impl ExactSizeIterator<Item = (usize, usize)>,
+    tile_bits: usize,
+    low_bits: usize,
+    budget: usize,
+) -> usize {
+    let total = pairs.len();
     let mut high: SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> = SmallVec::new();
     let mut in_tile = true;
     let mut over_budget = false;
-    for (i, &(q0, q1, _)) in gates.iter().enumerate() {
+    for (i, (q0, q1)) in pairs.enumerate() {
         in_tile &= q0.max(q1) < tile_bits;
         for q in [q0, q1] {
             if q >= low_bits && !high.contains(&q) {
@@ -68,7 +81,7 @@ pub(crate) fn multi_2q_ordered_prefix(
             return i.max(1);
         }
     }
-    gates.len()
+    total
 }
 
 /// Tile geometry for a `Multi2q` batch that reaches past the lowest tile bits:
@@ -111,7 +124,23 @@ pub(crate) fn qubit_subcube_plan(
     qubits: impl Iterator<Item = usize> + Clone,
     num_qubits: usize,
 ) -> Option<SubcubePlan> {
-    let tile_bits = multi_2q_tile_bits_for(num_qubits);
+    qubit_subcube_plan_with(
+        qubits,
+        num_qubits,
+        multi_2q_tile_bits_for(num_qubits),
+        multi_2q_low_bits(),
+        multi_2q_high_budget_for(num_qubits),
+    )
+}
+
+/// Parameterized [`qubit_subcube_plan`] with explicit tile geometry.
+pub(super) fn qubit_subcube_plan_with(
+    qubits: impl Iterator<Item = usize> + Clone,
+    num_qubits: usize,
+    tile_bits: usize,
+    low_bits: usize,
+    budget: usize,
+) -> Option<SubcubePlan> {
     if num_qubits <= tile_bits {
         return None;
     }
@@ -119,8 +148,6 @@ pub(crate) fn qubit_subcube_plan(
     if max_q < tile_bits {
         return None;
     }
-    let budget = multi_2q_high_budget_for(num_qubits);
-    let low_bits = multi_2q_low_bits();
     let mut high: SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> = SmallVec::new();
     for q in qubits {
         if q >= low_bits && !high.contains(&q) {
@@ -200,6 +227,15 @@ pub(crate) fn split_multi_2q_tiers<'a>(
             _ => large_gates.push(gate),
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn tiers_keep_order_pairs(pairs: &[(usize, usize)], tile_bits: usize) -> bool {
+    let max_small = max_target_for_tile(1usize << tile_bits);
+    pairs.windows(2).all(|pair| {
+        multi_2q_tier(pair[0].0.max(pair[0].1), max_small)
+            <= multi_2q_tier(pair[1].0.max(pair[1].1), max_small)
+    })
 }
 
 fn tiers_keep_order(gates: &[(usize, usize, [[Complex64; 4]; 4])], num_qubits: usize) -> bool {

@@ -1231,44 +1231,75 @@ mod gpu_index_proofs {
     }
 
     #[cfg(kani)]
-    #[kani::proof]
-    fn gpu_insert_zero_bits_matches_chained_insert_zero_bit() {
-        let count: usize = kani::any();
-        kani::assume((1..=4).contains(&count));
-        let n: u32 = kani::any();
-        kani::assume((count as u32) <= n && n <= 60);
+    fn remove_zero_bit_u64(val: u64, bit: u32) -> u64 {
+        let mask = (1u64 << bit) - 1;
+        (val & mask) | ((val >> (bit + 1)) << bit)
+    }
 
-        let mut sorted = [0u32; 4];
-        let mut i = 0;
-        while i < count {
+    #[cfg(kani)]
+    fn prove_gpu_insert_zero_bits<const K: usize>() {
+        let n: u32 = kani::any();
+        kani::assume((K as u32) <= n && n <= 60);
+
+        let mut sorted = [0u32; K];
+        let mut mask = 0u64;
+        for i in 0..K {
             sorted[i] = kani::any();
             kani::assume(sorted[i] < n);
             if i > 0 {
                 kani::assume(sorted[i - 1] < sorted[i]);
             }
-            i += 1;
+            mask |= 1u64 << sorted[i];
         }
 
-        let iters = 1u64 << (n - count as u32);
-        let k1: u64 = kani::any();
-        let k2: u64 = kani::any();
-        kani::assume(k1 < iters && k2 < iters);
+        let iters = 1u64 << (n - K as u32);
+        let k: u64 = kani::any();
+        kani::assume(k < iters);
 
-        let idx1 = gpu_insert_zero_bits(k1, &sorted[..count]);
-        let idx2 = gpu_insert_zero_bits(k2, &sorted[..count]);
-        let mut chained = k1 as usize;
-        let mut j = 0;
-        let mut mask = 0u64;
-        while j < count {
-            chained = insert_zero_bit(chained, sorted[j] as usize);
-            mask |= 1u64 << sorted[j];
-            j += 1;
+        let idx = gpu_insert_zero_bits(k, &sorted);
+        let mut chained = k as usize;
+        for &bit in &sorted {
+            chained = insert_zero_bit(chained, bit as usize);
         }
 
-        assert_eq!(idx1, chained as u64);
-        assert_eq!(idx1 & mask, 0);
-        assert!((idx1 | mask) < (1u64 << n));
-        assert_eq!(idx1 == idx2, k1 == k2);
+        assert_eq!(idx, chained as u64);
+        assert_eq!(idx & mask, 0);
+        assert!((idx | mask) < (1u64 << n));
+
+        // Exact left inverse proves injectivity across all thread indices `k`.
+        let mut recovered = idx;
+        for i in (0..K).rev() {
+            recovered = remove_zero_bit_u64(recovered, sorted[i]);
+        }
+        assert_eq!(recovered, k);
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn gpu_insert_zero_bits_k1() {
+        prove_gpu_insert_zero_bits::<1>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn gpu_insert_zero_bits_k2() {
+        prove_gpu_insert_zero_bits::<2>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn gpu_insert_zero_bits_k3() {
+        prove_gpu_insert_zero_bits::<3>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn gpu_insert_zero_bits_k4() {
+        prove_gpu_insert_zero_bits::<4>();
     }
 
     #[cfg(kani)]

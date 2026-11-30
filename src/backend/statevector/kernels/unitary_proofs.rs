@@ -1,39 +1,39 @@
 //! Kani proofs and exhaustive small-width tests for dense-unitary gather indexing
 //! (`unitary_offsets`, `sorted_unitary_targets`, and `insert_zero_bit` base expansion).
 
-use super::{MAX_UNITARY_QUBITS, sorted_unitary_targets, unitary_offsets};
+use super::{sorted_unitary_targets, unitary_offsets};
 use crate::backend::insert_zero_bit;
 
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
 
-    fn any_targets() -> (usize, usize, [usize; MAX_UNITARY_QUBITS], usize) {
-        let k: usize = kani::any();
-        kani::assume((1..=MAX_UNITARY_QUBITS).contains(&k));
-        let n: usize = kani::any();
-        kani::assume(k <= n && n <= 60);
+    fn remove_zero_bit(val: usize, bit: usize) -> usize {
+        let mask = (1usize << bit) - 1;
+        (val & mask) | ((val >> (bit + 1)) << bit)
+    }
 
-        let mut targets = [0usize; MAX_UNITARY_QUBITS];
+    fn any_targets<const K: usize>() -> (usize, [usize; K], usize) {
+        let n: usize = kani::any();
+        kani::assume(K <= n && n <= 60);
+
+        let mut targets = [0usize; K];
         let mut target_mask = 0usize;
-        let mut i = 0;
-        while i < k {
+        for slot in &mut targets {
             let t: usize = kani::any();
             kani::assume(t < n);
             let bit = 1usize << t;
             kani::assume((target_mask & bit) == 0);
             target_mask |= bit;
-            targets[i] = t;
-            i += 1;
+            *slot = t;
         }
-        (k, n, targets, target_mask)
+        (n, targets, target_mask)
     }
 
-    #[kani::proof]
-    fn unitary_offsets_are_distinct_and_in_bounds() {
-        let (k, n, targets, target_mask) = any_targets();
-        let offsets = unitary_offsets(&targets[..k]);
-        let dim = 1usize << k;
+    fn prove_unitary_offsets<const K: usize>() {
+        let (n, targets, target_mask) = any_targets::<K>();
+        let offsets = unitary_offsets(&targets);
+        let dim = 1usize << K;
 
         let m1: usize = kani::any();
         let m2: usize = kani::any();
@@ -47,59 +47,110 @@ mod kani_proofs {
         assert_eq!(o2 & !target_mask, 0);
         assert_eq!(o1 == o2, m1 == m2);
 
-        let mut i = 0;
-        while i < k {
-            assert_eq!((o1 >> targets[i]) & 1, (m1 >> (k - 1 - i)) & 1);
-            i += 1;
+        for (i, &t) in targets.iter().enumerate() {
+            assert_eq!((o1 >> t) & 1, (m1 >> (K - 1 - i)) & 1);
         }
     }
 
+    fn prove_unitary_base_plus_offsets<const K: usize>() {
+        let (n, targets, target_mask) = any_targets::<K>();
+        let offsets = unitary_offsets(&targets);
+        let sorted = sorted_unitary_targets(&targets);
+
+        let mut sorted_mask = 0usize;
+        for s in 0..K {
+            assert!(sorted[s] < n);
+            if s + 1 < K {
+                assert!(sorted[s] < sorted[s + 1]);
+            }
+            sorted_mask |= 1usize << sorted[s];
+        }
+        assert_eq!(sorted_mask, target_mask);
+
+        let num_bases = 1usize << (n - K);
+        let dim = 1usize << K;
+        let i: usize = kani::any();
+        let m: usize = kani::any();
+        kani::assume(i < num_bases && m < dim);
+
+        let mut base = i;
+        for &q in &sorted[..K] {
+            base = insert_zero_bit(base, q);
+        }
+        assert_eq!(base & target_mask, 0);
+
+        let off = offsets[m];
+        let idx = base + off;
+        assert_eq!(idx, base | off);
+        assert!(idx < (1usize << n));
+
+        // Exact left inverse of `(i, m) -> base(i) + offsets[m]` proves every
+        // `(base, offset)` pair addresses a distinct amplitude.
+        let mut recovered_m = 0usize;
+        for (pos, &t) in targets.iter().enumerate() {
+            recovered_m |= ((idx >> t) & 1) << (K - 1 - pos);
+        }
+        assert_eq!(recovered_m, m);
+
+        let mut recovered_i = idx & !target_mask;
+        for s in (0..K).rev() {
+            recovered_i = remove_zero_bit(recovered_i, sorted[s]);
+        }
+        assert_eq!(recovered_i, i);
+    }
+
     #[kani::proof]
-    fn unitary_base_plus_offsets_disjoint_and_in_bounds() {
-        let (k, n, targets, target_mask) = any_targets();
-        let offsets = unitary_offsets(&targets[..k]);
-        let sorted = sorted_unitary_targets(&targets[..k]);
+    #[kani::unwind(4)]
+    fn unitary_offsets_k1() {
+        prove_unitary_offsets::<1>();
+    }
 
-        let mut s = 0;
-        while s + 1 < k {
-            assert!(sorted[s] < sorted[s + 1]);
-            s += 1;
-        }
-        assert!(sorted[k - 1] < n);
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn unitary_offsets_k2() {
+        prove_unitary_offsets::<2>();
+    }
 
-        let num_bases = 1usize << (n - k);
-        let dim = 1usize << k;
-        let i1: usize = kani::any();
-        let i2: usize = kani::any();
-        let m1: usize = kani::any();
-        let m2: usize = kani::any();
-        kani::assume(i1 < num_bases && i2 < num_bases);
-        kani::assume(m1 < dim && m2 < dim);
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn unitary_offsets_k3() {
+        prove_unitary_offsets::<3>();
+    }
 
-        let mut base1 = i1;
-        let mut base2 = i2;
-        let mut j = 0;
-        while j < k {
-            base1 = insert_zero_bit(base1, sorted[j]);
-            base2 = insert_zero_bit(base2, sorted[j]);
-            j += 1;
-        }
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn unitary_offsets_k4() {
+        prove_unitary_offsets::<4>();
+    }
 
-        assert_eq!(base1 & target_mask, 0);
-        assert_eq!(base2 & target_mask, 0);
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn unitary_base_plus_offsets_k1() {
+        prove_unitary_base_plus_offsets::<1>();
+    }
 
-        let idx1 = base1 + offsets[m1];
-        let idx2 = base2 + offsets[m2];
-        assert_eq!(idx1, base1 | offsets[m1]);
-        assert_eq!(idx2, base2 | offsets[m2]);
-        assert!(idx1 < (1usize << n));
-        assert!(idx2 < (1usize << n));
-        assert_eq!(idx1 == idx2, i1 == i2 && m1 == m2);
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn unitary_base_plus_offsets_k2() {
+        prove_unitary_base_plus_offsets::<2>();
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn unitary_base_plus_offsets_k3() {
+        prove_unitary_base_plus_offsets::<3>();
+    }
+
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn unitary_base_plus_offsets_k4() {
+        prove_unitary_base_plus_offsets::<4>();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_UNITARY_QUBITS;
     use super::*;
 
     fn visit_permutations(n: usize, k: usize, cur: &mut Vec<usize>, f: &mut impl FnMut(&[usize])) {

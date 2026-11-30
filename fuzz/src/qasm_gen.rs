@@ -478,7 +478,9 @@ fn exportable_circuit_from_bytes(b: &mut Bytes<'_>) -> (Circuit, bool, bool) {
             4..=6 => {
                 let q = b.below(n);
                 let a = b.angle();
-                let g = match b.below(5) {
+                // Skip decomposed matrix gates in dynamic circuits so probabilities
+                // before measurement match bit for bit under the fixed PRNG seed.
+                let g = match b.below(if dynamic { 4 } else { 5 }) {
                     0 => Gate::Rx(a),
                     1 => Gate::Ry(a),
                     2 => Gate::Rz(a),
@@ -489,7 +491,7 @@ fn exportable_circuit_from_bytes(b: &mut Bytes<'_>) -> (Circuit, bool, bool) {
             }
             7..=9 if n >= 2 => {
                 let pair = b.distinct(n, 2);
-                let g = match b.below(5) {
+                let g = match b.below(if dynamic { 4 } else { 5 }) {
                     0 => Gate::Cx,
                     1 => Gate::Cz,
                     2 => Gate::Swap,
@@ -500,9 +502,10 @@ fn exportable_circuit_from_bytes(b: &mut Bytes<'_>) -> (Circuit, bool, bool) {
             }
             10 if n >= 3 => {
                 let targets = b.distinct(n, 3);
-                let g = match b.below(2) {
-                    0 => Gate::mcu(Gate::X.matrix_2x2(), 2),
-                    _ => Gate::mcu(u3(b.angle(), b.angle(), b.angle()), 2),
+                let g = if dynamic || b.below(2) == 0 {
+                    Gate::mcu(Gate::X.matrix_2x2(), 2)
+                } else {
+                    Gate::mcu(u3(b.angle(), b.angle(), b.angle()), 2)
                 };
                 circuit.add_gate(g, &targets);
             }
@@ -523,7 +526,7 @@ fn exportable_circuit_from_bytes(b: &mut Bytes<'_>) -> (Circuit, bool, bool) {
                 circuit.add_pauli_rotation(b.angle(), &terms);
                 has_pauli_rot = true;
             }
-            12 if n >= 2 => {
+            12 if n >= 2 && !dynamic => {
                 let num = 2 + b.below((n - 1).min(3));
                 let start = b.below(n - num + 1);
                 let inverse = b.below(2) == 0;

@@ -37,6 +37,26 @@ pub(super) struct SvdWorkspace {
     probe_x: Vec<Complex64>,
     #[cfg(feature = "parallel")]
     probe_residual: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    gram: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    gram_hh: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    gram_diag: Vec<f64>,
+    #[cfg(feature = "parallel")]
+    gram_offdiag: Vec<f64>,
+    #[cfg(feature = "parallel")]
+    gram_eigvals: Vec<f64>,
+    #[cfg(feature = "parallel")]
+    gram_u_real: Vec<f64>,
+    #[cfg(feature = "parallel")]
+    gram_scale: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    gram_iso: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    gram_probe_x: Vec<f64>,
+    #[cfg(feature = "parallel")]
+    gram_probe_r: Vec<f64>,
     jacobi_work: Vec<Complex64>,
     jacobi_v: Vec<Complex64>,
     jacobi_s: Vec<f64>,
@@ -130,6 +150,32 @@ const QR_MAX_PASSES: usize = 3;
 /// (8192) sent to faer costs 9% to 15% on the cap-64 rows.
 #[cfg(feature = "parallel")]
 const QR_FAER_MIN_ELEMS: usize = 16384;
+/// Element count from which [`ThinQr`] tries direct BLAS-3 CholeskyQR2 on the
+/// row-major site tensor before falling back to Householder QR.
+#[cfg(feature = "parallel")]
+const CHOL_QR_MIN_ELEMS: usize = 4096;
+/// Minimum Cholesky diagonal ratio `min(diag(L)) / max(diag(L))` admitted by
+/// CholeskyQR2 (`cond(A) <= 1e6`). Below this, Householder QR takes over.
+#[cfg(feature = "parallel")]
+const CHOL_QR_MIN_DIAG_RATIO: f64 = 1e-6;
+/// Cholesky diagonal ratio above which one pass already holds `|Q^H Q - I| <= 1e-14`.
+#[cfg(feature = "parallel")]
+const CHOL_QR_SINGLE_PASS_RATIO: f64 = 0.95;
+/// Element count from which [`try_gram_evd_cut`] tries one-sided Gram EVD.
+#[cfg(feature = "parallel")]
+const GRAM_SVD_MIN_ELEMS: usize = 4096;
+/// Minimum squared singular-value ratio `lambda_cut / lambda_max` admitted by
+/// one-sided Gram EVD (`s_cut / s_max >= 3.16e-6`, leaving >= 5 digits on the
+/// smallest kept eigenvalue and full `f64` Frobenius accuracy on `U (U^H A)`).
+#[cfg(feature = "parallel")]
+const GRAM_EIG_RATIO_FLOOR: f64 = 1e-11;
+/// Minimum `svd_epsilon` at which a threshold cut (`chi_new < max_bond_dim`)
+/// can be decided directly from squared Gram eigenvalues (`eps^2 >= 1e-10 >> u`).
+#[cfg(feature = "parallel")]
+const GRAM_EPS_THRESHOLD_FLOOR: f64 = 1e-5;
+/// Relative shift floor used by the shifted-Cholesky full-rank certificate.
+#[cfg(feature = "parallel")]
+const FULL_RANK_SHIFT_FLOOR: f64 = 1e-7;
 /// A pass leaving the residual above this fraction of its norm before the
 /// pass has cancelled nothing significant, so the direction has settled.
 const QR_PASS_RETAIN: f64 = 0.5;
@@ -151,6 +197,10 @@ pub(super) struct ThinQr {
     qr_work: Vec<Complex64>,
     #[cfg(feature = "parallel")]
     q_coeff: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    chol_l1: Vec<Complex64>,
+    #[cfg(feature = "parallel")]
+    chol_l2: Vec<Complex64>,
     #[cfg(feature = "parallel")]
     faer_scratch: Option<faer::dyn_stack::MemBuffer>,
     pub(super) rank: usize,
@@ -250,6 +300,246 @@ impl ThinQr {
         {
             self.discarded = 0.0;
         }
+    }
+
+    /// Direct row-major CholeskyQR2 for a rightward gauge move on `a_row` (`rows` by
+    /// `cols` row-major, `rows >= cols`). On `true`, `self.q[..rows * cols]` holds
+    /// row-major `Q` (`Q^H Q = I` to `<= 1e-14`), `self.r[..cols * cols]` holds the
+    /// column-major lower triangle `L = R^T`, and `self.rank == cols`. Returns `false`
+    /// when ill-conditioned or rank-deficient so the caller falls back to Householder QR.
+    #[cfg(feature = "parallel")]
+    pub(super) fn try_cholesky_qr_right(
+        &mut self,
+        a_row: &[Complex64],
+        rows: usize,
+        cols: usize,
+    ) -> bool {
+        use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+        use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+        use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
+        use faer::{Accum, MatMut, MatRef};
+
+        if rows < cols || cols == 0 || rows * cols < CHOL_QR_MIN_ELEMS {
+            return false;
+        }
+        let par = faer::get_global_parallelism();
+        let req = cholesky_in_place_scratch::<Complex64>(cols, par, Default::default());
+        let stack = ensure_mem_stack(&mut self.faer_scratch, req);
+
+        // Viewing row-major A (rows x cols) as column-major gives A^T (cols x rows).
+        // G_bar = A^T * (A^T)^H = (A^H A)^* = L1 * L1^H, so R1 = L1^T and Q1^T = L1^{-1} A^T.
+        let l1 = scratch_slice(&mut self.chol_l1, cols * cols);
+        let a_cm = MatRef::from_column_major_slice(&a_row[..rows * cols], cols, rows);
+        tri_matmul(
+            MatMut::from_column_major_slice_mut(l1, cols, cols),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_cm,
+            BlockStructure::Rectangular,
+            a_cm.adjoint(),
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        );
+        if cholesky_in_place(
+            MatMut::from_column_major_slice_mut(l1, cols, cols),
+            Default::default(),
+            par,
+            stack,
+            Default::default(),
+        )
+        .is_err()
+        {
+            return false;
+        }
+
+        let Some(ratio) = chol_diag_ratio(l1, cols) else {
+            return false;
+        };
+        if ratio < CHOL_QR_MIN_DIAG_RATIO {
+            return false;
+        }
+
+        let q = scratch_slice(&mut self.q, rows * cols);
+        q.copy_from_slice(&a_row[..rows * cols]);
+        solve_lower_triangular_in_place(
+            MatRef::from_column_major_slice(l1, cols, cols),
+            MatMut::from_column_major_slice_mut(q, cols, rows),
+            par,
+        );
+
+        let r_out = scratch_slice(&mut self.r, cols * cols);
+        if ratio < CHOL_QR_SINGLE_PASS_RATIO {
+            let l2 = scratch_slice(&mut self.chol_l2, cols * cols);
+            let q_cm = MatRef::from_column_major_slice(q, cols, rows);
+            tri_matmul(
+                MatMut::from_column_major_slice_mut(l2, cols, cols),
+                BlockStructure::TriangularLower,
+                Accum::Replace,
+                q_cm,
+                BlockStructure::Rectangular,
+                q_cm.adjoint(),
+                BlockStructure::Rectangular,
+                ONE,
+                par,
+            );
+            if cholesky_in_place(
+                MatMut::from_column_major_slice_mut(l2, cols, cols),
+                Default::default(),
+                par,
+                stack,
+                Default::default(),
+            )
+            .is_err()
+                || chol_diag_ratio(l2, cols).is_none_or(|r2| r2 < 0.1)
+            {
+                return false;
+            }
+            solve_lower_triangular_in_place(
+                MatRef::from_column_major_slice(l2, cols, cols),
+                MatMut::from_column_major_slice_mut(q, cols, rows),
+                par,
+            );
+            tri_matmul(
+                MatMut::from_column_major_slice_mut(r_out, cols, cols),
+                BlockStructure::TriangularLower,
+                Accum::Replace,
+                MatRef::from_column_major_slice(l1, cols, cols),
+                BlockStructure::TriangularLower,
+                MatRef::from_column_major_slice(l2, cols, cols),
+                BlockStructure::TriangularLower,
+                ONE,
+                par,
+            );
+        } else {
+            r_out.copy_from_slice(l1);
+        }
+
+        self.rank = cols;
+        #[cfg(test)]
+        {
+            self.discarded = 0.0;
+        }
+        true
+    }
+
+    /// Direct row-major CholeskyQR2 for a leftward gauge move on `a_row` (`bond` by
+    /// `rows` row-major, `rows >= bond`). On `true`, `self.q[..bond * rows]` holds
+    /// row-major `Q` (`Q Q^H = I` to `<= 1e-14`), `self.r[..bond * bond]` holds the
+    /// column-major lower triangle `L` with `L Q = A`, and `self.rank == bond`.
+    #[cfg(feature = "parallel")]
+    pub(super) fn try_cholesky_qr_left(
+        &mut self,
+        a_row: &[Complex64],
+        bond: usize,
+        rows: usize,
+    ) -> bool {
+        use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+        use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+        use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
+        use faer::{Accum, MatMut, MatRef};
+
+        if rows < bond || bond == 0 || bond * rows < CHOL_QR_MIN_ELEMS {
+            return false;
+        }
+        let par = faer::get_global_parallelism();
+        let req = cholesky_in_place_scratch::<Complex64>(bond, par, Default::default());
+        let stack = ensure_mem_stack(&mut self.faer_scratch, req);
+
+        // M = A * A^H = L1 * L1^H, Q1 = L1^{-1} A.
+        let l1 = scratch_slice(&mut self.chol_l1, bond * bond);
+        let a_rm = MatRef::from_row_major_slice(&a_row[..bond * rows], bond, rows);
+        tri_matmul(
+            MatMut::from_column_major_slice_mut(l1, bond, bond),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_rm,
+            BlockStructure::Rectangular,
+            a_rm.adjoint(),
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        );
+        if cholesky_in_place(
+            MatMut::from_column_major_slice_mut(l1, bond, bond),
+            Default::default(),
+            par,
+            stack,
+            Default::default(),
+        )
+        .is_err()
+        {
+            return false;
+        }
+
+        let Some(ratio) = chol_diag_ratio(l1, bond) else {
+            return false;
+        };
+        if ratio < CHOL_QR_MIN_DIAG_RATIO {
+            return false;
+        }
+
+        let q = scratch_slice(&mut self.q, bond * rows);
+        q.copy_from_slice(&a_row[..bond * rows]);
+        solve_lower_triangular_in_place(
+            MatRef::from_column_major_slice(l1, bond, bond),
+            MatMut::from_row_major_slice_mut(q, bond, rows),
+            par,
+        );
+
+        let r_out = scratch_slice(&mut self.r, bond * bond);
+        if ratio < CHOL_QR_SINGLE_PASS_RATIO {
+            let l2 = scratch_slice(&mut self.chol_l2, bond * bond);
+            let q_rm = MatRef::from_row_major_slice(q, bond, rows);
+            tri_matmul(
+                MatMut::from_column_major_slice_mut(l2, bond, bond),
+                BlockStructure::TriangularLower,
+                Accum::Replace,
+                q_rm,
+                BlockStructure::Rectangular,
+                q_rm.adjoint(),
+                BlockStructure::Rectangular,
+                ONE,
+                par,
+            );
+            if cholesky_in_place(
+                MatMut::from_column_major_slice_mut(l2, bond, bond),
+                Default::default(),
+                par,
+                stack,
+                Default::default(),
+            )
+            .is_err()
+                || chol_diag_ratio(l2, bond).is_none_or(|r2| r2 < 0.1)
+            {
+                return false;
+            }
+            solve_lower_triangular_in_place(
+                MatRef::from_column_major_slice(l2, bond, bond),
+                MatMut::from_row_major_slice_mut(q, bond, rows),
+                par,
+            );
+            tri_matmul(
+                MatMut::from_column_major_slice_mut(r_out, bond, bond),
+                BlockStructure::TriangularLower,
+                Accum::Replace,
+                MatRef::from_column_major_slice(l1, bond, bond),
+                BlockStructure::TriangularLower,
+                MatRef::from_column_major_slice(l2, bond, bond),
+                BlockStructure::TriangularLower,
+                ONE,
+                par,
+            );
+        } else {
+            r_out.copy_from_slice(l1);
+        }
+
+        self.rank = bond;
+        #[cfg(test)]
+        {
+            self.discarded = 0.0;
+        }
+        true
     }
 
     fn factorize_gram_schmidt(&mut self, a: &[Complex64], rows: usize, cols: usize) {
@@ -809,5 +1099,509 @@ fn probe_residual_with_scratch(
         l2_norm(residual) / scale
     } else {
         0.0
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn chol_diag_ratio(l_col_major: &[Complex64], n: usize) -> Option<f64> {
+    let mut min_d = f64::INFINITY;
+    let mut max_d = 0.0f64;
+    for i in 0..n {
+        let d = l_col_major[i * n + i].re;
+        if !d.is_finite() || d <= 0.0 {
+            return None;
+        }
+        min_d = min_d.min(d);
+        max_d = max_d.max(d);
+    }
+    (max_d > 0.0).then_some(min_d / max_d)
+}
+
+/// Compute row-major `out = R * rhs` where `R = L^T` for column-major lower
+/// triangular `l_col_major` (`k` by `k`) and row-major `rhs` (`k` by `width`).
+#[cfg(feature = "parallel")]
+pub(super) fn absorb_upper_right(
+    out: &mut [Complex64],
+    l_col_major: &[Complex64],
+    rhs: &[Complex64],
+    k: usize,
+    width: usize,
+) {
+    use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+    use faer::{Accum, MatMut, MatRef};
+
+    let par = faer::get_global_parallelism();
+    // Row-major out = R * rhs <=> column-major out^T = rhs^T * R^T = rhs^T * L.
+    tri_matmul(
+        MatMut::from_column_major_slice_mut(out, width, k),
+        BlockStructure::Rectangular,
+        Accum::Replace,
+        MatRef::from_column_major_slice(rhs, width, k),
+        BlockStructure::Rectangular,
+        MatRef::from_column_major_slice(l_col_major, k, k),
+        BlockStructure::TriangularLower,
+        ONE,
+        par,
+    );
+}
+
+/// Compute row-major `out = lhs * L` for row-major `lhs` (`rows_left` by `k`)
+/// and column-major lower triangular `l_col_major` (`k` by `k`).
+#[cfg(feature = "parallel")]
+pub(super) fn absorb_lower_left(
+    out: &mut [Complex64],
+    lhs: &[Complex64],
+    l_col_major: &[Complex64],
+    rows_left: usize,
+    k: usize,
+) {
+    use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+    use faer::{Accum, MatMut, MatRef};
+
+    let par = faer::get_global_parallelism();
+    // Row-major out = lhs * L <=> column-major out^T = L^T * lhs^T.
+    tri_matmul(
+        MatMut::from_column_major_slice_mut(out, k, rows_left),
+        BlockStructure::Rectangular,
+        Accum::Replace,
+        MatRef::from_column_major_slice(l_col_major, k, k).transpose(),
+        BlockStructure::TriangularUpper,
+        MatRef::from_column_major_slice(lhs, k, rows_left),
+        BlockStructure::Rectangular,
+        ONE,
+        par,
+    );
+}
+
+#[cfg(feature = "parallel")]
+fn tridiag_probe_residual(
+    probe_x: &mut Vec<f64>,
+    residual: &mut Vec<f64>,
+    diag: &[f64],
+    offdiag: &[f64],
+    eigvals: &[f64],
+    u_real: &[f64],
+) -> f64 {
+    const GOLDEN_ANGLE: f64 = 2.399_963_229_728_653;
+    let n = diag.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if probe_x.len() < n {
+        let start = probe_x.len();
+        probe_x.extend((start..n).map(|j| (j as f64 * GOLDEN_ANGLE).cos()));
+    }
+    let x = &probe_x[..n];
+    residual.clear();
+    residual.resize(n, 0.0);
+
+    let mut t_norm_sqr = 0.0;
+    let mut x_norm_sqr = 0.0;
+    for i in 0..n {
+        let xi = x[i];
+        x_norm_sqr += xi * xi;
+        let di = diag[i];
+        t_norm_sqr += di * di;
+        let mut acc = di * xi;
+        if i > 0 {
+            let e = offdiag[i - 1];
+            acc += e * x[i - 1];
+            t_norm_sqr += e * e;
+        }
+        if i + 1 < n {
+            let e = offdiag[i];
+            acc += e * x[i + 1];
+            t_norm_sqr += e * e;
+        }
+        residual[i] = acc;
+    }
+    for (j, &lam) in eigvals.iter().enumerate() {
+        let col = &u_real[j * n..(j + 1) * n];
+        let dot: f64 = col.iter().zip(x).map(|(&u, &xv)| u * xv).sum();
+        let coeff = lam * dot;
+        for (r, &u) in residual.iter_mut().zip(col) {
+            *r -= coeff * u;
+        }
+    }
+    let scale = (t_norm_sqr * x_norm_sqr).sqrt();
+    if scale > 0.0 {
+        residual.iter().map(|r| r * r).sum::<f64>().sqrt() / scale
+    } else {
+        0.0
+    }
+}
+
+/// Shifted-Cholesky full-rank certificate for an unsaturated cut (`min(m, n) <= max_bond_dim`).
+///
+/// Forms `G = A A^H` (when `m <= n`) or `G = A^H A` (when `n < m`), subtracts
+/// `delta * I` with `delta = max(svd_epsilon, FULL_RANK_SHIFT_FLOOR)^2 * Tr(G)`,
+/// and runs Cholesky. If `G - delta * I` is SPD, every singular value of `A`
+/// exceeds `sqrt(delta) >= svd_epsilon * ||A||_F >= svd_epsilon * s_1`, so the
+/// exact truncated rank is `min(m, n)` with zero discarded weight, and placing
+/// the identity on the smaller side and `A` on the larger side is an exact
+/// canonical decomposition with zero numerical error.
+#[cfg(feature = "parallel")]
+pub(super) fn try_full_rank_no_svd(
+    ws: &mut SvdWorkspace,
+    a: &[Complex64],
+    (m, n, bond_mid): (usize, usize, usize),
+    svd_epsilon: f64,
+    max_bond_dim: usize,
+    sites: (&mut Vec<Complex64>, &mut Vec<Complex64>),
+) -> Option<(usize, WeightSide)> {
+    use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+    use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+    use faer::{Accum, MatMut, MatRef};
+
+    let dim = m.min(n);
+    if m * n < GRAM_SVD_MIN_ELEMS || dim < 2 || dim > max_bond_dim || 4 * bond_mid < dim {
+        return None;
+    }
+
+    let par = faer::get_global_parallelism();
+    let req = cholesky_in_place_scratch::<Complex64>(dim, par, Default::default());
+    let stack = ensure_mem_stack(&mut ws.faer_scratch, req);
+
+    let gram = scratch_slice(&mut ws.gram, dim * dim);
+    let a_mat = MatRef::from_column_major_slice(a, m, n);
+    let left_smaller = m <= n;
+    if left_smaller {
+        tri_matmul(
+            MatMut::from_column_major_slice_mut(gram, dim, dim),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_mat,
+            BlockStructure::Rectangular,
+            a_mat.adjoint(),
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        );
+    } else {
+        tri_matmul(
+            MatMut::from_column_major_slice_mut(gram, dim, dim),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_mat.adjoint(),
+            BlockStructure::Rectangular,
+            a_mat,
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        );
+    }
+
+    let mut trace = 0.0f64;
+    for i in 0..dim {
+        let d = gram[i * dim + i].re;
+        if !d.is_finite() || d <= 0.0 {
+            return None;
+        }
+        trace += d;
+    }
+    if trace <= 0.0 {
+        return None;
+    }
+    let shift_rel = svd_epsilon.max(FULL_RANK_SHIFT_FLOOR);
+    let delta = shift_rel * shift_rel * trace;
+    for i in 0..dim {
+        gram[i * dim + i].re -= delta;
+    }
+
+    if cholesky_in_place(
+        MatMut::from_column_major_slice_mut(gram, dim, dim),
+        Default::default(),
+        par,
+        stack,
+        Default::default(),
+    )
+    .is_err()
+    {
+        return None;
+    }
+
+    let (left_data, right_data) = sites;
+    if left_smaller {
+        left_data.resize(m * m, ZERO);
+        left_data.fill(ZERO);
+        for i in 0..m {
+            left_data[i * m + i] = ONE;
+        }
+        right_data.resize(m * n, ZERO);
+        for c in 0..n {
+            let col = &a[c * m..(c + 1) * m];
+            for (r, &val) in col.iter().enumerate() {
+                right_data[r * n + c] = val;
+            }
+        }
+        Some((m, WeightSide::Right))
+    } else {
+        left_data.resize(m * n, ZERO);
+        for c in 0..n {
+            let col = &a[c * m..(c + 1) * m];
+            for (r, &val) in col.iter().enumerate() {
+                left_data[r * n + c] = val;
+            }
+        }
+        right_data.resize(n * n, ZERO);
+        right_data.fill(ZERO);
+        for i in 0..n {
+            right_data[i * n + i] = ONE;
+        }
+        Some((n, WeightSide::Left))
+    }
+}
+
+/// One-sided Gram EVD for a truncating two-site cut (`min(m, n) > max_bond_dim`).
+///
+/// Forms the lower triangle of the smaller Gram matrix `G = A A^H` (`m <= n`) or
+/// `G = A^H A` (`n < m`), tridiagonalizes `G`, solves the real tridiagonal EVD,
+/// and back-transforms only the `chi_new` kept eigenvectors into `ws.gram_iso`.
+/// Returns `Some((chi_new, actual_weight))` with `ws.result.s` populated when
+/// the kept spectrum is safely above the Gram precision floor; returns `None` to
+/// fall back to [`svd_faer_into`].
+#[cfg(feature = "parallel")]
+pub(super) fn try_gram_evd_factor(
+    ws: &mut SvdWorkspace,
+    a: &[Complex64],
+    (m, n, bond_mid): (usize, usize, usize),
+    weight: WeightSide,
+    svd_epsilon: f64,
+    max_bond_dim: usize,
+) -> Option<(usize, WeightSide)> {
+    use faer::diag::{DiagMut, DiagRef};
+    use faer::dyn_stack::StackReq;
+    use faer::linalg::evd::{
+        ComputeEigenvectors, SelfAdjointEvdParams, self_adjoint_evd_scratch, tridiag,
+        tridiagonal_self_adjoint_evd,
+    };
+    use faer::linalg::householder::{
+        apply_block_householder_sequence_on_the_left_in_place_scratch,
+        apply_block_householder_sequence_on_the_left_in_place_with_conj,
+    };
+    use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
+    use faer::linalg::qr::no_pivoting::factor::recommended_block_size;
+    use faer::{Accum, Auto, Conj, MatMut, MatRef};
+
+    let dim = m.min(n);
+    if m * n < GRAM_SVD_MIN_ELEMS
+        || dim <= max_bond_dim
+        || max_bond_dim == 0
+        || 4 * bond_mid <= max_bond_dim
+    {
+        return None;
+    }
+    let actual_weight = if m < n {
+        WeightSide::Right
+    } else if n < m {
+        WeightSide::Left
+    } else {
+        weight
+    };
+    let k_cap = max_bond_dim;
+
+    let par = faer::get_global_parallelism();
+    let bs = recommended_block_size::<Complex64>(dim, dim);
+    let cplx_params = <SelfAdjointEvdParams as Auto<Complex64>>::auto();
+    let real_params = <SelfAdjointEvdParams as Auto<f64>>::auto();
+
+    let req = StackReq::any_of(&[
+        tridiag::tridiag_in_place_scratch::<Complex64>(dim, par, cplx_params.tridiag.into()),
+        self_adjoint_evd_scratch::<f64>(dim, ComputeEigenvectors::Yes, par, real_params.into()),
+        apply_block_householder_sequence_on_the_left_in_place_scratch::<Complex64>(
+            dim - 1,
+            bs,
+            k_cap,
+        ),
+    ]);
+    let stack = ensure_mem_stack(&mut ws.faer_scratch, req);
+
+    let gram = scratch_slice(&mut ws.gram, dim * dim);
+    let a_mat = MatRef::from_column_major_slice(a, m, n);
+    match actual_weight {
+        WeightSide::Right => tri_matmul(
+            MatMut::from_column_major_slice_mut(gram, dim, dim),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_mat,
+            BlockStructure::Rectangular,
+            a_mat.adjoint(),
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        ),
+        WeightSide::Left => tri_matmul(
+            MatMut::from_column_major_slice_mut(gram, dim, dim),
+            BlockStructure::TriangularLower,
+            Accum::Replace,
+            a_mat.adjoint(),
+            BlockStructure::Rectangular,
+            a_mat,
+            BlockStructure::Rectangular,
+            ONE,
+            par,
+        ),
+    }
+
+    let hh = scratch_slice(&mut ws.gram_hh, bs * (dim - 1));
+    tridiag::tridiag_in_place(
+        MatMut::from_column_major_slice_mut(gram, dim, dim),
+        MatMut::from_column_major_slice_mut(hh, bs, dim - 1),
+        par,
+        stack,
+        cplx_params.tridiag.into(),
+    );
+
+    ws.gram_diag.resize(dim, 0.0);
+    ws.gram_offdiag.resize(dim - 1, 0.0);
+    ws.gram_scale.resize(dim, ONE);
+    ws.gram_scale[0] = ONE;
+    for i in 0..dim {
+        ws.gram_diag[i] = gram[i * dim + i].re;
+        if i + 1 < dim {
+            let sub = gram[i * dim + (i + 1)];
+            ws.gram_offdiag[i] = sub.norm();
+            let z = sub * ws.gram_scale[i];
+            let norm = z.norm();
+            ws.gram_scale[i + 1] = if norm > 0.0 { z / norm } else { ONE };
+        }
+    }
+
+    ws.gram_eigvals.resize(dim, 0.0);
+    ws.gram_u_real.resize(dim * dim, 0.0);
+    if tridiagonal_self_adjoint_evd(
+        DiagRef::from_slice(&ws.gram_diag[..dim]),
+        DiagRef::from_slice(&ws.gram_offdiag[..dim - 1]),
+        DiagMut::from_slice_mut(&mut ws.gram_eigvals[..dim]),
+        Some(MatMut::from_column_major_slice_mut(
+            &mut ws.gram_u_real[..dim * dim],
+            dim,
+            dim,
+        )),
+        par,
+        stack,
+        real_params.into(),
+    )
+    .is_err()
+    {
+        return None;
+    }
+
+    let eigvals = &ws.gram_eigvals[..dim];
+    if !eigvals.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let lam_max = eigvals[dim - 1];
+    if lam_max <= 0.0 {
+        return None;
+    }
+
+    ws.result.s.resize(dim, 0.0);
+    for (i, dst) in ws.result.s[..dim].iter_mut().enumerate() {
+        *dst = eigvals[dim - 1 - i].max(0.0).sqrt();
+    }
+    let chi_new = truncated_svd_rank(&ws.result.s, svd_epsilon, max_bond_dim);
+    if chi_new < k_cap && svd_epsilon < GRAM_EPS_THRESHOLD_FLOOR {
+        return None;
+    }
+    let lam_cut = eigvals[dim - chi_new];
+    let min_ratio = GRAM_EIG_RATIO_FLOOR.max((svd_epsilon * 2.0).powi(2));
+    if lam_cut < min_ratio * lam_max {
+        return None;
+    }
+
+    if tridiag_probe_residual(
+        &mut ws.gram_probe_x,
+        &mut ws.gram_probe_r,
+        &ws.gram_diag[..dim],
+        &ws.gram_offdiag[..dim - 1],
+        eigvals,
+        &ws.gram_u_real[..dim * dim],
+    ) > SVD_PROBE_TOL
+    {
+        return None;
+    }
+
+    let iso = scratch_slice(&mut ws.gram_iso, dim * chi_new);
+    let u_real = &ws.gram_u_real[..dim * dim];
+    let scale = &ws.gram_scale[..dim];
+    for col in 0..chi_new {
+        let src_col = dim - 1 - col;
+        let src = &u_real[src_col * dim..(src_col + 1) * dim];
+        let dst = &mut iso[col * dim..(col + 1) * dim];
+        for row in 0..dim {
+            dst[row] = scale[row] * src[row];
+        }
+    }
+
+    apply_block_householder_sequence_on_the_left_in_place_with_conj(
+        MatRef::from_column_major_slice(gram, dim, dim).submatrix(1, 0, dim - 1, dim - 1),
+        MatRef::from_column_major_slice(hh, bs, dim - 1),
+        Conj::No,
+        MatMut::from_column_major_slice_mut(iso, dim, chi_new).subrows_mut(1, dim - 1),
+        par,
+        stack,
+    );
+
+    if !iso.iter().all(|z| z.re.is_finite() && z.im.is_finite()) {
+        return None;
+    }
+    Some((chi_new, actual_weight))
+}
+
+/// Write both sites directly from [`try_gram_evd_factor`]'s kept isometry
+/// `ws.gram_iso` and the two-site matrix `a` (`m` by `n`, column-major),
+/// forming the weighted side with one BLAS-3 GEMM and no division by `S`.
+#[cfg(feature = "parallel")]
+pub(super) fn write_gram_evd_sites(
+    ws: &SvdWorkspace,
+    a: &[Complex64],
+    m: usize,
+    n: usize,
+    chi_new: usize,
+    weight: WeightSide,
+    sites: (&mut Vec<Complex64>, &mut Vec<Complex64>),
+) {
+    use faer::linalg::matmul::matmul;
+    use faer::{Accum, MatMut, MatRef};
+
+    let (left_data, right_data) = sites;
+    let bl = m / 2;
+    let par = faer::get_global_parallelism();
+    let a_mat = MatRef::from_column_major_slice(a, m, n);
+    match weight {
+        WeightSide::Right => {
+            let iso = &ws.gram_iso[..m * chi_new];
+            fill_isometry_site_data(left_data, iso, m, bl, chi_new);
+            right_data.resize(chi_new * n, ZERO);
+            // Row-major right = U^H * A <=> column-major right^T = A^T * U^*.
+            let u_mat = MatRef::from_column_major_slice(iso, m, chi_new);
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut right_data[..chi_new * n], n, chi_new),
+                Accum::Replace,
+                a_mat.transpose(),
+                u_mat.conjugate(),
+                ONE,
+                par,
+            );
+        }
+        WeightSide::Left => {
+            let iso = &ws.gram_iso[..n * chi_new];
+            right_data.resize(chi_new * n, ZERO);
+            for (dst, &src) in right_data[..chi_new * n].iter_mut().zip(iso) {
+                *dst = src.conj();
+            }
+            left_data.resize(m * chi_new, ZERO);
+            // Row-major left = A * V <=> column-major left^T = V^T * A^T.
+            let v_mat = MatRef::from_column_major_slice(iso, n, chi_new);
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut left_data[..m * chi_new], chi_new, m),
+                Accum::Replace,
+                v_mat.transpose(),
+                a_mat.transpose(),
+                ONE,
+                par,
+            );
+        }
     }
 }

@@ -41,6 +41,9 @@
 //! - Circuits with high entanglement across the chain (many Hadamards + random CX).
 //! - Small qubit counts where statevector is faster and exact.
 
+#[cfg(feature = "gpu")]
+use std::sync::Arc;
+
 use num_complex::Complex64;
 use rand::RngExt;
 use rand::SeedableRng;
@@ -54,6 +57,8 @@ use crate::backend::{
 use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::{Gate, mcu_matrix};
+#[cfg(feature = "gpu")]
+use crate::gpu::GpuContext;
 use crate::limits::ResolvedLimits;
 use crate::sim::unified_pauli::PauliTerm;
 
@@ -90,6 +95,11 @@ use svd::{
     SvdWorkspace, ThinQr, cut_rank, discards_resolvable_weight, fill_isometry_site_data,
     fill_scaled_u_site_data, fill_scaled_vt_data, fill_vt_site_data,
     svd_singular_values_with_workspace, svd_with_workspace,
+};
+#[cfg(feature = "parallel")]
+use svd::{
+    absorb_lower_left, absorb_upper_right, try_full_rank_no_svd, try_gram_evd_factor,
+    write_gram_evd_sites,
 };
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
@@ -222,6 +232,8 @@ pub struct MpsBackend {
     qr: ThinQr,
     scratch_absorb: Vec<Complex64>,
     svd: SvdWorkspace,
+    #[cfg(feature = "gpu")]
+    gpu: Option<Arc<GpuContext>>,
 }
 
 // Manual so clones start with empty scratch: the buffers are write-before-read
@@ -253,6 +265,8 @@ impl Clone for MpsBackend {
             qr: ThinQr::default(),
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
+            #[cfg(feature = "gpu")]
+            gpu: self.gpu.clone(),
         }
     }
 }
@@ -288,7 +302,18 @@ impl MpsBackend {
             qr: ThinQr::default(),
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
         }
+    }
+
+    /// Attach a [`GpuContext`] so large two-site SVDs offload to cuSOLVER when
+    /// available, falling back to the host SVD path when cuSOLVER is absent or
+    /// below the element threshold.
+    #[cfg(feature = "gpu")]
+    pub fn with_gpu(mut self, context: Arc<GpuContext>) -> Self {
+        self.gpu = Some(context);
+        self
     }
 
     /// Create an MPS backend that keeps every non-zero singular value.
@@ -614,6 +639,36 @@ impl MpsBackend {
         let bond = self.sites[site].bond_right;
         let rows = bl * 2;
 
+        #[cfg(feature = "parallel")]
+        if self
+            .qr
+            .try_cholesky_qr_right(&self.sites[site].data, rows, bond)
+        {
+            #[cfg(test)]
+            {
+                self.qr_discarded += self.qr.discarded;
+            }
+            let br = self.sites[site + 1].bond_right;
+            let width = 2 * br;
+            debug_assert_eq!(self.sites[site + 1].bond_left, bond);
+            self.scratch_absorb.resize(bond * width, ZERO);
+            absorb_upper_right(
+                &mut self.scratch_absorb,
+                &self.qr.r[..bond * bond],
+                &self.sites[site + 1].data,
+                bond,
+                width,
+            );
+            let right = &mut self.sites[site + 1];
+            right.bond_left = bond;
+            std::mem::swap(&mut right.data, &mut self.scratch_absorb);
+
+            self.sites[site]
+                .data
+                .copy_from_slice(&self.qr.q[..rows * bond]);
+            return;
+        }
+
         let data = &self.sites[site].data;
         let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
         for alpha in 0..bl {
@@ -659,6 +714,35 @@ impl MpsBackend {
         let bond = self.sites[site].bond_left;
         let br = self.sites[site].bond_right;
         let rows = 2 * br;
+
+        #[cfg(feature = "parallel")]
+        if self
+            .qr
+            .try_cholesky_qr_left(&self.sites[site].data, bond, rows)
+        {
+            #[cfg(test)]
+            {
+                self.qr_discarded += self.qr.discarded;
+            }
+            let bl = self.sites[site - 1].bond_left;
+            debug_assert_eq!(self.sites[site - 1].bond_right, bond);
+            self.scratch_absorb.resize(bl * 2 * bond, ZERO);
+            absorb_lower_left(
+                &mut self.scratch_absorb,
+                &self.sites[site - 1].data,
+                &self.qr.r[..bond * bond],
+                bl * 2,
+                bond,
+            );
+            let left = &mut self.sites[site - 1];
+            left.bond_right = bond;
+            std::mem::swap(&mut left.data, &mut self.scratch_absorb);
+
+            self.sites[site]
+                .data
+                .copy_from_slice(&self.qr.q[..bond * rows]);
+            return;
+        }
 
         let data = &self.sites[site].data;
         let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
@@ -871,7 +955,111 @@ impl MpsBackend {
             }
         }
 
-        svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+        #[cfg(feature = "gpu")]
+        let used_gpu_svd = if let Some(gpu) = self.gpu.as_ref()
+            && rows * cols >= crate::gpu::mps_svd_min_elems()
+        {
+            let ok = gpu.try_svd_complex(
+                &self.scratch_mat[..rows * cols],
+                rows,
+                cols,
+                &mut self.svd.result.u,
+                &mut self.svd.result.s,
+                &mut self.svd.result.vt,
+            )?;
+            if ok {
+                self.svd.result.u_rows = rows;
+                self.svd.result.vt_cols = cols;
+            }
+            ok
+        } else {
+            false
+        };
+        #[cfg(not(feature = "gpu"))]
+        let used_gpu_svd = false;
+
+        #[cfg(feature = "parallel")]
+        if !used_gpu_svd {
+            let mut left_data = std::mem::take(&mut self.sites[left_site].data);
+            let mut right_data = std::mem::take(&mut self.sites[right_site].data);
+            if let Some((chi_new, actual_weight)) = try_full_rank_no_svd(
+                &mut self.svd,
+                &self.scratch_mat[..rows * cols],
+                (rows, cols, bond_mid),
+                self.svd_epsilon,
+                self.max_bond_dim,
+                (&mut left_data, &mut right_data),
+            ) {
+                self.sites[left_site] = SiteTensor {
+                    bond_left: bl,
+                    bond_right: chi_new,
+                    data: left_data,
+                };
+                self.sites[right_site] = SiteTensor {
+                    bond_left: chi_new,
+                    bond_right: br,
+                    data: right_data,
+                };
+                self.bond_high_water = self.bond_high_water.max(chi_new);
+                if maintained {
+                    self.center = Some(match actual_weight {
+                        WeightSide::Right => right_site,
+                        WeightSide::Left => left_site,
+                    });
+                }
+                return Ok(true);
+            }
+            self.sites[left_site].data = left_data;
+            self.sites[right_site].data = right_data;
+        }
+
+        #[cfg(feature = "parallel")]
+        if !used_gpu_svd
+            && maintained
+            && let Some((chi_new, actual_weight)) = try_gram_evd_factor(
+                &mut self.svd,
+                &self.scratch_mat[..rows * cols],
+                (rows, cols, bond_mid),
+                weight,
+                self.svd_epsilon,
+                self.max_bond_dim,
+            )
+        {
+            self.record_svd_truncation(chi_new);
+            self.check_min_fidelity()?;
+
+            let mut left_data = std::mem::take(&mut self.sites[left_site].data);
+            let mut right_data = std::mem::take(&mut self.sites[right_site].data);
+            write_gram_evd_sites(
+                &self.svd,
+                &self.scratch_mat[..rows * cols],
+                rows,
+                cols,
+                chi_new,
+                actual_weight,
+                (&mut left_data, &mut right_data),
+            );
+            self.sites[left_site] = SiteTensor {
+                bond_left: bl,
+                bond_right: chi_new,
+                data: left_data,
+            };
+            self.sites[right_site] = SiteTensor {
+                bond_left: chi_new,
+                bond_right: br,
+                data: right_data,
+            };
+            self.bond_high_water = self.bond_high_water.max(chi_new);
+            self.center = Some(match actual_weight {
+                WeightSide::Right => right_site,
+                WeightSide::Left => left_site,
+            });
+            return Ok(true);
+        }
+
+        if !used_gpu_svd {
+            svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+        }
         let chi_new = truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
         if !maintained && discards_resolvable_weight(&self.svd.result.s, chi_new) {
             return Ok(false);

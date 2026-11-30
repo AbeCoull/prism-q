@@ -4,6 +4,7 @@
 //! Device statevectors are `2 * 2^n` interleaved (re, im) `f64` values, the layout of
 //! `num_complex::Complex64` and CUDA's `double2`, so neither side converts.
 
+pub(crate) mod cusolver;
 pub(crate) mod device;
 pub(crate) mod kernels;
 pub(crate) mod memory;
@@ -39,6 +40,23 @@ pub fn is_available() -> bool {
 /// `libnvrtc.so.12`, `libnvrtc.so.13`).
 pub fn nvrtc_available() -> bool {
     device::nvrtc_present()
+}
+
+/// Whether a cuSOLVER shared library loads in this process for optional GPU SVD offload.
+pub fn cusolver_available() -> bool {
+    cusolver::present()
+}
+
+/// Default for `PRISM_GPU_MPS_SVD_MIN_ELEMS`: complex matrices smaller than this stay on
+/// the host even when an [`MpsBackend`](crate::backend::mps::MpsBackend) attaches a
+/// [`GpuContext`].
+pub const MPS_SVD_MIN_ELEMS_DEFAULT: usize = 256 * 256;
+
+pub(crate) fn mps_svd_min_elems() -> usize {
+    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        crate::env_knobs::usize_knob("PRISM_GPU_MPS_SVD_MIN_ELEMS", MPS_SVD_MIN_ELEMS_DEFAULT, 1)
+    })
 }
 
 /// Statevector GPU crossover in qubits, read from `PRISM_GPU_MIN_QUBITS` once per process.
@@ -121,6 +139,7 @@ pub(crate) const STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 25;
 pub struct GpuContext {
     device: Arc<GpuDevice>,
     launcher_scratch: std::sync::Mutex<kernels::LauncherScratch>,
+    cusolver_session: std::sync::Mutex<Option<Option<cusolver::CuSolverSession>>>,
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -140,6 +159,7 @@ impl GpuContext {
         Ok(Arc::new(Self {
             device,
             launcher_scratch: std::sync::Mutex::new(kernels::LauncherScratch::default()),
+            cusolver_session: std::sync::Mutex::new(None),
         }))
     }
 
@@ -289,11 +309,35 @@ impl GpuContext {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Compute a thin complex SVD `A = U * diag(S) * VT` on the device when cuSOLVER is
+    /// available. Returns `Ok(false)` when cuSOLVER is unavailable or rejects the input,
+    /// leaving the caller to fall back to the host path.
+    pub(crate) fn try_svd_complex(
+        &self,
+        a: &[Complex64],
+        m: usize,
+        n: usize,
+        u_out: &mut Vec<Complex64>,
+        s_out: &mut Vec<f64>,
+        vt_out: &mut Vec<Complex64>,
+    ) -> Result<bool> {
+        let mut slot = self
+            .cusolver_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = slot.get_or_insert_with(|| cusolver::CuSolverSession::try_new(&self.device));
+        let Some(session) = session.as_mut() else {
+            return Ok(false);
+        };
+        session.svd_complex_into(&self.device, a, m, n, u_out, s_out, vt_out)
+    }
+
     #[cfg(test)]
     pub(crate) fn stub_for_tests() -> Arc<Self> {
         Arc::new(Self {
             device: Arc::new(GpuDevice::stub_for_tests()),
             launcher_scratch: std::sync::Mutex::new(kernels::LauncherScratch::default()),
+            cusolver_session: std::sync::Mutex::new(None),
         })
     }
 }

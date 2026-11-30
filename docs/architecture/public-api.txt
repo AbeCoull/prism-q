@@ -246,6 +246,7 @@ pub fn prism_q::backend::mps::MpsBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mps::MpsBackend::reset_truncation_tracking(&mut self)
 pub fn prism_q::backend::mps::MpsBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mps::MpsBackend::truncation_discarded(&self) -> f64
+pub fn prism_q::backend::mps::MpsBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::inner_product(&self, &Self) -> prism_q::error::Result<num_complex::Complex64>
 impl core::clone::Clone for prism_q::backend::mps::MpsBackend
@@ -1832,7 +1833,9 @@ pub const prism_q::gpu::BTS_MIN_RANK_DEFAULT: usize
 pub const prism_q::gpu::BTS_MIN_SHOTS_DEFAULT: usize
 pub const prism_q::gpu::BTS_MIN_WEIGHT_FACTOR_DEFAULT: usize
 pub const prism_q::gpu::MIN_QUBITS_DEFAULT: usize
+pub const prism_q::gpu::MPS_SVD_MIN_ELEMS_DEFAULT: usize
 pub const prism_q::gpu::STABILIZER_MIN_QUBITS_DEFAULT: usize
+pub fn prism_q::gpu::cusolver_available() -> bool
 pub fn prism_q::gpu::is_available() -> bool
 pub fn prism_q::gpu::min_qubits() -> usize
 pub fn prism_q::gpu::nvrtc_available() -> bool
@@ -3927,6 +3930,7 @@ pub fn prism_q::backend::mps::MpsBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mps::MpsBackend::reset_truncation_tracking(&mut self)
 pub fn prism_q::backend::mps::MpsBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mps::MpsBackend::truncation_discarded(&self) -> f64
+pub fn prism_q::backend::mps::MpsBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::inner_product(&self, &Self) -> prism_q::error::Result<num_complex::Complex64>
 impl core::clone::Clone for prism_q::backend::mps::MpsBackend

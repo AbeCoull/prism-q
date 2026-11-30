@@ -4260,3 +4260,316 @@ fn min_fidelity_estimate_one_aborts_tiny_truncation_past_exact_bound() {
         );
     }
 }
+
+#[cfg(feature = "parallel")]
+#[test]
+fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned() {
+    use super::svd::{ThinQr, absorb_lower_left, absorb_upper_right};
+    use rand::RngExt;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(0xC01E_5E11);
+    let rows = 128;
+    let cols = 64;
+
+    // Build well-conditioned (single-pass) and moderately conditioned (two-pass) matrices,
+    // plus an ill-conditioned matrix (cond ~ 1e9) that must decline CholeskyQR2.
+    let make_graded = |rng: &mut ChaCha8Rng, min_scale: f64| -> Vec<Complex64> {
+        let mut a = vec![ZERO; rows * cols];
+        for r in 0..rows {
+            for c in 0..cols {
+                let s = min_scale.powf(c as f64 / (cols - 1) as f64);
+                a[r * cols + c] = Complex64::new(
+                    (rng.random::<f64>() - 0.5) * s,
+                    (rng.random::<f64>() - 0.5) * s,
+                );
+            }
+        }
+        a
+    };
+
+    let mut qr = ThinQr::default();
+    let rhs: Vec<Complex64> = (0..cols * 20)
+        .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+        .collect();
+
+    for min_scale in [0.9, 1e-4] {
+        let a_right = make_graded(&mut rng, min_scale);
+        assert!(
+            qr.try_cholesky_qr_right(&a_right, rows, cols),
+            "min_scale={min_scale} should use CholeskyQR"
+        );
+        // Check Q^H Q = I to 1e-13.
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = ZERO;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1].conj() * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { ONE } else { ZERO };
+                max_orth = max_orth.max((sum - target).norm());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "right orthogonality err {max_orth:.3e} at min_scale={min_scale}"
+        );
+
+        // Check Q * (R * rhs) == A * rhs via absorb_upper_right.
+        let mut r_rhs = vec![ZERO; cols * 20];
+        absorb_upper_right(&mut r_rhs, &qr.r[..cols * cols], &rhs, cols, 20);
+        let mut qr_rhs = vec![ZERO; rows * 20];
+        crate::backend::gemm::gemm_nn(&mut qr_rhs, &qr.q[..rows * cols], &r_rhs, rows, cols, 20);
+        let mut a_rhs = vec![ZERO; rows * 20];
+        crate::backend::gemm::gemm_nn(&mut a_rhs, &a_right, &rhs, rows, cols, 20);
+        let diff: f64 = qr_rhs
+            .iter()
+            .zip(&a_rhs)
+            .map(|(x, y)| (x - y).norm_sqr())
+            .sum::<f64>()
+            .sqrt();
+        let ref_norm: f64 = a_rhs.iter().map(|y| y.norm_sqr()).sum::<f64>().sqrt();
+        assert!(
+            diff / ref_norm < 1e-13,
+            "right product err {:.3e} at min_scale={min_scale}",
+            diff / ref_norm
+        );
+
+        // Leftward move: A_left is (cols x rows) row-major = A_right^T.
+        let mut a_left = vec![ZERO; cols * rows];
+        for r in 0..rows {
+            for c in 0..cols {
+                a_left[c * rows + r] = a_right[r * cols + c];
+            }
+        }
+        assert!(
+            qr.try_cholesky_qr_left(&a_left, cols, rows),
+            "left min_scale={min_scale} should use CholeskyQR"
+        );
+        let mut max_orth_l = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = ZERO;
+                for r in 0..rows {
+                    sum += qr.q[c1 * rows + r] * qr.q[c2 * rows + r].conj();
+                }
+                let target = if c1 == c2 { ONE } else { ZERO };
+                max_orth_l = max_orth_l.max((sum - target).norm());
+            }
+        }
+        assert!(
+            max_orth_l < 1e-13,
+            "left orthogonality err {max_orth_l:.3e} at min_scale={min_scale}"
+        );
+
+        let lhs: Vec<Complex64> = (0..20 * cols)
+            .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+            .collect();
+        let mut lhs_l = vec![ZERO; 20 * cols];
+        absorb_lower_left(&mut lhs_l, &lhs, &qr.r[..cols * cols], 20, cols);
+        let mut lhs_lq = vec![ZERO; 20 * rows];
+        crate::backend::gemm::gemm_nn(&mut lhs_lq, &lhs_l, &qr.q[..cols * rows], 20, cols, rows);
+        let mut lhs_a = vec![ZERO; 20 * rows];
+        crate::backend::gemm::gemm_nn(&mut lhs_a, &lhs, &a_left, 20, cols, rows);
+        let diff_l: f64 = lhs_lq
+            .iter()
+            .zip(&lhs_a)
+            .map(|(x, y)| (x - y).norm_sqr())
+            .sum::<f64>()
+            .sqrt();
+        let ref_l: f64 = lhs_a.iter().map(|y| y.norm_sqr()).sum::<f64>().sqrt();
+        assert!(
+            diff_l / ref_l < 1e-13,
+            "left product err {:.3e} at min_scale={min_scale}",
+            diff_l / ref_l
+        );
+    }
+
+    // Ill-conditioned (cond ~ 1e9) and rank-deficient matrices must fall back cleanly.
+    let ill = make_graded(&mut rng, 1e-9);
+    assert!(!qr.try_cholesky_qr_right(&ill, rows, cols));
+    let zero_mat = vec![ZERO; rows * cols];
+    assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
+    assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn gram_evd_cut_matches_faer_svd_for_both_weight_sides_and_falls_back_on_steep_spectrum() {
+    use super::svd::{
+        SvdWorkspace, WeightSide, svd_faer, try_gram_evd_factor, write_gram_evd_sites,
+    };
+    use rand::RngExt;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(0x68A3_E7D1);
+    let m = 128;
+    let n = 128;
+    let cap = 64;
+
+    let a: Vec<Complex64> = (0..m * n)
+        .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+        .collect();
+    let ref_svd = svd_faer(&a, m, n);
+
+    // Reconstruct the exact rank-cap truncated matrix A_cap = U_cap * S_cap * V_cap^H in row-major.
+    let mut ref_trunc = vec![ZERO; m * n];
+    for r in 0..m {
+        for c in 0..n {
+            let mut sum = ZERO;
+            for k in 0..cap {
+                sum += ref_svd.u[k * m + r] * ref_svd.s[k] * ref_svd.vt[k * n + c];
+            }
+            ref_trunc[r * n + c] = sum;
+        }
+    }
+    let ref_norm: f64 = ref_trunc.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+
+    let mut ws = SvdWorkspace::default();
+    for weight in [WeightSide::Right, WeightSide::Left] {
+        let (chi, actual_weight) =
+            try_gram_evd_factor(&mut ws, &a, (m, n, cap), weight, DEFAULT_SVD_EPSILON, cap)
+                .expect("random 128x128 capped at 64 should use Gram-EVD");
+        assert_eq!(chi, cap);
+        assert_eq!(actual_weight, weight);
+
+        for (i, (&got, &want)) in ws.result.s[..cap].iter().zip(&ref_svd.s[..cap]).enumerate() {
+            assert!(
+                (got - want).abs() <= 1e-11 * ref_svd.s[0],
+                "{weight:?} s[{i}]: got {got} vs {want}"
+            );
+        }
+
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        write_gram_evd_sites(&ws, &a, m, n, chi, weight, (&mut left, &mut right));
+
+        let mut prod = vec![ZERO; m * n];
+        crate::backend::gemm::gemm_nn(&mut prod, &left, &right, m, chi, n);
+        let diff: f64 = prod
+            .iter()
+            .zip(&ref_trunc)
+            .map(|(x, y)| (x - y).norm_sqr())
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            diff / ref_norm < 1e-11,
+            "{weight:?} truncated reconstruction error {:.3e}",
+            diff / ref_norm
+        );
+
+        // Verify the unweighted side is an isometry to 1e-13.
+        let mut max_orth = 0.0f64;
+        match weight {
+            WeightSide::Right => {
+                for c1 in 0..chi {
+                    for c2 in 0..chi {
+                        let mut sum = ZERO;
+                        for r in 0..m {
+                            sum += left[r * chi + c1].conj() * left[r * chi + c2];
+                        }
+                        let target = if c1 == c2 { ONE } else { ZERO };
+                        max_orth = max_orth.max((sum - target).norm());
+                    }
+                }
+            }
+            WeightSide::Left => {
+                for r1 in 0..chi {
+                    for r2 in 0..chi {
+                        let mut sum = ZERO;
+                        for c in 0..n {
+                            sum += right[r1 * n + c] * right[r2 * n + c].conj();
+                        }
+                        let target = if r1 == r2 { ONE } else { ZERO };
+                        max_orth = max_orth.max((sum - target).norm());
+                    }
+                }
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "{weight:?} isometry deviation {max_orth:.3e}"
+        );
+    }
+
+    // Steeply decaying spectrum must fall back to full SVD.
+    let mut steep = vec![ZERO; m * n];
+    for c in 0..n {
+        let s = 10.0f64.powf(-(c as f64) * 0.2);
+        steep[c * m + c] = Complex64::new(s, 0.0);
+    }
+    assert!(
+        try_gram_evd_factor(
+            &mut ws,
+            &steep,
+            (m, n, cap),
+            WeightSide::Right,
+            DEFAULT_SVD_EPSILON,
+            cap
+        )
+        .is_none()
+    );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn full_rank_bypass_matches_input_exactly_and_declines_rank_deficient() {
+    let (m, n) = (64usize, 128usize);
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let a: Vec<Complex64> = (0..m * n)
+        .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+        .collect();
+    let mut ws = SvdWorkspace::default();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let (chi, weight) = try_full_rank_no_svd(
+        &mut ws,
+        &a,
+        (m, n, 64),
+        DEFAULT_SVD_EPSILON,
+        64,
+        (&mut left, &mut right),
+    )
+    .expect("well-conditioned 64x128 under cap 64 should bypass SVD");
+    assert_eq!((chi, weight), (m, WeightSide::Right));
+    let mut prod = vec![ZERO; m * n];
+    crate::backend::gemm::gemm_nn(&mut prod, &left, &right, m, chi, n);
+    for r in 0..m {
+        for c in 0..n {
+            assert!((prod[r * n + c] - a[c * m + r]).norm() < 1e-14);
+        }
+    }
+
+    // Rank-deficient input (rank 32 < 64) must fall back so SVD shrinks the bond.
+    let mut low_rank = vec![ZERO; m * n];
+    for c in 0..32 {
+        low_rank[c * m + c] = ONE;
+    }
+    assert!(
+        try_full_rank_no_svd(
+            &mut ws,
+            &low_rank,
+            (m, n, 64),
+            DEFAULT_SVD_EPSILON,
+            64,
+            (&mut left, &mut right),
+        )
+        .is_none()
+    );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn brickwork_at_bond_64_keeps_gauge_through_gram_evd_and_cholesky_qr() {
+    let n = 16;
+    let circuit = crate::circuits::brickwork_circuit(n, 16, 42);
+    let mut mps = MpsBackend::new(42, 64);
+    mps.init(n, 0).unwrap();
+    mps.apply_instructions(&circuit.instructions).unwrap();
+    let center = mps.center.expect("capped brickwork establishes a center");
+    let dev = mps.gauge_deviation(center);
+    assert!(
+        dev < 1e-13,
+        "bond-64 brickwork gauge deviation {dev:.3e} exceeds 1e-13"
+    );
+    assert_eq!(mps.current_max_bond_dim(), 64);
+}

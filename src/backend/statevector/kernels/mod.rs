@@ -367,7 +367,8 @@ fn sorted_unitary_targets(targets: &[usize]) -> [usize; MAX_UNITARY_QUBITS] {
 ///
 /// # Safety
 /// `base + off` must index the buffer behind `ptr` for every entry of
-/// `offsets`, and nothing else may touch those amplitudes meanwhile.
+/// `offsets`, `mat.len() >= dim * dim` where `dim = offsets.len()`, and nothing
+/// else may touch those amplitudes meanwhile.
 #[inline(always)]
 unsafe fn apply_unitary_at(
     ptr: *mut Complex64,
@@ -393,6 +394,40 @@ unsafe fn apply_unitary_at(
     }
 }
 
+#[inline(always)]
+fn assert_unitary_args(state_len: usize, targets: &[usize], sorted: &[usize], mat_len: usize) {
+    let k = targets.len();
+    assert!(
+        state_len.is_power_of_two(),
+        "statevector length must be a power of two, got {state_len}"
+    );
+    assert!(
+        k <= MAX_UNITARY_QUBITS,
+        "unitary target count {k} exceeds MAX_UNITARY_QUBITS ({MAX_UNITARY_QUBITS})"
+    );
+    let num_qubits = state_len.trailing_zeros() as usize;
+    for pair in sorted[..k].windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "unitary targets must be distinct, got duplicate qubit {}",
+            pair[0]
+        );
+    }
+    if k > 0 {
+        assert!(
+            sorted[k - 1] < num_qubits,
+            "unitary target {} out of range for {num_qubits}-qubit state",
+            sorted[k - 1]
+        );
+    }
+    let dim = 1usize << k;
+    assert!(
+        mat_len >= dim * dim,
+        "unitary matrix length {mat_len} smaller than required {}",
+        dim * dim
+    );
+}
+
 /// Apply a dense `2^k x 2^k` matrix over `targets` in one gather-scatter pass,
 /// `targets[0]` the most significant matrix-index bit. Shared with the
 /// factored backend, whose blocks are bare statevector slices.
@@ -401,6 +436,7 @@ pub(crate) fn apply_unitary_seq(state: &mut [Complex64], targets: &[usize], mat:
     let k = targets.len();
     let dim = 1usize << k;
     let sorted = sorted_unitary_targets(targets);
+    assert_unitary_args(state.len(), targets, &sorted, mat.len());
     let offsets = unitary_offsets(targets);
     let num_bases = state.len() >> k;
     let ptr = state.as_mut_ptr();
@@ -410,9 +446,9 @@ pub(crate) fn apply_unitary_seq(state: &mut [Complex64], targets: &[usize], mat:
         for &q in &sorted[..k] {
             base = insert_zero_bit(base, q);
         }
-        // SAFETY: insert_zero_bit over the ascending targets maps each base
-        // index onto an in-bounds index with every target bit clear, so the
-        // `dim` offsets select in-bounds amplitudes disjoint across bases.
+        // SAFETY: assert_unitary_args verified state length, distinct targets in
+        // range, and mat.len() >= dim * dim; insert_zero_bit over ascending
+        // targets maps each base index to disjoint amplitudes in bounds.
         unsafe {
             apply_unitary_at(ptr, base, &offsets[..dim], mat, &mut amps[..dim]);
         }
@@ -426,6 +462,7 @@ pub(crate) fn par_apply_unitary(state: &mut [Complex64], targets: &[usize], mat:
     let k = targets.len();
     let dim = 1usize << k;
     let sorted = sorted_unitary_targets(targets);
+    assert_unitary_args(state.len(), targets, &sorted, mat.len());
     let offsets = unitary_offsets(targets);
     let num_bases = state.len() >> k;
     let ptr = SendPtr(state.as_mut_ptr());
@@ -438,10 +475,9 @@ pub(crate) fn par_apply_unitary(state: &mut [Complex64], targets: &[usize], mat:
             for &q in &sorted[..k] {
                 base = insert_zero_bit(base, q);
             }
-            // SAFETY: insert_zero_bit over the ascending targets maps each
-            // base index onto an in-bounds index with every target bit clear,
-            // so the `dim` offsets select in-bounds amplitudes disjoint across
-            // bases, and no two Rayon tasks share an amplitude.
+            // SAFETY: assert_unitary_args verified state length, distinct targets in
+            // range, and mat.len() >= dim * dim; insert_zero_bit over ascending
+            // targets maps each base index to disjoint amplitudes in bounds across tasks.
             unsafe {
                 apply_unitary_at(
                     ptr.as_complex_ptr(),

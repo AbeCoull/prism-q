@@ -13,8 +13,10 @@ import html
 import json
 import os
 import re
+import statistics
 import textwrap
 from collections import defaultdict
+from dataclasses import dataclass
 
 from . import aggregate, profiles, runners, validate
 
@@ -24,8 +26,7 @@ WRAP = 90
 NOWRAP = r'<span class="pq-nw">\g<0></span>'
 NUMBER = re.compile(r"\d[\d.,]*(?:e[-+]\d+| (?:us|ms|s|MB|GB)\b)")
 OUTCOME = {"oom": "out of memory", "timeout": "timeout", "crash": "crash", "error": "refused"}
-NOT_RUN = "not run"
-CANNOT_RUN = "cannot run"
+NOT_RUN, CANNOT_RUN = "not run", "cannot run"
 UNCHECKED, WEAK, UNCROSSED, PAIRED = "*", "†", "‡", "§"
 MARK_WORDS = {
     UNCHECKED: "output not checked",
@@ -40,21 +41,14 @@ MEMORY = ["prismq", "aer-statevector", "quest", "aer-statevector-f32", "qsim"]
 COLUMN = {
     "aer-statevector": "Aer",
     "aer-statevector-f32": "Aer fp32",
-    "aer-automatic": "Aer automatic",
-    "aer-mps": "Aer MPS",
-    "aer-mps:256": "Aer MPS cap 256",
     "qsim": "qsim fp32",
-    "quimb-tn": "quimb TN",
-    "quimb-mps:256": "quimb MPS cap 256",
     "prismq:tensor-network": "PRISM-Q TN",
-    "prismq:mps-256": "PRISM-Q MPS cap 256",
     "prismq:no-qft-block": "PRISM-Q, QFT recognition off",
-    "prismq:statevector": "PRISM-Q statevector",
     "prismq:gpu": "PRISM-Q GPU",
-    "prismq:mps-64": "PRISM-Q MPS cap 64",
-    "prismq:factored": "PRISM-Q factored",
-    "aer-stabilizer": "Aer stabilizer",
-    "quimb-mps:64": "quimb MPS cap 64",
+    "prismq:density-matrix": "PRISM-Q DM",
+    "prismq:dm-gpu": "PRISM-Q DM GPU",
+    "prismq:mwpm": "PRISM-Q MWPM",
+    "prismq:uf": "PRISM-Q Union-Find",
 }
 FAMILY = {"lowent": "shallow", "disjoint": "disconnected", "rcs": "rcs", "qft": "qft", "qv": "qv"}
 DENSE = ("rcs", "qft", "qv")
@@ -69,7 +63,6 @@ ISSUE_BUTTON = (
     '<span class="pq-actions-s">Numbers that differ on your machine, a method question, or a missing '
     "simulator: the form asks for the host, the command and the rows.</span></div>"
 )
-# Scaling ladders: page label and the tab each sits under, by the ladder key's prefix and family.
 LADDER_GROUPS = [
     ("dense", "Statevector"),
     ("stabilizer", "Stabilizer"),
@@ -77,6 +70,7 @@ LADDER_GROUPS = [
     ("tn", "Tensor network"),
     ("factored", "Factored"),
 ]
+LADDER_GROUP_MAP = dict(LADDER_GROUPS)
 LADDER_FAMILY = {
     "rcs": "Random brickwork",
     "qft": "QFT",
@@ -91,15 +85,70 @@ LADDER_FAMILY = {
     "disjoint": "Disjoint 10-qubit blocks",
 }
 TITLE_WORDS = {"dense": "statevector", "stabilizer": "stabilizer", "mps": "MPS", "tn": "tensor network"}
+GPU_PEERS = ("quest-gpu",)
 NO_GPU_PEER = "No peer GPU path was measured: the Aer and qsim GPU builds need Linux, and QuEST was built without CUDA."
+LINUX_GPU_NOTE = "Linux-only GPU peers (cuStateVec, Aer GPU, qsim GPU, lightning.gpu) were not measured on Windows."
 CEILING_WORDS = {"timeout": "timeout", "memory": "memory", "budget": "one call over the rung budget"}
+SPEC = '<span class="pq-spec-l">{}</span>'
+NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
+MODE_LABELS = {
+    "probs": "Dense",
+    "expval": "Expectation values",
+    "stats": "Statistics only",
+    "qec_sample": "QEC detector sampling",
+    "qec_decode": "QEC syndrome decoding",
+    "grad": "Adjoint gradients",
+    "sweep": "Parameter sweeps",
+}
+METHOD_MAP = {
+    "aer-statevector": "statevector",
+    "quest": "statevector",
+    "pennylane-lightning": "statevector",
+    "spinoza": "statevector",
+    "qip": "statevector",
+    "quest-gpu": "gpu",
+    "aer-statevector-f32": "statevector-fp32",
+    "qsim": "statevector-fp32",
+    "stim": "stabilizer",
+    "aer-stabilizer": "stabilizer",
+    "aer-extended-stabilizer": "stabilizer-rank",
+    "aer-density-matrix": "density-matrix",
+    "quest-dm-gpu": "dm-gpu",
+    "pymatching": "mwpm",
+    "aer-automatic": "automatic",
+    "quimb-tn": "tensor-network",
+}
 
-# Section id, heading, kicker, observation group, families, simulators, named peer, bullets.
-# A kicker's `{shots}`, `{block}`, `{depth}` and `{observables}` are filled from the section's
-# rows; `_notes` adds the bullets the records determine. A simulator written `name@T` is that
-# simulator's record at T threads.
-SECTIONS = [
-    (
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^\w]+", "-", text.lower()).strip("-")
+
+
+@dataclass(frozen=True)
+class Section:
+    id: str
+    heading: str
+    kicker: str
+    group: str
+    families: tuple[str, ...]
+    sims: list[str]
+    ref: str
+    bullets: list[str]
+    chip: str
+    anchor: str = ""
+    split: str | None = None
+    base_label: str | None = None
+    by_threads: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.anchor:
+            object.__setattr__(self, "anchor", _slug(self.heading))
+
+
+# Kicker placeholders `{shots}`, `{block}`, `{depth}` and `{observables}` are filled from
+# the section's rows; `_notes` adds record-derived bullets. `name@T` picks T threads.
+SECTIONS: list[Section] = [
+    Section(
         "sv64",
         "Statevector, fp64",
         "Statevector · fp64 · full probability vector",
@@ -109,10 +158,12 @@ SECTIONS = [
         "aer-statevector",
         [
             "Every simulator here stores 2^n complex amplitudes in double precision.",
-            "Output is the full probability vector, checked against the Aer vector by total variation distance.",
+            "Output is the full probability vector, checked against Aer by total variation distance.",
         ],
+        chip="Statevector fp64",
+        split="qubits",
     ),
-    (
+    Section(
         "sv32",
         "Statevector against fp32 peers",
         "Statevector · PRISM-Q fp64, peers fp32",
@@ -122,10 +173,12 @@ SECTIONS = [
         "qsim",
         [
             "qsim and Aer fp32 store single-precision amplitudes, half the bytes PRISM-Q moves per amplitude.",
-            "The fp32 outputs are checked at a tolerance of 1e-5 instead of 1e-8.",
+            "fp32 outputs are checked at a tolerance of 1e-5 instead of 1e-8.",
         ],
+        chip="fp32 peers",
+        split="qubits",
     ),
-    (
+    Section(
         "stabilizer",
         "Stabilizer",
         "Stabilizer tableau · {shots}",
@@ -134,8 +187,10 @@ SECTIONS = [
         ["prismq", "prismq@1", "stim"],
         "stim",
         ["Both draw shots from a compiled sampler."],
+        chip="Stabilizer",
+        by_threads=True,
     ),
-    (
+    Section(
         "highshot",
         "High-shot stabilizer",
         "Stabilizer tableau · statistics only",
@@ -144,13 +199,15 @@ SECTIONS = [
         ["prismq", "prismq@1", "stim"],
         "stim",
         [
-            "Each simulator returns only the checked statistics: single-bit counts, adjacent-pair parity "
-            "counts and the shot total, never the full histogram.",
-            "Time covers compiling the sampler and drawing every shot into the simulator's packed buffer; "
-            "reducing the buffer to statistics is outside the timer on both sides.",
+            "Each simulator returns only single-bit counts, adjacent-pair parity counts and the shot total.",
+            "Time covers compiling the sampler and drawing every shot into a packed buffer; reducing the "
+            "buffer to statistics is outside the timer on both sides.",
         ],
+        chip="High-shot",
+        base_label="PRISM-Q 1t",
+        by_threads=True,
     ),
-    (
+    Section(
         "mps",
         "Matrix product state",
         "MPS · shallow wide brickwork · {shots}",
@@ -159,8 +216,10 @@ SECTIONS = [
         ["prismq", "aer-mps", "aer-automatic"],
         "aer-mps",
         [],
+        chip="MPS",
+        split="depth",
     ),
-    (
+    Section(
         "mpsdeep",
         "Deep MPS",
         "MPS · bond cap 256 · {shots}",
@@ -169,13 +228,14 @@ SECTIONS = [
         ["prismq:mps-256", "aer-mps:256", "quimb-mps:256"],
         "aer-mps:256",
         [
-            "Brickwork at depth 12 needs bond 64 across a cut and depth 16 needs 256; every simulator here "
-            "runs under a bond cap of 256.",
-            "The cone reference cannot reach most statistics at these depths; those are tested against "
-            "another simulator's counts.",
+            "Brickwork at depth 12 needs bond 64 across a cut and depth 16 needs 256; all runs use bond cap 256.",
+            "Where the cone reference cannot reach a statistic, counts are checked against another simulator.",
         ],
+        chip="Deep MPS",
+        split="depth",
+        base_label="PRISM-Q MPS",
     ),
-    (
+    Section(
         "tn",
         "Tensor network expectation values",
         "Expectation values · {observables} · brickwork depth {depth}",
@@ -184,11 +244,12 @@ SECTIONS = [
         ["prismq", "prismq:tensor-network", "prismq:mps-256", "quimb-tn", "aer-mps"],
         "quimb-tn",
         [
-            "The circuits are the rcs brickwork and a 4-step Trotterized Ising chain, without measurements; "
-            "every value is checked against the exact cone reference.",
+            "Unmeasured rcs brickwork and 4-step Trotterized Ising chains; every value is checked against "
+            "the exact cone reference.",
         ],
+        chip="TN expval",
     ),
-    (
+    Section(
         "sampling",
         "Shot sampling",
         "Statevector sampling · rcs depth 10",
@@ -197,8 +258,10 @@ SECTIONS = [
         ["prismq", "aer-statevector", "aer-statevector-f32", "qsim"],
         "aer-statevector",
         ["Time covers building the state and drawing every shot."],
+        chip="Sampling",
+        split="qubits",
     ),
-    (
+    Section(
         "disjoint",
         "Disjoint components",
         "Independent {block}-qubit blocks · {shots}",
@@ -207,8 +270,9 @@ SECTIONS = [
         ["prismq", "aer-mps", "aer-automatic"],
         "aer-mps",
         [],
+        chip="Disjoint",
     ),
-    (
+    Section(
         "zoodense",
         "Circuit zoo, statevector",
         "Statevector · full probability vector",
@@ -220,13 +284,15 @@ SECTIONS = [
             "Hardware-efficient ansatz, QAOA on a random 3-regular graph, a 10-step Trotterized Ising chain, "
             "and a ripple-carry adder over a superposed register.",
             "QAOA and Ising rows use RX and RZZ. QuEST applies them natively and qip as one matrix each; "
-            "Spinoza has no ZZ rotation, so its adapter applies RZZ as two phase gates and a controlled phase.",
-            "Aer fp32 exits with an access violation on CP when fusion is on and on RZZ, so it has no QFT, QAOA "
-            "or Ising timings.",
+            "Spinoza decomposes RZZ into two phase gates and a controlled phase.",
+            "Aer fp32 exits with an access violation on CP when fusion is on and on RZZ, so it has no QFT, "
+            "QAOA or Ising timings.",
             "qsim and Aer fp32 store single-precision amplitudes and are checked at 1e-5.",
         ],
+        chip="Zoo dense",
+        split="family",
     ),
-    (
+    Section(
         "zooclifford",
         "Circuit zoo, stabilizer",
         "Stabilizer tableau · {shots}",
@@ -235,8 +301,10 @@ SECTIONS = [
         ["prismq", "prismq@1", "stim", "aer-stabilizer"],
         "stim",
         ["GHZ preparation along a line and Bernstein-Vazirani with a seeded secret."],
+        chip="Zoo stabilizer",
+        by_threads=True,
     ),
-    (
+    Section(
         "zoosampled",
         "Circuit zoo, W state",
         "Sampled · {shots}",
@@ -245,33 +313,224 @@ SECTIONS = [
         ["prismq", "aer-mps", "aer-automatic"],
         "aer-mps",
         ["The W state holds n nonzero amplitudes and needs bond 2 across every cut."],
+        chip="Zoo W state",
+    ),
+    Section(
+        "gpu",
+        "GPU statevector, fp64",
+        "Statevector · CUDA · fp64 · probability vector on host",
+        "gpu",
+        ("rcs", "qft", "qv", "hea", "qaoa", "tfim"),
+        ["prismq:gpu", "quest-gpu", "prismq:statevector"],
+        "quest-gpu",
+        [
+            "Every GPU simulator runs fp64 on CUDA device 0 and copies the full 2^n probability vector back "
+            "to host memory inside the timed call.",
+            "PRISM-Q CPU statevector is shown as a host reference; ratios divide peer GPU time by PRISM-Q GPU time.",
+            LINUX_GPU_NOTE,
+        ],
+        chip="GPU fp64",
+        anchor="gpu-statevector",
+        split="qubits",
+        base_label="PRISM-Q GPU",
+    ),
+    Section(
+        "midcircuit",
+        "Mid-circuit dynamic circuits",
+        "Mid-circuit measure, feed-forward and reset · {shots}",
+        "midcircuit",
+        ("midcircuit", "midcircuit_clifford"),
+        ["prismq", "prismq@1", "aer-statevector", "aer-automatic", "stim", "aer-stabilizer"],
+        "aer-statevector",
+        [
+            "Three rounds of data evolution, ancilla parity measurement, conditional X feed-forward and "
+            "ancilla reset, followed by final data readout.",
+            "Non-Clifford rows compare against Qiskit Aer; Clifford rows compare against Stim at 1 thread "
+            "and Aer stabilizer.",
+        ],
+        chip="Mid-circuit",
+        anchor="mid-circuit",
+        split="family",
+        by_threads=True,
+    ),
+    Section(
+        "pybind",
+        "Python bindings",
+        "Python API overhead · PRISM-Q wheel against native Rust and Python peers",
+        "pybind",
+        ("rcs", "sampling", "clifford", "lowent"),
+        ["prismq", "prismq-py", "prismq@1", "prismq-py@1", "aer-statevector", "qsim", "stim", "aer-mps", "quimb-tn"],
+        "prismq-py",
+        [
+            "PRISM-Q Python runs the `prism-q` wheel inside the same Python worker used for Aer, qsim, Stim and quimb.",
+            "Ratios divide each column by native PRISM-Q at the matching thread count to isolate FFI overhead.",
+        ],
+        chip="Python API",
+        split="family",
+        by_threads=True,
+    ),
+    Section(
+        "qec_sample",
+        "QEC detector sampling",
+        "Circuit-level QEC · rotated surface and repetition codes · {shots}",
+        "qec_sample",
+        ("qec_surface", "qec_rep"),
+        ["prismq", "prismq@1", "stim"],
+        "stim",
+        [
+            "Both parse the same .stim circuit, compile a detector sampler and draw packed detector and "
+            "observable shots inside the timed call.",
+            "Logical error rate and detector trigger rates are checked statistically against each other.",
+        ],
+        chip="QEC sample",
+        base_label="PRISM-Q 1t",
+        by_threads=True,
+    ),
+    Section(
+        "qec_decode",
+        "QEC syndrome decoding",
+        "Detector error model decoding · MWPM and Union-Find · {shots}",
+        "qec_decode",
+        ("decode_surface", "decode_rep"),
+        ["prismq:mwpm", "prismq:mwpm@1", "prismq:uf", "prismq:uf@1", "pymatching"],
+        "pymatching",
+        [
+            "Every decoder receives the same bit-packed syndrome batch; DEM parsing and graph construction "
+            "run outside the timer.",
+            "PRISM-Q Union-Find is shown beside MWPM as a linear-time decoder.",
+        ],
+        chip="QEC decode",
+        base_label="PRISM-Q MWPM 1t",
+        by_threads=True,
+    ),
+    Section(
+        "dm",
+        "Exact density matrix",
+        "Noisy density matrix · fp64 · full probability vector",
+        "dm",
+        ("noisy_rcs", "noisy_hea"),
+        ["prismq:density-matrix", "prismq:dm-gpu", "aer-density-matrix", "quest-dm-gpu"],
+        "aer-density-matrix",
+        [
+            "Identical depolarizing or amplitude-damping channels after each gate layer; returns the full "
+            "2^n diagonal probability vector in fp64.",
+            "PRISM-Q and QuEST share depolarizing rate p; Aer scales p by 4/3 (1q) and 16/15 (2q) to match.",
+            "Ratios divide each peer column by CPU PRISM-Q DM; PRISM-Q DM GPU is shown beside it.",
+        ],
+        chip="Density matrix",
+        split="family",
+        base_label="PRISM-Q DM",
+    ),
+    Section(
+        "noisy",
+        "Noisy trajectories",
+        "Stochastic trajectories · hardware-efficient ansatz · {shots}",
+        "noisy",
+        ("noisy_hea",),
+        ["prismq", "aer-statevector", "aer-mps"],
+        "aer-statevector",
+        ["Samples trajectories through the same depolarizing or amplitude-damping noise model."],
+        chip="Noisy traj",
+    ),
+    Section(
+        "mpo",
+        "Noisy MPO expectation values",
+        "Noisy Ising chain · {observables} · MPO against exact density matrix",
+        "mpo",
+        ("noisy_tfim",),
+        ["prismq:mpo-64", "prismq:density-matrix", "aer-density-matrix"],
+        "aer-density-matrix",
+        [
+            "MPO evolution at bond cap 64 beside exact density-matrix references at 10 to 12 qubits, and "
+            "out to 40 qubits beyond exact density-matrix memory.",
+        ],
+        chip="Noisy MPO",
+        anchor="noisy-mpo",
+        base_label="PRISM-Q MPO",
+    ),
+    Section(
+        "grad",
+        "Adjoint gradients",
+        "Variational HEA · exact energy and adjoint gradient · TFIM and Heisenberg",
+        "grad",
+        ("var_hea",),
+        ["prismq", "prismq-py", "pennylane-lightning"],
+        "prismq-py",
+        [
+            "Computes Hamiltonian expectation and all 2*n*L rotation derivatives in fp64 by reverse-mode adjoint.",
+            "Checked elementwise to 1e-8 against an exact NumPy adjoint reference up to 12 qubits.",
+            "PennyLane Lightning is omitted on Windows because its PyPI wheel builds without OpenMP or AVX2.",
+        ],
+        chip="Gradients",
+        split="qubits",
+    ),
+    Section(
+        "sweep",
+        "Variational parameter sweeps",
+        "Variational HEA · 20 parameter bindings · reusable fusion plan",
+        "sweep",
+        ("var_hea",),
+        ["prismq", "prismq-py", "pennylane-lightning", "aer-statevector"],
+        "aer-statevector",
+        [
+            "Evaluates Hamiltonian expectation across 20 deterministic parameter vectors on a 2-layer HEA.",
+            "PRISM-Q reuses a PreparedCircuit fusion plan and cached PauliObservable grouping across all 20 points; "
+            "Aer binds all 20 points in one batched run with parameter_binds.",
+        ],
+        chip="Sweeps",
+        anchor="parameter-sweeps",
+        split="qubits",
+    ),
+    Section(
+        "clifford_t",
+        "Clifford+T circuits",
+        "Near-Clifford brickwork · interleaved T and Tdg gates",
+        "clifford_t",
+        ("clifford_t",),
+        ["prismq", "aer-extended-stabilizer", "aer-statevector", "aer-mps"],
+        "aer-extended-stabilizer",
+        [
+            "Clifford brickwork with 4 to 16 interleaved T and Tdg gates: shot counts against Aer "
+            "extended_stabilizer and dense statevector up to 24 qubits, and Z/ZZ expectations out to 48 qubits.",
+        ],
+        chip="Clifford+T",
+        anchor="clifford-t",
+        split="qubits",
+    ),
+    Section(
+        "sparse",
+        "Sparse statevector",
+        "Non-local sparse support · bounded nonzero amplitudes · {shots}",
+        "sparse",
+        ("sparse_ghz_t", "sparse_walk"),
+        ["prismq", "prismq:sparse", "aer-statevector", "aer-mps", "aer-automatic"],
+        "aer-mps",
+        [
+            "Long-range CX/CZ/T circuits keeping support at 16 to 4,096 nonzero amplitudes while crossing "
+            "every 1D MPS cut.",
+        ],
+        chip="Sparse",
+        split="family",
     ),
 ]
-# Explicit heading id per section; the tiles link to these.
-ANCHORS = {
-    "sv64": "statevector-fp64",
-    "sv32": "statevector-against-fp32-peers",
-    "stabilizer": "stabilizer",
-    "highshot": "high-shot-stabilizer",
-    "mps": "matrix-product-state",
-    "mpsdeep": "deep-mps",
-    "tn": "tensor-network-expectation-values",
-    "sampling": "shot-sampling",
-    "disjoint": "disjoint-components",
-    "zoodense": "circuit-zoo-statevector",
-    "zooclifford": "circuit-zoo-stabilizer",
-    "zoosampled": "circuit-zoo-w-state",
-}
-# Label for one run condition line; the theme hangs it in a column beside the text.
-SPEC = '<span class="pq-spec-l">{}</span>'
-NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
+ANCHORS = {s.id: s.anchor for s in SECTIONS}
 
 
 def _column(name: str) -> str:
     base, _, threads = name.partition("@")
     if threads:
         return f"{_column(base)} {threads} thread" + ("s" if threads != "1" else "")
-    return COLUMN.get(name, aggregate.label(name))
+    if name in COLUMN:
+        return COLUMN[name]
+    sim_base, _, opt = name.partition(":")
+    if sim_base == "prismq" and opt:
+        m = re.fullmatch(r"(mps|mpo)-(\d+)", opt)
+        if m:
+            return f"PRISM-Q {m.group(1).upper()} cap {m.group(2)}"
+        return f"PRISM-Q {opt.replace('-', ' ')}"
+    if opt.isdigit():
+        return f"{_column(sim_base)} cap {opt}"
+    return aggregate.SHORT.get(name, aggregate.label(name))
 
 
 def _ms(value: float | None) -> str:
@@ -298,9 +557,13 @@ def _x(value: float) -> str:
     return f"{value:.1f}x" if value >= 10 else f"{value:.2f}x"
 
 
+def _range_text(values: list[float], fmt) -> str:
+    lo, hi = fmt(min(values)), fmt(max(values))
+    return lo if lo == hi else f"{lo} to {hi}"
+
+
 def _span(values: list[float]) -> str:
-    lo, hi = min(values), max(values)
-    return _x(lo) if _x(lo) == _x(hi) else f"{_x(lo)} to {_x(hi)}"
+    return _range_text(values, _x)
 
 
 def _kpi_value(values: list[float]) -> str:
@@ -433,7 +696,7 @@ def _ratios(derived: dict) -> dict[tuple[str, str, str], float]:
     return {(x["group"], x["workload_id"], x["comparator"]): x["ratio"] for x in _top_ratios(derived)}
 
 
-def _section_rows(records: list[dict], group: str, families: tuple) -> dict[str, list[dict]]:
+def _section_rows(records: list[dict], group: str, families: tuple[str, ...]) -> dict[str, list[dict]]:
     by_wl: dict[str, list[dict]] = defaultdict(list)
     for r in records:
         if r["group"] == group and r["workload"]["family"] in families:
@@ -442,10 +705,11 @@ def _section_rows(records: list[dict], group: str, families: tuple) -> dict[str,
     return {wid: by_wl[wid] for wid in order}
 
 
-def _comparison(records: list[dict], ratio: dict, section: tuple) -> tuple[list[float], str, list[str], set[str]]:
+def _comparison(
+    rows: dict[str, list[dict]], ratio: dict, section: Section
+) -> tuple[list[float], str, list[str], set[str]]:
     """Ref ratios, the exact-numbers tables, the columns shown and the footnote marks used."""
-    sid, _, _, group, families, sims, ref, _ = section
-    rows = _section_rows(records, group, families)
+    group, sims, ref = section.group, section.sims, section.ref
     present = [s for s in sims if any(_pick(recs, s) for recs in rows.values())]
     table, detail, values, marks = [], [], [], set()
     for wid, recs in rows.items():
@@ -454,15 +718,17 @@ def _comparison(records: list[dict], ratio: dict, section: tuple) -> tuple[list[
         for s in present:
             r = _pick(recs, s)
             extra.append(_timing_detail(r))
-            if _status(r):
-                line.append(_status(r))
+            status = _status(r)
+            if status:
+                line.append(status)
                 continue
             mark = _mark(r)
             marks.add(mark)
-            if not s.startswith("prismq") and (group, wid, s) in ratio:
-                line.append(f"{_ms(r['stats']['median_ms'])} ({_x(ratio[(group, wid, s)])}){mark}")
+            val = _ms(r["stats"]["median_ms"])
+            if aggregate.is_peer(s, group) and (group, wid, s) in ratio:
+                line.append(f"{val} ({_x(ratio[(group, wid, s)])}){mark}")
             else:
-                line.append(_ms(r["stats"]["median_ms"]) + mark)
+                line.append(val + mark)
         if (group, wid, ref) in ratio:
             values.append(ratio[(group, wid, ref)])
         table.append(line)
@@ -494,17 +760,11 @@ def _timing_detail(record: dict | None) -> str:
         parts.append(f"fastest {_ms(record['stats']['min_ms'])}")
     internal = record.get("internal_ms") or []
     if internal:
-        parts.append(f"internal {_ms(_median(internal))}")
+        parts.append(f"internal {_ms(statistics.median(internal))}")
     detectable = (record.get("validation") or {}).get("min_detectable")
     if detectable is not None:
         parts.append(f"detects {detectable:.2g}")
     return ", ".join(parts)
-
-
-def _median(values: list[float]) -> float:
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
 
 
 def _kicker(template: str, rows: dict[str, list[dict]]) -> str:
@@ -520,27 +780,40 @@ def _kicker(template: str, rows: dict[str, list[dict]]) -> str:
     shown["shots"] = f"{values['shots']:,} shots" if values["shots"] else ""
     if values["observables"]:
         shown["observables"] = f"{values['observables']} Z and {values['observables']} ZZ"
-    parts = []
-    for part in template.split(" · "):
-        if any("{" + k + "}" in part and v is None for k, v in values.items()):
-            continue
-        parts.append(part.format(**shown))
+    parts = [
+        part.format(**shown)
+        for part in template.split(" · ")
+        if not any("{" + k + "}" in part and v is None for k, v in values.items())
+    ]
     return " · ".join(parts)
+
+
+def _single_thread_note(recs: list[dict], peer: str, peer_label: str, base: str, base_label: str) -> str | None:
+    if not any(r["simulator"] == peer for r in recs):
+        return None
+    threads = sorted({r["threads"] for r in recs if r["simulator"] == base})
+    if not threads:
+        return None
+    pairing = (
+        f"ratios pair {peer_label} with the 1-thread {base_label} record"
+        if 1 in threads
+        else f"no 1-thread {base_label} record ran, so no ratio is shown"
+    )
+    return f"{peer_label} runs single-threaded; {base_label} runs at {_and(threads)} threads, and {pairing}."
 
 
 def _notes(sid: str, rows: dict[str, list[dict]], sims: list[str]) -> list[str]:
     """Section bullets the records determine."""
     recs = [r for group in rows.values() for r in group]
     notes = []
-    if sid in ("stabilizer", "highshot", "zooclifford"):
-        threads = sorted({r["threads"] for r in recs if r["simulator"] == "prismq"})
-        if threads:
-            pairing = (
-                "ratios pair Stim with the 1-thread PRISM-Q record"
-                if 1 in threads
-                else "no 1-thread PRISM-Q record ran, so no ratio is shown"
-            )
-            notes.append(f"Stim runs single-threaded; PRISM-Q runs at {_and(threads)} threads, and {pairing}.")
+    if sid in ("stabilizer", "highshot", "zooclifford", "midcircuit", "pybind", "qec_sample"):
+        note = _single_thread_note(recs, "stim", "Stim", "prismq", "PRISM-Q")
+        if note:
+            notes.append(note)
+    if sid == "qec_decode":
+        note = _single_thread_note(recs, "pymatching", "PyMatching", "prismq:mwpm", "PRISM-Q MWPM")
+        if note:
+            notes.append(note)
     if sid == "tn":
         opt = next((r["details"]["optimizer"] for r in recs if (r.get("details") or {}).get("optimizer")), None)
         if opt:
@@ -603,7 +876,7 @@ def _notes(sid: str, rows: dict[str, list[dict]], sims: list[str]) -> list[str]:
     if any(r["workload"]["family"] == "qft" for r in recs):
         control = any(r["simulator"] == QFT_CONTROL for r in recs)
         notes.append(
-            "QFT rows take their gate list from PRISM-Q's `qft_circuit` generator, and PRISM-Q recognises that "
+            "QFT rows take their gate list from PRISM-Q's `qft_circuit` generator, and PRISM-Q recognizes that "
             "expansion and runs it as one FFT block"
             + ("; the control below reruns PRISM-Q with `PRISM_NO_QFT_BLOCK=1`, gate by gate." if control else ".")
         )
@@ -651,13 +924,12 @@ def _shared_notes(recs: list[dict], sims: list[str]) -> list[str]:
     for r in recs:
         first = (r.get("phases") or {}).get("first_ms")
         median = (r.get("stats") or {}).get("median_ms")
-        if r["simulator"].startswith("prismq") or r["status"] != "ok" or not first or not median:
-            continue
-        if median > WARM_OVER_COLD * first:
-            slow.append(
-                f"{_column(r['simulator'])} {aggregate.row_label(r['workload'])} "
-                f"({_ms(first)} cold, {_ms(median)} warm)"
-            )
+        if not r["simulator"].startswith("prismq") and r["status"] == "ok" and first and median:
+            if median > WARM_OVER_COLD * first:
+                slow.append(
+                    f"{_column(r['simulator'])} {aggregate.row_label(r['workload'])} "
+                    f"({_ms(first)} cold, {_ms(median)} warm)"
+                )
     if slow:
         notes.append(
             f"Warm median more than {round((WARM_OVER_COLD - 1) * 100)}% above the cold call: " + _and(slow) + "."
@@ -669,20 +941,18 @@ def _shared_notes(recs: list[dict], sims: list[str]) -> list[str]:
             detectable[r["simulator"]].append(v["min_detectable"])
     if detectable:
         spans = [
-            f"{_column(s)} {_detect_span(v)}" for s, v in sorted(detectable.items(), key=lambda kv: kv[0] != "prismq")
+            f"{_column(s)} {_range_text(v, lambda x: f'{x:.2g}')}"
+            for s, v in sorted(detectable.items(), key=lambda kv: kv[0] != "prismq")
         ]
         notes.append(
             "Smallest shift in a marginal the sampled check detects: " + _and(spans) + f"; checks above "
             f"{validate.WEAK_DETECTABLE:g} are marked weakly tested."
         )
-    uncrossed = sorted(
-        {
-            aggregate.row_label(r["workload"])
-            for r in recs
-            if (r.get("validation") or {}).get("role") == "reference" and not r["validation"].get("cross_check")
-        },
-        key=lambda label: label,
-    )
+    uncrossed = {
+        aggregate.row_label(r["workload"])
+        for r in recs
+        if (r.get("validation") or {}).get("role") == "reference" and not r["validation"].get("cross_check")
+    }
     if uncrossed:
         notes.append(
             f"{len(uncrossed)} rows take their reference vector from one simulator with no cross-check by a second."
@@ -701,22 +971,15 @@ def _settings(recs: list[dict]) -> list[str]:
     if fused:
         spans = [f"{size} at {_and(sorted(ns))} qubits" for size, ns in sorted(fused.items())]
         notes.append("qsim runs with `max_fused_gate_size` " + _and(spans) + ".")
-    aer = [
-        r["details"]
+    if any(
+        r["simulator"].startswith(("aer-mps", "aer-automatic")) and (r.get("details") or {}).get("mps_lapack")
         for r in recs
-        if r["simulator"].startswith(("aer-mps", "aer-automatic")) and (r.get("details") or {}).get("mps_lapack")
-    ]
-    if aer:
+    ):
         notes.append(
             "Aer's matrix product state method runs with `mps_lapack=True` and `mps_omp_threads` equal to the "
             "thread count."
         )
     return notes
-
-
-def _detect_span(values: list[float]) -> str:
-    lo, hi = min(values), max(values)
-    return f"{lo:.2g}" if f"{lo:.2g}" == f"{hi:.2g}" else f"{lo:.2g} to {hi:.2g}"
 
 
 def _qft_control(records: list[dict]) -> list[str]:
@@ -725,20 +988,16 @@ def _qft_control(records: list[dict]) -> list[str]:
     if not any(r["simulator"] == QFT_CONTROL for recs in rows.values() for r in recs):
         return []
     sims = ["prismq", QFT_CONTROL, "aer-statevector"]
-    table = []
-    for recs in rows.values():
-        line = [aggregate.row_label(recs[0]["workload"])]
-        for s in sims:
-            r = _pick(recs, s)
-            line.append(_status(r) or _ms(r["stats"]["median_ms"]) + _mark(r))
-        table.append(line)
+    table = [
+        [aggregate.row_label(recs[0]["workload"])]
+        + [_status(r) or _ms(r["stats"]["median_ms"]) + _mark(r) for s in sims for r in (_pick(recs, s),)]
+        for recs in rows.values()
+    ]
     return _table(["QFT control", *(_column(s) for s in sims)], table)
 
 
-def _qubit_span(records: list[dict], group: str, families: tuple) -> str:
-    ns = sorted(
-        {r["workload"]["num_qubits"] for r in records if r["group"] == group and r["workload"]["family"] in families}
-    )
+def _qubit_span(rows: dict[str, list[dict]]) -> str:
+    ns = sorted({recs[0]["workload"]["num_qubits"] for recs in rows.values()})
     return f"{ns[0]:,} to {ns[-1]:,} qubits" if len(ns) > 1 else f"{ns[0]:,} qubits"
 
 
@@ -752,18 +1011,21 @@ def _summary(records: list[dict], ratio: dict, derived: dict) -> list[str]:
     precision = {r["simulator"]: r.get("precision") for r in records}
     table = []
     for section in SECTIONS:
-        _, heading, _, group, families, sims, _, _ = section
-        wids = set(_section_rows(records, group, families))
-        for s in sims:
-            if s.partition("@")[0].startswith("prismq"):
+        wids = set(_section_rows(records, section.group, section.families))
+        for s in section.sims:
+            if not aggregate.is_peer(s, section.group):
                 continue
-            picked = [x for x in tops if x["group"] == group and x["workload_id"] in wids and x["comparator"] == s]
+            picked = [
+                x for x in tops if x["group"] == section.group and x["workload_id"] in wids and x["comparator"] == s
+            ]
             if not picked:
                 continue
             threads = _and(sorted({x["threads"] for x in picked}))
             peer = precision.get(s) or "n/a"
             shown = "fp32 peer, PRISM-Q fp64" if peer == "single" else f"{peer}, PRISM-Q double"
-            table.append([heading, _column(s), shown, threads, str(len(picked)), _span([x["ratio"] for x in picked])])
+            table.append(
+                [section.heading, _column(s), shown, threads, str(len(picked)), _span([x["ratio"] for x in picked])]
+            )
     counts = defaultdict(list)
     for peer, threads in sorted(peer_threads.items()):
         counts[_and(sorted(threads))].append(_column(peer))
@@ -776,37 +1038,39 @@ def _summary(records: list[dict], ratio: dict, derived: dict) -> list[str]:
 
 
 def _tiles(
-    built: list[tuple[tuple, dict, list[float], str, set[str]]], records: list[dict], derived: dict
+    built: list[tuple[Section, dict, list[float], str, set[str]]], records: list[dict], derived: dict
 ) -> list[str]:
     """One link per section to its heading, with the range over every validated peer; `perf.js` draws the track."""
     tops = _top_ratios(derived)
     precision = {r["simulator"]: r.get("precision") for r in records}
     items = []
     for section, rows, _, _, _ in built:
-        sid, heading, _, group, _, sims, _, _ = section
-        peers = [s for s in sims if not s.partition("@")[0].startswith("prismq")]
-        picked = [x for x in tops if x["group"] == group and x["workload_id"] in rows and x["comparator"] in peers]
+        peers = [s for s in section.sims if aggregate.is_peer(s, section.group)]
+        picked = [
+            x for x in tops if x["group"] == section.group and x["workload_id"] in rows and x["comparator"] in peers
+        ]
         if not picked:
             continue
         values = [x["ratio"] for x in picked]
         shown = [s for s in peers if any(x["comparator"] == s for x in picked)]
         count = len({x["workload_id"] for x in picked})
-        notes = [f"{_and([_column(s) for s in shown])} over {_column(aggregate.RATIO_BASE.get(group, 'prismq'))}"]
-        notes.append(f"{count} row" + ("s" if count != 1 else ""))
+        notes = [
+            f"{_and([_column(s) for s in shown])} over {_column(aggregate.RATIO_BASE.get(section.group, 'prismq'))}",
+            f"{count} row" + ("s" if count != 1 else ""),
+        ]
         if {x["threads"] for x in picked} == {1}:
             notes.append("1 thread")
         single = [s for s in shown if precision.get(s) == "single"]
         if single:
             notes.append("fp32 peers, PRISM-Q fp64" if len(single) == len(shown) else "PRISM-Q fp64")
         items.append(
-            f'<li class="pq-kpi"><a href="#{ANCHORS[sid]}"><span class="pq-kpi-l">{html.escape(heading)}</span>'
+            f'<li class="pq-kpi"><a href="#{section.anchor}"><span class="pq-kpi-l">'
+            f"{html.escape(section.heading)}</span>"
             f'<span class="pq-kpi-v">{_kpi_value(values)}</span>'
             f'<span class="pq-kpi-b" data-lo="{min(values):.4g}" data-hi="{max(values):.4g}"></span>'
             f'<span class="pq-kpi-s">{html.escape(" · ".join(notes))}</span></a></li>'
         )
-    if not items:
-        return []
-    return ["\n".join(['<ul class="pq-kpis">'] + items + ["</ul>"]), ""]
+    return ["\n".join(['<ul class="pq-kpis">'] + items + ["</ul>"]), ""] if items else []
 
 
 def _scaling(derived: dict, records: list[dict], host: dict) -> list[str]:
@@ -829,23 +1093,26 @@ def _scaling(derived: dict, records: list[dict], host: dict) -> list[str]:
     cores = ""
     if host.get("physical_cores") and host.get("logical_cores"):
         cores = f"{host['physical_cores']} physical cores, {host['logical_cores']} hardware threads; "
-    lines = ["## Thread scaling", ""]
-    lines += [f"- {cores}{'rows' if cores else 'Rows'} below {top} threads are timed without an output check.", ""]
-    lines += _figure(
+    lines = [
+        "## Thread scaling",
+        "",
+        f"- {cores}{'rows' if cores else 'Rows'} below {top} threads are timed without an output check.",
+        "",
+    ]
+    return lines + _figure(
         "threads",
         f"Strong scaling · 1 to {top} threads",
         title,
         _html_table([f"{top} threads over 1"] + [_column(s) for s in SCALING], table),
     )
-    return lines
 
 
 def _dispatch(derived: dict, records: list[dict]) -> list[str]:
-    labels = {r["workload"]["workload_id"]: aggregate.row_label(r["workload"]) for r in records}
+    workloads_by_id = {r["workload"]["workload_id"]: r["workload"] for r in records}
     table, regrets = [], []
     declined: dict[str, list[str]] = defaultdict(list)
     for d in sorted(
-        derived.get("dispatch") or [], key=lambda d: aggregate.family_order(_wl(records, d["workload_id"]))
+        derived.get("dispatch") or [], key=lambda d: aggregate.family_order(workloads_by_id[d["workload_id"]])
     ):
         for name, v in d["forced"].items():
             if v.get("status") not in (None, "not-applicable"):
@@ -856,37 +1123,36 @@ def _dispatch(derived: dict, records: list[dict]) -> list[str]:
         best = (d.get("best_forced") or "").partition(":")[2]
         table.append(
             [
-                labels[d["workload_id"]],
+                aggregate.row_label(workloads_by_id[d["workload_id"]]),
                 f"{d.get('auto_backend')}, {_ms(d.get('auto_median_ms'))}",
                 f"{best}, {_ms(d.get('best_forced_median_ms'))}" if best else "n/a",
                 _x(regret) if regret else "n/a",
             ]
         )
-    notes = []
-    for name, statuses in sorted(declined.items()):
-        kinds = ", ".join(f"{statuses.count(k)} {OUTCOME.get(k, k)}" for k in sorted(set(statuses)))
-        notes.append(f"{name} ({kinds})")
     if not table:
         return []
+    notes = [
+        f"{name} ({', '.join(f'{statuses.count(k)} {OUTCOME.get(k, k)}' for k in sorted(set(statuses)))})"
+        for name, statuses in sorted(declined.items())
+    ]
     title = (
         f"Automatic dispatch takes {_span(regrets)} the time of the fastest forced backend on {len(regrets)} rows"
         if regrets
         else "Automatic dispatch against the fastest forced backend"
     )
-    lines = ["## Automatic dispatch", ""]
-    lines += ["- Each row also runs with every PRISM-Q backend forced by hand, on the same circuit.", ""]
-    lines += _figure(
+    lines = [
+        "## Automatic dispatch",
+        "",
+        "- Each row also runs with every PRISM-Q backend forced by hand, on the same circuit.",
+        "",
+    ]
+    return lines + _figure(
         "dispatch",
         "Auto against every forced backend",
         title,
         _html_table(["Workload", "Automatic choice", "Fastest forced backend", "Automatic / fastest"], table),
         ("Forced backends without a valid output: " + "; ".join(notes) + ".") if notes else None,
     )
-    return lines
-
-
-def _wl(records: list[dict], wid: str) -> dict:
-    return next(r["workload"] for r in records if r["workload"]["workload_id"] == wid)
 
 
 def _accuracy(records: list[dict]) -> list[str]:
@@ -933,16 +1199,12 @@ def _sweep(records: list[dict]) -> list[str]:
         err = (r.get("validation") or {}).get("max_abs_error")
         return [_ms(r["stats"].get("median_ms")), f"{err:.2g}" if err is not None else "n/a"]
 
-    header = ["Qubits", "Bond cap"]
-    for _, name in present:
-        header += [name, "Largest error"]
-    table = []
-    for n, sims in sorted(by_n.items()):
-        for c in caps:
-            line = [f"{n:,}", str(c)]
-            for prefix, _ in present:
-                line += cell(sims.get(f"{prefix}{c}"))
-            table.append(line)
+    header = ["Qubits", "Bond cap"] + [item for _, name in present for item in (name, "Largest error")]
+    table = [
+        [f"{n:,}", str(c)] + [val for prefix, _ in present for val in cell(sims.get(f"{prefix}{c}"))]
+        for n, sims in sorted(by_n.items())
+        for c in caps
+    ]
     widest = max(by_n)
     exact = [
         c
@@ -958,7 +1220,7 @@ def _sweep(records: list[dict]) -> list[str]:
     if exact:
         title += f"; every simulator is within 1e-8 from bond cap {exact[0]} at {widest} qubits"
     return _figure(
-        "sweep",
+        "bondsweep",
         "MPS bond cap against expectation-value error" + (f" · brickwork depth {depth}" if depth else ""),
         title,
         _html_table(header, table),
@@ -967,14 +1229,14 @@ def _sweep(records: list[dict]) -> list[str]:
 
 
 def _memory(records: list[dict]) -> list[str]:
-    rows = [
-        r
-        for r in records
-        if r["group"] == "headline" and r["workload"]["family"] == "rcs" and r["workload"]["params"].get("depth") == 10
-    ]
     by_n: dict[int, dict[str, float]] = defaultdict(dict)
-    for r in rows:
-        if r["status"] == "ok":
+    for r in records:
+        if (
+            r["group"] == "headline"
+            and r["workload"]["family"] == "rcs"
+            and r["workload"]["params"].get("depth") == 10
+            and r["status"] == "ok"
+        ):
             by_n[r["workload"]["num_qubits"]][r["simulator"]] = r["peak_rss_mb"]
     if not by_n:
         return []
@@ -990,18 +1252,18 @@ def _memory(records: list[dict]) -> list[str]:
         )
     else:
         title = "Peak working set per simulator"
-    lines = ["## Peak memory", ""]
-    lines += [
+    lines = [
+        "## Peak memory",
+        "",
         "- Peak working set of the whole process, including the Python interpreter for peers run from Python.",
         "",
     ]
-    lines += _figure(
+    return lines + _figure(
         "memory",
         "Peak working set · rcs depth 10",
         title,
         _html_table(["Workload", "fp64 state"] + [_column(s) for s in present], table),
     )
-    return lines
 
 
 def _correctness(records: list[dict]) -> list[str]:
@@ -1015,14 +1277,12 @@ def _correctness(records: list[dict]) -> list[str]:
         counts[(r["workload"]["mode"], v.get("method"))][outcome] += 1
     lines = ["## Correctness", ""]
     for (mode, method), c in sorted(counts.items(), key=lambda kv: (kv[0][0] != "probs", kv[0][1] or "")):
-        kind = {"probs": "Dense", "expval": "Expectation values", "stats": "Statistics only"}.get(mode, "Sampled")
+        kind = MODE_LABELS.get(mode, "Sampled")
         checked = c["pass"] + c["weakly-tested"] + c["fail"]
         parts = []
         if checked:
-            within = mode in ("probs", "expval")
-            parts.append(
-                f"{c['pass'] + c['weakly-tested']} of {checked} " + ("within tolerance" if within else "passed")
-            )
+            verb = "within tolerance" if mode in ("probs", "expval", "grad", "sweep") else "passed"
+            parts.append(f"{c['pass'] + c['weakly-tested']} of {checked} {verb}")
         if c["weakly-tested"]:
             parts.append(
                 f"{c['weakly-tested']} of those passes detect only shifts above "
@@ -1045,9 +1305,11 @@ def _failures(records: list[dict]) -> list[str]:
     groups: dict[tuple[str, str], dict] = {}
     for r in records:
         status = _status(r)
-        if status in (None, NOT_RUN, CANNOT_RUN) or r["group"] in ("dispatch", "accuracy", "bondsweep"):
-            continue
-        if r.get("ceiling") in ("timeout", "memory"):
+        if (
+            status in (None, NOT_RUN, CANNOT_RUN)
+            or r["group"] in ("dispatch", "accuracy", "bondsweep")
+            or (r["group"] == "scaling" and r.get("ceiling") in ("timeout", "memory"))
+        ):
             continue
         if status == "invalid" and r["validation"].get("tvd") is not None:
             detail = f"distance {r['validation']['tvd']:.2g} from the reference"
@@ -1055,10 +1317,10 @@ def _failures(records: list[dict]) -> list[str]:
             detail = _reason("; ".join(r["validation"].get("failures") or []))
         elif r["status"] == "timeout":
             detail = f"past the {r['policy']['timeout_s']:.0f} s timeout"
+        elif status.startswith("refused,"):
+            detail = "Aer reports the statevector would not fit in memory"
         else:
             detail = _reason(r.get("reason") or "")
-        if status.startswith("refused,"):
-            detail = "Aer reports the statevector would not fit in memory"
         entry = groups.setdefault((r["simulator"], status), {"detail": detail, "workloads": []})
         label = aggregate.row_label(r["workload"])
         if label not in entry["workloads"]:
@@ -1075,7 +1337,8 @@ def _workload_list(labels: list[str]) -> str:
         return ", ".join(labels)
     counts: dict[str, int] = defaultdict(int)
     for label in labels:
-        counts[FAMILY.get(label.split()[0], label.split()[0])] += 1
+        head = label.split()[0]
+        counts[FAMILY.get(head, head)] += 1
     return ", ".join(f"{n} {family}" for family, n in counts.items()) + " rows"
 
 
@@ -1084,15 +1347,16 @@ def _reason(text: str) -> str:
     if code and int(code.group(1)) > 2**31:
         return f"exit 0x{int(code.group(1)):08X}"
     text = re.sub(r"^(RuntimeError: ERROR: +\[Experiment 0\] |simulation error: )", "", text)
-    return text.split(". ")[0].replace("|", "/")[:90]
+    return text.split(". ")[0].replace("|", "/")[:110]
 
 
 def _suite(suite: dict | None) -> list[str]:
     if not suite:
         return []
     table = [[r["family"].upper(), f"{r['qubits']:,}", _ms(r["ms"])] for r in suite["rows"]]
-    lines = ["## PRISM-Q alone", ""]
-    lines += [
+    lines = [
+        "## PRISM-Q alone",
+        "",
         f"- `bench_suite` measured {suite['date']} with PRISM-Q {suite['version']} on {_cpu_name(suite.get('cpu'))}, "
         f"automatic dispatch, {suite.get('rayon_threads')} threads.",
     ]
@@ -1121,13 +1385,12 @@ def _suite(suite: dict | None) -> list[str]:
             + ". Every other row includes the dense probability vector."
         )
     lines.append("")
-    lines += _figure(
+    return lines + _figure(
         "suite",
         f"bench_suite · PRISM-Q {suite['version']} · {suite['date']}",
         f"Median time per run up to {max(r['qubits'] for r in suite['rows'] if r['family'] != 'ghz')} dense qubits",
         _html_table(["Family", "Qubits", "Median"], table),
     )
-    return lines
 
 
 def _runs(manifest: dict) -> list[dict]:
@@ -1137,14 +1400,19 @@ def _runs(manifest: dict) -> list[dict]:
 
 
 def _current(manifest: dict) -> dict:
-    """The newest run that recorded provenance, each simulator's version from the newest run that recorded one."""
+    """The newest run that recorded provenance, carrying forward simulator versions and toolchain fields."""
     runs = [r for r in _runs(manifest) if r.get("provenance")]
     simulators = {name: dict(entry) for name, entry in runs[-1]["simulators"].items()}
+    prov = {**runs[-1]["provenance"], "toolchain": dict(runs[-1]["provenance"].get("toolchain") or {})}
     for run in runs:
         for name, entry in run["simulators"].items():
             if entry.get("version"):
                 simulators.setdefault(name, dict(entry))["version"] = entry["version"]
-    return {**runs[-1], "simulators": simulators}
+        tc = run["provenance"].get("toolchain") or {}
+        for key in ("rustc", "rustc_peers"):
+            if tc.get(key):
+                prov["toolchain"][key] = tc[key]
+    return {**runs[-1], "provenance": prov, "simulators": simulators}
 
 
 def _commit(toolchain: dict) -> str:
@@ -1199,7 +1467,14 @@ def _setup(manifest: dict, records: list[dict]) -> list[str]:
     native = tool.get("native_builds") or {}
     rustc = f"rustc {tool['rustc_peers']}" if tool.get("rustc_peers") else None
     peers = ", ".join(filter(None, [rustc, native.get("peers")])) or None
-    built = {"quest": native.get("quest_runner") or tool.get("cxx_compiler"), "spinoza": peers, "qip": peers}
+    gpu_quest = native.get("quest_gpu_runner")
+    built = {
+        "quest": native.get("quest_runner") or tool.get("cxx_compiler"),
+        "quest-gpu": gpu_quest,
+        "quest-dm-gpu": gpu_quest,
+        "spinoza": peers,
+        "qip": peers,
+    }
     stim = py.get("stim_build") or {}
     packages = py.get("packages") or {}
     for name, s in simulators.items():
@@ -1223,8 +1498,10 @@ def _cpu_name(model: str | None) -> str:
 
 
 def _host_line(host: dict) -> str:
-    cpu = _cpu_name(host.get("cpu_model"))
-    return f"{cpu}, {host.get('physical_cores')} cores, {host.get('logical_cores')} threads, {host.get('os')}"
+    return (
+        f"{_cpu_name(host.get('cpu_model'))}, {host.get('physical_cores')} cores, "
+        f"{host.get('logical_cores')} threads, {host.get('os')}"
+    )
 
 
 def _gpu_line(host: dict) -> str | None:
@@ -1265,21 +1542,17 @@ def _run_line(manifest: dict) -> str:
 
 
 def _ladders(records: list[dict]) -> dict[str, dict[str, list[dict]]]:
-    """Rung records per ladder and series, narrowest first; ladders in tab order, then run order.
-
-    A series is a simulator at its top thread count on the ladder, or `name@T` at another count.
-    """
+    """Rung records per ladder and series, narrowest first; ladders in tab order, then run order."""
+    scaling = [r for r in records if r["group"] == "scaling" and r.get("ladder")]
     top: dict[tuple[str, str], int] = {}
-    for r in records:
-        if r["group"] == "scaling" and r.get("ladder"):
-            key = (r["ladder"], r["simulator"])
-            top[key] = max(top.get(key, 0), r["threads"])
+    for r in scaling:
+        key = (r["ladder"], r["simulator"])
+        top[key] = max(top.get(key, 0), r["threads"])
     found: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-    for r in records:
-        if r["group"] == "scaling" and r.get("ladder"):
-            name = r["simulator"]
-            series = name if r["threads"] == top[(r["ladder"], name)] else f"{name}@{r['threads']}"
-            found[r["ladder"]][series].append(r)
+    for r in scaling:
+        name = r["simulator"]
+        series = name if r["threads"] == top[(r["ladder"], name)] else f"{name}@{r['threads']}"
+        found[r["ladder"]][series].append(r)
     for sims in found.values():
         for recs in sims.values():
             recs.sort(key=lambda r: r["workload"]["num_qubits"])
@@ -1293,10 +1566,7 @@ def _ladder_label(key: str) -> str:
 
 
 def _reach(recs: list[dict]) -> dict:
-    """The widest rung a series ran without a failed check, its record, and what stopped the climb.
-
-    An output nothing could check counts as reached and carries the unchecked mark.
-    """
+    """The widest rung a series ran without a failed check, its record, and what stopped the climb."""
     ran = [r for r in recs if aggregate.valid_or_unvalidated(r)]
     top = ran[-1] if ran else None
     width = top["workload"]["num_qubits"] if top else None
@@ -1318,10 +1588,12 @@ def _reach(recs: list[dict]) -> dict:
 
 
 def _kind(series: str, recs: list[dict]) -> str:
-    """`gpu`, `prismq`, `fp32` or `fp64`: the class a series is compared within."""
+    """`gpu`, `gpu-peer`, `prismq`, `fp32` or `fp64`: the class a series is compared within."""
     name = series.partition("@")[0]
     if name == "prismq:gpu":
         return "gpu"
+    if name in GPU_PEERS:
+        return "gpu-peer"
     if name.startswith("prismq"):
         return "prismq"
     return "fp32" if _only(r.get("precision") for r in recs) == "single" else "fp64"
@@ -1348,8 +1620,7 @@ def _backend_name(debug: str) -> str:
 def _reach_tile(key: str, sims: dict[str, list[dict]], reach: dict[str, dict]) -> tuple[str, int] | None:
     """One tile: PRISM-Q on the CPU beside fp64 peers, then 1-thread, fp32 and GPU results on their own lines."""
     kinds = {s: _kind(s, recs) for s, recs in sims.items()}
-    cpu = [s for s, k in kinds.items() if k == "prismq" and "@" not in s]
-    main = _widest(reach, cpu)
+    main = _widest(reach, [s for s, k in kinds.items() if k == "prismq" and "@" not in s])
     if not main:
         return None
     n, name = main
@@ -1371,11 +1642,13 @@ def _reach_tile(key: str, sims: dict[str, list[dict]], reach: dict[str, dict]) -
     if fp32:
         lines.append(f"fp32 peer: {_column(fp32[1])} at {fp32[0]:,}")
     gpu = _widest(reach, [s for s, k in kinds.items() if k == "gpu"])
+    gpu_peer = _widest(reach, [s for s, k in kinds.items() if k == "gpu-peer"])
     if gpu:
-        lines.append(f"GPU: {_column(gpu[1])} at {gpu[0]:,}, no GPU peer")
+        tail = f"widest GPU peer: {_column(gpu_peer[1])} at {gpu_peer[0]:,}" if gpu_peer else "no GPU peer"
+        lines.append(f"GPU: {_column(gpu[1])} at {gpu[0]:,}, {tail}")
     group = key.partition("/")[0]
     resolved = record.get("resolved_backend")
-    method = _backend_name(resolved) if resolved else dict(LADDER_GROUPS).get(group, group)
+    method = _backend_name(resolved) if resolved else LADDER_GROUP_MAP.get(group, group)
     tile = (
         f'<li class="pq-reach-t" data-tab="{html.escape(group)}"><span class="pq-reach-l">'
         f"{html.escape(_ladder_label(key))}<em>{html.escape(method)}</em></span>"
@@ -1391,7 +1664,7 @@ def _timeouts(ladders: dict[str, dict[str, list[dict]]]) -> str:
     by_value: dict[float, list[str]] = defaultdict(list)
     for key, sims in ladders.items():
         value = _only((r.get("policy") or {}).get("timeout_s") for recs in sims.values() for r in recs)
-        tab = dict(LADDER_GROUPS).get(key.partition("/")[0], key)
+        tab = LADDER_GROUP_MAP.get(key.partition("/")[0], key)
         if value and tab not in by_value[value]:
             by_value[value].append(tab)
     if len(by_value) == 1:
@@ -1421,28 +1694,22 @@ def _scaling_section(records: list[dict], host: dict) -> list[str]:
             tiles.append(tile[0])
             group = key.partition("/")[0]
             widest[group] = max(widest.get(group, 0), tile[1])
-    policy = [r.get("policy") or {} for recs in ladders.values() for rs in recs.values() for r in rs]
-    ceiling = _only(p.get("ceiling_s") for p in policy)
+    all_recs = [r for sims in ladders.values() for rs in sims.values() for r in rs]
+    ceiling = _only((r.get("policy") or {}).get("ceiling_s") for r in all_recs)
     limits = [_timeouts(ladders), "is refused for memory"]
     if ceiling:
         limits.append(f"takes longer than {ceiling:g} s for its cold call")
     bullets = [
-        "Each simulator climbs each ladder until a rung " + ", ".join(limits[:-1]) + f" or {limits[-1]}; it "
-        "skips the wider rungs after that. A timeout or memory refusal is its ceiling on this host, shown as a "
-        "marker on the chart rather than as a failure; an output that fails its check is still listed as one.",
-        "The cold call is timed inside each simulator's process: QuEST, Spinoza and qip report it from their "
-        "runners, without process start or writing the probability vector.",
+        "Each simulator climbs each ladder until a rung " + ", ".join(limits[:-1]) + f" or {limits[-1]}; wider "
+        "rungs are then skipped. Timeouts and memory refusals mark ceilings on the chart; "
+        "failed checks remain failures.",
+        "Cold calls are timed inside each process: QuEST, Spinoza and qip report them from their runners, "
+        "excluding process start and output serialization.",
         "Dense ladders force PRISM-Q's statevector so every rung is exact; past its memory cap, automatic "
-        "dispatch would pick another representation.",
+        "dispatch would switch representations.",
     ]
     caps = sorted(
-        {
-            r["env"]["PRISM_MAX_SV_QUBITS"]
-            for recs in ladders.values()
-            for rs in recs.values()
-            for r in rs
-            if (r.get("env") or {}).get("PRISM_MAX_SV_QUBITS")
-        }
+        {r["env"]["PRISM_MAX_SV_QUBITS"] for r in all_recs if (r.get("env") or {}).get("PRISM_MAX_SV_QUBITS")}
     )
     if caps:
         bullets.append(
@@ -1453,10 +1720,14 @@ def _scaling_section(records: list[dict], host: dict) -> list[str]:
     if any(_one_thread(s) for sims in ladders.values() for s in sims):
         bullets.append("Stim runs single-threaded, so the stabilizer ladders also run PRISM-Q at 1 thread.")
     gpu = _gpu_line(host)
+    gpu_peers_ran = [p for p in GPU_PEERS if _ran(records, p)]
     if gpu and _ran(records, "prismq:gpu"):
+        names = _and([_column("prismq:gpu"), *(_column(p) for p in gpu_peers_ran)]) if gpu_peers_ran else "PRISM-Q GPU"
+        verb = "run" if gpu_peers_ran else "runs"
+        tail = LINUX_GPU_NOTE if gpu_peers_ran else NO_GPU_PEER
         bullets.append(
-            f"PRISM-Q GPU runs the statevector on the {gpu}; the timed call includes copying the probability "
-            f"vector back to the host. {NO_GPU_PEER}"
+            f"{names} {verb} the statevector on the {gpu}; the timed call includes copying the probability "
+            f"vector back to the host. {tail}"
         )
     lines = ["## Scaling to the ceiling {#scaling}", ""] + [f"- {b}" for b in bullets] + [""]
     if tiles:
@@ -1472,14 +1743,13 @@ def _scaling_section(records: list[dict], host: dict) -> list[str]:
         "Whiskers span the 25th to 75th percentile of the warm calls. A marker above a cell names the rung "
         "where a simulator stopped; a hollow point failed its check."
     )
-    lines += _figure(
+    return lines + _figure(
         "scaling",
         "Time against register width · every simulator until its ceiling",
         title,
         _html_table(["Ladder", "Simulator", "Precision", "Largest register", "Median there", "Stopped by"], table),
         f"{note} {legend}" if legend else note,
     )
-    return lines
 
 
 def _toc(lines: list[str]) -> str:
@@ -1488,7 +1758,7 @@ def _toc(lines: list[str]) -> str:
     for line in lines:
         m = re.match(r"## (.+?)(?: \{#([\w-]+)\})?$", line)
         if m:
-            anchor = m.group(2) or re.sub(r"[^\w]+", "-", m.group(1).lower()).strip("-")
+            anchor = m.group(2) or _slug(m.group(1))
             links.append(f'<a href="#{anchor}">{html.escape(m.group(1))}</a>')
     return '<nav class="pq-toc" aria-label="On this page">' + "".join(links) + "</nav>"
 
@@ -1499,11 +1769,14 @@ def page(results_dir: str, manifest: dict, records: list[dict], derived: dict, s
     warm = _only((r.get("policy") or {}).get("iterations") for r in records if r["status"] == "ok")
     warm_text = f"up to {NUMBER_WORDS.get(warm, warm)} warm calls" if warm else "a set of warm calls"
     gpu = _gpu_line(host)
-    device = (
-        f", {gpu} for the PRISM-Q GPU rows (no peer GPU path measured)"
-        if gpu and _ran(records, "prismq:gpu")
-        else ", CPU only"
-    )
+    if gpu and _ran(records, "prismq:gpu"):
+        device = (
+            f", {gpu} for the GPU rows"
+            if any(_ran(records, p) for p in GPU_PEERS)
+            else f", {gpu} for the PRISM-Q GPU rows (no peer GPU path measured)"
+        )
+    else:
+        device = ", CPU only"
     head = [
         "# Performance",
         "",
@@ -1534,33 +1807,35 @@ def page(results_dir: str, manifest: dict, records: list[dict], derived: dict, s
         "[Benchmark Methodology](../guides/benchmarking.md).",
         "",
     ]
-    lines: list[str] = []
     built = []
     for section in SECTIONS:
-        _, _, _, group, families, _, _, _ = section
-        rows = _section_rows(records, group, families)
+        rows = _section_rows(records, section.group, section.families)
         if rows:
-            values, table, _, marks = _comparison(records, ratio, section)
+            values, table, _, marks = _comparison(rows, ratio, section)
             built.append((section, rows, values, table, marks))
-    lines += _tiles(built, records, derived)
-    lines += _summary(records, ratio, derived)
-    lines += _scaling_section(records, host)
+    lines = _tiles(built, records, derived) + _summary(records, ratio, derived) + _scaling_section(records, host)
+    extras = {"sv64": _qft_control, "mps": _accuracy, "mpsdeep": _sweep}
     for section, rows, values, table, marks in built:
-        sid, heading, kicker, group, families, sims, ref, bullets = section
-        span = _qubit_span(records, group, families)
-        base = _column(aggregate.RATIO_BASE.get(group, "prismq"))
-        if "prismq@1" in sims and _pick([r for recs in rows.values() for r in recs], "prismq@1"):
-            base = "1-thread PRISM-Q"
-        title = f"{_column(ref)} takes {_span(values)} the {base} time, {span}" if values else f"Median time, {span}"
-        notes = [f"- {b}" for b in _notes(sid, rows, sims) + bullets]
-        lines += [f"## {heading} {{#{ANCHORS[sid]}}}", ""] + notes + [""]
-        lines += _figure(sid, _kicker(kicker, rows), title, table, _legend(marks))
-        if sid == "sv64":
-            lines += _qft_control(records)
-        if sid == "mps":
-            lines += _accuracy(records)
-        if sid == "mpsdeep":
-            lines += _sweep(records)
+        span = _qubit_span(rows)
+        base_sim = aggregate.RATIO_BASE.get(section.group, "prismq")
+        base = _column(base_sim)
+        base_1t = f"{base_sim}@1"
+        if (
+            base_1t in section.sims
+            and runners.resolve(section.ref).single_threaded
+            and _pick([r for recs in rows.values() for r in recs], base_1t)
+        ):
+            base = f"1-thread {base}"
+        title = (
+            f"{_column(section.ref)} takes {_span(values)} the {base} time, {span}"
+            if values
+            else f"Median time, {span}"
+        )
+        notes = [f"- {b}" for b in _notes(section.id, rows, section.sims) + section.bullets]
+        lines += [f"## {section.heading} {{#{section.anchor}}}", ""] + notes + [""]
+        lines += _figure(section.id, _kicker(section.kicker, rows), title, table, _legend(marks))
+        if section.id in extras:
+            lines += extras[section.id](records)
     lines += ["## Every row", "", "- Filter the comparisons above by method, circuit family and simulator.", ""]
     lines += _figure("explore", "Explore", "Peer time as a multiple of PRISM-Q time, per workload")
     lines += _scaling(derived, records, host)
@@ -1602,24 +1877,45 @@ def _cap(name: str) -> int | None:
 
 
 def _method(name: str) -> str:
-    if name == "prismq":
+    if name in ("prismq", "prismq-py"):
         return "automatic"
     if name.startswith(("prismq:mps", "aer-mps", "quimb-mps")):
         return "mps"
     if name.startswith("prismq:"):
         return name.partition(":")[2]
+    return METHOD_MAP.get(name, "other")
+
+
+def _meta(records: list[dict]) -> dict:
+    sims = set(runners.REGISTRY) | set(MEMORY) | set(SCALING) | set(COLUMN) | set(aggregate.RATIO_BASE.values())
+    for s in SECTIONS:
+        sims.update(name.partition("@")[0] for name in s.sims)
+    for r in records:
+        sims.add(r["simulator"])
     return {
-        "aer-statevector": "statevector",
-        "quest": "statevector",
-        "spinoza": "statevector",
-        "qip": "statevector",
-        "aer-statevector-f32": "statevector-fp32",
-        "qsim": "statevector-fp32",
-        "stim": "stabilizer",
-        "aer-automatic": "automatic",
-        "aer-stabilizer": "stabilizer",
-        "quimb-tn": "tensor-network",
-    }.get(name, "other")
+        "names": {s: _column(s) for s in sorted(sims)},
+        "versions": dict(aggregate.SHORT),
+        "ratio_base": dict(aggregate.RATIO_BASE),
+        "py_peer_groups": sorted(aggregate.PRISMQ_PY_PEER_GROUPS),
+        "families": list(aggregate.FAMILY_ORDER),
+        "memory_sims": list(MEMORY),
+        "scaling_sims": list(SCALING),
+        "sections": [
+            {
+                "id": s.id,
+                "name": s.heading,
+                "chip": s.chip,
+                "g": s.group,
+                "fam": list(s.families),
+                "sims": list(s.sims),
+                "ref": s.ref,
+                **({"split": s.split} if s.split else {}),
+                **({"base": s.base_label} if s.base_label else {}),
+                **({"byThreads": True} if s.by_threads else {}),
+            }
+            for s in SECTIONS
+        ],
+    }
 
 
 def data(manifest: dict, records: list[dict], suite: dict | None, derived: dict | None = None) -> dict:
@@ -1633,28 +1929,30 @@ def data(manifest: dict, records: list[dict], suite: dict | None, derived: dict 
         for x in (derived or {}).get("ratios", [])
         if x["validated"]
     }
+    workloads_by_id = {r["workload"]["workload_id"]: r["workload"] for r in records if r["group"] != "seeds"}
+    ord_rank = {
+        wid: i
+        for i, wid in enumerate(sorted(workloads_by_id, key=lambda k: aggregate.family_order(workloads_by_id[k])))
+    }
     rows = []
     for r in records:
         if r["group"] == "seeds":
             continue
-        w, s, st = r["workload"], r["simulator"], r.get("stats") or {}
-        status = r["status"]
-        if status == "ok" and not aggregate.valid_or_unvalidated(r):
-            status = "invalid"
-        v = r.get("validation") or {}
+        w, s, st, v = r["workload"], r["simulator"], r.get("stats") or {}, r.get("validation") or {}
+        status = "invalid" if r["status"] == "ok" and not aggregate.valid_or_unvalidated(r) else r["status"]
         internal = r.get("internal_ms") or []
+        params = w["params"]
         row = {
             "group": r["group"],
             "workload": w["workload_id"],
+            "ord": ord_rank[w["workload_id"]],
             "label": aggregate.row_label(w),
             "family": w["family"],
             "qubits": w["num_qubits"],
             "mode": w["mode"],
             "shots": w.get("shots"),
             "gates": w.get("num_operations"),
-            "depth": w["params"].get("depth"),
-            "layout": w["params"].get("layout"),
-            "measured": w["params"].get("measured"),
+            **{k: params.get(k) for k in ("depth", "layout", "measured", "observables")},
             "simulator": s,
             "name": aggregate.label(s) if not s.startswith("prismq:") else "PRISM-Q " + s.partition(":")[2],
             "method": _method(s),
@@ -1668,24 +1966,30 @@ def data(manifest: dict, records: list[dict], suite: dict | None, derived: dict 
             "cross_checked": bool(v.get("cross_check")) if v.get("role") in ("reference", "untested") else None,
             "min_detectable": _round(v.get("min_detectable")),
             "first_ms": _round((r.get("phases") or {}).get("first_ms")),
-            "min_ms": _round(st.get("min_ms")),
-            "internal_ms": _round(_median(internal)) if internal else None,
-            "threads_requested": r.get("threads_requested"),
-            "reason": _reason(r.get("reason") or "") or None,
-            "median_ms": _round(st.get("median_ms")),
-            "p25_ms": _round(st.get("p25_ms")),
-            "p75_ms": _round(st.get("p75_ms")),
+            "internal_ms": _round(statistics.median(internal)) if internal else None,
+            **{
+                k: _round(st.get(k)) for k in ("min_ms", "median_ms", "p25_ms", "p75_ms", "ci95_low_ms", "ci95_high_ms")
+            },
             "n": st.get("n"),
             "peak_rss_mb": _round(r.get("peak_rss_mb")),
-            "resolved_backend": r.get("resolved_backend"),
-            "placement": r.get("placement"),
-            "ladder": r.get("ladder"),
-            "ceiling": r.get("ceiling"),
-            "beyond_ceiling": r.get("beyond_ceiling"),
+            "reason": _reason(r.get("reason") or "")
+            or (
+                (
+                    f"distance {v['tvd']:.2g} from the reference"
+                    if v.get("tvd") is not None
+                    else _reason("; ".join(v.get("failures") or []))
+                )
+                if status == "invalid"
+                else None
+            )
+            or None,
+            **{
+                k: r.get(k)
+                for k in ("threads_requested", "resolved_backend", "placement", "ladder", "ceiling", "beyond_ceiling")
+            },
             "bond_cap": _cap(s),
             "tvd": _round(v.get("tvd")),
             "max_abs_error": _round(v.get("max_abs_error")),
-            "observables": w["params"].get("observables"),
             "ratio": ratios.get((r["group"], w["workload_id"], s, r["threads"])),
         }
         rows.append({k: val for k, val in row.items() if val is not None})
@@ -1697,6 +2001,7 @@ def data(manifest: dict, records: list[dict], suite: dict | None, derived: dict 
         "ladders": {key: _ladder_label(key) for key in _ladders(records)},
         "ladder_tabs": [list(t) for t in LADDER_GROUPS],
         "versions": {aggregate.label(k): v.get("version") for k, v in current["simulators"].items()},
+        "meta": _meta(records),
         "observations": rows,
         "suite": suite,
     }

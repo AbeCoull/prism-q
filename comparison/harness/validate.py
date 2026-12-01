@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import gzip
 import math
+import struct
 from typing import Any
 
 import numpy as np
 from scipy.stats import binomtest, norm
 
-from . import reference
+from . import reference, workloads
 
 FAMILY_ALPHA = 1e-3
 MAX_STATISTICS = 128
@@ -46,6 +47,23 @@ EXPVAL_METHOD = (
     "absolute difference per value against the cone reference (⟨Z⟩ = 1 - 2p, ⟨ZZ⟩ = 1 - 2 P(odd)), "
     "against a simulator of another family where the cone is too wide"
 )
+QEC_SAMPLE_METHOD = (
+    "two-sample z-test per detector and logical observable firing rate against another QEC sampler; "
+    "Bonferroni family-wise alpha 1e-3, plus exact shot total check"
+)
+QEC_DECODE_METHOD = (
+    "shot total and logical error rate check on one shared syndrome batch, compared against exact "
+    "minimum-weight perfect matching where available"
+)
+GRAD_METHOD = (
+    "elementwise absolute difference on energy and every adjoint partial derivative against the exact "
+    "NumPy adjoint reference up to 12 qubits, or against another simulator beyond"
+)
+SWEEP_METHOD = (
+    "elementwise absolute difference across all parameter bindings against the exact NumPy statevector "
+    "reference up to 12 qubits, or against another simulator beyond"
+)
+MAX_EXACT_VAR_QUBITS = 12
 
 
 def tvd(left: np.ndarray, right: np.ndarray) -> float | None:
@@ -108,17 +126,217 @@ def select_statistics(
 
 
 def keys_for(workload) -> list[str]:
-    """The observables an `expval` workload reads, or the statistics a `stats` workload returns.
-
-    `Z5` and `Z5Z6` name expectation values; `b5` and `b5^b6` name a bit's count of ones and a
-    pair's count of odd parities. Runners receive them one per line.
-    """
+    """The observables or statistics keys a runner reads from `--keys PATH`."""
     if workload.mode == "expval":
         limit = workload.params.get("observables") or MAX_STATISTICS
         singles, pairs = select_statistics(workload.num_qubits, limit=limit)
         return [f"Z{q}" for q in singles] + [f"Z{a}Z{b}" for a, b in pairs]
+    if workload.mode == "qec_sample":
+        num_dets, num_obs = workloads.qec_counts(workload.text)
+        dets, _ = select_statistics(num_dets)
+        return [f"obs{o}" for o in range(num_obs)] + [f"d{d}" for d in dets]
+    if workload.mode == "grad":
+        return ["value"] + [f"g{i}" for i in range(len(workloads.rotation_angles(workload.text)))]
+    if workload.mode == "sweep":
+        return [f"e{i}" for i in range(int(workload.params.get("points", 20)))]
     singles, pairs = select_statistics(workload.num_clbits)
     return [f"b{b}" for b in singles] + [f"b{a}^b{b}" for a, b in pairs]
+
+
+variational_keys = keys_for
+
+
+def generate_syndromes(dem_text: str, shots: int, seed: int = 42) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Deterministically sample packed detector syndromes and logical flips from a `.dem` model."""
+    num_dets, num_obs, mechs = workloads.parse_dem(dem_text)
+    det_bytes = (num_dets + 7) // 8
+    obs_bytes = max(1, (num_obs + 7) // 8)
+    det_packed = np.zeros((shots, det_bytes), dtype=np.uint8)
+    obs_packed = np.zeros((shots, obs_bytes), dtype=np.uint8)
+    rng = np.random.Generator(np.random.PCG64(seed))
+    for prob, dets, obs in mechs:
+        if prob <= 0.0:
+            continue
+        k = int(rng.binomial(shots, min(prob, 1.0)))
+        if k == 0:
+            continue
+        idx = rng.choice(shots, size=k, replace=False) if k < shots else np.arange(shots)
+        for d in dets:
+            det_packed[idx, d >> 3] ^= np.uint8(1 << (d & 7))
+        for o in obs:
+            obs_packed[idx, o >> 3] ^= np.uint8(1 << (o & 7))
+    return det_packed, obs_packed, num_dets, num_obs
+
+
+def write_syndromes(path: str, det_packed: np.ndarray, obs_packed: np.ndarray, num_dets: int, num_obs: int) -> None:
+    """Write a packed syndrome batch: `<QQQ` header `(shots, num_dets, num_obs)` then det and obs bytes."""
+    shots = int(det_packed.shape[0])
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<QQQ", shots, num_dets, num_obs))
+        handle.write(np.ascontiguousarray(det_packed, dtype=np.uint8).tobytes())
+        handle.write(np.ascontiguousarray(obs_packed, dtype=np.uint8).tobytes())
+
+
+def read_syndromes(path: str) -> tuple[np.ndarray, np.ndarray, int, int]:
+    with open(path, "rb") as handle:
+        head = handle.read(24)
+        if len(head) < 24:
+            raise ValueError(f"syndrome file truncated: header has {len(head)} bytes, need 24")
+        shots, num_dets, num_obs = struct.unpack("<QQQ", head)
+        det_bytes = (num_dets + 7) // 8
+        obs_bytes = max(1, (num_obs + 7) // 8)
+        raw_det = handle.read(shots * det_bytes)
+        raw_obs = handle.read(shots * obs_bytes)
+        if len(raw_det) != shots * det_bytes or len(raw_obs) != shots * obs_bytes:
+            raise ValueError("syndrome file payload is truncated")
+        det = np.frombuffer(raw_det, dtype=np.uint8).reshape(shots, det_bytes).copy()
+        obs = np.frombuffer(raw_obs, dtype=np.uint8).reshape(shots, obs_bytes).copy()
+    return det, obs, int(num_dets), int(num_obs)
+
+
+def check_decode(
+    path: str,
+    expected_shots: int,
+    reference_ler: float | None = None,
+    exact_decoder: bool = True,
+) -> dict[str, Any]:
+    """Validate a decoder output file (`shots`, `logical_errors`, `pred_flips`)."""
+    raw = read_values(path)
+    shots = int(raw.get("shots", -1))
+    errors = int(raw.get("logical_errors", -1))
+    failures: list[str] = []
+    if shots != expected_shots:
+        failures.append(f"decoded {shots} shots, expected {expected_shots}")
+    if errors < 0 or errors > max(shots, 0):
+        failures.append(f"invalid logical_errors {errors} for {shots} shots")
+    ler = errors / shots if shots > 0 and errors >= 0 else None
+    if ler is not None and reference_ler is not None and not failures:
+        if exact_decoder:
+            # Both decoders process the same syndrome batch; only equal-weight tie-breaks may differ.
+            tol = 0.02
+            if abs(ler - reference_ler) > tol:
+                failures.append(
+                    f"logical error rate {ler:.5g} differs from reference {reference_ler:.5g} (tol {tol:.3g})"
+                )
+        else:
+            limit = max(reference_ler * 3.0 + 5e-3, 0.05)
+            if ler > limit:
+                failures.append(
+                    f"logical error rate {ler:.5g} exceeds {limit:.5g} against reference {reference_ler:.5g}"
+                )
+    return {
+        "method": QEC_DECODE_METHOD,
+        "shots": shots,
+        "logical_errors": errors,
+        "logical_error_rate": ler,
+        "reference_ler": reference_ler,
+        "pass": not failures,
+        "failures": failures,
+    }
+
+
+def _apply_pauli_term(psi: np.ndarray, factors: list[tuple[int, str]]) -> np.ndarray:
+    out = psi
+    for q, axis in factors:
+        out = reference._apply(out, axis.lower(), [q], None)
+    return out
+
+
+def _apply_hamiltonian(psi: np.ndarray, terms: list[tuple[float, list[tuple[int, str]]]]) -> np.ndarray:
+    acc = np.zeros_like(psi)
+    for coeff, factors in terms:
+        acc += coeff * _apply_pauli_term(psi, factors)
+    return acc
+
+
+def _run_pure(n: int, instructions: list[tuple]) -> np.ndarray:
+    psi = np.zeros((2,) * n, dtype=np.complex128)
+    psi[(0,) * n] = 1.0
+    for inst in instructions:
+        if inst[0] != "gate":
+            raise ValueError(f"exact variational reference supports unitary gates only, got {inst[0]}")
+        psi = reference._apply(psi, inst[1], list(inst[2]), inst[3])
+    return psi
+
+
+_SELF_INVERSE = frozenset({"h", "x", "y", "z", "cx", "cz", "swap"})
+_PAIR_INVERSE = {"s": "sdg", "sdg": "s", "t": "tdg", "tdg": "t"}
+_ROT_GATES = frozenset({"rx", "ry", "rz", "rzz"})
+
+
+def _rotation_indices(instructions: list[tuple]) -> list[int]:
+    return [i for i, inst in enumerate(instructions) if inst[0] == "gate" and inst[1] in _ROT_GATES]
+
+
+def _inverse_gate(name: str, angle: float | None) -> tuple[str, float | None]:
+    if name in _SELF_INVERSE:
+        return name, None
+    if name in _PAIR_INVERSE:
+        return _PAIR_INVERSE[name], None
+    if name in _ROT_GATES or name == "cp":
+        return name, -float(angle)
+    raise ValueError(f"no inverse for {name}")
+
+
+def exact_adjoint_gradient(
+    n: int, instructions: list[tuple], terms: list[tuple[float, list[tuple[int, str]]]]
+) -> tuple[float, list[float]]:
+    """Independent exact `<H>` and adjoint gradient in NumPy for `rx`/`ry`/`rz`/`rzz` rotations."""
+    psi = _run_pure(n, instructions)
+    lam = _apply_hamiltonian(psi, terms)
+    energy = float(np.vdot(psi, lam).real)
+    rot_indices = _rotation_indices(instructions)
+    grads = [0.0] * len(rot_indices)
+    slot_of = {idx: slot for slot, idx in enumerate(rot_indices)}
+    for idx in range(len(instructions) - 1, -1, -1):
+        _, name, qubits, angle = instructions[idx]
+        if idx in slot_of:
+            if name in ("rx", "ry", "rz"):
+                gen = reference._apply(psi, name[1], list(qubits), None)
+            else:
+                gen = reference._apply(reference._apply(psi, "z", [qubits[0]], None), "z", [qubits[1]], None)
+            grads[slot_of[idx]] = float(np.vdot(lam, -1j * gen).real)
+        inv_name, inv_angle = _inverse_gate(name, angle)
+        psi = reference._apply(psi, inv_name, list(qubits), inv_angle)
+        lam = reference._apply(lam, inv_name, list(qubits), inv_angle)
+    return energy, grads
+
+
+def exact_variational(wl: workloads.Workload) -> dict[str, dict]:
+    """Independent exact reference for `grad` or `sweep` up to `MAX_EXACT_VAR_QUBITS` qubits."""
+    if wl.num_qubits > MAX_EXACT_VAR_QUBITS:
+        return {}
+    n, _, instructions = workloads.parse(wl.text)
+    terms = workloads.hamiltonian_terms(wl.params["hamiltonian"], n)
+    if wl.mode == "grad":
+        energy, grads = exact_adjoint_gradient(n, instructions, terms)
+        return {"value": {"value": energy}, **{f"g{i}": {"value": g} for i, g in enumerate(grads)}}
+    rot_indices = _rotation_indices(instructions)
+    pts = workloads.sweep_points(
+        len(rot_indices), int(wl.params.get("points", 20)), int(wl.params.get("seed", 0xDEAD_BEEF))
+    )
+    out = {}
+    for p_idx, row in enumerate(pts):
+        bound = list(instructions)
+        for slot, inst_idx in enumerate(rot_indices):
+            kind, name, qubits, _ = bound[inst_idx]
+            bound[inst_idx] = (kind, name, qubits, float(row[slot]))
+        psi = _run_pure(n, bound)
+        out[f"e{p_idx}"] = {"value": float(np.vdot(psi, _apply_hamiltonian(psi, terms)).real)}
+    return out
+
+
+def check_variational(
+    mode: str,
+    values: dict[str, float],
+    keys: list[str],
+    exact: dict[str, dict],
+    other: tuple[str, dict[str, float]] | None,
+    tolerance: float,
+) -> dict[str, Any]:
+    return check_expectations(
+        values, keys, exact, other, tolerance, method=GRAD_METHOD if mode == "grad" else SWEEP_METHOD
+    )
 
 
 def exact_expectations(instructions: list[tuple], keys: list[str]) -> dict[str, dict]:
@@ -167,6 +385,7 @@ def check_expectations(
     exact: dict[str, dict],
     other: tuple[str, dict[str, float]] | None,
     tolerance: float,
+    method: str = EXPVAL_METHOD,
 ) -> dict[str, Any]:
     """Compare each value with its exact value, or with `other`'s where the exact value is out of reach."""
     failures: list[str] = []
@@ -188,7 +407,7 @@ def check_expectations(
                 failures.append(f"{key}: {value:.10g} against {other[0]} {other[1][key]:.10g}")
     tested = len(errors) + len(differences)
     result: dict[str, Any] = {
-        "method": EXPVAL_METHOD,
+        "method": method,
         "statistics": len(keys),
         "tested": tested,
         "against_exact": len(errors),

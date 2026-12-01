@@ -7,17 +7,30 @@ a discrepancy in the claim.
 
 from __future__ import annotations
 
+import ctypes
+import glob
+import importlib.util
+import json
 import os
 import platform
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import warnings
 from importlib import metadata
 from typing import Any
+
+try:
+    import psutil
+except ImportError:
+    psutil = None  # type: ignore[assignment]
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 TRACKED_PACKAGES = (
+    "prism-q",
     "qiskit",
     "qiskit-aer",
     "qsimcirq",
@@ -34,6 +47,9 @@ TRACKED_PACKAGES = (
     "llvmlite",
     "cytoolz",
     "kahypar",
+    "pymatching",
+    "pennylane",
+    "pennylane-lightning",
 )
 
 
@@ -57,40 +73,35 @@ def _cpu_model() -> str:
         except OSError:
             pass
     elif sys.platform == "darwin":
-        model = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
-        if model:
-            return model
+        return _run(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor() or "unknown"
     elif sys.platform == "win32":
-        model = _run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"])
-        if model:
-            return model
-        model = os.environ.get("PROCESSOR_IDENTIFIER")
-        if model:
-            return model
+        return (
+            _run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"])
+            or os.environ.get("PROCESSOR_IDENTIFIER")
+            or platform.processor()
+            or "unknown"
+        )
     return platform.processor() or "unknown"
 
 
 def _host() -> dict[str, Any]:
-    info: dict[str, Any] = {
+    return {
         "cpu_model": _cpu_model(),
         "arch": platform.machine(),
         "logical_cores": os.cpu_count(),
-        "physical_cores": None,
-        "ram_gb": None,
+        "physical_cores": psutil.cpu_count(logical=False) if psutil else None,
+        "ram_gb": round(psutil.virtual_memory().total / 1024**3, 1) if psutil else None,
         "os": f"{platform.system()} {platform.release()}",
     }
-    try:
-        import psutil
-
-        info["physical_cores"] = psutil.cpu_count(logical=False)
-        info["ram_gb"] = round(psutil.virtual_memory().total / 1024**3, 1)
-    except ImportError:
-        pass
-    return info
 
 
 def _rustc_version(toolchain: str | None = None) -> str | None:
-    cmd = ["rustc", "-vV"] if toolchain is None else ["rustc", f"+{toolchain}", "-vV"]
+    exe = "rustc"
+    if not shutil.which(exe):
+        candidate = os.path.join(os.path.expanduser("~"), ".cargo", "bin", "rustc.exe" if os.name == "nt" else "rustc")
+        if os.path.exists(candidate):
+            exe = candidate
+    cmd = [exe, "-vV"] if toolchain is None else [exe, f"+{toolchain}", "-vV"]
     out = _run(cmd)
     if not out:
         return None
@@ -100,8 +111,6 @@ def _rustc_version(toolchain: str | None = None) -> str | None:
 
 def _cxx_version() -> str | None:
     """Compiler id and version from the CMake build tree of the QuEST comparator."""
-    import glob
-
     pattern = os.path.join(REPO_ROOT, "comparison", "quest", "build", "CMakeFiles", "*", "CMakeCXXCompiler.cmake")
     for path in sorted(glob.glob(pattern)):
         try:
@@ -142,9 +151,6 @@ def _packages() -> dict[str, str | None]:
 
 def contraction_optimizer() -> dict[str, Any] | None:
     """The cotengra `auto-hq` settings quimb's tensor network runs with on this host, kahypar included."""
-    import importlib.util
-    import warnings
-
     if importlib.util.find_spec("cotengra") is None:
         return None
     from cotengra.hyperoptimizers.hyper import get_default_hq_methods, get_default_optlib
@@ -163,8 +169,6 @@ def contraction_optimizer() -> dict[str, Any] | None:
 
 def stim_build() -> dict[str, Any] | None:
     """Which of Stim's extension modules this interpreter loads; `_stim_avx2` uses 256-bit SIMD words."""
-    import importlib.util
-
     if importlib.util.find_spec("stim") is None:
         return None
     import stim  # noqa: F401
@@ -205,7 +209,72 @@ ENV_KEYS = (
     "PRISM_NO_QFT_BLOCK",
     "OMP_PROC_BIND",
     "KMP_AFFINITY",
+    "PRISMQ_CMP_AFFINITY",
 )
+
+
+def detect_p_cores() -> list[int] | None:
+    """Logical processor indices of the performance cores on a hybrid CPU, or None if homogeneous."""
+    cores: list[tuple[int, int]] = []
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            size = ctypes.c_ulong(0)
+            k32.GetSystemCpuSetInformation(None, 0, ctypes.byref(size), 0, 0)
+            if not size.value:
+                return None
+            buf = (ctypes.c_ubyte * size.value)()
+            if not k32.GetSystemCpuSetInformation(buf, size.value, ctypes.byref(size), 0, 0):
+                return None
+            off = 0
+            while off + 8 <= size.value:
+                entry_size, entry_type = struct.unpack_from("<II", buf, off)
+                if entry_size == 0:
+                    break
+                if entry_type == 0 and entry_size >= 24:
+                    cores.append((int(buf[off + 14]), int(buf[off + 18])))
+                off += entry_size
+        except Exception:  # noqa: BLE001
+            return None
+    elif sys.platform == "linux":
+        try:
+            base = "/sys/devices/system/cpu"
+            for entry in os.listdir(base):
+                if not (entry.startswith("cpu") and entry[3:].isdigit()):
+                    continue
+                cap_path = os.path.join(base, entry, "cpu_capacity")
+                if os.path.exists(cap_path):
+                    with open(cap_path, encoding="utf-8") as handle:
+                        cores.append((int(entry[3:]), int(handle.read().strip())))
+        except OSError:
+            return None
+    classes = {eff for _, eff in cores}
+    if len(classes) <= 1:
+        return None
+    top = max(classes)
+    return sorted(cpu for cpu, eff in cores if eff == top)
+
+
+def secondary_python(executable: str | None) -> dict[str, Any] | None:
+    """Version and tracked packages of an optional secondary Python environment, if installed."""
+    if not executable or not os.path.exists(executable):
+        return None
+    probe = (
+        "import json, platform; from importlib import metadata; "
+        f"pkgs = {list(TRACKED_PACKAGES)!r}; "
+        "out = {}; "
+        "\nfor p in pkgs:\n"
+        "  try: out[p] = metadata.version(p)\n"
+        "  except metadata.PackageNotFoundError: out[p] = None\n"
+        "print(json.dumps({'version': platform.python_version(), 'packages': out}))"
+    )
+    out = _run([executable, "-c", probe])
+    if not out:
+        return None
+    try:
+        return json.loads(out.splitlines()[-1])
+    except ValueError:
+        return None
 
 
 def host_details() -> dict[str, Any]:
@@ -218,15 +287,12 @@ def host_details() -> dict[str, Any]:
         info["cpu_flags"] = sorted(k for k in wanted if __cpu_features__.get(k))
     except ImportError:
         info["cpu_flags"] = None
-    try:
-        import psutil
-
+    if psutil is not None:
         proc = psutil.Process()
         info["cpu_affinity"] = proc.cpu_affinity() if hasattr(proc, "cpu_affinity") else None
         freq = psutil.cpu_freq()
         info["cpu_freq_mhz"] = {"current": freq.current, "max": freq.max} if freq else None
-    except ImportError:
-        pass
+    info["p_cores"] = detect_p_cores()
     if sys.platform == "win32":
         info["power_plan"] = _run(["powercfg", "/getactivescheme"])
     gpu = _run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"])
@@ -234,9 +300,8 @@ def host_details() -> dict[str, Any]:
     try:
         import numpy as np
 
-        config = np.show_config(mode="dicts")
-        blas = config.get("Build Dependencies", {}).get("blas", {})
-        info["numpy_blas"] = f"{blas.get('name')} {blas.get('version')}"
+        blas = np.show_config(mode="dicts").get("Build Dependencies", {}).get("blas", {})
+        info["numpy_blas"] = f"{blas['name']} {blas.get('version', '')}".strip() if blas.get("name") else None
     except Exception:  # noqa: BLE001
         info["numpy_blas"] = None
     info["environment"] = {k: os.environ.get(k) for k in ENV_KEYS}
@@ -248,18 +313,15 @@ def host_details() -> dict[str, Any]:
 
 def quiet_machine_warnings() -> list[str]:
     """Load checks that catch the most common source of bad numbers."""
-    warnings: list[str] = []
-    try:
-        import psutil
-
-        load = psutil.cpu_percent(interval=1.0)
-        if load > 25.0:
-            warnings.append(f"CPU was {load:.0f}% busy before the run started; timings will be noisy")
-        for proc in psutil.process_iter(["name"]):
-            name = (proc.info.get("name") or "").lower()
-            if name.startswith("cargo") or "criterion" in name:
-                warnings.append(f"another cargo process is running ({name})")
-                break
-    except ImportError:
-        warnings.append("psutil not installed; skipped quiet-machine checks")
-    return warnings
+    if psutil is None:
+        return ["psutil not installed; skipped quiet-machine checks"]
+    out: list[str] = []
+    load = psutil.cpu_percent(interval=1.0)
+    if load > 25.0:
+        out.append(f"CPU was {load:.0f}% busy before the run started; timings will be noisy")
+    for proc in psutil.process_iter(["name"]):
+        name = (proc.info.get("name") or "").lower()
+        if name.startswith("cargo") or "criterion" in name:
+            out.append(f"another cargo process is running ({name})")
+            break
+    return out

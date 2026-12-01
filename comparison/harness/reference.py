@@ -26,9 +26,16 @@ _S2 = 1.0 / math.sqrt(2.0)
 _FIXED: dict[str, np.ndarray] = {
     "h": np.array([[_S2, _S2], [_S2, -_S2]], dtype=np.complex128),
     "x": np.array([[0, 1], [1, 0]], dtype=np.complex128),
+    "y": np.array([[0, -1j], [1j, 0]], dtype=np.complex128),
     "z": np.array([[1, 0], [0, -1]], dtype=np.complex128),
     "s": np.array([[1, 0], [0, 1j]], dtype=np.complex128),
     "sdg": np.array([[1, 0], [0, -1j]], dtype=np.complex128),
+    "t": np.array([[1, 0], [0, np.exp(0.25j * math.pi)]], dtype=np.complex128),
+    "tdg": np.array([[1, 0], [0, np.exp(-0.25j * math.pi)]], dtype=np.complex128),
+    # Basis |a b> with a the first listed qubit (the control).
+    "cx": np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128).reshape(2, 2, 2, 2),
+    "cz": np.diag([1.0, 1.0, 1.0, -1.0]).astype(np.complex128).reshape(2, 2, 2, 2),
+    "swap": np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128).reshape(2, 2, 2, 2),
 }
 
 
@@ -47,16 +54,8 @@ def _matrix(name: str, angle: float | None) -> np.ndarray:
         return np.array([[c, -1j * s], [-1j * s, c]], dtype=np.complex128)
     if name == "rz":
         return np.diag([np.exp(-0.5j * angle), np.exp(0.5j * angle)])
-    u = np.eye(4, dtype=np.complex128)
-    # Basis |a b> with a the first listed qubit (the control).
-    if name == "cx":
-        u = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128)
-    elif name == "cz":
-        u[3, 3] = -1
-    elif name == "swap":
-        u = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128)
-    elif name == "cp":
-        u[3, 3] = np.exp(1j * angle)
+    if name == "cp":
+        u = np.diag([1.0, 1.0, 1.0, np.exp(1j * angle)]).astype(np.complex128)
     elif name == "rzz":
         u = np.diag(np.exp(0.5j * angle * np.array([-1, 1, 1, -1]))).astype(np.complex128)
     else:
@@ -136,26 +135,10 @@ def _branch(sub, start, psi, clbits, weight, axis, bits, result) -> None:
         elif kind == "if":
             if clbits.get(inst[1], 0) == inst[2]:
                 psi = _apply(psi, inst[3], [axis[q] for q in inst[4]], inst[5])
-        elif kind == "reset":
-            a = axis[inst[1]]
-            zero = np.take(psi, 0, axis=a)
-            one = np.take(psi, 1, axis=a)
-            p0 = float(np.vdot(zero, zero).real)
-            p1 = float(np.vdot(one, one).real)
-            # Reset is measure-then-flip; the two outcomes recombine as a
-            # mixture, so each carries its own weight forward.
-            for p, part in ((p0, zero), (p1, one)):
-                if p * weight <= _PRUNE:
-                    continue
-                fresh = np.zeros_like(psi)
-                index_tuple = [slice(None)] * psi.ndim
-                index_tuple[a] = 0
-                fresh[tuple(index_tuple)] = part / math.sqrt(p)
-                _branch(sub, index + 1, fresh, clbits, weight * p, axis, bits, result)
-            return
         else:
-            _, q, c = inst
-            a = axis[q]
+            # Both reset and measure project onto |0> and |1> with weight p; reset maps both onto |0>.
+            a = axis[inst[1]]
+            c = None if kind == "reset" else inst[2]
             for outcome in (0, 1):
                 part = np.take(psi, outcome, axis=a)
                 p = float(np.vdot(part, part).real)
@@ -163,9 +146,10 @@ def _branch(sub, start, psi, clbits, weight, axis, bits, result) -> None:
                     continue
                 fresh = np.zeros_like(psi)
                 index_tuple = [slice(None)] * psi.ndim
-                index_tuple[a] = outcome
+                index_tuple[a] = 0 if c is None else outcome
                 fresh[tuple(index_tuple)] = part / math.sqrt(p)
-                _branch(sub, index + 1, fresh, {**clbits, c: outcome}, weight * p, axis, bits, result)
+                next_clbits = clbits if c is None else {**clbits, c: outcome}
+                _branch(sub, index + 1, fresh, next_clbits, weight * p, axis, bits, result)
             return
     key = tuple(clbits.get(b, 0) for b in bits)
     result[key] = result.get(key, 0.0) + weight
@@ -174,16 +158,11 @@ def _branch(sub, start, psi, clbits, weight, axis, bits, result) -> None:
 def statistics(instructions: list[tuple], singles: list[int], pairs: list[tuple[int, int]]) -> dict[str, dict]:
     """Exact P(bit = 1) for each single and P(a xor b = 1) for each pair."""
     out: dict[str, dict] = {}
-    for b in singles:
+    targets = [(f"b{b}", [b]) for b in singles] + [(f"b{a}^b{b}", [a, b]) for a, b in pairs]
+    for label, bit_list in targets:
         try:
-            dist = bit_distribution(instructions, [b])
-            out[f"b{b}"] = {"p": dist.get((1,), 0.0)}
+            dist = bit_distribution(instructions, bit_list)
+            out[label] = {"p": sum(p for k, p in dist.items() if sum(k) & 1)}
         except ConeTooWide as exc:
-            out[f"b{b}"] = {"p": None, "reason": str(exc)}
-    for a, b in pairs:
-        try:
-            dist = bit_distribution(instructions, [a, b])
-            out[f"b{a}^b{b}"] = {"p": dist.get((0, 1), 0.0) + dist.get((1, 0), 0.0)}
-        except ConeTooWide as exc:
-            out[f"b{a}^b{b}"] = {"p": None, "reason": str(exc)}
+            out[label] = {"p": None, "reason": str(exc)}
     return out

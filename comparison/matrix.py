@@ -18,17 +18,20 @@ later commands read only those files.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import glob
 import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 import uuid
+from collections import Counter, defaultdict
 from typing import Any
 
 import numpy as np
@@ -39,8 +42,20 @@ from harness import aggregate, profiles, provenance, runners, stats, validate, w
 
 SCHEMA = "prism-q-matrix/1"
 ORDER_SEED = 42
-PROBS_REFERENCES = ("aer-statevector", "quest")
-COUNTS_FALLBACKS = ("aer-statevector", "aer-stabilizer", "aer-mps", "aer-automatic", "stim", "prismq")
+PROBS_REFERENCES = ("aer-statevector", "aer-density-matrix", "quest", "quest-gpu", "quest-dm-gpu")
+PROBS_CROSS_CHECKS = {
+    "aer-statevector": ("quest", "Aer", "QuEST"),
+}
+COUNTS_FALLBACKS = (
+    "aer-statevector",
+    "aer-density-matrix",
+    "aer-stabilizer",
+    "aer-extended-stabilizer",
+    "aer-mps",
+    "aer-automatic",
+    "stim",
+    "prismq",
+)
 FP64_TOLERANCE = 1e-8
 FP32_TOLERANCE = 1e-5
 NOT_PASS_FAIL = ("accuracy", "bondsweep")
@@ -48,7 +63,16 @@ NO_REFERENCE = "no fp64 reference ran on this row"
 PRISMQ_PAIR = ("prismq:statevector", "prismq:gpu")
 OUTPUTS = "outputs"
 MAX_STORED_BYTES = 1 << 26
-OUTPUT_SUFFIX = {"probs": ".f64", "counts": ".counts", "expval": ".values", "stats": ".stats"}
+OUTPUT_SUFFIX = {
+    "probs": ".f64",
+    "counts": ".counts",
+    "expval": ".values",
+    "stats": ".stats",
+    "qec_sample": ".qec",
+    "qec_decode": ".decode",
+    "grad": ".values",
+    "sweep": ".values",
+}
 FRESH_RUN_REMOVES = ("superseded.jsonl", "fusion.json", "samples.csv", "summary.csv", "derived.json", OUTPUTS)
 RUN_PROVENANCE_KEYS = ("memory_method", "timed_region", "repetition_policy", "validation", "provenance", "simulators")
 
@@ -130,15 +154,62 @@ def _code_hashes() -> dict[str, str | None]:
     """SHA-256 of every binary and script a measurement runs through."""
     here = os.path.dirname(os.path.abspath(__file__))
     paths = {"compare_runner": runners.RUNNER, "compare_runner_gpu": runners.RUNNER_GPU}
-    paths.update({"peers": runners.PEERS, "quest_runner": runners.QUEST})
+    paths.update({"peers": runners.PEERS, "quest_runner": runners.QUEST, "quest_gpu_runner": runners.QUEST_GPU})
     paths["matrix.py"] = os.path.abspath(__file__)
     for path in sorted(glob.glob(os.path.join(here, "harness", "*.py"))):
         paths[f"harness/{os.path.basename(path)}"] = path
     return {name: _sha256(path) for name, path in paths.items()}
 
 
-def _family(name: str) -> str:
-    return name.partition(":")[0].partition("-")[0]
+def resolve_affinity(policy: str | None, threads: int, p_cores: list[int] | None) -> list[int] | None:
+    """Resolve `--affinity` (`auto`, `p-cores`, `none`, or comma-separated CPUs) for one measurement."""
+    mode = (policy or "auto").strip().lower()
+    if mode == "none":
+        return None
+    if mode == "auto":
+        return list(p_cores) if p_cores and threads <= len(p_cores) else None
+    if mode == "p-cores":
+        return list(p_cores) if p_cores else None
+    try:
+        cpus = sorted({int(part.strip()) for part in mode.split(",") if part.strip()})
+    except ValueError:
+        raise ValueError(
+            f"invalid --affinity `{policy}`; use auto, p-cores, none, or comma-separated CPU ids"
+        ) from None
+    if not cpus or any(c < 0 for c in cpus):
+        raise ValueError(f"invalid --affinity `{policy}`; CPU ids must be non-negative integers")
+    return cpus
+
+
+def _affinity_arg(args: argparse.Namespace) -> str:
+    val = getattr(args, "affinity", None)
+    return val if isinstance(val, str) else "auto"
+
+
+TIMED_REGION = {
+    "probs": "execute the circuit and materialize the full 2^n probability vector",
+    "counts": "execute the circuit and return the simulator's own shot histogram or sample array",
+    "expval": (
+        "execute the circuit and return every requested expectation value "
+        "(including contraction path search for quimb TN)"
+    ),
+    "stats": (
+        "compile the sampler and draw every shot into packed buffers of at most 64 MiB; "
+        "reducing to statistics is outside the timer"
+    ),
+    "qec_sample": (
+        "compile the QEC detector sampler from the .stim circuit and draw packed detector and observable shots"
+    ),
+    "qec_decode": (
+        "decode the shared bit-packed syndrome batch into logical observable flips; "
+        "DEM parsing and graph build stay outside the timer"
+    ),
+    "grad": "evaluate the Hamiltonian expectation and reverse-mode adjoint gradient over all rotation parameters",
+    "sweep": "evaluate Hamiltonian expectation values across all 20 parameter bindings",
+    "excluded": (
+        "process start, imports, building the circuit object from the gate list, conversion to the harness file format"
+    ),
+}
 
 
 def _manifest(args: argparse.Namespace, profile: profiles.Profile, run_id: str, versions: dict) -> dict:
@@ -146,6 +217,11 @@ def _manifest(args: argparse.Namespace, profile: profiles.Profile, run_id: str, 
     prov = provenance.collect("parallel", args.threads, versions, {k: child[k] for k in runners.THREAD_ENV_KEYS})
     prov["host"].update(provenance.host_details())
     prov["toolchain"]["native_builds"] = runners.native_builds()
+    secondary_exe = runners.python_executable("py312")
+    if secondary_exe != runners.python_executable("default"):
+        sec = provenance.secondary_python(secondary_exe)
+        if sec is not None:
+            prov["secondary_python"] = sec
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -154,29 +230,9 @@ def _manifest(args: argparse.Namespace, profile: profiles.Profile, run_id: str, 
         "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "command": " ".join(sys.argv),
         "order_seed": ORDER_SEED,
+        "affinity_policy": _affinity_arg(args),
         "memory_method": runners.MEMORY_METHOD,
-        "timed_region": {
-            "probs": "execute the circuit and materialize the full 2^n probability vector",
-            "counts": (
-                "execute the circuit and return the simulator's own shot result (PRISM-Q's count map, "
-                "Aer's Result, qsim's measurement array, Stim's bit-packed sample array, quimb's sample list)"
-            ),
-            "expval": (
-                "execute the circuit and return every requested expectation value (PRISM-Q's "
-                "expectation_values, Aer's saved marginal probabilities over each observable's qubits, "
-                "quimb's local_expectation per "
-                "observable); quimb's tensor network finds a fresh contraction path for every observable "
-                "inside the timed call, and quimb's CircuitMPS applies the gates inside it"
-            ),
-            "stats": (
-                "compile the sampler and draw every shot into the simulator's packed shot buffer "
-                "(PRISM-Q's compile_measurements and CompiledSampler::try_sample_bulk_packed, Stim's "
-                "compile_sampler and sample with bit_packed=True), in buffers of at most 64 MiB; reducing "
-                "each buffer to the selected statistics happens outside the timer on both sides"
-            ),
-            "excluded": "process start, imports, building the circuit object from the gate list, "
-            "conversion to the harness file format",
-        },
+        "timed_region": dict(TIMED_REGION),
         "repetition_policy": (
             "one cold call, then up to `iterations` warm calls in the same process; stop early once the "
             "warm calls have used `budget_s`, never below `min_iterations`"
@@ -188,6 +244,10 @@ def _manifest(args: argparse.Namespace, profile: profiles.Profile, run_id: str, 
             ),
             "counts": validate.COUNTS_METHOD,
             "stats": validate.STATS_METHOD,
+            "qec_sample": validate.QEC_SAMPLE_METHOD,
+            "qec_decode": validate.QEC_DECODE_METHOD,
+            "grad": validate.GRAD_METHOD,
+            "sweep": validate.SWEEP_METHOD,
             "expval": (
                 f"{validate.EXPVAL_METHOD}; tolerance {FP64_TOLERANCE:g} for fp64 and {FP32_TOLERANCE:g} for fp32 "
                 "simulators; the bond-cap sweep reports the largest error without a pass or fail"
@@ -283,16 +343,15 @@ def _validate_row(
     stored: list[dict] | None = None,
     out_dir: str = "",
 ) -> None:
-    """Attach a `validation` block to every ok record of one row at its top thread count.
-
-    `stored` holds earlier records of the same row and circuit for simulators this run did
-    not measure; their kept outputs stand in for a reference the rerun left out.
-    """
+    """Attach a `validation` block to every ok record of one row at its top thread count."""
     ok = [r for r in records if r["status"] == "ok" and r["simulator"] in outputs]
-    if cell.workload.mode == "probs":
+    mode = cell.workload.mode
+    if mode == "probs":
         _validate_probs(ok, outputs, stored or [], out_dir)
-    elif cell.workload.mode == "expval":
-        _validate_expval(cell.workload, ok, outputs, stored or [], out_dir)
+    elif mode in ("expval", "grad", "sweep"):
+        _validate_values(cell.workload, ok, outputs, stored or [], out_dir)
+    elif mode == "qec_decode":
+        _validate_qec_decode(cell.workload, ok, outputs, stored or [], out_dir)
     else:
         _validate_counts(cell.workload, ok, outputs, stored or [], out_dir)
 
@@ -311,15 +370,20 @@ def _validate_probs(ok: list[dict], outputs: dict[str, str], stored: list[dict],
     ref = _read_vector(ref_path)
     origin = {"reference_run_id": ref_record["run_id"]} if ref_record else {}
     cross_check = None
-    if ref_name == "aer-statevector" and "quest" in sources:
-        distance = validate.tvd(ref, _read_vector(sources["quest"][0]))
+    pair = PROBS_CROSS_CHECKS.get(ref_name)
+    if pair and pair[0] in sources:
+        peer_name, ref_label, peer_label = pair
+        distance = validate.tvd(ref, _read_vector(sources[peer_name][0]))
         if distance is None or distance > FP64_TOLERANCE:
             shown = "different lengths" if distance is None else f"{distance:.2g}"
-            reason = f"Aer and QuEST disagree (distance {shown}, tolerance {FP64_TOLERANCE:g}); no trusted reference"
+            reason = (
+                f"{ref_label} and {peer_label} disagree (distance {shown}, "
+                f"tolerance {FP64_TOLERANCE:g}); no trusted reference"
+            )
             for r in ok:
                 r["validation"] = {"pass": None, "role": "untested", "reason": reason}
             return
-        cross_check = {"simulator": "quest", "tvd": distance, "tolerance": FP64_TOLERANCE}
+        cross_check = {"simulator": peer_name, "tvd": distance, "tolerance": FP64_TOLERANCE}
     for r in ok:
         if r["simulator"] == ref_name:
             r["validation"] = {"pass": None, "role": "reference", "reason": "reference vector for this row"}
@@ -344,10 +408,7 @@ def _validate_probs(ok: list[dict], outputs: dict[str, str], stored: list[dict],
 
 
 def _cross_check_prismq(ok: list[dict], outputs: dict[str, str]) -> None:
-    """Check PRISM-Q's host and device statevectors against each other on a row no fp64 peer reached.
-
-    Agreement leaves both untested with the distance attached; a disagreement fails both.
-    """
+    """Check PRISM-Q's host and device statevectors against each other on a row no fp64 peer reached."""
     pair = [r for r in ok if r["simulator"] in PRISMQ_PAIR]
     if len(pair) != 2:
         return
@@ -375,7 +436,37 @@ def _kept(name: str, mode: str) -> bool:
     """Whether a row keeps this simulator's output for a later partial rerun to validate against."""
     if mode == "probs":
         return name in PROBS_REFERENCES
-    return mode in ("expval", "stats") or name.partition(":")[0] in COUNTS_FALLBACKS
+    return (
+        mode in ("expval", "stats", "qec_sample", "qec_decode", "grad", "sweep")
+        or name.partition(":")[0] in COUNTS_FALLBACKS
+    )
+
+
+def _load_outputs(
+    ok: list[dict],
+    outputs: dict[str, str],
+    stored: list[dict],
+    out_dir: str,
+    reader,
+    method: str,
+    kept_mode: str | None = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    loaded: dict[str, Any] = {}
+    for r in ok:
+        try:
+            loaded[r["simulator"]] = reader(outputs[r["simulator"]])
+        except (OSError, ValueError) as exc:
+            r["validation"] = {"method": method, "pass": False, "failures": [f"unreadable: {exc}"]}
+    stored_runs: dict[str, str] = {}
+    for name, (path, r) in _stored_sources(stored, None, out_dir).items():
+        if name in loaded or (kept_mode is not None and not _kept(name, kept_mode)):
+            continue
+        try:
+            loaded[name] = reader(path)
+        except (OSError, ValueError):
+            continue
+        stored_runs[name] = r["run_id"]
+    return loaded, stored_runs
 
 
 _EXACT: dict[str, dict] = {}
@@ -384,96 +475,117 @@ _EXACT: dict[str, dict] = {}
 def _validate_counts(
     wl: workloads.Workload, ok: list[dict], outputs: dict[str, str], stored: list[dict], out_dir: str
 ) -> None:
-    _, _, instructions = workloads.parse(wl.text)
-    singles, pairs = validate.select_statistics(wl.num_clbits)
-    method = validate.STATS_METHOD if wl.mode == "stats" else validate.COUNTS_METHOD
+    is_qec = wl.mode == "qec_sample"
+    method = {
+        "stats": validate.STATS_METHOD,
+        "qec_sample": validate.QEC_SAMPLE_METHOD,
+    }.get(wl.mode, validate.COUNTS_METHOD)
     t0 = time.perf_counter()
-    if wl.sha256 not in _EXACT:
-        _EXACT[wl.sha256] = validate.exact_statistics(instructions, singles, pairs)
-    exact = _EXACT[wl.sha256]
+    if is_qec:
+        expected_keys = len(validate.keys_for(wl))
+        exact: dict = {}
+        reader = validate.read_stats
+    else:
+        _, _, instructions = workloads.parse(wl.text)
+        singles, pairs = validate.select_statistics(wl.num_clbits)
+        expected_keys = len(singles) + len(pairs)
+        if workloads.has_noise(wl.text):
+            exact = {}
+        else:
+            if wl.sha256 not in _EXACT:
+                _EXACT[wl.sha256] = validate.exact_statistics(instructions, singles, pairs)
+            exact = _EXACT[wl.sha256]
+
+        def reader(path: str) -> tuple[dict, int]:
+            if wl.mode == "stats":
+                return validate.read_stats(path)
+            bits, counts = validate.read_counts(path, wl.num_clbits)
+            return validate.observed(bits, counts, singles, pairs)
+
     exact_s = time.perf_counter() - t0
-
-    def observe(path: str) -> tuple[dict, int]:
-        if wl.mode == "stats":
-            return validate.read_stats(path)
-        bits, counts = validate.read_counts(path, wl.num_clbits)
-        return validate.observed(bits, counts, singles, pairs)
-
-    observed: dict[str, tuple[dict, int]] = {}
-    for r in ok:
-        try:
-            observed[r["simulator"]] = observe(outputs[r["simulator"]])
-        except (OSError, ValueError) as exc:
-            r["validation"] = {"method": method, "pass": False, "failures": [f"unreadable: {exc}"]}
-    stored_runs: dict[str, str] = {}
-    for name, (path, r) in _stored_sources(stored, None, out_dir).items():
-        if name in observed or not _kept(name, wl.mode):
-            continue
-        try:
-            observed[name] = observe(path)
-        except (OSError, ValueError):
-            continue
-        stored_runs[name] = r["run_id"]
+    observed, stored_runs = _load_outputs(
+        ok, outputs, stored, out_dir, reader, method, kept_mode=None if is_qec else wl.mode
+    )
     for r in ok:
         if "validation" in r:
             continue
-        others = _preference([n for n in observed if _family(n) != _family(r["simulator"]) and observed[n][1]])
+        others = _preference(
+            [n for n in observed if runners.family(n) != runners.family(r["simulator"]) and observed[n][1]]
+        )
         fallback_name = others[0] if others else None
         fallback = observed.get(fallback_name) if fallback_name else None
         obs, shots = observed[r["simulator"]]
         check = validate.check_counts(obs, shots, exact, fallback, wl.shots)
-        if wl.mode == "stats":
+        if wl.mode in ("stats", "qec_sample"):
             check["method"] = method
-            missing = len(singles) + len(pairs) - len(obs)
+            missing = expected_keys - len(obs)
             if missing:
-                check["failures"].insert(0, f"{missing} requested statistics missing from the output")
+                kind = "QEC statistics" if is_qec else "statistics"
+                check["failures"].insert(0, f"{missing} requested {kind} missing from the output")
                 check["pass"] = False
         used = fallback_name if check["against_simulator"] else None
         check["fallback_simulator"] = used
         if used in stored_runs:
             check["fallback_run_id"] = stored_runs[used]
+        if not is_qec:
+            check["exact_reference_s"] = round(exact_s, 3)
+        if _pass_optional(r):
+            check["pass_required"] = False
+        r["validation"] = check
+
+
+def _validate_values(
+    wl: workloads.Workload, ok: list[dict], outputs: dict[str, str], stored: list[dict], out_dir: str
+) -> None:
+    method = {
+        "expval": validate.EXPVAL_METHOD,
+        "grad": validate.GRAD_METHOD,
+        "sweep": validate.SWEEP_METHOD,
+    }[wl.mode]
+    keys = validate.keys_for(wl)
+    t0 = time.perf_counter()
+    if wl.mode == "expval":
+        _, _, instructions = workloads.parse(wl.text)
+        exact = {} if workloads.has_noise(wl.text) else validate.exact_expectations(instructions, keys)
+    else:
+        exact = validate.exact_variational(wl)
+    exact_s = time.perf_counter() - t0
+    values, stored_runs = _load_outputs(ok, outputs, stored, out_dir, validate.read_values, method)
+    sweep_group = wl.mode == "expval" and any(r["group"] in NOT_PASS_FAIL for r in ok)
+    for r in ok:
+        if "validation" in r:
+            continue
+        others = [] if sweep_group else [n for n in values if runners.family(n) != runners.family(r["simulator"])]
+        other = (others[0], values[others[0]]) if others else None
+        tolerance = FP32_TOLERANCE if r["precision"] == "single" else FP64_TOLERANCE
+        check = validate.check_expectations(values[r["simulator"]], keys, exact, other, tolerance, method=method)
+        if check["agreement_simulator"] in stored_runs:
+            check["agreement_run_id"] = stored_runs[check["agreement_simulator"]]
         check["exact_reference_s"] = round(exact_s, 3)
         if _pass_optional(r):
             check["pass_required"] = False
         r["validation"] = check
 
 
-def _validate_expval(
+def _validate_qec_decode(
     wl: workloads.Workload, ok: list[dict], outputs: dict[str, str], stored: list[dict], out_dir: str
 ) -> None:
-    _, _, instructions = workloads.parse(wl.text)
-    keys = validate.keys_for(wl)
-    t0 = time.perf_counter()
-    exact = validate.exact_expectations(instructions, keys)
-    exact_s = time.perf_counter() - t0
-    values: dict[str, dict[str, float]] = {}
-    for r in ok:
-        try:
-            values[r["simulator"]] = validate.read_values(outputs[r["simulator"]])
-        except (OSError, ValueError) as exc:
-            r["validation"] = {"method": validate.EXPVAL_METHOD, "pass": False, "failures": [f"unreadable: {exc}"]}
-    stored_runs: dict[str, str] = {}
-    for name, (path, r) in _stored_sources(stored, None, out_dir).items():
-        if name in values:
-            continue
-        try:
-            values[name] = validate.read_values(path)
-        except (OSError, ValueError):
-            continue
-        stored_runs[name] = r["run_id"]
-    sweep = any(r["group"] in NOT_PASS_FAIL for r in ok)
+    # Prefer PyMatching, else PRISM-Q MWPM, as the exact MWPM reference LER for cross-checks.
+    raw_all, _ = _load_outputs(ok, outputs, stored, out_dir, validate.read_values, validate.QEC_DECODE_METHOD)
+    lers = {
+        name: raw["logical_errors"] / raw["shots"]
+        for name, raw in raw_all.items()
+        if raw.get("shots", 0) > 0 and "logical_errors" in raw
+    }
+    ref_name = next((n for n in ("pymatching", "prismq:mwpm", "prismq") if n in lers), None)
     for r in ok:
         if "validation" in r:
             continue
-        others = [] if sweep else [n for n in values if _family(n) != _family(r["simulator"])]
-        other = (others[0], values[others[0]]) if others else None
-        tolerance = FP32_TOLERANCE if r["precision"] == "single" else FP64_TOLERANCE
-        check = validate.check_expectations(values[r["simulator"]], keys, exact, other, tolerance)
-        if check["agreement_simulator"] in stored_runs:
-            check["agreement_run_id"] = stored_runs[check["agreement_simulator"]]
-        check["exact_reference_s"] = round(exact_s, 3)
-        if _pass_optional(r):
-            check["pass_required"] = False
+        sim_name = r["simulator"]
+        other_ref = lers.get(ref_name) if ref_name and ref_name != sim_name else None
+        check = validate.check_decode(outputs[sim_name], wl.shots, other_ref, exact_decoder=sim_name != "prismq:uf")
+        if other_ref is not None:
+            check["reference"] = ref_name
         r["validation"] = check
 
 
@@ -586,10 +698,64 @@ def _stored_ceilings(stored_rows: dict[tuple[str, str], list[dict]]) -> dict[tup
     return found
 
 
+def _prepare_sidecar(wl: workloads.Workload, temps: list[str]) -> str | None:
+    """Write any `--keys` sidecar file (`expval`/`stats`/`qec_sample`/`qec_decode`/`grad`/`sweep`) and track it."""
+    if wl.mode in ("expval", "stats", "qec_sample"):
+        path = runners.temp_output(".keys")
+        temps.append(path)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(validate.keys_for(wl)) + "\n")
+        return path
+    if wl.mode == "qec_decode":
+        path = runners.temp_output(".syn")
+        temps.append(path)
+        det_packed, obs_packed, num_dets, num_obs = validate.generate_syndromes(wl.text, wl.shots)
+        validate.write_syndromes(path, det_packed, obs_packed, num_dets, num_obs)
+        return path
+    if wl.mode in ("grad", "sweep"):
+        path = runners.temp_output(".var")
+        temps.append(path)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(workloads.variational_sidecar(wl))
+        return path
+    return None
+
+
+_REUSE_FIELDS = (
+    "status",
+    "reason",
+    "peak_rss_mb",
+    "phases",
+    "samples_ms",
+    "internal_ms",
+    "first_internal_ms",
+    "stats",
+    "version",
+    "reproducible",
+    "affinity",
+    *runners.RUN_FIELDS,
+)
+
+
+def _wl_cache_key(wl: workloads.Workload) -> tuple:
+    return (wl.sha256, wl.mode, wl.shots, tuple(sorted((k, str(v)) for k, v in wl.params.items())))
+
+
+def _reuse_allowed(cached: dict, cell: profiles.Cell) -> bool:
+    policy = cached.get("policy") or {}
+    if cached.get("status") == "timeout" and policy.get("timeout_s", 0.0) < cell.timeout_s:
+        return False
+    return (
+        policy.get("iterations", 0) >= cell.iterations
+        and policy.get("min_iterations", 0) >= cell.min_iterations
+        and policy.get("budget_s", 0.0) >= cell.budget_s
+    )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     profile = load_profile(args)
     if not args.no_build:
-        build_runner(gpu=any(name == "prismq:gpu" for c in profile.cells for name in c.simulators))
+        build_runner(gpu=any(name in ("prismq:gpu", "prismq:dm-gpu") for c in profile.cells for name in c.simulators))
     checks = smoke_check(profile)
     failed = sorted(name for name, check in checks.items() if not check["ok"])
     if failed:
@@ -603,8 +769,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_id = f"{dt.datetime.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
 
     names = sorted({n for c in profile.cells for n in c.simulators})
-    distinct = {n.partition(":")[0] for n in names} | ({"prismq:gpu"} & set(names))
-    versions = {n: runners.version(runners.resolve(n)) for n in sorted(distinct)}
+    distinct = {n.partition(":")[0] for n in names} | ({"prismq:gpu", "prismq:dm-gpu"} & set(names))
+    smoke_versions = {k.partition(":")[0]: v["version"] for k, v in checks.items() if v.get("version")}
+    smoke_versions.update({k: v["version"] for k, v in checks.items() if v.get("version")})
+    versions = {n: smoke_versions.get(n) or runners.version(runners.resolve(n)) for n in sorted(distinct)}
     manifest = _manifest(args, profile, run_id, versions)
     manifest["skipped_peers"] = list(args.skip_peer)
     manifest["smoke"] = checks
@@ -646,145 +814,200 @@ def cmd_run(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     replaced = 0
     ceilings = _stored_ceilings(stored_rows)
-    for index, cell in enumerate(profile.cells, start=1):
-        wl = cell.workload
-        circuit_file = _save_circuit(out_dir, wl, known)
-        elapsed = (time.perf_counter() - started) / 60
-        print(f"[{index}/{len(profile.cells)} {elapsed:5.1f} min] [{cell.group}] {wl.workload_id}", flush=True)
-        jobs = [(name, threads) for name in cell.simulators for threads in cell.threads_for(name)]
-        order = order_rng.permutation(len(jobs))
-        top = {name: max(cell.threads_for(name)) for name in cell.simulators}
-        records: list[dict] = []
-        outputs: dict[str, str] = {}
-        extra_outputs: dict[tuple[str, int], str] = {}
-        temps: list[str] = []
-        keys_path = None
-        if wl.mode in ("expval", "stats"):
-            keys_path = runners.temp_output(".keys")
-            temps.append(keys_path)
-            with open(keys_path, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write("\n".join(validate.keys_for(wl)) + "\n")
-        try:
-            for position, job_index in enumerate(order):
-                name, threads = jobs[int(job_index)]
-                sim = runners.resolve(name)
-                record: dict[str, Any] = {
-                    "schema": SCHEMA,
-                    "run_id": run_id,
-                    "profile": profile.name,
-                    "group": cell.group,
-                    "workload": {**wl.summary(), "circuit_file": circuit_file},
-                    "simulator": name,
-                    "label": sim.label,
-                    "adapter": sim.kind,
-                    "precision": sim.precision,
-                    "representation": sim.representation,
-                    "threads": threads,
-                    "order_in_row": position,
-                    "policy": {
-                        "iterations": cell.iterations,
-                        "min_iterations": cell.min_iterations,
-                        "budget_s": cell.budget_s,
-                        "timeout_s": cell.timeout_s,
-                    },
-                    "version": versions.get(name, versions.get(name.partition(":")[0])),
-                }
-                if sim.env:
-                    record["env"] = dict(sim.env)
-                if cell.ladder:
-                    record["ladder"] = cell.ladder
-                    record["policy"]["ceiling_s"] = cell.ceiling_s
-                reason = not_applicable(cell, name, sim)
-                ceiling = ceilings.get((cell.ladder, name, threads)) if cell.ladder else None
-                climbed = ceiling if ceiling and wl.num_qubits > ceiling[0] else None
-                if climbed:
-                    record.update({"status": "skipped", "reason": f"past this ladder's ceiling ({climbed[1]})"})
-                    record["beyond_ceiling"] = True
-                    print(f"      {name:30s} {'past ceiling':>13s}  {climbed[1]}", flush=True)
-                elif reason:
-                    status = "skipped" if name in cell.excluded else "not-applicable"
-                    record.update({"status": status, "reason": reason})
-                    if cell.ladder and reason.startswith(runners.MEMORY_REFUSAL):
-                        record["ceiling"] = "memory"
-                        ceilings[(cell.ladder, name, threads)] = (wl.num_qubits, f"memory at {wl.num_qubits:,} qubits")
-                else:
-                    out_path = runners.temp_output(OUTPUT_SUFFIX[wl.mode])
-                    temps.append(out_path)
-                    try:
-                        record.update(
-                            runners.execute(
-                                sim,
-                                wl,
-                                threads,
-                                cell.iterations,
-                                cell.min_iterations,
-                                cell.budget_s,
-                                cell.timeout_s,
-                                out_path,
-                                keys_path,
-                            )
-                        )
-                    except Exception as exc:
-                        record.update({"status": "error", "reason": f"harness: {type(exc).__name__}: {exc}"})
-                    record["stats"] = stats.summarize(record.get("samples_ms", []))
-                    cause = ceiling_cause(record, cell) if cell.ladder else None
-                    if cause:
-                        record["ceiling"] = cause
-                        ceilings[(cell.ladder, name, threads)] = (wl.num_qubits, f"{cause} at {wl.num_qubits:,} qubits")
-                    if record["status"] == "ok" and threads == top[name]:
-                        outputs[name] = out_path
-                    elif record["status"] == "ok" and name in cell.sim_threads:
-                        extra_outputs[(name, threads)] = out_path
-                    elif os.path.exists(out_path):
-                        os.unlink(out_path)
-                    key = name if len(cell.threads_for(name)) == 1 else f"{name}@{threads}"
-                    median = record["stats"].get("median_ms")
-                    shown = f"{median:10.2f} ms" if median is not None else f"{record['status']:>13s}"
-                    print(f"      {key:30s} {shown}  {record.get('reason') or ''}"[:160], flush=True)
-                    if args.cooldown_s:
-                        time.sleep(args.cooldown_s)
-                record["timestamp_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                records.append(record)
-            at_top = [r for r in records if r["threads"] == top[r["simulator"]]]
-            measured = {r["simulator"] for r in at_top}
-            stored = [
-                r
-                for r in stored_rows.get((cell.group, wl.workload_id), [])
-                if r["simulator"] not in measured
-                and r["threads"] == max(cell.threads_for(r["simulator"]))
-                and r["workload"]["sha256"] == wl.sha256
-            ]
-            extra = [r for r in records if (r["simulator"], r["threads"]) in extra_outputs]
+    affinity_policy = _affinity_arg(args)
+    p_cores = manifest["provenance"]["host"].get("p_cores")
+    job_remaining = Counter(
+        (_wl_cache_key(c.workload), name, threads)
+        for c in profile.cells
+        for name in c.simulators
+        for threads in c.threads_for(name)
+    )
+    run_cache: dict[tuple, tuple[dict, str | None]] = {}
+    shared_temps: dict[tuple, list[str]] = defaultdict(list)
+    try:
+        for index, cell in enumerate(profile.cells, start=1):
+            wl = cell.workload
+            wl_key = _wl_cache_key(wl)
+            circuit_file = _save_circuit(out_dir, wl, known)
+            elapsed = (time.perf_counter() - started) / 60
+            print(f"[{index}/{len(profile.cells)} {elapsed:5.1f} min] [{cell.group}] {wl.workload_id}", flush=True)
+            jobs = [(name, threads) for name in cell.simulators for threads in cell.threads_for(name)]
+            order = order_rng.permutation(len(jobs))
+            top = {name: max(cell.threads_for(name)) for name in cell.simulators}
+            records: list[dict] = []
+            outputs: dict[str, str] = {}
+            extra_outputs: dict[tuple[str, int], str] = {}
+            temps: list[str] = []
+            finished_jobs: list[tuple] = []
+            keys_path = _prepare_sidecar(wl, temps)
             try:
-                _validate_row(cell, at_top, outputs, stored, out_dir)
-                for r in extra:
-                    context = [{k: v for k, v in x.items() if k != "validation"} for x in at_top]
-                    context = [x for x in context if x["simulator"] != r["simulator"]]
-                    paths = {**outputs, r["simulator"]: extra_outputs[(r["simulator"], r["threads"])]}
-                    _validate_row(cell, [r, *context], paths, stored, out_dir)
-            except Exception as exc:
-                for r in at_top + extra:
-                    if r["status"] == "ok" and "validation" not in r:
-                        r["validation"] = {"pass": None, "reason": f"validation raised {type(exc).__name__}: {exc}"}
-            for r in at_top:
-                if (
-                    r["simulator"] in outputs
-                    and _kept(r["simulator"], wl.mode)
-                    and os.path.getsize(outputs[r["simulator"]]) <= MAX_STORED_BYTES
-                ):
-                    r["output_file"] = _store_output(out_dir, r, outputs[r["simulator"]])
-        finally:
-            for path in temps:
+                for position, job_index in enumerate(order):
+                    name, threads = jobs[int(job_index)]
+                    job_key = (wl_key, name, threads)
+                    job_remaining[job_key] -= 1
+                    keep_job = job_remaining[job_key] > 0
+                    if not keep_job:
+                        finished_jobs.append(job_key)
+                    sim = runners.resolve(name)
+                    record: dict[str, Any] = {
+                        "schema": SCHEMA,
+                        "run_id": run_id,
+                        "profile": profile.name,
+                        "group": cell.group,
+                        "workload": {**wl.summary(), "circuit_file": circuit_file},
+                        "simulator": name,
+                        "label": sim.label,
+                        "adapter": sim.kind,
+                        "precision": sim.precision,
+                        "representation": sim.representation,
+                        "threads": threads,
+                        "order_in_row": position,
+                        "policy": {
+                            "iterations": cell.iterations,
+                            "min_iterations": cell.min_iterations,
+                            "budget_s": cell.budget_s,
+                            "timeout_s": cell.timeout_s,
+                        },
+                        "version": versions.get(name, versions.get(name.partition(":")[0])),
+                    }
+                    if sim.env:
+                        record["env"] = dict(sim.env)
+                    if cell.ladder:
+                        record["ladder"] = cell.ladder
+                        record["policy"]["ceiling_s"] = cell.ceiling_s
+                    reason = not_applicable(cell, name, sim)
+                    ceiling = ceilings.get((cell.ladder, name, threads)) if cell.ladder else None
+                    climbed = ceiling if ceiling and wl.num_qubits > ceiling[0] else None
+                    if climbed:
+                        record.update({"status": "skipped", "reason": f"past this ladder's ceiling ({climbed[1]})"})
+                        record["beyond_ceiling"] = True
+                        print(f"      {name:30s} {'past ceiling':>13s}  {climbed[1]}", flush=True)
+                    elif reason:
+                        status = "skipped" if name in cell.excluded else "not-applicable"
+                        record.update({"status": status, "reason": reason})
+                        if cell.ladder and reason.startswith(runners.MEMORY_REFUSAL):
+                            record["ceiling"] = "memory"
+                            ceilings[(cell.ladder, name, threads)] = (
+                                wl.num_qubits,
+                                f"memory at {wl.num_qubits:,} qubits",
+                            )
+                    else:
+                        affinity = resolve_affinity(affinity_policy, threads, p_cores)
+                        cache_key = (wl_key, name, threads, sim.env, tuple(affinity or ()))
+                        need_output = threads == top[name] or name in cell.sim_threads or keep_job
+                        cached = run_cache.get(cache_key)
+                        reused = (
+                            cached is not None
+                            and _reuse_allowed(cached[0], cell)
+                            and (not need_output or cached[0]["status"] != "ok" or cached[1] is not None)
+                        )
+                        if reused:
+                            src_rec, out_path = cached
+                            for field in _REUSE_FIELDS:
+                                if field in src_rec:
+                                    record[field] = copy.deepcopy(src_rec[field])
+                            record["reused_from"] = src_rec["group"]
+                        else:
+                            out_path = runners.temp_output(OUTPUT_SUFFIX[wl.mode]) if need_output else None
+                            if out_path is not None:
+                                (shared_temps[job_key] if keep_job else temps).append(out_path)
+                            try:
+                                record.update(
+                                    runners.execute(
+                                        sim,
+                                        wl,
+                                        threads,
+                                        cell.iterations,
+                                        cell.min_iterations,
+                                        cell.budget_s,
+                                        cell.timeout_s,
+                                        out_path,
+                                        keys_path,
+                                        affinity,
+                                    )
+                                )
+                            except Exception as exc:
+                                record.update({"status": "error", "reason": f"harness: {type(exc).__name__}: {exc}"})
+                            record["stats"] = stats.summarize(record.get("samples_ms", []))
+                            if record["status"] != "ok" and out_path and os.path.exists(out_path):
+                                os.unlink(out_path)
+                                out_path = None
+                            if keep_job:
+                                prev = run_cache.get(cache_key)
+                                if prev is None or record["status"] == "ok" or prev[0]["status"] != "ok":
+                                    run_cache[cache_key] = (copy.deepcopy(record), out_path)
+                        cause = ceiling_cause(record, cell) if cell.ladder else None
+                        if cause:
+                            record["ceiling"] = cause
+                            ceilings[(cell.ladder, name, threads)] = (
+                                wl.num_qubits,
+                                f"{cause} at {wl.num_qubits:,} qubits",
+                            )
+                        if record["status"] == "ok" and out_path:
+                            if threads == top[name]:
+                                outputs[name] = out_path
+                            elif name in cell.sim_threads:
+                                extra_outputs[(name, threads)] = out_path
+                        key = name if len(cell.threads_for(name)) == 1 else f"{name}@{threads}"
+                        median = record["stats"].get("median_ms")
+                        shown = f"{median:10.2f} ms" if median is not None else f"{record['status']:>13s}"
+                        note = f"(reused from {record['reused_from']})" if reused else (record.get("reason") or "")
+                        print(f"      {key:30s} {shown}  {note}"[:160], flush=True)
+                        if args.cooldown_s and not reused:
+                            time.sleep(args.cooldown_s)
+                    record["timestamp_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                    records.append(record)
+                at_top = [r for r in records if r["threads"] == top[r["simulator"]]]
+                measured = {r["simulator"] for r in at_top}
+                stored = [
+                    r
+                    for r in stored_rows.get((cell.group, wl.workload_id), [])
+                    if r["simulator"] not in measured
+                    and r["threads"] == max(cell.threads_for(r["simulator"]))
+                    and r["workload"]["sha256"] == wl.sha256
+                ]
+                extra = [r for r in records if (r["simulator"], r["threads"]) in extra_outputs]
+                try:
+                    _validate_row(cell, at_top, outputs, stored, out_dir)
+                    for r in extra:
+                        context = [{k: v for k, v in x.items() if k != "validation"} for x in at_top]
+                        context = [x for x in context if x["simulator"] != r["simulator"]]
+                        paths = {**outputs, r["simulator"]: extra_outputs[(r["simulator"], r["threads"])]}
+                        _validate_row(cell, [r, *context], paths, stored, out_dir)
+                except Exception as exc:
+                    for r in at_top + extra:
+                        if r["status"] == "ok" and "validation" not in r:
+                            r["validation"] = {"pass": None, "reason": f"validation raised {type(exc).__name__}: {exc}"}
+                for r in at_top:
+                    if (
+                        r["simulator"] in outputs
+                        and _kept(r["simulator"], wl.mode)
+                        and os.path.getsize(outputs[r["simulator"]]) <= MAX_STORED_BYTES
+                    ):
+                        r["output_file"] = _store_output(out_dir, r, outputs[r["simulator"]])
+            finally:
+                for path in temps:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                for jk in finished_jobs:
+                    for path in shared_temps.pop(jk, ()):
+                        if os.path.exists(path):
+                            os.unlink(path)
+                    for k in [k for k in run_cache if k[:3] == jk]:
+                        run_cache.pop(k, None)
+            for record in records:
+                v = record.get("validation")
+                if v and v.get("pass") is False and v.get("pass_required", True):
+                    print(f"      VALIDATION FAILED {record['simulator']}: {v.get('failures') or v.get('tvd')}")
+            with open(obs_path, "a", encoding="utf-8", newline="\n") as sink:
+                sink.writelines(json.dumps(r) + "\n" for r in records)
+            if args.replace:
+                replaced += _supersede(out_dir, [cell], args.drop_other_simulators, [], run_id)
+    finally:
+        for paths in shared_temps.values():
+            for path in paths:
                 if os.path.exists(path):
                     os.unlink(path)
-        for record in records:
-            v = record.get("validation")
-            if v and v.get("pass") is False and v.get("pass_required", True):
-                print(f"      VALIDATION FAILED {record['simulator']}: {v.get('failures') or v.get('tvd')}")
-        with open(obs_path, "a", encoding="utf-8", newline="\n") as sink:
-            sink.writelines(json.dumps(r) + "\n" for r in records)
-        if args.replace:
-            replaced += _supersede(out_dir, [cell], args.drop_other_simulators, [], run_id)
     if args.replace and args.retire:
         replaced += _supersede(out_dir, [], False, args.retire, run_id)
     minutes = (time.perf_counter() - started) / 60
@@ -854,7 +1077,7 @@ def gate_smoke_text(gate: str | None) -> str:
     for q in range(n):
         lines += [f"ry {q} {0.3 + 0.17 * q!r}", f"rz {q} {0.5 + 0.23 * q!r}"]
     a, b = GATE_SMOKE_PAIR
-    if gate in ("h", "x", "z", "s", "sdg"):
+    if gate in ("h", "x", "z", "s", "sdg", "t", "tdg"):
         lines.append(f"{gate} {a}")
     elif gate in ("rx", "ry", "rz"):
         lines.append(f"{gate} {a} 1.1")
@@ -868,14 +1091,24 @@ def gate_smoke_text(gate: str | None) -> str:
 
 def _gate_smoke(sim: runners.Simulator) -> list[str | None]:
     """The gates a dense probability peer declares, each smoked on its own, after the bare preparation."""
-    if "probs" not in sim.modes or not {"ry", "rz"} <= sim.gates:
+    if sim.density_matrix or "probs" not in sim.modes or not {"ry", "rz"} <= sim.gates:
         return []
     return [None] + [g for g in sorted(runners.UNITARY) if g in sim.gates]
 
 
 def _smoke_workload(mode: str, sim: runners.Simulator) -> workloads.Workload:
     if mode == "probs":
+        if sim.density_matrix:
+            return workloads.noisy_rcs(4, 2, p1=0.01, p2=0.02, channel="depol")
         text = SMOKE_CIRCUITS["probs" if "ry" in sim.gates else "clifford"]
+    elif mode == "qec_sample":
+        return workloads.qec_surface(3, 3, 0.005, shots=2_000)
+    elif mode == "qec_decode":
+        return workloads.decode_surface(3, 3, 0.005, shots=200)
+    elif mode == "grad":
+        return workloads.var_hea(4, 2, "tfim", mode="grad")
+    elif mode == "sweep":
+        return workloads.var_hea(4, 2, "tfim", mode="sweep", points=4)
     else:
         text = SMOKE_CIRCUITS["counts" if mode in ("counts", "stats") else "expval"]
     n = int(text.split()[1])
@@ -888,7 +1121,7 @@ def _smoke_output(mode: str, path: str, num_bits: int):
     if mode == "counts":
         bits, counts = validate.read_counts(path, num_bits)
         return sorted((tuple(int(b) for b in row), int(c)) for row, c in zip(bits, counts))
-    if mode == "stats":
+    if mode in ("stats", "qec_sample"):
         return validate.read_stats(path)
     return validate.read_values(path)
 
@@ -901,12 +1134,41 @@ def _smoke_compare(mode: str, ours, theirs, precision: str) -> tuple[bool, str]:
             distance is not None and distance <= tolerance,
             f"distance {distance:.2g}" if distance is not None else "length differs",
         )
-    if mode == "expval":
+    if mode in ("expval", "grad", "sweep"):
         gaps = [abs(theirs[k] - v) for k, v in ours.items() if k in theirs]
+        if not gaps:
+            return False, "empty output"
         if len(gaps) != len(ours):
             return False, "missing values"
         return max(gaps) <= tolerance, f"largest difference {max(gaps):.2g}"
+    if mode == "qec_sample":
+        got_obs, got_shots = ours
+        ref_obs, ref_shots = theirs
+        if got_shots != ref_shots:
+            return False, f"shots {got_shots} != {ref_shots}"
+        check = validate.check_counts(got_obs, got_shots, {}, (ref_obs, ref_shots), ref_shots)
+        return bool(check["pass"]), ("frequencies agree" if check["pass"] else "; ".join(check.get("failures", [])[:2]))
+    if mode == "qec_decode":
+        got_shots = ours.get("shots")
+        ref_shots = theirs.get("shots")
+        if got_shots != ref_shots or not got_shots:
+            return False, f"shots {got_shots} != {ref_shots}"
+        diff = abs(ours.get("logical_errors", 0.0) - theirs.get("logical_errors", 0.0)) / got_shots
+        return diff <= 0.05, f"LER difference {diff:.4f}"
     return ours == theirs, "identical output" if ours == theirs else "output differs from PRISM-Q"
+
+
+def _smoke_reference(mode: str, wl: workloads.Workload) -> str:
+    if mode == "qec_decode":
+        return "prismq:mwpm"
+    if mode == "probs" and workloads.has_noise(wl.text):
+        return "prismq:density-matrix"
+    return "prismq"
+
+
+def _gate_smoke_family(name: str) -> str:
+    """Collapse bond-cap variants (`aer-mps:16`, `prismq:mps-16`) so gate smoke runs once per backend."""
+    return re.sub(r"(?::|-)\d+$", "", name)
 
 
 def smoke_check(profile: profiles.Profile, quiet: bool = False) -> dict[str, dict]:
@@ -925,20 +1187,15 @@ def smoke_check(profile: profiles.Profile, quiet: bool = False) -> dict[str, dic
         for name in cell.simulators:
             modes.setdefault(name, set()).add(cell.workload.mode)
             top_threads[name] = max(top_threads.get(name, 1), *cell.threads_for(name))
-    versions: dict[str, str | None] = {}
-    reference: dict[tuple[str, str], Any] = {}
+    versions: dict[tuple[str, str | None], str | None] = {}
+    reference: dict[tuple[str, str, str], Any] = {}
     temps: list[str] = []
 
     def run(name: str, wl: workloads.Workload, threads: int) -> tuple[Any, str | None]:
         sim = runners.resolve(name)
         out_path = runners.temp_output(OUTPUT_SUFFIX[wl.mode])
         temps.append(out_path)
-        keys_path = None
-        if wl.mode in ("expval", "stats"):
-            keys_path = runners.temp_output(".keys")
-            temps.append(keys_path)
-            with open(keys_path, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write("\n".join(validate.keys_for(wl)) + "\n")
+        keys_path = _prepare_sidecar(wl, temps)
         obs = runners.execute(sim, wl, threads, 1, 1, 0.0, SMOKE_TIMEOUT_S, out_path, keys_path)
         if obs["status"] != "ok":
             return None, f"{obs['status']}: {obs.get('reason') or ''}".strip()
@@ -947,20 +1204,36 @@ def smoke_check(profile: profiles.Profile, quiet: bool = False) -> dict[str, dic
         except (OSError, ValueError) as exc:
             return None, f"unreadable output: {exc}"
 
+    def check_case(
+        name: str, sim: runners.Simulator, mode: str, wl: workloads.Workload, ref_sim: str
+    ) -> dict[str, str]:
+        key = (mode, wl.sha256, ref_sim)
+        if key not in reference:
+            reference[key] = run(ref_sim, wl, 1)
+        expected, ref_error = reference[key]
+        got, error = (expected, ref_error) if name == ref_sim else run(name, wl, top_threads[name])
+        if error:
+            return {"result": "fail", "detail": error[:200]}
+        if ref_error:
+            return {"result": "fail", "detail": f"PRISM-Q reference failed: {ref_error[:160]}"}
+        agree, detail = _smoke_compare(mode, got, expected, sim.precision)
+        return {"result": "pass" if agree else "fail", "detail": detail}
+
     results: dict[str, dict] = {}
+    smoked_gates: set[tuple[str, int]] = set()
     try:
         for name in sorted(modes, key=lambda n: (n != "prismq", n)):
             sim = runners.resolve(name)
-            base = name.partition(":")[0]
-            if base not in versions:
-                versions[base] = runners.version(sim)
-            entry: dict[str, Any] = {"ok": True, "version": versions[base], "checks": {}}
-            results[name] = entry
             executable = runners._executable(sim)
+            ver_key = (name.partition(":")[0], executable)
+            if ver_key not in versions:
+                versions[ver_key] = runners.version(sim)
+            entry: dict[str, Any] = {"ok": True, "version": versions[ver_key], "checks": {}}
+            results[name] = entry
             if executable is not None and not os.path.exists(executable):
                 entry.update({"ok": False, "reason": f"executable not built: {executable}"})
                 continue
-            if versions[base] is None:
+            if versions[ver_key] is None:
                 entry.update({"ok": False, "reason": "not installed or does not start (no version reported)"})
                 continue
             for mode in sorted(modes[name]):
@@ -969,48 +1242,31 @@ def smoke_check(profile: profiles.Profile, quiet: bool = False) -> dict[str, dic
                 if reason:
                     entry["checks"][mode] = {"result": "skipped", "detail": reason}
                     continue
-                key = (mode, wl.sha256)
-                if key not in reference:
-                    reference[key] = run("prismq", wl, 1)
-                expected, ref_error = reference[key]
-                got, error = (expected, ref_error) if name == "prismq" else run(name, wl, top_threads[name])
-                if error:
-                    entry["checks"][mode] = {"result": "fail", "detail": error[:200]}
-                elif ref_error:
-                    entry["checks"][mode] = {"result": "fail", "detail": f"PRISM-Q reference failed: {ref_error[:160]}"}
-                else:
-                    agree, detail = _smoke_compare(mode, got, expected, sim.precision)
-                    entry["checks"][mode] = {"result": "pass" if agree else "fail", "detail": detail}
-            if "probs" in modes[name]:
+                entry["checks"][mode] = check_case(name, sim, mode, wl, _smoke_reference(mode, wl))
+            gate_key = (_gate_smoke_family(name), top_threads[name])
+            if "probs" in modes[name] and gate_key not in smoked_gates:
+                smoked_gates.add(gate_key)
+                faults = dict(sim.gate_faults)
                 for gate in _gate_smoke(sim):
-                    text = gate_smoke_text(gate)
-                    wl = workloads.Workload("smoke", GATE_SMOKE_QUBITS, "probs", text, {}, 0)
                     label = f"gate {gate or 'preparation'}"
-                    faults = dict(sim.gate_faults)
                     if gate in faults:
                         entry["checks"][label] = {"result": "skipped", "detail": faults[gate]}
                         continue
-                    key = ("probs", wl.sha256)
-                    if key not in reference:
-                        reference[key] = run("prismq", wl, 1)
-                    expected, ref_error = reference[key]
-                    got, error = (expected, ref_error) if name == "prismq" else run(name, wl, top_threads[name])
-                    if error or ref_error:
-                        entry["checks"][label] = {"result": "fail", "detail": (error or ref_error)[:200]}
-                    else:
-                        agree, detail = _smoke_compare("probs", got, expected, sim.precision)
-                        entry["checks"][label] = {"result": "pass" if agree else "fail", "detail": detail}
+                    wl = workloads.Workload("smoke", GATE_SMOKE_QUBITS, "probs", gate_smoke_text(gate), {}, 0)
+                    entry["checks"][label] = check_case(name, sim, "probs", wl, "prismq")
             entry["ok"] = all(c["result"] != "fail" for c in entry["checks"].values())
+            if not quiet:
+                status = "ok  " if entry["ok"] else "FAIL"
+                print(
+                    f"{status} {name:24s} {entry['version'] or 'n/a':12s} {entry.get('reason') or ''}".rstrip(),
+                    flush=True,
+                )
+                for mode, check in entry["checks"].items():
+                    print(f"       {mode:7s} {check['result']:8s} {check['detail']}"[:200], flush=True)
     finally:
         for path in temps:
             if os.path.exists(path):
                 os.unlink(path)
-    if not quiet:
-        for name, entry in results.items():
-            status = "ok  " if entry["ok"] else "FAIL"
-            print(f"{status} {name:24s} {entry['version'] or 'n/a':12s} {entry.get('reason') or ''}".rstrip())
-            for mode, check in entry["checks"].items():
-                print(f"       {mode:7s} {check['result']:8s} {check['detail']}"[:200])
     return results
 
 
@@ -1020,14 +1276,12 @@ def cmd_smoke(args: argparse.Namespace) -> int:
 
 
 def cmd_aggregate(args: argparse.Namespace) -> int:
-    from harness import aggregate
-
     aggregate.write(args.results)
     return 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    from harness import aggregate, pages
+    from harness import pages
 
     if args.docs:
         pages.write(args.results, args.docs)
@@ -1080,6 +1334,11 @@ def main() -> int:
     p.add_argument("--simulators", default=None, help="comma separated: run only these simulators")
     skip_peer_arg(p)
     p.add_argument("--cooldown-s", type=float, default=0.5, help="pause between measurements")
+    p.add_argument(
+        "--affinity",
+        default="auto",
+        help="CPU affinity policy: auto (pin low-thread runs to P-cores), p-cores, none, or comma-separated CPUs",
+    )
     p.add_argument("--no-build", action="store_true")
     p.set_defaults(func=cmd_run)
 

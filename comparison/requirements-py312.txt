@@ -1,0 +1,9 @@
+# Secondary Python 3.12 environment for Windows peers without Python 3.14 wheels.
+# Create with:
+#   py -3.12 -m venv comparison/.venv-py312
+#   comparison/.venv-py312/Scripts/pip install -r comparison/requirements-py312.txt
+numpy==2.2.6
+psutil==7.0.0
+pymatching>=2.2.0,<3.0.0
+pennylane>=0.40.0,<0.45.0
+pennylane-lightning>=0.40.0,<0.45.0

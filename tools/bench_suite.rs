@@ -12,7 +12,7 @@
 //! ceiling. Sizes that exceed available memory raise an error from `run()` and
 //! are recorded under `skipped` with the error rather than aborting the suite.
 //!
-//! Methodology: wall-clock simulation time only. Circuit construction happens
+//! Methodology: wall simulation time only. Circuit construction happens
 //! once per circuit outside the timed region. The timed call is the full
 //! user-facing `simulate().run()`, which includes the fusion pass and
 //! probability extraction when the resolved backend offers it (the stabilizer
@@ -33,6 +33,7 @@ use prism_q::circuit::Circuit;
 use prism_q::{BackendKind, Result, circuits, simulate};
 
 const SEED: u64 = 0xDEAD_BEEF;
+const SIM_SEED: u64 = 42;
 const HEA_LAYERS: usize = 5;
 
 // Per-family qubit ladders. Dense families stop at the safe statevector ceiling
@@ -90,7 +91,8 @@ fn label(family: &str, n: usize) -> String {
 }
 
 fn median(mut samples: Vec<f64>) -> f64 {
-    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!(!samples.is_empty(), "median requires at least one sample");
+    samples.sort_by(f64::total_cmp);
     let mid = samples.len() / 2;
     if samples.len().is_multiple_of(2) {
         (samples[mid - 1] + samples[mid]) / 2.0
@@ -103,7 +105,7 @@ fn time_run(circuit: &Circuit) -> Result<Sample> {
     let start = Instant::now();
     let outcome = simulate(circuit)
         .backend(BackendKind::Auto)
-        .seed(42)
+        .seed(SIM_SEED)
         .run()?;
     std::hint::black_box(&outcome);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -119,10 +121,11 @@ fn measure(circuit: &Circuit) -> Result<(Sample, Vec<f64>)> {
     let warmup = time_run(circuit)?;
     let min_samples = ((SLOW_ROW_MS / warmup.ms.max(1e-3)) as usize).clamp(1, MIN_SAMPLES);
     let mut samples = Vec::new();
-    while samples.len() < MAX_SAMPLES
-        && (samples.len() < min_samples || samples.iter().sum::<f64>() < BUDGET_MS)
-    {
-        samples.push(time_run(circuit)?.ms);
+    let mut elapsed_ms = 0.0;
+    while samples.len() < MAX_SAMPLES && (samples.len() < min_samples || elapsed_ms < BUDGET_MS) {
+        let ms = time_run(circuit)?.ms;
+        elapsed_ms += ms;
+        samples.push(ms);
     }
     Ok((warmup, samples))
 }
@@ -194,7 +197,25 @@ fn pool_threads() -> usize {
 }
 
 fn json_str(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn render(rows: &[Row], skipped: &[Skipped], threads: usize) -> String {

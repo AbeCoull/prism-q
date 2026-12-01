@@ -17,24 +17,28 @@ BOOTSTRAP_RESAMPLES = 2000
 BOOTSTRAP_SEED = 42
 
 
+def _bootstrap_medians(rng: np.random.Generator, arr: np.ndarray) -> np.ndarray:
+    return np.median(rng.choice(arr, size=(BOOTSTRAP_RESAMPLES, arr.size), replace=True), axis=1)
+
+
 def summarize(samples: list[float]) -> dict[str, Any]:
     if not samples:
         return {"n": 0}
     a = np.asarray(samples, dtype=np.float64)
+    p25, med, p75 = (float(x) for x in np.percentile(a, [25, 50, 75]))
     out: dict[str, Any] = {
         "n": int(a.size),
-        "median_ms": float(np.median(a)),
-        "p25_ms": float(np.percentile(a, 25)),
-        "p75_ms": float(np.percentile(a, 75)),
+        "median_ms": med,
+        "p25_ms": p25,
+        "p75_ms": p75,
         "min_ms": float(a.min()),
         "max_ms": float(a.max()),
-        "iqr_rel": float((np.percentile(a, 75) - np.percentile(a, 25)) / np.median(a)) if np.median(a) else None,
+        "iqr_rel": (p75 - p25) / med if med else None,
     }
     if a.size >= 3:
         rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
-        boots = np.median(rng.choice(a, size=(BOOTSTRAP_RESAMPLES, a.size), replace=True), axis=1)
-        out["ci95_low_ms"] = float(np.percentile(boots, 2.5))
-        out["ci95_high_ms"] = float(np.percentile(boots, 97.5))
+        boots = _bootstrap_medians(rng, a)
+        out["ci95_low_ms"], out["ci95_high_ms"] = (float(x) for x in np.percentile(boots, [2.5, 97.5]))
     return out
 
 
@@ -44,13 +48,15 @@ def ratio(numerator: list[float], denominator: list[float]) -> dict[str, Any] | 
         return None
     a = np.asarray(numerator, dtype=np.float64)
     b = np.asarray(denominator, dtype=np.float64)
-    point = float(np.median(a) / np.median(b))
-    out: dict[str, Any] = {"ratio": point}
+    med_b = float(np.median(b))
+    if med_b == 0.0:
+        return None
+    out: dict[str, Any] = {"ratio": float(np.median(a)) / med_b}
     if a.size >= 3 and b.size >= 3:
         rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
-        ma = np.median(rng.choice(a, size=(BOOTSTRAP_RESAMPLES, a.size), replace=True), axis=1)
-        mb = np.median(rng.choice(b, size=(BOOTSTRAP_RESAMPLES, b.size), replace=True), axis=1)
-        r = ma / mb
-        out["ci95_low"] = float(np.percentile(r, 2.5))
-        out["ci95_high"] = float(np.percentile(r, 97.5))
+        ma = _bootstrap_medians(rng, a)
+        mb = _bootstrap_medians(rng, b)
+        if np.all(mb != 0.0):
+            r = ma / mb
+            out["ci95_low"], out["ci95_high"] = (float(x) for x in np.percentile(r, [2.5, 97.5]))
     return out

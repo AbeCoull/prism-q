@@ -835,7 +835,9 @@ fn dense_readout_work(width: usize, rank: usize, excess: usize) -> f64 {
 /// Register amplitude updates of a [`WalshReadout`] of `2^rank` entries: each entry
 /// pays the base fill cost (`WALSH_TERM_UNITS`) plus half the rotations splitting in two,
 /// scaled at depth `k` by `(3/4)^{u_k}` for the `u_k` blind qubits untouched by the first
-/// `k` excess rotations, and `rank` transform levels.
+/// `k` excess rotations, and `rank` transform levels. Also bounds worst-case single entry
+/// branching (`2^excess`) so low-rank parts with many excess rotations never underprice
+/// a `2^excess` tree against dense readout.
 fn walsh_readout_work(
     width: usize,
     rank: usize,
@@ -843,13 +845,22 @@ fn walsh_readout_work(
 ) -> f64 {
     let mut support = 0u64;
     let mut sum = 0.0f64;
+    let mut excess_count = 0usize;
     for s in excess_supports {
+        excess_count += 1;
         support |= s;
         let frozen = width - support.count_ones() as usize;
         sum = sum * 1.5 + 0.75f64.powi(frozen as i32);
     }
     let terms = 1.0 + 0.5 * sum;
-    2f64.powi(rank as i32) * (WALSH_TERM_UNITS * terms + WALSH_LEVEL_UNITS * rank as f64)
+    let avg_terms = 2f64.powi(rank as i32) * terms;
+    let worst_single_entry = if excess_count > 0 {
+        2f64.powi(excess_count.min(1000) as i32)
+    } else {
+        0.0
+    };
+    WALSH_TERM_UNITS * avg_terms.max(worst_single_entry)
+        + 2f64.powi(rank as i32) * WALSH_LEVEL_UNITS * rank as f64
 }
 
 /// Expectation values on one part in the product gauge of every product of its basis
@@ -909,12 +920,35 @@ impl WalshReadout {
             z: compress(z, mask),
             phase4,
         };
-        let excess: Vec<(RegisterPauli, f64, f64)> = excess
-            .iter()
-            .map(|&j| {
-                let (p, theta) = gauge.excess[j];
-                let (sin, cos) = (2.0 * theta).sin_cos();
-                (pack(p.x, p.z, p.phase4), cos, sin)
+        let mut merged_excess: Vec<(RegisterPauli, f64)> = Vec::with_capacity(excess.len());
+        for &j in excess {
+            let (p, theta) = gauge.excess[j];
+            let packed = pack(p.x, p.z, p.phase4);
+            if let Some(last) = merged_excess.last_mut()
+                && last.0.x == packed.x
+                && last.0.z == packed.z
+            {
+                let same_sign = (last.0.phase4 & 2) == (packed.phase4 & 2);
+                last.1 += if same_sign { theta } else { -theta };
+                continue;
+            }
+            merged_excess.push((packed, theta));
+        }
+        let excess: Vec<(RegisterPauli, f64, f64)> = merged_excess
+            .into_iter()
+            .filter_map(|(packed, theta)| {
+                let (mut sin, mut cos) = (2.0 * theta).sin_cos();
+                if sin.abs() < 1e-12 {
+                    if cos > 0.0 {
+                        return None;
+                    }
+                    sin = 0.0;
+                    cos = -1.0;
+                } else if cos.abs() < 1e-12 {
+                    cos = 0.0;
+                    sin = sin.signum();
+                }
+                Some((packed, cos, sin))
             })
             .collect();
         let mut frozen_blind_x = Vec::with_capacity(excess.len() + 1);
@@ -991,8 +1025,14 @@ impl WalshReadout {
         if ((q.x & r.z) ^ (q.z & r.x)).count_ones() & 1 == 0 {
             return self.value(q, rotations - 1);
         }
+        if sin == 0.0 {
+            return cos * self.value(q, rotations - 1) + 0.0;
+        }
         let mut qr = q.mul(r);
         qr.phase4 = (qr.phase4 + 3) & 3;
+        if cos == 0.0 {
+            return sin * self.value(qr, rotations - 1) + 0.0;
+        }
         cos * self.value(q, rotations - 1) + sin * self.value(qr, rotations - 1)
     }
 

@@ -667,22 +667,23 @@ pub(crate) fn evaluate_pauli_observable_camps(
 /// bond-dim cap discarded real weight and the observable would be wrong.
 const CAMPS_TRUNCATION_TOL: f64 = 1e-12;
 
-/// Reject a CAMPS T-gate application that silently truncated state weight.
+/// Reject a CAMPS operation that silently truncated state weight.
 ///
 /// The MPS clamps bond dimension inside `apply` without signalling, and the final bond
 /// dimension misses transient peaks, so this reads the cumulative discarded weight since
 /// the last tracker reset. Erroring lets the auto dispatcher fall back.
 fn check_camps_truncation(
     mps: &crate::backend::mps::MpsBackend,
+    op_label: &str,
     target: usize,
 ) -> crate::error::Result<()> {
     let discarded = mps.truncation_discarded();
     if discarded > CAMPS_TRUNCATION_TOL {
         return Err(crate::error::PrismError::InvalidParameter {
             message: format!(
-                "CAMPS T-gate on qubit {target}: disentangler cascade exceeded the MPS bond-dim \
-                 cap and SVD truncation discarded {discarded:.3e} of the state weight. Raise \
-                 `max_bond_dim` or use a less-entangling disentangler."
+                "CAMPS {op_label} on qubit {target}: disentangler cascade exceeded the MPS \
+                 bond-dim cap and SVD truncation discarded {discarded:.3e} of the state weight. \
+                 Raise `max_bond_dim` or use a less-entangling disentangler."
             ),
         });
     }
@@ -724,14 +725,14 @@ pub(crate) fn apply_t_via_camps(
                 apply_single_qubit_rotation_to_mps(mps, &z_bar, support[0], is_dagger)?;
             }
         }
-        return check_camps_truncation(mps, target);
+        return check_camps_truncation(mps, "T-gate", target);
     }
 
     match choose_disentangler(mps, &z_bar, n_qubits, tol)? {
         Some((n, cascade, _kind)) => {
             mps.reset_truncation_tracking();
             apply_cascade_and_rotate(prefix, mps, &cascade, n, target, is_dagger)?;
-            check_camps_truncation(mps, target)
+            check_camps_truncation(mps, "T-gate", target)
         }
         None => {
             let letters: String = (0..n_qubits)
@@ -863,6 +864,118 @@ fn apply_single_qubit_rotation_to_mps(
     })?;
 
     Ok(())
+}
+
+fn conjugate_z_product(prefix: &SignedCliffordPrefix, qubits: &[usize]) -> SignedPauli {
+    let num_words = prefix.num_qubits().div_ceil(64).max(1);
+    let mut combined = SignedPauli::zero(num_words);
+    for &q in qubits {
+        rowmul_into(&mut combined, &prefix.inv_z[q], 0);
+    }
+    combined
+}
+
+/// Project a CAMPS state `|ψ⟩ = C |ϕ⟩` onto the eigenspace `Z(qubits) = expected_sign`
+/// (`+1.0` or `-1.0`), returning the conditional Born probability `⟨ψ|Π|ψ⟩`.
+///
+/// Concentrates the twisted Pauli `C† Z(qubits) C` onto a single MPS site using a
+/// local Clifford + CNOT cascade folded back into `prefix`, then applies an exact
+/// single-qubit Z projection on the MPS. Cost is linear in the support rather than
+/// exponential in the number of postselection rows.
+pub(crate) fn apply_z_projector_via_camps(
+    prefix: &mut SignedCliffordPrefix,
+    mps: &mut crate::backend::mps::MpsBackend,
+    qubits: &[usize],
+    expected_sign: f64,
+) -> crate::error::Result<f64> {
+    use crate::backend::Backend;
+    use crate::circuit::{Instruction, SmallVec};
+
+    let n = prefix.num_qubits();
+    let twisted = conjugate_z_product(prefix, qubits);
+    let support: Vec<usize> = (0..n)
+        .filter(|&q| !matches!(twisted.pauli_at(q), PauliKind::I))
+        .collect();
+    if support.is_empty() {
+        let sign = match twisted.phase4 & 3 {
+            0 => 1.0,
+            2 => -1.0,
+            p => {
+                return Err(crate::error::PrismError::InvalidParameter {
+                    message: format!("CAMPS projector: expected real ±1 twisted sign, got i^{p}"),
+                });
+            }
+        };
+        return Ok(if (sign * expected_sign) > 0.0 {
+            1.0
+        } else {
+            0.0
+        });
+    }
+
+    let anchor = support[support.len() / 2];
+    let mut cascade: Vec<(Gate, SmallVec<[usize; 4]>)> = Vec::with_capacity(support.len() * 2);
+    for &q in &support {
+        match twisted.pauli_at(q) {
+            PauliKind::X => cascade.push((Gate::H, SmallVec::from_slice(&[q]))),
+            PauliKind::Y => {
+                cascade.push((Gate::Sdg, SmallVec::from_slice(&[q])));
+                cascade.push((Gate::H, SmallVec::from_slice(&[q])));
+            }
+            PauliKind::Z | PauliKind::I => {}
+        }
+    }
+    for &q in &support {
+        if q != anchor {
+            cascade.push((Gate::Cx, SmallVec::from_slice(&[q, anchor])));
+        }
+    }
+
+    mps.reset_truncation_tracking();
+    for (gate, targets) in &cascade {
+        mps.apply(&Instruction::Gate {
+            gate: gate.clone(),
+            targets: targets.clone(),
+        })?;
+    }
+    for (gate, targets) in &cascade {
+        let inv = match gate {
+            Gate::H => Gate::H,
+            Gate::Sdg => Gate::S,
+            Gate::Cx => Gate::Cx,
+            other => {
+                return Err(crate::error::PrismError::InvalidParameter {
+                    message: format!("CAMPS projector: unexpected cascade gate {other:?}"),
+                });
+            }
+        };
+        prefix.fold_right_state_gate(&inv, targets).map_err(|e| {
+            crate::error::PrismError::InvalidParameter {
+                message: format!("CAMPS projector: prefix update failed: {e}"),
+            }
+        })?;
+    }
+    check_camps_truncation(mps, "projector", anchor)?;
+
+    let reduced = conjugate_z_product(prefix, qubits);
+    debug_assert_eq!(reduced.pauli_at(anchor), PauliKind::Z);
+    debug_assert!(
+        (0..n).all(|q| q == anchor || matches!(reduced.pauli_at(q), PauliKind::I)),
+        "CAMPS projector cascade left stray Pauli support"
+    );
+    let conj_sign = match reduced.phase4 & 3 {
+        0 => 1.0,
+        2 => -1.0,
+        p => {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("CAMPS projector: expected real ±1 reduced sign, got i^{p}"),
+            });
+        }
+    };
+    let outcome = (expected_sign * conj_sign) < 0.0;
+    let prob = mps.project_z_outcome(anchor, outcome)?;
+    check_camps_truncation(mps, "projector", anchor)?;
+    Ok(prob)
 }
 
 #[cfg(test)]

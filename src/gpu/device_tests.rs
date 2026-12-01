@@ -38,11 +38,26 @@ fn arch_rejects_capabilities_below_the_floor() {
     assert_eq!(arch_for_capability((3, 5)), None);
 }
 
-// Skips without a usable GPU, matching the golden suites.
+fn require_gpu(need_nvrtc: bool) -> bool {
+    let ok = GpuDevice::is_available() && (!need_nvrtc || nvrtc_present());
+    if !ok {
+        assert!(
+            std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
+            "PRISM_REQUIRE_GPU is set but no usable GPU{}",
+            if need_nvrtc { " or NVRTC" } else { "" }
+        );
+        eprintln!(
+            "SKIP: no usable GPU{}",
+            if need_nvrtc { " or NVRTC" } else { "" }
+        );
+    }
+    ok
+}
+
+// Skips without a usable GPU unless PRISM_REQUIRE_GPU is set.
 #[test]
 fn second_device_reuses_the_process_cached_image() {
-    if !GpuDevice::is_available() {
-        eprintln!("SKIP: no usable GPU");
+    if !require_gpu(false) {
         return;
     }
     let context = CudaContext::new(0).unwrap();
@@ -54,11 +69,10 @@ fn second_device_reuses_the_process_cached_image() {
     assert!(Arc::ptr_eq(&before, &after));
 }
 
-// Skips without a usable GPU or without NVRTC.
+// Skips without a usable GPU or without NVRTC unless PRISM_REQUIRE_GPU is set.
 #[test]
 fn device_architecture_known_to_nvrtc_compiles_to_sass() {
-    if !GpuDevice::is_available() || !nvrtc_present() {
-        eprintln!("SKIP: no usable GPU or NVRTC");
+    if !require_gpu(true) {
         return;
     }
     let context = CudaContext::new(0).unwrap();
@@ -79,8 +93,7 @@ fn device_architecture_known_to_nvrtc_compiles_to_sass() {
 // labelled with a foreign version loads and nothing is recompiled or written.
 #[test]
 fn cached_cubin_from_another_nvrtc_version_loads_without_a_recompile() {
-    if !GpuDevice::is_available() || !nvrtc_present() {
-        eprintln!("SKIP: no usable GPU or NVRTC");
+    if !require_gpu(true) {
         return;
     }
     let context = CudaContext::new(0).unwrap();
@@ -107,8 +120,7 @@ fn cached_cubin_from_another_nvrtc_version_loads_without_a_recompile() {
 // is the hit).
 #[test]
 fn corrupt_disk_cache_falls_back_to_a_recompile() {
-    if !GpuDevice::is_available() || !nvrtc_present() {
-        eprintln!("SKIP: no usable GPU or NVRTC");
+    if !require_gpu(true) {
         return;
     }
     let context = CudaContext::new(0).unwrap();

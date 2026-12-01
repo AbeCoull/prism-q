@@ -26,9 +26,10 @@ use prism_q::gates::Gate;
 use prism_q::sim::run_batch;
 use prism_q::{
     BackendKind, ClassicalCondition, DensityMatrixBackend, Exactness, GateFilter, Instruction,
-    LimitKnob, Limits, NoiseBuilder, NoiseChannel, NoiseModel, PauliAxis, PauliTerm, Placement,
-    Plan, PlannedExactness, PrismError, Probabilities, Query, ResolvedBackend, RouteRule,
-    RunMetadata, RunOutcome, SaveSpec, SavedValue, SpdTruncation, run_on, run_on_state, simulate,
+    LimitKnob, Limits, NoiseBuilder, NoiseChannel, NoiseModel, Parameters, PauliAxis, PauliTerm,
+    Placement, Plan, PlannedExactness, PreparedCircuit, PrismError, Probabilities, Query,
+    ResolvedBackend, RouteRule, RunMetadata, RunOutcome, SaveSpec, SavedValue, SpdTruncation,
+    run_on, run_on_state, simulate,
 };
 
 /// Fused and unfused amplitudes must agree to this, per amplitude.
@@ -396,7 +397,7 @@ fn push_unitary_op(c: &mut Circuit, b: &mut Bytes<'_>, mode: u8) {
     let op = b.below(match mode {
         0 => 12,
         1 => 15,
-        _ => 18,
+        _ => 19,
     });
     match (mode, op) {
         (0 | 1, 0..=8) => {
@@ -427,6 +428,14 @@ fn push_unitary_op(c: &mut Circuit, b: &mut Bytes<'_>, mode: u8) {
         (2, 16) => {
             let t = b.distinct(n, 2);
             c.add_gate(Gate::cphase(b.angle()), &t);
+        }
+        (2, 17) => {
+            let mat = kron_cx(
+                u3(b.angle(), b.angle(), b.angle()),
+                u3(b.angle(), b.angle(), b.angle()),
+            );
+            let t = b.distinct(n, 2);
+            c.add_unitary(mat, &t).expect("menu matrix is unitary");
         }
         _ => {
             let weight = (2 + b.below(2)).min(n);
@@ -612,6 +621,63 @@ pub fn check_fusion(data: &[u8]) {
         unfused[worst],
         if initial.is_some() { "random" } else { "zero" },
     );
+
+    if initial.is_none() && n <= 14 {
+        check_prepared_replay(&circuit);
+    }
+}
+
+fn check_prepared_replay(circuit: &Circuit) {
+    let params = Parameters::all_rotations(circuit);
+    if params.num_slots() == 0 {
+        return;
+    }
+    let initial = params.values(circuit).expect("initial parameter values");
+    let mut prepared =
+        PreparedCircuit::with_backend(circuit.clone(), params.clone(), BackendKind::Statevector)
+            .expect("prepare circuit");
+    let n = circuit.num_qubits;
+
+    let zeroed: Vec<f64> = initial
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| if i % 2 == 0 { 0.0 } else { v - 0.53 })
+        .collect();
+    let shifted: Vec<f64> = initial
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v + 0.37 * ((i % 7) as f64 + 1.0))
+        .collect();
+
+    for (tag, values) in [("zeroed", &zeroed), ("shifted", &shifted)] {
+        let replayed_circuit = prepared.bind_fused(values).expect("bind_fused");
+        let direct_circuit = params.bind(circuit, values).expect("direct bind");
+
+        let (mut replayed_sv, mut direct_sv) =
+            (StatevectorBackend::new(42), StatevectorBackend::new(42));
+        replayed_sv.init(n, 0).expect("replay init");
+        for instr in &replayed_circuit.instructions {
+            replayed_sv.apply(instr).expect("replay apply");
+        }
+        run_on(&mut direct_sv, &direct_circuit).expect("direct run");
+
+        let replayed = replayed_sv.export_statevector().expect("replay export");
+        let direct = direct_sv.export_statevector().expect("direct export");
+        assert_eq!(replayed.len(), direct.len());
+        let (worst, diff) = replayed
+            .iter()
+            .zip(&direct)
+            .map(|(r, d)| (*r - *d).norm())
+            .enumerate()
+            .fold((0, 0.0), |acc, (i, d)| if d > acc.1 { (i, d) } else { acc });
+        assert!(
+            diff <= FUSION_EPS,
+            "FusionPlan replay ({tag}) differs at amplitude {worst}: replayed {} direct {} \
+             (|diff| {diff:e}) on {n} qubits\n{circuit:#?}",
+            replayed[worst],
+            direct[worst],
+        );
+    }
 }
 
 /// Terminal query exercised on a decoded [`SimulateCase`].
@@ -742,7 +808,7 @@ fn decode_backend_kind(kind_idx: usize, param: u8) -> BackendKind {
     } else {
         (1e-3, 16)
     };
-    match kind_idx % 16 {
+    match kind_idx % 17 {
         0 => BackendKind::Auto,
         1 => BackendKind::Statevector,
         2 => BackendKind::Stabilizer,
@@ -770,7 +836,7 @@ fn decode_backend_kind(kind_idx: usize, param: u8) -> BackendKind {
             },
         },
         14 => BackendKind::PauliPath { epsilon, max_terms },
-        _ => {
+        15 => {
             #[cfg(feature = "distributed")]
             return BackendKind::StatevectorDistributed {
                 context: DistributedContext::serial(),
@@ -778,6 +844,9 @@ fn decode_backend_kind(kind_idx: usize, param: u8) -> BackendKind {
             #[cfg(not(feature = "distributed"))]
             BackendKind::Auto
         }
+        _ => BackendKind::Mpo {
+            max_bond_dim: [2, 4, 8, 16][p % 4],
+        },
     }
 }
 
@@ -858,7 +927,7 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
     let (check_batch, require_exact) = ((flags & 0x20) != 0, (flags & 0x80) != 0);
     let mut has_noise = (flags & 0x40) != 0;
     let profile_tag = (flags >> 1) & 0x07;
-    let (kind_idx, kind_param) = (bytes.below(16), bytes.byte());
+    let (kind_idx, kind_param) = (bytes.below(17), bytes.byte());
     let kind = decode_backend_kind(kind_idx, kind_param);
     let raw_term = bytes.byte();
     let term_idx = if profile_tag == 0 {
@@ -893,7 +962,9 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
                 nk
             } else if matches!(kind, BackendKind::PauliPath { .. }) && term_idx == 4 {
                 nk % 6
-            } else if matches!(kind, BackendKind::DensityMatrix) && !matches!(term_idx, 1 | 2) {
+            } else if matches!(kind, BackendKind::DensityMatrix | BackendKind::Mpo { .. })
+                && !matches!(term_idx, 1 | 2)
+            {
                 nk % 8
             } else {
                 nk
@@ -907,14 +978,16 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
         None
     };
 
-    let width = if matches!(kind, BackendKind::DensityMatrix) {
+    let width = if matches!(kind, BackendKind::DensityMatrix | BackendKind::Mpo { .. }) {
         2 + bytes.below(4)
     } else {
         2 + bytes.below(5)
     };
     let raw_idle = bytes.below(4);
     let idle = match &kind {
-        BackendKind::DensityMatrix => raw_idle.min(6usize.saturating_sub(width)),
+        BackendKind::DensityMatrix | BackendKind::Mpo { .. } => {
+            raw_idle.min(6usize.saturating_sub(width))
+        }
         BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. } => {
             raw_idle.min(7usize.saturating_sub(width))
         }
@@ -924,7 +997,8 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
     let max_ops = match &kind {
         BackendKind::TensorNetwork
         | BackendKind::TensorNetworkBounded { .. }
-        | BackendKind::DensityMatrix => 14,
+        | BackendKind::DensityMatrix
+        | BackendKind::Mpo { .. } => 14,
         BackendKind::StabilizerRank
         | BackendKind::PauliPath { .. }
         | BackendKind::DeterministicPauli { .. }
@@ -944,7 +1018,7 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
                 2
             }
             BackendKind::Stabilizer | BackendKind::FactoredStabilizer if profile_tag <= 4 => 0,
-            BackendKind::DensityMatrix
+            BackendKind::DensityMatrix | BackendKind::Mpo { .. }
                 if has_noise && !matches!(term_idx, 1 | 2) && profile_tag <= 5 =>
             {
                 2
@@ -1645,14 +1719,12 @@ impl RunCtx<'_> {
                     | LimitKnob::StabilizerClusterQubits | LimitKnob::MpsWorkspaceQubits)
             )
         );
-        if !planned_fail
-            && runtime_limit
-            && !(matches!(self.case.kind, BackendKind::TensorNetwork)
-                && matches!(
-                    self.case.query,
-                    FuzzQuery::Expectation(_) | FuzzQuery::Marginals
-                ))
-        {
+        let static_tn_plan = matches!(
+            plan,
+            Ok(p) if matches!(p.rule, RouteRule::TensorExpectation | RouteRule::TensorOverMps)
+        ) || (matches!(self.case.kind, BackendKind::TensorNetwork)
+            && matches!(self.case.query, FuzzQuery::Expectation(_)));
+        if !planned_fail && runtime_limit && !static_tn_plan {
             return;
         }
         assert_eq!(
@@ -1775,7 +1847,9 @@ fn check_simulate_run(
             }
             ctx.check_saves(outcome);
             if let Some(model) = noise {
-                if matches!(case.kind, BackendKind::DensityMatrix)
+                if (matches!(case.kind, BackendKind::DensityMatrix)
+                    || (matches!(case.kind, BackendKind::Mpo { .. })
+                        && outcome.metadata.exactness == Exactness::Exact))
                     && circuit.num_qubits <= 5
                     && is_memoryless_no_readout(circuit, model)
                     && let Some(probs) = &outcome.probabilities
@@ -1857,7 +1931,9 @@ fn check_simulate_run(
                 }
             };
             if let Some(model) = noise {
-                if matches!(case.kind, BackendKind::DensityMatrix)
+                if (matches!(case.kind, BackendKind::DensityMatrix)
+                    || (matches!(case.kind, BackendKind::Mpo { .. })
+                        && res.metadata.exactness == Exactness::Exact))
                     && circuit.num_qubits <= 5
                     && is_memoryless_no_readout(circuit, model)
                 {
@@ -1902,8 +1978,10 @@ fn check_simulate_run(
                 if circuit.num_qubits <= 5
                     && is_memoryless_no_readout(circuit, model)
                     && res.metadata.exactness == Exactness::Exact
-                    && (matches!(case.kind, BackendKind::DensityMatrix)
-                        || matches!(case.kind, BackendKind::PauliPath { epsilon, max_terms: 0 } if epsilon == 0.0))
+                    && (matches!(
+                        case.kind,
+                        BackendKind::DensityMatrix | BackendKind::Mpo { .. }
+                    ) || matches!(case.kind, BackendKind::PauliPath { epsilon, max_terms: 0 } if epsilon == 0.0))
                 {
                     let (_, dm_exps) = dm_apply_reference(circuit, model, Some(obs));
                     ctx.vec_close("noisy expectation", &res.values, &dm_exps.expect("dm_exps"));

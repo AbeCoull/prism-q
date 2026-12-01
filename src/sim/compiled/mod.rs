@@ -1109,16 +1109,10 @@ impl CompiledSampler {
         if let Some(pb) = &self.parity_blocks {
             let block_seeds: Vec<u64> = (0..pb.blocks.len()).map(|_| self.rng.next_u64()).collect();
             let meas_major = if pb.direct_scatter {
-                let total_len = num_meas * s_words;
-                #[allow(clippy::uninit_vec)]
-                let mut meas_major = {
-                    let mut v = Vec::with_capacity(total_len);
-                    // SAFETY: Every measurement row is written exactly once by one parity
-                    // block before the buffer is read. The filtered parity blocks form a
-                    // partition of the global measurement rows.
-                    unsafe { v.set_len(total_len) };
-                    v
-                };
+                let total_len = num_meas
+                    .checked_mul(s_words)
+                    .expect("packed BTS output size overflows usize");
+                let mut meas_major: Vec<u64> = Vec::with_capacity(total_len);
 
                 #[cfg(feature = "parallel")]
                 {
@@ -1133,7 +1127,7 @@ impl CompiledSampler {
 
                             // SAFETY: Each parity block owns a disjoint set of global
                             // measurement rows, so these row copies target non-overlapping
-                            // regions of the final meas-major output.
+                            // regions of the uninitialized spare capacity.
                             unsafe {
                                 for (local_m, &global_m) in block.meas_indices.iter().enumerate() {
                                     let row =
@@ -1146,18 +1140,24 @@ impl CompiledSampler {
 
                 #[cfg(not(feature = "parallel"))]
                 {
+                    let spare = &mut meas_major.spare_capacity_mut()[..total_len];
                     for (block, &seed) in pb.blocks.iter().zip(block_seeds.iter()) {
                         let block_data = sample_block(block, seed, num_shots);
-                        scatter_meas_major_rows(
-                            &mut meas_major,
-                            s_words,
-                            &block_data,
-                            s_words,
-                            &block.meas_indices,
-                        );
+                        for (local_m, &global_m) in block.meas_indices.iter().enumerate() {
+                            let row = &block_data[local_m * s_words..(local_m + 1) * s_words];
+                            let dst_offset = global_m * s_words;
+                            for (slot, &word) in
+                                spare[dst_offset..dst_offset + s_words].iter_mut().zip(row)
+                            {
+                                slot.write(word);
+                            }
+                        }
                     }
                 }
 
+                // SAFETY: Every measurement row was written once by the parity block
+                // partition before exposing the buffer as initialized.
+                unsafe { meas_major.set_len(total_len) };
                 meas_major
             } else {
                 #[cfg(feature = "parallel")]

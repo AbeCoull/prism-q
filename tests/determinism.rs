@@ -1296,3 +1296,74 @@ fn parity_ancilla_shots_identical_across_thread_counts() {
         );
     }
 }
+
+// Interleaved independent blocks give a non-identity `natural_to_global` permutation,
+// hitting the parallel scatter in `sim::decomposed::combine_block_probabilities` at
+// both native (14 qubits) and miri (6 qubits) thresholds.
+#[test]
+fn decomposed_permuted_probabilities_identical_across_thread_counts() {
+    #[cfg(not(miri))]
+    const N: usize = 14;
+    #[cfg(miri)]
+    const N: usize = 6;
+
+    let mut circuit = Circuit::new(N, 0);
+    for q in 0..N {
+        circuit.add_gate(Gate::Ry(0.25 + 0.09 * q as f64), &[q]);
+    }
+    for q in (0..N - 2).step_by(2) {
+        circuit.add_gate(Gate::Cx, &[q, q + 2]);
+        circuit.add_gate(Gate::Cx, &[q + 1, q + 3]);
+    }
+    let run = |threads: usize| {
+        in_pool(threads, || {
+            let outcome = simulate(&circuit)
+                .backend(BackendKind::Auto)
+                .seed(SEED)
+                .run()
+                .expect("decomposed run");
+            assert_eq!(outcome.metadata.backend, ResolvedBackend::Decomposed);
+            outcome.probabilities.expect("dense probabilities").to_vec()
+        })
+    };
+    let single = run(1);
+    let wide = run(THREADS_HI);
+    assert_eq!(single.len(), 1 << N);
+    for (idx, (a, b)) in single.iter().zip(&wide).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "decomposed permuted probability {idx} differs: {a} vs {b}"
+        );
+    }
+}
+
+// Disjoint Bell pairs with all qubits measured partition into independent parity blocks
+// with `direct_scatter = true`, exercising `sample_bulk_packed_bts` under Rayon and Miri.
+#[test]
+fn compiled_bts_direct_scatter_identical_across_thread_counts() {
+    #[cfg(not(miri))]
+    const PAIRS: usize = 8;
+    #[cfg(miri)]
+    const PAIRS: usize = 4;
+
+    let n = PAIRS * 2;
+    let mut circuit = Circuit::new(n, n);
+    for p in 0..PAIRS {
+        let a = 2 * p;
+        let b = a + 1;
+        circuit.add_gate(Gate::H, &[a]);
+        circuit.add_gate(Gate::Cx, &[a, b]);
+    }
+    for q in 0..n {
+        circuit.add_measure(q, q);
+    }
+    let shots = |threads: usize| {
+        in_pool(threads, || {
+            run_shots_compiled(&circuit, SAMPLING_SHOTS, SEED).expect("compiled BTS shots")
+        })
+    };
+    let single = shots(1);
+    let wide = shots(THREADS_HI);
+    assert_eq!(single.shots, wide.shots);
+}

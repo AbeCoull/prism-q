@@ -5,8 +5,7 @@
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use prism_q::{
-    BpOsdDecoder, MatchingDecoder, QecNoise, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    UnionFindDecoder, run_qec_program,
+    BpOsdDecoder, MatchingDecoder, QecOptions, QecProgram, UnionFindDecoder, run_qec_program,
 };
 use std::hint::black_box;
 
@@ -31,56 +30,16 @@ fn bench_options(shots: usize) -> QecOptions {
 // fixture: per-round data noise and MPP ZZ checks, compare detectors, final
 // readout detectors, observable on data qubit 0.
 fn repetition_memory(distance: usize, rounds: usize, shots: usize) -> QecProgram {
-    let data: Vec<usize> = (0..distance).collect();
-    let mut program = QecProgram::with_options(distance, bench_options(shots));
-    let mut prev: Option<Vec<usize>> = None;
-    for _ in 0..rounds {
-        program
-            .noise(QecNoise::Depolarize1(NOISE_RATE), &data)
-            .unwrap();
-        let records: Vec<usize> = (0..distance - 1)
-            .map(|check| {
-                program
-                    .measure_pauli_product(&[QecPauli::z(check), QecPauli::z(check + 1)])
-                    .unwrap()
-            })
-            .collect();
-        match &prev {
-            None => {
-                for &record in &records {
-                    program.detector(&[QecRecordRef::absolute(record)]).unwrap();
-                }
-            }
-            Some(previous) => {
-                for (&record, &prior) in records.iter().zip(previous) {
-                    program
-                        .detector(&[
-                            QecRecordRef::absolute(record),
-                            QecRecordRef::absolute(prior),
-                        ])
-                        .unwrap();
-                }
-            }
-        }
-        prev = Some(records);
-    }
-    let previous = prev.unwrap();
-    let readout: Vec<usize> = (0..distance)
-        .map(|qubit| program.measure_z(qubit).unwrap())
-        .collect();
-    for (check, &prior) in previous.iter().enumerate() {
-        program
-            .detector(&[
-                QecRecordRef::absolute(readout[check]),
-                QecRecordRef::absolute(readout[check + 1]),
-                QecRecordRef::absolute(prior),
-            ])
-            .unwrap();
-    }
-    program
-        .observable_include(0, &[QecRecordRef::absolute(readout[0])])
-        .unwrap();
-    program
+    let z_stabs: Vec<Vec<usize>> = (0..distance - 1).map(|q| vec![q, q + 1]).collect();
+    common::qec::css_z_memory(
+        distance,
+        &z_stabs,
+        &[],
+        &[0],
+        rounds,
+        Some(NOISE_RATE),
+        bench_options(shots),
+    )
 }
 
 fn noisy_surface_memory(distance: usize, rounds: usize, p: f64, shots: usize) -> QecProgram {
@@ -123,56 +82,16 @@ fn bench_qec_decoder(c: &mut Criterion) {
 // each plaquette, observable on a weight-3 logical Z. A single X error on the
 // center qubit flips three Z plaquettes, so the model is a hypergraph.
 fn color_code_memory_d3(rounds: usize, p: f64, shots: usize) -> QecProgram {
-    const PLAQUETTES: [&[usize]; 3] = [&[0, 2, 4, 6], &[1, 2, 5, 6], &[3, 4, 5, 6]];
-    let data: Vec<usize> = (0..7).collect();
-    let mut program = QecProgram::with_options(7, bench_options(shots));
-    let mut prev: Option<Vec<usize>> = None;
-    for _ in 0..rounds {
-        program.noise(QecNoise::Depolarize1(p), &data).unwrap();
-        let mut records = Vec::with_capacity(2 * PLAQUETTES.len());
-        for stab in PLAQUETTES {
-            let terms: Vec<QecPauli> = stab.iter().map(|&q| QecPauli::z(q)).collect();
-            records.push(program.measure_pauli_product(&terms).unwrap());
-        }
-        for stab in PLAQUETTES {
-            let terms: Vec<QecPauli> = stab.iter().map(|&q| QecPauli::x(q)).collect();
-            records.push(program.measure_pauli_product(&terms).unwrap());
-        }
-        match &prev {
-            None => {
-                for &record in &records[..PLAQUETTES.len()] {
-                    program.detector(&[QecRecordRef::absolute(record)]).unwrap();
-                }
-            }
-            Some(previous) => {
-                for (&record, &prior) in records.iter().zip(previous) {
-                    program
-                        .detector(&[
-                            QecRecordRef::absolute(record),
-                            QecRecordRef::absolute(prior),
-                        ])
-                        .unwrap();
-                }
-            }
-        }
-        prev = Some(records);
-    }
-    let previous = prev.unwrap();
-    let readout: Vec<usize> = (0..7).map(|q| program.measure_z(q).unwrap()).collect();
-    for (stab, &prior) in PLAQUETTES.iter().zip(&previous) {
-        let mut refs: Vec<QecRecordRef> = stab
-            .iter()
-            .map(|&q| QecRecordRef::absolute(readout[q]))
-            .collect();
-        refs.push(QecRecordRef::absolute(prior));
-        program.detector(&refs).unwrap();
-    }
-    let logical: Vec<QecRecordRef> = [0usize, 1, 2]
-        .iter()
-        .map(|&q| QecRecordRef::absolute(readout[q]))
-        .collect();
-    program.observable_include(0, &logical).unwrap();
-    program
+    let plaquettes: Vec<Vec<usize>> = vec![vec![0, 2, 4, 6], vec![1, 2, 5, 6], vec![3, 4, 5, 6]];
+    common::qec::css_z_memory(
+        7,
+        &plaquettes,
+        &plaquettes,
+        &[0, 1, 2],
+        rounds,
+        Some(p),
+        bench_options(shots),
+    )
 }
 
 // Per-shot decode cost of exact matching against union-find on the same

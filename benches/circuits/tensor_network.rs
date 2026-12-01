@@ -1,0 +1,448 @@
+use super::common::fixtures::dense_entanglement_circuit;
+use super::common::{
+    SEED, bench_noisy_shots, bench_run_sweep, bench_shots, configure_group, mid_measured_chain,
+};
+use criterion::{BenchmarkId, Criterion};
+use prism_q::backend::Backend;
+use prism_q::backend::tensornetwork::TensorNetworkBackend;
+#[cfg(feature = "bench-internal")]
+use prism_q::backend::tensornetwork::{scalar_expectation, scalar_expectation_capped};
+use prism_q::circuit::Circuit;
+use prism_q::gates::Gate;
+use prism_q::{BackendKind, Limits, PauliTerm, circuits, sim};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use std::hint::black_box;
+
+/// `rows` x `n / rows` grid: each cycle puts `Rx(pi/2)`, `Ry(pi/2)` or `T` on every
+/// qubit, then `CZ` on one of the four edge sets (even and odd horizontal, even and odd
+/// vertical) in turn.
+fn grid_cycles_circuit(n_qubits: usize, rows: usize, cycles: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    let cols = n_qubits / rows;
+    let half_pi = std::f64::consts::FRAC_PI_2;
+
+    for cycle in 0..cycles {
+        for q in 0..n_qubits {
+            let gate = match rng.random_range(0..3) {
+                0 => Gate::Rx(half_pi),
+                1 => Gate::Ry(half_pi),
+                _ => Gate::T,
+            };
+            circuit.add_gate(gate, &[q]);
+        }
+        let kind = cycle % 4;
+        for r in 0..rows {
+            for c in 0..cols {
+                let q = r * cols + c;
+                if kind < 2 && c % 2 == kind && c + 1 < cols {
+                    circuit.add_gate(Gate::Cz, &[q, q + 1]);
+                }
+                if kind >= 2 && r % 2 == kind - 2 && r + 1 < rows {
+                    circuit.add_gate(Gate::Cz, &[q, q + cols]);
+                }
+            }
+        }
+    }
+    circuit
+}
+
+// ---- Tensor Network backend ----
+
+fn bench_tn_scaling(c: &mut Criterion) {
+    bench_run_sweep(
+        c.benchmark_group("tn/random_d10"),
+        &[4, 8, 12],
+        BackendKind::TensorNetwork,
+        42,
+        |n| circuits::random_circuit(n, 10, SEED),
+    );
+}
+
+fn bench_tn_linear_chain(c: &mut Criterion) {
+    bench_run_sweep(
+        c.benchmark_group("tn/linear_chain"),
+        &[4, 8, 12],
+        BackendKind::TensorNetwork,
+        42,
+        |n| dense_entanglement_circuit(n, 5),
+    );
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_scalar_expectation(_c: &mut Criterion) {}
+
+/// Wide low-treewidth rows. The other two `tn/` groups run the dense terminal,
+/// whose intermediates are `2^n` whatever the circuit structure; here the
+/// largest holds 128 to 256 elements, flat across 20 to 50 qubits.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_scalar_expectation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/scalar_hea_l2");
+    configure_group(&mut group);
+
+    for &n in &[20, 30, 40, 50] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
+        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(scalar_expectation(circ, &observable).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_scalar_depth(_c: &mut Criterion) {}
+
+/// Rising-treewidth rows: 20 qubits, layer count swept, so the intermediates
+/// grow instead of staying flat as they do in `tn/scalar_hea_l2`. 4 layers is
+/// where the largest first clears `MIN_PAR_ELEMS`, below which the parallel arms
+/// of `contract` and `transpose` never run.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_scalar_depth(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/scalar_depth_20q");
+    configure_group(&mut group);
+
+    let observable = [PauliTerm::z(0), PauliTerm::z(10)];
+    for &layers in &[4, 5, 6, 7] {
+        let circuit = circuits::hardware_efficient_ansatz(20, layers, SEED);
+        group.bench_with_input(BenchmarkId::from_parameter(layers), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(scalar_expectation(circ, &observable).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_scalar_wide_deep(_c: &mut Criterion) {}
+
+/// Wide and deep together, the only rows where width drives the faer arm.
+///
+/// `tn/scalar_hea_l2` sweeps the same widths two layers deep, where the largest
+/// intermediate holds 256 elements and no contraction reaches
+/// `MIN_FAER_GEMM_WORK`; `tn/scalar_depth_20q` reaches it but only at 20 qubits.
+/// Six layers puts 12 contractions over the threshold at 20 qubits and 37 at 50,
+/// so a change to the crossover shows up here as a function of width. Seven
+/// layers lives in `tn/scalar_hea_l7`, where tree quality is the variable.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_scalar_wide_deep(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/scalar_hea_l6");
+    configure_group(&mut group);
+
+    for &n in &[20, 30, 40, 50] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 6, SEED);
+        let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
+        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(scalar_expectation(circ, &observable).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_scalar_tree_quality(_c: &mut Criterion) {}
+
+/// The rows where contraction tree quality is the variable.
+///
+/// At seven layers the plain greedy tree is non-monotonic in width, peaking at
+/// 16.8M elements at 30 and 50 qubits against 1.05M at 40. The noisy restarts
+/// and the fused-circuit plan bring the tree these rows contract to 1.05M
+/// elements at 30 and 40 qubits and 2.1M at 50. A planner change moves these
+/// rows through the tree it picks, not through kernel arithmetic, which the
+/// depth and width sweeps above already cover.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_scalar_tree_quality(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/scalar_hea_l7");
+    configure_group(&mut group);
+
+    for &n in &[30, 40, 50] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 7, SEED);
+        let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
+        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(scalar_expectation(circ, &observable).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_sliced_contraction(_c: &mut Criterion) {}
+
+/// The same contraction with the peak cap set below its largest intermediate,
+/// so index slicing runs instead of the cap rejecting.
+///
+/// `tn/scalar_hea_l7` at 50 qubits peaks at 2097152 elements, 32 MB in one
+/// intermediate. A cap of `2^20` halves that, which the search meets with four
+/// slices at 2.3x the whole contraction's planned multiply-adds, so the row
+/// prices the slice loop against the whole contraction the tree-quality group
+/// runs. Each slice peaks at the cap, so the slices run one at a time. Deeper
+/// caps multiply the work: `2^19` takes 16 slices at 5.6x and `2^18` takes 128
+/// at 23x. The cap and budget are arguments rather than
+/// environment variables so the rest of the process keeps the real ceiling.
+///
+/// `40_cap18` runs 40 qubits at a `2^18` cap, a quarter of that tree's
+/// 1048576-element peak. It takes 16 slices, and which legs they fix sets the
+/// work: the legs a search ranked on intermediate size picks cost 3.3x the
+/// whole contraction's planned multiply-adds, while another set of 16 slices
+/// costs 2.7x. A change to the slice chooser moves this row through the legs
+/// it lands on.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_sliced_contraction(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/sliced_hea_l7");
+    configure_group(&mut group);
+
+    for (label, n, cap) in [("50", 50, 1 << 20), ("40_cap18", 40, 1 << 18)] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 7, SEED);
+        let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
+        group.bench_with_input(BenchmarkId::from_parameter(label), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    scalar_expectation_capped(circ, &observable, cap, 1 << 10, None).unwrap(),
+                );
+            });
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "bench-internal"))]
+fn bench_tn_bounded_contraction(_c: &mut Criterion) {}
+
+/// The same lowered cap with a truncation tolerance set, so bond truncation
+/// runs ahead of slicing.
+///
+/// Pairs with `tn/sliced_hea_l7`: same circuit, same cap, same budget, and
+/// the tolerance is the only difference, so the row prices what truncation
+/// costs and how much of the slice loop it removes. At `2^20` it discards a
+/// weight near `1e-30` and leaves eight slices against the sliced row's four.
+#[cfg(feature = "bench-internal")]
+fn bench_tn_bounded_contraction(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/bounded_hea_l7");
+    configure_group(&mut group);
+
+    let n = 50;
+    let circuit = circuits::hardware_efficient_ansatz(n, 7, SEED);
+    let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
+    group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
+        b.iter(|| {
+            black_box(
+                scalar_expectation_capped(circ, &observable, 1 << 20, 1 << 10, Some(1e-3)).unwrap(),
+            );
+        });
+    });
+    group.finish();
+}
+
+/// `Z` observables on a 4-row grid through explicit `TensorNetwork`, 8 cycles deep.
+///
+/// The backward light cone of the middle qubit holds 87 gates on 16 qubits at every
+/// width, so the `local_z` rows separate cost that follows the cone from cost that
+/// follows the whole circuit. At 16 qubits that cone spans every qubit but holds half
+/// the gates. The `all_z` rows put a `Z` on every qubit, whose cone is the circuit.
+fn bench_tn_grid_expectation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/grid_expectation");
+    configure_group(&mut group);
+
+    let rows = [
+        ("local_z", 16),
+        ("local_z", 20),
+        ("local_z", 24),
+        ("all_z", 16),
+        ("all_z", 20),
+    ];
+    for (name, n) in rows {
+        let circuit = grid_cycles_circuit(n, 4, 8, SEED);
+        let observable = if name == "local_z" {
+            vec![PauliTerm::z(n / 2)]
+        } else {
+            (0..n).map(PauliTerm::z).collect()
+        };
+        let observables = [observable];
+        group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetwork)
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
+/// Reduced density matrix on a long chain, past the dense query ceiling.
+///
+/// The query doubles the network against its conjugate and contracts with one
+/// ket and one bra leg open, so the rows exercise tree choice on a doubled
+/// low-treewidth network at widths where `probabilities()` cannot answer.
+/// Depth 4 peaks at 64 elements whatever the width, so those rows weigh
+/// per-contraction overhead; depth 8 at 60 qubits peaks at 1M elements and
+/// weighs the arithmetic. The `40_d4_k*` rows open two or three qubits on the
+/// same backend: a neighbouring pair and a pair half the chain apart both peak
+/// at 256 elements, and the triple at 1024.
+fn bench_tn_rdm_chain(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/rdm_chain");
+    configure_group(&mut group);
+
+    for &(n, depth) in &[(40usize, 4usize), (60, 4), (60, 8)] {
+        let circuit = circuits::cz_chain_circuit(n, depth, SEED);
+        let mut tn = TensorNetworkBackend::new(SEED);
+        tn.init(n, 0).unwrap();
+        for inst in &circuit.instructions {
+            tn.apply(inst).unwrap();
+        }
+        let label = format!("{n}_d{depth}");
+        group.bench_with_input(BenchmarkId::from_parameter(&label), &tn, |b, backend| {
+            b.iter(|| {
+                black_box(backend.reduced_density_matrix_1q(n / 2).unwrap());
+            });
+        });
+        if (n, depth) != (40, 4) {
+            continue;
+        }
+        for (suffix, subsystem) in [
+            ("k2", vec![n / 2, n / 2 + 1]),
+            ("k2_far", vec![n / 4, 3 * n / 4]),
+            ("k3", vec![n / 4, n / 2, 3 * n / 4]),
+        ] {
+            let id = BenchmarkId::from_parameter(format!("{label}_{suffix}"));
+            group.bench_function(id, |b| {
+                b.iter(|| {
+                    black_box(tn.reduced_density_matrix(&subsystem).unwrap());
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+/// Mid-circuit measurement on a chain, where the measurement path's cost
+/// lands mid-run rather than at the terminal readout.
+fn bench_tn_midmeasure_chain(c: &mut Criterion) {
+    bench_run_sweep(
+        c.benchmark_group("tn/midmeasure_chain"),
+        &[16, 20],
+        BackendKind::TensorNetwork,
+        42,
+        |n| mid_measured_chain(n, 4),
+    );
+}
+
+/// Depolarizing trajectories on the chain shape, the priced noisy row.
+///
+/// Terminal measurements dominate the per-shot cost, so this row moves with
+/// the measurement path as much as with the noise machinery.
+fn bench_tn_noisy_chain(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/noisy_chain");
+    configure_group(&mut group);
+
+    let n = 16;
+    let mut circuit = circuits::cz_chain_circuit(n, 4, SEED);
+    circuit.measure_all();
+    let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.01);
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::from_parameter(n),
+        BackendKind::TensorNetwork,
+        &circuit,
+        &noise,
+        100,
+        42,
+    );
+    group.finish();
+}
+
+/// Terminal shot sampling on the measured chain.
+///
+/// At 16 qubits the sampler answers from the dense distribution, so the row
+/// guards that arm against the routed dense funnel it replaces. At 40 qubits
+/// the conditional sweep is the route, priced against per-shot projector
+/// trajectories.
+fn bench_tn_sample_chain(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/sample_chain");
+    configure_group(&mut group);
+
+    for &n in &[16usize, 40] {
+        let mut circuit = circuits::cz_chain_circuit(n, 4, SEED);
+        circuit.measure_all();
+        bench_shots(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            BackendKind::TensorNetwork,
+            &circuit,
+            32,
+            42,
+        );
+    }
+    group.finish();
+}
+
+/// Terminal shot sampling with the tensor-network peak cap below the largest
+/// intermediate of the doubled marginals, so the sweep slices them.
+///
+/// The probability ceiling is lowered to 8 qubits so the 16-qubit circuit takes
+/// the conditional sweep rather than the dense arm. Every shot contracts one
+/// marginal per qubit, so a slice search that reruns on each contraction is
+/// paid qubits times shots over. `bounded` sets a `1e-3` tolerance, so a
+/// marginal over the cap is truncated before whatever remains is sliced.
+fn bench_tn_sample_capped(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/sample_capped_hea_l4");
+    configure_group(&mut group);
+
+    let mut circuit = circuits::hardware_efficient_ansatz(16, 4, SEED);
+    circuit.measure_all();
+    let rows = [
+        ("16_cap12", BackendKind::TensorNetwork, 12),
+        (
+            "16_cap12_bounded",
+            BackendKind::TensorNetworkBounded { tolerance: 1e-3 },
+            12,
+        ),
+    ];
+    for (label, kind, cap) in rows {
+        let limits = Limits::new()
+            .max_probability_qubits(8)
+            .max_tn_peak_qubits(cap);
+        group.bench_with_input(BenchmarkId::from_parameter(label), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(kind.clone())
+                        .limits(limits)
+                        .seed(42)
+                        .shots(8)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
+pub(super) fn register(c: &mut Criterion) {
+    bench_tn_scaling(c);
+    bench_tn_linear_chain(c);
+    bench_tn_scalar_expectation(c);
+    bench_tn_scalar_depth(c);
+    bench_tn_scalar_wide_deep(c);
+    bench_tn_scalar_tree_quality(c);
+    bench_tn_sliced_contraction(c);
+    bench_tn_bounded_contraction(c);
+    bench_tn_grid_expectation(c);
+    bench_tn_rdm_chain(c);
+    bench_tn_midmeasure_chain(c);
+    bench_tn_noisy_chain(c);
+    bench_tn_sample_chain(c);
+    bench_tn_sample_capped(c);
+}

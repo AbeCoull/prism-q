@@ -19,7 +19,10 @@
 //! `--features parallel,bench-internal`.
 
 mod common;
-use common::{SEED, configure_group_timed, heisenberg_hamiltonian};
+use common::{
+    SEED, configure_group_timed, trotter_heisenberg_16q, trotter_jordan_wigner_16q,
+    z_chain_hamiltonian,
+};
 
 #[cfg(feature = "bench-internal")]
 use criterion::{BenchmarkGroup, measurement::WallTime};
@@ -29,9 +32,9 @@ use prism_q::qec::cut_selection::{InteractionGraph, cut_score, min_fill_treewidt
 #[cfg(feature = "bench-internal")]
 use prism_q::qec::observable_reroute::{cone_telemetry, min_cone_z_representative, xor_z_support};
 use prism_q::{
-    BackendKind, Circuit, Gate, PauliObservable, PauliTerm, QecOptions, QecProgram, QecRecordRef,
-    QecTStrategy, SpdTruncation, TrotterOrder, circuits, run_qec_program_with_strategy,
-    run_spd_observable, run_spd_observable_budgeted, run_spd_observable_light_cone, simulate,
+    BackendKind, Circuit, Gate, PauliTerm, QecOptions, QecProgram, QecRecordRef, QecTStrategy,
+    SpdTruncation, circuits, run_qec_program_with_strategy, run_spd_observable,
+    run_spd_observable_budgeted, run_spd_observable_light_cone, simulate,
 };
 #[cfg(feature = "bench-internal")]
 use std::collections::HashSet;
@@ -49,26 +52,13 @@ fn options(shots: usize) -> QecOptions {
     }
 }
 
-fn one_qubit_clifford_t_program(shots: usize) -> QecProgram {
-    let mut program = QecProgram::with_options(1, options(shots));
-    program.push_gate(Gate::H, &[0]).unwrap();
-    program.push_gate(Gate::T, &[0]).unwrap();
-    program.push_gate(Gate::H, &[0]).unwrap();
-    let m0 = program.measure_z(0).unwrap();
-    program
-        .observable_include(0, &[QecRecordRef::absolute(m0)])
-        .unwrap();
-    program
-}
-
 fn two_qubit_single_t_per_path(shots: usize) -> QecProgram {
     let mut p = QecProgram::with_options(2, options(shots));
-    p.push_gate(Gate::H, &[0]).unwrap();
-    p.push_gate(Gate::T, &[0]).unwrap();
-    p.push_gate(Gate::H, &[0]).unwrap();
-    p.push_gate(Gate::H, &[1]).unwrap();
-    p.push_gate(Gate::T, &[1]).unwrap();
-    p.push_gate(Gate::H, &[1]).unwrap();
+    for q in [0, 1] {
+        p.push_gate(Gate::H, &[q]).unwrap();
+        p.push_gate(Gate::T, &[q]).unwrap();
+        p.push_gate(Gate::H, &[q]).unwrap();
+    }
     let m0 = p.measure_z(0).unwrap();
     let m1 = p.measure_z(1).unwrap();
     p.observable_include(0, &[QecRecordRef::absolute(m0), QecRecordRef::absolute(m1)])
@@ -88,13 +78,7 @@ fn cx_t_zz_program(shots: usize) -> QecProgram {
     p
 }
 
-fn multi_t_single_path_program(shots: usize) -> QecProgram {
-    t_chain_program(shots, 2)
-}
-
-/// Single-qubit `(H*T)^t*H` rotation. T-count `t` parametrizes the
-/// scaling fixture used to compare strategies as the non-Clifford
-/// budget grows. The logical observable is Z on the final state.
+/// Single-qubit `(H*T)^t*H` rotation. T-count `t` parametrizes the scaling fixture.
 fn t_chain_program(shots: usize, t_count: usize) -> QecProgram {
     let mut p = QecProgram::with_options(1, options(shots));
     p.push_gate(Gate::H, &[0]).unwrap();
@@ -108,38 +92,19 @@ fn t_chain_program(shots: usize, t_count: usize) -> QecProgram {
     p
 }
 
-type FixtureBuilder = fn(usize) -> QecProgram;
+type FixtureEntry = (&'static str, fn(usize) -> QecProgram);
 
-struct FixtureSpec {
-    label: &'static str,
-    builder: FixtureBuilder,
-}
+const FIXTURES: [FixtureEntry; 4] = [
+    ("h_t_h_1q", |shots| t_chain_program(shots, 1)),
+    ("two_qubit_single_t", two_qubit_single_t_per_path),
+    ("cx_t_zz", cx_t_zz_program),
+    ("h_t_t_h_1q", |shots| t_chain_program(shots, 2)),
+];
 
-fn fixtures() -> Vec<FixtureSpec> {
-    vec![
-        FixtureSpec {
-            label: "h_t_h_1q",
-            builder: one_qubit_clifford_t_program,
-        },
-        FixtureSpec {
-            label: "two_qubit_single_t",
-            builder: two_qubit_single_t_per_path,
-        },
-        FixtureSpec {
-            label: "cx_t_zz",
-            builder: cx_t_zz_program,
-        },
-        FixtureSpec {
-            label: "h_t_t_h_1q",
-            builder: multi_t_single_path_program,
-        },
-    ]
-}
-
-fn strategies() -> Vec<QecTStrategy> {
+fn strategies() -> &'static [QecTStrategy] {
     #[cfg(feature = "bench-internal")]
     {
-        vec![
+        &[
             QecTStrategy::Auto,
             QecTStrategy::Spd,
             QecTStrategy::Camps,
@@ -148,7 +113,7 @@ fn strategies() -> Vec<QecTStrategy> {
     }
     #[cfg(not(feature = "bench-internal"))]
     {
-        vec![QecTStrategy::Auto, QecTStrategy::Spd, QecTStrategy::Camps]
+        &[QecTStrategy::Auto, QecTStrategy::Spd, QecTStrategy::Camps]
     }
 }
 
@@ -162,10 +127,10 @@ fn bench_qec_t_strategies(c: &mut Criterion) {
     );
 
     let shots = 1_000usize;
-    for fixture in fixtures() {
-        for strategy in strategies() {
-            let program = (fixture.builder)(shots);
-            let id = BenchmarkId::new(strategy.label(), fixture.label);
+    for (label, builder) in FIXTURES {
+        let program = builder(shots);
+        for &strategy in strategies() {
+            let id = BenchmarkId::new(strategy.label(), label);
             group.bench_function(id, |b| {
                 b.iter(|| {
                     run_qec_program_with_strategy(&program, strategy)
@@ -188,12 +153,9 @@ fn bench_qec_t_scaling(c: &mut Criterion) {
     );
 
     let shots = 1_000usize;
-    let t_counts = [1usize, 2, 4, 8, 12, 16, 20, 24, 32];
-    let strategies = strategies();
-
-    for &t in &t_counts {
+    for &t in &[1usize, 2, 4, 8, 12, 16, 20, 24, 32] {
         let program = t_chain_program(shots, t);
-        for &strategy in &strategies {
+        for &strategy in strategies() {
             let id = BenchmarkId::new(strategy.label(), format!("t{t}"));
             group.bench_function(id, |b| {
                 b.iter(|| {
@@ -304,15 +266,19 @@ fn strip_chain_stabilizers(rows: usize, cols: usize) -> Vec<Vec<usize>> {
 }
 
 #[cfg(feature = "bench-internal")]
-fn surface_strip_t_circuit(rows: usize, cols: usize, depth: usize, t_cols: &[usize]) -> Circuit {
+fn surface_t_circuit(
+    rows: usize,
+    cols: usize,
+    depth: usize,
+    has_t: impl Fn(usize, usize) -> bool,
+) -> Circuit {
     let mut c = Circuit::new(rows * cols, 0);
-    let t_cols: HashSet<usize> = t_cols.iter().copied().collect();
     for _ in 0..depth {
         for col in 0..cols {
             for row in 0..rows {
                 let q = strip_qubit(row, col, cols);
                 c.add_gate(Gate::S, &[q]);
-                if t_cols.contains(&col) {
+                if has_t(row, col) {
                     c.add_gate(Gate::T, &[q]);
                 }
             }
@@ -328,32 +294,20 @@ fn surface_strip_t_circuit(rows: usize, cols: usize, depth: usize, t_cols: &[usi
 }
 
 #[cfg(feature = "bench-internal")]
+fn surface_strip_t_circuit(rows: usize, cols: usize, depth: usize, t_cols: &[usize]) -> Circuit {
+    let t_cols: HashSet<usize> = t_cols.iter().copied().collect();
+    surface_t_circuit(rows, cols, depth, |_, col| t_cols.contains(&col))
+}
+
+#[cfg(feature = "bench-internal")]
 fn surface_site_t_circuit(
     rows: usize,
     cols: usize,
     depth: usize,
     t_sites: &[(usize, usize)],
 ) -> Circuit {
-    let mut c = Circuit::new(rows * cols, 0);
     let t_sites: HashSet<(usize, usize)> = t_sites.iter().copied().collect();
-    for _ in 0..depth {
-        for col in 0..cols {
-            for row in 0..rows {
-                let q = strip_qubit(row, col, cols);
-                c.add_gate(Gate::S, &[q]);
-                if t_sites.contains(&(row, col)) {
-                    c.add_gate(Gate::T, &[q]);
-                }
-            }
-            for row in 0..rows.saturating_sub(1) {
-                c.add_gate(
-                    Gate::Cz,
-                    &[strip_qubit(row, col, cols), strip_qubit(row + 1, col, cols)],
-                );
-            }
-        }
-    }
-    c
+    surface_t_circuit(rows, cols, depth, |row, col| t_sites.contains(&(row, col)))
 }
 
 #[cfg(feature = "bench-internal")]
@@ -381,8 +335,7 @@ fn column_sites(rows: usize, col: usize) -> Vec<(usize, usize)> {
 
 #[cfg(feature = "bench-internal")]
 fn coset_patchy_sites(rows: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    out.extend(column_sites(rows, 0));
+    let mut out = column_sites(rows, 0);
     out.extend(
         [0usize, 2, 4]
             .into_iter()
@@ -400,8 +353,7 @@ fn coset_patchy_sites(rows: usize) -> Vec<(usize, usize)> {
 
 #[cfg(feature = "bench-internal")]
 fn coset_residual_sites(rows: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    out.extend(column_sites(rows, 0));
+    let mut out = column_sites(rows, 0);
     out.extend(column_sites(rows, 1));
     out.extend(
         [(1usize, 2), (3usize, 3)]
@@ -485,46 +437,63 @@ fn complete_graph_circuit(n: usize) -> Circuit {
 }
 
 #[cfg(feature = "bench-internal")]
-fn bench_reroute_coset_case(
+fn bench_reroute_case(
     group: &mut BenchmarkGroup<'_, WallTime>,
     name: &str,
     circuit: Circuit,
-    observable: Vec<usize>,
-    stabilizers: Vec<Vec<usize>>,
+    observable: &[usize],
+    stabilizers: &[Vec<usize>],
+    prefixes: (Option<&str>, &str, &str),
 ) {
-    let route = min_cone_z_representative(&circuit, &observable, &stabilizers).unwrap();
+    let (unrestricted_prefix, orig_prefix, rerouted_prefix) = prefixes;
+    let route = min_cone_z_representative(&circuit, observable, stabilizers).unwrap();
     let original_terms = z_terms(&route.original_support);
     let rerouted_terms = z_terms(&route.rerouted_support);
-    let unrestricted = run_spd_observable(&circuit, &original_terms, 0.0, 0).unwrap();
     let original = run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap();
     let rerouted = run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap();
-    assert!((unrestricted.mean - original.mean).abs() < 1e-10);
-    assert!((unrestricted.mean - rerouted.mean).abs() < 1e-10);
-    eprintln!(
-        "qec_internal_sweeps {name}: full k{} orig tc{} gc{} k{} discarded{:.3e} reroute tc{} gc{} k{} discarded{:.3e} support {}",
-        unrestricted.peak_terms,
-        route.original.t_in_cone,
-        route.original.gates_in_cone,
-        original.peak_terms,
-        original.total_discarded,
-        route.rerouted.t_in_cone,
-        route.rerouted.gates_in_cone,
-        rerouted.peak_terms,
-        rerouted.total_discarded,
-        support_label(&route.rerouted_support)
-    );
-    group.bench_function(
-        BenchmarkId::new("reroute_coset_unrestricted_spd", name),
-        |b| b.iter(|| run_spd_observable(&circuit, &original_terms, 0.0, 0).unwrap()),
-    );
-    group.bench_function(
-        BenchmarkId::new("reroute_coset_original_lc_spd", name),
-        |b| b.iter(|| run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap()),
-    );
-    group.bench_function(
-        BenchmarkId::new("reroute_coset_rerouted_lc_spd", name),
-        |b| b.iter(|| run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap()),
-    );
+
+    if let Some(full_prefix) = unrestricted_prefix {
+        let unrestricted = run_spd_observable(&circuit, &original_terms, 0.0, 0).unwrap();
+        assert!((unrestricted.mean - original.mean).abs() < 1e-10);
+        assert!((unrestricted.mean - rerouted.mean).abs() < 1e-10);
+        eprintln!(
+            "qec_internal_sweeps {name}: full k{} orig tc{} gc{} k{} discarded{:.3e} reroute tc{} gc{} k{} discarded{:.3e} support {}",
+            unrestricted.peak_terms,
+            route.original.t_in_cone,
+            route.original.gates_in_cone,
+            original.peak_terms,
+            original.total_discarded,
+            route.rerouted.t_in_cone,
+            route.rerouted.gates_in_cone,
+            rerouted.peak_terms,
+            rerouted.total_discarded,
+            support_label(&route.rerouted_support)
+        );
+        group.bench_function(BenchmarkId::new(full_prefix, name), |b| {
+            b.iter(|| run_spd_observable(&circuit, &original_terms, 0.0, 0).unwrap())
+        });
+    } else {
+        assert!((original.mean - rerouted.mean).abs() < 1e-10);
+        eprintln!(
+            "qec_internal_sweeps {name}: orig tc{} gc{} k{} discarded{:.3e} reroute tc{} gc{} k{} discarded{:.3e} support {}",
+            route.original.t_in_cone,
+            route.original.gates_in_cone,
+            original.peak_terms,
+            original.total_discarded,
+            route.rerouted.t_in_cone,
+            route.rerouted.gates_in_cone,
+            rerouted.peak_terms,
+            rerouted.total_discarded,
+            support_label(&route.rerouted_support)
+        );
+    }
+
+    group.bench_function(BenchmarkId::new(orig_prefix, name), |b| {
+        b.iter(|| run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap())
+    });
+    group.bench_function(BenchmarkId::new(rerouted_prefix, name), |b| {
+        b.iter(|| run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap())
+    });
 }
 
 #[cfg(feature = "bench-internal")]
@@ -620,10 +589,7 @@ fn bench_pauli_engine_qaoa(c: &mut Criterion) {
 
     let n = 16usize;
     let circuit = circuits::qaoa_circuit(n, 2, SEED);
-    let maxcut = PauliObservable::from_terms(
-        (0..n - 1).map(|q| (1.0, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])),
-    )
-    .unwrap();
+    let maxcut = z_chain_hamiltonian(n);
 
     group.bench_function(
         BenchmarkId::new("spd_maxcut_chain", format!("{n}q_p2")),
@@ -647,14 +613,20 @@ fn bench_pauli_engine_qaoa(c: &mut Criterion) {
 }
 
 /// Hardware-efficient layers at small angles: the near-Clifford shape where
-/// budgeted truncation pays (term count is angle-independent, discarded mass
-/// is not).
-fn near_clifford_hea(n: usize, layers: usize) -> Circuit {
+/// budgeted truncation pays. When `zrot_only` is true, each `Ry` is spelled
+/// `H`, `Rz`, `H` so only Z-axis rules run.
+fn near_clifford_hea(n: usize, layers: usize, zrot_only: bool) -> Circuit {
     let mut c = Circuit::new(n, 0);
     let mut angle = 0.05f64;
     for _ in 0..layers {
         for q in 0..n {
-            c.add_gate(Gate::Ry(angle), &[q]);
+            if zrot_only {
+                c.add_gate(Gate::H, &[q]);
+                c.add_gate(Gate::Rz(angle), &[q]);
+                c.add_gate(Gate::H, &[q]);
+            } else {
+                c.add_gate(Gate::Ry(angle), &[q]);
+            }
             c.add_gate(Gate::Rz(1.3 * angle), &[q]);
             angle += 0.003;
         }
@@ -665,31 +637,7 @@ fn near_clifford_hea(n: usize, layers: usize) -> Circuit {
     c
 }
 
-/// The [`near_clifford_hea`] shape with its first rotation spelled `H`, `Rz`,
-/// `H`: Z rotations only, so no axis rule other than Z runs.
-fn near_clifford_zrot(n: usize, layers: usize) -> Circuit {
-    let mut c = Circuit::new(n, 0);
-    let mut angle = 0.05f64;
-    for _ in 0..layers {
-        for q in 0..n {
-            c.add_gate(Gate::H, &[q]);
-            c.add_gate(Gate::Rz(angle), &[q]);
-            c.add_gate(Gate::H, &[q]);
-            c.add_gate(Gate::Rz(1.3 * angle), &[q]);
-            angle += 0.003;
-        }
-        for q in 0..n - 1 {
-            c.add_gate(Gate::Cx, &[q, q + 1]);
-        }
-    }
-    c
-}
-
-/// Budgeted SPD truncation against the untruncated engine: the near-Clifford
-/// shape where the budget pays, a threshold run that prunes on every
-/// instruction once past its term count, two Trotter steps of `PauliRot`
-/// strings, and a Clifford+T control sized under the budget where the policy
-/// must not fire.
+/// Budgeted SPD truncation against the untruncated engine.
 fn bench_spd_truncation(c: &mut Criterion) {
     let mut group = c.benchmark_group("spd_truncation");
     configure_group_timed(
@@ -699,7 +647,7 @@ fn bench_spd_truncation(c: &mut Criterion) {
         Duration::from_secs(5),
     );
 
-    let hea = near_clifford_hea(10, 3);
+    let hea = near_clifford_hea(10, 3, false);
     let hea_obs = [PauliTerm::x(5)];
     group.bench_function(BenchmarkId::new("exact", "hea_10q_l3"), |b| {
         b.iter(|| run_spd_observable(&hea, &hea_obs, 0.0, 0).unwrap())
@@ -711,7 +659,7 @@ fn bench_spd_truncation(c: &mut Criterion) {
         );
     }
 
-    let zrot = near_clifford_zrot(10, 3);
+    let zrot = near_clifford_hea(10, 3, true);
     let (epsilon, max_terms) = (1e-5, 256);
     let thresholded = run_spd_observable(&zrot, &hea_obs, epsilon, max_terms).unwrap();
     assert!(thresholded.peak_terms > max_terms && thresholded.total_discarded > 0.0);
@@ -719,16 +667,8 @@ fn bench_spd_truncation(c: &mut Criterion) {
         b.iter(|| run_spd_observable(&zrot, &hea_obs, epsilon, max_terms).unwrap())
     });
 
-    // `PauliRot` strings under the same budget: weight 2 on the Heisenberg chain,
-    // 2 to 16 on the Jordan-Wigner step.
-    let mut heisenberg = Circuit::new(16, 0);
-    heisenberg.add_trotter(&heisenberg_hamiltonian(16), 0.1, 1, TrotterOrder::Second);
-    let mut jordan_wigner = Circuit::new(16, 0);
-    for (coefficient, factors) in &circuits::jordan_wigner_hamiltonian(16, 200, SEED) {
-        if !factors.is_empty() {
-            jordan_wigner.add_pauli_rotation(0.1 * coefficient, factors);
-        }
-    }
+    let heisenberg = trotter_heisenberg_16q();
+    let jordan_wigner = trotter_jordan_wigner_16q();
     let mid_obs = [PauliTerm::z(8)];
     for (name, circuit) in [
         ("heisenberg_16q", &heisenberg),
@@ -765,6 +705,9 @@ fn bench_spd_truncation(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(not(feature = "bench-internal"))]
+fn bench_qec_internal_sweeps(_: &mut Criterion) {}
+
 #[cfg(feature = "bench-internal")]
 fn bench_qec_internal_sweeps(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_internal_sweeps");
@@ -776,7 +719,6 @@ fn bench_qec_internal_sweeps(c: &mut Criterion) {
     );
 
     let obs0 = [PauliTerm::z(0)];
-
     for (name, circuit) in [
         ("spd_disjoint", local_observable_with_disjoint_t_block(8)),
         ("spd_localized", local_observable_with_local_t_block(6)),
@@ -814,106 +756,73 @@ fn bench_qec_internal_sweeps(c: &mut Criterion) {
         ("reroute_localized", reroute_localized_t_circuit(16)),
         ("reroute_uniform_noop", reroute_uniform_t_circuit(8)),
     ] {
-        let route = min_cone_z_representative(&circuit, &[0], &[vec![0, 3]]).unwrap();
-        let original_terms = z_terms(&route.original_support);
-        let rerouted_terms = z_terms(&route.rerouted_support);
-        let original = run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap();
-        let rerouted = run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap();
-        assert!((original.mean - rerouted.mean).abs() < 1e-10);
-        eprintln!(
-            "qec_internal_sweeps {name}: orig tc{} gc{} k{} discarded{:.3e} reroute tc{} gc{} k{} discarded{:.3e} support {}",
-            route.original.t_in_cone,
-            route.original.gates_in_cone,
-            original.peak_terms,
-            original.total_discarded,
-            route.rerouted.t_in_cone,
-            route.rerouted.gates_in_cone,
-            rerouted.peak_terms,
-            rerouted.total_discarded,
-            support_label(&route.rerouted_support)
-        );
-        group.bench_function(
-            BenchmarkId::new("reroute_original_light_cone_spd", name),
-            |b| {
-                b.iter(|| run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap())
-            },
-        );
-        group.bench_function(
-            BenchmarkId::new("reroute_rerouted_light_cone_spd", name),
-            |b| {
-                b.iter(|| run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap())
-            },
+        bench_reroute_case(
+            &mut group,
+            name,
+            circuit,
+            &[0],
+            &[vec![0, 3]],
+            (
+                None,
+                "reroute_original_light_cone_spd",
+                "reroute_rerouted_light_cone_spd",
+            ),
         );
     }
 
-    for (name, circuit, observable, stabilizers) in [
-        (
-            "strip_localized",
-            surface_strip_t_circuit(5, 3, 12, &[0]),
-            strip_support(5, 3, 0),
-            strip_swap_stabilizers(5, 3, 0),
-        ),
+    let strip_obs = strip_support(5, 3, 0);
+    let strip_stabs = strip_swap_stabilizers(5, 3, 0);
+    for (name, circuit) in [
+        ("strip_localized", surface_strip_t_circuit(5, 3, 12, &[0])),
         (
             "strip_uniform_noop",
             surface_strip_t_circuit(5, 3, 8, &[0, 1, 2]),
-            strip_support(5, 3, 0),
-            strip_swap_stabilizers(5, 3, 0),
         ),
     ] {
-        let route = min_cone_z_representative(&circuit, &observable, &stabilizers).unwrap();
-        let original_terms = z_terms(&route.original_support);
-        let rerouted_terms = z_terms(&route.rerouted_support);
-        let original = run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap();
-        let rerouted = run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap();
-        assert!((original.mean - rerouted.mean).abs() < 1e-10);
-        eprintln!(
-            "qec_internal_sweeps {name}: orig tc{} gc{} k{} discarded{:.3e} reroute tc{} gc{} k{} discarded{:.3e} support {}",
-            route.original.t_in_cone,
-            route.original.gates_in_cone,
-            original.peak_terms,
-            original.total_discarded,
-            route.rerouted.t_in_cone,
-            route.rerouted.gates_in_cone,
-            rerouted.peak_terms,
-            rerouted.total_discarded,
-            support_label(&route.rerouted_support)
+        bench_reroute_case(
+            &mut group,
+            name,
+            circuit,
+            &strip_obs,
+            &strip_stabs,
+            (None, "strip_original_lc_spd", "strip_rerouted_lc_spd"),
         );
-        group.bench_function(BenchmarkId::new("strip_original_lc_spd", name), |b| {
-            b.iter(|| run_spd_observable_light_cone(&circuit, &original_terms, 0.0, 0).unwrap())
-        });
-        group.bench_function(BenchmarkId::new("strip_rerouted_lc_spd", name), |b| {
-            b.iter(|| run_spd_observable_light_cone(&circuit, &rerouted_terms, 0.0, 0).unwrap())
-        });
     }
 
-    bench_reroute_coset_case(
-        &mut group,
-        "coset_localized_multihop",
-        surface_strip_t_circuit(5, 4, 10, &[0, 1]),
-        strip_support(5, 4, 0),
-        strip_chain_stabilizers(5, 4),
+    let coset_obs = strip_support(5, 4, 0);
+    let coset_stabs = strip_chain_stabilizers(5, 4);
+    let coset_prefixes = (
+        Some("reroute_coset_unrestricted_spd"),
+        "reroute_coset_original_lc_spd",
+        "reroute_coset_rerouted_lc_spd",
     );
-    bench_reroute_coset_case(
-        &mut group,
-        "coset_patchy_threehop",
-        surface_site_t_circuit(5, 4, 10, &coset_patchy_sites(5)),
-        strip_support(5, 4, 0),
-        strip_chain_stabilizers(5, 4),
-    );
-    bench_reroute_coset_case(
-        &mut group,
-        "coset_uniform_noop",
-        surface_strip_t_circuit(5, 4, 6, &[0, 1, 2, 3]),
-        strip_support(5, 4, 0),
-        strip_chain_stabilizers(5, 4),
-    );
-    bench_reroute_coset_case(
-        &mut group,
-        "coset_residual",
-        surface_site_t_circuit(5, 4, 10, &coset_residual_sites(5)),
-        strip_support(5, 4, 0),
-        strip_chain_stabilizers(5, 4),
-    );
+    for (name, circuit) in [
+        (
+            "coset_localized_multihop",
+            surface_strip_t_circuit(5, 4, 10, &[0, 1]),
+        ),
+        (
+            "coset_patchy_threehop",
+            surface_site_t_circuit(5, 4, 10, &coset_patchy_sites(5)),
+        ),
+        (
+            "coset_uniform_noop",
+            surface_strip_t_circuit(5, 4, 6, &[0, 1, 2, 3]),
+        ),
+        (
+            "coset_residual",
+            surface_site_t_circuit(5, 4, 10, &coset_residual_sites(5)),
+        ),
+    ] {
+        bench_reroute_case(
+            &mut group,
+            name,
+            circuit,
+            &coset_obs,
+            &coset_stabs,
+            coset_prefixes,
+        );
+    }
     bench_reroute_branch_preserving_case(&mut group, 3, 3);
 
     for (name, circuit, cut) in [
@@ -948,15 +857,6 @@ fn bench_qec_internal_sweeps(c: &mut Criterion) {
     group.finish();
 }
 
-#[cfg(not(feature = "bench-internal"))]
-criterion_group! {
-    name = qec_t_strategy_benches;
-    config = common::criterion_config();
-    targets = bench_qec_t_strategies, bench_qec_t_scaling, bench_spd_light_cone,
-        bench_pauli_engine_qaoa, bench_spd_truncation
-}
-
-#[cfg(feature = "bench-internal")]
 criterion_group! {
     name = qec_t_strategy_benches;
     config = common::criterion_config();

@@ -14,7 +14,7 @@ mod common;
 use common::{
     PAULI_PATH_EPSILON, PAULI_PATH_MAX_TERMS, PAULI_PATH_NOISE, SEED, mid_measured_chain,
     non_clifford_noise_circuit, run_shots_with, run_shots_with_noise, run_with,
-    with_terminal_measurements,
+    two_local_z_observables, with_terminal_measurements, zz_chain_observables,
 };
 
 fn measured_clifford(n: usize) -> Circuit {
@@ -27,21 +27,17 @@ fn depolarized(circuit: Circuit, p: f64) -> (Circuit, NoiseModel) {
 }
 
 fn zz_chain(n: usize) -> (Circuit, Vec<Vec<PauliTerm>>) {
-    let observables = (0..n - 1)
-        .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
-        .collect();
-    (circuits::hardware_efficient_ansatz(n, 2, SEED), observables)
+    (
+        circuits::hardware_efficient_ansatz(n, 2, SEED),
+        zz_chain_observables(n),
+    )
 }
 
 fn brickwork_pairs(n: usize) -> (Circuit, Vec<Vec<PauliTerm>>) {
-    let observables = (0..8)
-        .map(|k| {
-            let a = (k * n / 8) % n;
-            let b = (a + n / 3 + 1) % n;
-            vec![PauliTerm::z(a), PauliTerm::z(b)]
-        })
-        .collect();
-    (circuits::brickwork_circuit(n, 4, SEED), observables)
+    (
+        circuits::brickwork_circuit(n, 4, SEED),
+        two_local_z_observables(n),
+    )
 }
 
 #[library_benchmark]

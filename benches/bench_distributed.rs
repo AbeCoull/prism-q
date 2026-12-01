@@ -8,7 +8,9 @@
 
 #![cfg(all(feature = "distributed", feature = "bench-internal"))]
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main, measurement::WallTime,
+};
 use num_complex::Complex64;
 use prism_q::DistributedStatevectorBackend;
 use prism_q::backend::Backend;
@@ -23,24 +25,51 @@ use rand_chacha::ChaCha8Rng;
 mod common;
 use common::{SEED, configure_group, is_fast};
 
-fn steady_sizes() -> &'static [usize] {
-    if is_fast() { &[12] } else { &[16, 20] }
+fn sizes(fast: &'static [usize], full: &'static [usize]) -> &'static [usize] {
+    if is_fast() { fast } else { full }
 }
 
-fn direct_sizes() -> &'static [usize] {
-    if is_fast() { &[14] } else { &[18, 20] }
+fn bench_direct_ranks(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    circuit: &Circuit,
+    ranks: usize,
+    relabel: bool,
+) {
+    group.bench_with_input(id, circuit, |b, circ| {
+        b.iter(|| {
+            let amplitudes = run_ranks(ranks, |ctx| {
+                let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
+                backend.set_relabel(relabel);
+                backend
+                    .init(circ.num_qubits, circ.num_classical_bits)
+                    .unwrap();
+                backend.apply_instructions(&circ.instructions).unwrap();
+                backend.exchange_amplitudes()
+            });
+            std::hint::black_box(amplitudes);
+        });
+    });
 }
 
-fn sample_sizes() -> &'static [usize] {
-    if is_fast() { &[12] } else { &[20] }
-}
-
-fn wall_sizes() -> &'static [usize] {
-    if is_fast() { &[16] } else { &[20, 22] }
-}
-
-fn noisy_sizes() -> &'static [usize] {
-    if is_fast() { &[12] } else { &[16] }
+fn bench_direct_sweep(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    ns: &[usize],
+    ranks: usize,
+    mut build: impl FnMut(usize) -> Circuit,
+) {
+    configure_group(&mut group);
+    for &n in ns {
+        let circuit = build(n);
+        bench_direct_ranks(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            &circuit,
+            ranks,
+            false,
+        );
+    }
+    group.finish();
 }
 
 /// `layers` rounds of a seeded Rx or Ry on every qubit followed by a nearest
@@ -72,7 +101,7 @@ fn bench_steady_state_batched(c: &mut Criterion) {
     let mut group = c.benchmark_group("distributed/steady_state_batched");
     configure_group(&mut group);
 
-    for &n in steady_sizes() {
+    for &n in sizes(&[12], &[16, 20]) {
         let fused = fuse_circuit(&circuits::qaoa_circuit(n, 3, SEED), true).into_owned();
         let mut prefix = Circuit::new(n, 0);
         prefix.add_gate(Gate::Swap, &[0, n - 1]);
@@ -97,73 +126,44 @@ fn bench_steady_state_batched(c: &mut Criterion) {
 
 /// Boundary SWAPs in direct-exchange mode: the half-slice pack path.
 fn bench_boundary_swap_direct(c: &mut Criterion) {
-    let mut group = c.benchmark_group("distributed/boundary_swap_direct");
-    configure_group(&mut group);
-
-    for &n in direct_sizes() {
-        let mut circuit = Circuit::new(n, 0);
-        circuit.add_gate(Gate::X, &[0]);
-        for _ in 0..8 {
-            circuit.add_gate(Gate::Swap, &[0, n - 1]);
-        }
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                let amplitudes = run_ranks(2, |ctx| {
-                    let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
-                    backend.set_relabel(false);
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    backend.exchange_amplitudes()
-                });
-                std::hint::black_box(amplitudes);
-            });
-        });
-    }
-
-    group.finish();
+    bench_direct_sweep(
+        c.benchmark_group("distributed/boundary_swap_direct"),
+        sizes(&[14], &[18, 20]),
+        2,
+        |n| {
+            let mut circuit = Circuit::new(n, 0);
+            circuit.add_gate(Gate::X, &[0]);
+            for _ in 0..8 {
+                circuit.add_gate(Gate::Swap, &[0, n - 1]);
+            }
+            circuit
+        },
+    );
 }
 
 /// A wall of non-diagonal one qubit gates on the global qubit in
 /// direct-exchange mode: every gate exchanges the full slice and combines the
 /// received half with its own.
 fn bench_global_1q_wall(c: &mut Criterion) {
-    let mut group = c.benchmark_group("distributed/global_1q_wall");
-    configure_group(&mut group);
-
-    for &n in direct_sizes() {
-        let top = n - 1;
-        let mut circuit = Circuit::new(n, 0);
-        for _ in 0..8 {
-            circuit.add_gate(Gate::H, &[top]);
-            circuit.add_gate(Gate::Rx(0.3), &[top]);
-        }
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                let amplitudes = run_ranks(2, |ctx| {
-                    let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
-                    backend.set_relabel(false);
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    backend.exchange_amplitudes()
-                });
-                std::hint::black_box(amplitudes);
-            });
-        });
-    }
-
-    group.finish();
+    bench_direct_sweep(
+        c.benchmark_group("distributed/global_1q_wall"),
+        sizes(&[14], &[18, 20]),
+        2,
+        |n| {
+            let top = n - 1;
+            let mut circuit = Circuit::new(n, 0);
+            for _ in 0..8 {
+                circuit.add_gate(Gate::H, &[top]);
+                circuit.add_gate(Gate::Rx(0.3), &[top]);
+            }
+            circuit
+        },
+    );
 }
 
 /// Controlled gates and a Multi2q star onto one global qubit in
 /// direct-exchange mode: the sublattice pack and shared-run exchange paths.
 fn bench_controlled_star_direct(c: &mut Criterion) {
-    let mut group = c.benchmark_group("distributed/controlled_star_direct");
-    configure_group(&mut group);
-
     let c64 = |re: f64| Complex64::new(re, 0.0);
     let z = c64(0.0);
     let x_mat = [[z, c64(1.0)], [c64(1.0), z]];
@@ -183,49 +183,36 @@ fn bench_controlled_star_direct(c: &mut Criterion) {
         ]
     };
 
-    for &n in direct_sizes() {
-        let top = n - 1;
-        let mut circuit = Circuit::new(n, 0);
-        for q in 0..3 {
-            circuit.add_gate(Gate::H, &[q]);
-        }
-        circuit.add_gate(Gate::Cx, &[0, top]);
-        circuit.add_gate(Gate::mcu(x_mat, 2), &[0, 1, top]);
-        let gates = vec![
-            (0, top, cx_mat),
-            (1, top, cry_mat(0.3)),
-            (2, top, cry_mat(0.8)),
-        ];
-        circuit.add_gate(
-            Gate::Multi2q(Box::new(Multi2qData::new(gates))),
-            &[0, 1, 2, top],
-        );
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                let amplitudes = run_ranks(2, |ctx| {
-                    let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
-                    backend.set_relabel(false);
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    backend.exchange_amplitudes()
-                });
-                std::hint::black_box(amplitudes);
-            });
-        });
-    }
-
-    group.finish();
+    bench_direct_sweep(
+        c.benchmark_group("distributed/controlled_star_direct"),
+        sizes(&[14], &[18, 20]),
+        2,
+        |n| {
+            let top = n - 1;
+            let mut circuit = Circuit::new(n, 0);
+            for q in 0..3 {
+                circuit.add_gate(Gate::H, &[q]);
+            }
+            circuit.add_gate(Gate::Cx, &[0, top]);
+            circuit.add_gate(Gate::mcu(x_mat, 2), &[0, 1, top]);
+            let gates = vec![
+                (0, top, cx_mat),
+                (1, top, cry_mat(0.3)),
+                (2, top, cry_mat(0.8)),
+            ];
+            circuit.add_gate(
+                Gate::Multi2q(Box::new(Multi2qData::new(gates))),
+                &[0, 1, 2, top],
+            );
+            circuit
+        },
+    );
 }
 
 /// A wall of dense Fused2q gates on both rank bits at four ranks in
 /// direct-exchange mode: the two step butterfly exchange for a two qubit gate
 /// over two global qubits.
 fn bench_fused_2q_two_global(c: &mut Criterion) {
-    let mut group = c.benchmark_group("distributed/fused_2q_two_global");
-    configure_group(&mut group);
-
     let ry = |theta: f64| {
         let (sin, cos) = (theta / 2.0).sin_cos();
         [
@@ -240,37 +227,26 @@ fn bench_fused_2q_two_global(c: &mut Criterion) {
             [Complex64::new(0.0, -sin), Complex64::new(cos, 0.0)],
         ]
     };
-    // Kronecker product of two rotations: every entry of the 4x4 is nonzero.
     let (a, b) = (ry(0.3), rx(0.7));
     let mut mat = [[Complex64::new(0.0, 0.0); 4]; 4];
     for (r, row) in mat.iter_mut().enumerate() {
-        for (c, entry) in row.iter_mut().enumerate() {
-            *entry = a[r >> 1][c >> 1] * b[r & 1][c & 1];
+        for (col, entry) in row.iter_mut().enumerate() {
+            *entry = a[r >> 1][col >> 1] * b[r & 1][col & 1];
         }
     }
 
-    for &n in direct_sizes() {
-        let mut circuit = Circuit::new(n, 0);
-        for _ in 0..8 {
-            circuit.add_gate(Gate::Fused2q(Box::new(mat)), &[n - 2, n - 1]);
-        }
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                let amplitudes = run_ranks(4, |ctx| {
-                    let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
-                    backend.set_relabel(false);
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    backend.exchange_amplitudes()
-                });
-                std::hint::black_box(amplitudes);
-            });
-        });
-    }
-
-    group.finish();
+    bench_direct_sweep(
+        c.benchmark_group("distributed/fused_2q_two_global"),
+        sizes(&[14], &[18, 20]),
+        4,
+        |n| {
+            let mut circuit = Circuit::new(n, 0);
+            for _ in 0..8 {
+                circuit.add_gate(Gate::Fused2q(Box::new(mat)), &[n - 2, n - 1]);
+            }
+            circuit
+        },
+    );
 }
 
 /// Terminal shot sampling of a uniform state at two and four ranks: the
@@ -281,7 +257,7 @@ fn bench_sample_indices(c: &mut Criterion) {
     configure_group(&mut group);
 
     const SHOTS: usize = 4096;
-    for &n in sample_sizes() {
+    for &n in sizes(&[12], &[20]) {
         let mut circuit = Circuit::new(n, 0);
         for q in 0..n {
             circuit.add_gate(Gate::H, &[q]);
@@ -315,24 +291,11 @@ fn bench_cyclic_wall(c: &mut Criterion) {
     let mut group = c.benchmark_group("distributed/cyclic_wall");
     configure_group(&mut group);
 
-    for &n in wall_sizes() {
+    for &n in sizes(&[16], &[20, 22]) {
         let circuit = cyclic_wall(n, 3, SEED);
         for ranks in [2usize, 4] {
             let id = BenchmarkId::new(format!("ranks{ranks}"), n);
-            group.bench_with_input(id, &circuit, |b, circ| {
-                b.iter(|| {
-                    let amplitudes = run_ranks(ranks, |ctx| {
-                        let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
-                        backend.set_relabel(true);
-                        backend
-                            .init(circ.num_qubits, circ.num_classical_bits)
-                            .unwrap();
-                        backend.apply_instructions(&circ.instructions).unwrap();
-                        backend.exchange_amplitudes()
-                    });
-                    std::hint::black_box(amplitudes);
-                });
-            });
+            bench_direct_ranks(&mut group, id, &circuit, ranks, true);
         }
     }
 
@@ -362,12 +325,7 @@ fn per_target_noise(circuit: &Circuit, channel: &NoiseChannel) -> NoiseModel {
 }
 
 /// Lockstep noisy trajectories of a measured two-layer cyclic wall at two and
-/// four ranks: shots run one at a time on every rank, on one sharded state each
-/// shot re-initializes. Depolarizing events read no state, damping gathers one
-/// scalar per rank per event, and the custom Kraus channel reads the qubit's reduced
-/// density matrix, with a partner exchange when the qubit sits on a rank bit. The
-/// `noiseless` rows run the same wall once without a model and sample it, the floor
-/// the per-shot trajectories are measured against.
+/// four ranks against the noiseless floor.
 fn bench_noisy_shots(c: &mut Criterion) {
     let mut group = c.benchmark_group("distributed/noisy_shots");
     configure_group(&mut group);
@@ -377,52 +335,37 @@ fn bench_noisy_shots(c: &mut Criterion) {
     let gamma = 0.01_f64;
     let keep = (1.0 - gamma).sqrt();
     let (diag, off, s) = (0.5 * (1.0 + keep), 0.5 * (1.0 - keep), 0.5 * gamma.sqrt());
-    let channels = [
-        ("depolarizing", NoiseChannel::Depolarizing { p: 0.01 }),
-        ("damping", NoiseChannel::AmplitudeDamping { gamma }),
+    let channels: [(&str, Option<NoiseChannel>); 4] = [
+        ("noiseless", None),
+        ("depolarizing", Some(NoiseChannel::Depolarizing { p: 0.01 })),
+        ("damping", Some(NoiseChannel::AmplitudeDamping { gamma })),
         (
             "kraus_1q",
-            NoiseChannel::Custom {
+            Some(NoiseChannel::Custom {
                 kraus: vec![
                     [[real(diag), real(off)], [real(off), real(diag)]],
                     [[real(s), real(-s)], [real(s), real(-s)]],
                 ],
-            },
+            }),
         ),
     ];
 
-    for &n in noisy_sizes() {
+    for &n in sizes(&[12], &[16]) {
         let mut circuit = Circuit::new(n, n);
         circuit.instructions = cyclic_wall(n, 2, SEED).instructions;
         circuit.measure_all();
-        for ranks in [2usize, 4] {
-            let id = BenchmarkId::new(format!("noiseless/{n}"), format!("{ranks}ranks"));
-            group.bench_with_input(id, &circuit, |b, circ| {
-                b.iter(|| {
-                    let shots = run_ranks(ranks, |ctx| {
-                        simulate(circ)
-                            .distributed(ctx)
-                            .seed(SEED)
-                            .shots(SHOTS)
-                            .unwrap()
-                    });
-                    std::hint::black_box(shots);
-                });
-            });
-        }
         for (name, channel) in &channels {
-            let noise = per_target_noise(&circuit, channel);
+            let noise = channel.as_ref().map(|ch| per_target_noise(&circuit, ch));
             for ranks in [2usize, 4] {
                 let id = BenchmarkId::new(format!("{name}/{n}"), format!("{ranks}ranks"));
                 group.bench_with_input(id, &circuit, |b, circ| {
                     b.iter(|| {
                         let shots = run_ranks(ranks, |ctx| {
-                            simulate(circ)
-                                .distributed(ctx)
-                                .noise(&noise)
-                                .seed(SEED)
-                                .shots(SHOTS)
-                                .unwrap()
+                            let mut builder = simulate(circ).distributed(ctx).seed(SEED);
+                            if let Some(model) = noise.as_ref() {
+                                builder = builder.noise(model);
+                            }
+                            builder.shots(SHOTS).unwrap()
                         });
                         std::hint::black_box(shots);
                     });
@@ -439,12 +382,12 @@ criterion_group! {
     config = common::criterion_config();
     targets =
         bench_steady_state_batched,
-    bench_boundary_swap_direct,
-    bench_global_1q_wall,
-    bench_controlled_star_direct,
-    bench_fused_2q_two_global,
-    bench_sample_indices,
-    bench_cyclic_wall,
-    bench_noisy_shots
+        bench_boundary_swap_direct,
+        bench_global_1q_wall,
+        bench_controlled_star_direct,
+        bench_fused_2q_two_global,
+        bench_sample_indices,
+        bench_cyclic_wall,
+        bench_noisy_shots
 }
 criterion_main!(benches);

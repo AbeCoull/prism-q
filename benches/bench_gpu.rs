@@ -1,20 +1,8 @@
 //! GPU benchmarks for the statevector, stabilizer, and density-matrix GPU paths.
 //!
-//! Measures the end-to-end dispatch path (fusion plus independent-subsystem
-//! decomposition plus crossover plus kernel execution) against the same set
-//! of circuit builders the CPU `circuits` bench uses. Covers qubit counts
-//! both below and above `GPU_MIN_QUBITS_DEFAULT` so the crossover branch
-//! gets coverage alongside the GPU-dispatched branch.
-//!
 //! Skipped (group prints a message and returns) when no usable GPU is
 //! available, so CI on CPU-only runners stays green. Runs with
 //! `cargo bench --bench bench_gpu --features "parallel gpu"`.
-//!
-//! The benchmark file reuses one shared `Arc<GpuContext>`, so NVRTC compile
-//! and module-load cost are paid once per process. The dispatched groups
-//! time end-to-end simulation, including per-run state allocation. The
-//! direct-kernel group excludes backend init and scratch-buffer growth from
-//! the timed region so it better tracks kernel and launcher cost.
 
 #![cfg(feature = "gpu")]
 
@@ -23,7 +11,10 @@ use std::hint::black_box;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkGroup, BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main,
+    measurement::WallTime,
+};
 use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
@@ -36,14 +27,16 @@ use prism_q::circuits;
 use prism_q::gates::Gate;
 use prism_q::gpu::GpuContext;
 use prism_q::{
-    BackendKind, NoiseChannel, NoiseEvent, NoiseModel, Parameters, PauliObservable, PauliTerm,
-    StabilizerBackend, StatevectorBackend, sim,
+    BackendKind, CompiledSampler, NoiseChannel, NoiseEvent, NoiseModel, Parameters,
+    PauliObservable, PauliTerm, StabilizerBackend, StatevectorBackend, sim,
 };
 
 mod common;
 use common::{
-    SEED, amplitude_damping_kraus, configure_group, correlated_zz_kraus, h_conjugated_zz_kraus,
-    heisenberg_hamiltonian, is_fast, ising_hamiltonian, run_shots_with, run_with,
+    SEED, amplitude_damping_kraus, bench_expectation, bench_marginals, bench_noisy_shots,
+    bench_run, bench_run_sweep, bench_shots, configure_group, correlated_zz_kraus,
+    h_conjugated_zz_kraus, heisenberg_hamiltonian, is_fast, ising_hamiltonian, mid_measure_circuit,
+    run_with, with_terminal_measurements, z_chain_hamiltonian,
 };
 
 fn shared_ctx() -> Option<Arc<GpuContext>> {
@@ -66,116 +59,57 @@ fn gpu_kind(ctx: &Arc<GpuContext>) -> BackendKind {
 
 fn sweep_sizes() -> &'static [usize] {
     if is_fast() {
-        // Quick: one below crossover, one above. Keeps the fast-mode smoke run short.
         &[10, 16]
     } else {
-        // 10 exercises the CPU-fallback branch, 14 is at threshold, 16/18/20/22 are
-        // the GPU-dispatched regime. 22 is the largest comfortably within 1 GB of VRAM
-        // at `Complex64` amplitudes.
         &[10, 14, 16, 18, 20, 22]
     }
 }
 
-fn bench_gpu_random(c: &mut Criterion) {
+fn bench_gpu_sv_sweeps(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/random_d10");
-    configure_group(&mut group);
     let kind = gpu_kind(&ctx);
+    let sizes = sweep_sizes();
 
-    for &n in sweep_sizes() {
-        let circuit = circuits::random_circuit(n, 10, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
+    bench_run_sweep(
+        c.benchmark_group("gpu/random_d10"),
+        sizes,
+        kind.clone(),
+        42,
+        |n| circuits::random_circuit(n, 10, SEED),
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu/qft_textbook"),
+        sizes,
+        kind.clone(),
+        42,
+        circuits::qft_circuit,
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu/hea_l5"),
+        sizes,
+        kind.clone(),
+        42,
+        |n| circuits::hardware_efficient_ansatz(n, 5, SEED),
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu/qaoa_l3"),
+        sizes,
+        kind.clone(),
+        42,
+        |n| circuits::qaoa_circuit(n, 3, SEED),
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu/bell_pairs"),
+        &[8, 16, 32],
+        kind.clone(),
+        42,
+        |n| circuits::independent_bell_pairs(n / 2),
+    );
+    bench_run_sweep(c.benchmark_group("gpu/mid_measure"), sizes, kind, 42, |n| {
+        mid_measure_circuit(n, 4)
+    });
 }
 
-fn bench_gpu_qft(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/qft_textbook");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
-    for &n in sweep_sizes() {
-        let circuit = circuits::qft_circuit(n);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
-}
-
-fn bench_gpu_hea(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/hea_l5");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
-    for &n in sweep_sizes() {
-        let circuit = circuits::hardware_efficient_ansatz(n, 5, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
-}
-
-fn bench_gpu_qaoa(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/qaoa_l3");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
-    for &n in sweep_sizes() {
-        let circuit = circuits::qaoa_circuit(n, 3, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
-}
-
-/// Independent Bell pairs at 16 qubits. Exercises the decomposition-aware
-/// dispatch path: eight independent 2q sub-blocks, each below the crossover
-/// and each routed to CPU through `run_decomposed`. Protects against future
-/// regressions in the decomposition recursion.
-fn bench_gpu_decomposed(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/bell_pairs");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
-    for &n_pairs in &[4usize, 8, 16] {
-        let circuit = circuits::independent_bell_pairs(n_pairs);
-        let n = circuit.num_qubits;
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
-}
-
-/// Direct-kernel path via `StatevectorBackend::new(seed).with_gpu(ctx)`.
-/// Bypasses `simulate(...).run()`, so fusion, decomposition, and crossover do not
-/// run. Excludes backend init and first-use scratch allocation from the timed
-/// region so it tracks kernel and launcher cost more directly than the
-/// dispatched groups above.
 fn bench_gpu_direct_kernel(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/direct/random_d10");
@@ -205,58 +139,7 @@ fn bench_gpu_direct_kernel(c: &mut Criterion) {
     group.finish();
 }
 
-/// GHZ-seeded circuit with mid-circuit measure + reset cycles. Exercises
-/// `measure_prob_one` and `apply_measure_gpu` repeatedly inside a single
-/// simulation. Future measurement-path reductions in `measure_prob_one`
-/// should show up here; the dispatched groups above only hit the
-/// measurement path once via `probabilities` at the end.
-fn mid_measure_circuit(n_qubits: usize, rounds: usize) -> Circuit {
-    let mut circuit = Circuit::new(n_qubits, n_qubits);
-    for q in 0..n_qubits {
-        circuit.add_gate(Gate::H, &[q]);
-    }
-    for q in 0..n_qubits.saturating_sub(1) {
-        circuit.add_gate(Gate::Cx, &[q, q + 1]);
-    }
-    for round in 0..rounds {
-        let parity = round % 2;
-        for q in (parity..n_qubits).step_by(2) {
-            circuit.add_measure(q, q);
-            circuit.add_reset(q);
-            circuit.add_gate(Gate::H, &[q]);
-            if q + 1 < n_qubits {
-                circuit.add_gate(Gate::Cx, &[q, q + 1]);
-            }
-        }
-    }
-    circuit
-}
-
-fn bench_gpu_measurement(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/mid_measure");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
-    for &n in sweep_sizes() {
-        let circuit = mid_measure_circuit(n, 4);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-
-    group.finish();
-}
-
 // ---- Device throughput ----
-//
-// `gpu/throughput` times one resident state per row: the circuit is expanded and fused
-// for the device backend once, outside the timer, and each iteration applies the fused
-// stream and waits for the stream, with no readback. `gpu/floor` times one launch on
-// the top qubit or pair at the same widths, the unit a circuit row divides by to read
-// as sweep equivalents. Widths that do not fit free VRAM are skipped.
 
 fn throughput_sizes() -> &'static [usize] {
     if is_fast() {
@@ -268,8 +151,6 @@ fn throughput_sizes() -> &'static [usize] {
 
 const THROUGHPUT_CIRCUITS: [&str; 5] = ["qft", "hea_l5", "qv", "random_d10", "diag_mixed_l6"];
 
-/// The circuit rows of `gpu/throughput`; `tools/gpu_pass_census.rs` counts the same
-/// set.
 fn throughput_circuit(name: &str, n: usize) -> Circuit {
     match name {
         "qft" => circuits::qft_circuit(n),
@@ -281,7 +162,6 @@ fn throughput_circuit(name: &str, n: usize) -> Circuit {
     }
 }
 
-/// The expansion and fusion `simulate` applies before handing `circuit` to `backend`.
 fn fuse_for(backend: &StatevectorBackend, circuit: &Circuit) -> Circuit {
     let blocks = if backend.supports_qft_block() {
         recognize_qft_blocks(circuit)
@@ -302,11 +182,7 @@ fn fuse_for(backend: &StatevectorBackend, circuit: &Circuit) -> Circuit {
     .into_owned()
 }
 
-/// Ten flat samples from 26 qubits, where one iteration runs to tens of milliseconds.
-fn configure_width(
-    group: &mut criterion::BenchmarkGroup<criterion::measurement::WallTime>,
-    n: usize,
-) {
+fn configure_width(group: &mut BenchmarkGroup<'_, WallTime>, n: usize) {
     if n >= 26 {
         group.sample_size(10);
         group.sampling_mode(SamplingMode::Flat);
@@ -397,11 +273,6 @@ fn bench_gpu_floor(c: &mut Criterion) {
     group.finish();
 }
 
-// `gpu/readout` times reading results back to the host above the 22 qubit ceiling of
-// the dispatched sweeps. `probabilities` and `export` read one resident state per row
-// and free the returned vector inside the timer; `e2e_qft` runs a QFT through `run()`,
-// where allocation, setup and the probability readback outweigh the gates.
-
 fn bench_gpu_readout(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/readout");
@@ -451,11 +322,6 @@ fn bench_gpu_readout(c: &mut Criterion) {
 
     group.finish();
 }
-
-// `gpu/sample` times terminal shots and counts on the device statevector through the
-// public builder: allocation, one HEA layer, the probability readback and the host walk.
-// `counts_partial` measures 10 qubits spread across the register into 10 bits, and
-// `counts/14_1m` draws a million shots from a narrow register.
 
 fn sampled_hea(n: usize, measured: &[usize]) -> Circuit {
     let mut circuit = Circuit::new(n, measured.len());
@@ -554,9 +420,6 @@ fn bench_gpu_sample(c: &mut Criterion) {
 // Noisy trajectory (general noise on the GPU statevector)
 // ============================================================================
 
-/// Custom Kraus amplitude damping after every gate. `Custom` keeps the
-/// channel on the general trajectory route, where branch probabilities
-/// come from `reduced_density_matrix_1q` per event.
 fn custom_kraus_noise(circuit: &Circuit) -> NoiseModel {
     let kraus = amplitude_damping_kraus(0.05);
     let after_gate = circuit
@@ -578,18 +441,10 @@ fn custom_kraus_noise(circuit: &Circuit) -> NoiseModel {
     }
 }
 
-fn measured_random_circuit(n: usize) -> Circuit {
-    let mut circuit = circuits::random_circuit(n, 10, SEED);
-    circuit.measure_all();
-    circuit
-}
-
 fn noisy_sweep_sizes() -> &'static [usize] {
     if is_fast() { &[16] } else { &[14, 16, 20] }
 }
 
-/// Four rounds of a depth 3 random block, each closed by measuring every other qubit
-/// and an `X` conditioned on one of those outcomes, then a final `measure_all`.
 fn mid_measured_random_circuit(n: usize) -> Circuit {
     let mut circuit = Circuit::new(n, 2 * n);
     for round in 0..4 {
@@ -611,73 +466,47 @@ fn mid_measured_random_circuit(n: usize) -> Circuit {
 
 const NOISY_SHOTS: usize = 2;
 
-fn run_shots_with_noise(
-    kind: BackendKind,
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    num_shots: usize,
-    seed: u64,
-) -> prism_q::Result<prism_q::ShotsResult> {
-    sim::simulate(circuit)
-        .backend(kind)
-        .noise(noise)
-        .seed(seed)
-        .shots(num_shots)
-}
-
-fn bench_gpu_noisy_kraus(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/noisy_kraus_d10");
+fn bench_noisy_kraus_sweep(mut group: BenchmarkGroup<'_, WallTime>, kind: BackendKind) {
     configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
     for &n in noisy_sweep_sizes() {
-        let circuit = measured_random_circuit(n);
+        let circuit = with_terminal_measurements(circuits::random_circuit(n, 10, SEED));
         let noise = custom_kraus_noise(&circuit);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_shots_with_noise(kind.clone(), circ, &noise, NOISY_SHOTS, 42).unwrap();
-            });
-        });
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            kind.clone(),
+            &circuit,
+            &noise,
+            NOISY_SHOTS,
+            42,
+        );
     }
-
     group.finish();
 }
 
-fn bench_gpu_noisy_kraus_mid_measure(c: &mut Criterion) {
+fn bench_noisy_kraus_groups(c: &mut Criterion) {
+    bench_noisy_kraus_sweep(
+        c.benchmark_group("gpu_noisy_cpu/kraus_d10"),
+        BackendKind::Statevector,
+    );
     let Some(ctx) = shared_ctx() else { return };
+    let kind = gpu_kind(&ctx);
+    bench_noisy_kraus_sweep(c.benchmark_group("gpu/noisy_kraus_d10"), kind.clone());
+
     let mut group = c.benchmark_group("gpu/noisy_kraus_mid_measure");
     configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-
     let n = if is_fast() { 16 } else { 20 };
     let circuit = mid_measured_random_circuit(n);
     let noise = custom_kraus_noise(&circuit);
-    group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-        b.iter(|| {
-            run_shots_with_noise(kind.clone(), circ, &noise, NOISY_SHOTS, 42).unwrap();
-        });
-    });
-
-    group.finish();
-}
-
-/// CPU statevector sibling of `gpu/noisy_kraus_d10` for crossover context.
-fn bench_cpu_noisy_kraus(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gpu_noisy_cpu/kraus_d10");
-    configure_group(&mut group);
-
-    for &n in noisy_sweep_sizes() {
-        let circuit = measured_random_circuit(n);
-        let noise = custom_kraus_noise(&circuit);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_shots_with_noise(BackendKind::Statevector, circ, &noise, NOISY_SHOTS, 42)
-                    .unwrap();
-            });
-        });
-    }
-
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::from_parameter(n),
+        kind,
+        &circuit,
+        &noise,
+        NOISY_SHOTS,
+        42,
+    );
     group.finish();
 }
 
@@ -687,18 +516,24 @@ fn bench_cpu_noisy_kraus(c: &mut Criterion) {
 
 fn stab_sweep_sizes() -> &'static [usize] {
     if is_fast() {
-        // One below threshold, one above, to show crossover flipping.
         &[256, 1024]
     } else if std::env::var("PRISM_STAB_HIGH_N").is_ok() {
-        // Temporary sweep for crossover exploration at very large tableaus.
-        // CPU tableau exceeds L3 by ~10x at n=10000 and ~80x at n=20000, so
-        // this is where any bandwidth-bound GPU advantage would surface.
         &[10000, 20000, 30000, 50000]
     } else {
-        // Covers the crossover zone (~256-1024) plus the at-scale regimes
-        // where GPU rowmul should clearly dominate.
         &[100, 500, 1000, 2000, 5000]
     }
+}
+
+fn ghz_measure_sizes() -> &'static [usize] {
+    if is_fast() {
+        &[512]
+    } else {
+        &[200, 1000, 2000, 10000]
+    }
+}
+
+fn scrambled_measure_sizes() -> &'static [usize] {
+    if is_fast() { &[2000] } else { &[2000, 4000] }
 }
 
 fn stabilizer_dispatch_enabled(group: &str, max_qubits: usize) -> bool {
@@ -713,8 +548,6 @@ fn stabilizer_dispatch_enabled(group: &str, max_qubits: usize) -> bool {
     false
 }
 
-/// The GPU BTS shot floor when these rows were named, fixed so that moving
-/// `BTS_MIN_SHOTS_DEFAULT` or setting `PRISM_GPU_BTS_MIN_SHOTS` leaves the row ids alone.
 const BTS_FLOOR_SHOTS: usize = 131_072;
 
 fn bts_gpu_shot_sizes() -> Vec<usize> {
@@ -725,68 +558,21 @@ fn bts_gpu_shot_sizes() -> Vec<usize> {
     }
 }
 
-/// Stabilizer CPU dispatch baseline through `simulate(...).run()`.
-///
-/// Includes the default probability extraction at the end of the run, so this
-/// is an API-level end-to-end measurement rather than the hot-path throughput
-/// number used for crossover tuning.
-fn bench_stab_cpu_clifford_d10(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gpu_stab_cpu/clifford_d10");
+fn bench_stab_direct_clifford(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    ctx: Option<&Arc<GpuContext>>,
+) {
     configure_group(&mut group);
     for &n in stab_sweep_sizes() {
-        let circuit = prism_q::circuits::clifford_heavy_circuit(n, 10, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(BackendKind::Stabilizer, circ, 42).unwrap();
-            });
-        });
-    }
-    group.finish();
-}
-
-/// Stabilizer GPU dispatch through `BackendKind::StabilizerGpu`.
-///
-/// Includes the default probability extraction at the end of the run. Use the
-/// direct backend groups below for hot-path throughput comparisons.
-fn bench_stab_gpu_clifford_d10(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    if !stabilizer_dispatch_enabled(
-        "gpu_stab/clifford_d10",
-        stab_sweep_sizes().iter().copied().max().unwrap_or(0),
-    ) {
-        return;
-    }
-    let mut group = c.benchmark_group("gpu_stab/clifford_d10");
-    configure_group(&mut group);
-    let kind = BackendKind::StabilizerGpu {
-        context: ctx.clone(),
-    };
-    for &n in stab_sweep_sizes() {
-        let circuit = prism_q::circuits::clifford_heavy_circuit(n, 10, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-    group.finish();
-}
-
-/// Direct backend CPU timing for the stabilizer hot path.
-///
-/// Excludes the `run_with` probability readback and performs one untimed warm
-/// pass plus a re-init before each timed iteration so backend scratch growth is
-/// not charged to the measured apply.
-fn bench_stab_direct_cpu_clifford_d10(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gpu_stab_direct_cpu/clifford_d10");
-    configure_group(&mut group);
-    for &n in stab_sweep_sizes() {
-        let circuit = prism_q::circuits::clifford_heavy_circuit(n, 10, SEED);
+        let circuit = circuits::clifford_heavy_circuit(n, 10, SEED);
         group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
-                    let mut backend = StabilizerBackend::new(42);
+                    let mut backend = match ctx {
+                        Some(ctx) => StabilizerBackend::new(42).with_gpu(ctx.clone()),
+                        None => StabilizerBackend::new(42),
+                    };
                     backend
                         .init(circ.num_qubits, circ.num_classical_bits)
                         .unwrap();
@@ -794,8 +580,14 @@ fn bench_stab_direct_cpu_clifford_d10(c: &mut Criterion) {
                     backend
                         .init(circ.num_qubits, circ.num_classical_bits)
                         .unwrap();
+                    if let Some(ctx) = ctx {
+                        ctx.synchronize().unwrap();
+                    }
                     let start = Instant::now();
                     backend.apply_instructions(&circ.instructions).unwrap();
+                    if let Some(ctx) = ctx {
+                        ctx.synchronize().unwrap();
+                    }
                     total += start.elapsed();
                 }
                 total
@@ -805,101 +597,6 @@ fn bench_stab_direct_cpu_clifford_d10(c: &mut Criterion) {
     group.finish();
 }
 
-/// Direct backend GPU timing for the stabilizer hot path.
-///
-/// Uses `StabilizerBackend::with_gpu(ctx)` directly so the timed region tracks
-/// Clifford application and measurement kernels, synchronized on both sides, without
-/// the end-of-run probability readback.
-fn bench_stab_direct_gpu_clifford_d10(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu_stab_direct/clifford_d10");
-    configure_group(&mut group);
-    for &n in stab_sweep_sizes() {
-        let circuit = prism_q::circuits::clifford_heavy_circuit(n, 10, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter_custom(|iters| {
-                let mut total = Duration::ZERO;
-                for _ in 0..iters {
-                    let mut backend = StabilizerBackend::new(42).with_gpu(ctx.clone());
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    backend
-                        .init(circ.num_qubits, circ.num_classical_bits)
-                        .unwrap();
-                    ctx.synchronize().unwrap();
-                    let start = Instant::now();
-                    backend.apply_instructions(&circ.instructions).unwrap();
-                    ctx.synchronize().unwrap();
-                    total += start.elapsed();
-                }
-                total
-            });
-        });
-    }
-    group.finish();
-}
-
-fn ghz_measure_sizes() -> &'static [usize] {
-    if is_fast() {
-        &[512]
-    } else {
-        &[200, 1000, 2000, 10000]
-    }
-}
-
-/// Host twin of `gpu_stab/ghz_measure`, same circuits through `simulate(...).run()`.
-fn bench_stab_cpu_ghz_measure(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gpu_stab_cpu/ghz_measure");
-    configure_group(&mut group);
-    for &n in ghz_measure_sizes() {
-        let mut circuit = circuits::ghz_circuit(n);
-        circuit.measure_all();
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(BackendKind::Stabilizer, circ, 42).unwrap();
-            });
-        });
-    }
-    group.finish();
-}
-
-/// GHZ-measure stress test: one H + chained CX over n qubits, then measure
-/// every qubit. The group skips unless the process was launched with a low
-/// enough `PRISM_STABILIZER_GPU_MIN_QUBITS` value to reach the GPU path.
-fn bench_stab_gpu_ghz_measure(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let sizes = ghz_measure_sizes();
-    if !stabilizer_dispatch_enabled(
-        "gpu_stab/ghz_measure",
-        sizes.iter().copied().max().unwrap_or(0),
-    ) {
-        return;
-    }
-    let mut group = c.benchmark_group("gpu_stab/ghz_measure");
-    configure_group(&mut group);
-    let kind = BackendKind::StabilizerGpu {
-        context: ctx.clone(),
-    };
-    for &n in sizes {
-        let mut circuit = circuits::ghz_circuit(n);
-        circuit.measure_all();
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
-    }
-    group.finish();
-}
-
-fn scrambled_measure_sizes() -> &'static [usize] {
-    if is_fast() { &[2000] } else { &[2000, 4000] }
-}
-
-/// `clifford_random_pairs(n, 20)` and a measurement of every qubit, split so the
-/// preparation can run untimed.
 fn scrambled_measure_all(n: usize) -> (Vec<Instruction>, Vec<Instruction>) {
     let prep = circuits::clifford_random_pairs(n, 20, SEED).instructions;
     let measures = (0..n)
@@ -911,10 +608,10 @@ fn scrambled_measure_all(n: usize) -> (Vec<Instruction>, Vec<Instruction>) {
     (prep, measures)
 }
 
-/// Host twin of `gpu_stab_direct/scrambled_measure_all`: the dense state is prepared
-/// untimed and only the measure run is timed.
-fn bench_stab_direct_cpu_scrambled_measure_all(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gpu_stab_direct_cpu/scrambled_measure_all");
+fn bench_stab_direct_scrambled(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    ctx: Option<&Arc<GpuContext>>,
+) {
     configure_group(&mut group);
     for &n in scrambled_measure_sizes() {
         let (prep, measures) = scrambled_measure_all(n);
@@ -922,11 +619,20 @@ fn bench_stab_direct_cpu_scrambled_measure_all(c: &mut Criterion) {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
-                    let mut backend = StabilizerBackend::new(42);
+                    let mut backend = match ctx {
+                        Some(ctx) => StabilizerBackend::new(42).with_gpu(ctx.clone()),
+                        None => StabilizerBackend::new(42),
+                    };
                     backend.init(n, n).unwrap();
                     backend.apply_instructions(&prep).unwrap();
+                    if let Some(ctx) = ctx {
+                        ctx.synchronize().unwrap();
+                    }
                     let start = Instant::now();
                     backend.apply_instructions(&measures).unwrap();
+                    if let Some(ctx) = ctx {
+                        ctx.synchronize().unwrap();
+                    }
                     total += start.elapsed();
                 }
                 total
@@ -936,43 +642,71 @@ fn bench_stab_direct_cpu_scrambled_measure_all(c: &mut Criterion) {
     group.finish();
 }
 
-/// Device measure run on a dense state: preparation untimed, then the run of `n`
-/// measurements timed up to a synchronize.
-fn bench_stab_direct_gpu_scrambled_measure_all(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu_stab_direct/scrambled_measure_all");
-    configure_group(&mut group);
-    for &n in scrambled_measure_sizes() {
-        let (prep, measures) = scrambled_measure_all(n);
-        group.bench_function(BenchmarkId::from_parameter(n), |b| {
-            b.iter_custom(|iters| {
-                let mut total = Duration::ZERO;
-                for _ in 0..iters {
-                    let mut backend = StabilizerBackend::new(42).with_gpu(ctx.clone());
-                    backend.init(n, n).unwrap();
-                    backend.apply_instructions(&prep).unwrap();
-                    ctx.synchronize().unwrap();
-                    let start = Instant::now();
-                    backend.apply_instructions(&measures).unwrap();
-                    ctx.synchronize().unwrap();
-                    total += start.elapsed();
-                }
-                total
-            });
-        });
-    }
-    group.finish();
-}
+fn bench_stab_groups(c: &mut Criterion) {
+    let stab_sizes = stab_sweep_sizes();
+    let ghz_sizes = ghz_measure_sizes();
 
-/// H on every qubit, then every qubit measured, on the device tableau directly: one Clifford
-/// batch and three launches per random collapse, with no rowmul chain. Against
-/// `gpu_stab/ghz_measure` it separates launch, host copy and fixed costs per run.
-fn bench_stab_direct_gpu_h_wall_measure(c: &mut Criterion) {
+    bench_run_sweep(
+        c.benchmark_group("gpu_stab_cpu/clifford_d10"),
+        stab_sizes,
+        BackendKind::Stabilizer,
+        42,
+        |n| circuits::clifford_heavy_circuit(n, 10, SEED),
+    );
+    bench_stab_direct_clifford(c.benchmark_group("gpu_stab_direct_cpu/clifford_d10"), None);
+    bench_run_sweep(
+        c.benchmark_group("gpu_stab_cpu/ghz_measure"),
+        ghz_sizes,
+        BackendKind::Stabilizer,
+        42,
+        |n| with_terminal_measurements(circuits::ghz_circuit(n)),
+    );
+    bench_stab_direct_scrambled(
+        c.benchmark_group("gpu_stab_direct_cpu/scrambled_measure_all"),
+        None,
+    );
+
     let Some(ctx) = shared_ctx() else { return };
-    let sizes: &[usize] = if is_fast() { &[512] } else { &[512, 1024] };
+    let stab_gpu = BackendKind::StabilizerGpu {
+        context: ctx.clone(),
+    };
+    if stabilizer_dispatch_enabled(
+        "gpu_stab/clifford_d10",
+        stab_sizes.iter().copied().max().unwrap_or(0),
+    ) {
+        bench_run_sweep(
+            c.benchmark_group("gpu_stab/clifford_d10"),
+            stab_sizes,
+            stab_gpu.clone(),
+            42,
+            |n| circuits::clifford_heavy_circuit(n, 10, SEED),
+        );
+    }
+    bench_stab_direct_clifford(
+        c.benchmark_group("gpu_stab_direct/clifford_d10"),
+        Some(&ctx),
+    );
+    if stabilizer_dispatch_enabled(
+        "gpu_stab/ghz_measure",
+        ghz_sizes.iter().copied().max().unwrap_or(0),
+    ) {
+        bench_run_sweep(
+            c.benchmark_group("gpu_stab/ghz_measure"),
+            ghz_sizes,
+            stab_gpu.clone(),
+            42,
+            |n| with_terminal_measurements(circuits::ghz_circuit(n)),
+        );
+    }
+    bench_stab_direct_scrambled(
+        c.benchmark_group("gpu_stab_direct/scrambled_measure_all"),
+        Some(&ctx),
+    );
+
+    let h_sizes: &[usize] = if is_fast() { &[512] } else { &[512, 1024] };
     let mut group = c.benchmark_group("gpu_stab_direct/h_wall_measure");
     configure_group(&mut group);
-    for &n in sizes {
+    for &n in h_sizes {
         let mut circuit = Circuit::new(n, n);
         for q in 0..n {
             circuit.add_gate(Gate::H, &[q]);
@@ -989,17 +723,7 @@ fn bench_stab_direct_gpu_h_wall_measure(c: &mut Criterion) {
         });
     }
     group.finish();
-}
 
-/// `BackendKind::StabilizerGpu` through dispatch at fixed widths, so the rows time the
-/// routing the crossover and the measurement condition pick: dense Clifford layers, a
-/// GHZ state measured in full, and Clifford layers followed by isolated measurements,
-/// which stay on the host.
-fn bench_stab_gpu_route(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let kind = BackendKind::StabilizerGpu {
-        context: ctx.clone(),
-    };
     let mut group = c.benchmark_group("gpu_stab_route");
     configure_group(&mut group);
     let mut rows: Vec<(String, Circuit)> = Vec::new();
@@ -1010,9 +734,10 @@ fn bench_stab_gpu_route(c: &mut Criterion) {
         ));
     }
     for &n in &[1000, 2000] {
-        let mut circuit = circuits::ghz_circuit(n);
-        circuit.measure_all();
-        rows.push((format!("ghz_measure/{n}"), circuit));
+        rows.push((
+            format!("ghz_measure/{n}"),
+            with_terminal_measurements(circuits::ghz_circuit(n)),
+        ));
     }
     let n = 1000;
     let mut isolated = circuits::clifford_heavy_circuit(n, 10, SEED);
@@ -1024,19 +749,17 @@ fn bench_stab_gpu_route(c: &mut Criterion) {
     }
     rows.push((format!("isolated_measure/{n}"), isolated));
     for (id, circuit) in &rows {
-        group.bench_with_input(BenchmarkId::from_parameter(id), circuit, |b, circ| {
-            b.iter(|| {
-                run_with(kind.clone(), circ, 42).unwrap();
-            });
-        });
+        bench_run(
+            &mut group,
+            BenchmarkId::from_parameter(id),
+            stab_gpu.clone(),
+            circuit,
+            42,
+        );
     }
     group.finish();
 }
 
-/// The BTS sampling fixture: `n / 2` random qubits, each other qubit the parity of three
-/// of them, every qubit measured. Rank `n / 2` at total parity weight `2n` keeps the
-/// sampler on BTS rather than its lookup tables and meets the device's weight floor, so
-/// the GPU rows time the device; an H wall with a CX chain routed to the host tables.
 fn bts_device_measured(n: usize) -> Circuit {
     let rank = n / 2;
     let mut circuit = Circuit::new(n, n);
@@ -1052,92 +775,6 @@ fn bts_device_measured(n: usize) -> Circuit {
     circuit
 }
 
-fn bench_stab_bts_cpu_vs_gpu(c: &mut Criterion) {
-    use prism_q::{run_shots_compiled, run_shots_compiled_with_gpu};
-    let qubit_sizes: &[usize] = if is_fast() { &[512] } else { &[512, 2048] };
-    let shot_sizes = bts_gpu_shot_sizes();
-
-    for &n in qubit_sizes {
-        let circuit = bts_device_measured(n);
-
-        let mut cpu_group = c.benchmark_group(format!("gpu_bts_cpu/n{}", n));
-        configure_group(&mut cpu_group);
-        for &shots in &shot_sizes {
-            cpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter(|| {
-                    run_shots_compiled(circ, shots, SEED).unwrap();
-                });
-            });
-        }
-        cpu_group.finish();
-
-        let Some(ctx) = shared_ctx() else { continue };
-        let mut gpu_group = c.benchmark_group(format!("gpu_bts/n{}", n));
-        configure_group(&mut gpu_group);
-        for &shots in &shot_sizes {
-            let ctx_clone = ctx.clone();
-            gpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter(|| {
-                    run_shots_compiled_with_gpu(circ, shots, SEED, ctx_clone.clone()).unwrap();
-                });
-            });
-        }
-        gpu_group.finish();
-    }
-}
-
-/// Packed-shot sampling through `CompiledSampler::sample_bulk_packed`.
-/// Excludes compilation from the timed region so the group isolates the
-/// CPU and GPU sampling kernels plus packed-result materialization.
-fn bench_stab_bts_packed_cpu_vs_gpu(c: &mut Criterion) {
-    let qubit_sizes: &[usize] = if is_fast() { &[512] } else { &[512, 2048] };
-    let shot_sizes = bts_gpu_shot_sizes();
-
-    for &n in qubit_sizes {
-        let circuit = bts_device_measured(n);
-
-        let mut cpu_group = c.benchmark_group(format!("gpu_bts_packed_cpu/n{}", n));
-        configure_group(&mut cpu_group);
-        for &shots in &shot_sizes {
-            cpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED).unwrap();
-                        let start = Instant::now();
-                        black_box(sampler.sample_bulk_packed(shots));
-                        total += start.elapsed();
-                    }
-                    total
-                });
-            });
-        }
-        cpu_group.finish();
-
-        let Some(ctx) = shared_ctx() else { continue };
-        let mut gpu_group = c.benchmark_group(format!("gpu_bts_packed/n{}", n));
-        configure_group(&mut gpu_group);
-        for &shots in &shot_sizes {
-            let ctx_clone = ctx.clone();
-            gpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED)
-                            .unwrap()
-                            .with_gpu(ctx_clone.clone());
-                        let start = Instant::now();
-                        black_box(sampler.sample_bulk_packed(shots));
-                        total += start.elapsed();
-                    }
-                    total
-                });
-            });
-        }
-        gpu_group.finish();
-    }
-}
-
 fn bts_low_rank_wide_circuit(num_qubits: usize, rank: usize) -> Circuit {
     let mut circuit = Circuit::new(num_qubits, num_qubits);
     for q in 0..rank {
@@ -1147,65 +784,155 @@ fn bts_low_rank_wide_circuit(num_qubits: usize, rank: usize) -> Circuit {
     circuit
 }
 
-/// Marginal extraction through `CompiledSampler::sample_marginals`.
-/// The GPU path now keeps packed shots on device and copies back only one
-/// counter per measurement row.
-fn bench_stab_bts_marginals_cpu_vs_gpu(c: &mut Criterion) {
+fn bench_bts_compiled_pair<R>(
+    c: &mut Criterion,
+    cpu_group_name: String,
+    gpu_group_name: String,
+    circuit: &Circuit,
+    shot_sizes: &[usize],
+    mut run_cpu: impl FnMut(&mut CompiledSampler, usize) -> R,
+    mut run_gpu: impl FnMut(&mut CompiledSampler, usize) -> R,
+) {
+    let mut cpu_group = c.benchmark_group(cpu_group_name);
+    configure_group(&mut cpu_group);
+    for &shots in shot_sizes {
+        cpu_group.bench_with_input(BenchmarkId::from_parameter(shots), circuit, |b, circ| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    let mut sampler = prism_q::compile_measurements(circ, SEED).unwrap();
+                    let start = Instant::now();
+                    black_box(run_cpu(&mut sampler, shots));
+                    total += start.elapsed();
+                }
+                total
+            });
+        });
+    }
+    cpu_group.finish();
+
+    let Some(ctx) = shared_ctx() else { return };
+    let mut gpu_group = c.benchmark_group(gpu_group_name);
+    configure_group(&mut gpu_group);
+    for &shots in shot_sizes {
+        let ctx_clone = ctx.clone();
+        gpu_group.bench_with_input(BenchmarkId::from_parameter(shots), circuit, |b, circ| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    let mut sampler = prism_q::compile_measurements(circ, SEED)
+                        .unwrap()
+                        .with_gpu(ctx_clone.clone());
+                    let start = Instant::now();
+                    black_box(run_gpu(&mut sampler, shots));
+                    total += start.elapsed();
+                }
+                total
+            });
+        });
+    }
+    gpu_group.finish();
+}
+
+fn bench_stab_bts_groups(c: &mut Criterion) {
+    use prism_q::{run_shots_compiled, run_shots_compiled_with_gpu};
     let qubit_sizes: &[usize] = if is_fast() { &[512] } else { &[512, 2048] };
     let shot_sizes = bts_gpu_shot_sizes();
 
     for &n in qubit_sizes {
         let circuit = bts_device_measured(n);
 
-        let mut cpu_group = c.benchmark_group(format!("gpu_bts_marginals_cpu/n{}", n));
+        let mut cpu_group = c.benchmark_group(format!("gpu_bts_cpu/n{n}"));
         configure_group(&mut cpu_group);
         for &shots in &shot_sizes {
             cpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED).unwrap();
-                        let start = Instant::now();
-                        black_box(sampler.sample_marginals(shots));
-                        total += start.elapsed();
-                    }
-                    total
-                });
+                b.iter(|| run_shots_compiled(circ, shots, SEED).unwrap());
             });
         }
         cpu_group.finish();
 
-        let Some(ctx) = shared_ctx() else { continue };
-        let mut gpu_group = c.benchmark_group(format!("gpu_bts_marginals/n{}", n));
-        configure_group(&mut gpu_group);
-        for &shots in &shot_sizes {
-            let ctx_clone = ctx.clone();
-            gpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED)
-                            .unwrap()
-                            .with_gpu(ctx_clone.clone());
-                        let start = Instant::now();
-                        black_box(sampler.sample_marginals(shots));
-                        total += start.elapsed();
-                    }
-                    total
-                });
-            });
+        if let Some(ctx) = shared_ctx() {
+            let mut gpu_group = c.benchmark_group(format!("gpu_bts/n{n}"));
+            configure_group(&mut gpu_group);
+            for &shots in &shot_sizes {
+                let ctx_clone = ctx.clone();
+                gpu_group.bench_with_input(
+                    BenchmarkId::from_parameter(shots),
+                    &circuit,
+                    |b, circ| {
+                        b.iter(|| {
+                            run_shots_compiled_with_gpu(circ, shots, SEED, ctx_clone.clone())
+                                .unwrap()
+                        });
+                    },
+                );
+            }
+            gpu_group.finish();
         }
-        gpu_group.finish();
-    }
-}
 
-/// Device counts under the `noisy_sampling/compiled_readout` noise model: noise and
-/// readout flips land in the device record before the count reduction. The
-/// `compiled_readout` circuit compiles too sparse for the GPU BTS weight floor, so the
-/// fixture is a 100-qubit parity fan: 50 H sources, each other qubit the parity of
-/// four. One million shots clears the BTS shot floor.
-fn bench_gpu_noisy_readout_counts(c: &mut Criterion) {
+        bench_bts_compiled_pair(
+            c,
+            format!("gpu_bts_packed_cpu/n{n}"),
+            format!("gpu_bts_packed/n{n}"),
+            &circuit,
+            &shot_sizes,
+            |s, shots| s.sample_bulk_packed(shots),
+            |s, shots| s.sample_bulk_packed(shots),
+        );
+        bench_bts_compiled_pair(
+            c,
+            format!("gpu_bts_marginals_cpu/n{n}"),
+            format!("gpu_bts_marginals/n{n}"),
+            &circuit,
+            &shot_sizes,
+            |s, shots| s.sample_marginals(shots),
+            |s, shots| s.sample_marginals(shots),
+        );
+    }
+
+    let low_rank_sizes: &[(usize, usize)] = if is_fast() {
+        &[(128, 12), (512, 12)]
+    } else {
+        &[(128, 12), (512, 12), (1024, 12)]
+    };
+    for &(n, rank) in low_rank_sizes {
+        let circuit = bts_low_rank_wide_circuit(n, rank);
+        bench_bts_compiled_pair(
+            c,
+            format!("gpu_bts_device_counts_cpu/n{n}_r{rank}"),
+            format!("gpu_bts_device_counts/n{n}_r{rank}"),
+            &circuit,
+            &shot_sizes,
+            |s, shots| s.sample_bulk_packed(shots).counts(),
+            |s, shots| {
+                s.sample_bulk_packed_device(shots)
+                    .unwrap()
+                    .counts()
+                    .unwrap()
+            },
+        );
+    }
+
     let Some(ctx) = shared_ctx() else { return };
+    let kind = BackendKind::StabilizerGpu {
+        context: ctx.clone(),
+    };
+    for &n in qubit_sizes {
+        let circuit = bts_device_measured(n);
+        let mut group = c.benchmark_group(format!("gpu_stab_shots/n{n}"));
+        configure_group(&mut group);
+        for &shots in &shot_sizes {
+            bench_shots(
+                &mut group,
+                BenchmarkId::from_parameter(shots),
+                kind.clone(),
+                &circuit,
+                shots,
+                SEED,
+            );
+        }
+        group.finish();
+    }
 
     let mut circuit = Circuit::new(100, 100);
     for q in 0..50 {
@@ -1233,103 +960,7 @@ fn bench_gpu_noisy_readout_counts(c: &mut Criterion) {
     group.finish();
 }
 
-/// Explicit device counts over a low-rank, wide-measurement workload.
-/// This exercises `sample_bulk_packed_device().counts()` where the compacted
-/// `(bitstring, count)` output is far smaller than the full packed shot matrix.
-fn bench_stab_bts_device_counts_explicit(c: &mut Criterion) {
-    let shot_sizes = bts_gpu_shot_sizes();
-    let qubit_sizes: &[(usize, usize)] = if is_fast() {
-        &[(128, 12), (512, 12)]
-    } else {
-        &[(128, 12), (512, 12), (1024, 12)]
-    };
-
-    for &(n, rank) in qubit_sizes {
-        let circuit = bts_low_rank_wide_circuit(n, rank);
-
-        let mut cpu_group =
-            c.benchmark_group(format!("gpu_bts_device_counts_cpu/n{}_r{}", n, rank));
-        configure_group(&mut cpu_group);
-        for &shots in &shot_sizes {
-            cpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED).unwrap();
-                        let start = Instant::now();
-                        black_box(sampler.sample_bulk_packed(shots).counts());
-                        total += start.elapsed();
-                    }
-                    total
-                });
-            });
-        }
-        cpu_group.finish();
-
-        let Some(ctx) = shared_ctx() else { continue };
-        let mut gpu_group = c.benchmark_group(format!("gpu_bts_device_counts/n{}_r{}", n, rank));
-        configure_group(&mut gpu_group);
-        for &shots in &shot_sizes {
-            let ctx_clone = ctx.clone();
-            gpu_group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter_custom(|iters| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iters {
-                        let mut sampler = prism_q::compile_measurements(circ, SEED)
-                            .unwrap()
-                            .with_gpu(ctx_clone.clone());
-                        let start = Instant::now();
-                        black_box(
-                            sampler
-                                .sample_bulk_packed_device(shots)
-                                .unwrap()
-                                .counts()
-                                .unwrap(),
-                        );
-                        total += start.elapsed();
-                    }
-                    total
-                });
-            });
-        }
-        gpu_group.finish();
-    }
-}
-
-/// Explicit `BackendKind::StabilizerGpu` shot sampling. This covers the
-/// `run_shots_with` dispatch path that now forwards Clifford measurement
-/// workloads into the compiled sampler with the attached GPU context.
-fn bench_stab_gpu_shots_explicit(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-
-    let qubit_sizes: &[usize] = if is_fast() { &[512] } else { &[512, 2048] };
-    let shot_sizes = bts_gpu_shot_sizes();
-
-    for &n in qubit_sizes {
-        let circuit = bts_device_measured(n);
-
-        let mut group = c.benchmark_group(format!("gpu_stab_shots/n{}", n));
-        configure_group(&mut group);
-        let kind = BackendKind::StabilizerGpu {
-            context: ctx.clone(),
-        };
-        for &shots in &shot_sizes {
-            group.bench_with_input(BenchmarkId::from_parameter(shots), &circuit, |b, circ| {
-                b.iter(|| {
-                    run_shots_with(kind.clone(), circ, shots, SEED).unwrap();
-                });
-            });
-        }
-        group.finish();
-    }
-}
-
-// ---- Density matrix on the device ----
-//
-// `gpu_dm/noisy_channels` mirrors the CPU `density_matrix/noisy_channels` rows
-// at the same widths plus 13, the ceiling this card holds. Each row builds one
-// resident backend and times one kernel per iteration, synchronized so the
-// launch queue does not hide the sweep.
+// ---- Density matrix & observable queries on the device ----
 
 fn dm_sweep_sizes() -> &'static [usize] {
     if is_fast() { &[10] } else { &[10, 12, 13] }
@@ -1344,106 +975,73 @@ fn dm_device_backend(ctx: &Arc<GpuContext>, n: usize) -> DensityMatrixBackend {
     backend
 }
 
-fn bench_gpu_dm_noisy_channels(c: &mut Criterion) {
+fn bench_dm_op(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    ctx: &Arc<GpuContext>,
+    label: &str,
+    n: usize,
+    mut op: impl FnMut(&mut DensityMatrixBackend),
+) {
+    group.bench_with_input(BenchmarkId::new(label, n), &n, |b, &n| {
+        let mut backend = dm_device_backend(ctx, n);
+        b.iter(|| {
+            op(&mut backend);
+            ctx.synchronize().unwrap();
+        });
+    });
+}
+
+fn bench_gpu_dm_groups(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu_dm/noisy_channels");
     configure_group(&mut group);
-
+    let amp_damp = amplitude_damping_kraus(0.05);
+    let zz = correlated_zz_kraus(0.02);
+    let hzz = h_conjugated_zz_kraus(0.02);
     for &n in dm_sweep_sizes() {
-        let amp_damp = amplitude_damping_kraus(0.05);
-        group.bench_with_input(BenchmarkId::new("kraus_amp_damp", n), &n, |b, &n| {
-            let mut backend = dm_device_backend(&ctx, n);
-            b.iter(|| {
-                backend.apply_1q_kraus(0, &amp_damp);
-                ctx.synchronize().unwrap();
-            });
+        bench_dm_op(&mut group, &ctx, "kraus_amp_damp", n, |b| {
+            b.apply_1q_kraus(0, &amp_damp)
         });
-
-        group.bench_with_input(BenchmarkId::new("depolarizing_2q", n), &n, |b, &n| {
-            let mut backend = dm_device_backend(&ctx, n);
-            b.iter(|| {
-                backend.apply_2q_depolarizing(0, n - 1, 0.02);
-                ctx.synchronize().unwrap();
-            });
+        bench_dm_op(&mut group, &ctx, "depolarizing_2q", n, |b| {
+            b.apply_2q_depolarizing(0, n - 1, 0.02)
         });
-
-        let zz = correlated_zz_kraus(0.02);
-        group.bench_with_input(BenchmarkId::new("kraus_2q_adjacent", n), &n, |b, &n| {
-            let mut backend = dm_device_backend(&ctx, n);
-            b.iter(|| {
-                backend.apply_2q_kraus(2, 3, &zz);
-                ctx.synchronize().unwrap();
-            });
+        bench_dm_op(&mut group, &ctx, "kraus_2q_adjacent", n, |b| {
+            b.apply_2q_kraus(2, 3, &zz)
         });
-
-        let hzz = h_conjugated_zz_kraus(0.02);
-        group.bench_with_input(BenchmarkId::new("kraus_2q_dense", n), &n, |b, &n| {
-            let mut backend = dm_device_backend(&ctx, n);
-            b.iter(|| {
-                backend.apply_2q_kraus(2, 3, &hzz);
-                ctx.synchronize().unwrap();
-            });
+        bench_dm_op(&mut group, &ctx, "kraus_2q_dense", n, |b| {
+            b.apply_2q_kraus(2, 3, &hzz)
         });
-        group.bench_with_input(BenchmarkId::new("kraus_2q_dense_q0", n), &n, |b, &n| {
-            let mut backend = dm_device_backend(&ctx, n);
-            b.iter(|| {
-                backend.apply_2q_kraus(0, n - 1, &hzz);
-                ctx.synchronize().unwrap();
-            });
+        bench_dm_op(&mut group, &ctx, "kraus_2q_dense_q0", n, |b| {
+            b.apply_2q_kraus(0, n - 1, &hzz)
         });
     }
-
     group.finish();
-}
 
-/// The device sibling of `density_matrix/rzz_layers_fused`: a layer's
-/// commuting `Rzz` gates reach the backend as one `BatchRzz`, and the diagonal
-/// sandwich runs as one kernel over the `4^n` buffer.
-fn bench_gpu_dm_rzz_layers_fused(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu_dm/rzz_layers_fused");
-    configure_group(&mut group);
-    let kind = BackendKind::DensityMatrixGpu {
+    let dm_kind = BackendKind::DensityMatrixGpu {
         context: ctx.clone(),
     };
+    bench_run_sweep(
+        c.benchmark_group("gpu_dm/rzz_layers_fused"),
+        &[10, 12],
+        dm_kind.clone(),
+        SEED,
+        |n| circuits::qaoa_circuit(n, 6, SEED),
+    );
 
-    for &n in &[10usize, 12] {
-        let circuit = circuits::qaoa_circuit(n, 6, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                black_box(run_with(kind.clone(), circ, SEED).unwrap());
-            });
-        });
-    }
-
-    group.finish();
-}
-
-/// The device sibling of `gradient/density_matrix`: five exact evolutions of
-/// the mixture per iteration, each resident on the card.
-fn bench_gpu_dm_gradient(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu_dm/gradient");
     configure_group(&mut group);
-    let kind = BackendKind::DensityMatrixGpu {
-        context: ctx.clone(),
-    };
-
     for &n in &[10usize, 12] {
         let circuit = circuits::hardware_efficient_ansatz(n, 1, SEED);
         let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
         let mut params = Parameters::new(2);
         params.link(0, 0);
         params.link(1, 1);
-        let ham = prism_q::PauliObservable::from_terms(
-            (0..n - 1).map(|q| (1.0, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])),
-        )
-        .unwrap();
+        let ham = z_chain_hamiltonian(n);
         group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
             b.iter(|| {
                 black_box(
                     sim::simulate(circ)
-                        .backend(kind.clone())
+                        .backend(dm_kind.clone())
                         .noise(&noise)
                         .seed(SEED)
                         .expectation_gradient_shift(&ham, &params)
@@ -1452,167 +1050,119 @@ fn bench_gpu_dm_gradient(c: &mut Criterion) {
             });
         });
     }
-
     group.finish();
 }
 
-/// Sixteen fixed Pauli strings evaluated on the device state after a depth-2
-/// random circuit: the shape of one evaluation in a shift-rule gradient.
-fn bench_gpu_pauli_expect(c: &mut Criterion) {
+fn bench_gpu_hamiltonian_query<R>(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    sizes: &[usize],
+    kind: BackendKind,
+    mut query: impl FnMut(&BackendKind, &Circuit, &PauliObservable) -> R,
+) {
+    configure_group(&mut group);
+    for (name, build) in [
+        ("tfim", ising_hamiltonian as fn(usize) -> PauliObservable),
+        ("heisenberg", heisenberg_hamiltonian),
+    ] {
+        for &n in sizes {
+            let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+            let observable = build(n);
+            group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
+                b.iter(|| black_box(query(&kind, circ, &observable)));
+            });
+        }
+    }
+    group.finish();
+}
+
+fn bench_gpu_observable_and_export(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
+    let kind = gpu_kind(&ctx);
+    let sizes_24: &[usize] = if is_fast() { &[20] } else { &[20, 22, 24] };
+    let sizes_22: &[usize] = if is_fast() { &[20] } else { &[20, 22] };
+
     let mut group = c.benchmark_group("gpu/pauli_expect");
     configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 22, 24] };
     let observables: Vec<Vec<PauliTerm>> = (0..8)
         .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
         .chain((0..8).map(|q| vec![PauliTerm::x(2 * q), PauliTerm::y(2 * q + 1)]))
         .collect();
-
-    for &n in sizes {
+    for &n in sizes_24 {
         let circuit = circuits::random_circuit(n, 2, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                black_box(
-                    sim::simulate(circ)
-                        .backend(kind.clone())
-                        .seed(SEED)
-                        .expectation_values(&observables)
-                        .unwrap(),
-                )
-            });
-        });
+        bench_expectation(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            kind.clone(),
+            &circuit,
+            &observables,
+            SEED,
+        );
     }
-
     group.finish();
-}
 
-/// The marginals terminal on a device-resident state: one `<Z_q>` per qubit,
-/// reduced on the card through the backend's Pauli expectation.
-fn bench_gpu_marginals(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/marginals");
     configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 22, 24] };
-
-    for &n in sizes {
+    for &n in sizes_24 {
         let circuit = circuits::random_circuit(n, 2, SEED);
-        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
-            b.iter(|| {
-                black_box(
-                    sim::simulate(circ)
-                        .backend(kind.clone())
-                        .seed(SEED)
-                        .marginals()
-                        .unwrap(),
-                )
-            });
-        });
-    }
-
-    group.finish();
-}
-
-/// The weighted-observable route on a device-resident state, with the CPU
-/// `observable` Hamiltonians on a two-layer HEA. Every group in both is past the
-/// pair budget, so the evaluation is the moments pass per group.
-fn bench_gpu_pauli_sum_grouped(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/pauli_sum_grouped");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 22, 24] };
-
-    for (name, build) in [
-        ("tfim", ising_hamiltonian as fn(usize) -> PauliObservable),
-        ("heisenberg", heisenberg_hamiltonian),
-    ] {
-        for &n in sizes {
-            let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
-            let observable = build(n);
-            group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
-                b.iter(|| {
-                    black_box(
-                        sim::simulate(circ)
-                            .backend(kind.clone())
-                            .seed(SEED)
-                            .observable_expectation(&observable)
-                            .unwrap(),
-                    )
-                });
-            });
-        }
-    }
-
-    group.finish();
-}
-
-/// `observable_variance` of a Hamiltonian on the device statevector, one moment pass per
-/// commuting group with a rotated copy for the X and Y groups.
-fn bench_gpu_observable_variance(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
-    let mut group = c.benchmark_group("gpu/observable_variance");
-    configure_group(&mut group);
-    let kind = gpu_kind(&ctx);
-    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 22] };
-    for (name, build) in [
-        ("tfim", ising_hamiltonian as fn(usize) -> PauliObservable),
-        ("heisenberg", heisenberg_hamiltonian),
-    ] {
-        for &n in sizes {
-            let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
-            let observable = build(n);
-            group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
-                b.iter(|| {
-                    black_box(
-                        sim::simulate(circ)
-                            .backend(kind.clone())
-                            .seed(SEED)
-                            .observable_variance(&observable)
-                            .unwrap(),
-                    )
-                });
-            });
-        }
+        bench_marginals(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            kind.clone(),
+            &circuit,
+            SEED,
+        );
     }
     group.finish();
-}
 
-/// Device-to-host readback of a prepared state through `export_statevector`.
-/// The plain rows leave the deferred norm at one; the `scaled` rows measure
-/// one qubit of the uniform superposition first so the in-place norm pass
-/// is timed as well. State preparation stays outside the timed region.
-fn bench_gpu_export(c: &mut Criterion) {
-    let Some(ctx) = shared_ctx() else { return };
+    bench_gpu_hamiltonian_query(
+        c.benchmark_group("gpu/pauli_sum_grouped"),
+        sizes_24,
+        kind.clone(),
+        |kind, circ, obs| {
+            sim::simulate(circ)
+                .backend(kind.clone())
+                .seed(SEED)
+                .observable_expectation(obs)
+                .unwrap()
+        },
+    );
+    bench_gpu_hamiltonian_query(
+        c.benchmark_group("gpu/observable_variance"),
+        sizes_22,
+        kind,
+        |kind, circ, obs| {
+            sim::simulate(circ)
+                .backend(kind.clone())
+                .seed(SEED)
+                .observable_variance(obs)
+                .unwrap()
+        },
+    );
+
     let mut group = c.benchmark_group("gpu/export");
     configure_group(&mut group);
-    let sizes: &[usize] = if is_fast() { &[22] } else { &[22, 24] };
-
-    for &n in sizes {
+    let export_sizes: &[usize] = if is_fast() { &[22] } else { &[22, 24] };
+    for &n in export_sizes {
         let mut circuit = Circuit::new(n, 1);
         for q in 0..n {
             circuit.add_gate(Gate::H, &[q]);
         }
-        let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
-        backend.init(n, 1).unwrap();
-        backend.apply_instructions(&circuit.instructions).unwrap();
-        let _ = backend.export_statevector().unwrap();
-        group.bench_function(BenchmarkId::from_parameter(n), |b| {
-            b.iter(|| black_box(backend.export_statevector().unwrap()));
-        });
-        drop(backend);
-
-        circuit.add_measure(0, 0);
-        let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
-        backend.init(n, 1).unwrap();
-        backend.apply_instructions(&circuit.instructions).unwrap();
-        let _ = backend.export_statevector().unwrap();
-        group.bench_function(BenchmarkId::new("scaled", n), |b| {
-            b.iter(|| black_box(backend.export_statevector().unwrap()));
-        });
+        for (id, measure) in [
+            (BenchmarkId::from_parameter(n), false),
+            (BenchmarkId::new("scaled", n), true),
+        ] {
+            if measure {
+                circuit.add_measure(0, 0);
+            }
+            let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
+            backend.init(n, 1).unwrap();
+            backend.apply_instructions(&circuit.instructions).unwrap();
+            let _ = backend.export_statevector().unwrap();
+            group.bench_function(id, |b| {
+                b.iter(|| black_box(backend.export_statevector().unwrap()));
+            });
+        }
     }
-
     group.finish();
 }
 
@@ -1620,43 +1170,16 @@ criterion_group! {
     name = benches;
     config = common::criterion_config();
     targets =
-        bench_gpu_random,
-    bench_gpu_qft,
-    bench_gpu_hea,
-    bench_gpu_qaoa,
-    bench_gpu_decomposed,
-    bench_gpu_direct_kernel,
-    bench_gpu_measurement,
-    bench_gpu_pauli_expect,
-    bench_gpu_marginals,
-    bench_gpu_pauli_sum_grouped,
-    bench_gpu_observable_variance,
-    bench_gpu_export,
-    bench_gpu_throughput,
-    bench_gpu_floor,
-    bench_gpu_readout,
-    bench_gpu_sample,
-    bench_gpu_noisy_kraus,
-    bench_gpu_noisy_kraus_mid_measure,
-    bench_cpu_noisy_kraus,
-    bench_stab_cpu_clifford_d10,
-    bench_stab_gpu_clifford_d10,
-    bench_stab_direct_cpu_clifford_d10,
-    bench_stab_direct_gpu_clifford_d10,
-    bench_stab_cpu_ghz_measure,
-    bench_stab_gpu_ghz_measure,
-    bench_stab_gpu_route,
-    bench_stab_direct_cpu_scrambled_measure_all,
-    bench_stab_direct_gpu_scrambled_measure_all,
-    bench_stab_direct_gpu_h_wall_measure,
-    bench_stab_bts_cpu_vs_gpu,
-    bench_stab_bts_packed_cpu_vs_gpu,
-    bench_stab_bts_marginals_cpu_vs_gpu,
-    bench_gpu_noisy_readout_counts,
-    bench_stab_bts_device_counts_explicit,
-    bench_stab_gpu_shots_explicit,
-    bench_gpu_dm_noisy_channels,
-    bench_gpu_dm_rzz_layers_fused,
-    bench_gpu_dm_gradient
+        bench_gpu_sv_sweeps,
+        bench_gpu_direct_kernel,
+        bench_gpu_observable_and_export,
+        bench_gpu_throughput,
+        bench_gpu_floor,
+        bench_gpu_readout,
+        bench_gpu_sample,
+        bench_noisy_kraus_groups,
+        bench_stab_groups,
+        bench_stab_bts_groups,
+        bench_gpu_dm_groups
 }
 criterion_main!(benches);

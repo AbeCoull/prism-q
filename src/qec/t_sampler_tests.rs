@@ -1,4 +1,5 @@
 use super::*;
+use crate::qec::QecPauli;
 
 const TEST_SEED: u64 = 0xDEAD_BEEF;
 
@@ -434,11 +435,10 @@ fn auto_falls_back_when_postselection_projector_truncates() {
     let program = postselected_program(256);
     let lowered = lower_pauli_observables(&program).unwrap();
     let expected = camps_on_lowered(&program, &lowered).unwrap();
-    let postsel =
-        lower_postselection_rows(&lowered.postsel_rows, &lowered.record_to_qubit).unwrap();
+    let postsel = &lowered.reduced_postsel;
     let spd_denom_truncated = |prog: &QecProgram, low: &LoweredPauliObservables| {
         let cond =
-            evaluate_conditional_expectations(&low.observable_terms_list, &postsel, |terms| {
+            evaluate_conditional_expectations(&low.observable_terms_list, postsel, |terms| {
                 // Trigger denominator truncation on pi_pauli only.
                 let is_pi_only = terms.len() == 1 && postsel[0].0.contains(&terms[0].qubit);
                 Ok(ConditionalEval {
@@ -519,8 +519,7 @@ fn zero_observable_postselected_auto_falls_back_when_pi_truncates() {
 
     let camps_called = AtomicBool::new(false);
     let spd_pi_truncated = |prog: &QecProgram, low: &LoweredPauliObservables| {
-        let postsel = lower_postselection_rows(&low.postsel_rows, &low.record_to_qubit)?;
-        let cond = evaluate_conditional_expectations(&[], &postsel, |_| {
+        let cond = evaluate_conditional_expectations(&[], &low.reduced_postsel, |_| {
             Ok(ConditionalEval {
                 mean: 0.4,
                 discarded_sq: 1e-4,
@@ -543,8 +542,7 @@ fn zero_observable_postselected_auto_falls_back_when_pi_truncates() {
     // Negligible pi_variance keeps SPD without falling back.
     let camps_called_negl = AtomicBool::new(false);
     let spd_pi_negl = |prog: &QecProgram, low: &LoweredPauliObservables| {
-        let postsel = lower_postselection_rows(&low.postsel_rows, &low.record_to_qubit)?;
-        let cond = evaluate_conditional_expectations(&[], &postsel, |_| {
+        let cond = evaluate_conditional_expectations(&[], &low.reduced_postsel, |_| {
             Ok(ConditionalEval {
                 mean: 0.4,
                 discarded_sq: 1e-20,
@@ -605,4 +603,203 @@ fn zero_observable_postselected_auto_falls_back_when_pi_truncates() {
     assert_eq!(auto.accepted_shots, tn.accepted_shots);
     assert_eq!(auto.discarded_shots, tn.discarded_shots);
     assert_eq!(via_fallback.accepted_shots, tn.accepted_shots);
+}
+
+#[test]
+fn camps_sequential_postselection_handles_20_row_distance3_fixture() {
+    // 20 independent postselection rows (exceeding the subset-expansion cap)
+    // alongside T gates, record observables, and live EXP_VAL terms.
+    let mut program = QecProgram::with_options(22, options(10_000));
+    // Entangle a distance-3 block (qubits 0..9) with T magic on qubits 0, 1, 2
+    // and measure 20 independent Z/ZZ stabilizer checks across ancillas/rounds.
+    for q in 0..3 {
+        program.push_gate(Gate::H, &[q]).unwrap();
+        program.push_gate(Gate::T, &[q]).unwrap();
+    }
+    program.push_gate(Gate::Cx, &[0, 3]).unwrap();
+    program.push_gate(Gate::Cx, &[1, 4]).unwrap();
+    program.push_gate(Gate::Cx, &[2, 5]).unwrap();
+    program.push_gate(Gate::H, &[0]).unwrap();
+    program.push_gate(Gate::H, &[1]).unwrap();
+    program.push_gate(Gate::H, &[2]).unwrap();
+
+    // 20 independent postselection checks: 2 on entangled qubits + 18 on
+    // prepared |+> / |0> stabilizer checks (including non-trivial parity rows).
+    let r0 = program.measure_z(3).unwrap();
+    let r1 = program.measure_z(4).unwrap();
+    program
+        .postselect(&[QecRecordRef::absolute(r0)], false)
+        .unwrap();
+    program
+        .postselect(&[QecRecordRef::absolute(r1)], false)
+        .unwrap();
+    for q in 6..21 {
+        if q % 2 == 0 {
+            program.push_gate(Gate::H, &[q]).unwrap();
+        }
+        let rec = program.measure_z(q).unwrap();
+        program
+            .postselect(&[QecRecordRef::absolute(rec)], false)
+            .unwrap();
+    }
+    // Three more independent multi-qubit MPP parity postselections on qubits 5, 21, and 2.
+    let mpp0 = program
+        .measure_pauli_product(&[QecPauli::z(5), QecPauli::z(21)])
+        .unwrap();
+    let mpp1 = program.measure_z(5).unwrap();
+    let mpp2 = program.measure_z(2).unwrap();
+    program
+        .postselect(&[QecRecordRef::absolute(mpp0)], false)
+        .unwrap();
+    program
+        .postselect(&[QecRecordRef::absolute(mpp1)], false)
+        .unwrap();
+    program
+        .postselect(&[QecRecordRef::absolute(mpp2)], false)
+        .unwrap();
+
+    let obs_rec = program.measure_z(0).unwrap();
+    program
+        .observable_include(0, &[QecRecordRef::absolute(obs_rec)])
+        .unwrap();
+    program.expectation_value(&[QecPauli::x(1)], 1.0).unwrap();
+
+    // Auto falls through from SPD (20 independent rows > 16) to CAMPS sequential projection.
+    let auto = run_qec_program_with_strategy(&program, QecTStrategy::Auto).unwrap();
+    let camps = run_qec_program_with_strategy(&program, QecTStrategy::Camps).unwrap();
+    assert_eq!(auto.accepted_shots, camps.accepted_shots);
+    assert!(auto.accepted_shots > 0);
+    let auto_obs = auto.observable_expectations.as_ref().unwrap()[0].mean;
+    let camps_obs = camps.observable_expectations.as_ref().unwrap()[0].mean;
+    assert!((auto_obs - camps_obs).abs() < 1e-10);
+    // Qubit 0 had H T H after CX(0, 3) postselected on q3=0 -> |0> -> H|0> = |+> -> <Z_0> = 0.
+    // Specifically: H T |0> = (|0> + e^{i pi/4}|1>)/sqrt(2), CX(0,3) -> (|00> + e^{i pi/4}|11>)/sqrt(2),
+    // postselect q3=0 -> |0>, then H -> |+>, so <Z_0> = 0.0 and <X_1> = +1.0!
+    assert!(auto_obs.abs() < 1e-10, "expected <Z_0> = 0, got {auto_obs}");
+    let exp_x1 = auto.expectation_values.as_ref().unwrap()[0].mean;
+    assert!(
+        (exp_x1 - 1.0).abs() < 1e-10,
+        "expected <X_1> = 1, got {exp_x1}"
+    );
+}
+
+#[test]
+fn gf2_postselection_reduction_eliminates_redundant_rows_and_catches_conflicts() {
+    // 18 raw postselection rows whose GF(2) rank is only 2 -> SPD runs directly.
+    let mut program = QecProgram::with_options(4, options(1_000));
+    program.push_gate(Gate::H, &[0]).unwrap();
+    program.push_gate(Gate::T, &[0]).unwrap();
+    program.push_gate(Gate::H, &[0]).unwrap();
+    program.push_gate(Gate::H, &[1]).unwrap();
+    let r0 = program.measure_z(0).unwrap();
+    let r1 = program.measure_z(1).unwrap();
+    for _ in 0..6 {
+        program
+            .postselect(&[QecRecordRef::absolute(r0)], false)
+            .unwrap();
+        program
+            .postselect(&[QecRecordRef::absolute(r1)], false)
+            .unwrap();
+        program
+            .postselect(
+                &[QecRecordRef::absolute(r0), QecRecordRef::absolute(r1)],
+                false,
+            )
+            .unwrap();
+    }
+    let obs_rec = program.measure_z(2).unwrap();
+    program
+        .observable_include(0, &[QecRecordRef::absolute(obs_rec)])
+        .unwrap();
+
+    let spd = run_qec_program_with_strategy(&program, QecTStrategy::Spd).unwrap();
+    assert!(spd.accepted_shots > 0);
+
+    // Adding an inconsistent parity row is caught immediately as zero-measure.
+    program
+        .postselect(
+            &[QecRecordRef::absolute(r0), QecRecordRef::absolute(r1)],
+            true,
+        )
+        .unwrap();
+    let spd_err = run_qec_program_with_strategy(&program, QecTStrategy::Spd).unwrap_err();
+    assert!(
+        matches!(spd_err, PrismError::InvalidParameter { .. }),
+        "{spd_err}"
+    );
+    let camps_err = run_qec_program_with_strategy(&program, QecTStrategy::Camps).unwrap_err();
+    assert!(
+        matches!(camps_err, PrismError::InvalidParameter { .. }),
+        "{camps_err}"
+    );
+    let auto_err = run_qec_program_with_strategy(&program, QecTStrategy::Auto).unwrap_err();
+    assert!(
+        matches!(auto_err, PrismError::InvalidParameter { .. }),
+        "{auto_err}"
+    );
+}
+
+#[test]
+fn camps_sequential_postselection_handles_45_independent_rows_below_cumulative_1e_12() {
+    // 45 independent |+> ancillas each have Born probability 0.5, so cumulative
+    // acceptance is 0.5^45 ≈ 2.84e-14 < 1e-12 while every individual projection is exact.
+    let mut program = QecProgram::with_options(46, options(1_000));
+    for q in 0..45 {
+        program.push_gate(Gate::H, &[q]).unwrap();
+        let rec = program.measure_z(q).unwrap();
+        program
+            .postselect(&[QecRecordRef::absolute(rec)], false)
+            .unwrap();
+    }
+    program.push_gate(Gate::H, &[45]).unwrap();
+    program.push_gate(Gate::T, &[45]).unwrap();
+    program.expectation_value(&[QecPauli::x(45)], 1.0).unwrap();
+
+    let camps = run_qec_program_with_strategy(&program, QecTStrategy::Camps).unwrap();
+    let ev = camps.expectation_values.as_ref().unwrap()[0].mean;
+    let expected = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(
+        (ev - expected).abs() < 1e-10,
+        "45-row CAMPS expected {expected}, got {ev}"
+    );
+}
+
+#[test]
+fn camps_sequential_postselection_matches_reference_runner_on_entangled_10_row_circuit() {
+    // 10 independent postselection rows crosses CAMPS_DIRECT_POSTSEL_THRESHOLD (8)
+    // while remaining small enough to cross-check directly against the reference oracle.
+    let mut program = QecProgram::with_options(11, options(4_000));
+    for q in 0..3 {
+        program.push_gate(Gate::H, &[q]).unwrap();
+        program.push_gate(Gate::T, &[q]).unwrap();
+    }
+    program.push_gate(Gate::Cx, &[0, 1]).unwrap();
+    program.push_gate(Gate::Cx, &[1, 2]).unwrap();
+    program.push_gate(Gate::H, &[0]).unwrap();
+    program.push_gate(Gate::H, &[2]).unwrap();
+    for q in 3..10 {
+        program.push_gate(Gate::H, &[q]).unwrap();
+        if q < 5 {
+            program.push_gate(Gate::Cx, &[q - 3, q]).unwrap();
+        }
+    }
+    for q in 0..10 {
+        let rec = program.measure_z(q).unwrap();
+        program
+            .postselect(&[QecRecordRef::absolute(rec)], false)
+            .unwrap();
+    }
+    program.push_gate(Gate::H, &[10]).unwrap();
+    program.push_gate(Gate::T, &[10]).unwrap();
+    program.expectation_value(&[QecPauli::x(10)], 1.0).unwrap();
+
+    let camps = run_qec_program_with_strategy(&program, QecTStrategy::Camps).unwrap();
+    let spd = run_qec_program_with_strategy(&program, QecTStrategy::Spd).unwrap();
+    assert_eq!(camps.accepted_shots, spd.accepted_shots);
+    let camps_ev = camps.expectation_values.as_ref().unwrap()[0].mean;
+    let spd_ev = spd.expectation_values.as_ref().unwrap()[0].mean;
+    assert!(
+        (camps_ev - spd_ev).abs() < 1e-10,
+        "camps={camps_ev} spd={spd_ev}"
+    );
 }

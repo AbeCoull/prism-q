@@ -453,6 +453,25 @@ impl PyCircuit {
         Ok(())
     }
 
+    /// Append a `2^k x 2^k` complex unitary matrix on `targets`, lowering
+    /// diagonal, controlled, and small unitaries into native gate variants.
+    fn add_unitary(&mut self, matrix: &Bound<'_, PyAny>, targets: Vec<usize>) -> PyPrismResult<()> {
+        let (flat, num_qubits) = crate::gate::extract_square_complex_matrix(matrix)?;
+        if targets.len() != num_qubits {
+            return Err(crate::error::PyPrismError(prism_q::PrismError::GateArity {
+                gate: "unitary".into(),
+                expected: num_qubits,
+                got: targets.len(),
+            }));
+        }
+        for (idx, &q) in targets.iter().enumerate() {
+            check_qubit(self.0.num_qubits, q, format!("target[{idx}]"))?;
+        }
+        check_distinct(&targets)?;
+        self.0.add_unitary(flat, &targets)?;
+        Ok(())
+    }
+
     /// Append the Pauli rotation `exp(-i * theta * P / 2)` for the Pauli string
     /// `P` given as `(qubit, axis)` factors, where `axis` is one of `"X"`,
     /// `"Y"`, `"Z"` and identity factors are omitted.

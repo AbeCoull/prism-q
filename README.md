@@ -76,6 +76,7 @@ shows every route.
 | Tensor Network | Low treewidth, expectation and marginal queries | Depends on contraction order |
 | Factored | Partial entanglement | O(2ᵏ) per block of k qubits |
 | Density Matrix | Exact noisy evolution, selected by name | O(4ⁿ) |
+| MPO | Noisy 1D or weakly entangled circuits past the density matrix cap, selected by name | O(nχ²) |
 
 Four Clifford+T engines (stabilizer rank, stochastic and deterministic Pauli
 propagation, Pauli path) sit beside these, with a CUDA path and an MPI-distributed

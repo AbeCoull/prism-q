@@ -12,12 +12,7 @@ use std::hint::black_box;
 
 mod common;
 use common::fixtures::random_t_insertion_circuit;
-use common::{SEED, run_shots_with, run_with};
-
-fn measured(mut circuit: Circuit) -> Circuit {
-    circuit.measure_all();
-    circuit
-}
+use common::{SEED, run_shots_with, run_with, with_terminal_measurements};
 
 #[library_benchmark]
 #[bench::q12(circuits::random_circuit(12, 10, SEED))]
@@ -38,13 +33,13 @@ fn statevector_qv(circuit: Circuit) {
 }
 
 #[library_benchmark]
-#[bench::q32_1k(measured(circuits::clifford_heavy_circuit(32, 10, SEED)))]
+#[bench::q32_1k(with_terminal_measurements(circuits::clifford_heavy_circuit(32, 10, SEED)))]
 fn stabilizer_clifford_shots(circuit: Circuit) {
     black_box(run_shots_with(BackendKind::Stabilizer, &circuit, 1_000, SEED).unwrap());
 }
 
 #[library_benchmark]
-#[bench::q100_1k(measured(circuits::clifford_heavy_circuit(100, 10, SEED)))]
+#[bench::q100_1k(with_terminal_measurements(circuits::clifford_heavy_circuit(100, 10, SEED)))]
 fn compiled_sampler(circuit: Circuit) {
     black_box(prism_q::run_shots_compiled(&circuit, 1_000, SEED).unwrap());
 }

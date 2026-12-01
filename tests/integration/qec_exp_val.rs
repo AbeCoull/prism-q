@@ -73,11 +73,18 @@ fn exp_val_rejects_measured_unreset_qubit() {
 }
 
 #[test]
-fn exp_val_reference_rejects_programs_beyond_mask_width() {
+fn exp_val_reference_has_no_64_qubit_mask_cap() {
     let mut program = program_with_shots(65, 4);
+    program.push_gate(Gate::X, &[64]).unwrap();
     program.expectation_value(&[QecPauli::z(64)], 1.0).unwrap();
     let err = run_qec_program_reference(&program).unwrap_err();
-    assert!(format!("{err}").contains("at most 64 qubits"));
+    assert!(
+        !format!("{err}").contains("at most 64 qubits"),
+        "expected statevector width/memory error rather than a 64-qubit mask cap, got: {err}"
+    );
+    let result = run_qec_program(&program).unwrap();
+    let est = &result.expectation_values.expect("estimates")[0];
+    assert!((est.mean + 1.0).abs() < 1e-12);
 }
 
 #[test]

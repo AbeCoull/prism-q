@@ -8,27 +8,80 @@
 
 #[cfg(feature = "bench-internal")]
 use criterion::BatchSize;
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main, measurement::WallTime,
+};
 use prism_q::BackendKind;
-use prism_q::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec, guarded};
+use prism_q::circuit::Circuit;
 #[cfg(feature = "bench-internal")]
 use prism_q::compile_qec_profiled_sampler;
 use prism_q::gates::Gate;
 use prism_q::sim;
 use prism_q::sim::noise::NoiseModel;
 use prism_q::{
-    DetectorErrorModel, QecBasis, QecCircuitNoise, QecNoise, QecOp, QecOptions, QecPauli,
-    QecProgram, QecRecordRef, parse_qec_program, run_qec_program,
+    CompiledSampler, DetectorErrorModel, QecBasis, QecCircuitNoise, QecNoise, QecOp, QecOptions,
+    QecPauli, QecProgram, QecRecordRef, circuits, parse_qec_program, run_qec_program,
 };
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::time::Duration;
 
 mod common;
-use common::fixtures::{active_reset_repetition_circuit, lookup_repetition_circuit};
-use common::{SEED, configure_group_timed, run_shots_with};
+use common::fixtures::{
+    active_reset_repetition_circuit, corrected_repetition_circuit, lookup_repetition_circuit,
+};
+use common::{
+    SEED, bench_noisy_shots, bench_shots, configure_group_timed, run_shots_with,
+    with_terminal_measurements,
+};
 
 const API_QUERY_SHOTS: usize = 100_000;
+
+fn configure_shots_group(group: &mut BenchmarkGroup<'_, WallTime>) {
+    configure_group_timed(
+        group,
+        10,
+        Duration::from_millis(500),
+        Duration::from_secs(3),
+    );
+}
+
+fn configure_qec_group(group: &mut BenchmarkGroup<'_, WallTime>) {
+    configure_group_timed(
+        group,
+        10,
+        Duration::from_millis(200),
+        Duration::from_secs(3),
+    );
+}
+
+fn qec_options(shots: usize) -> QecOptions {
+    QecOptions {
+        shots,
+        seed: SEED,
+        chunk_size: Some(10_000),
+        keep_measurements: false,
+        ..QecOptions::default()
+    }
+}
+
+fn bench_qec_run(group: &mut BenchmarkGroup<'_, WallTime>, id: BenchmarkId, program: &QecProgram) {
+    group.bench_with_input(id, program, |b, program| {
+        b.iter(|| run_qec_program(program).unwrap());
+    });
+}
+
+fn bench_counts_with(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    shots: usize,
+) {
+    group.bench_with_input(id, circuit, |b, circ| {
+        b.iter(|| black_box(run_counts_with(kind.clone(), circ, shots, SEED).unwrap()));
+    });
+}
 
 // Base high-shot counts always run; 100M/1B are added only when
 // PRISM_BENCH_HIGH_SHOTS=<max> is set, capped by <max>, so a bare `cargo bench`
@@ -58,24 +111,12 @@ fn run_counts_with(
         .into_counts())
 }
 
-fn bell_circuit_with_measurements(n_qubits: usize) -> Circuit {
-    let mut c = prism_q::circuits::independent_bell_pairs(n_qubits / 2);
-    c.measure_all();
-    c
-}
-
 fn uniform_circuit_with_measurements(n_qubits: usize) -> Circuit {
     let mut c = Circuit::new(n_qubits, n_qubits);
     for q in 0..n_qubits {
         c.add_gate(Gate::H, &[q]);
         c.add_measure(q, q);
     }
-    c
-}
-
-fn ghz_circuit_with_measurements(n_qubits: usize) -> Circuit {
-    let mut c = prism_q::circuits::ghz_circuit(n_qubits);
-    c.measure_all();
     c
 }
 
@@ -99,8 +140,6 @@ fn non_clifford_terminal_circuit(n_qubits: usize, measured_qubits: usize) -> Cir
 
 /// Non-Clifford circuit whose measurement sits mid-circuit on `measured`, so
 /// every shot replays the whole circuit and pays one measurement collapse.
-/// Choosing a top qubit puts that collapse on the single-chunk end of the
-/// measurement family's `2^(qubit+1)` chunking.
 fn midcircuit_measure_circuit(n_qubits: usize, measured: usize) -> Circuit {
     let mut c = Circuit::new(n_qubits, 1);
     for q in 0..n_qubits {
@@ -153,9 +192,12 @@ fn clifford_t_marginal_circuit(n_qubits: usize) -> Circuit {
 
 fn bench_api_queries(c: &mut Criterion) {
     let mut group = c.benchmark_group("api_queries");
-    group.sample_size(common::sample_size());
-    group.warm_up_time(Duration::from_millis(500));
-    group.measurement_time(Duration::from_secs(3));
+    configure_group_timed(
+        &mut group,
+        30,
+        Duration::from_millis(500),
+        Duration::from_secs(3),
+    );
 
     let run_circuit = api_redesign_circuit(12, false);
     group.bench_function("run_auto_12q", |b| {
@@ -182,8 +224,7 @@ fn bench_api_queries(c: &mut Criterion) {
     });
 
     // A 64-amplitude state, where one query's fixed cost outweighs its arithmetic.
-    let mut small_circuit = prism_q::circuits::hardware_efficient_ansatz(6, 2, SEED);
-    small_circuit.measure_all();
+    let small_circuit = with_terminal_measurements(circuits::hardware_efficient_ansatz(6, 2, SEED));
     group.bench_function("sample_counts_hea_6q_100", |b| {
         b.iter(|| {
             sim::simulate(&small_circuit)
@@ -192,7 +233,6 @@ fn bench_api_queries(c: &mut Criterion) {
                 .unwrap()
         });
     });
-
     group.bench_function("sample_counts_sparse_6q_100", |b| {
         b.iter(|| {
             sim::simulate(&small_circuit)
@@ -203,8 +243,7 @@ fn bench_api_queries(c: &mut Criterion) {
         });
     });
 
-    let mut mixed_circuit = prism_q::circuits::hardware_efficient_ansatz(4, 2, SEED);
-    mixed_circuit.measure_all();
+    let mixed_circuit = with_terminal_measurements(circuits::hardware_efficient_ansatz(4, 2, SEED));
     group.bench_function("sample_counts_density_matrix_4q_100", |b| {
         b.iter(|| {
             sim::simulate(&mixed_circuit)
@@ -230,62 +269,53 @@ fn bench_api_queries(c: &mut Criterion) {
 
 fn bench_run_shots(c: &mut Criterion) {
     let mut group = c.benchmark_group("run_shots");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
-    for &n_shots in &[1_000, 10_000, 100_000, 1_000_000] {
-        let circuit = bell_circuit_with_measurements(16);
-        group.bench_with_input(
-            BenchmarkId::new("bell_16q", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_shots_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
-    }
-
-    for &n_shots in &[1_000, 10_000, 100_000] {
-        let circuit = ghz_circuit_with_measurements(20);
-        group.bench_with_input(
-            BenchmarkId::new("ghz_20q", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_shots_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
-    }
-
-    for &n_shots in &[1_000, 10_000, 100_000] {
-        let circuit = non_clifford_terminal_circuit(18, 18);
-        group.bench_with_input(
-            BenchmarkId::new("nonclifford_full_18q", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_shots_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
-    }
-
-    for &n_shots in &[1_000, 10_000, 100_000] {
-        let circuit = non_clifford_terminal_circuit(20, 8);
-        group.bench_with_input(
-            BenchmarkId::new("nonclifford_subset_20q_8m", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_shots_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
+    let families: [(&str, Circuit, &[usize]); 4] = [
+        (
+            "bell_16q",
+            with_terminal_measurements(circuits::independent_bell_pairs(8)),
+            &[1_000, 10_000, 100_000, 1_000_000],
+        ),
+        (
+            "ghz_20q",
+            with_terminal_measurements(circuits::ghz_circuit(20)),
+            &[1_000, 10_000, 100_000],
+        ),
+        (
+            "nonclifford_full_18q",
+            non_clifford_terminal_circuit(18, 18),
+            &[1_000, 10_000, 100_000],
+        ),
+        (
+            "nonclifford_subset_20q_8m",
+            non_clifford_terminal_circuit(20, 8),
+            &[1_000, 10_000, 100_000],
+        ),
+    ];
+    for (label, circuit, shot_counts) in families {
+        for &shots in shot_counts {
+            bench_shots(
+                &mut group,
+                BenchmarkId::new(label, shots),
+                BackendKind::Auto,
+                &circuit,
+                shots,
+                SEED,
+            );
+        }
     }
 
     for &(measured, label) in &[(0usize, "midcircuit_18q_q0"), (17, "midcircuit_18q_q17")] {
         let circuit = midcircuit_measure_circuit(18, measured);
-        group.bench_with_input(BenchmarkId::new(label, 200), &200usize, |b, &shots| {
-            b.iter(|| run_shots_with(BackendKind::Statevector, &circuit, shots, SEED).unwrap());
-        });
+        bench_shots(
+            &mut group,
+            BenchmarkId::new(label, 200),
+            BackendKind::Statevector,
+            &circuit,
+            200,
+            SEED,
+        );
     }
 
     group.finish();
@@ -293,36 +323,25 @@ fn bench_run_shots(c: &mut Criterion) {
 
 fn bench_counts(c: &mut Criterion) {
     let mut group = c.benchmark_group("shots_counts");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
+    let bell = with_terminal_measurements(circuits::independent_bell_pairs(8));
     for &n_shots in &[10_000, 100_000, 1_000_000] {
-        let circuit = bell_circuit_with_measurements(16);
-        let result = run_shots_with(BackendKind::Auto, &circuit, n_shots, SEED).unwrap();
-
+        let result = run_shots_with(BackendKind::Auto, &bell, n_shots, SEED).unwrap();
         group.bench_with_input(
             BenchmarkId::new("ShotsResult_counts_16q", n_shots),
             &result,
-            |b, res| {
-                b.iter(|| res.counts());
-            },
+            |b, res| b.iter(|| res.counts()),
         );
     }
 
     for &(n_qubits, n_shots) in &[(20, 1_000_000), (1000, 10_000)] {
         let circuit = uniform_circuit_with_measurements(n_qubits);
         let result = run_shots_with(BackendKind::Auto, &circuit, n_shots, SEED).unwrap();
-
         group.bench_with_input(
             BenchmarkId::new(format!("ShotsResult_counts_uniform_{n_qubits}q"), n_shots),
             &result,
-            |b, res| {
-                b.iter(|| res.counts());
-            },
+            |b, res| b.iter(|| res.counts()),
         );
     }
 
@@ -331,33 +350,27 @@ fn bench_counts(c: &mut Criterion) {
 
 fn bench_run_counts_terminal(c: &mut Criterion) {
     let mut group = c.benchmark_group("run_counts_terminal");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
-    for &n_shots in &[10_000, 100_000] {
-        let circuit = non_clifford_terminal_circuit(18, 18);
-        group.bench_with_input(
-            BenchmarkId::new("nonclifford_full_18q", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_counts_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
-    }
-
-    for &n_shots in &[10_000, 100_000] {
-        let circuit = non_clifford_terminal_circuit(20, 8);
-        group.bench_with_input(
-            BenchmarkId::new("nonclifford_subset_20q_8m", n_shots),
-            &n_shots,
-            |b, &shots| {
-                b.iter(|| run_counts_with(BackendKind::Auto, &circuit, shots, SEED).unwrap());
-            },
-        );
+    for (label, circuit) in [
+        (
+            "nonclifford_full_18q",
+            non_clifford_terminal_circuit(18, 18),
+        ),
+        (
+            "nonclifford_subset_20q_8m",
+            non_clifford_terminal_circuit(20, 8),
+        ),
+    ] {
+        for &n_shots in &[10_000, 100_000] {
+            bench_counts_with(
+                &mut group,
+                BenchmarkId::new(label, n_shots),
+                BackendKind::Auto,
+                &circuit,
+                n_shots,
+            );
+        }
     }
 
     // Odd qubits only: increasing but not a prefix, so each shot key goes through masked
@@ -367,42 +380,36 @@ fn bench_run_counts_terminal(c: &mut Criterion) {
     for (cbit, qubit) in (1..20).step_by(2).enumerate() {
         scattered.add_measure(qubit, cbit);
     }
-    group.bench_with_input(
+    bench_counts_with(
+        &mut group,
         BenchmarkId::new("nonclifford_scattered_20q_10m", 100_000),
+        BackendKind::Auto,
         &scattered,
-        |b, circ| {
-            b.iter(|| run_counts_with(BackendKind::Auto, circ, 100_000, SEED).unwrap());
-        },
+        100_000,
     );
 
-    // Long-range random pairs keep every qubit live to the readout, so the forward
-    // compile takes the whole-register tableau and its collapse passes are the cost;
-    // 100 shots leave sampling a small share. 4000 is left out at about 3 s per
-    // iteration.
+    // Long-range random pairs keep every qubit live to the readout.
     for &n in &[1000, 2000] {
-        let mut circuit = prism_q::circuits::clifford_random_pairs(n, 20, SEED);
-        circuit.measure_all();
-        group.bench_with_input(
+        let circuit = with_terminal_measurements(circuits::clifford_random_pairs(n, 20, SEED));
+        bench_counts_with(
+            &mut group,
             BenchmarkId::new("clifford_random_pairs_d20_100", n),
+            BackendKind::Auto,
             &circuit,
-            |b, circ| {
-                b.iter(|| run_counts_with(BackendKind::Auto, circ, 100, SEED).unwrap());
-            },
+            100,
         );
     }
 
-    // Nearest-neighbour Clifford brickwork read out in full. One shot isolates the
-    // compile, which dominates at 100 qubits; 1000 shots adds the sampling and counting.
+    // Nearest-neighbour Clifford brickwork read out in full.
     for &n in &[100, 1000] {
-        let mut circuit = prism_q::circuits::clifford_heavy_circuit(n, 8, SEED);
-        circuit.measure_all();
+        let circuit = with_terminal_measurements(circuits::clifford_heavy_circuit(n, 8, SEED));
         for &shots in &[1, 1000] {
-            group.bench_with_input(
+            bench_counts_with(
+                &mut group,
                 BenchmarkId::new(format!("clifford_brickwork_d8_{shots}"), n),
+                BackendKind::Auto,
                 &circuit,
-                |b, circ| {
-                    b.iter(|| run_counts_with(BackendKind::Auto, circ, shots, SEED).unwrap());
-                },
+                shots,
             );
         }
     }
@@ -412,69 +419,59 @@ fn bench_run_counts_terminal(c: &mut Criterion) {
 
 fn bench_compiled_counts(c: &mut Criterion) {
     let mut group = c.benchmark_group("compiled_counts");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
+    let circuit = with_terminal_measurements(circuits::ghz_circuit(20));
     for &n_shots in &[10_000, 100_000, 1_000_000] {
-        let circuit = ghz_circuit_with_measurements(20);
         let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
         let packed = sampler.sample_bulk_packed(n_shots);
-
         group.bench_with_input(
             BenchmarkId::new("PackedShots_counts_20q", n_shots),
             &packed,
-            |b, ps| {
-                b.iter(|| ps.counts());
-            },
+            |b, ps| b.iter(|| ps.counts()),
         );
     }
 
     group.finish();
 }
 
+fn bench_compiled_counts_families<R>(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    mut sample_fn: impl FnMut(&mut CompiledSampler, usize) -> R,
+) {
+    for &n_qubits in &[20, 100, 1000] {
+        let circuit = with_terminal_measurements(circuits::ghz_circuit(n_qubits));
+        let label = format!("ghz_{n_qubits}q");
+        for &n_shots in &[10_000, 100_000, 1_000_000] {
+            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
+                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
+                b.iter(|| sample_fn(&mut sampler, shots));
+            });
+        }
+    }
+    for &n_qubits in &[20, 100] {
+        let circuit =
+            with_terminal_measurements(circuits::clifford_heavy_circuit(n_qubits, 10, SEED));
+        let label = format!("clifford_d10_{n_qubits}q");
+        for &n_shots in &[10_000, 100_000, 1_000_000] {
+            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
+                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
+                b.iter(|| sample_fn(&mut sampler, shots));
+            });
+        }
+    }
+}
+
 fn bench_histogram_counts(c: &mut Criterion) {
     use prism_q::HistogramAccumulator;
     let mut group = c.benchmark_group("histogram_counts");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
-    for &n_qubits in &[20, 100, 1000] {
-        let circuit = ghz_circuit_with_measurements(n_qubits);
-        for &n_shots in &[10_000, 100_000, 1_000_000] {
-            let label = format!("ghz_{n_qubits}q");
-            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
-                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
-                b.iter(|| {
-                    let mut acc = HistogramAccumulator::new();
-                    sampler.sample_chunked(shots, &mut acc);
-                    acc.into_counts()
-                });
-            });
-        }
-    }
-
-    for &n_qubits in &[20, 100] {
-        let circuit = clifford_circuit_with_measurements(n_qubits, 10);
-        for &n_shots in &[10_000, 100_000, 1_000_000] {
-            let label = format!("clifford_d10_{n_qubits}q");
-            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
-                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
-                b.iter(|| {
-                    let mut acc = HistogramAccumulator::new();
-                    sampler.sample_chunked(shots, &mut acc);
-                    acc.into_counts()
-                });
-            });
-        }
-    }
+    bench_compiled_counts_families(&mut group, |sampler, shots| {
+        let mut acc = HistogramAccumulator::new();
+        sampler.sample_chunked(shots, &mut acc);
+        acc.into_counts()
+    });
 
     group.finish();
 }
@@ -484,15 +481,9 @@ fn bench_histogram_counts(c: &mut Criterion) {
 // of the call. Route pinned in `tests/integration/bench_fixture_routing.rs`.
 fn bench_clifford_register_counts(c: &mut Criterion) {
     let mut group = c.benchmark_group("clifford_register_counts");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
-    let mut circuit = prism_q::circuits::clifford_t_circuit(40, 20, 0.05, SEED);
-    circuit.measure_all();
+    let circuit = with_terminal_measurements(circuits::clifford_t_circuit(40, 20, 0.05, SEED));
     group.bench_function("40q_d20_t5pct/1000", |b| {
         b.iter(|| {
             sim::simulate(&circuit)
@@ -507,38 +498,14 @@ fn bench_clifford_register_counts(c: &mut Criterion) {
 
 fn bench_rank_space_counts(c: &mut Criterion) {
     let mut group = c.benchmark_group("rank_space_counts");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
-    for &n_qubits in &[20, 100, 1000] {
-        let circuit = ghz_circuit_with_measurements(n_qubits);
-        for &n_shots in &[10_000, 100_000, 1_000_000] {
-            let label = format!("ghz_{n_qubits}q");
-            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
-                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
-                b.iter(|| sampler.sample_counts(shots));
-            });
-        }
-    }
-
-    for &n_qubits in &[20, 100] {
-        let circuit = clifford_circuit_with_measurements(n_qubits, 10);
-        for &n_shots in &[10_000, 100_000, 1_000_000] {
-            let label = format!("clifford_d10_{n_qubits}q");
-            group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
-                let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
-                b.iter(|| sampler.sample_counts(shots));
-            });
-        }
-    }
+    bench_compiled_counts_families(&mut group, |sampler, shots| sampler.sample_counts(shots));
 
     // Eight shots per outcome is the floor of the multinomial counts route.
     for &n_qubits in &[16, 18] {
-        let circuit = clifford_circuit_with_measurements(n_qubits, 50);
+        let circuit =
+            with_terminal_measurements(circuits::clifford_heavy_circuit(n_qubits, 50, SEED));
         let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
         let n_shots = 8 << sampler.rank();
         let label = format!("clifford_d50_{n_qubits}q");
@@ -548,12 +515,6 @@ fn bench_rank_space_counts(c: &mut Criterion) {
     }
 
     group.finish();
-}
-
-fn clifford_circuit_with_measurements(n_qubits: usize, depth: usize) -> Circuit {
-    let mut c = prism_q::circuits::clifford_heavy_circuit(n_qubits, depth, SEED);
-    c.measure_all();
-    c
 }
 
 fn qec_repetition_program(
@@ -573,14 +534,7 @@ fn qec_repetition_program_with_postselection(
     include_postselection: bool,
 ) -> QecProgram {
     assert!(n_data > 0);
-    let options = QecOptions {
-        shots,
-        seed: SEED,
-        chunk_size: Some(10_000),
-        keep_measurements: false,
-        ..QecOptions::default()
-    };
-    let mut program = QecProgram::with_options(n_data, options);
+    let mut program = QecProgram::with_options(n_data, qec_options(shots));
     let checks = n_data.saturating_sub(1);
     let mut previous_round = Vec::with_capacity(checks);
     let mut first_check = None;
@@ -667,28 +621,22 @@ fn qec_repetition_program_text(
 
 fn bench_qec_clifford_runner(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_clifford_runner");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     for &(n_data, rounds, shots) in &[(25, 5, 10_000), (25, 5, 100_000), (100, 3, 100_000)] {
         let program = qec_repetition_program(n_data, rounds, shots, None);
-        let label = format!("{n_data}q_r{rounds}");
-        group.bench_with_input(BenchmarkId::new(&label, shots), &program, |b, program| {
-            b.iter(|| run_qec_program(program).unwrap());
-        });
+        bench_qec_run(
+            &mut group,
+            BenchmarkId::new(format!("{n_data}q_r{rounds}"), shots),
+            &program,
+        );
     }
 
     let zero_noise_program = qec_repetition_program(25, 5, 100_000, Some(0.0));
-    group.bench_with_input(
+    bench_qec_run(
+        &mut group,
         BenchmarkId::new("25q_r5_p0", 100_000),
         &zero_noise_program,
-        |b, program| {
-            b.iter(|| run_qec_program(program).unwrap());
-        },
     );
 
     group.finish();
@@ -696,19 +644,15 @@ fn bench_qec_clifford_runner(c: &mut Criterion) {
 
 fn bench_qec_noisy_runner(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_noisy_runner");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     for &(n_data, rounds, shots) in &[(25, 5, 10_000), (25, 5, 100_000)] {
         let program = qec_repetition_program(n_data, rounds, shots, Some(0.001));
-        let label = format!("{n_data}q_r{rounds}_p001");
-        group.bench_with_input(BenchmarkId::new(&label, shots), &program, |b, program| {
-            b.iter(|| run_qec_program(program).unwrap());
-        });
+        bench_qec_run(
+            &mut group,
+            BenchmarkId::new(format!("{n_data}q_r{rounds}_p001"), shots),
+            &program,
+        );
     }
 
     group.finish();
@@ -720,29 +664,14 @@ fn qec_surface_program(
     shots: usize,
     noise_rate: Option<f64>,
 ) -> QecProgram {
-    let options = QecOptions {
-        shots,
-        seed: SEED,
-        chunk_size: Some(10_000),
-        keep_measurements: false,
-        ..QecOptions::default()
-    };
-    common::qec::rotated_surface_memory(distance, rounds, noise_rate, options)
+    common::qec::rotated_surface_memory(distance, rounds, noise_rate, qec_options(shots))
 }
 
 type QecMemoryBuilder = fn(usize, usize, usize, Option<f64>) -> QecProgram;
 
-// Distance-d repetition and rotated surface memories with d rounds at 100k shots.
-// `drop` discards the raw records and `keep` returns them, so each pair runs one
-// program with and without materialized measurement records.
 fn bench_qec_detector_sampling(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_detector_sampling");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let shots = 100_000;
     let families: [(&str, &[usize], QecMemoryBuilder); 2] = [
@@ -759,22 +688,19 @@ fn bench_qec_detector_sampling(c: &mut Criterion) {
                     ..dropped.options()
                 });
                 for (records_label, program) in [("drop", &dropped), ("keep", &kept)] {
-                    group.bench_with_input(
+                    bench_qec_run(
+                        &mut group,
                         BenchmarkId::new(
                             format!("{family}_{noise_label}_{records_label}"),
                             distance,
                         ),
                         program,
-                        |b, program| {
-                            b.iter(|| run_qec_program(program).unwrap());
-                        },
                     );
                 }
             }
         }
     }
 
-    // Noise-dominated rows at 1M shots, and the smallest dropped-record program at 10k.
     let sized: [(&str, usize, usize, f64, QecMemoryBuilder); 3] = [
         ("rep_p01_drop", 15, 1_000_000, 0.01, qec_repetition_program),
         ("surf_p01_drop", 5, 1_000_000, 0.01, qec_surface_program),
@@ -788,122 +714,101 @@ fn bench_qec_detector_sampling(c: &mut Criterion) {
     ];
     for (label, distance, shots, noise_rate, build) in sized {
         let program = build(distance, distance, shots, Some(noise_rate));
-        group.bench_with_input(BenchmarkId::new(label, distance), &program, |b, program| {
-            b.iter(|| run_qec_program(program).unwrap());
-        });
+        bench_qec_run(&mut group, BenchmarkId::new(label, distance), &program);
     }
 
     group.finish();
 }
 
-// Memories run for many more rounds than their distance, at 10k shots so compiling the
-// program outweighs sampling; the 1440-round row is the depth a logical memory runs at.
-// The noiseless rows time the lowering and detector compile on their own.
 fn bench_qec_deep_memory(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_deep_memory");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
-
-    struct DeepRow {
-        label: &'static str,
-        distance: usize,
-        rounds: usize,
-        keep_measurements: bool,
-        noise_rate: Option<f64>,
-        build: QecMemoryBuilder,
-    }
+    configure_qec_group(&mut group);
 
     let shots = 10_000;
-    let rows = [
-        DeepRow {
-            label: "rep_p001_drop",
-            distance: 15,
-            rounds: 256,
-            keep_measurements: false,
-            noise_rate: Some(0.001),
-            build: qec_repetition_program,
-        },
-        DeepRow {
-            label: "surf_p001_drop",
-            distance: 5,
-            rounds: 200,
-            keep_measurements: false,
-            noise_rate: Some(0.001),
-            build: qec_surface_program,
-        },
-        DeepRow {
-            label: "surf_p001_drop",
-            distance: 9,
-            rounds: 90,
-            keep_measurements: false,
-            noise_rate: Some(0.001),
-            build: qec_surface_program,
-        },
-        DeepRow {
-            label: "surf_p001_drop",
-            distance: 9,
-            rounds: 360,
-            keep_measurements: false,
-            noise_rate: Some(0.001),
-            build: qec_surface_program,
-        },
-        DeepRow {
-            label: "surf_p001_drop",
-            distance: 9,
-            rounds: 1440,
-            keep_measurements: false,
-            noise_rate: Some(0.001),
-            build: qec_surface_program,
-        },
-        DeepRow {
-            label: "surf_p001_keep",
-            distance: 9,
-            rounds: 90,
-            keep_measurements: true,
-            noise_rate: Some(0.001),
-            build: qec_surface_program,
-        },
-        DeepRow {
-            label: "rep_noiseless_drop",
-            distance: 15,
-            rounds: 1024,
-            keep_measurements: false,
-            noise_rate: None,
-            build: qec_repetition_program,
-        },
-        DeepRow {
-            label: "surf_noiseless_drop",
-            distance: 9,
-            rounds: 360,
-            keep_measurements: false,
-            noise_rate: None,
-            build: qec_surface_program,
-        },
+    type DeepRow = (
+        &'static str,
+        usize,
+        usize,
+        bool,
+        Option<f64>,
+        QecMemoryBuilder,
+    );
+    let rows: [DeepRow; 8] = [
+        (
+            "rep_p001_drop",
+            15,
+            256,
+            false,
+            Some(0.001),
+            qec_repetition_program,
+        ),
+        (
+            "surf_p001_drop",
+            5,
+            200,
+            false,
+            Some(0.001),
+            qec_surface_program,
+        ),
+        (
+            "surf_p001_drop",
+            9,
+            90,
+            false,
+            Some(0.001),
+            qec_surface_program,
+        ),
+        (
+            "surf_p001_drop",
+            9,
+            360,
+            false,
+            Some(0.001),
+            qec_surface_program,
+        ),
+        (
+            "surf_p001_drop",
+            9,
+            1440,
+            false,
+            Some(0.001),
+            qec_surface_program,
+        ),
+        (
+            "surf_p001_keep",
+            9,
+            90,
+            true,
+            Some(0.001),
+            qec_surface_program,
+        ),
+        (
+            "rep_noiseless_drop",
+            15,
+            1024,
+            false,
+            None,
+            qec_repetition_program,
+        ),
+        (
+            "surf_noiseless_drop",
+            9,
+            360,
+            false,
+            None,
+            qec_surface_program,
+        ),
     ];
-    for DeepRow {
-        label,
-        distance,
-        rounds,
-        keep_measurements,
-        noise_rate,
-        build,
-    } in rows
-    {
+    for (label, distance, rounds, keep_measurements, noise_rate, build) in rows {
         let mut program = build(distance, rounds, shots, noise_rate);
         program.set_options(QecOptions {
             keep_measurements,
             ..program.options()
         });
-        group.bench_with_input(
+        bench_qec_run(
+            &mut group,
             BenchmarkId::new(label, format!("{distance}x{rounds}")),
             &program,
-            |b, program| {
-                b.iter(|| run_qec_program(program).unwrap());
-            },
         );
     }
 
@@ -916,17 +821,9 @@ fn bench_qec_noisy_runner_split(_c: &mut Criterion) {}
 #[cfg(feature = "bench-internal")]
 fn bench_qec_noisy_runner_split(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_noisy_runner_split");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
-    let n_data = 25;
-    let rounds = 5;
-    let shots = 100_000;
-    let noise_rate = 0.001;
+    let (n_data, rounds, shots, noise_rate) = (25, 5, 100_000, 0.001);
     let label = format!("{n_data}q_r{rounds}_p001_post");
     let text = qec_repetition_program_text(n_data, rounds, Some(noise_rate), true);
     let program =
@@ -935,12 +832,7 @@ fn bench_qec_noisy_runner_split(c: &mut Criterion) {
     group.bench_with_input(BenchmarkId::new("parse", &label), &text, |b, text| {
         b.iter(|| {
             let mut program = parse_qec_program(black_box(text)).unwrap();
-            let mut options = program.options();
-            options.shots = shots;
-            options.seed = SEED;
-            options.chunk_size = Some(10_000);
-            options.keep_measurements = false;
-            program.set_options(options);
+            program.set_options(qec_options(shots));
             black_box(program.num_measurements());
         });
     });
@@ -1012,15 +904,13 @@ fn bench_qec_noisy_runner_split(c: &mut Criterion) {
         },
     );
 
-    group.bench_with_input(BenchmarkId::new("total", &label), &program, |b, program| {
-        b.iter(|| run_qec_program(black_box(program)).unwrap());
-    });
+    bench_qec_run(&mut group, BenchmarkId::new("total", &label), &program);
 
     group.finish();
 }
 
 fn sparse_active_circuit(n_qubits: usize, n_active: usize) -> Circuit {
-    let mut active = prism_q::circuits::clifford_heavy_circuit(n_active, 10, SEED);
+    let mut active = circuits::clifford_heavy_circuit(n_active, 10, SEED);
     active.num_qubits = n_qubits;
     active.measure_all();
     active
@@ -1028,18 +918,13 @@ fn sparse_active_circuit(n_qubits: usize, n_active: usize) -> Circuit {
 
 fn bench_sparse_deterministic(c: &mut Criterion) {
     let mut group = c.benchmark_group("sparse_deterministic");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     for &(n_qubits, n_active) in &[(100, 10), (200, 20), (500, 50), (1000, 100)] {
         let circuit = sparse_active_circuit(n_qubits, n_active);
         let det_pct = 100 * (n_qubits - n_active) / n_qubits;
+        let label = format!("{n_qubits}q_{n_active}active_{det_pct}pct_det");
         for &n_shots in &[10_000, 100_000, 1_000_000] {
-            let label = format!("{n_qubits}q_{n_active}active_{det_pct}pct_det");
             group.bench_with_input(BenchmarkId::new(&label, n_shots), &n_shots, |b, &shots| {
                 let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
                 b.iter(|| sampler.sample_counts(shots));
@@ -1052,27 +937,25 @@ fn bench_sparse_deterministic(c: &mut Criterion) {
 
 fn bench_analytical_marginals(c: &mut Criterion) {
     let mut group = c.benchmark_group("analytical_marginals");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
-    for &n in &[20, 50, 100, 200, 500, 1000] {
-        let circuit = ghz_circuit_with_measurements(n);
-        let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
-        group.bench_with_input(BenchmarkId::new("ghz", n), &n, |b, _| {
-            b.iter(|| prism_q::noisy_marginals_analytical(&circuit, &noise, SEED).unwrap());
-        });
-    }
-
-    for &n in &[20, 50, 100, 200, 500, 1000] {
-        let circuit = clifford_circuit_with_measurements(n, 2);
-        let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
-        group.bench_with_input(BenchmarkId::new("clifford_d2", n), &n, |b, _| {
-            b.iter(|| prism_q::noisy_marginals_analytical(&circuit, &noise, SEED).unwrap());
-        });
+    type CircuitBuilder = fn(usize) -> Circuit;
+    let builders: [(&str, CircuitBuilder); 2] = [
+        ("ghz", |n| {
+            with_terminal_measurements(circuits::ghz_circuit(n))
+        }),
+        ("clifford_d2", |n| {
+            with_terminal_measurements(circuits::clifford_heavy_circuit(n, 2, SEED))
+        }),
+    ];
+    for (label, build) in builders {
+        for &n in &[20, 50, 100, 200, 500, 1000] {
+            let circuit = build(n);
+            let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
+            group.bench_with_input(BenchmarkId::new(label, n), &n, |b, _| {
+                b.iter(|| prism_q::noisy_marginals_analytical(&circuit, &noise, SEED).unwrap());
+            });
+        }
     }
 
     group.finish();
@@ -1082,18 +965,13 @@ fn bench_chunked_high_shots(c: &mut Criterion) {
     use prism_q::{HistogramAccumulator, MarginalsAccumulator, PauliExpectationAccumulator};
 
     let mut group = c.benchmark_group("chunked_high_shots");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(500),
-        Duration::from_secs(3),
-    );
+    configure_shots_group(&mut group);
 
     let mut shot_counts = vec![1_000_000, 10_000_000];
     shot_counts.extend(high_shot_counts());
 
-    let clifford = clifford_circuit_with_measurements(100, 10);
-    let ghz = ghz_circuit_with_measurements(100);
+    let clifford = with_terminal_measurements(circuits::clifford_heavy_circuit(100, 10, SEED));
+    let ghz = with_terminal_measurements(circuits::ghz_circuit(100));
 
     for &shots in &shot_counts {
         group.bench_with_input(
@@ -1140,9 +1018,6 @@ fn bench_chunked_high_shots(c: &mut Criterion) {
     group.finish();
 }
 
-// Building a distance-13 surface memory of 1000 rounds, replaying a 20-round one through
-// the `QecProgram` append methods (27k ops), and reading back the exported detector
-// error model of its 100-round sibling, 340k mechanisms in 18 MB of text.
 fn bench_qec_workflow(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_workflow");
     configure_group_timed(
@@ -1197,17 +1072,9 @@ fn bench_qec_workflow(c: &mut Criterion) {
     group.finish();
 }
 
-/// [`qec_surface_program`] with `LEAK(1e-3)` and `SEEP(0.1)` on every data qubit after
-/// each round's depolarizing annotation: the erasure sampler against the
-/// `qec_detector_sampling/surf_d5` record path on the same program without them.
 fn bench_qec_erasure_runner(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_erasure_runner");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let shots = 100_000;
     for &distance in &[3usize, 5] {
@@ -1229,38 +1096,23 @@ fn bench_qec_erasure_runner(c: &mut Criterion) {
             }
         }
         let program = QecProgram::from_ops(base.num_qubits(), base.options(), ops).unwrap();
-        group.bench_with_input(
+        bench_qec_run(
+            &mut group,
             BenchmarkId::new(format!("surf_d{distance}"), shots),
             &program,
-            |b, program| {
-                b.iter(|| run_qec_program(program).unwrap());
-            },
         );
     }
 
     group.finish();
 }
 
-// Distance-d repetition memory with d rounds whose corrections keep the checks in the
-// code space: after each round, check `Z_q Z_{q+1}` reading 1 applies `X` on data
-// qubits `0..=q`, the pure error that anticommutes with that check alone. Every later
-// check of the same pair then reads the change since the last round, so each detector
-// is one record, and each correction's predicate reads a record earlier corrections
-// flipped.
 fn qec_corrected_repetition_program(
     n_data: usize,
     rounds: usize,
     shots: usize,
     noise_rate: f64,
 ) -> QecProgram {
-    let options = QecOptions {
-        shots,
-        seed: SEED,
-        chunk_size: Some(10_000),
-        keep_measurements: false,
-        ..QecOptions::default()
-    };
-    let mut program = QecProgram::with_options(n_data, options);
+    let mut program = QecProgram::with_options(n_data, qec_options(shots));
     let data: Vec<usize> = (0..n_data).collect();
     for _ in 0..rounds {
         program
@@ -1303,141 +1155,68 @@ fn qec_corrected_repetition_program(
     program
 }
 
-/// [`qec_corrected_repetition_program`] at 100k shots on the compiled record path,
-/// which applies each round's corrections as record flips.
 fn bench_qec_feedforward_runner(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_feedforward_runner");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     for &distance in &[5usize, 15] {
         let program = qec_corrected_repetition_program(distance, distance, 100_000, 0.001);
-        group.bench_with_input(
+        bench_qec_run(
+            &mut group,
             BenchmarkId::new("rep_p001_drop", distance),
             &program,
-            |b, program| {
-                b.iter(|| run_qec_program(program).unwrap());
-            },
         );
     }
 
     group.finish();
 }
 
-/// Circuit form of [`qec_corrected_repetition_program`] on a GHZ data register: each
-/// round measures check `Z_q Z_{q+1}` onto an ancilla it then resets, and the check
-/// reading 1 applies `X` on data qubits `0..=q` through a guarded body.
-fn corrected_repetition_circuit(n_data: usize, rounds: usize) -> Circuit {
-    let n_checks = n_data - 1;
-    let mut circuit = Circuit::new(n_data + n_checks, rounds * n_checks + n_data);
-    circuit.add_gate(Gate::H, &[0]);
-    for q in 1..n_data {
-        circuit.add_gate(Gate::Cx, &[q - 1, q]);
-    }
-    for round in 0..rounds {
-        let first_bit = round * n_checks;
-        for q in 0..n_checks {
-            let ancilla = n_data + q;
-            circuit.add_gate(Gate::Cx, &[q, ancilla]);
-            circuit.add_gate(Gate::Cx, &[q + 1, ancilla]);
-            circuit.add_measure(ancilla, first_bit + q);
-            circuit.add_reset(ancilla);
-        }
-        for q in 0..n_checks {
-            let body = (0..=q)
-                .map(|target| Instruction::Gate {
-                    gate: Gate::X,
-                    targets: SmallVec::from_slice(&[target]),
-                })
-                .collect();
-            circuit
-                .instructions
-                .extend(guarded(ClassicalCondition::BitIsOne(first_bit + q), body));
-        }
-    }
-    for q in 0..n_data {
-        circuit.add_measure(q, rounds * n_checks + q);
-    }
-    circuit
-}
-
-/// [`corrected_repetition_circuit`] under depolarizing noise on every gate, guarded ones
-/// included, sampled through the `Auto` noisy shot route, and the same memory with active
-/// reset on the ancillas and with corrections decoded by a lookup over each round's checks.
 fn bench_noisy_dynamic_shots(c: &mut Criterion) {
     let mut group = c.benchmark_group("noisy_dynamic_shots");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
-    for &(distance, shots) in &[(5usize, 10_000usize), (9, 2_000)] {
-        let circuit = corrected_repetition_circuit(distance, distance);
-        let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
-        group.bench_with_input(
-            BenchmarkId::new(format!("rep_d{distance}_p001"), shots),
-            &circuit,
-            |b, circuit| {
-                b.iter(|| {
-                    sim::simulate(circuit)
-                        .noise(&noise)
-                        .seed(SEED)
-                        .shots(shots)
-                        .unwrap()
-                });
-            },
-        );
-    }
-
-    for (label, circuit, shots) in [
+    let cases = [
+        (
+            "rep_d5_p001",
+            corrected_repetition_circuit(5, 5),
+            10_000usize,
+        ),
+        ("rep_d9_p001", corrected_repetition_circuit(9, 9), 2_000),
         (
             "rep_d9_active_reset_p001",
             active_reset_repetition_circuit(9, 9),
-            2_000usize,
+            2_000,
         ),
         (
             "rep_d5_lookup_p001",
             lookup_repetition_circuit(5, 5),
             10_000,
         ),
-    ] {
+    ];
+    for (label, circuit, shots) in cases {
         let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
-        group.bench_with_input(BenchmarkId::new(label, shots), &circuit, |b, circuit| {
-            b.iter(|| {
-                sim::simulate(circuit)
-                    .noise(&noise)
-                    .seed(SEED)
-                    .shots(shots)
-                    .unwrap()
-            });
-        });
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new(label, shots),
+            BackendKind::Auto,
+            &circuit,
+            &noise,
+            shots,
+            SEED,
+        );
     }
 
     group.finish();
 }
 
-/// 100k-shot repetition memories on the record and leakage samplers at chunk 64, where
-/// each window covers a sliver of one 8192-shot noise unit, against the unchunked run of
-/// the same program. Both draw the same shots at the same seed.
 fn bench_qec_chunked_noise(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_chunked_noise");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let shots = 100_000;
     let records = qec_repetition_program(15, 15, shots, Some(0.001));
-    let mut leaky_ops = Vec::new();
     let leak_base = qec_repetition_program(5, 5, shots, Some(0.001));
+    let mut leaky_ops = Vec::new();
     for op in leak_base.ops() {
         let round_noise = matches!(op, QecOp::Noise { .. });
         leaky_ops.push(op.clone());
@@ -1458,23 +1237,13 @@ fn bench_qec_chunked_noise(c: &mut Criterion) {
                 keep_measurements: true,
                 ..base.options()
             });
-            group.bench_with_input(
-                BenchmarkId::new(label, chunk_label),
-                &program,
-                |b, program| {
-                    b.iter(|| run_qec_program(program).unwrap());
-                },
-            );
+            bench_qec_run(&mut group, BenchmarkId::new(label, chunk_label), &program);
         }
     }
 
     group.finish();
 }
 
-/// `program(rounds)` as text with its middle rounds in one `REPEAT` block, the form
-/// generated memory circuits arrive in: the lines the three-round text adds to the
-/// two-round text are one middle round. Detector coordinates drop their round, which
-/// `to_text` writes absolute, so every middle round reads the same.
 fn qec_repeat_text(program: impl Fn(usize) -> QecProgram, rounds: usize) -> String {
     let text_of = |rounds: usize| {
         let text = program(rounds).to_text().unwrap();
@@ -1517,17 +1286,9 @@ fn qec_repeat_text(program: impl Fn(usize) -> QecProgram, rounds: usize) -> Stri
     text
 }
 
-/// One shot at a time from a compiled distance-`d` memory at p = 1e-3, on the parity
-/// route and, with measurements kept, the record route, so the per-call cost of walking
-/// every noise event dominates.
 fn bench_qec_sample_one_shot(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_sample_one_shot");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let noise = QecCircuitNoise::uniform(0.001);
     for distance in [5, 25] {
@@ -1554,12 +1315,7 @@ fn bench_qec_sample_one_shot(c: &mut Criterion) {
 
 fn bench_qec_parse(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_parse");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let noise = QecCircuitNoise::uniform(0.001);
     for distance in [15, 25] {
@@ -1580,19 +1336,9 @@ fn bench_qec_parse(c: &mut Criterion) {
     group.finish();
 }
 
-/// Compiling a memory of `distance` rounds at p = 1e-3 to its sampler without kept
-/// measurements, so the detector parity walk dominates. `from_text` adds the parse of
-/// the same program's text, the time to first shot for a caller holding a file, and
-/// `kept` compiles with the default options, which keep measurements and take the
-/// records route.
 fn bench_qec_compile(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_compile");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let noise = QecCircuitNoise::uniform(0.001);
     for distance in [5, 15, 25] {
@@ -1645,43 +1391,29 @@ fn bench_terminal_disjoint_blocks(c: &mut Criterion) {
     for n in [40, 60, 70, 100, 200] {
         for (strided, layout) in [(false, "contiguous"), (true, "strided")] {
             let circuit = common::fixtures::terminal_disjoint_blocks(n, strided, SEED);
-            for counts in [false, true] {
-                let mode = if counts { "counts" } else { "shots" };
-                group.bench_with_input(
-                    BenchmarkId::new(format!("{layout}/{mode}"), n),
-                    &circuit,
-                    |b, circuit| {
-                        b.iter(|| {
-                            if counts {
-                                black_box(
-                                    run_counts_with(BackendKind::Auto, circuit, 1000, SEED)
-                                        .unwrap(),
-                                );
-                            } else {
-                                black_box(
-                                    run_shots_with(BackendKind::Auto, circuit, 1000, SEED).unwrap(),
-                                );
-                            }
-                        });
-                    },
-                );
-            }
+            bench_shots(
+                &mut group,
+                BenchmarkId::new(format!("{layout}/shots"), n),
+                BackendKind::Auto,
+                &circuit,
+                1000,
+                SEED,
+            );
+            bench_counts_with(
+                &mut group,
+                BenchmarkId::new(format!("{layout}/counts"), n),
+                BackendKind::Auto,
+                &circuit,
+                1000,
+            );
         }
     }
     group.finish();
 }
 
-/// Time to first shot for a caller holding a distance-`d` surface memory file at
-/// p = 1e-3: parse the text, compile, and draw one shot, with measurements kept (the
-/// default options, the records route) and dropped (the parity route).
 fn bench_qec_first_shot(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_first_shot");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let noise = QecCircuitNoise::uniform(0.001);
     for distance in [5, 25] {
@@ -1710,18 +1442,9 @@ fn bench_qec_first_shot(c: &mut Criterion) {
     group.finish();
 }
 
-/// A 1M-shot distance-5 repetition memory postselected on all 20 check records, so
-/// counting the accepted shots and their logical errors is a large share of the run:
-/// once over the whole run unchunked, and once per chunk at 16384 shots, a whole number
-/// of noise units.
 fn bench_qec_postselection(c: &mut Criterion) {
     let mut group = c.benchmark_group("qec_postselection");
-    configure_group_timed(
-        &mut group,
-        10,
-        Duration::from_millis(200),
-        Duration::from_secs(3),
-    );
+    configure_qec_group(&mut group);
 
     let mut base = qec_repetition_program(5, 5, 1_000_000, Some(0.001));
     for record in 0..20 {
@@ -1734,12 +1457,10 @@ fn bench_qec_postselection(c: &mut Criterion) {
             chunk_size,
             ..base.options()
         });
-        group.bench_with_input(
+        bench_qec_run(
+            &mut group,
             BenchmarkId::new("rep_d5_p001_post20", chunk_label),
             &program,
-            |b, program| {
-                b.iter(|| run_qec_program(program).unwrap());
-            },
         );
     }
 
@@ -1751,31 +1472,31 @@ criterion_group! {
     config = common::criterion_config();
     targets =
         bench_api_queries,
-    bench_terminal_disjoint_blocks,
-    bench_run_shots,
-    bench_counts,
-    bench_run_counts_terminal,
-    bench_compiled_counts,
-    bench_histogram_counts,
-    bench_rank_space_counts,
-    bench_clifford_register_counts,
-    bench_sparse_deterministic,
-    bench_qec_clifford_runner,
-    bench_qec_noisy_runner,
-    bench_qec_detector_sampling,
-    bench_qec_deep_memory,
-    bench_qec_noisy_runner_split,
-    bench_analytical_marginals,
-    bench_chunked_high_shots,
-    bench_qec_workflow,
-    bench_qec_erasure_runner,
-    bench_qec_feedforward_runner,
-    bench_noisy_dynamic_shots,
-    bench_qec_chunked_noise,
-    bench_qec_sample_one_shot,
-    bench_qec_postselection,
-    bench_qec_parse,
-    bench_qec_compile,
-    bench_qec_first_shot
+        bench_terminal_disjoint_blocks,
+        bench_run_shots,
+        bench_counts,
+        bench_run_counts_terminal,
+        bench_compiled_counts,
+        bench_histogram_counts,
+        bench_rank_space_counts,
+        bench_clifford_register_counts,
+        bench_sparse_deterministic,
+        bench_qec_clifford_runner,
+        bench_qec_noisy_runner,
+        bench_qec_detector_sampling,
+        bench_qec_deep_memory,
+        bench_qec_noisy_runner_split,
+        bench_analytical_marginals,
+        bench_chunked_high_shots,
+        bench_qec_workflow,
+        bench_qec_erasure_runner,
+        bench_qec_feedforward_runner,
+        bench_noisy_dynamic_shots,
+        bench_qec_chunked_noise,
+        bench_qec_sample_one_shot,
+        bench_qec_postselection,
+        bench_qec_parse,
+        bench_qec_compile,
+        bench_qec_first_shot
 }
 criterion_main!(benches);

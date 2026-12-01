@@ -338,7 +338,7 @@ match its comment density and voice.
 2. Add `pub mod <name>;` to `src/backend/mod.rs`.
 3. Write unit tests (single-qubit, two-qubit, measurement at minimum) and golden tests
    against the statevector backend.
-4. Add benchmark entries in `benches/circuits.rs`.
+4. Add benchmark entries under `benches/circuits/`.
 5. Update `docs/architecture/engine.md` with the backend's position in the dispatch tree,
    and `docs/architecture/backends.md` with its description.
 

@@ -226,8 +226,8 @@ cache geometry or device throughput wrongly is a silent slowdown no test catches
 a wrong static default is the same slowdown on every host and shows in one measurement.
 Runtime detection waits for a host that can validate it.
 
-Changing a threshold takes a measurement. The `auto/crossover` group in
-`benches/circuits.rs` holds both arms either side of the factored-stabilizer floor, the
+Changing a threshold takes a measurement. The `auto/crossover` group under
+`benches/circuits/` holds both arms either side of the factored-stabilizer floor, the
 exact stabilizer-rank budget and the Pauli marginals floor. The fusion floors and the
 parallel threshold have no such pair, since nothing selects between them at run time:
 moving one means building both values and comparing the binaries.

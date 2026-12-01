@@ -159,17 +159,8 @@ impl PyGate {
     /// its trailing 2x2 block, and a dense `k`-qubit gate otherwise.
     #[staticmethod]
     fn unitary(matrix: &Bound<'_, PyAny>) -> PyPrismResult<Self> {
-        let rows: Vec<Vec<Complex64>> = matrix.extract().map_err(|_| {
-            invalid("expected a square complex matrix (nested sequence or ndarray)")
-        })?;
-        let dim = rows.len();
-        if !dim.is_power_of_two() || rows.iter().any(|row| row.len() != dim) {
-            return Err(invalid(format!(
-                "matrix must be square with a power-of-two side, got {dim} rows"
-            )));
-        }
-        let flat: Vec<Complex64> = rows.into_iter().flatten().collect();
-        Ok(Self(Gate::unitary(flat, dim.trailing_zeros() as usize)?))
+        let (flat, num_qubits) = extract_square_complex_matrix(matrix)?;
+        Ok(Self(Gate::unitary(flat, num_qubits)?))
     }
 
     #[getter]
@@ -206,4 +197,21 @@ impl PyGate {
     pub fn inner(&self) -> &Gate {
         &self.0
     }
+}
+
+/// Extract a row-major `2^k x 2^k` complex matrix from a nested sequence or 2-D ndarray.
+pub(crate) fn extract_square_complex_matrix(
+    matrix: &Bound<'_, PyAny>,
+) -> PyPrismResult<(Vec<Complex64>, usize)> {
+    let rows: Vec<Vec<Complex64>> = matrix
+        .extract()
+        .map_err(|_| invalid("expected a square complex matrix (nested sequence or ndarray)"))?;
+    let dim = rows.len();
+    if !dim.is_power_of_two() || rows.iter().any(|row| row.len() != dim) {
+        return Err(invalid(format!(
+            "matrix must be square with a power of two side, got {dim} rows"
+        )));
+    }
+    let flat: Vec<Complex64> = rows.into_iter().flatten().collect();
+    Ok((flat, dim.trailing_zeros() as usize))
 }

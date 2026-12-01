@@ -85,9 +85,9 @@ pub(crate) use svd::svd_singular_values;
 #[doc(hidden)]
 pub use svd::{SvdResult, svd, svd_jacobi};
 
-#[cfg(feature = "parallel")]
-pub(in crate::backend) use svd::ensure_mem_stack;
 pub(in crate::backend) use svd::{WeightSide, scratch_slice, truncated_svd_rank};
+#[cfg(feature = "parallel")]
+pub(in crate::backend) use svd::{ensure_mem_stack, tridiag_probe_residual};
 
 #[cfg(test)]
 use svd::l2_norm;
@@ -2106,6 +2106,11 @@ impl Backend for MpsBackend {
             return Ok(samples);
         }
 
+        #[cfg(feature = "parallel")]
+        let right = crate::backend::hybrid::on_narrow_pool(self.env_uses_faer(), || {
+            self.right_environments()
+        });
+        #[cfg(not(feature = "parallel"))]
         let right = self.right_environments();
         let mut first = vec![ZERO; 2 * self.sites[0].bond_right];
         require_weight(self.site_conditional_weights(0, &[ONE], &right[0], &mut first))?;
@@ -2188,20 +2193,26 @@ impl Backend for MpsBackend {
         if self.num_qubits == 0 {
             return Ok(vec![1.0; observables.len()]);
         }
-        if observables.len() < 2 {
-            // One observable costs the same two sweeps either way, and keeping
-            // the plain contraction here leaves a route that shares no code
-            // with the windowed one for a test to compare against.
-            let norm = self.pauli_expectation(&[])?.re;
-            return observables
-                .iter()
-                .map(|observable| {
-                    let value = self.pauli_expectation(&mps_pauli_factors(observable))?;
-                    Ok(if norm == 0.0 { 0.0 } else { value.re / norm })
-                })
-                .collect();
-        }
-        self.windowed_pauli_expectations(observables)
+        let compute = || {
+            if observables.len() < 2 {
+                // One observable costs the same two sweeps either way, and keeping
+                // the plain contraction here leaves a route that shares no code
+                // with the windowed one for a test to compare against.
+                let norm = self.pauli_expectation(&[])?.re;
+                return observables
+                    .iter()
+                    .map(|observable| {
+                        let value = self.pauli_expectation(&mps_pauli_factors(observable))?;
+                        Ok(if norm == 0.0 { 0.0 } else { value.re / norm })
+                    })
+                    .collect();
+            }
+            self.windowed_pauli_expectations(observables)
+        };
+        #[cfg(feature = "parallel")]
+        return crate::backend::hybrid::on_narrow_pool(self.env_uses_faer(), compute);
+        #[cfg(not(feature = "parallel"))]
+        compute()
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {

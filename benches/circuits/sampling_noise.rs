@@ -1,0 +1,564 @@
+use super::common::{
+    SEED, bench_noisy_shots, configure_group, non_clifford_noise_circuit, run_shots_with_noise,
+    with_terminal_measurements,
+};
+use super::density_matrix::correlated_zz_channel;
+use criterion::{BenchmarkId, Criterion};
+use prism_q::circuit::{Circuit, SmallVec};
+use prism_q::gates::Gate;
+use prism_q::{BackendKind, ClassicalCondition, Instruction, circuits, sim};
+use std::hint::black_box;
+
+/// Uniform depolarizing at `p_single`, plus a two-qubit depolarizing event at
+/// `p_pair` on every two-qubit gate, on top of the single-qubit events that
+/// gate's targets already carry.
+fn pair_depolarizing_noise(circuit: &Circuit, p_single: f64, p_pair: f64) -> prism_q::NoiseModel {
+    let mut model = prism_q::NoiseModel::uniform_depolarizing(circuit, p_single);
+    for (events, instruction) in model.after_gate.iter_mut().zip(&circuit.instructions) {
+        if let Instruction::Gate { targets, .. } = instruction
+            && targets.len() == 2
+        {
+            events.push(prism_q::NoiseEvent {
+                channel: prism_q::NoiseChannel::TwoQubitDepolarizing { p: p_pair },
+                qubits: targets.iter().copied().collect(),
+            });
+        }
+    }
+    model
+}
+
+/// [`non_clifford_noise_circuit`] with qubit 0 measured into an extra bit halfway
+/// through, so the measurement is followed by more gates.
+fn non_clifford_mid_measure_circuit(n_qubits: usize, depth: usize) -> Circuit {
+    let full = non_clifford_noise_circuit(n_qubits, depth);
+    let per_layer = 4 * n_qubits - 1;
+    let mut circuit = Circuit::new(n_qubits, n_qubits + 1);
+    for (index, instruction) in full.instructions.into_iter().enumerate() {
+        if index == per_layer * (depth / 2) {
+            circuit.add_measure(0, n_qubits);
+        }
+        circuit.instructions.push(instruction);
+    }
+    circuit
+}
+
+/// `circuit` with a witness qubit flipped under `if (c[mid_bit])` right after each
+/// measurement into `mid_bit`, then measured into a new last bit. The witness bit
+/// copies the value the guard read.
+pub(super) fn with_readout_witness(circuit: Circuit, mid_bit: usize) -> Circuit {
+    let witness = circuit.num_qubits;
+    let witness_bit = circuit.num_classical_bits;
+    let mut out = Circuit::new(witness + 1, witness_bit + 1);
+    for instruction in circuit.instructions {
+        let guards = matches!(
+            instruction,
+            Instruction::Measure { classical_bit, .. } if classical_bit == mid_bit
+        );
+        out.instructions.push(instruction);
+        if guards {
+            out.instructions.push(Instruction::Conditional {
+                condition: ClassicalCondition::BitIsOne(mid_bit),
+                gate: Gate::X,
+                targets: SmallVec::from_slice(&[witness]),
+            });
+        }
+    }
+    out.add_measure(witness, witness_bit);
+    out
+}
+
+/// Readout `(p01, p10)` on every bit but the witness of [`with_readout_witness`].
+pub(super) fn witness_readout_noise(circuit: &Circuit, p01: f64, p10: f64) -> prism_q::NoiseModel {
+    let mut noise = prism_q::NoiseModel::uniform_depolarizing(circuit, 1e-3);
+    noise.with_readout_error(p01, p10);
+    noise.set_bit_readout_error(circuit.num_classical_bits - 1, 0.0, 0.0);
+    noise
+}
+
+/// Run once outside the timed loop and check the row's route, and that the guard read
+/// the flipped bit: the witness disagrees with `mid_bit` only on gate noise, where a
+/// flip of the finished record alone would split them at the readout rate.
+pub(super) fn assert_guard_reads_flipped_bit(
+    circuit: &Circuit,
+    noise: &prism_q::NoiseModel,
+    shots: usize,
+    mid_bit: usize,
+    route: prism_q::ResolvedBackend,
+) {
+    let result = run_shots_with_noise(BackendKind::Auto, circuit, noise, shots, SEED).unwrap();
+    assert_eq!(result.metadata.backend, route);
+    let witness_bit = circuit.num_classical_bits - 1;
+    let split = result
+        .shots
+        .iter()
+        .filter(|shot| shot[mid_bit] != shot[witness_bit])
+        .count();
+    assert!(split * 100 < shots, "{split} of {shots} shots split");
+}
+
+fn bench_compiled_sampler(c: &mut Criterion) {
+    let mut group = c.benchmark_group("compiled_sampler");
+    configure_group(&mut group);
+
+    for rank in [9, 63, 64, 65] {
+        let mut circuit = Circuit::new(rank, rank);
+        for q in 0..rank {
+            circuit.add_gate(Gate::H, &[q]);
+        }
+        circuit.measure_all();
+        let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
+        assert_eq!(sampler.rank(), rank);
+        group.bench_function(BenchmarkId::new("single_shot", rank), |b| {
+            b.iter(|| black_box(sampler.sample()));
+        });
+    }
+
+    // Rank 4096 over 4096 measurements, where a flip table would take 64 MiB.
+    let mut hadamard_wide = Circuit::new(4096, 4096);
+    for q in 0..4096 {
+        hadamard_wide.add_gate(Gate::H, &[q]);
+    }
+    hadamard_wide.measure_all();
+    group.bench_function(BenchmarkId::new("compile", "hadamard_4096q"), |b| {
+        b.iter(|| prism_q::compile_measurements(&hadamard_wide, SEED).unwrap());
+    });
+    group.bench_function(BenchmarkId::new("single_shot", 4096), |b| {
+        let mut sampler = prism_q::compile_measurements(&hadamard_wide, SEED).unwrap();
+        b.iter(|| black_box(sampler.sample()));
+    });
+
+    for &n in &[100, 500, 1000] {
+        let mut circuit = circuits::clifford_heavy_circuit(n, 10, SEED);
+        circuit.measure_all();
+
+        let id = format!("noiseless_{}q_10k", n);
+        group.bench_function(BenchmarkId::new("noiseless", &id), |b| {
+            b.iter(|| {
+                prism_q::run_shots_compiled(&circuit, 10_000, SEED).unwrap();
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("one_shot", format!("{n}q")), |b| {
+            b.iter(|| sim::simulate(&circuit).seed(SEED).shots(1).unwrap());
+        });
+
+        let id_lut = format!("lut_only_{}q_10k", n);
+        group.bench_function(BenchmarkId::new("lut_only", &id_lut), |b| {
+            let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_bulk(10_000));
+        });
+
+        let id_packed = format!("packed_{}q_10k", n);
+        group.bench_function(BenchmarkId::new("packed", &id_packed), |b| {
+            let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_bulk_packed(10_000));
+        });
+
+        for layout in ["meas_major", "shot_major"] {
+            let id = format!("{layout}_{n}q_10k");
+            group.bench_function(BenchmarkId::new("packed_counts", id), |b| {
+                let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+                let packed = sampler.sample_bulk_packed(10_000);
+                let packed = if layout == "meas_major" {
+                    packed.to_meas_major()
+                } else {
+                    packed.to_shot_major()
+                };
+                b.iter(|| black_box(packed.counts()));
+            });
+        }
+
+        // Under 256 shots the bit-sliced sampler takes its scalar kernel on x86.
+        let id_packed_small = format!("packed_{}q_200", n);
+        group.bench_function(BenchmarkId::new("packed", &id_packed_small), |b| {
+            let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_bulk_packed(200));
+        });
+
+        let compile_id = format!("clifford_{n}q");
+        group.bench_function(BenchmarkId::new("compile_forward", &compile_id), |b| {
+            b.iter(|| prism_q::compile_forward(&circuit, SEED).unwrap());
+        });
+
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
+        let id_noisy = format!("noisy_{}q_10k", n);
+        group.bench_function(BenchmarkId::new("noisy", &id_noisy), |b| {
+            b.iter(|| {
+                prism_q::run_shots_noisy(&circuit, &noise, 10_000, SEED).unwrap();
+            });
+        });
+    }
+
+    // Rank one, so nearly every measurement is deterministic, and the CX chain
+    // leaves each destabilizer dense: the shape that prices the deterministic
+    // branch rather than the collapses the Clifford rows above spend on.
+    for &n in &[1000, 5000] {
+        let circuit = with_terminal_measurements(circuits::ghz_circuit(n));
+        group.bench_function(BenchmarkId::new("compile", format!("ghz_{n}q")), |b| {
+            b.iter(|| prism_q::compile_measurements(&circuit, SEED).unwrap());
+        });
+    }
+
+    // Rank zero: X on alternate qubits then a CX chain, so every measurement is
+    // deterministic and the histogram holds a single outcome.
+    let mut deterministic = Circuit::new(100, 0);
+    for q in (0..100).step_by(2) {
+        deterministic.add_gate(Gate::X, &[q]);
+    }
+    for q in 0..99 {
+        deterministic.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let deterministic = with_terminal_measurements(deterministic);
+    for &shots in &[100_000, 1_000_000] {
+        group.bench_function(
+            BenchmarkId::new("deterministic_counts", format!("100q_{shots}")),
+            |b| {
+                let mut sampler = prism_q::compile_measurements(&deterministic, SEED).unwrap();
+                b.iter(|| sampler.sample_counts(shots));
+            },
+        );
+    }
+
+    group.finish();
+}
+
+fn bench_noisy_sampling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("noisy_sampling");
+    configure_group(&mut group);
+
+    let clifford = with_terminal_measurements(circuits::clifford_heavy_circuit(100, 10, SEED));
+    let clifford_noise = prism_q::NoiseModel::uniform_depolarizing(&clifford, 0.001);
+    group.bench_function(
+        BenchmarkId::new("compiled_pauli", "clifford_100q_10k"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Auto, &clifford, &clifford_noise, 10_000, SEED)
+                    .unwrap();
+            });
+        },
+    );
+
+    // The same circuit and shot count as `compiled_pauli`, with a pair event on
+    // every CX. Each firing shot draws one of the 15 non-identity products and
+    // XORs the four propagated rows the pair contributes, a second pass over
+    // the record on top of the single-qubit rows.
+    let pair_noise = pair_depolarizing_noise(&clifford, 0.001, 0.01);
+    group.bench_function(
+        BenchmarkId::new("compiled_pair", "clifford_100q_10k"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Auto, &clifford, &pair_noise, 10_000, SEED)
+                    .unwrap();
+            });
+        },
+    );
+
+    // Readout error on every record, applied to the packed record after the
+    // reference outcomes are folded in. The rates are asymmetric and below
+    // 0.5, which is the thinned geometric-skip path rather than the per-shot
+    // draw a rate at or above 0.5 takes.
+    let mut readout_noise = prism_q::NoiseModel::uniform_depolarizing(&clifford, 0.001);
+    readout_noise.with_readout_error(0.02, 0.05);
+    group.bench_function(
+        BenchmarkId::new("compiled_readout", "clifford_100q_10k"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Auto, &clifford, &readout_noise, 10_000, SEED)
+                    .unwrap();
+            });
+        },
+    );
+
+    for n in [12usize, 16] {
+        let circuit = with_terminal_measurements(circuits::clifford_heavy_circuit(n, 10, SEED));
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
+        group.bench_function(
+            BenchmarkId::new("low_rank", format!("clifford_{n}q_10k")),
+            |b| {
+                b.iter(|| {
+                    run_shots_with_noise(BackendKind::Auto, &circuit, &noise, 10_000, SEED)
+                        .unwrap();
+                });
+            },
+        );
+    }
+
+    // Either side of the width where host statevector trajectories stop splitting one
+    // shot per worker.
+    for n in [16usize, 18, 20] {
+        let circuit = non_clifford_noise_circuit(n, 4);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new("trajectory_pauli", format!("non_clifford_{n}q_512")),
+            BackendKind::Auto,
+            &circuit,
+            &noise,
+            512,
+            SEED,
+        );
+    }
+
+    let non_clifford = non_clifford_noise_circuit(12, 4);
+    let non_clifford_noise = prism_q::NoiseModel::uniform_depolarizing(&non_clifford, 0.001);
+    group.bench_function(
+        BenchmarkId::new("trajectory_pauli", "non_clifford_12q_512"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(
+                    BackendKind::Auto,
+                    &non_clifford,
+                    &non_clifford_noise,
+                    512,
+                    SEED,
+                )
+                .unwrap();
+            });
+        },
+    );
+
+    // Uniform depolarizing on every gate target, 1000 shots. At 1e-3 about four
+    // shots in five draw no error at all; at 1e-2 one in seven to ten does.
+    for n in [10usize, 12] {
+        let circuit = non_clifford_noise_circuit(n, 4);
+        for (tag, p) in [("p1e-3", 1e-3), ("p1e-2", 1e-2)] {
+            let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, p);
+            group.bench_function(
+                BenchmarkId::new("trajectory_pauli", format!("non_clifford_{n}q_{tag}_1000")),
+                |b| {
+                    b.iter(|| {
+                        run_shots_with_noise(BackendKind::Auto, &circuit, &noise, 1000, SEED)
+                            .unwrap();
+                    });
+                },
+            );
+        }
+    }
+
+    // A mid-circuit measurement collapses each shot's state on its own outcome,
+    // so this shape keeps one trajectory per shot whatever the error pattern.
+    let mid_measured = non_clifford_mid_measure_circuit(10, 4);
+    let mid_noise = prism_q::NoiseModel::uniform_depolarizing(&mid_measured, 1e-3);
+    group.bench_function(
+        BenchmarkId::new(
+            "trajectory_pauli_mid_measure",
+            "non_clifford_10q_p1e-3_1000",
+        ),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Auto, &mid_measured, &mid_noise, 1000, SEED)
+                    .unwrap();
+            });
+        },
+    );
+
+    // The same shape with a guard reading the mid-circuit bit under readout error, so
+    // every measurement flips its bit as it writes it.
+    let guarded = with_readout_witness(non_clifford_mid_measure_circuit(10, 4), 10);
+    let guarded_noise = witness_readout_noise(&guarded, 0.02, 0.05);
+    assert_guard_reads_flipped_bit(
+        &guarded,
+        &guarded_noise,
+        1000,
+        10,
+        prism_q::ResolvedBackend::Statevector,
+    );
+    group.bench_function(
+        BenchmarkId::new("trajectory_readout_guard", "non_clifford_11q_p1e-3_1000"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Auto, &guarded, &guarded_noise, 1000, SEED)
+                    .unwrap();
+            });
+        },
+    );
+
+    // The correlated two-qubit branch, the only trajectory path that reads a
+    // two-qubit reduced density matrix and applies the selected operator as a
+    // `Fused2q`. One `2^n` reduction plus one `2^n` gate pass per event, plus a
+    // boxed 4x4 per event, against the single gate pass a Pauli branch costs.
+    // Same circuit shape and shot count as `trajectory_pauli`, so the pair is
+    // comparable; the noise differs and nothing else does.
+    let correlated_noise = prism_q::NoiseBuilder::new()
+        .after_gates_joint(
+            prism_q::GateFilter::all().named("cx"),
+            correlated_zz_channel(0.001),
+        )
+        .build(&non_clifford)
+        .unwrap();
+    group.bench_function(
+        BenchmarkId::new("trajectory_kraus_2q", "non_clifford_12q_512"),
+        |b| {
+            b.iter(|| {
+                run_shots_with_noise(
+                    BackendKind::Statevector,
+                    &non_clifford,
+                    &correlated_noise,
+                    512,
+                    SEED,
+                )
+                .unwrap();
+            });
+        },
+    );
+
+    // Amplitude and phase damping on every gate target. Their branch weight reads
+    // P(1), so no error pattern can be drawn ahead of the state: the shots walk their
+    // shared no-jump state once, one pass per event, and each runs its own trajectory
+    // from its first jump draw. The depolarizing arm on the same circuit draws its
+    // patterns first and simulates each distinct one once, the floor the damping arms
+    // are read against.
+    let hea = with_terminal_measurements(circuits::hardware_efficient_ansatz(12, 3, SEED));
+    let gamma = 1e-3;
+    let amplitude_damping = prism_q::NoiseModel::with_amplitude_damping(&hea, gamma);
+    let phase_damping = prism_q::NoiseBuilder::new()
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::PhaseDamping { gamma },
+        )
+        .build(&hea)
+        .unwrap();
+    let depolarizing = prism_q::NoiseModel::uniform_depolarizing(&hea, gamma);
+    for (arm, tag, noise) in [
+        (
+            "trajectory_amplitude_damping",
+            "hea_12q_g1e-3_1000",
+            &amplitude_damping,
+        ),
+        (
+            "trajectory_phase_damping",
+            "hea_12q_g1e-3_1000",
+            &phase_damping,
+        ),
+        ("trajectory_pauli", "hea_12q_p1e-3_1000", &depolarizing),
+    ] {
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new(arm, tag),
+            BackendKind::Auto,
+            &hea,
+            noise,
+            1000,
+            SEED,
+        );
+    }
+
+    group.finish();
+}
+
+fn bench_compiled_sampler_scale(c: &mut Criterion) {
+    let mut group = c.benchmark_group("compiled_sampler_scale");
+    configure_group(&mut group);
+
+    let n = 100;
+    let mut circuit = circuits::clifford_heavy_circuit(n, 10, SEED);
+    circuit.measure_all();
+
+    for &shots in &[100_000, 1_000_000, 10_000_000] {
+        let label = format!("packed_100q_{shots}");
+        group.bench_function(BenchmarkId::new("packed", &label), |b| {
+            let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_bulk_packed(shots));
+        });
+    }
+
+    group.finish();
+}
+
+fn bench_compiled_sampler_filtered(c: &mut Criterion) {
+    let mut group = c.benchmark_group("compiled_sampler_filtered");
+    configure_group(&mut group);
+
+    for &n_pairs in &[50, 250, 500] {
+        let circuit = with_terminal_measurements(circuits::independent_bell_pairs(n_pairs));
+        let n = circuit.num_qubits;
+
+        let compile_id = format!("bell_pairs_{n}q");
+        group.bench_function(BenchmarkId::new("compile", &compile_id), |b| {
+            b.iter(|| prism_q::compile_measurements(&circuit, SEED).unwrap());
+        });
+
+        let packed_id = format!("bell_pairs_{n}q_10k");
+        group.bench_function(BenchmarkId::new("packed", &packed_id), |b| {
+            let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_bulk_packed(10_000));
+        });
+
+        let counts_id = format!("bell_pairs_{n}q_10k");
+        group.bench_function(BenchmarkId::new("counts", &counts_id), |b| {
+            let mut sampler = prism_q::compile_measurements(&circuit, SEED).unwrap();
+            b.iter(|| sampler.sample_counts(10_000));
+        });
+    }
+
+    group.finish();
+}
+
+/// Trajectories carrying per-shot memory: leak flags on the `exact_vs_trajectory`
+/// circuit at 12 and 16 qubits, and quasi-static detuning plus amplitude drift at 12
+/// qubits over 1000 shots. Leakage at `1e-3` per gate target with seepage back keeps a
+/// few leaked qubits live per shot, so the blocked-gate and reset paths both run.
+fn bench_noise_with_memory(c: &mut Criterion) {
+    let mut group = c.benchmark_group("noise/memory_trajectory");
+    configure_group(&mut group);
+
+    for &n in &[12usize, 16] {
+        let circuit = non_clifford_noise_circuit(n, 4);
+        let noise = prism_q::NoiseBuilder::new()
+            .after_gates(
+                prism_q::GateFilter::all(),
+                prism_q::NoiseChannel::Depolarizing { p: 0.001 },
+            )
+            .after_gates_joint(
+                prism_q::GateFilter::all().arity(2),
+                prism_q::NoiseChannel::LeakageTransport { p: 0.1 },
+            )
+            .after_gates(
+                prism_q::GateFilter::all(),
+                prism_q::NoiseChannel::Leakage { p: 0.001 },
+            )
+            .after_gates(
+                prism_q::GateFilter::all(),
+                prism_q::NoiseChannel::Seepage { p: 0.05 },
+            )
+            .build(&circuit)
+            .unwrap();
+        group.bench_function(BenchmarkId::new("leakage", format!("{n}q_128")), |b| {
+            b.iter(|| {
+                run_shots_with_noise(BackendKind::Statevector, &circuit, &noise, 128, SEED)
+                    .unwrap();
+            });
+        });
+    }
+
+    let n = 12;
+    let circuit = non_clifford_noise_circuit(n, 4);
+    let drift = prism_q::DriftDistribution::independent(vec![2.0e4; n])
+        .with_neighbour_correlation((0..n - 1).map(|q| (q, q + 1)), 0.3);
+    let noise = prism_q::NoiseBuilder::new()
+        .schedule(prism_q::GateTimes::new(35e-9, 300e-9))
+        .scheduled_idle(vec![(100e-6, 80e-6); n])
+        .quasi_static_detuning(drift)
+        .over_rotation_drift(prism_q::GateFilter::all().named("rz"), 0.01)
+        .build(&circuit)
+        .unwrap();
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("drift", format!("{n}q_1000")),
+        BackendKind::Statevector,
+        &circuit,
+        &noise,
+        1000,
+        SEED,
+    );
+
+    group.finish();
+}
+
+pub(super) fn register(c: &mut Criterion) {
+    bench_compiled_sampler(c);
+    bench_noisy_sampling(c);
+    bench_compiled_sampler_scale(c);
+    bench_compiled_sampler_filtered(c);
+    bench_noise_with_memory(c);
+}

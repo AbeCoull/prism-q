@@ -23,10 +23,9 @@ use rand_chacha::ChaCha8Rng;
 ///
 /// `EXP_VAL` ops are evaluated exactly on each shot's final state and reported in
 /// [`QecSampleResult::expectation_values`] as the mean and unbiased sample variance over
-/// accepted shots; with noise the trajectories average to `Tr(rho P)`. The Pauli-mask
-/// reduction limits `EXP_VAL` programs to 64 qubits, though statevector memory binds far
-/// earlier. [`QecOptions::chunk_size`](super::QecOptions::chunk_size) is validated but
-/// does not batch execution.
+/// accepted shots; with noise the trajectories average to `Tr(rho P)`.
+/// [`QecOptions::chunk_size`](super::QecOptions::chunk_size) is validated but does not
+/// batch execution.
 pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult> {
     crate::limits::ResolvedLimits::process_default().validate()?;
     super::validate_measured_qubit_reuse(program)?;
@@ -41,29 +40,40 @@ pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult
     let m_words = num_measurements.div_ceil(64);
     let mut measurement_data = vec![0u64; shots.saturating_mul(m_words)];
 
-    if program.num_expectation_values() > 0 && backend_qubits > usize::BITS as usize {
-        return Err(PrismError::IncompatibleBackend {
-            backend: "QEC reference runner".to_string(),
-            reason: format!(
-                "`EXP_VAL` mask reduction supports at most {} qubits, program needs {}",
-                usize::BITS,
-                backend_qubits
-            ),
-        });
+    let mut exp_val_terms: Vec<Vec<crate::sim::unified_pauli::PauliTerm>> = Vec::new();
+    let mut exp_val_coeffs: Vec<f64> = Vec::new();
+    for (terms, coefficient) in program.expectation_value_ops() {
+        let terms = super::qec_terms_to_pauli(terms);
+        for term in &terms {
+            if term.qubit >= backend_qubits {
+                return Err(PrismError::InvalidQubit {
+                    index: term.qubit,
+                    register_size: backend_qubits,
+                });
+            }
+        }
+        exp_val_terms.push(terms);
+        exp_val_coeffs.push(coefficient);
     }
-    let exp_val_masks = program
-        .expectation_value_ops()
-        .into_iter()
-        .map(|(terms, coefficient)| {
-            let terms = super::qec_terms_to_pauli(terms);
-            crate::sim::pauli_masks(&terms, backend_qubits).map(|masks| (masks, coefficient))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let exp_val_masks = if backend_qubits <= usize::BITS as usize {
+        Some(
+            exp_val_terms
+                .iter()
+                .zip(&exp_val_coeffs)
+                .map(|(terms, coefficient)| {
+                    crate::sim::pauli_masks(terms, backend_qubits)
+                        .map(|masks| (masks, *coefficient))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        )
+    } else {
+        None
+    };
     let postselection_rows = program.postselection_rows()?;
     // Record indices are shot-invariant, so the guarded regions are built once
     // rather than per shot inside the loop below.
     let feedforward_regions = build_feedforward_regions(program, backend_qubits)?;
-    let mut exp_val_stats = vec![Welford::default(); exp_val_masks.len()];
+    let mut exp_val_stats = vec![Welford::default(); exp_val_terms.len()];
     let mut exp_val_accepted = 0usize;
 
     for shot in 0..shots {
@@ -151,7 +161,7 @@ pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult
             });
         }
 
-        if !exp_val_masks.is_empty() {
+        if !exp_val_terms.is_empty() {
             let accepted = postselection_rows.iter().all(|(row, expected)| {
                 let parity = row.iter().fold(false, |acc, &record| {
                     let bit =
@@ -162,16 +172,23 @@ pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult
             });
             if accepted {
                 exp_val_accepted += 1;
-                let state = backend.state_vector();
-                let norm = crate::backend::state_norm_sqr(state);
-                for (slot, &((xmask, zmask, num_y), coefficient)) in
-                    exp_val_masks.iter().enumerate()
-                {
-                    let value = coefficient
-                        * crate::sim::pauli_expectation_from_masks(
-                            state, xmask, zmask, num_y, norm,
-                        );
-                    exp_val_stats[slot].push(value);
+                if let Some(masks) = &exp_val_masks {
+                    let state = backend.state_vector();
+                    let norm = crate::backend::state_norm_sqr(state);
+                    for (slot, &((xmask, zmask, num_y), coefficient)) in masks.iter().enumerate() {
+                        let value = coefficient
+                            * crate::sim::pauli_expectation_from_masks(
+                                state, xmask, zmask, num_y, norm,
+                            );
+                        exp_val_stats[slot].push(value);
+                    }
+                } else {
+                    let values = backend.pauli_expectations(&exp_val_terms)?;
+                    for (slot, (value, coefficient)) in
+                        values.into_iter().zip(&exp_val_coeffs).enumerate()
+                    {
+                        exp_val_stats[slot].push(coefficient * value);
+                    }
                 }
             }
         }
@@ -179,7 +196,7 @@ pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult
 
     let measurements = PackedShots::from_shot_major(measurement_data, shots, num_measurements);
     let result = qec_result_from_measurements(program, measurements)?;
-    if exp_val_masks.is_empty() {
+    if exp_val_terms.is_empty() {
         return Ok(result);
     }
     let estimates = exp_val_stats

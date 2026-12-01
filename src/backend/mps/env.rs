@@ -567,6 +567,14 @@ impl MpsBackend {
         env
     }
 
+    #[cfg(feature = "parallel")]
+    pub(super) fn env_uses_faer(&self) -> bool {
+        self.sites.iter().any(|s| {
+            2 * s.bond_left * s.bond_right * s.bond_left.max(s.bond_right)
+                >= crate::backend::gemm::MIN_FAER_GEMM_WORK
+        })
+    }
+
     /// Right environment of every site, in one backward sweep.
     ///
     /// `envs[s]` is what [`Self::compute_right_env`] returns for `s`, but the

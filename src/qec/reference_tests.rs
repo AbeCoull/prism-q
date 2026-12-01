@@ -473,3 +473,36 @@ fn inverse_tableau_records_match_the_backend_run() {
     program.measure_z(0).unwrap();
     assert_same(&program, "repeat block with feed-forward");
 }
+
+#[test]
+fn reference_runner_exp_val_has_no_64_qubit_mask_cap() {
+    use crate::error::PrismError;
+    use crate::qec::{QecOptions, QecPauli, run_qec_program_reference};
+
+    let mut program = QecProgram::with_options(
+        70,
+        QecOptions {
+            shots: 0,
+            seed: 42,
+            ..QecOptions::default()
+        },
+    );
+    program.expectation_value(&[QecPauli::z(68)], 1.0).unwrap();
+    let result = run_qec_program_reference(&program).unwrap();
+    assert_eq!(result.expectation_values.as_ref().unwrap().len(), 1);
+
+    let mut one_shot = QecProgram::with_options(
+        70,
+        QecOptions {
+            shots: 1,
+            seed: 42,
+            ..QecOptions::default()
+        },
+    );
+    one_shot.expectation_value(&[QecPauli::z(68)], 1.0).unwrap();
+    let err = run_qec_program_reference(&one_shot).unwrap_err();
+    assert!(
+        matches!(err, PrismError::ResourceLimit(_)),
+        "expected ResourceLimit from statevector init, not 64-qubit mask refusal; got {err}"
+    );
+}

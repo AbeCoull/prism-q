@@ -52,13 +52,70 @@ fn limit_source_name(source: prism_q::LimitSource) -> &'static str {
     }
 }
 
+const RUST_TO_PYTHON_REPLACEMENTS: &[(&str, &str)] = &[
+    ("openqasm::parse_dynamic", "parse_qasm_dynamic"),
+    (
+        "BackendKind::DensityMatrixGpu",
+        "BackendKind.density_matrix_gpu()",
+    ),
+    ("BackendKind::DensityMatrix", "BackendKind.density_matrix()"),
+    (
+        "BackendKind::StatevectorDistributed",
+        "BackendKind.statevector_distributed()",
+    ),
+    (
+        "BackendKind::StatevectorGpu",
+        "BackendKind.statevector_gpu()",
+    ),
+    ("BackendKind::Statevector", "BackendKind.statevector()"),
+    ("BackendKind::StabilizerGpu", "BackendKind.stabilizer_gpu()"),
+    (
+        "BackendKind::StabilizerRank",
+        "BackendKind.stabilizer_rank()",
+    ),
+    ("BackendKind::Stabilizer", "BackendKind.stabilizer()"),
+    (
+        "BackendKind::FactoredStabilizer",
+        "BackendKind.factored_stabilizer()",
+    ),
+    ("BackendKind::Factored", "BackendKind.factored()"),
+    ("BackendKind::ProductState", "BackendKind.product_state()"),
+    (
+        "BackendKind::TensorNetworkBounded",
+        "BackendKind.tensor_network_bounded()",
+    ),
+    ("BackendKind::TensorNetwork", "BackendKind.tensor_network()"),
+    ("BackendKind::Sparse", "BackendKind.sparse()"),
+    ("BackendKind::Mps", "BackendKind.mps()"),
+    ("BackendKind::Mpo", "BackendKind.mpo()"),
+    ("BackendKind::AutoGpu", "BackendKind.auto_gpu()"),
+    ("BackendKind::Auto", "BackendKind.auto()"),
+    (
+        "BackendKind::StochasticPauli",
+        "BackendKind.stochastic_pauli()",
+    ),
+    (
+        "BackendKind::DeterministicPauli",
+        "BackendKind.deterministic_pauli()",
+    ),
+    ("BackendKind::PauliPath", "BackendKind.pauli_path()"),
+    ("Limits::", "Limits."),
+    ("Simulate::", "Simulation."),
+];
+
+fn translate_rust_names(mut message: String) -> String {
+    for &(rust, python) in RUST_TO_PYTHON_REPLACEMENTS {
+        if message.contains(rust) {
+            message = message.replace(rust, python);
+        }
+    }
+    message
+}
+
 impl From<PyPrismError> for PyErr {
     fn from(err: PyPrismError) -> PyErr {
         let kind = error_kind(&err.0);
-        let message = err.0.to_string().replace(
-            "`BackendKind::DensityMatrix`",
-            "`BackendKind.density_matrix()`",
-        );
+        let message = translate_rust_names(err.0.to_string());
         let py_err = PrismError::new_err(message);
         Python::attach(|py| {
             // Failing to annotate must not displace the error being reported.
@@ -95,4 +152,23 @@ pub fn invalid(message: impl Into<String>) -> PyPrismError {
     PyPrismError(prism_q::PrismError::InvalidParameter {
         message: message.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::translate_rust_names;
+
+    #[test]
+    fn translates_rust_names_to_python_spellings() {
+        let msg = translate_rust_names(
+            "use `openqasm::parse_dynamic`, `BackendKind::DensityMatrixGpu`, `BackendKind::DensityMatrix`, or raise `Limits::max_statevector_qubits` via `Simulate::limits`"
+                .into(),
+        );
+        assert!(msg.contains("`parse_qasm_dynamic`"), "{msg}");
+        assert!(msg.contains("`BackendKind.density_matrix_gpu()`"), "{msg}");
+        assert!(msg.contains("`BackendKind.density_matrix()`"), "{msg}");
+        assert!(msg.contains("`Limits.max_statevector_qubits`"), "{msg}");
+        assert!(msg.contains("`Simulation.limits`"), "{msg}");
+        assert!(!msg.contains("::"), "{msg}");
+    }
 }

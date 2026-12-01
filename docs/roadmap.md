@@ -19,7 +19,6 @@ says what each release promises.
 
 | Item | Status |
 | --- | --- |
-| Raise two [declared limits](./guides/capabilities.md#declared-limits): `EXP_VAL` past 64 qubits on the reference QEC runner, and analytical postselection past 12 rows | Planned |
 | Error mitigation primitives on the expectation-value API | Needs a use case |
 
 ## Large structured circuits
@@ -27,8 +26,7 @@ says what each release promises.
 | Item | Status |
 | --- | --- |
 | A dense or MPS engine for each slice of a sliced tensor network contraction, for circuits whose peak passes the tensor network cap. A Clifford engine per slice is ruled out, since a sliced bond keeps every non-Clifford gate | Research |
-| Entanglement entropy and Schmidt values on the sparse, tensor-network and distributed backends | Needs a use case |
-| Device SVD for MPS runs at high bond dimension | Research |
+| Automatic dispatch and Schmidt probes into the MPO mixed-state backend for noisy circuits past the density matrix cap | Research |
 
 ## Input and interop
 
@@ -36,13 +34,13 @@ says what each release promises.
 | --- | --- |
 | Conversion from Python circuit frameworks, behind an optional dependency | Planned |
 | Checkpoint and resume across processes, which needs a state format first | Research |
-| Gate channels from a pulse-level device model. A closed-system compile to a unitary and leakage rates ships behind the `unstable-pulse` feature (see [Noise Models](./guides/noise.md#gates-compiled-from-pulses)); a Lindblad channel during the gate and OpenPulse input wait on a caller | Needs a use case |
+| OpenPulse input and Python bindings for pulse-level gate compilation. Closed-system unitary compilation, leakage rates, T1/T2 Lindblad channels and Pauli twirl rates ship behind the `unstable-pulse` feature (see [Noise Models](./guides/noise.md#gates-compiled-from-pulses)) | Needs a use case |
 
 ## GPU on one device
 
 | Item | Status |
 | --- | --- |
-| Two-qubit Kraus noise and dense three- and four-qubit unitaries on the device statevector, which declines both | Needs a use case |
+| CUDA graph capture for repeated fused streams below 18 qubits | Research |
 
 ## CPU reach
 

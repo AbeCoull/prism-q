@@ -1,0 +1,463 @@
+use super::common::fixtures::{
+    dense_entanglement_circuit, mps_measured_brickwork_circuit, product_observables,
+};
+use super::common::{
+    SEED, bench_run, bench_run_sweep, configure_group, ising_hamiltonian, mid_measure_circuit,
+    run_shots_with, run_shots_with_noise, with_terminal_measurements,
+};
+use super::{SAMPLING_QUBITS, SAMPLING_SHOTS};
+use criterion::{BenchmarkId, Criterion};
+use prism_q::backend::Backend;
+use prism_q::circuit::Circuit;
+use prism_q::gates::Gate;
+use prism_q::{BackendKind, MpsBackend, PauliTerm, TrotterOrder, circuits, sim};
+use std::hint::black_box;
+
+fn mps_adjacent_phase_circuit(n_qubits: usize, rounds: usize) -> Circuit {
+    let mut circuit = Circuit::new(n_qubits, 0);
+
+    for q in 0..n_qubits {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+
+    for _ in 0..rounds {
+        for q in 0..n_qubits {
+            circuit.add_gate(Gate::Ry(0.17 + q as f64 * 0.003), &[q]);
+        }
+        for q in (0..n_qubits.saturating_sub(1)).step_by(2) {
+            circuit.add_gate(Gate::cphase(std::f64::consts::FRAC_PI_8), &[q, q + 1]);
+        }
+    }
+
+    circuit
+}
+
+fn mps_long_range_phase_circuit(n_qubits: usize, rounds: usize) -> Circuit {
+    let mut circuit = Circuit::new(n_qubits, 0);
+
+    for q in 0..n_qubits {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+
+    for _ in 0..rounds {
+        for q in 0..n_qubits {
+            circuit.add_gate(Gate::Ry(0.17 + q as f64 * 0.003), &[q]);
+        }
+        for q in 0..(n_qubits / 2) {
+            let partner = n_qubits - 1 - q;
+            circuit.add_gate(Gate::cphase(std::f64::consts::FRAC_PI_8), &[q, partner]);
+        }
+    }
+
+    circuit
+}
+
+fn run_mps_apply_only(circuit: &Circuit, max_bond_dim: usize) {
+    let mut backend = MpsBackend::new(SEED, max_bond_dim);
+    backend
+        .init(circuit.num_qubits, circuit.num_classical_bits)
+        .unwrap();
+    backend.apply_instructions(&circuit.instructions).unwrap();
+    black_box(backend.classical_results());
+}
+
+fn run_mps_apply_only_with_epsilon(circuit: &Circuit, max_bond_dim: usize, epsilon: f64) {
+    let mut backend = MpsBackend::new(SEED, max_bond_dim);
+    backend.set_svd_epsilon(epsilon);
+    backend
+        .init(circuit.num_qubits, circuit.num_classical_bits)
+        .unwrap();
+    backend.apply_instructions(&circuit.instructions).unwrap();
+    black_box(backend.classical_results());
+}
+
+// ---- MPS backend ----
+
+fn bench_mps_scaling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/random_d10");
+    configure_group(&mut group);
+
+    for &n in &[4, 8, 12, 16, 20] {
+        let circuit = circuits::random_circuit(n, 10, SEED);
+        bench_run(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            BackendKind::Mps { max_bond_dim: 64 },
+            &circuit,
+            42,
+        );
+    }
+
+    // Bond 256 is the Auto-dispatch and Python default. This family peaks at
+    // bond 4, far below either cap, so the row does the same work as the 64-cap
+    // row and guards against the cap entering the cost path.
+    let circuit = circuits::random_circuit(20, 10, SEED);
+    bench_run(
+        &mut group,
+        BenchmarkId::new("b256", 20),
+        BackendKind::Mps { max_bond_dim: 256 },
+        &circuit,
+        42,
+    );
+    group.finish();
+}
+
+fn bench_mps_noisy_trajectory(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/noisy_trajectory");
+    configure_group(&mut group);
+
+    for &(n, depth, shots) in &[(12usize, 8usize, 4usize), (16, 10, 1), (24, 10, 1)] {
+        let circuit = with_terminal_measurements(circuits::brickwork_circuit(n, depth, SEED));
+        for (name, noise) in [
+            (
+                "amplitude_damping_b16",
+                prism_q::NoiseModel::with_amplitude_damping(&circuit, 0.01),
+            ),
+            (
+                "depolarizing_b16",
+                prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.01),
+            ),
+        ] {
+            group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        run_shots_with_noise(
+                            BackendKind::Mps { max_bond_dim: 16 },
+                            circ,
+                            &noise,
+                            shots,
+                            SEED,
+                        )
+                        .unwrap(),
+                    )
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+fn bench_mps_linear_chain(c: &mut Criterion) {
+    bench_run_sweep(
+        c.benchmark_group("mps/linear_chain_d10"),
+        &[4, 8, 16, 32, 64],
+        BackendKind::Mps { max_bond_dim: 64 },
+        42,
+        |n| dense_entanglement_circuit(n, 10),
+    );
+}
+
+fn bench_mps_hotspots(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/hotspots");
+    configure_group(&mut group);
+
+    for &n in &[16, 32] {
+        let adjacent = mps_adjacent_phase_circuit(n, 4);
+        group.bench_with_input(
+            BenchmarkId::new("adjacent_cp_r4", n),
+            &adjacent,
+            |b, circ| {
+                b.iter(|| run_mps_apply_only(circ, 64));
+            },
+        );
+
+        let long_range = mps_long_range_phase_circuit(n, 4);
+        group.bench_with_input(
+            BenchmarkId::new("long_range_cp_r4", n),
+            &long_range,
+            |b, circ| {
+                b.iter(|| run_mps_apply_only(circ, 64));
+            },
+        );
+    }
+
+    let meas_reset = mid_measure_circuit(32, 3);
+    group.bench_function("measure_reset_32q_r3", |b| {
+        b.iter(|| run_mps_apply_only(&meas_reset, 64));
+    });
+
+    // The same shape at bond: the row above peaks at bond one, so it cannot
+    // reach the walk a measurement leaves behind. Shape pinned in
+    // `tests/integration/bench_fixture_routing.rs`.
+    let meas_brickwork = mps_measured_brickwork_circuit(16, 3, SEED);
+    group.bench_function("measure_brickwork_16q_r3", |b| {
+        b.iter(|| run_mps_apply_only(&meas_brickwork, 64));
+    });
+
+    // Routed long-range pairs sit adjacent after the SWAPs and peak at bond 2,
+    // so this row matches the 64-cap row and guards the routing path against
+    // cap-dependent cost at the bond 256 default.
+    let long_range_256 = mps_long_range_phase_circuit(32, 4);
+    group.bench_with_input(
+        BenchmarkId::new("long_range_cp_r4_b256", 32),
+        &long_range_256,
+        |b, circ| {
+            b.iter(|| run_mps_apply_only(circ, 256));
+        },
+    );
+
+    group.finish();
+}
+
+// The chi ladder: the one MPS group whose bond growth reaches the caps
+// (uncapped peaks 512 at 18q and 1024 at 20q against corpus peaks of 4
+// elsewhere), so these rows price the cap itself rather than allocation
+// and traversal. Shape pinned in `tests/integration/bench_fixture_routing.rs`.
+fn bench_mps_brickwork(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/brickwork_d24");
+    configure_group(&mut group);
+
+    for &n in &[18, 20] {
+        let circuit = circuits::brickwork_circuit(n, 24, SEED);
+        for &cap in &[32usize, 64, 256] {
+            group.bench_with_input(
+                BenchmarkId::new(format!("b{cap}"), n),
+                &circuit,
+                |b, circ| {
+                    b.iter(|| run_mps_apply_only(circ, cap));
+                },
+            );
+        }
+    }
+
+    // Epsilon companion to the b256 rung: the raised threshold cuts the
+    // low-weight Schmidt tail before the cap discards real weight.
+    let circuit = circuits::brickwork_circuit(18, 24, SEED);
+    group.bench_with_input(BenchmarkId::new("b256_e3", 18), &circuit, |b, circ| {
+        b.iter(|| run_mps_apply_only_with_epsilon(circ, 256, 1e-3));
+    });
+
+    // The two-site update at bond on its own: at 12 qubits the peak bond stays
+    // under both the cap and the rank at which a threshold cut takes the
+    // orthogonality center, so no cut truncates or walks. Shape pinned in
+    // `tests/integration/bench_fixture_routing.rs`.
+    let circuit = circuits::brickwork_circuit(12, 24, SEED);
+    group.bench_with_input(BenchmarkId::new("b256", 12), &circuit, |b, circ| {
+        b.iter(|| run_mps_apply_only(circ, 256));
+    });
+
+    group.finish();
+}
+
+// The routed family: per-layer random matchings keep the entangling gates
+// non-adjacent at real bond, so this row prices SWAP routing where the
+// other MPS rows cannot reach it. Shape pinned in
+// `tests/integration/bench_fixture_routing.rs`.
+fn bench_mps_matched(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/matched_d12");
+    configure_group(&mut group);
+
+    let circuit = circuits::matched_brickwork_circuit(16, 12, SEED);
+    group.bench_with_input(BenchmarkId::new("b64", 16), &circuit, |b, circ| {
+        b.iter(|| run_mps_apply_only(circ, 64));
+    });
+
+    group.finish();
+}
+
+fn bench_mps_sampling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/sampling");
+    configure_group(&mut group);
+
+    for &n in &SAMPLING_QUBITS {
+        let circuit = with_terminal_measurements(dense_entanglement_circuit(n, 4));
+        group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    run_shots_with(
+                        BackendKind::Mps { max_bond_dim: 32 },
+                        circ,
+                        SAMPLING_SHOTS,
+                        SEED,
+                    )
+                    .unwrap(),
+                )
+            });
+        });
+    }
+
+    group.finish();
+}
+
+// Diagnostic row: the chain is built once, so the row prices one SVD of the
+// center site at the middle cut, the walk having settled there on the first
+// call.
+fn bench_mps_entropy(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/entropy");
+    configure_group(&mut group);
+
+    let n = 18;
+    let circuit = circuits::brickwork_circuit(n, 24, SEED);
+    let mut backend = MpsBackend::new(SEED, 64);
+    backend.init(n, 0).unwrap();
+    backend.apply_instructions(&circuit.instructions).unwrap();
+    let subsystem: Vec<usize> = (0..n / 2).collect();
+    group.bench_function("brickwork_d24_18", |b| {
+        b.iter(|| black_box(backend.entanglement_entropy(&subsystem).unwrap()));
+    });
+
+    group.finish();
+}
+
+// Observables at real bond: twelve brickwork layers cross every cut six times,
+// so the cuts with six sites either side of the 64-qubit chain can reach bond
+// 64, the cap, and the environment sweeps run there. The marginals row prices
+// the whole terminal; the Pauli row builds the chain once and prices the sweeps
+// alone, over the `product/expectation/pauli` observables. Shape pinned in
+// `tests/integration/bench_fixture_routing.rs`.
+fn bench_mps_observables(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/observables");
+    configure_group(&mut group);
+
+    let n = 64;
+    let circuit = circuits::brickwork_circuit(n, 12, SEED);
+    group.bench_with_input(BenchmarkId::new("marginals_b64", n), &circuit, |b, circ| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(circ)
+                    .backend(BackendKind::Mps { max_bond_dim: 64 })
+                    .seed(42)
+                    .marginals()
+                    .unwrap(),
+            )
+        });
+    });
+
+    let mut backend = MpsBackend::new(SEED, 64);
+    backend.init(n, 0).unwrap();
+    backend.apply_instructions(&circuit.instructions).unwrap();
+    let observables = product_observables(n);
+    group.bench_function(BenchmarkId::new("pauli_b64", n), |b| {
+        b.iter(|| black_box(backend.pauli_expectations(&observables).unwrap()));
+    });
+
+    group.finish();
+}
+
+fn mpo_noisy_brickwork_model(circuit: &Circuit) -> prism_q::NoiseModel {
+    prism_q::NoiseBuilder::new()
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::Depolarizing { p: 0.01 },
+        )
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+        )
+        .build(circuit)
+        .unwrap()
+}
+
+fn bench_noisy_expectation(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    noise: &prism_q::NoiseModel,
+    obs: &[Vec<PauliTerm>],
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(circuit)
+                    .backend(kind.clone())
+                    .noise(noise)
+                    .seed(SEED)
+                    .expectation_values(obs)
+                    .unwrap(),
+            )
+        });
+    });
+}
+
+fn bench_mpo_brickwork(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mpo/brickwork_noisy");
+    configure_group(&mut group);
+
+    for &n in &[12usize, 20, 32] {
+        let circuit = circuits::brickwork_circuit(n, 10, SEED);
+        let noise = mpo_noisy_brickwork_model(&circuit);
+        let obs = [vec![PauliTerm::z(n / 2)]];
+        for &bond in &[16usize, 32, 64] {
+            bench_noisy_expectation(
+                &mut group,
+                BenchmarkId::new(format!("b{bond}"), n),
+                BackendKind::Mpo { max_bond_dim: bond },
+                &circuit,
+                &noise,
+                &obs,
+            );
+        }
+    }
+
+    group.finish();
+}
+
+fn bench_mpo_tfim_damping(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mpo/tfim_damping");
+    configure_group(&mut group);
+
+    for &n in &[16usize, 32] {
+        let mut circuit = Circuit::new(n, 0);
+        circuit.add_trotter(&ising_hamiltonian(n), 0.1, 4, TrotterOrder::First);
+        let noise = prism_q::NoiseBuilder::new()
+            .after_gates(
+                prism_q::GateFilter::all(),
+                prism_q::NoiseChannel::AmplitudeDamping { gamma: 0.02 },
+            )
+            .build(&circuit)
+            .unwrap();
+        let obs = [vec![PauliTerm::z(n / 2)]];
+        for &bond in &[32usize, 64] {
+            bench_noisy_expectation(
+                &mut group,
+                BenchmarkId::new(format!("b{bond}"), n),
+                BackendKind::Mpo { max_bond_dim: bond },
+                &circuit,
+                &noise,
+                &obs,
+            );
+        }
+    }
+
+    group.finish();
+}
+
+fn bench_mpo_vs_dm(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mpo/vs_dm_12q");
+    configure_group(&mut group);
+
+    let circuit = circuits::brickwork_circuit(12, 10, SEED);
+    let noise = mpo_noisy_brickwork_model(&circuit);
+    let obs = [vec![PauliTerm::z(6)]];
+    for (label, kind) in [
+        ("mpo_b32", BackendKind::Mpo { max_bond_dim: 32 }),
+        ("density_matrix", BackendKind::DensityMatrix),
+    ] {
+        bench_noisy_expectation(
+            &mut group,
+            BenchmarkId::from_parameter(label),
+            kind,
+            &circuit,
+            &noise,
+            &obs,
+        );
+    }
+
+    group.finish();
+}
+
+pub(super) fn register(c: &mut Criterion) {
+    bench_mps_scaling(c);
+    bench_mps_noisy_trajectory(c);
+    bench_mps_linear_chain(c);
+    bench_mps_hotspots(c);
+    bench_mps_brickwork(c);
+    bench_mps_matched(c);
+    bench_mps_sampling(c);
+    bench_mps_entropy(c);
+    bench_mps_observables(c);
+    bench_mpo_brickwork(c);
+    bench_mpo_tfim_damping(c);
+    bench_mpo_vs_dm(c);
+}

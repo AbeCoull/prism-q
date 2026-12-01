@@ -9,13 +9,15 @@
 pub mod fixtures;
 pub mod qec;
 
+use criterion::{BenchmarkGroup, BenchmarkId, measurement::WallTime};
 use num_complex::Complex64;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::sim;
-use prism_q::{BackendKind, PauliObservable, PauliTerm};
+use prism_q::{BackendKind, PauliObservable, PauliTerm, TrotterOrder, circuits};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use std::hint::black_box;
 use std::time::Duration;
 
 pub const SEED: u64 = 0xDEAD_BEEF;
@@ -253,4 +255,193 @@ pub fn mid_measured_chain(n: usize, depth: usize) -> Circuit {
         }
     }
     c
+}
+
+/// GHZ-seeded circuit with mid-circuit measure and reset cycles.
+pub fn mid_measure_circuit(n_qubits: usize, rounds: usize) -> Circuit {
+    let mut circuit = Circuit::new(n_qubits, n_qubits);
+    for q in 0..n_qubits {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..n_qubits.saturating_sub(1) {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    for round in 0..rounds {
+        let parity = round % 2;
+        for q in (parity..n_qubits).step_by(2) {
+            circuit.add_measure(q, q);
+            circuit.add_reset(q);
+            circuit.add_gate(Gate::H, &[q]);
+            if q + 1 < n_qubits {
+                circuit.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+    }
+    circuit
+}
+
+/// Nearest-neighbor `Z_q Z_{q+1}` chain Hamiltonian with unit couplings.
+pub fn z_chain_hamiltonian(n: usize) -> PauliObservable {
+    PauliObservable::from_terms(zz_chain_observables(n).into_iter().map(|t| (1.0, t))).unwrap()
+}
+
+/// Nearest-neighbor `Z_q Z_{q+1}` Pauli terms across `0..n-1`.
+pub fn zz_chain_observables(n: usize) -> Vec<Vec<PauliTerm>> {
+    (0..n - 1)
+        .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+        .collect()
+}
+
+/// Eight two-local `Z_a Z_b` terms spread across an `n`-qubit register.
+pub fn two_local_z_observables(n: usize) -> Vec<Vec<PauliTerm>> {
+    (0..8)
+        .map(|k| {
+            let a = (k * n / 8) % n;
+            let b = (a + n / 3 + 1) % n;
+            vec![PauliTerm::z(a), PauliTerm::z(b)]
+        })
+        .collect()
+}
+
+/// One second-order Trotter step of the 16-qubit Heisenberg Hamiltonian.
+pub fn trotter_heisenberg_16q() -> Circuit {
+    let mut c = Circuit::new(16, 0);
+    c.add_trotter(&heisenberg_hamiltonian(16), 0.1, 1, TrotterOrder::Second);
+    c
+}
+
+/// One first-order Trotter step of the 16-qubit 200-term Jordan-Wigner Hamiltonian.
+pub fn trotter_jordan_wigner_16q() -> Circuit {
+    let mut c = Circuit::new(16, 0);
+    for (coefficient, factors) in &circuits::jordan_wigner_hamiltonian(16, 200, SEED) {
+        if !factors.is_empty() {
+            c.add_pauli_rotation(0.1 * coefficient, factors);
+        }
+    }
+    c
+}
+
+pub fn bench_run(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    seed: u64,
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| black_box(run_with(kind.clone(), circuit, seed).unwrap()));
+    });
+}
+
+pub fn bench_shots(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| black_box(run_shots_with(kind.clone(), circuit, shots, seed).unwrap()));
+    });
+}
+
+pub fn bench_noisy_shots(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    noise: &prism_q::NoiseModel,
+    shots: usize,
+    seed: u64,
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| {
+            black_box(run_shots_with_noise(kind.clone(), circuit, noise, shots, seed).unwrap())
+        });
+    });
+}
+
+pub fn bench_expectation(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    seed: u64,
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(circuit)
+                    .backend(kind.clone())
+                    .seed(seed)
+                    .expectation_values(observables)
+                    .unwrap(),
+            )
+        });
+    });
+}
+
+pub fn bench_marginals(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    id: BenchmarkId,
+    kind: BackendKind,
+    circuit: &Circuit,
+    seed: u64,
+) {
+    group.bench_function(id, |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(circuit)
+                    .backend(kind.clone())
+                    .seed(seed)
+                    .marginals()
+                    .unwrap(),
+            )
+        });
+    });
+}
+
+/// Configure `group`, run `build(n)` on `kind` for each `n` in `sizes`, and finish `group`.
+/// Callers must create `group` via a literal `c.benchmark_group("...")` so static threshold
+/// checks see every group name.
+pub fn bench_run_sweep(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    sizes: &[usize],
+    kind: BackendKind,
+    seed: u64,
+    mut build: impl FnMut(usize) -> Circuit,
+) {
+    configure_group(&mut group);
+    for &n in sizes {
+        let circuit = build(n);
+        bench_run(
+            &mut group,
+            BenchmarkId::from_parameter(n),
+            kind.clone(),
+            &circuit,
+            seed,
+        );
+    }
+    group.finish();
+}
+
+/// Register one `(arm_label, param)` row per `(arm_label, kind)` entry on `circuit`.
+pub fn bench_arms<P: std::fmt::Display>(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    param: P,
+    circuit: &Circuit,
+    arms: &[(&str, BackendKind)],
+    seed: u64,
+) {
+    for (label, kind) in arms {
+        bench_run(
+            group,
+            BenchmarkId::new(*label, &param),
+            kind.clone(),
+            circuit,
+            seed,
+        );
+    }
 }

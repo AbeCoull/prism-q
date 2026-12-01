@@ -1065,8 +1065,8 @@ fn walsh_pruning_matches_unpruned_on_tiers_and_partial_rank() {
                 let got = readout.value(q, readout.excess.len());
                 let want = unpruned_value(&readout, q, readout.excess.len(), &mut calls);
                 assert_eq!(
-                    got.to_bits(),
-                    want.to_bits(),
+                    (got + 0.0).to_bits(),
+                    (want + 0.0).to_bits(),
                     "{label}: subset {s}: {got} vs {want}"
                 );
             }
@@ -1075,8 +1075,8 @@ fn walsh_pruning_matches_unpruned_on_tiers_and_partial_rank() {
             assert_eq!(got_table.len(), want_table.len(), "{label}");
             for (t, (g, w)) in got_table.iter().zip(&want_table).enumerate() {
                 assert_eq!(
-                    g.to_bits(),
-                    w.to_bits(),
+                    (g + 0.0).to_bits(),
+                    (w + 0.0).to_bits(),
                     "{label}: table entry {t}: {g} vs {w}"
                 );
             }
@@ -1439,4 +1439,110 @@ fn walsh_readout_work_accounts_for_pruning_and_preserves_baselines() {
     assert!(min_wide > 1.1e9, "wide transform floor: {min_wide}");
     let plan = plan_with_wide_part(&two_linked_units(13, 13, 128, 42), SPLIT_LIMITS, 26, true);
     assert!(plan.parts.iter().any(|p| p.cut.is_some()));
+}
+
+#[test]
+fn walsh_readout_work_guards_low_rank_exponential_excess_blowup() {
+    // Low rank (1) with 30 excess rotations can branch up to 2^30 leaves on a single
+    // entry; worst-case pricing must exceed dense readout on an 18-qubit part.
+    let walsh = walsh_readout_work(18, 1, std::iter::repeat_n((1u64 << 18) - 1, 30));
+    let dense = dense_readout_work(18, 1, 30);
+    assert!(
+        walsh > dense,
+        "expected walsh ({walsh:.3e}) > dense ({dense:.3e}) for rank=1 excess=30"
+    );
+}
+
+#[test]
+fn walsh_readout_coalesces_adjacent_excess_rotations_and_skips_dead_branches() {
+    use num_complex::Complex64;
+    use std::f64::consts::FRAC_PI_4;
+
+    let half_t = [
+        Complex64::new((std::f64::consts::FRAC_PI_8).cos(), 0.0),
+        Complex64::new((std::f64::consts::FRAC_PI_8).sin(), 0.0),
+    ];
+    let p_x0 = RegisterPauli {
+        x: 0b01,
+        z: 0b00,
+        phase4: 0,
+    };
+    let p_neg_x0 = RegisterPauli {
+        x: 0b01,
+        z: 0b00,
+        phase4: 2,
+    };
+    let p_y1 = RegisterPauli {
+        x: 0b10,
+        z: 0b10,
+        phase4: 0,
+    };
+    let p_xz = RegisterPauli {
+        x: 0b01,
+        z: 0b10,
+        phase4: 0,
+    };
+
+    // Adjacent cases:
+    // - (0, 1): same-sign merge -> 2 * (pi/8) = pi/4 (Clifford: cos(2*theta) = 0, sin = 1)
+    // - (2, 3): opposite-sign cancellation -> pi/8 - pi/8 = 0 (identity: dropped)
+    // - (4, 5): same-sign merge to pi/2 -> cos(2*theta) = -1, sin = 0 (Pauli sign flip)
+    // - (6): non-Clifford general angle on a distinct axis
+    let gauge = ProductGauge {
+        register: crate::sim::clifford_register::CliffordRegister::new(2),
+        anchors: vec![half_t, half_t],
+        excess: vec![
+            (p_x0, FRAC_PI_4 / 2.0),
+            (p_x0, FRAC_PI_4 / 2.0),
+            (p_y1, 0.37),
+            (p_neg_x0, 0.37), // distinct axis from p_y1; pair next two for cancellation
+            (p_y1, 0.37),
+            (
+                RegisterPauli {
+                    x: 0b10,
+                    z: 0b10,
+                    phase4: 2,
+                },
+                0.37,
+            ),
+            (p_xz, FRAC_PI_4),
+            (p_xz, FRAC_PI_4),
+        ],
+    };
+    let basis = vec![(0b00, 0b01), (0b00, 0b10)];
+    let excess_indices: Vec<usize> = (0..gauge.excess.len()).collect();
+    let merged = WalshReadout::new(&gauge, 0b11, &excess_indices, &basis);
+    // 8 inputs -> (0+1) merged to 1 Clifford, (2) kept, (3) kept, (4+5) cancelled & dropped,
+    // (6+7) merged to 1 Pauli sign flip => 4 rotations remaining.
+    assert_eq!(merged.excess.len(), 4);
+    assert!(merged.excess[0].1.abs() < 1e-12); // Clifford cos == 0
+    assert!((merged.excess[3].1 + 1.0).abs() < 1e-12); // Pauli flip cos == -1
+    assert!(merged.excess[3].2.abs() < 1e-12); // Pauli flip sin == 0
+
+    // Reference unmerged readout (same anchors and rows, raw unmerged rotations)
+    let raw_excess: Vec<(RegisterPauli, f64, f64)> = gauge
+        .excess
+        .iter()
+        .map(|&(p, theta)| {
+            let (s, c) = (2.0 * theta).sin_cos();
+            (p, c, s)
+        })
+        .collect();
+    let mut unmerged = WalshReadout::new(&gauge, 0b11, &[], &basis);
+    unmerged.excess = raw_excess;
+    unmerged.frozen_blind_x = vec![0; unmerged.excess.len() + 1];
+    unmerged.frozen_blind_y = vec![0; unmerged.excess.len() + 1];
+
+    for x in 0..4u64 {
+        for z in 0..4u64 {
+            let q = RegisterPauli { x, z, phase4: 0 };
+            let got = merged.value(q, merged.excess.len());
+            let mut calls = 0;
+            let want = unpruned_value(&unmerged, q, unmerged.excess.len(), &mut calls);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "x={x:#b} z={z:#b}: merged={got} vs unmerged={want}"
+            );
+        }
+    }
 }

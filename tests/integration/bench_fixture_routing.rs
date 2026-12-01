@@ -171,14 +171,7 @@ fn brickwork_rows_saturate_the_bond_ladder() {
 // this one owes is real bond around its measurement rounds.
 #[test]
 fn the_measured_brickwork_row_carries_bond() {
-    let mut circuit = prism_q::circuit::Circuit::new(16, 16);
-    for round in 0..3 {
-        let layers = circuits::brickwork_circuit(16, 5, SEED);
-        circuit.instructions.extend(layers.instructions);
-        for q in (round % 2..16).step_by(4) {
-            circuit.add_measure(q, q);
-        }
-    }
+    let circuit = bench_fixtures::mps_measured_brickwork_circuit(16, 3, SEED);
 
     let mut backend = MpsBackend::new(SEED, 64);
     backend
@@ -438,15 +431,7 @@ fn native_counts_rows_count_on_their_backend() {
         measured
     }
 
-    let mut dense_d4 = prism_q::circuit::Circuit::new(24, 0);
-    for _ in 0..4 {
-        for q in 0..24 {
-            dense_d4.add_gate(prism_q::gates::Gate::H, &[q]);
-        }
-        for q in 0..23 {
-            dense_d4.add_gate(prism_q::gates::Gate::Cx, &[q, q + 1]);
-        }
-    }
+    let dense_d4 = bench_fixtures::dense_entanglement_circuit(24, 4);
 
     let rows = [
         (
@@ -1010,29 +995,6 @@ fn temporal_prefix_block_rows_split_and_open_on_a_clifford_prefix() {
     }
 }
 
-// Mirrors `random_clifford_circuit` in benches/circuits.rs: each brick CX lands
-// with probability one half, so the register can split into blocks.
-fn random_clifford_circuit(n: usize, depth: usize, seed: u64) -> prism_q::circuit::Circuit {
-    use prism_q::Gate;
-    use rand::{RngExt, SeedableRng};
-
-    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
-    let mut circuit = prism_q::circuit::Circuit::new(n, 0);
-    let cliffords = [Gate::H, Gate::S, Gate::Sdg, Gate::X, Gate::Y, Gate::Z];
-    for layer in 0..depth {
-        for q in 0..n {
-            let gate = rng.random_range(0..cliffords.len());
-            circuit.add_gate(cliffords[gate].clone(), &[q]);
-        }
-        for q in (layer % 2..n - 1).step_by(2) {
-            if rng.random_bool(0.5) {
-                circuit.add_gate(Gate::Cx, &[q, q + 1]);
-            }
-        }
-    }
-    circuit
-}
-
 // `factored_stabilizer/scaling` and `factored_stabilizer/local_blocks` price
 // the backend that merges and splits clusters as the circuit runs, so their
 // fixtures must split into several blocks and still run whole on one
@@ -1042,7 +1004,10 @@ fn random_clifford_circuit(n: usize, depth: usize, seed: u64) -> prism_q::circui
 fn factored_stabilizer_block_rows_run_whole() {
     let mut rows = Vec::new();
     for n in [10usize, 50, 100, 500, 1000] {
-        rows.push((format!("scaling/{n}"), random_clifford_circuit(n, 10, SEED)));
+        rows.push((
+            format!("scaling/{n}"),
+            bench_fixtures::random_clifford_circuit(n, 10, SEED),
+        ));
     }
     for (blocks, size) in [(5usize, 2usize), (5, 4), (10, 5), (20, 5), (50, 5)] {
         rows.push((
@@ -1624,4 +1589,28 @@ fn register_split_pins_the_seeded_fixtures() {
         split(&price_scrambled(32, 28)),
         (vec![26, 1, 1], Some(((16, 10), 9)))
     );
+}
+
+#[test]
+fn mpo_bench_rows_resolve_to_mpo() {
+    let circuit = circuits::brickwork_circuit(12, 10, SEED);
+    let noise = prism_q::NoiseBuilder::new()
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::Depolarizing { p: 0.01 },
+        )
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+        )
+        .build(&circuit)
+        .unwrap();
+    let obs = [vec![prism_q::PauliTerm::z(6)]];
+    let result = sim::simulate(&circuit)
+        .backend(BackendKind::Mpo { max_bond_dim: 32 })
+        .noise(&noise)
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(result.metadata.backend, ResolvedBackend::Mpo);
 }

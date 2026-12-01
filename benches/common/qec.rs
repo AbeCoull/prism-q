@@ -46,19 +46,19 @@ fn rotated_surface_stabilizers(distance: usize) -> (Vec<Vec<usize>>, Vec<Vec<usi
     (z_stabs, x_stabs)
 }
 
-/// Distance-d rotated surface-code Z memory: MPP stabilizer rounds, each after
-/// `Depolarize1(p)` on every data qubit when `noise` is set, with round-0
-/// detectors on the Z checks only, compare detectors on later rounds, final Z
-/// checks reconstructed from the data readout, and the left column as the
-/// logical observable. Data qubit (r, c) is r * d + c.
-pub fn rotated_surface_memory(
-    distance: usize,
+/// Generic CSS Z-memory circuit: `rounds` rounds of Z then X MPP checks (each preceded
+/// by `Depolarize1(p)` on every qubit when `noise` is set), round-0 detectors on Z checks
+/// only, compare detectors across rounds, final Z data readout with Z-check closure
+/// detectors, and `logical_z` included as observable 0.
+pub fn css_z_memory(
+    num_qubits: usize,
+    z_stabs: &[Vec<usize>],
+    x_stabs: &[Vec<usize>],
+    logical_z: &[usize],
     rounds: usize,
     noise: Option<f64>,
     options: QecOptions,
 ) -> QecProgram {
-    let num_qubits = distance * distance;
-    let (z_stabs, x_stabs) = rotated_surface_stabilizers(distance);
     let data: Vec<usize> = (0..num_qubits).collect();
     let mut program = QecProgram::with_options(num_qubits, options);
     let mut prev: Option<Vec<usize>> = None;
@@ -67,11 +67,11 @@ pub fn rotated_surface_memory(
             program.noise(QecNoise::Depolarize1(p), &data).unwrap();
         }
         let mut records = Vec::with_capacity(z_stabs.len() + x_stabs.len());
-        for stab in &z_stabs {
+        for stab in z_stabs {
             let terms: Vec<QecPauli> = stab.iter().map(|&q| QecPauli::z(q)).collect();
             records.push(program.measure_pauli_product(&terms).unwrap());
         }
-        for stab in &x_stabs {
+        for stab in x_stabs {
             let terms: Vec<QecPauli> = stab.iter().map(|&q| QecPauli::x(q)).collect();
             records.push(program.measure_pauli_product(&terms).unwrap());
         }
@@ -106,9 +106,34 @@ pub fn rotated_surface_memory(
         refs.push(QecRecordRef::absolute(prior));
         program.detector(&refs).unwrap();
     }
-    let logical: Vec<QecRecordRef> = (0..distance)
-        .map(|row| QecRecordRef::absolute(readout[row * distance]))
+    let logical: Vec<QecRecordRef> = logical_z
+        .iter()
+        .map(|&q| QecRecordRef::absolute(readout[q]))
         .collect();
     program.observable_include(0, &logical).unwrap();
     program
+}
+
+/// Distance-d rotated surface-code Z memory: MPP stabilizer rounds, each after
+/// `Depolarize1(p)` on every data qubit when `noise` is set, with round-0
+/// detectors on the Z checks only, compare detectors on later rounds, final Z
+/// checks reconstructed from the data readout, and the left column as the
+/// logical observable. Data qubit (r, c) is r * d + c.
+pub fn rotated_surface_memory(
+    distance: usize,
+    rounds: usize,
+    noise: Option<f64>,
+    options: QecOptions,
+) -> QecProgram {
+    let (z_stabs, x_stabs) = rotated_surface_stabilizers(distance);
+    let logical: Vec<usize> = (0..distance).map(|row| row * distance).collect();
+    css_z_memory(
+        distance * distance,
+        &z_stabs,
+        &x_stabs,
+        &logical,
+        rounds,
+        noise,
+        options,
+    )
 }

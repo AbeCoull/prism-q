@@ -326,29 +326,91 @@ fn observable_row_to_pauli_terms(
     Ok(terms)
 }
 
-/// Max number of postselection rows allowed for the analytical
-/// conditional-expectation path. Each additional row doubles the
-/// number of Pauli evaluations; 12 caps the inner sum at 4,096 terms
-/// per observable.
-const MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION: usize = 12;
+/// Max number of linearly independent postselection rows allowed for the
+/// subset expansion conditional expectation path (SPD and tensor network).
+/// CAMPS handles arbitrary row counts in linear time through sequential MPS
+/// projection.
+const MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION: usize = 16;
 
-/// Resolve postselection rows to `(qubits, ε)` pairs for the conditional-expectation
-/// expansion, with `ε = -1` when the expected parity is 1 and `+1` otherwise.
-fn lower_postselection_rows(
+/// Reduced independent row count above which CAMPS switches from subset
+/// expansion to sequential MPS projection.
+const CAMPS_DIRECT_POSTSEL_THRESHOLD: usize = 8;
+
+enum ReducedPostselection {
+    Inconsistent,
+    Independent(Vec<(Vec<usize>, f64)>),
+}
+
+fn xor_sorted_qubits(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// Eliminate linearly dependent postselection parity rows over GF(2).
+///
+/// Redundant consistent constraints drop out without changing the joint
+/// projector; a contradictory constraint returns `Inconsistent`.
+fn reduce_postselection_rows(rows: Vec<(Vec<usize>, f64)>) -> ReducedPostselection {
+    let mut basis: Vec<(usize, Vec<usize>, bool)> = Vec::with_capacity(rows.len());
+    for (mut qubits, sign) in rows {
+        qubits.sort_unstable();
+        let mut odd = Vec::with_capacity(qubits.len());
+        for q in qubits {
+            if odd.last() == Some(&q) {
+                odd.pop();
+            } else {
+                odd.push(q);
+            }
+        }
+        let mut parity = sign < 0.0;
+        for (pivot, basis_qubits, basis_parity) in &basis {
+            if odd.binary_search(pivot).is_ok() {
+                odd = xor_sorted_qubits(&odd, basis_qubits);
+                parity ^= *basis_parity;
+            }
+        }
+        if odd.is_empty() {
+            if parity {
+                return ReducedPostselection::Inconsistent;
+            }
+            continue;
+        }
+        let pivot = odd[0];
+        basis.push((pivot, odd, parity));
+    }
+    ReducedPostselection::Independent(
+        basis
+            .into_iter()
+            .map(|(_, qubits, parity)| (qubits, if parity { -1.0 } else { 1.0 }))
+            .collect(),
+    )
+}
+
+/// Resolve postselection rows to `(qubits, ε)` pairs without imposing the
+/// subset expansion row cap.
+fn lower_postselection_rows_unbounded(
     rows: &[(Vec<usize>, bool)],
     record_to_qubit: &[usize],
-) -> Result<Vec<(Vec<usize>, f64)>> {
-    if rows.len() > MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION {
-        return Err(PrismError::BackendUnsupported {
-            backend: "QEC analytical conditional expectation".to_string(),
-            operation: format!(
-                "{} postselection rows exceeds the cap ({}); use the \
-                 reference runner for large-postsel circuits",
-                rows.len(),
-                MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION
-            ),
-        });
-    }
+) -> Result<ReducedPostselection> {
     let mut out = Vec::with_capacity(rows.len());
     for (records, expected) in rows {
         let mut qubits = Vec::with_capacity(records.len());
@@ -367,7 +429,30 @@ fn lower_postselection_rows(
         let sign = if *expected { -1.0 } else { 1.0 };
         out.push((qubits, sign));
     }
-    Ok(out)
+    Ok(reduce_postselection_rows(out))
+}
+
+fn zero_measure_postselection_error(accept_rate: f64) -> PrismError {
+    PrismError::InvalidParameter {
+        message: format!(
+            "QEC postselection has acceptance rate {accept_rate:.2e}; cannot \
+             condition an expectation on a zero-measure event"
+        ),
+    }
+}
+
+fn check_subset_postselection_cap(count: usize) -> Result<()> {
+    if count > MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION {
+        return Err(PrismError::BackendUnsupported {
+            backend: "QEC analytical conditional expectation".to_string(),
+            operation: format!(
+                "{count} independent postselection rows exceeds the subset expansion cap ({}); \
+                 use CAMPS or the reference runner for large postselection circuits",
+                MAX_POSTSEL_FOR_CONDITIONAL_EXPECTATION
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Merge a projector Z-string with an observable's terms; a shared Z cancels (Z·Z = I),
@@ -399,18 +484,26 @@ fn merge_qubit_groups_into_z_terms<'a, I>(groups: I) -> Vec<PauliTerm>
 where
     I: IntoIterator<Item = &'a [usize]>,
 {
-    use std::collections::BTreeMap;
-    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut all: SmallVec<[usize; 32]> = SmallVec::new();
     for group in groups {
-        for &q in group {
-            *counts.entry(q).or_insert(0) += 1;
+        all.extend_from_slice(group);
+    }
+    all.sort_unstable();
+    let mut out = Vec::with_capacity(all.len());
+    let mut idx = 0;
+    while idx < all.len() {
+        let q = all[idx];
+        let mut count = 1usize;
+        idx += 1;
+        while idx < all.len() && all[idx] == q {
+            count += 1;
+            idx += 1;
+        }
+        if count & 1 == 1 {
+            out.push(PauliTerm::z(q));
         }
     }
-    counts
-        .into_iter()
-        .filter(|(_, c)| c % 2 == 1)
-        .map(|(q, _)| PauliTerm::z(q))
-        .collect()
+    out
 }
 
 fn validate_z_stabilizers(stabilizers: &[Vec<usize>], num_qubits: usize) -> Result<()> {
@@ -528,47 +621,49 @@ where
         })
     };
 
+    let n_obs = observable_terms_list.len();
+    let empty_accum = || SubsetAccum {
+        pi_mean: 0.0,
+        pi_err: 0.0,
+        obs_means: SmallVec::from_elem(0.0, n_obs),
+        obs_errs: SmallVec::from_elem(0.0, n_obs),
+    };
+    let merge_accum = |mut a: SubsetAccum, b: SubsetAccum| -> SubsetAccum {
+        a.pi_mean += b.pi_mean;
+        a.pi_err += b.pi_err;
+        for (dst, &src) in a.obs_means.iter_mut().zip(b.obs_means.iter()) {
+            *dst += src;
+        }
+        for (dst, &src) in a.obs_errs.iter_mut().zip(b.obs_errs.iter()) {
+            *dst += src;
+        }
+        a
+    };
+
     #[cfg(feature = "parallel")]
-    let subsets: Vec<SubsetAccum> = {
+    let total: SubsetAccum = {
         use rayon::prelude::*;
         (0..subset_count)
             .into_par_iter()
-            .map(eval_subset)
-            .collect::<Result<Vec<_>>>()?
+            .try_fold(empty_accum, |acc, mask| {
+                Ok::<_, PrismError>(merge_accum(acc, eval_subset(mask)?))
+            })
+            .try_reduce(empty_accum, |a, b| Ok(merge_accum(a, b)))?
     };
 
     #[cfg(not(feature = "parallel"))]
-    let subsets: Vec<SubsetAccum> = (0..subset_count)
-        .map(eval_subset)
-        .collect::<Result<Vec<_>>>()?;
+    let total: SubsetAccum = (0..subset_count).try_fold(empty_accum(), |acc, mask| {
+        Ok::<_, PrismError>(merge_accum(acc, eval_subset(mask)?))
+    })?;
 
-    let mut pi_sum = 0.0;
-    let mut pi_err_sum = 0.0;
-    let mut obs_pi_sums = vec![0.0; observable_terms_list.len()];
-    let mut obs_err_sums = vec![0.0; observable_terms_list.len()];
-
-    for subset in subsets {
-        pi_sum += subset.pi_mean;
-        pi_err_sum += subset.pi_err;
-        for (obs_idx, (&mean, &err)) in subset
-            .obs_means
-            .iter()
-            .zip(subset.obs_errs.iter())
-            .enumerate()
-        {
-            obs_pi_sums[obs_idx] += mean;
-            obs_err_sums[obs_idx] += err;
-        }
-    }
+    let pi_sum = total.pi_mean;
+    let pi_err_sum = total.pi_err;
+    let obs_pi_sums = total.obs_means;
+    let obs_err_sums = total.obs_errs;
 
     let accept_rate = (pi_sum * scale).clamp(0.0, 1.0);
     if accept_rate <= 1e-12 {
-        return Err(PrismError::InvalidParameter {
-            message: format!(
-                "QEC postselection has acceptance rate {accept_rate:.2e}; cannot \
-                 condition an expectation on a zero-measure event"
-            ),
-        });
+        return Err(zero_measure_postselection_error(accept_rate));
     }
     let post_means: Vec<f64> = obs_pi_sums
         .iter()
@@ -697,21 +792,30 @@ struct QecExpVal {
 
 struct LoweredPauliObservables {
     circuit: Circuit,
-    record_to_qubit: Vec<usize>,
     observable_terms_list: Vec<Vec<PauliTerm>>,
-    postsel_rows: Vec<(Vec<usize>, bool)>,
+    reduced_postsel: Vec<(Vec<usize>, f64)>,
     exp_vals: Vec<QecExpVal>,
 }
 
 /// Shared lowering prelude for the analytical strategies: the restricted
-/// Clifford+T circuit, the record-to-qubit map, per-observable Pauli terms,
-/// the unresolved postselection rows, and the `EXP_VAL` ops with their
-/// program-qubit terms translated to final lowered-circuit aliases.
+/// Clifford+T circuit, per-observable Pauli terms, GF(2)-reduced postselection
+/// rows, and the `EXP_VAL` ops with their program-qubit terms translated to
+/// final lowered-circuit aliases.
 fn lower_pauli_observables(program: &QecProgram) -> Result<LoweredPauliObservables> {
     let (circuit, record_to_qubit, final_qubit_aliases) =
         lower_qec_program_for_pauli_observable(program)?;
     let observable_rows = program.observable_rows()?;
     let postsel_rows = program.postselection_rows()?;
+    let reduced_postsel = if postsel_rows.is_empty() {
+        Vec::new()
+    } else {
+        match lower_postselection_rows_unbounded(&postsel_rows, &record_to_qubit)? {
+            ReducedPostselection::Inconsistent => {
+                return Err(zero_measure_postselection_error(0.0));
+            }
+            ReducedPostselection::Independent(rows) => rows,
+        }
+    };
     let mut observable_terms_list = Vec::with_capacity(observable_rows.len());
     for row in observable_rows.iter() {
         observable_terms_list.push(observable_row_to_pauli_terms(row, &record_to_qubit)?);
@@ -732,9 +836,8 @@ fn lower_pauli_observables(program: &QecProgram) -> Result<LoweredPauliObservabl
         .collect();
     Ok(LoweredPauliObservables {
         circuit,
-        record_to_qubit,
         observable_terms_list,
-        postsel_rows,
+        reduced_postsel,
         exp_vals,
     })
 }
@@ -755,7 +858,7 @@ fn evaluate_observable_program<F>(
 where
     F: Fn(&[PauliTerm]) -> Result<ConditionalEval> + Sync,
 {
-    if lowered.postsel_rows.is_empty() {
+    if lowered.reduced_postsel.is_empty() {
         let mut means = Vec::with_capacity(lowered.observable_terms_list.len());
         let mut estimates = Vec::with_capacity(lowered.observable_terms_list.len());
         for terms in &lowered.observable_terms_list {
@@ -785,11 +888,11 @@ where
         return Ok((result, 0.0));
     }
 
-    let postsel = lower_postselection_rows(&lowered.postsel_rows, &lowered.record_to_qubit)?;
+    check_subset_postselection_cap(lowered.reduced_postsel.len())?;
     let num_observables = lowered.observable_terms_list.len();
     let mut all_terms: Vec<Vec<PauliTerm>> = lowered.observable_terms_list.clone();
     all_terms.extend(lowered.exp_vals.iter().map(|ev| ev.terms.clone()));
-    let mut cond = evaluate_conditional_expectations(&all_terms, &postsel, eval)?;
+    let mut cond = evaluate_conditional_expectations(&all_terms, &lowered.reduced_postsel, eval)?;
     let exp_means = cond.means.split_off(num_observables);
     let exp_discarded = cond.discarded.split_off(num_observables);
     let estimate_shots = accepted_shots_for_rate(program.options().shots, cond.accept_rate);
@@ -839,6 +942,53 @@ fn run_qec_program_camps(program: &QecProgram) -> Result<QecSampleResult> {
     camps_on_lowered(program, &lower_pauli_observables(program)?)
 }
 
+#[cold]
+#[inline(never)]
+fn camps_direct_postselection(
+    program: &QecProgram,
+    lowered: &LoweredPauliObservables,
+    prefix: &mut super::camps_prefix::SignedCliffordPrefix,
+    backend: &mut MpsBackend,
+) -> Result<QecSampleResult> {
+    use super::camps_prefix::{apply_z_projector_via_camps, evaluate_pauli_observable_camps};
+
+    let mut accept_rate = 1.0;
+    for (qubits, expected_sign) in &lowered.reduced_postsel {
+        let p = apply_z_projector_via_camps(prefix, backend, qubits, *expected_sign)?;
+        if p <= 1e-12 {
+            return Err(zero_measure_postselection_error(accept_rate * p));
+        }
+        accept_rate *= p;
+    }
+    let estimate_shots = accepted_shots_for_rate(program.options().shots, accept_rate);
+    let mut means = Vec::with_capacity(lowered.observable_terms_list.len());
+    let mut estimates = Vec::with_capacity(lowered.observable_terms_list.len());
+    for terms in &lowered.observable_terms_list {
+        let mean = evaluate_pauli_observable_camps(prefix, backend, terms)?;
+        means.push(mean);
+        estimates.push(QecObservableEstimate {
+            mean,
+            variance: 0.0,
+            num_shots: estimate_shots,
+        });
+    }
+    let mut exp_estimates = Vec::with_capacity(lowered.exp_vals.len());
+    for ev in &lowered.exp_vals {
+        let mean = evaluate_pauli_observable_camps(prefix, backend, &ev.terms)?;
+        exp_estimates.push(QecObservableEstimate {
+            mean: ev.coefficient * mean,
+            variance: 0.0,
+            num_shots: estimate_shots,
+        });
+    }
+    let result = build_qec_result_with_acceptance(program, means, estimates, accept_rate)?;
+    Ok(if exp_estimates.is_empty() {
+        result
+    } else {
+        result.with_expectation_values(exp_estimates)
+    })
+}
+
 fn camps_on_lowered(
     program: &QecProgram,
     lowered: &LoweredPauliObservables,
@@ -877,6 +1027,10 @@ fn camps_on_lowered(
                 })?;
             }
         }
+    }
+
+    if lowered.reduced_postsel.len() > CAMPS_DIRECT_POSTSEL_THRESHOLD {
+        return camps_direct_postselection(program, lowered, &mut prefix, &mut backend);
     }
 
     // Clifford gates are absorbed into a [`SignedCliffordPrefix`]; T/Tdg
@@ -972,18 +1126,17 @@ pub fn run_qec_program_spd_rerouted(
                 .to_string(),
         });
     }
-    let LoweredPauliObservables {
-        circuit,
-        observable_terms_list,
-        postsel_rows,
-        ..
-    } = lower_pauli_observables(program)?;
-    if !postsel_rows.is_empty() {
+    if !program.postselection_rows()?.is_empty() {
         return Err(PrismError::IncompatibleBackend {
             backend: "QEC SPD rerouted".to_string(),
             reason: "rerouted analytical SPD does not yet combine stabilizer rerouting with postselection projectors".to_string(),
         });
     }
+    let LoweredPauliObservables {
+        circuit,
+        observable_terms_list,
+        ..
+    } = lower_pauli_observables(program)?;
 
     // Reroute stabilizers and the observable support must live in the same
     // qubit space. Observable support comes from `record_to_qubit`, which

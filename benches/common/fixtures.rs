@@ -392,6 +392,74 @@ pub fn lookup_repetition_circuit(n_data: usize, rounds: usize) -> Circuit {
     })
 }
 
+/// Circuit form of the corrected repetition memory on a GHZ data register: each round
+/// measures check `Z_q Z_{q+1}` onto an ancilla it then resets, and the check reading 1
+/// applies `X` on data qubits `0..=q` through a guarded body.
+#[allow(dead_code)]
+pub fn corrected_repetition_circuit(n_data: usize, rounds: usize) -> Circuit {
+    let n_checks = n_data - 1;
+    repetition_memory(n_data, rounds, |circuit, first_bit| {
+        for q in 0..n_checks {
+            circuit.add_reset(n_data + q);
+        }
+        for q in 0..n_checks {
+            let body = (0..=q).map(x_on).collect();
+            circuit.instructions.extend(prism_q::circuit::guarded(
+                ClassicalCondition::BitIsOne(first_bit + q),
+                body,
+            ));
+        }
+    })
+}
+
+/// Dense H + nearest-neighbor CX chain of `depth` layers.
+pub fn dense_entanglement_circuit(n_qubits: usize, depth: usize) -> Circuit {
+    let mut circuit = Circuit::new(n_qubits, 0);
+    for _ in 0..depth {
+        for q in 0..n_qubits {
+            circuit.add_gate(Gate::H, &[q]);
+        }
+        for q in 0..n_qubits - 1 {
+            circuit.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    circuit
+}
+
+/// Random Clifford brickwork where each brick CX lands with probability one half, so
+/// wider registers can split into independent blocks.
+pub fn random_clifford_circuit(n_qubits: usize, depth: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    let cliffords = [Gate::H, Gate::S, Gate::Sdg, Gate::X, Gate::Y, Gate::Z];
+    for layer in 0..depth {
+        for q in 0..n_qubits {
+            let gate_idx = rng.random_range(0..cliffords.len());
+            circuit.add_gate(cliffords[gate_idx].clone(), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n_qubits - 1).step_by(2) {
+            if rng.random_bool(0.5) {
+                circuit.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+    }
+    circuit
+}
+
+/// Brickwork layers between rounds of mid-circuit measurement.
+pub fn mps_measured_brickwork_circuit(n_qubits: usize, rounds: usize, seed: u64) -> Circuit {
+    let mut circuit = Circuit::new(n_qubits, n_qubits);
+    for round in 0..rounds {
+        let layers = prism_q::circuits::brickwork_circuit(n_qubits, 5, seed);
+        circuit.instructions.extend(layers.instructions);
+        for q in (round % 2..n_qubits).step_by(4) {
+            circuit.add_measure(q, q);
+        }
+    }
+    circuit
+}
+
 fn x_on(target: usize) -> Instruction {
     Instruction::Gate {
         gate: Gate::X,

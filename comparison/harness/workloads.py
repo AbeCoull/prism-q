@@ -30,75 +30,32 @@ from typing import Any, Callable
 import numpy as np
 
 CIRCUIT_SEED = 0xDEAD_BEEF
-GATE_SET = ("h", "x", "z", "s", "sdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz", "measure", "reset", "if")
+GATE_SET = (
+    "h",
+    "x",
+    "z",
+    "s",
+    "sdg",
+    "t",
+    "tdg",
+    "rx",
+    "ry",
+    "rz",
+    "cx",
+    "cz",
+    "swap",
+    "cp",
+    "rzz",
+    "measure",
+    "reset",
+    "if",
+)
 CLIFFORD_1Q = ("h", "s", "sdg", "x", "z", "hs")
+HEADER_KEYS = frozenset({"clbits", "noise_1q", "noise_2q"})
 
-FAMILIES: dict[str, str] = {
-    "rcs": (
-        "dense random circuit: per layer an Rz Ry Rz rotation with uniform random angles on every "
-        "qubit, then CX on alternating nearest-neighbour pairs (brickwork on a line); in `expval` "
-        "mode the same circuit without measurements, read out as Z and adjacent ZZ expectation values"
-    ),
-    "qft": (
-        "textbook quantum Fourier transform from prism_q::circuits::qft_circuit, expanded to H, CP, "
-        "SWAP, applied to a seeded random product state (Ry then Rz on every qubit); on |0...0> every "
-        "CP has its control in |0>, so the output would be uniform whatever the CP angles"
-    ),
-    "qv": (
-        "quantum volume from prism_q::circuits::quantum_volume_circuit: n layers, each a random "
-        "pairing of the qubits with a random SU(4) per pair decomposed into CX, Ry and Rz"
-    ),
-    "clifford": (
-        "random Clifford brickwork: per layer one of H, S, Sdg, X, Z, HS uniformly on every qubit, "
-        "then CX on alternating nearest-neighbour pairs; every qubit measured at the end"
-    ),
-    "lowent": (
-        "dense brickwork on a wide register: the rcs layer at depth 4 to 16, so the bond "
-        "dimension across any cut stays at most 2^ceil(d/2); every qubit measured at the end"
-    ),
-    "disjoint": (
-        "independent 10-qubit components, each an rcs brickwork of depth 10 inside the component; "
-        "`contiguous` puts component k on qubits 10k..10k+9, `strided` on k, k+K, k+2K, ...; "
-        "every qubit measured at the end"
-    ),
-    "sampling": (
-        "rcs brickwork of depth 10, then a terminal measurement of all qubits or of the lower "
-        "half, sampled at several shot counts"
-    ),
-    "midcircuit": (
-        "repeated parity checks: per round random rotations and one CX brickwork layer on the "
-        "data qubits, each ancilla collects the parity of a data pair, is measured, feeds a "
-        "conditional X back onto the pair's first qubit, and is reset; data measured at the end"
-    ),
-    "ghz": "GHZ state: H on qubit 0, then a CX chain along the line; every qubit measured at the end",
-    "bv": (
-        "Bernstein-Vazirani: n-1 data qubits and one ancilla in |->, an oracle of one CX per set bit "
-        "of a seeded random secret, H on the data, and the data measured; every shot reads the secret"
-    ),
-    "qaoa": (
-        "QAOA MaxCut ansatz on a seeded random 3-regular graph: H on every qubit, then per layer RZZ "
-        "on every edge with one random angle and an RX mixer with another; the edges ignore the "
-        "line, so the circuit has no nearest-neighbour structure"
-    ),
-    "hea": (
-        "hardware-efficient ansatz from prism_q::circuits::hardware_efficient_ansatz: five layers, each "
-        "random Ry and Rz on every qubit followed by a CX chain along the line"
-    ),
-    "tfim": (
-        "Trotterized transverse-field Ising chain from |0...0>, J = h = 1: per step RZZ(2 J dt) on "
-        "even then odd bonds and RX(2 h dt) on every qubit; read out as the full probability vector "
-        "or as Z and adjacent ZZ expectation values"
-    ),
-    "wstate": (
-        "W state: the excitation on qubit 0 handed down the line by an Ry and CX ladder, leaving "
-        "amplitude 1/sqrt(n) on each one-hot basis state; every qubit measured at the end"
-    ),
-    "adder": (
-        "Cuccaro ripple-carry adder of two k-bit registers on 2k + 2 qubits, Toffolis expanded into "
-        "H, CX and Rz(pi/4); register a in uniform superposition, register b a seeded random integer "
-        "set with Ry(pi)"
-    ),
-}
+
+def _rng(seed: int) -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(seed))
 
 
 @dataclass(frozen=True)
@@ -117,7 +74,10 @@ class Workload:
 
     @property
     def num_operations(self) -> int:
-        return sum(1 for line in self.text.split("\n") if line.strip()) - 1 - (self.num_clbits > 0)
+        if self.mode in ("qec_sample", "qec_decode"):
+            return sum(1 for line in self.text.split("\n") if line.strip() and not line.lstrip().startswith("#"))
+        header = HEADER_KEYS | {"qubits"}
+        return sum(1 for line in self.text.split("\n") if line.strip() and line.split()[0] not in header)
 
     @property
     def num_clbits(self) -> int:
@@ -191,10 +151,12 @@ def _measure(lines: list[str], qubits: list[int]) -> None:
         lines.append(f"measure {q} {bit}")
 
 
-def _text(num_qubits: int, body: list[str], clbits: int = 0) -> str:
+def _text(num_qubits: int, body: list[str], clbits: int = 0, noise: list[str] | None = None) -> str:
     head = [f"qubits {num_qubits}"]
     if clbits:
         head.append(f"clbits {clbits}")
+    if noise:
+        head.extend(noise)
     return "\n".join(head + body) + "\n"
 
 
@@ -291,32 +253,42 @@ def disjoint(
     )
 
 
-@_recipe
-def midcircuit(n: int, shots: int, rounds: int = 3, seed: int = CIRCUIT_SEED) -> Workload:
+def _midcircuit_workload(family: str, n: int, shots: int, rounds: int, seed: int, clifford: bool) -> Workload:
     if n % 3:
-        raise ValueError("midcircuit needs n = 3k: 2k data qubits and k ancillas")
+        raise ValueError(f"{family} needs n = 3k: 2k data qubits and k ancillas")
     anc = n // 3
     data = 2 * anc
-    rng = np.random.Generator(np.random.PCG64(seed))
+    rng = _rng(seed)
     body: list[str] = []
     for r in range(rounds):
-        for q in range(data):
-            body.append(f"ry {q} {_angle(rng)}")
-            body.append(f"rz {q} {_angle(rng)}")
+        if clifford:
+            for q, c in enumerate(rng.integers(0, len(CLIFFORD_1Q), size=data)):
+                name = CLIFFORD_1Q[int(c)]
+                body.extend((f"h {q}", f"s {q}") if name == "hs" else (f"{name} {q}",))
+        else:
+            for q in range(data):
+                body.extend((f"ry {q} {_angle(rng)}", f"rz {q} {_angle(rng)}"))
         for i in range(r % 2, data - 1, 2):
             body.append(f"cx {i} {i + 1}")
         for j in range(anc):
             a = data + j
             bit = r * anc + j
-            body.append(f"cx {2 * j} {a}")
-            body.append(f"cx {2 * j + 1} {a}")
-            body.append(f"measure {a} {bit}")
-            body.append(f"if {bit} 1 x {2 * j}")
-            body.append(f"reset {a}")
+            body.extend(
+                (f"cx {2 * j} {a}", f"cx {2 * j + 1} {a}", f"measure {a} {bit}", f"if {bit} 1 x {2 * j}", f"reset {a}")
+            )
     for i in range(data):
         body.append(f"measure {i} {rounds * anc + i}")
-    clbits = rounds * anc + data
-    return Workload("midcircuit", n, "counts", _text(n, body, clbits), {"rounds": rounds, "seed": seed}, shots)
+    return Workload(family, n, "counts", _text(n, body, rounds * anc + data), {"rounds": rounds, "seed": seed}, shots)
+
+
+@_recipe
+def midcircuit(n: int, shots: int, rounds: int = 3, seed: int = CIRCUIT_SEED) -> Workload:
+    return _midcircuit_workload("midcircuit", n, shots, rounds, seed, clifford=False)
+
+
+@_recipe
+def midcircuit_clifford(n: int, shots: int, rounds: int = 3, seed: int = CIRCUIT_SEED) -> Workload:
+    return _midcircuit_workload("midcircuit_clifford", n, shots, rounds, seed, clifford=True)
 
 
 def exported(runner: str, family: str, n: int, seed: int = CIRCUIT_SEED) -> Workload:
@@ -452,19 +424,308 @@ def adder(bits: int, shots: int = 0, seed: int = CIRCUIT_SEED) -> Workload:
     return Workload("adder", n, "counts", _text(n, body, n), params, shots)
 
 
+def _noise_lines(channel: str, p1: float, p2: float) -> list[str]:
+    lines: list[str] = []
+    if channel == "depol":
+        if p1 > 0:
+            lines.append(f"noise_1q depol {p1!r}")
+        if p2 > 0:
+            lines.append(f"noise_2q depol {p2!r}")
+    elif channel == "amp_damp":
+        if p1 > 0:
+            lines.append(f"noise_1q amp_damp {p1!r}")
+    else:
+        raise ValueError(f"unknown noise channel `{channel}`")
+    return lines
+
+
+def _hea_body(n: int, layers: int, rng: np.random.Generator) -> list[str]:
+    body: list[str] = []
+    for _ in range(layers):
+        for q in range(n):
+            body.extend((f"ry {q} {_angle(rng)}", f"rz {q} {_angle(rng)}"))
+        body.extend(f"cx {q} {q + 1}" for q in range(n - 1))
+    return body
+
+
+def _tfim_body(n: int, steps: int, dt: float) -> list[str]:
+    angle = repr(2.0 * dt)
+    body: list[str] = []
+    for _ in range(steps):
+        for parity in (0, 1):
+            body.extend(f"rzz {i} {i + 1} {angle}" for i in range(parity, n - 1, 2))
+        body.extend(f"rx {q} {angle}" for q in range(n))
+    return body
+
+
+def _noisy_workload(
+    family: str,
+    n: int,
+    body: list[str],
+    channel: str,
+    p1: float,
+    p2: float,
+    mode: str,
+    shots: int,
+    params: dict[str, Any],
+) -> Workload:
+    noise = _noise_lines(channel, p1, p2)
+    full_params = {"channel": channel, "p1": p1, **params}
+    if channel == "depol":
+        full_params["p2"] = p2
+    if mode == "counts":
+        _measure(body, list(range(n)))
+        return Workload(family, n, "counts", _text(n, body, n, noise), full_params, shots)
+    return Workload(family, n, mode, _text(n, body, 0, noise), full_params)
+
+
+@_recipe
+def noisy_rcs(
+    n: int,
+    depth: int,
+    p1: float = 0.001,
+    p2: float = 0.01,
+    channel: str = "depol",
+    mode: str = "probs",
+    shots: int = 0,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    body: list[str] = []
+    _brickwork(body, list(range(n)), depth, _rng(seed))
+    return _noisy_workload("noisy_rcs", n, body, channel, p1, p2, mode, shots, {"depth": depth, "seed": seed})
+
+
+@_recipe
+def noisy_hea(
+    n: int,
+    layers: int = 5,
+    p1: float = 0.001,
+    p2: float = 0.01,
+    channel: str = "depol",
+    mode: str = "probs",
+    shots: int = 0,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    body = _hea_body(n, layers, _rng(seed))
+    return _noisy_workload("noisy_hea", n, body, channel, p1, p2, mode, shots, {"layers": layers, "seed": seed})
+
+
+@_recipe
+def noisy_tfim(
+    n: int,
+    steps: int = 4,
+    p1: float = 0.001,
+    p2: float = 0.005,
+    channel: str = "depol",
+    mode: str = "expval",
+    observables: int | None = 4,
+    dt: float = 0.1,
+) -> Workload:
+    params: dict[str, Any] = {"dt": dt, "steps": steps}
+    if observables is not None:
+        params["observables"] = observables
+    return _noisy_workload("noisy_tfim", n, _tfim_body(n, steps, dt), channel, p1, p2, mode, 0, params)
+
+
+def _rotated_surface_stabilizers(distance: int) -> tuple[list[list[int]], list[list[int]]]:
+    """Z and X plaquettes of a distance-d rotated surface code on a d x d data grid."""
+    z_stabs: list[list[int]] = []
+    x_stabs: list[list[int]] = []
+    for i in range(distance + 1):
+        for j in range(distance + 1):
+            cells = [
+                r * distance + c
+                for r, c in ((i - 1, j - 1), (i - 1, j), (i, j - 1), (i, j))
+                if 0 <= r < distance and 0 <= c < distance
+            ]
+            if len(cells) < 2:
+                continue
+            z_type = (i + j) % 2 == 1
+            if len(cells) == 2 and not ((i in (0, distance)) if z_type else (j in (0, distance))):
+                continue
+            (z_stabs if z_type else x_stabs).append(cells)
+    return z_stabs, x_stabs
+
+
+def _qec_memory(
+    family: str,
+    n: int,
+    z_stabs: list[list[int]],
+    x_stabs: list[list[int]],
+    logical_qubits: list[int],
+    distance: int,
+    rounds: int,
+    p: float,
+    shots: int,
+) -> Workload:
+    data = " ".join(str(q) for q in range(n))
+    lines: list[str] = [f"R {data}"]
+    rec_count = 0
+    prev: list[int] | None = None
+    mpp = f"MPP({p!r})" if p > 0 else "MPP"
+    for _ in range(rounds):
+        if p > 0:
+            lines.append(f"DEPOLARIZE1({p!r}) {data}")
+        records: list[int] = []
+        for basis, stabs in (("Z", z_stabs), ("X", x_stabs)):
+            for stab in stabs:
+                lines.append(f"{mpp} " + "*".join(f"{basis}{q}" for q in stab))
+                records.append(rec_count)
+                rec_count += 1
+        if prev is None:
+            lines.extend(f"DETECTOR rec[-{rec_count - r}]" for r in records[: len(z_stabs)])
+        else:
+            lines.extend(f"DETECTOR rec[-{rec_count - r}] rec[-{rec_count - prior}]" for r, prior in zip(records, prev))
+        prev = records
+    assert prev is not None
+    lines.append(f"M {data}")
+    readout = list(range(rec_count, rec_count + n))
+    rec_count += n
+    for stab, prior in zip(z_stabs, prev[: len(z_stabs)]):
+        refs = [f"rec[-{rec_count - readout[q]}]" for q in stab] + [f"rec[-{rec_count - prior}]"]
+        lines.append("DETECTOR " + " ".join(refs))
+    logical = " ".join(f"rec[-{rec_count - readout[q]}]" for q in logical_qubits)
+    lines.append(f"OBSERVABLE_INCLUDE(0) {logical}")
+    return Workload(family, n, "qec_sample", "\n".join(lines) + "\n", {"d": distance, "p": p, "rounds": rounds}, shots)
+
+
+@_recipe
+def qec_surface(distance: int, rounds: int, p: float = 0.001, shots: int = 100_000) -> Workload:
+    """Rotated surface-code Z memory in standard Stim circuit text."""
+    z_stabs, x_stabs = _rotated_surface_stabilizers(distance)
+    logical = [row * distance for row in range(distance)]
+    return _qec_memory("qec_surface", distance * distance, z_stabs, x_stabs, logical, distance, rounds, p, shots)
+
+
+@_recipe
+def qec_rep(distance: int, rounds: int, p: float = 0.001, shots: int = 100_000) -> Workload:
+    """Distance-d repetition-code Z memory in standard Stim circuit text."""
+    z_stabs = [[c, c + 1] for c in range(distance - 1)]
+    return _qec_memory("qec_rep", distance, z_stabs, [], [0], distance, rounds, p, shots)
+
+
+def _qec_dem(
+    family: str,
+    n: int,
+    z_stabs: list[list[int]],
+    logical_qubits: set[int],
+    distance: int,
+    rounds: int,
+    p: float,
+    shots: int,
+) -> Workload:
+    num_z = len(z_stabs)
+    qubit_stabs: list[list[int]] = [[] for _ in range(n)]
+    for s_idx, stab in enumerate(z_stabs):
+        for q in stab:
+            qubit_stabs[q].append(s_idx)
+    p_x = 2.0 * p / 3.0
+    lines: list[str] = []
+    for r in range(rounds):
+        base = r * num_z
+        for q in range(n):
+            dets = [f"D{base + s}" for s in qubit_stabs[q]]
+            if not dets:
+                continue
+            obs = ["L0"] if q in logical_qubits else []
+            lines.append(f"error({p_x!r}) " + " ".join(dets + obs))
+    for r in range(rounds):
+        for s_idx in range(num_z):
+            lines.append(f"error({p!r}) D{r * num_z + s_idx} D{(r + 1) * num_z + s_idx}")
+    return Workload(family, n, "qec_decode", "\n".join(lines) + "\n", {"d": distance, "p": p, "rounds": rounds}, shots)
+
+
+@_recipe
+def decode_surface(distance: int, rounds: int, p: float = 0.001, shots: int = 10_000) -> Workload:
+    """Graphlike 3D Z-syndrome detector error model for a distance-d rotated surface code."""
+    z_stabs, _ = _rotated_surface_stabilizers(distance)
+    logical = {q for q in range(distance * distance) if q % distance == 0}
+    return _qec_dem("decode_surface", distance * distance, z_stabs, logical, distance, rounds, p, shots)
+
+
+@_recipe
+def decode_rep(distance: int, rounds: int, p: float = 0.001, shots: int = 10_000) -> Workload:
+    """Graphlike 2D detector error model for a distance-d repetition code."""
+    z_stabs = [[c, c + 1] for c in range(distance - 1)]
+    return _qec_dem("decode_rep", distance, z_stabs, {0}, distance, rounds, p, shots)
+
+
+def parse_noise(text: str) -> list[tuple[str, str, float]]:
+    """Optional `noise_1q <kind> <p>` / `noise_2q <kind> <p>` header directives on a gate list."""
+    out: list[tuple[str, str, float]] = []
+    for line in text.split("\n")[1:]:
+        parts = line.split()
+        if not parts or parts[0] == "clbits":
+            continue
+        if parts[0] in ("noise_1q", "noise_2q"):
+            out.append((parts[0], parts[1], float(parts[2])))
+        else:
+            break
+    return out
+
+
+def has_noise(text: str) -> bool:
+    return bool(parse_noise(text))
+
+
+def qec_counts(text: str) -> tuple[int, int]:
+    """Count detectors and logical observables declared in flat Stim circuit text."""
+    detectors = 0
+    max_obs = -1
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("DETECTOR"):
+            detectors += 1
+        elif stripped.startswith("OBSERVABLE_INCLUDE("):
+            idx = int(stripped.split("(", 1)[1].split(")", 1)[0])
+            max_obs = max(max_obs, idx)
+    return detectors, max_obs + 1
+
+
+def parse_dem(text: str) -> tuple[int, int, list[tuple[float, list[int], list[int]]]]:
+    """Parse flat Stim `.dem` error lines into `(num_detectors, num_observables, mechanisms)`."""
+    mechs: list[tuple[float, list[int], list[int]]] = []
+    max_d = -1
+    max_l = -1
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("error("):
+            head, _, rest = stripped.partition(")")
+            prob = float(head[len("error(") :])
+            dets: list[int] = []
+            obs: list[int] = []
+            for tok in rest.split():
+                if tok == "^":
+                    continue
+                if tok.startswith("D"):
+                    d = int(tok[1:])
+                    dets.append(d)
+                    max_d = max(max_d, d)
+                elif tok.startswith("L"):
+                    o = int(tok[1:])
+                    obs.append(o)
+                    max_l = max(max_l, o)
+            mechs.append((prob, dets, obs))
+    return max_d + 1, max_l + 1, mechs
+
+
 def parse(text: str) -> tuple[int, int, list[tuple]]:
     """Parse a gate list into (qubits, clbits, instructions).
 
     Instructions are `("gate", name, qubits, angle)`, `("measure", q, c)`,
     `("reset", q)` and `("if", c, v, name, qubits, angle)`.
+    Optional `noise_1q` / `noise_2q` header lines are skipped here; read them via `parse_noise`.
     """
     lines = [line.split() for line in text.split("\n") if line.strip()]
     num_qubits = int(lines[0][1])
     clbits = 0
     start = 1
-    if len(lines) > 1 and lines[1][0] == "clbits":
-        clbits = int(lines[1][1])
-        start = 2
+    while start < len(lines) and lines[start][0] in ("clbits", "noise_1q", "noise_2q"):
+        if lines[start][0] == "clbits":
+            clbits = int(lines[start][1])
+        start += 1
     out: list[tuple] = []
     for parts in lines[start:]:
         head = parts[0]
@@ -483,7 +744,7 @@ def parse(text: str) -> tuple[int, int, list[tuple]]:
 
 def _gate(parts: list[str]) -> tuple[str, list[int], float | None]:
     name = parts[0]
-    if name in ("h", "x", "z", "s", "sdg"):
+    if name in ("h", "x", "z", "s", "sdg", "t", "tdg"):
         return name, [int(parts[1])], None
     if name in ("rx", "ry", "rz"):
         return name, [int(parts[1])], float(parts[2])
@@ -494,11 +755,206 @@ def _gate(parts: list[str]) -> tuple[str, list[int], float | None]:
     raise ValueError(f"unsupported gate `{' '.join(parts)}`")
 
 
+def hamiltonian_terms(name: str, n: int) -> list[tuple[float, list[tuple[int, str]]]]:
+    """Standard TFIM (2n - 1 terms) or next-nearest-neighbor Heisenberg (9n - 9 terms) Hamiltonian."""
+    if name == "tfim":
+        terms: list[tuple[float, list[tuple[int, str]]]] = [(1.0, [(q, "Z"), (q + 1, "Z")]) for q in range(n - 1)]
+        terms += [(0.5, [(q, "X")]) for q in range(n)]
+        return terms
+    if name == "heisenberg":
+        terms = []
+        for dist in (1, 2):
+            for q in range(n - dist):
+                terms.append((1.0, [(q, "X"), (q + dist, "X")]))
+                terms.append((0.9, [(q, "Y"), (q + dist, "Y")]))
+                terms.append((0.8, [(q, "Z"), (q + dist, "Z")]))
+        for q in range(n):
+            terms.append((0.3, [(q, "X")]))
+            terms.append((0.2, [(q, "Y")]))
+            terms.append((0.1, [(q, "Z")]))
+        return terms
+    raise ValueError(f"unknown Hamiltonian `{name}`")
+
+
+def sweep_points(num_params: int, points: int, seed: int = CIRCUIT_SEED) -> np.ndarray:
+    """Deterministic `(points, num_params)` binding matrix in `[0, 2*pi)`."""
+    rng = np.random.Generator(np.random.PCG64(seed ^ 0x51EE_0001))
+    return rng.uniform(0.0, 2.0 * math.pi, size=(points, num_params))
+
+
+def rotation_angles(text: str) -> list[float]:
+    """Angles of every parameterized rotation gate in circuit order, matching `Parameters::all_rotations`."""
+    _, _, inst = parse(text)
+    return [float(angle) for kind, name, _, angle in inst if kind == "gate" and name in ("rx", "ry", "rz", "rzz")]
+
+
+def variational_sidecar(wl: Workload) -> str:
+    """Format Hamiltonian `term` lines (and `point` rows for `sweep`) for `--keys PATH`."""
+    terms = hamiltonian_terms(wl.params["hamiltonian"], wl.num_qubits)
+    lines = [
+        "term " + repr(float(coeff)) + (" " + " ".join(f"{axis}{q}" for q, axis in factors) if factors else "")
+        for coeff, factors in terms
+    ]
+    if wl.mode == "sweep":
+        num_params = len(rotation_angles(wl.text))
+        pts = sweep_points(num_params, int(wl.params.get("points", 20)), int(wl.params.get("seed", CIRCUIT_SEED)))
+        for row in pts:
+            lines.append("point " + " ".join(repr(float(v)) for v in row))
+    return "\n".join(lines) + "\n"
+
+
+def parse_variational_sidecar(
+    text: str,
+) -> tuple[list[tuple[float, list[tuple[int, str]]]], list[list[float]]]:
+    """Parse `term` and `point` lines from a variational sidecar file."""
+    terms: list[tuple[float, list[tuple[int, str]]]] = []
+    points: list[list[float]] = []
+    for raw in text.splitlines():
+        parts = raw.split()
+        if not parts:
+            continue
+        if parts[0] == "term":
+            coeff = float(parts[1])
+            factors = [(int(tok[1:]), tok[0].upper()) for tok in parts[2:]]
+            terms.append((coeff, factors))
+        elif parts[0] == "point":
+            points.append([float(v) for v in parts[1:]])
+        else:
+            raise ValueError(f"unknown variational sidecar line `{raw}`")
+    return terms, points
+
+
+@_recipe
+def var_hea(
+    n: int,
+    layers: int = 2,
+    hamiltonian: str = "tfim",
+    mode: str = "grad",
+    points: int = 20,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Parameterized hardware-efficient ansatz for adjoint gradients (`grad`) or energy sweeps (`sweep`)."""
+    if hamiltonian not in ("tfim", "heisenberg"):
+        raise ValueError(f"unknown Hamiltonian `{hamiltonian}`")
+    if mode not in ("grad", "sweep"):
+        raise ValueError(f"var_hea mode must be `grad` or `sweep`, got `{mode}`")
+    body = _hea_body(n, layers, _rng(seed))
+    params: dict[str, Any] = {"hamiltonian": hamiltonian, "layers": layers, "seed": seed}
+    if mode == "sweep":
+        params["points"] = points
+    return Workload("var_hea", n, mode, _text(n, body), params)
+
+
+@_recipe
+def clifford_t(
+    n: int,
+    t_count: int,
+    depth: int = 4,
+    mode: str = "counts",
+    shots: int = 10_000,
+    observables: int | None = 4,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Near-Clifford brickwork with `t_count` interleaved T/Tdg gates."""
+    rng = np.random.Generator(np.random.PCG64(seed))
+    cliff_1q = ("h", "s", "sdg", "z")
+    t_schedule: list[list[tuple[int, str]]] = [[] for _ in range(depth)]
+    for i in range(t_count):
+        layer = i % depth
+        qubit = int(rng.integers(0, n))
+        t_schedule[layer].append((qubit, "t" if i % 2 == 0 else "tdg"))
+    body: list[str] = []
+    for layer in range(depth):
+        for q in range(n):
+            body.append(f"{cliff_1q[int(rng.integers(0, len(cliff_1q)))]} {q}")
+        for q, gate in t_schedule[layer]:
+            body.append(f"{gate} {q}")
+        for q in range(layer % 2, n - 1, 2):
+            body.append(f"cx {q} {q + 1}")
+    params: dict[str, Any] = {"depth": depth, "seed": seed, "t_count": t_count}
+    if mode == "expval":
+        if observables is not None:
+            params["observables"] = observables
+        return Workload("clifford_t", n, "expval", _text(n, body), params)
+    if mode == "probs":
+        return Workload("clifford_t", n, "probs", _text(n, body), params)
+    _measure(body, list(range(n)))
+    return Workload("clifford_t", n, "counts", _text(n, body, n), params, shots)
+
+
+@_recipe
+def sparse_ghz_t(
+    n: int,
+    branches: int = 4,
+    shots: int = 10_000,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Multi-branch long-range GHZ with T/CZ phases: 2^branches nonzero amplitudes across non-local cuts."""
+    if branches < 1 or branches > n:
+        raise ValueError(f"branches ({branches}) must be in [1, {n}]")
+    rng = np.random.Generator(np.random.PCG64(seed))
+    body: list[str] = []
+    # Place branch roots evenly across the register so every 1D bipartition cuts all branches.
+    roots = [int(i * n // branches) for i in range(branches)]
+    for i, r in enumerate(roots):
+        body.append(f"h {r}")
+        body.append(f"{'t' if i % 2 == 0 else 'tdg'} {r}")
+    for i in range(branches - 1):
+        body.append(f"cz {roots[i]} {roots[i + 1]}")
+    # Fan each root out across strided non-adjacent qubits; CX preserves amplitude count (2^branches).
+    for q in range(n):
+        if q in roots:
+            continue
+        owner = roots[q % branches]
+        body.append(f"cx {owner} {q}")
+        if rng.random() < 0.25:
+            body.append(f"{'t' if q % 2 == 0 else 's'} {q}")
+    _measure(body, list(range(n)))
+    return Workload("sparse_ghz_t", n, "counts", _text(n, body, n), {"branches": branches, "seed": seed}, shots)
+
+
+@_recipe
+def sparse_walk(
+    n: int,
+    k: int = 10,
+    shots: int = 10_000,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Long-range CX/CZ/T circuit on `n` qubits seeded from `k` superposed qubits (at most 2^k amplitudes)."""
+    if k < 1 or k > n:
+        raise ValueError(f"k ({k}) must be in [1, {n}]")
+    rng = np.random.Generator(np.random.PCG64(seed))
+    body: list[str] = []
+    seeds = [int(i * n // k) for i in range(k)]
+    for s in seeds:
+        body.append(f"ry {s} {_angle(rng)}")
+        body.append(f"rz {s} {_angle(rng)}")
+    # Basis-preserving long-range CX fan-out + diagonal CZ/T phases: support stays <= 2^k, 1D MPS saturates.
+    stride = max(2, n // 3)
+    for step in range(2):
+        for i, s in enumerate(seeds):
+            target = (s + (step + 1) * stride + i) % n
+            if target != s:
+                body.append(f"cx {s} {target}")
+        for q in range(n):
+            if q not in seeds:
+                src = seeds[(q * 7 + step) % k]
+                body.append(f"cx {src} {q}")
+        for i in range(k):
+            a = seeds[i]
+            b = seeds[(i + k // 2) % k]
+            if a != b:
+                body.append(f"cz {a} {b}")
+            body.append(f"t {a}")
+    _measure(body, list(range(n)))
+    return Workload("sparse_walk", n, "counts", _text(n, body, n), {"k": k, "seed": seed}, shots)
+
+
 def gate_names(text: str) -> set[str]:
     names: set[str] = set()
     for line in text.split("\n")[1:]:
         parts = line.split()
-        if not parts or parts[0] == "clbits":
+        if not parts or parts[0] in ("clbits", "noise_1q", "noise_2q"):
             continue
         names.add(parts[0])
         if parts[0] == "if":

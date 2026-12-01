@@ -5,6 +5,7 @@ comparison/.venv/Scripts/python -m unittest discover -s comparison/tests -v
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import os
@@ -522,57 +523,57 @@ class RunFileTests(unittest.TestCase):
         )
 
     def test_circuit_store_round_trips_and_deduplicates(self) -> None:
-        out = tempfile.mkdtemp()
-        known: set[str] = set()
-        first, second = workloads.rcs(4, 1), workloads.rcs(4, 2)
-        for wl in (first, second, first):
-            matrix._save_circuit(out, wl, known)
-        stored = matrix.load_circuits(out)
+        with tempfile.TemporaryDirectory() as out:
+            known: set[str] = set()
+            first, second = workloads.rcs(4, 1), workloads.rcs(4, 2)
+            for wl in (first, second, first):
+                matrix._save_circuit(out, wl, known)
+            stored = matrix.load_circuits(out)
         self.assertEqual(stored, {first.sha256: first.text, second.sha256: second.text})
 
     def test_replaced_records_move_to_superseded(self) -> None:
-        out = tempfile.mkdtemp()
-        cell = profiles.Cell("headline", workloads.rcs(4, 1), ["prismq"])
-        profile = profiles.Profile("t", "", [cell])
-        wid = cell.workload.workload_id
-        old = [_record("a", "prismq", wid, 1.0), _record("a", "prismq", "qft/n4/probs", 1.0)]
-        new = _record("b", "prismq", wid, 1.0)
-        with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
-            handle.writelines(json.dumps(r) + "\n" for r in old + [new])
-        moved = matrix._supersede(out, profile.cells, False, ["qft/"], "b")
-        self.assertEqual(moved, 2)
-        with open(os.path.join(out, "superseded.jsonl"), encoding="utf-8") as handle:
-            kept = [json.loads(line) for line in handle]
-        self.assertEqual({r["superseded_by"] for r in kept}, {"b"})
-        with open(os.path.join(out, "observations.jsonl"), encoding="utf-8") as handle:
-            self.assertEqual([json.loads(line)["run_id"] for line in handle], ["b"])
+        with tempfile.TemporaryDirectory() as out:
+            cell = profiles.Cell("headline", workloads.rcs(4, 1), ["prismq"])
+            profile = profiles.Profile("t", "", [cell])
+            wid = cell.workload.workload_id
+            old = [_record("a", "prismq", wid, 1.0), _record("a", "prismq", "qft/n4/probs", 1.0)]
+            new = _record("b", "prismq", wid, 1.0)
+            with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
+                handle.writelines(json.dumps(r) + "\n" for r in old + [new])
+            moved = matrix._supersede(out, profile.cells, False, ["qft/"], "b")
+            self.assertEqual(moved, 2)
+            with open(os.path.join(out, "superseded.jsonl"), encoding="utf-8") as handle:
+                kept = [json.loads(line) for line in handle]
+            self.assertEqual({r["superseded_by"] for r in kept}, {"b"})
+            with open(os.path.join(out, "observations.jsonl"), encoding="utf-8") as handle:
+                self.assertEqual([json.loads(line)["run_id"] for line in handle], ["b"])
 
     def test_drop_other_simulators_keeps_ones_filtered_out_of_the_run(self) -> None:
-        out = tempfile.mkdtemp()
-        cell = profiles.Cell("headline", workloads.rcs(4, 1), ["prismq", "aer-statevector", "qsim"])
-        cell.simulators = ["qsim"]
-        wid = cell.workload.workload_id
-        old = [_record("a", s, wid, 1.0) for s in ("prismq", "aer-statevector", "qsim", "spinoza")]
-        with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
-            handle.writelines(json.dumps(r) + "\n" for r in old + [_record("b", "qsim", wid, 1.0)])
-        self.assertEqual(matrix._supersede(out, [cell], True, [], "b"), 2)
-        with open(os.path.join(out, "observations.jsonl"), encoding="utf-8") as handle:
-            left = sorted((r["run_id"], r["simulator"]) for r in map(json.loads, handle))
-        self.assertEqual(left, [("a", "aer-statevector"), ("a", "prismq"), ("b", "qsim")])
+        with tempfile.TemporaryDirectory() as out:
+            cell = profiles.Cell("headline", workloads.rcs(4, 1), ["prismq", "aer-statevector", "qsim"])
+            cell.simulators = ["qsim"]
+            wid = cell.workload.workload_id
+            old = [_record("a", s, wid, 1.0) for s in ("prismq", "aer-statevector", "qsim", "spinoza")]
+            with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
+                handle.writelines(json.dumps(r) + "\n" for r in old + [_record("b", "qsim", wid, 1.0)])
+            self.assertEqual(matrix._supersede(out, [cell], True, [], "b"), 2)
+            with open(os.path.join(out, "observations.jsonl"), encoding="utf-8") as handle:
+                left = sorted((r["run_id"], r["simulator"]) for r in map(json.loads, handle))
+            self.assertEqual(left, [("a", "aer-statevector"), ("a", "prismq"), ("b", "qsim")])
 
     def test_superseding_drops_the_kept_output(self) -> None:
-        out = tempfile.mkdtemp()
-        cell = profiles.Cell("headline", workloads.rcs(4, 1), ["aer-statevector"])
-        old = _record("a", "aer-statevector", cell.workload.workload_id, 1.0)
-        source = os.path.join(out, "v.f64")
-        np.zeros(16).tofile(source)
-        old["output_file"] = matrix._store_output(out, old, source)
-        with gzip.open(os.path.join(out, old["output_file"]), "rb") as handle:
-            self.assertEqual(len(handle.read()), 128)
-        with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(old) + "\n")
-        matrix._supersede(out, [cell], False, [], "b")
-        self.assertFalse(os.path.exists(os.path.join(out, old["output_file"])))
+        with tempfile.TemporaryDirectory() as out:
+            cell = profiles.Cell("headline", workloads.rcs(4, 1), ["aer-statevector"])
+            old = _record("a", "aer-statevector", cell.workload.workload_id, 1.0)
+            source = os.path.join(out, "v.f64")
+            np.zeros(16).tofile(source)
+            old["output_file"] = matrix._store_output(out, old, source)
+            with gzip.open(os.path.join(out, old["output_file"]), "rb") as handle:
+                self.assertEqual(len(handle.read()), 128)
+            with open(os.path.join(out, "observations.jsonl"), "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(old) + "\n")
+            matrix._supersede(out, [cell], False, [], "b")
+            self.assertFalse(os.path.exists(os.path.join(out, old["output_file"])))
 
 
 def _write(dir_: str, name: str, text: str) -> str:
@@ -777,13 +778,15 @@ class PublishedProfileTests(unittest.TestCase):
         ladders: dict[str, list[profiles.Cell]] = {}
         for cell in self.reference.cells:
             if cell.ladder:
-                self.assertEqual(cell.group, "scaling")
+                self.assertIn(cell.group, ("scaling", "clifford_t", "sparse"))
                 ladders.setdefault(cell.ladder, []).append(cell)
         self.assertGreaterEqual(len(ladders), 10)
         for key, cells in ladders.items():
             widths = [c.workload.num_qubits for c in cells]
             self.assertEqual(widths, sorted(set(widths)), key)
-            self.assertEqual(len({(c.timeout_s, c.ceiling_s, tuple(c.simulators)) for c in cells}), 1, key)
+            self.assertEqual(len({(c.timeout_s, c.ceiling_s) for c in cells}), 1, key)
+            if cells[0].group == "scaling":
+                self.assertEqual(len({tuple(c.simulators) for c in cells}), 1, key)
 
     def test_ladders_reach_past_the_peers(self) -> None:
         top = {}
@@ -909,39 +912,13 @@ class CeilingTests(unittest.TestCase):
     def test_run_skips_the_rungs_past_a_ceiling(self) -> None:
         rungs = [workloads.ghz(n, 10) for n in (8, 16, 32)]
         cells = profiles.ladder("stabilizer/ghz", rungs, ["prismq", "stim"], [8], ceiling_s=1.0)
-        profile = profiles.Profile("t", "", cells)
 
         def execute(sim, wl, threads, *rest):
             if sim.name == "stim" and wl.num_qubits >= 16:
                 return {"status": "timeout", "reason": None, "phases": {"process_wall_ms": 1.0}}
             return {"status": "ok", "reason": None, "samples_ms": [1.0], "phases": {"first_ms": 1.0}}
 
-        args = mock.Mock(
-            no_build=True,
-            append=False,
-            replace=False,
-            retire=[],
-            drop_other_simulators=False,
-            skip_peer=[],
-            cooldown_s=0,
-            threads=8,
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            args.out = tmp
-            with (
-                mock.patch.object(matrix, "load_profile", lambda a: profile),
-                mock.patch.object(matrix, "smoke_check", lambda p: {}),
-                mock.patch.object(matrix, "_validate_row", lambda *a, **k: None),
-                mock.patch.object(runners, "execute", execute),
-                mock.patch.object(runners, "version", lambda sim: "1"),
-                mock.patch.object(runners, "_executable", lambda sim: None),
-                mock.patch.object(provenance, "host_details", lambda: {}),
-                mock.patch.object(provenance, "quiet_machine_warnings", lambda: []),
-                mock.patch.object(runners, "native_builds", lambda: {}),
-            ):
-                self.assertEqual(matrix.cmd_run(args), 0)
-            with open(os.path.join(tmp, "observations.jsonl"), encoding="utf-8") as handle:
-                records = [json.loads(line) for line in handle]
+        records = self._run(cells, execute=execute)
         stim = {r["workload"]["num_qubits"]: r for r in records if r["simulator"] == "stim"}
         self.assertEqual(stim[8]["status"], "ok")
         self.assertEqual((stim[16]["status"], stim[16]["ceiling"]), ("timeout", "timeout"))
@@ -961,7 +938,7 @@ class CeilingTests(unittest.TestCase):
                 return f"{runners.MEMORY_REFUSAL} 2^{wl.num_qubits} amplitudes needs 1 GiB"
             return None
 
-        records = self._run(cells, applicable)
+        records = self._run(cells, applicable=applicable)
         aer = {r["workload"]["num_qubits"]: r for r in records if r["simulator"] == "aer-statevector"}
         self.assertEqual((aer[16]["status"], aer[16]["ceiling"]), ("not-applicable", "memory"))
         self.assertTrue(aer[24]["beyond_ceiling"])
@@ -982,9 +959,11 @@ class CeilingTests(unittest.TestCase):
         }
         self.assertEqual(matrix._stored_ceilings(stored), {("stabilizer/ghz", "stim", 1): (16, "timeout at 16 qubits")})
 
-    def _run(self, cells: list[profiles.Cell], applicable) -> list[dict]:
-        def execute(sim, wl, threads, *rest):
-            return {"status": "ok", "reason": None, "samples_ms": [1.0], "phases": {"first_ms": 1.0}}
+    def _run(self, cells: list[profiles.Cell], execute=None, applicable=None) -> list[dict]:
+        if execute is None:
+
+            def execute(sim, wl, threads, *rest):
+                return {"status": "ok", "reason": None, "samples_ms": [1.0], "phases": {"first_ms": 1.0}}
 
         args = mock.Mock(
             no_build=True,
@@ -996,19 +975,24 @@ class CeilingTests(unittest.TestCase):
             cooldown_s=0,
             threads=8,
         )
+        patches = [
+            mock.patch.object(matrix, "load_profile", lambda a: profiles.Profile("t", "", cells)),
+            mock.patch.object(matrix, "smoke_check", lambda p: {}),
+            mock.patch.object(matrix, "_validate_row", lambda *a, **k: None),
+            mock.patch.object(runners, "execute", execute),
+            mock.patch.object(runners, "version", lambda sim: "1"),
+            mock.patch.object(runners, "_executable", lambda sim: None),
+            mock.patch.object(provenance, "host_details", lambda: {}),
+            mock.patch.object(provenance, "quiet_machine_warnings", lambda: []),
+            mock.patch.object(runners, "native_builds", lambda: {}),
+        ]
+        if applicable is not None:
+            patches.append(mock.patch.object(runners, "applicable", applicable))
         with tempfile.TemporaryDirectory() as tmp:
             args.out = tmp
-            with (
-                mock.patch.object(matrix, "load_profile", lambda a: profiles.Profile("t", "", cells)),
-                mock.patch.object(matrix, "smoke_check", lambda p: {}),
-                mock.patch.object(matrix, "_validate_row", lambda *a, **k: None),
-                mock.patch.object(runners, "execute", execute),
-                mock.patch.object(runners, "applicable", applicable),
-                mock.patch.object(runners, "version", lambda sim: "1"),
-                mock.patch.object(provenance, "host_details", lambda: {}),
-                mock.patch.object(provenance, "quiet_machine_warnings", lambda: []),
-                mock.patch.object(runners, "native_builds", lambda: {}),
-            ):
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
                 self.assertEqual(matrix.cmd_run(args), 0)
             with open(os.path.join(tmp, "observations.jsonl"), encoding="utf-8") as handle:
                 return [json.loads(line) for line in handle]
@@ -1285,7 +1269,7 @@ class PageTests(unittest.TestCase):
             page, data = self._render(tmp, keep, extra)
             again, _ = self._render(os.path.join(tmp, "again"), keep, extra)
         self.assertEqual(page, again)
-        for chart in ("highshot", "mpsdeep", "sweep", "tn"):
+        for chart in ("highshot", "mpsdeep", "bondsweep", "tn"):
             self.assertIn(f'data-chart="{chart}"', page)
         self.assertIn("Stim takes 4.00x the 1-thread PRISM-Q time, 1,000 qubits", page)
         self.assertIn("<th>PRISM-Q 8 threads</th><th>PRISM-Q 1 thread</th><th>Stim 1 thread</th>", page)
@@ -1700,6 +1684,525 @@ def _wide_records() -> list[dict]:
                 v = {"pass": err < 1e-8, "pass_required": False, "max_abs_error": err, "method": validate.EXPVAL_METHOD}
                 out.append(rec("bondsweep", wl, f"{prefix}{cap}", 1.0 + cap, validation=v))
     return out
+
+
+def _make_record(group, wl, sim, samples, threads=24, ladder="", run_id="20261130T000000-aaaaaa", **extra) -> dict:
+    r = {
+        "schema": matrix.SCHEMA,
+        "run_id": run_id,
+        "group": group,
+        "workload": wl.summary(),
+        "simulator": sim,
+        "precision": runners.resolve(sim).precision,
+        "threads": threads,
+        "status": "ok",
+        "samples_ms": list(samples),
+        "stats": stats.summarize(list(samples)),
+        "phases": {"first_ms": samples[0] * 1.1},
+        "peak_rss_mb": 64.0,
+        "policy": {"iterations": len(samples), "min_iterations": 2, "budget_s": 30.0, "timeout_s": 600.0},
+        "validation": {"pass": True, "tvd": 0.0} if wl.mode == "probs" else {"pass": True},
+        **extra,
+    }
+    if ladder:
+        r["ladder"] = ladder
+        r["policy"]["ceiling_s"] = 60.0
+    return r
+
+
+def _render_page(manifest: dict, records: list[dict]) -> tuple[str, dict]:
+    with tempfile.TemporaryDirectory() as tmp:
+        res, docs = os.path.join(tmp, "res"), os.path.join(tmp, "docs")
+        os.makedirs(res)
+        _write(res, "manifest.json", json.dumps(manifest))
+        _write(res, "observations.jsonl", "\n".join(json.dumps(r) for r in records) + "\n")
+        pages.write(res, docs)
+        with open(os.path.join(docs, "index.md"), encoding="utf-8") as handle:
+            md = handle.read()
+        with open(os.path.join(docs, "data.js"), encoding="utf-8") as handle:
+            payload = json.loads(handle.read().split("window.PRISM_PERF = ", 1)[1].rstrip(";\n"))
+    return md, payload
+
+
+class Phase1ExpansionTests(unittest.TestCase):
+    def test_resolve_affinity_policies(self) -> None:
+        p_cores = [0, 1, 10, 11, 12, 13, 22, 23]
+        self.assertIsNone(matrix.resolve_affinity("none", 1, p_cores))
+        self.assertEqual(matrix.resolve_affinity("auto", 1, p_cores), p_cores)
+        self.assertEqual(matrix.resolve_affinity("auto", 8, p_cores), p_cores)
+        self.assertIsNone(matrix.resolve_affinity("auto", 24, p_cores))
+        self.assertIsNone(matrix.resolve_affinity("auto", 1, None))
+        self.assertEqual(matrix.resolve_affinity("p-cores", 24, p_cores), p_cores)
+        self.assertEqual(matrix.resolve_affinity("10, 0, 1, 10", 4, None), [0, 1, 10])
+        with self.assertRaises(ValueError):
+            matrix.resolve_affinity("bogus", 4, p_cores)
+        with self.assertRaises(ValueError):
+            matrix.resolve_affinity("-1,0", 4, p_cores)
+
+    def test_detect_p_cores_shape(self) -> None:
+        cores = provenance.detect_p_cores()
+        if cores is not None:
+            self.assertTrue(cores)
+            self.assertEqual(cores, sorted(set(cores)))
+            self.assertTrue(all(isinstance(c, int) and c >= 0 for c in cores))
+
+    def test_python_executable_env_routing(self) -> None:
+        self.assertEqual(runners.resolve("pymatching").python_env, "py312")
+        self.assertEqual(runners.resolve("aer-statevector").python_env, "default")
+        with mock.patch.dict(os.environ, {"PRISMQ_CMP_PYTHON_PY312": "/fake/py312/python"}):
+            self.assertEqual(runners.python_executable("py312"), "/fake/py312/python")
+            self.assertNotEqual(runners.python_executable("default"), "/fake/py312/python")
+
+    def test_prismq_py_and_gpu_peers_resolve(self) -> None:
+        self.assertEqual(runners.resolve("prismq-py").kind, "python")
+        self.assertEqual(runners.resolve("prismq-py:statevector").backend, "statevector")
+        self.assertEqual(runners.resolve("prismq-py:mps-64").backend, "mps:64")
+        self.assertEqual(runners.resolve("prismq-py:gpu").backend, "gpu")
+        self.assertEqual(runners._executable(runners.resolve("quest-gpu")), runners.QUEST_GPU)
+        self.assertIn("gpu", profiles.PROFILES)
+        self.assertIn("quest-gpu", profiles.DENSE_LADDER_SIMS)
+
+    def test_midcircuit_clifford_is_clifford_and_reference_matches(self) -> None:
+        wl = workloads.midcircuit_clifford(6, 100, rounds=2, seed=7)
+        self.assertEqual(wl.num_clbits, 2 * 2 + 4)
+        self.assertLessEqual(workloads.gate_names(wl.text), runners.CLIFFORD)
+        self.assertIsNone(runners.applicable(runners.resolve("stim"), wl))
+        self.assertIsNone(runners.applicable(runners.resolve("aer-stabilizer"), wl))
+        _, clbits, inst = workloads.parse(wl.text)
+        got = reference.statistics(inst, list(range(clbits)), [(0, 1)])
+        self.assertTrue(all(entry["p"] is not None for entry in got.values()))
+
+    def test_sampled_shots_clears_weakly_tested_threshold(self) -> None:
+        self.assertLess(validate.min_detectable(256, profiles.SAMPLED_SHOTS), validate.WEAK_DETECTABLE)
+
+    def test_phase1_page_sections_gpu_midcircuit_pybind_and_ci(self) -> None:
+        rcs20 = workloads.rcs(20, 10)
+        mid12 = workloads.midcircuit(12, 10_000)
+        midc18 = workloads.midcircuit_clifford(18, 10_000)
+        records = [
+            _make_record("gpu", rcs20, "prismq:gpu", [1.0, 1.1, 1.2]),
+            _make_record("gpu", rcs20, "quest-gpu", [4.0, 4.2, 4.4]),
+            _make_record("gpu", rcs20, "prismq:statevector", [2.0, 2.1, 2.2]),
+            _make_record(
+                "scaling",
+                rcs20,
+                "prismq:statevector",
+                [2.0, 2.1, 2.2],
+                ladder="dense/rcs",
+                resolved_backend="Statevector",
+            ),
+            _make_record("scaling", rcs20, "prismq:gpu", [1.0, 1.1, 1.2], ladder="dense/rcs"),
+            _make_record("scaling", rcs20, "quest-gpu", [4.0, 4.1, 4.2], ladder="dense/rcs"),
+            _make_record(
+                "scaling",
+                rcs20,
+                "aer-statevector",
+                [10.0, 10.2, 10.4],
+                ladder="dense/rcs",
+                validation={"pass": None, "role": "reference"},
+            ),
+            _make_record("midcircuit", mid12, "prismq", [1.0, 1.1, 1.2]),
+            _make_record("midcircuit", mid12, "aer-statevector", [8.0, 8.2, 8.4]),
+            _make_record("midcircuit", midc18, "prismq", [0.5, 0.55, 0.6]),
+            _make_record("midcircuit", midc18, "prismq", [0.8, 0.85, 0.9], threads=1),
+            _make_record("midcircuit", midc18, "stim", [1.6, 1.7, 1.8], threads=1),
+            _make_record("pybind", rcs20, "prismq", [5.0, 5.1, 5.2]),
+            _make_record("pybind", rcs20, "prismq-py", [5.2, 5.3, 5.4]),
+            _make_record("pybind", rcs20, "aer-statevector", [35.0, 36.0, 37.0]),
+        ]
+        manifest = _provenance_manifest()
+        manifest["provenance"]["host"]["gpu"] = ["NVIDIA GeForce RTX 5070 Ti, 16303 MiB, 621.24"]
+        manifest["supplementary_runs"][-1]["provenance"]["host"]["gpu"] = [
+            "NVIDIA GeForce RTX 5070 Ti, 16303 MiB, 621.24"
+        ]
+        md, payload = _render_page(manifest, records)
+        self.assertIn("## GPU statevector, fp64 {#gpu-statevector}", md)
+        self.assertIn("## Mid-circuit dynamic circuits {#mid-circuit}", md)
+        self.assertIn("## Python bindings {#python-bindings}", md)
+        self.assertIn("widest GPU peer: QuEST GPU at 20", md)
+        self.assertNotIn("no peer GPU path measured", md)
+        self.assertIn("PRISM-Q Python", md)
+        py_row = next(o for o in payload["observations"] if o["group"] == "pybind" and o["simulator"] == "prismq-py")
+        self.assertAlmostEqual(py_row["ratio"], 5.3 / 5.1, places=3)
+        self.assertIn("ci95_low_ms", py_row)
+        self.assertIn("ci95_high_ms", py_row)
+
+
+class Phase2QecAndNoiseTests(unittest.TestCase):
+    def test_noisy_workloads_parse_and_round_trip(self) -> None:
+        for wl in (
+            workloads.noisy_rcs(4, 2, p1=0.01, p2=0.02, channel="depol"),
+            workloads.noisy_hea(4, 2, p1=0.01, p2=0.02, channel="amp_damp", mode="counts", shots=500),
+            workloads.noisy_tfim(6, 2, p1=0.01, p2=0.02, channel="depol", mode="expval", observables=3),
+        ):
+            self.assertTrue(workloads.has_noise(wl.text))
+            rebuilt = workloads.from_recipe(wl.recipe)
+            self.assertEqual(rebuilt.sha256, wl.sha256)
+            noise = dict((scope, (kind, rate)) for scope, kind, rate in workloads.parse_noise(wl.text))
+            self.assertEqual(noise["noise_1q"][1], 0.01)
+            if wl.params["channel"] == "depol":
+                self.assertEqual(noise["noise_2q"][1], 0.02)
+            n, _, inst = workloads.parse(wl.text)
+            self.assertEqual(n, wl.num_qubits)
+            self.assertGreater(len(inst), 0)
+
+    def test_applicability_for_noise_dm_and_qec(self) -> None:
+        noisy_probs = workloads.noisy_rcs(4, 2, channel="depol")
+        self.assertIsNotNone(runners.applicable(runners.resolve("quest"), noisy_probs))
+        self.assertIsNotNone(runners.applicable(runners.resolve("qsim"), noisy_probs))
+        self.assertIsNone(runners.applicable(runners.resolve("aer-density-matrix"), noisy_probs))
+        self.assertIsNone(runners.applicable(runners.resolve("quest-dm-gpu"), noisy_probs))
+        self.assertIsNone(runners.applicable(runners.resolve("prismq:density-matrix"), noisy_probs))
+        huge_dm = workloads.noisy_rcs(18, 2, channel="depol")
+        self.assertTrue(
+            (runners.applicable(runners.resolve("aer-density-matrix"), huge_dm) or "").startswith(
+                runners.MEMORY_REFUSAL
+            )
+        )
+        qec_s = workloads.qec_surface(3, 3, 0.005, shots=100)
+        self.assertIsNone(runners.applicable(runners.resolve("stim"), qec_s))
+        self.assertIsNone(runners.applicable(runners.resolve("prismq"), qec_s))
+        self.assertIsNotNone(runners.applicable(runners.resolve("pymatching"), qec_s))
+        qec_d = workloads.decode_surface(3, 3, 0.005, shots=100)
+        self.assertIsNone(runners.applicable(runners.resolve("pymatching"), qec_d))
+        self.assertIsNone(runners.applicable(runners.resolve("prismq:mwpm"), qec_d))
+        self.assertIsNone(runners.applicable(runners.resolve("prismq:uf"), qec_d))
+        self.assertIsNotNone(runners.applicable(runners.resolve("stim"), qec_d))
+        self.assertIn("qec", profiles.PROFILES)
+        self.assertIn("noisy", profiles.PROFILES)
+
+    def test_aer_density_matrix_depolarizing_and_damping_match_analytic(self) -> None:
+        from harness import worker
+
+        # Single qubit: X|0> = |1>, then 1q depolarizing p=0.15 => P(|0>) = 2p/3 = 0.1, P(|1>) = 1 - 2p/3 = 0.9.
+        depol_1q = "qubits 1\nnoise_1q depol 0.15\nx 0\n"
+        sim = worker.Aer("aer-density-matrix", 1)
+        qc = sim.build(depol_1q, "probs")
+        probs = np.frombuffer(sim.output(sim.execute(qc, "probs", 0), "probs"), dtype="<f8")
+        np.testing.assert_allclose(probs, [0.1, 0.9], atol=1e-12)
+
+        # Single qubit: X|0> = |1>, then amplitude damping gamma=0.25 => P(|0>) = 0.25, P(|1>) = 0.75.
+        damp_1q = "qubits 1\nnoise_1q amp_damp 0.25\nx 0\n"
+        qc = sim.build(damp_1q, "probs")
+        probs = np.frombuffer(sim.output(sim.execute(qc, "probs", 0), "probs"), dtype="<f8")
+        np.testing.assert_allclose(probs, [0.25, 0.75], atol=1e-12)
+
+        # Two qubits: CX|00> = |00>, then 2q depolarizing p=0.15 => P(00) = 1 - 12p/15 = 0.88.
+        depol_2q = "qubits 2\nnoise_2q depol 0.15\ncx 0 1\n"
+        qc = sim.build(depol_2q, "probs")
+        probs = np.frombuffer(sim.output(sim.execute(qc, "probs", 0), "probs"), dtype="<f8")
+        np.testing.assert_allclose(probs, [0.88, 0.04, 0.04, 0.04], atol=1e-12)
+
+    def test_qec_sample_stim_generation_and_worker(self) -> None:
+        from harness import worker
+
+        for wl in (
+            workloads.qec_surface(3, 3, 0.005, shots=200),
+            workloads.qec_rep(5, 5, 0.005, shots=200),
+        ):
+            self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+            n_det, n_obs = workloads.qec_counts(wl.text)
+            self.assertGreater(n_det, 0)
+            self.assertEqual(n_obs, 1)
+            keys = validate.keys_for(wl)
+            self.assertEqual(keys[0], "obs0")
+            sim = worker.Stim("stim", 1)
+            sim.keys = keys
+            circ = sim.build(wl.text, "qec_sample")
+            res, _ = sim.timed_execute(circ, "qec_sample", wl.shots)
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "out.qec")
+                with open(out, "wb") as handle:
+                    handle.write(sim.output(res, "qec_sample"))
+                obs, shots = validate.read_stats(out)
+            self.assertEqual(shots, 200)
+            self.assertEqual(set(obs.keys()), set(keys))
+
+    def test_qec_decode_dem_syndromes_and_validation(self) -> None:
+        wl = workloads.decode_surface(3, 3, 0.005, shots=128)
+        self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+        n_det, n_obs, edges = workloads.parse_dem(wl.text)
+        self.assertGreater(n_det, 0)
+        self.assertEqual(n_obs, 1)
+        self.assertGreater(len(edges), 0)
+        det_p, obs_p, nd, no = validate.generate_syndromes(wl.text, wl.shots, seed=42)
+        self.assertEqual((nd, no), (n_det, n_obs))
+        with tempfile.TemporaryDirectory() as tmp:
+            syn_path = os.path.join(tmp, "batch.syn")
+            validate.write_syndromes(syn_path, det_p, obs_p, nd, no)
+            r_det, r_obs, r_nd, r_no = validate.read_syndromes(syn_path)
+            self.assertEqual((r_nd, r_no), (nd, no))
+            np.testing.assert_array_equal(r_det, det_p)
+            np.testing.assert_array_equal(r_obs, obs_p)
+            dec_path = os.path.join(tmp, "res.decode")
+            with open(dec_path, "w", encoding="utf-8") as handle:
+                handle.write("shots 128\nlogical_errors 4\n")
+            ok_mwpm = validate.check_decode(dec_path, 128, reference_ler=4 / 128, exact_decoder=True)
+            self.assertTrue(ok_mwpm["pass"])
+            bad_mwpm = validate.check_decode(dec_path, 128, reference_ler=20 / 128, exact_decoder=True)
+            self.assertFalse(bad_mwpm["pass"])
+            ok_uf = validate.check_decode(dec_path, 128, reference_ler=3 / 128, exact_decoder=False)
+            self.assertTrue(ok_uf["pass"])
+
+    def test_phase2_page_sections_render_and_compute_ratios(self) -> None:
+        qs = workloads.qec_surface(5, 5, 0.005, shots=100_000)
+        qd = workloads.decode_surface(5, 5, 0.005, shots=10_000)
+        dm = workloads.noisy_rcs(10, 4, channel="depol")
+        nj = workloads.noisy_hea(12, 3, channel="depol", mode="counts", shots=10_000)
+        mp = workloads.noisy_tfim(10, 4, channel="depol", mode="expval", observables=4)
+        records = [
+            _make_record("qec_sample", qs, "prismq", [1.0, 1.1, 1.2], threads=24),
+            _make_record("qec_sample", qs, "prismq", [4.0, 4.1, 4.2], threads=1),
+            _make_record("qec_sample", qs, "stim", [2.0, 2.05, 2.1], threads=1),
+            _make_record("qec_decode", qd, "prismq:mwpm", [2.0, 2.1, 2.2], threads=24),
+            _make_record("qec_decode", qd, "prismq:mwpm", [8.0, 8.2, 8.4], threads=1),
+            _make_record("qec_decode", qd, "prismq:uf", [1.5, 1.6, 1.7], threads=24),
+            _make_record("qec_decode", qd, "prismq:uf", [4.0, 4.1, 4.2], threads=1),
+            _make_record("qec_decode", qd, "pymatching", [16.0, 16.4, 16.8], threads=1),
+            _make_record("dm", dm, "prismq:density-matrix", [10.0, 10.2, 10.4]),
+            _make_record("dm", dm, "prismq:dm-gpu", [2.0, 2.1, 2.2]),
+            _make_record("dm", dm, "aer-density-matrix", [40.0, 40.8, 41.6]),
+            _make_record("dm", dm, "quest-dm-gpu", [20.0, 20.4, 20.8]),
+            _make_record("noisy", nj, "prismq", [5.0, 5.1, 5.2]),
+            _make_record("noisy", nj, "aer-statevector", [25.0, 25.5, 26.0]),
+            _make_record("mpo", mp, "prismq:mpo-64", [3.0, 3.1, 3.2]),
+            _make_record("mpo", mp, "prismq:density-matrix", [12.0, 12.2, 12.4]),
+            _make_record("mpo", mp, "aer-density-matrix", [30.0, 31.0, 32.0]),
+        ]
+        md, payload = _render_page(_provenance_manifest(), records)
+        self.assertIn("## QEC detector sampling {#qec-detector-sampling}", md)
+        self.assertIn("## QEC syndrome decoding {#qec-syndrome-decoding}", md)
+        self.assertIn("## Exact density matrix {#exact-density-matrix}", md)
+        self.assertIn("## Noisy trajectories {#noisy-trajectories}", md)
+        self.assertIn("## Noisy MPO expectation values {#noisy-mpo}", md)
+        self.assertIn("ratios pair PyMatching with the 1-thread PRISM-Q MWPM record", " ".join(md.split()))
+        pm_row = next(
+            o for o in payload["observations"] if o["group"] == "qec_decode" and o["simulator"] == "pymatching"
+        )
+        self.assertAlmostEqual(pm_row["ratio"], 16.4 / 8.2, places=3)
+        dm_row = next(
+            o for o in payload["observations"] if o["group"] == "dm" and o["simulator"] == "aer-density-matrix"
+        )
+        self.assertAlmostEqual(dm_row["ratio"], 40.8 / 10.2, places=3)
+        mpo_row = next(
+            o for o in payload["observations"] if o["group"] == "mpo" and o["simulator"] == "aer-density-matrix"
+        )
+        self.assertAlmostEqual(mpo_row["ratio"], 31.0 / 3.1, places=3)
+
+
+class Phase3VariationalCliffordTSparseTests(unittest.TestCase):
+    def test_variational_workloads_and_exact_adjoint_vs_finite_diff(self) -> None:
+        eps = 1e-6
+        for ham in ("tfim", "heisenberg"):
+            wl = workloads.var_hea(4, 2, ham, mode="grad")
+            self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+            sidecar = workloads.variational_sidecar(wl)
+            terms, pts = workloads.parse_variational_sidecar(sidecar)
+            self.assertEqual(len(terms), 7 if ham == "tfim" else 27)
+            self.assertEqual(pts, [])
+            n, _, inst = workloads.parse(wl.text)
+            energy, grads = validate.exact_adjoint_gradient(n, inst, terms)
+            rot_idx = [i for i, op in enumerate(inst) if op[0] == "gate" and op[1] in ("rx", "ry", "rz", "rzz")]
+            self.assertEqual(len(grads), len(rot_idx))
+            for slot, idx in enumerate(rot_idx):
+                kind, name, qubits, angle = inst[idx]
+                plus = list(inst)
+                minus = list(inst)
+                plus[idx] = (kind, name, qubits, angle + eps)
+                minus[idx] = (kind, name, qubits, angle - eps)
+                e_plus = float(
+                    np.vdot(
+                        validate._run_pure(n, plus), validate._apply_hamiltonian(validate._run_pure(n, plus), terms)
+                    ).real
+                )
+                e_minus = float(
+                    np.vdot(
+                        validate._run_pure(n, minus), validate._apply_hamiltonian(validate._run_pure(n, minus), terms)
+                    ).real
+                )
+                fd = (e_plus - e_minus) / (2.0 * eps)
+                self.assertAlmostEqual(grads[slot], fd, places=6)
+            self.assertTrue(np.isfinite(energy))
+
+    def test_aer_sweep_matches_exact_variational_reference(self) -> None:
+        from harness import worker
+
+        wl = workloads.var_hea(4, 2, "heisenberg", mode="sweep", points=5)
+        self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+        exact = validate.exact_variational(wl)
+        sim = worker.Aer("aer-statevector", 1)
+        sim.keys = [line.strip() for line in workloads.variational_sidecar(wl).splitlines() if line.strip()]
+        qc = sim.build(wl.text, "sweep")
+        res = sim.execute(qc, "sweep", 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "sweep.values")
+            with open(out, "wb") as handle:
+                handle.write(sim.output(res, "sweep"))
+            got = validate.read_values(out)
+        check = validate.check_variational("sweep", got, validate.variational_keys(wl), exact, None, 1e-10)
+        self.assertTrue(check["pass"], check)
+        self.assertEqual(check["against_exact"], 5)
+
+    def test_clifford_t_and_aer_extended_stabilizer_live(self) -> None:
+        from harness import worker
+
+        wl = workloads.clifford_t(6, 4, mode="counts", shots=200)
+        self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+        _, _, inst = workloads.parse(wl.text)
+        t_ops = [op for op in inst if op[0] == "gate" and op[1] in ("t", "tdg")]
+        self.assertEqual(len(t_ops), 4)
+        self.assertIsNone(runners.applicable(runners.resolve("aer-extended-stabilizer"), wl))
+        self.assertIsNotNone(runners.applicable(runners.resolve("aer-extended-stabilizer"), workloads.rcs(6, 2)))
+        self.assertIsNotNone(runners.applicable(runners.resolve("stim"), wl))
+        sim = worker.Aer("aer-extended-stabilizer", 1)
+        qc = sim.build(wl.text, "counts")
+        res = sim.execute(qc, "counts", wl.shots)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "ct.counts")
+            with open(out, "wb") as handle:
+                handle.write(sim.output(res, "counts"))
+            _, counts = validate.read_counts(out, wl.num_clbits)
+        self.assertEqual(int(counts.sum()), 200)
+
+    def test_sparse_workloads_have_exact_bounded_support(self) -> None:
+        for wl, max_support in (
+            (workloads.sparse_ghz_t(10, branches=4, shots=200), 16),
+            (workloads.sparse_walk(10, k=5, shots=200), 32),
+        ):
+            self.assertEqual(wl.sha256, workloads.from_recipe(wl.recipe).sha256)
+            n, _, inst = workloads.parse(wl.text)
+            unitary = [op for op in inst if op[0] == "gate"]
+            psi = validate._run_pure(n, unitary)
+            support = int(np.count_nonzero(np.abs(psi) > 1e-12))
+            self.assertGreater(support, 1)
+            self.assertLessEqual(support, max_support)
+
+    def test_phase3_registry_profiles_and_gate_smoke(self) -> None:
+        self.assertEqual(runners.resolve("pennylane-lightning").python_env, "py312")
+        self.assertEqual(runners.resolve("prismq:stabilizer-rank").backend, "stabilizer-rank")
+        for prof in ("variational", "clifford_t", "sparse"):
+            self.assertIn(prof, profiles.PROFILES)
+        for gate in ("t", "tdg"):
+            text = matrix.gate_smoke_text(gate)
+            self.assertIn(f"\n{gate} 3", text)
+            workloads.parse(text)
+
+    def test_phase3_page_sections_render_and_compute_ratios(self) -> None:
+        gr = workloads.var_hea(16, 2, "tfim", mode="grad")
+        sw = workloads.var_hea(16, 2, "tfim", mode="sweep", points=20)
+        ct = workloads.clifford_t(24, 8, mode="counts", shots=10_000)
+        sp = workloads.sparse_walk(50, k=10, shots=10_000)
+        records = [
+            _make_record("grad", gr, "prismq", [1.0, 1.1, 1.2]),
+            _make_record("grad", gr, "prismq-py", [1.1, 1.21, 1.3]),
+            _make_record("grad", gr, "pennylane-lightning", [5.0, 5.5, 6.0]),
+            _make_record("sweep", sw, "prismq", [4.0, 4.2, 4.4]),
+            _make_record("sweep", sw, "prismq-py", [4.2, 4.41, 4.6]),
+            _make_record("sweep", sw, "pennylane-lightning", [20.0, 21.0, 22.0]),
+            _make_record("sweep", sw, "aer-statevector", [40.0, 42.0, 44.0]),
+            _make_record("clifford_t", ct, "prismq", [3.0, 3.1, 3.2]),
+            _make_record("clifford_t", ct, "aer-extended-stabilizer", [30.0, 31.0, 32.0]),
+            _make_record("sparse", sp, "prismq", [1.0, 1.05, 1.1]),
+            _make_record("sparse", sp, "prismq:sparse", [1.0, 1.05, 1.1]),
+            _make_record("sparse", sp, "aer-mps", [100.0, 105.0, 110.0]),
+        ]
+        md, payload = _render_page(_provenance_manifest(), records)
+        self.assertIn("## Adjoint gradients {#adjoint-gradients}", md)
+        self.assertIn("## Variational parameter sweeps {#parameter-sweeps}", md)
+        self.assertIn("## Clifford+T circuits {#clifford-t}", md)
+        self.assertIn("## Sparse statevector {#sparse-statevector}", md)
+        pl_grad = next(
+            o for o in payload["observations"] if o["group"] == "grad" and o["simulator"] == "pennylane-lightning"
+        )
+        self.assertAlmostEqual(pl_grad["ratio"], 5.5 / 1.1, places=3)
+        py_grad = next(o for o in payload["observations"] if o["group"] == "grad" and o["simulator"] == "prismq-py")
+        self.assertAlmostEqual(py_grad["ratio"], 1.21 / 1.1, places=3)
+
+    def test_in_run_dedup_and_subtop_out_path_skip(self) -> None:
+        wl = workloads.rcs(4, 2)
+        self.assertNotEqual(
+            matrix._wl_cache_key(workloads.var_hea(8, 2, "tfim", mode="grad")),
+            matrix._wl_cache_key(workloads.var_hea(8, 2, "heisenberg", mode="grad")),
+        )
+        self.assertNotEqual(
+            matrix._wl_cache_key(workloads.var_hea(8, 2, "tfim", mode="grad")),
+            matrix._wl_cache_key(workloads.var_hea(8, 2, "tfim", mode="sweep", points=20)),
+        )
+        c1 = profiles.Cell(
+            "gpu", wl, ["prismq:gpu", "quest-gpu", "prismq:statevector"], [8], iterations=5, budget_s=30.0
+        )
+        c2 = profiles.Cell(
+            "scaling", wl, ["prismq:gpu", "quest-gpu"], [8], iterations=3, budget_s=30.0, ladder="dense/rcs"
+        )
+        c3 = profiles.Cell("threads", wl, ["prismq"], [1, 8], iterations=3, budget_s=30.0)
+        calls: list[tuple[str, int, bool]] = []
+
+        def execute(
+            sim, w, threads, iterations, min_iterations, budget_s, timeout_s, out_path, keys_path=None, affinity=None
+        ):
+            calls.append((sim.name, threads, out_path is not None))
+            if out_path is not None:
+                np.full(2**w.num_qubits, 2.0**-w.num_qubits, dtype="<f8").tofile(out_path)
+            return {"status": "ok", "reason": None, "samples_ms": [1.0], "phases": {"first_ms": 1.0}}
+
+        args = mock.Mock(
+            no_build=True,
+            append=False,
+            replace=False,
+            retire=[],
+            drop_other_simulators=False,
+            skip_peer=[],
+            cooldown_s=0,
+            threads=8,
+            affinity="none",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            args.out = tmp
+            with (
+                mock.patch.object(matrix, "load_profile", lambda a: profiles.Profile("t", "", [c1, c3, c2])),
+                mock.patch.object(matrix, "smoke_check", lambda p: {}),
+                mock.patch.object(runners, "execute", execute),
+                mock.patch.object(runners, "version", lambda sim: "1"),
+                mock.patch.object(provenance, "host_details", lambda: {}),
+                mock.patch.object(provenance, "quiet_machine_warnings", lambda: []),
+                mock.patch.object(runners, "native_builds", lambda: {}),
+            ):
+                self.assertEqual(matrix.cmd_run(args), 0)
+            with open(os.path.join(tmp, "observations.jsonl"), encoding="utf-8") as handle:
+                recs = [json.loads(line) for line in handle]
+        # prismq:gpu and quest-gpu ran once in gpu and were reused in scaling; threads@1 skipped out_path.
+        self.assertEqual(sum(1 for s, _, _ in calls if s == "prismq:gpu"), 1)
+        self.assertEqual(sum(1 for s, _, _ in calls if s == "quest-gpu"), 1)
+        self.assertIn(("prismq", 1, False), calls)
+        self.assertIn(("prismq", 8, True), calls)
+        gpu_pq = next(r for r in recs if r["group"] == "gpu" and r["simulator"] == "prismq:gpu")
+        self.assertTrue(gpu_pq["validation"]["pass"])
+        self.assertEqual(gpu_pq["validation"]["reference"], "quest-gpu")
+        sc_pq = next(r for r in recs if r["group"] == "scaling" and r["simulator"] == "prismq:gpu")
+        self.assertEqual(sc_pq["reused_from"], "gpu")
+        self.assertTrue(sc_pq["validation"]["pass"])
+
+    def test_gate_smoke_deduplicates_mps_bond_caps(self) -> None:
+        gate_calls: list[str] = []
+
+        def execute(sim, wl, threads, iterations, min_iterations, budget_s, timeout_s, out_path, keys_path=None):
+            if wl.family == "smoke":
+                gate_calls.append(sim.name)
+            np.full(2**wl.num_qubits, 2.0**-wl.num_qubits, dtype="<f8").tofile(out_path)
+            return {"status": "ok"}
+
+        cell = profiles.Cell("accuracy", workloads.rcs(4, 2), ["prismq", "aer-mps:2", "aer-mps:16"], [8])
+        with (
+            mock.patch.object(runners, "execute", execute),
+            mock.patch.object(runners, "version", lambda sim: "1.0"),
+            mock.patch.object(runners, "_executable", lambda sim: None),
+        ):
+            res = matrix.smoke_check(profiles.Profile("t", "", [cell]), quiet=True)
+        self.assertTrue(all(v["ok"] for v in res.values()), res)
+        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:16"]["checks"]), 16)
+        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:2"]["checks"]), 0)
+        self.assertEqual(gate_calls.count("aer-mps:16"), 17)
+        self.assertEqual(gate_calls.count("aer-mps:2"), 1)
 
 
 if __name__ == "__main__":

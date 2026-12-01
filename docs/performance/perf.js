@@ -13,23 +13,16 @@ const FS = {text: 12.5, col: 12, value: 11.5, label: 11, tick: 10.5};
 Object.keys(FS).forEach(k => ROOT.style.setProperty('--pq-svg-' + k, FS[k] + 'px'));
 const NARROW = 560, boxW = b => b.clientWidth || 640;
 
-const NS = 'http://www.w3.org/2000/svg', O = D.observations, draws = [];
-const NAME = {prismq: 'PRISM-Q', 'aer-statevector': 'Aer', 'aer-statevector-f32': 'Aer fp32', 'aer-automatic': 'Aer automatic',
-  'aer-mps': 'Aer MPS', qsim: 'qsim fp32', quest: 'QuEST', spinoza: 'Spinoza', qip: 'qip', stim: 'Stim',
-  'quimb-tn': 'quimb TN', 'quimb-mps:256': 'quimb MPS cap 256', 'aer-mps:256': 'Aer MPS cap 256',
-  'prismq:mps-256': 'PRISM-Q MPS cap 256', 'prismq:tensor-network': 'PRISM-Q TN', 'prismq:no-qft-block': 'PRISM-Q, QFT recognition off',
-  'prismq:statevector': 'PRISM-Q statevector', 'prismq:gpu': 'PRISM-Q GPU', 'prismq:mps-64': 'PRISM-Q MPS cap 64',
-  'prismq:factored': 'PRISM-Q factored', 'aer-stabilizer': 'Aer stabilizer', 'quimb-mps:64': 'quimb MPS cap 64'};
-const VER = {prismq: 'PRISM-Q', 'aer-statevector': 'Aer statevector', 'aer-statevector-f32': 'Aer statevector (fp32)',
-  'aer-automatic': 'Aer automatic', 'aer-mps': 'Aer MPS', 'aer-stabilizer': 'Aer stabilizer', qsim: 'qsim (fp32)', quest: 'QuEST',
-  spinoza: 'Spinoza', qip: 'qip', stim: 'Stim', 'quimb-tn': 'quimb TN', 'quimb-mps': 'quimb MPS'};
+const NS = 'http://www.w3.org/2000/svg', O = D.observations, M = D.meta || {}, draws = [];
+const NAME = M.names || {}, VER = M.versions || {};
 const STAT = {oom: 'out of memory', crash: 'crash', timeout: 'timeout', invalid: 'invalid', error: 'refused',
   'not-applicable': 'cannot run', skipped: 'not run'};
 const CEIL = {timeout: 'timeout', memory: 'memory', budget: 'over budget'};
 const STUB = Object.assign({}, STAT, {oom: 'oom'});
 const key = s => s.split(':')[0];
+const simName = s => NAME[s] || s;
 const nm = o => NAME[o.simulator] || o.name;
-const ver = o => o.version || D.versions[VER[key(o.simulator)]] || '';
+const ver = o => o.version || (D.versions && D.versions[VER[key(o.simulator)]]) || '';
 const statusWord = (o, short) => (short ? STUB : STAT)[o.status] || o.status;
 const ROLE = {pq: 0, ref: 1, peer: 2};
 const roleOf = (s, ref) => s === 'prismq' ? 'pq' : s === ref ? 'ref' : 'peer';
@@ -62,7 +55,7 @@ O.forEach(o => {
   if (o.threads === top[g]) idx[g] = o;
 });
 const get = (g, w, s) => s.indexOf('@') > 0 ? at[g + '|' + w + '|' + s] : idx[g + '|' + w + '|' + s];
-const BASE = {mpsdeep: 'prismq:mps-256'};
+const BASE = M.ratio_base || {}, PY_PEER = M.py_peer_groups || ['pybind', 'grad', 'sweep'];
 const baseOf = g => BASE[g] || 'prismq';
 const isTop = o => o.threads === top[o.group + '|' + o.workload + '|' + o.simulator];
 const ok = o => !!o && o.status === 'ok' && o.median_ms != null;
@@ -76,46 +69,17 @@ const mate = (o, pq) => pq && (at[o.group + '|' + o.workload + '|' + pq.simulato
 const pairRatio = (o, q) => o.ratio != null && q.threads === o.threads && q.simulator === baseOf(o.group) ? o.ratio
   : o.median_ms / q.median_ms;
 const ratio = (p, q) => { q = p && mate(p, q); return valid(p) && valid(q) ? pairRatio(p, q) : null; };
-const peerOf = s => s.indexOf('prismq') !== 0;
+const peerOf = (s, g) => (PY_PEER.indexOf(g) >= 0 && s === 'prismq-py') || s.indexOf('prismq') !== 0;
 
-// `split` names the field a section's View control splits its rows by; `base` is the ratio
-// column's denominator when it is not plain PRISM-Q.
-const SEC = [
-  {id: 'sv64', name: 'Statevector, fp64', chip: 'Statevector fp64', g: 'headline', fam: ['rcs', 'qft', 'qv'],
-    sims: ['prismq', 'aer-statevector', 'quest', 'spinoza', 'qip'], ref: 'aer-statevector', split: 'qubits'},
-  {id: 'sv32', name: 'Statevector against fp32 peers', chip: 'fp32 peers', g: 'headline', fam: ['rcs', 'qft', 'qv'],
-    sims: ['prismq', 'aer-statevector-f32', 'qsim'], ref: 'qsim', split: 'qubits'},
-  {id: 'stabilizer', name: 'Stabilizer', chip: 'Stabilizer', g: 'headline', fam: ['clifford'], sims: ['prismq', 'prismq@1', 'stim'],
-    ref: 'stim'},
-  {id: 'highshot', name: 'High-shot stabilizer', chip: 'High-shot', g: 'highshot', fam: ['clifford'],
-    sims: ['prismq', 'prismq@1', 'stim'], ref: 'stim', base: 'PRISM-Q 1t', byThreads: true},
-  {id: 'mps', name: 'Matrix product state', chip: 'MPS', g: 'headline', fam: ['lowent'],
-    sims: ['prismq', 'aer-mps', 'aer-automatic'], ref: 'aer-mps', split: 'depth'},
-  {id: 'mpsdeep', name: 'Deep MPS', chip: 'Deep MPS', g: 'mpsdeep', fam: ['lowent'],
-    sims: ['prismq:mps-256', 'aer-mps:256', 'quimb-mps:256'], ref: 'aer-mps:256', split: 'depth', base: 'PRISM-Q MPS'},
-  {id: 'tn', name: 'Tensor network expectation values', chip: 'TN expval', g: 'tn', fam: ['rcs', 'tfim'],
-    sims: ['prismq', 'prismq:tensor-network', 'prismq:mps-256', 'quimb-tn', 'aer-mps'], ref: 'quimb-tn'},
-  {id: 'sampling', name: 'Shot sampling', chip: 'Sampling', g: 'sampling', fam: ['sampling'],
-    sims: ['prismq', 'aer-statevector', 'aer-statevector-f32', 'qsim'], ref: 'aer-statevector', split: 'qubits'},
-  {id: 'disjoint', name: 'Disjoint components', chip: 'Disjoint', g: 'headline', fam: ['disjoint'],
-    sims: ['prismq', 'aer-mps', 'aer-automatic'], ref: 'aer-mps'},
-  {id: 'zoodense', name: 'Circuit zoo, statevector', chip: 'Zoo dense', g: 'zoo', fam: ['hea', 'qaoa', 'tfim', 'adder'],
-    sims: ['prismq', 'aer-statevector', 'quest', 'spinoza', 'qip', 'aer-statevector-f32', 'qsim'], ref: 'aer-statevector',
-    split: 'family'},
-  {id: 'zooclifford', name: 'Circuit zoo, stabilizer', chip: 'Zoo stabilizer', g: 'zoo', fam: ['ghz', 'bv'],
-    sims: ['prismq', 'prismq@1', 'stim', 'aer-stabilizer'], ref: 'stim'},
-  {id: 'zoosampled', name: 'Circuit zoo, W state', chip: 'Zoo W state', g: 'zoo', fam: ['wstate'],
-    sims: ['prismq', 'aer-mps', 'aer-automatic'], ref: 'aer-mps'}
-];
-const SECM = {};
+// Section, family and simulator metadata come from comparison/harness/pages.py via D.meta.
+const SEC = M.sections || [], SECM = {}, FAM = M.families || [];
 SEC.forEach(s => { SECM[s.id] = s; });
-const FAM = ['rcs', 'qft', 'qv', 'hea', 'qaoa', 'tfim', 'adder', 'clifford', 'ghz', 'bv', 'lowent', 'wstate', 'sampling', 'disjoint'];
-const order = (a, b) => FAM.indexOf(a.family) - FAM.indexOf(b.family) || (a.depth || 0) - (b.depth || 0) || a.qubits - b.qubits ||
-  (a.measured === 'half') - (b.measured === 'half') || String(a.layout || '').localeCompare(String(b.layout || '')) || (a.shots || 0) - (b.shots || 0);
+const order = (a, b) => a.ord != null && b.ord != null ? a.ord - b.ord
+  : FAM.indexOf(a.family) - FAM.indexOf(b.family) || (a.depth || 0) - (b.depth || 0) || a.qubits - b.qubits;
 function secRows(sec) {
   const pqs = O.filter(o => o.group === sec.g && sec.fam.indexOf(o.family) >= 0 && o.simulator === sec.sims[0] && isTop(o)).sort(order);
   const one = sec.fam.length === 1;
-  return pqs.map(pq => ({w: pq.workload, label: pq.label, short: one ? pq.label.replace(pq.family + ' ', '') : pq.label, pq: pq,
+  return pqs.map(pq => ({w: pq.workload, label: pq.label, short: one ? pq.label.replace(pq.family.replace(/_/g, ' ') + ' ', '') : pq.label, pq: pq,
     peers: sec.sims.slice(1).map(s => get(sec.g, pq.workload, s)).filter(o => o && o !== pq), ref: sec.ref}));
 }
 
@@ -286,10 +250,13 @@ function tipHTML(o) {
   else if (o.method) meta.push(esc(o.method));
   if (o.placement === 'Device') meta.push('on the GPU');
   const G = [];
-  const pq = peerOf(o.simulator) && mate(o, get(o.group, o.workload, baseOf(o.group))), r = pq && ratio(o, pq);
+  const pq = peerOf(o.simulator, o.group) && mate(o, get(o.group, o.workload, baseOf(o.group))), r = pq && ratio(o, pq);
   if (r) G.push(['x ' + (NAME[pq.simulator] || pq.name) + ' (' + fms(pq.median_ms) +
     (pq.threads !== o.threads ? ', ' + plural(pq.threads, 'thread') : '') + ')', fx(r)]);
   if (o.median_ms != null) G.push(['median', fms(o.median_ms)]);
+  if (o.ci95_low_ms != null && o.ci95_high_ms != null && o.ci95_low_ms !== o.ci95_high_ms) {
+    G.push(['95% CI', fms(o.ci95_low_ms) + ' to ' + fms(o.ci95_high_ms)]);
+  }
   if (o.p25_ms != null) G.push(['p25 to p75' + (o.n ? ', n = ' + o.n : ''), fms(o.p25_ms) + ' to ' + fms(o.p75_ms)]);
   else if (o.n) G.push(['n', o.n]);
   if (o.first_ms != null) G.push(['cold call', fms(o.first_ms)]);
@@ -500,7 +467,7 @@ function dotPanel(fig, spec) {
   const run = mount(plot, () => {
     const v = Object.assign({}, spec, spec.views[view]), L = dotLayout(boxW(box), spec, v), W = L.W;
     const val = v.val || (o => o.median_ms);
-    const plotOk = o => o && o.median_ms != null && (o.status === 'ok' || v.plotInvalid);
+    const plotOk = o => o && o.median_ms != null && o.status === 'ok';
     const rows = v.rows.map(r => {
       const mem = [r.pq].concat(r.peers || []).filter(Boolean);
       return {r: r, pts: mem.filter(plotOk), fails: mem.filter(o => !plotOk(o))};
@@ -632,7 +599,7 @@ function summary(fig) {
   const box = H('div', 'pq-box', plot);
   const groups = SEC.map(sec => {
     const rows = secRows(sec);
-    return {sec: sec, peers: sec.sims.slice(1).filter(peerOf).map(s => {
+    return {sec: sec, peers: sec.sims.slice(1).filter(s => peerOf(s, sec.g)).map(s => {
       const pts = rows.map(r => ({r: r, x: ratio(get(sec.g, r.w, s), r.pq)})).filter(p => p.x != null);
       const xs = pts.map(p => p.x);
       return {s: s, pts: pts, ref: s === sec.ref, lo: Math.min.apply(null, xs), hi: Math.max.apply(null, xs), med: xs.length && median(xs)};
@@ -705,7 +672,7 @@ function exploreState() {
 function exploreScope(st) {
   const sec = SECM[st.m], rows = secRows(sec);
   const sc = {sec: sec, rows: rows, f: uniq(rows.map(r => r.pq.family)), q: uniq(rows.map(r => r.pq.qubits)).sort((a, b) => a - b),
-    s: sec.sims.slice(1).filter(s => peerOf(s) && rows.some(r => get(sec.g, r.w, s)))};
+    s: sec.sims.slice(1).filter(s => peerOf(s, sec.g) && rows.some(r => get(sec.g, r.w, s)))};
   const keep = (sel, opts) => { const k = (sel || []).filter(x => opts.indexOf(x) >= 0); return k.length ? k : opts.slice(); };
   ['f', 'q', 's'].forEach(k => { st[k] = keep(st[k], sc[k]); });
   return sc;
@@ -797,8 +764,9 @@ function barsView(box, M, list) {
       rowBg(row, W, y, RH);
       nameText(row, 0, cy + 4, NAME[x.s], x.s, role);
       if (c.fail) {
-        const st = mark(stub(row, rx + 3, cy, statusWord(c.o, true)), c.o, x.s);
-        st.setAttribute('aria-label', NAME[x.s] + ', ' + g.r.label + ': ' + statusWord(c.o) + (c.o.reason ? ', ' + c.o.reason : ''));
+        const text = c.o.status === 'ok' && M.amount(c.o) != null ? M.fa(M.amount(c.o)) : statusWord(c.o, true);
+        const st = mark(stub(row, rx + 3, cy, text), c.o, x.s);
+        st.setAttribute('aria-label', NAME[x.s] + ', ' + g.r.label + ': ' + (c.o.status === 'ok' ? text : statusWord(c.o)) + (c.o.reason ? ', ' + c.o.reason : ''));
       } else {
         const xe = X(c.r), left = c.r < 1;
         const b = mark(S('rect', {class: 'pq-bar ' + role + (c.soft ? ' soft' : ''),
@@ -910,7 +878,7 @@ function explore(fig) {
 
 // ---- memory: bars from zero per simulator, with the bare fp64 state as a reference line
 function memPanel(fig) {
-  const plot = fig.querySelector('.pq-plot'), sims = ['prismq', 'aer-statevector', 'quest', 'aer-statevector-f32', 'qsim'];
+  const plot = fig.querySelector('.pq-plot'), sims = M.memory_sims || ['prismq', 'aer-statevector', 'quest', 'aer-statevector-f32', 'qsim'];
   const rows = secRows(SECM.sv64).filter(r => r.pq.family === 'rcs' && r.pq.depth === 10);
   let view = rows.length - 1;
   seg(plot, rows.map(r => r.pq.qubits + 'q'), view, i => { view = i; run(); }, 'Qubits');
@@ -1002,7 +970,7 @@ const capSeries = (defs, caps, find) => defs.map(s => ({k: s[0], name: s[1], cls
 const PANELS = {
   summary: summary,
   explore: explore,
-  sweep: fig => {
+  bondsweep: fig => {
     const sw = O.filter(o => o.group === 'bondsweep'), caps = uniq(sw.filter(o => o.bond_cap).map(o => o.bond_cap)).sort((a, b) => a - b);
     const ns = uniq(sw.map(o => o.qubits)).sort((a, b) => a - b);
     const defs = [['aer-mps', 'Aer MPS', 'ref', 'aer-mps:'], ['quimb-mps', 'quimb MPS', 'peer', 'quimb-mps:'], ['prismq', 'PRISM-Q MPS', 'pq', 'prismq:mps-']];
@@ -1024,8 +992,9 @@ const PANELS = {
     const th = O.filter(o => o.group === 'threads'), ws = uniq(th.map(o => o.workload)).sort((a, b) => order(th.find(o => o.workload === a), th.find(o => o.workload === b)));
     const find = (w, s, t) => th.find(o => o.workload === w && o.simulator === s && o.threads === t);
     const ts = uniq(th.map(o => o.threads)).sort((a, b) => a - b);
-    const mult = ws.map(w => ({title: th.find(o => o.workload === w).label, series: ['quest', 'qsim', 'aer-statevector', 'prismq'].map(s => ({k: s, name: NAME[s],
-      cls: s === 'prismq' ? 'pq' : 'peer', pts: ts.map(t => ({x: t, o: find(w, s, t)})).filter(p => ok(p.o))}))}));
+    const mult = ws.map(w => ({title: th.find(o => o.workload === w).label,
+      series: (M.scaling_sims ? M.scaling_sims.slice().reverse() : ['quest', 'qsim', 'aer-statevector', 'prismq']).map(s => ({k: s, name: simName(s),
+        cls: s === 'prismq' ? 'pq' : 'peer', pts: ts.map(t => ({x: t, o: find(w, s, t)})).filter(p => ok(p.o))}))}));
     const one = (o, s) => { const p = s.pts[0].o; return p.threads === 1 ? p.median_ms / o.median_ms : null; };
     linePanel(fig, {mult: mult, xs: ts, xscale: ts.length > 4 ? 'log' : 'cat', xfmt: String, xtitle: 'threads', h: 200, views: [
       {label: 'Median time', y: o => o.median_ms, log: true, tick: ftick},
@@ -1072,10 +1041,10 @@ SEC.forEach(sec => {
       .sort((a, b) => f === 'family' ? FAM.indexOf(a) - FAM.indexOf(b) : a - b) : [];
     const lab = x => f === 'qubits' ? x.toLocaleString('en-US') + 'q' : f === 'depth' ? 'depth ' + x : x;
     const split = vals.length > 1;
-    const spec = {ref: sec.ref, cols: [ratioCol([NAME[key(sec.ref)] + ' /', sec.base || 'PRISM-Q'], sec.ref)],
+    const spec = {ref: sec.ref, cols: [ratioCol([simName(key(sec.ref)) + ' /', sec.base || 'PRISM-Q'], sec.ref)],
       views: split ? views(rows, o => o[f], vals.map(x => [x, lab(x)])) : [{rows: rows}],
       ctl: split && {qubits: 'Qubits', depth: 'Depth', family: 'Family'}[f]};
-    if (sec.byThreads) Object.assign(spec, {name: o => o.simulator === 'prismq' ? 'PRISM-Q ' + o.threads + 't' : nm(o), kOf: o => key(o.simulator)});
+    if (sec.byThreads) Object.assign(spec, {name: o => o.simulator.indexOf('prismq') === 0 ? nm(o) + ' ' + o.threads + 't' : nm(o), kOf: o => o.simulator});
     dotPanel(fig, spec);
   };
 });
@@ -1108,7 +1077,7 @@ function tiles() {
 // ---- sortable exact-number tables: numbers with a unit compare by value, words after them
 const UNIT = {us: 1e-3, ms: 1, s: 1000, MB: 1, GB: 1024, x: 1};
 function cellValue(text) {
-  const m = text.replace(/[*\u2020\u2021]/g, '').trim().match(/^([\d][\d.,]*(?:e[-+]?\d+)?)\s*(us|ms|s|MB|GB|x)?(?![\w])/);
+  const m = text.replace(/[*\u2020\u2021\u00a7]/g, '').trim().match(/^([\d][\d.,]*(?:e[-+]?\d+)?)\s*(us|ms|s|MB|GB|x)?(?![\w])/);
   return m ? parseFloat(m[1].replace(/,/g, '')) * (UNIT[m[2]] || 1) : null;
 }
 function sortable(tb) {

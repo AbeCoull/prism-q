@@ -20,6 +20,7 @@ comparison/results/*
 !comparison/results/matrix-*/
 comparison/results/matrix-smoke-*/
 comparison/.venv/
+comparison/.venv-py312/
 
 # Coverage
 lcov.info
@@ -89,4 +90,5 @@ Desktop.ini
 .DS_Store
 nul
 comparison/quest/build/
+comparison/quest/build-gpu/
 comparison/peers/target/

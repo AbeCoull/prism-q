@@ -34,22 +34,94 @@ import numpy as np
 
 from . import runners, stats, validate
 
-COMPARE_GROUPS = ("headline", "sampling", "seeds", "tn", "mpsdeep", "highshot", "zoo")
+COMPARE_GROUPS = (
+    "headline",
+    "sampling",
+    "seeds",
+    "tn",
+    "mpsdeep",
+    "highshot",
+    "zoo",
+    "midcircuit",
+    "pybind",
+    "gpu",
+    "qec_sample",
+    "qec_decode",
+    "dm",
+    "noisy",
+    "mpo",
+    "grad",
+    "sweep",
+    "clifford_t",
+    "sparse",
+)
 # The PRISM-Q configuration a group's ratios divide by, where it is not automatic dispatch.
-RATIO_BASE = {"mpsdeep": "prismq:mps-256"}
+RATIO_BASE = {
+    "mpsdeep": "prismq:mps-256",
+    "gpu": "prismq:gpu",
+    "qec_decode": "prismq:mwpm",
+    "dm": "prismq:density-matrix",
+    "mpo": "prismq:mpo-64",
+}
+PRISMQ_PY_PEER_GROUPS = frozenset({"pybind", "grad", "sweep"})
+FAMILY_ORDER = (
+    "rcs",
+    "qft",
+    "qv",
+    "hea",
+    "qaoa",
+    "tfim",
+    "adder",
+    "clifford",
+    "ghz",
+    "bv",
+    "lowent",
+    "wstate",
+    "disjoint",
+    "midcircuit",
+    "midcircuit_clifford",
+    "sampling",
+    "qec_surface",
+    "qec_rep",
+    "decode_surface",
+    "decode_rep",
+    "noisy_rcs",
+    "noisy_hea",
+    "noisy_tfim",
+    "var_hea",
+    "clifford_t",
+    "sparse_ghz_t",
+    "sparse_walk",
+)
+_FAMILY_RANK = {fam: i for i, fam in enumerate(FAMILY_ORDER)}
+
+
+def is_peer(name: str, group: str) -> bool:
+    base = name.partition("@")[0]
+    if group in PRISMQ_PY_PEER_GROUPS and base == "prismq-py":
+        return True
+    return not base.startswith("prismq")
+
 
 SHORT = {
     "prismq": "PRISM-Q",
+    "prismq-py": "PRISM-Q Python",
     "aer-statevector": "Aer statevector",
     "aer-statevector-f32": "Aer statevector (fp32)",
     "aer-automatic": "Aer automatic",
     "aer-stabilizer": "Aer stabilizer",
+    "aer-extended-stabilizer": "Aer extended stabilizer",
     "aer-mps": "Aer MPS",
+    "aer-density-matrix": "Aer density matrix",
     "qsim": "qsim (fp32)",
     "quest": "QuEST",
+    "quest-gpu": "QuEST GPU",
+    "quest-dm-gpu": "QuEST DM GPU",
+    "pennylane-lightning": "PennyLane Lightning",
     "spinoza": "Spinoza",
     "qip": "qip",
     "stim": "Stim",
+    "pymatching": "PyMatching",
     "quimb-tn": "quimb TN",
     "quimb-mps": "quimb MPS",
 }
@@ -70,11 +142,29 @@ def shots_label(n: int) -> str:
 
 def row_label(wl: dict) -> str:
     p = wl["params"]
-    bits = [wl["family"], f"{wl['num_qubits']}q"]
-    if "depth" in p and wl["family"] in ("rcs", "lowent"):
+    fam = wl["family"].replace("_", " ")
+    if wl["family"] in ("qec_surface", "qec_rep", "decode_surface", "decode_rep"):
+        bits = [fam, f"d={p['d']}", f"r={p['rounds']}", f"p={p['p']:g}", shots_label(wl["shots"])]
+        return " ".join(bits)
+    bits = [fam, f"{wl['num_qubits']}q"]
+    if "depth" in p and wl["family"] in ("rcs", "lowent", "noisy_rcs", "clifford_t"):
         bits.append(f"d{p['depth']}")
+    if "t_count" in p:
+        bits.append(f"T={p['t_count']}")
+    if "branches" in p:
+        bits.append(f"{p['branches']} branches")
+    if "k" in p and wl["family"] == "sparse_walk":
+        bits.append(f"k={p['k']}")
+    if "layers" in p and wl["family"] in ("noisy_hea", "var_hea"):
+        bits.append(f"L{p['layers']}")
+    if "hamiltonian" in p:
+        bits.append(str(p["hamiltonian"]))
+    if "points" in p and wl["mode"] == "sweep":
+        bits.append(f"{p['points']} pts")
     if "steps" in p:
         bits.append(f"{p['steps']} steps")
+    if "channel" in p:
+        bits.append(str(p["channel"]).replace("_", " "))
     if wl["family"] == "disjoint":
         bits.append(p.get("layout", ""))
     if p.get("measured") == "half":
@@ -87,15 +177,20 @@ def row_label(wl: dict) -> str:
 
 
 def family_order(wl: dict) -> tuple:
-    order = ["rcs", "qft", "qv", "hea", "qaoa", "tfim", "adder", "clifford", "ghz", "bv", "lowent", "wstate"]
-    order += ["disjoint", "midcircuit", "sampling"]
-    fam = wl["family"]
+    p = wl["params"]
     return (
-        order.index(fam) if fam in order else 99,
-        wl["params"].get("depth", 0),
+        _FAMILY_RANK.get(wl["family"], 99),
+        str(p.get("hamiltonian", "")),
+        str(p.get("channel", "")),
+        p.get("layers", 0),
+        p.get("depth", 0),
+        p.get("d", 0),
         wl["num_qubits"],
+        p.get("t_count", 0),
+        p.get("k", 0),
+        p.get("p", 0.0),
         wl["shots"],
-        str(wl["params"].get("layout")),
+        str(p.get("layout")),
     )
 
 
@@ -135,7 +230,12 @@ def _normalize(record: dict) -> dict:
     v = record.get("validation")
     if v and v.get("pass") is True and v.get("reference") == record["simulator"]:
         record["validation"] = {"pass": None, "role": "reference", "reason": "reference vector for this row"}
-    elif v and v.get("pass") is True and 0 < record["workload"]["shots"] < validate.MIN_SHOTS:
+    elif (
+        v
+        and v.get("pass") is True
+        and record["workload"]["mode"] != "qec_decode"
+        and 0 < record["workload"]["shots"] < validate.MIN_SHOTS
+    ):
         record["validation"] = {
             **v,
             "pass": None,
@@ -258,11 +358,12 @@ def ratios(records: list[dict]) -> list[dict]:
             by_key[(r["group"], r["workload"]["workload_id"], r["threads"])][r["simulator"]] = r
     out = []
     for (group, wid, threads), sims in sorted(by_key.items()):
-        base = sims.get(RATIO_BASE.get(group, "prismq"))
+        base_name = RATIO_BASE.get(group, "prismq")
+        base = sims.get(base_name)
         if base is None:
             continue
         for name, r in sorted(sims.items()):
-            if name.startswith("prismq"):
+            if name == base_name or not is_peer(name, group):
                 continue
             ratio = stats.ratio(r["samples_ms"], base["samples_ms"])
             out.append(

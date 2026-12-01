@@ -17,12 +17,12 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import psutil
 
-from .workloads import Workload, gate_names
+from .workloads import Workload, gate_names, has_noise
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = ".exe" if sys.platform == "win32" else ""
@@ -32,12 +32,30 @@ RUNNER = os.environ.get(
 PEERS = os.environ.get(
     "PRISMQ_CMP_PEERS", os.path.join(REPO_ROOT, "comparison", "peers", "target", "release", "peers" + EXE)
 )
-QUEST = os.environ.get(
-    "PRISMQ_CMP_QUEST",
-    os.path.join(
-        REPO_ROOT, "comparison", "quest", "build", "Release" if sys.platform == "win32" else "", "quest_runner" + EXE
+
+
+def _quest_bin(build_dir: str) -> str:
+    parts = [REPO_ROOT, "comparison", "quest", build_dir]
+    if sys.platform == "win32":
+        parts.append("Release")
+    return os.path.join(*parts, "quest_runner" + EXE)
+
+
+QUEST = os.environ.get("PRISMQ_CMP_QUEST", _quest_bin("build"))
+QUEST_GPU = os.environ.get("PRISMQ_CMP_QUEST_GPU", _quest_bin("build-gpu"))
+PYTHON_ENVS: dict[str, tuple[str, str | None]] = {
+    "default": ("PRISMQ_CMP_PYTHON", None),
+    "py312": (
+        "PRISMQ_CMP_PYTHON_PY312",
+        os.path.join(
+            REPO_ROOT,
+            "comparison",
+            ".venv-py312",
+            "Scripts" if sys.platform == "win32" else "bin",
+            "python" + EXE,
+        ),
     ),
-)
+}
 # The `gpu` feature builds into its own target directory, so the CPU runner every other row uses
 # stays the `parallel` build.
 RUNNER_GPU = os.environ.get(
@@ -46,9 +64,11 @@ RUNNER_GPU = os.environ.get(
 )
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
 
-UNITARY = {"h", "x", "z", "s", "sdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz"}
+UNITARY = {"h", "x", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz"}
 CLIFFORD = {"h", "x", "z", "s", "sdg", "cx", "cz", "swap", "measure", "reset", "if"}
+CLIFFORD_T = CLIFFORD | {"t", "tdg"}
 LEGACY_GATES = {"h", "cx", "swap", "rx", "ry", "rz", "cp", "rzz"}
+NON_T_UNITARY = UNITARY - {"t", "tdg"}
 PROBS_BYTES_PER_AMP = 8
 THREAD_ENV_KEYS = ("RAYON_NUM_THREADS", "OMP_NUM_THREADS")
 DENSE_MEMORY_FRACTION = 0.8
@@ -66,10 +86,10 @@ SPINOZA_H_FAULT = (
 class Simulator:
     name: str
     label: str
-    kind: str
-    precision: str
-    representation: str
-    modes: frozenset[str]
+    kind: str = "python"
+    precision: str = "double"
+    representation: str = "dense statevector"
+    modes: frozenset[str] = frozenset({"probs"})
     gates: frozenset[str] = frozenset(UNITARY | {"measure", "reset", "if"})
     dense: bool = False
     state_bytes_per_amp: int = 16
@@ -77,142 +97,178 @@ class Simulator:
     single_threaded: bool = False
     env: tuple[tuple[str, str], ...] = ()
     gate_faults: tuple[tuple[str, str], ...] = ()
+    python_env: str = "default"
+    noise: bool = False
+    density_matrix: bool = False
+    gpu: bool = False
+
+
+def _sim(name: str, label: str, modes: set[str], *, gates=None, omp: bool = False, **kw: Any) -> Simulator:
+    if gates is not None:
+        kw["gates"] = frozenset(gates)
+    if omp:
+        kw["env"] = OMP_PASSIVE
+    return Simulator(name, label, modes=frozenset(modes), **kw)
 
 
 def _registry() -> dict[str, Simulator]:
+    dm = {"probs", "counts", "expval"}
+    all_q = {"probs", "counts", "expval", "grad", "sweep"}
     sims = [
-        Simulator(
+        _sim(
             "prismq",
             "PRISM-Q (auto dispatch)",
-            "exec",
-            "double",
-            "dispatcher picks per circuit",
-            frozenset({"probs", "counts", "expval", "stats"}),
+            all_q | {"stats", "qec_sample", "qec_decode"},
+            kind="exec",
+            representation="dispatcher picks per circuit",
             backend="auto",
+            noise=True,
         ),
-        Simulator(
-            "aer-statevector",
-            "Qiskit Aer (statevector)",
-            "python",
-            "double",
-            "dense statevector",
-            frozenset({"probs", "counts", "expval"}),
-            dense=True,
-            env=OMP_PASSIVE,
+        _sim(
+            "prismq-py",
+            "PRISM-Q (Python bindings)",
+            all_q,
+            representation="dispatcher picks per circuit (via Python wheel)",
+            backend="auto",
+            noise=True,
         ),
-        Simulator(
+        _sim("aer-statevector", "Qiskit Aer (statevector)", dm | {"sweep"}, dense=True, omp=True, noise=True),
+        _sim(
+            "aer-density-matrix",
+            "Qiskit Aer (density_matrix)",
+            dm,
+            representation="exact density matrix",
+            omp=True,
+            noise=True,
+            density_matrix=True,
+        ),
+        _sim(
             "aer-statevector-f32",
             "Qiskit Aer (statevector, single)",
-            "python",
-            "single",
-            "dense statevector",
-            frozenset({"probs", "counts", "expval"}),
+            dm,
+            precision="single",
             dense=True,
             state_bytes_per_amp=8,
-            env=OMP_PASSIVE,
+            omp=True,
         ),
-        Simulator(
+        _sim(
             "aer-automatic",
             "Qiskit Aer (automatic)",
-            "python",
-            "double",
-            "Aer picks the method per circuit",
-            frozenset({"probs", "counts"}),
-            env=OMP_PASSIVE,
+            {"probs", "counts"},
+            representation="Aer picks the method per circuit",
+            omp=True,
+            noise=True,
         ),
-        Simulator(
+        _sim(
             "aer-stabilizer",
             "Qiskit Aer (stabilizer)",
-            "python",
-            "exact (tableau)",
-            "stabilizer tableau",
-            frozenset({"counts"}),
-            gates=frozenset(CLIFFORD),
-            env=OMP_PASSIVE,
+            {"counts"},
+            precision="exact (tableau)",
+            representation="stabilizer tableau",
+            gates=CLIFFORD,
+            omp=True,
         ),
-        Simulator(
+        _sim(
+            "aer-extended-stabilizer",
+            "Qiskit Aer (extended_stabilizer)",
+            {"counts"},
+            representation="stabilizer rank decomposition",
+            gates=CLIFFORD_T,
+            omp=True,
+        ),
+        _sim(
             "aer-mps",
             "Qiskit Aer (matrix_product_state)",
-            "python",
-            "double",
-            "matrix product state",
-            frozenset({"probs", "counts", "expval"}),
-            env=OMP_PASSIVE,
+            dm,
+            representation="matrix product state",
+            omp=True,
+            noise=True,
         ),
-        Simulator(
+        _sim(
             "stim",
             "Stim",
-            "python",
-            "exact (tableau)",
-            "stabilizer tableau, compiled sampler",
-            frozenset({"counts", "stats"}),
-            gates=frozenset(CLIFFORD),
+            {"counts", "stats", "qec_sample"},
+            precision="exact (tableau)",
+            representation="stabilizer tableau, compiled sampler",
+            gates=CLIFFORD,
             single_threaded=True,
         ),
-        Simulator(
+        _sim(
+            "pymatching",
+            "PyMatching (MWPM)",
+            {"qec_decode"},
+            precision="exact (mwpm)",
+            representation="minimum-weight perfect matching decoder",
+            single_threaded=True,
+            python_env="py312",
+        ),
+        _sim(
             "quimb-tn",
             "quimb (tensor network, cotengra paths)",
-            "python",
-            "double",
-            "tensor network contracted per observable over its reverse light cone",
-            frozenset({"expval"}),
-            gates=frozenset(UNITARY),
-            env=OMP_PASSIVE,
+            {"expval"},
+            representation="tensor network contracted per observable over its reverse light cone",
+            gates=NON_T_UNITARY,
+            omp=True,
         ),
-        Simulator(
+        _sim(
             "quimb-mps",
             "quimb (CircuitMPS)",
-            "python",
-            "double",
-            "matrix product state",
-            frozenset({"counts", "expval"}),
-            gates=frozenset(UNITARY | {"measure"}),
-            env=OMP_PASSIVE,
+            {"counts", "expval"},
+            representation="matrix product state",
+            gates=NON_T_UNITARY | {"measure"},
+            omp=True,
         ),
-        Simulator(
+        _sim(
             "qsim",
             "qsim (qsimcirq)",
-            "python",
-            "single",
-            "dense statevector",
-            frozenset({"probs", "counts"}),
-            gates=frozenset(UNITARY | {"measure"}),
+            {"probs", "counts"},
+            precision="single",
+            gates=NON_T_UNITARY | {"measure"},
             dense=True,
             state_bytes_per_amp=8,
-            env=OMP_PASSIVE,
+            omp=True,
         ),
-        Simulator(
-            "quest",
-            "QuEST (OpenMP)",
-            "legacy",
-            "double",
-            "dense statevector",
-            frozenset({"probs"}),
-            gates=frozenset(LEGACY_GATES),
+        _sim(
+            "pennylane-lightning",
+            "PennyLane Lightning (lightning.qubit)",
+            {"grad", "sweep"},
+            representation="C++ AVX2/OpenMP statevector with adjoint differentiation",
+            gates=UNITARY,
             dense=True,
-            env=OMP_PASSIVE,
+            omp=True,
+            python_env="py312",
         ),
-        Simulator(
+        _sim("quest", "QuEST (OpenMP)", {"probs"}, kind="legacy", gates=LEGACY_GATES, dense=True, omp=True),
+        _sim(
+            "quest-gpu",
+            "QuEST (CUDA)",
+            {"probs"},
+            kind="legacy",
+            representation="dense statevector on a CUDA device",
+            gates=LEGACY_GATES,
+            gpu=True,
+        ),
+        _sim(
+            "quest-dm-gpu",
+            "QuEST (density matrix, CUDA)",
+            {"probs"},
+            kind="legacy",
+            representation="exact density matrix on a CUDA device",
+            gates=LEGACY_GATES,
+            noise=True,
+            density_matrix=True,
+            gpu=True,
+        ),
+        _sim(
             "spinoza",
             "Spinoza",
-            "legacy",
-            "double",
-            "dense statevector",
-            frozenset({"probs"}),
-            gates=frozenset(LEGACY_GATES),
+            {"probs"},
+            kind="legacy",
+            gates=LEGACY_GATES,
             dense=True,
             gate_faults=(("h", SPINOZA_H_FAULT),),
         ),
-        Simulator(
-            "qip",
-            "RustQIP (qip)",
-            "legacy",
-            "double",
-            "dense statevector",
-            frozenset({"probs"}),
-            gates=frozenset(LEGACY_GATES),
-            dense=True,
-        ),
+        _sim("qip", "RustQIP (qip)", {"probs"}, kind="legacy", gates=LEGACY_GATES, dense=True),
     ]
     return {s.name: s for s in sims}
 
@@ -221,13 +277,18 @@ REGISTRY = _registry()
 
 PRISMQ_BACKENDS = {
     "statevector": ("dense statevector", True),
+    "density-matrix": ("exact density matrix", False),
     "stabilizer": ("stabilizer tableau", False),
     "factored-stabilizer": ("independent tableaux", False),
     "sparse": ("sparse statevector", False),
     "product": ("product state", False),
     "factored": ("split dense sub-states", False),
     "tensor-network": ("tensor network", False),
+    "stabilizer-rank": ("stabilizer rank", False),
     "gpu": ("dense statevector on a CUDA device", False),
+    "dm-gpu": ("exact density matrix on a CUDA device", False),
+    "mwpm": ("minimum-weight perfect matching decoder", False),
+    "uf": ("union-find decoder", False),
 }
 
 
@@ -250,60 +311,56 @@ def resolve(name: str) -> Simulator:
     if not option:
         return sim
     if name == "prismq:no-qft-block":
-        return Simulator(
-            name,
-            "PRISM-Q (auto dispatch, QFT recognition off)",
-            "exec",
-            "double",
-            sim.representation,
-            sim.modes,
-            backend="auto",
-            env=(("PRISM_NO_QFT_BLOCK", "1"),),
+        return replace(
+            sim, name=name, label="PRISM-Q (auto dispatch, QFT recognition off)", env=(("PRISM_NO_QFT_BLOCK", "1"),)
         )
-    if base == "prismq":
-        if option.startswith("mps"):
-            representation, dense = f"matrix product state, bond cap {option.split('-')[-1]}", False
-            backend = f"mps:{option.split('-')[-1]}"
+    if base in ("prismq", "prismq-py"):
+        prefix, sep, cap = option.partition("-")
+        if sep and prefix in ("mps", "mpo") and cap:
+            kind_name = "matrix product state" if prefix == "mps" else "matrix product operator"
+            representation, dense, backend = f"{kind_name}, bond cap {cap}", False, f"{prefix}:{cap}"
         else:
             representation, dense = PRISMQ_BACKENDS[option]
             backend = option
-        gates = CLIFFORD if backend in ("stabilizer", "factored-stabilizer") else sim.gates
+        gates = frozenset(CLIFFORD) if backend in ("stabilizer", "factored-stabilizer") else sim.gates
         env = (("PRISM_MAX_SV_QUBITS", str(dense_qubit_limit())),) if backend == "statevector" else ()
-        return Simulator(
-            name,
-            f"PRISM-Q ({backend})",
-            "exec",
-            "double",
-            representation,
-            sim.modes - {"stats"},
-            gates=frozenset(gates),
+        label_prefix = "PRISM-Q Python" if base == "prismq-py" else "PRISM-Q"
+        if backend in ("mwpm", "uf"):
+            modes = frozenset({"qec_decode"})
+            precision = "exact (mwpm)" if backend == "mwpm" else "approximate (uf)"
+        else:
+            modes = sim.modes - {"stats", "qec_sample", "qec_decode"}
+            precision = "double"
+        return replace(
+            sim,
+            name=name,
+            label=f"{label_prefix} ({backend})",
+            precision=precision,
+            representation=representation,
+            modes=modes,
+            gates=gates,
             dense=dense,
             backend=backend,
             env=env,
+            density_matrix=backend in ("density-matrix", "dm-gpu"),
+            gpu=backend in ("gpu", "dm-gpu"),
         )
     if base in ("aer-mps", "quimb-mps"):
-        return Simulator(
-            name,
-            sim.label.partition(" (")[0] + f" (MPS, bond cap {option})",
-            "python",
-            "double",
-            f"matrix product state, bond cap {option}",
-            sim.modes,
-            gates=sim.gates,
-            env=sim.env,
+        return replace(
+            sim,
+            name=name,
+            label=sim.label.partition(" (")[0] + f" (MPS, bond cap {option})",
+            representation=f"matrix product state, bond cap {option}",
         )
     raise KeyError(f"`{base}` takes no option")
 
 
 PRISMQ_MPS_SVD_EPSILON = 1e-12
+_PROB_VECTOR = "a probability vector"
 TIMED_OUTPUT = {
     "probs": {
-        "prismq": "a probability vector",
+        **dict.fromkeys(("prismq", "qsim", "quest", "spinoza", "qip"), _PROB_VECTOR),
         "aer": "a Result holding the probability vector",
-        "qsim": "a probability vector",
-        "quest": "a probability vector",
-        "spinoza": "a probability vector",
-        "qip": "a probability vector",
     },
     "counts": {
         "prismq": "a histogram",
@@ -317,13 +374,24 @@ TIMED_OUTPUT = {
         "aer": "a Result holding the marginal probabilities of each observable's qubits",
         "quimb": "expectation values",
     },
-    "stats": {"prismq": "bit-packed shot buffers", "stim": "bit-packed shot buffers"},
+    "stats": dict.fromkeys(("prismq", "stim"), "bit-packed shot buffers"),
+    "qec_sample": dict.fromkeys(("prismq", "stim"), "bit-packed detector and observable buffers"),
+    "qec_decode": dict.fromkeys(("prismq", "pymatching"), "bit-packed logical predictions"),
+    "grad": dict.fromkeys(("prismq", "pennylane"), "energy and adjoint gradient vector"),
+    "sweep": {
+        **dict.fromkeys(("prismq", "pennylane"), "energy vector across all parameter bindings"),
+        "aer": "a Result holding all binding energies",
+    },
 }
+
+
+def family(name: str) -> str:
+    return name.partition(":")[0].partition("-")[0]
 
 
 def timed_output(name: str, mode: str) -> str | None:
     """What a simulator's timed call returns in `mode`, by base family (`aer`, `quimb`, `prismq`, ...)."""
-    return TIMED_OUTPUT.get(mode, {}).get(name.partition(":")[0].partition("-")[0])
+    return TIMED_OUTPUT.get(mode, {}).get(family(name))
 
 
 MODE_WORDS = {
@@ -331,6 +399,10 @@ MODE_WORDS = {
     "counts": "shot sampling",
     "expval": "expectation values",
     "stats": "statistics-only sampling",
+    "qec_sample": "QEC detector sampling",
+    "qec_decode": "QEC syndrome decoding",
+    "grad": "adjoint gradient evaluation",
+    "sweep": "parameterized energy sweep",
 }
 
 
@@ -339,21 +411,31 @@ def applicable(sim: Simulator, workload: Workload) -> str | None:
     if workload.mode not in sim.modes:
         source = "adapter" if sim.kind == "legacy" else "simulator configuration"
         return f"{source} offers no {MODE_WORDS[workload.mode]}"
-    used = gate_names(workload.text)
-    faults = [f"{gate}: {why}" for gate, why in sim.gate_faults if gate in used]
-    if faults:
-        return "; ".join(faults)
-    missing = used - sim.gates
-    if missing:
-        if sim.name in ("aer-stabilizer", "stim") or sim.backend in ("stabilizer", "factored-stabilizer"):
-            return "not a Clifford circuit"
-        return f"adapter carries no {', '.join(sorted(missing))}"
-    if sim.dense:
-        per_amp = sim.state_bytes_per_amp + (PROBS_BYTES_PER_AMP if workload.mode == "probs" else 0)
-        need = per_amp * 2**workload.num_qubits
+    if workload.mode not in ("qec_sample", "qec_decode"):
+        if has_noise(workload.text) and not sim.noise:
+            return "adapter carries no noise model"
+        used = gate_names(workload.text)
+        faults = [f"{gate}: {why}" for gate, why in sim.gate_faults if gate in used]
+        if faults:
+            return "; ".join(faults)
+        missing = used - sim.gates
+        if missing:
+            return (
+                "not a Clifford circuit"
+                if sim.gates == CLIFFORD
+                else f"adapter carries no {', '.join(sorted(missing))}"
+            )
+    if (sim.density_matrix and not sim.gpu) or sim.dense:
         have = psutil.virtual_memory().total * DENSE_MEMORY_FRACTION
-        if need > have:
-            return f"{MEMORY_REFUSAL} 2^{workload.num_qubits} amplitudes needs {need / 1024**3:.3g} GiB"
+        if sim.density_matrix and not sim.gpu:
+            need = 16 * (4**workload.num_qubits)
+            if need > have:
+                return f"{MEMORY_REFUSAL} 4^{workload.num_qubits} density entries needs {need / 1024**3:.3g} GiB"
+        if sim.dense:
+            per_amp = sim.state_bytes_per_amp + (PROBS_BYTES_PER_AMP if workload.mode == "probs" else 0)
+            need = per_amp * 2**workload.num_qubits
+            if need > have:
+                return f"{MEMORY_REFUSAL} 2^{workload.num_qubits} amplitudes needs {need / 1024**3:.3g} GiB"
     executable = _executable(sim)
     if executable is not None and not os.path.exists(executable):
         return f"executable not built: {executable}"
@@ -362,10 +444,21 @@ def applicable(sim: Simulator, workload: Workload) -> str | None:
 
 def _executable(sim: Simulator) -> str | None:
     if sim.kind == "exec":
-        return RUNNER_GPU if sim.backend == "gpu" else RUNNER
+        return RUNNER_GPU if sim.gpu else RUNNER
     if sim.kind == "legacy":
-        return QUEST if sim.name == "quest" else PEERS
+        if sim.name.startswith("quest"):
+            return QUEST_GPU if sim.gpu else QUEST
+        return PEERS
     return None
+
+
+def _base_argv(sim: Simulator) -> list[str]:
+    if sim.kind == "exec":
+        return [_executable(sim)]
+    if sim.kind == "python":
+        return [python_executable(sim.python_env), WORKER, sim.name]
+    exe = _executable(sim)
+    return [exe] if sim.name.startswith("quest") else [exe, sim.name]
 
 
 @dataclass
@@ -395,7 +488,22 @@ MEMORY_METHOD = (
 )
 
 
-def run_process(argv: list[str], stdin_text: str, env: dict[str, str], timeout_s: float) -> ProcessResult:
+def _apply_affinity(proc: psutil.Process, affinity: list[int] | None) -> None:
+    if not affinity or not hasattr(proc, "cpu_affinity"):
+        return
+    try:
+        proc.cpu_affinity(affinity)
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, ValueError):
+        pass
+
+
+def run_process(
+    argv: list[str],
+    stdin_text: str,
+    env: dict[str, str],
+    timeout_s: float,
+    affinity: list[int] | None = None,
+) -> ProcessResult:
     """Run one child to completion, tracking the peak memory of its whole process tree.
 
     The tree matters on Windows, where a virtual environment's `python.exe` is a
@@ -406,8 +514,13 @@ def run_process(argv: list[str], stdin_text: str, env: dict[str, str], timeout_s
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
     tree: dict[int, psutil.Process] = {}
+    pinned: set[int] = set()
     try:
-        tree[child.pid] = psutil.Process(child.pid)
+        root = psutil.Process(child.pid)
+        tree[child.pid] = root
+        if affinity:
+            _apply_affinity(root, affinity)
+            pinned.add(child.pid)
     except psutil.NoSuchProcess:
         pass
     peaks: dict[int, float] = {}
@@ -420,7 +533,11 @@ def run_process(argv: list[str], stdin_text: str, env: dict[str, str], timeout_s
                 peaks[proc.pid] = max(peaks.get(proc.pid, 0.0), value)
             try:
                 for grandchild in proc.children(recursive=True):
-                    tree.setdefault(grandchild.pid, grandchild)
+                    if grandchild.pid not in tree:
+                        tree[grandchild.pid] = grandchild
+                    if affinity and grandchild.pid not in pinned:
+                        _apply_affinity(grandchild, affinity)
+                        pinned.add(grandchild.pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
 
@@ -492,36 +609,40 @@ def _last_json(stdout: str) -> dict[str, Any]:
     return json.loads(lines[-1])
 
 
-def python_executable() -> str:
-    return os.environ.get("PRISMQ_CMP_PYTHON", sys.executable)
+def python_executable(env_name: str = "default") -> str:
+    var, default_path = PYTHON_ENVS.get(env_name, PYTHON_ENVS["default"])
+    if os.environ.get(var):
+        return os.environ[var]
+    if default_path is not None and os.path.exists(default_path):
+        return default_path
+    if env_name != "default":
+        return python_executable("default")
+    return sys.executable
 
 
-def version(sim: Simulator) -> str | None:
-    if sim.kind == "exec":
-        argv = [_executable(sim), "version"]
-    elif sim.kind == "python":
-        argv = [python_executable(), WORKER, sim.name.partition(":")[0], "version"]
-    elif sim.name == "quest":
-        argv = [QUEST, "version"]
-    else:
-        argv = [PEERS, sim.name, "version"]
+def _probe_json(argv: list[str], field: str) -> str | None:
     try:
         out = subprocess.run(argv, input="", capture_output=True, text=True, timeout=120, check=False)
-        return _last_json(out.stdout).get("version")
+        return _last_json(out.stdout).get(field)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
+def version(sim: Simulator) -> str | None:
+    argv = (
+        [python_executable(sim.python_env), WORKER, sim.name.partition(":")[0], "version"]
+        if sim.kind == "python"
+        else [*_base_argv(sim), "version"]
+    )
+    return _probe_json(argv, "version")
+
+
 def native_builds() -> dict[str, str | None]:
     """Compiler and flags each native peer binary reports it was built with."""
-    builds: dict[str, str | None] = {}
-    for key, argv in (("quest_runner", [QUEST, "version"]), ("peers", [PEERS, "qip", "version"])):
-        try:
-            out = subprocess.run(argv, input="", capture_output=True, text=True, timeout=120, check=False)
-            builds[key] = _last_json(out.stdout).get("build")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            builds[key] = None
-    return builds
+    targets = [("quest_runner", [QUEST, "version"]), ("peers", [PEERS, "qip", "version"])]
+    if os.path.exists(QUEST_GPU):
+        targets.append(("quest_gpu_runner", [QUEST_GPU, "version"]))
+    return {key: _probe_json(argv, "build") for key, argv in targets}
 
 
 RUN_FIELDS = (
@@ -537,6 +658,19 @@ RUN_FIELDS = (
 )
 
 
+def _init_obs(proc: ProcessResult, affinity: list[int] | None) -> dict[str, Any]:
+    status, reason = classify(proc)
+    obs: dict[str, Any] = {
+        "status": status,
+        "reason": reason,
+        "peak_rss_mb": proc.peak_rss_mb,
+        "phases": {"process_wall_ms": proc.wall_ms},
+    }
+    if affinity:
+        obs["affinity"] = list(affinity)
+    return obs
+
+
 def execute(
     sim: Simulator,
     workload: Workload,
@@ -545,29 +679,38 @@ def execute(
     min_iterations: int,
     budget_s: float,
     timeout_s: float,
-    out_path: str,
+    out_path: str | None,
     keys_path: str | None = None,
+    affinity: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Run one measurement and return the observation fields it determines.
-
-    `keys_path` names the observables or statistics file an `expval` or `stats` workload needs.
-    """
+    """Run one measurement and return the observation fields it determines."""
     env = {**child_env(threads), **dict(sim.env)}
-    budget = ["--budget-ms", str(budget_s * 1000.0), "--min-iterations", str(min_iterations)]
+    if affinity:
+        env["PRISMQ_CMP_AFFINITY"] = ",".join(str(c) for c in affinity)
+    extra_kw = {"affinity": affinity} if affinity else {}
+    base = _base_argv(sim)
     if sim.kind in ("exec", "python"):
-        common = ["--mode", workload.mode, "--shots", str(workload.shots), "--iterations", str(iterations)]
-        common += ["--out", out_path, *budget]
+        common = [
+            "exec",
+            "--mode",
+            workload.mode,
+            "--shots",
+            str(workload.shots),
+            "--iterations",
+            str(iterations),
+            "--budget-ms",
+            str(budget_s * 1000.0),
+            "--min-iterations",
+            str(min_iterations),
+        ]
+        if out_path:
+            common += ["--out", out_path]
         if keys_path:
             common += ["--keys", keys_path]
-        if sim.kind == "exec":
-            argv = [_executable(sim), "exec", *common, "--backend", sim.backend or "auto"]
-        else:
-            argv = [python_executable(), WORKER, sim.name, "exec", *common, "--threads", str(threads)]
-        proc = run_process(argv, workload.text, env, timeout_s)
-        status, reason = classify(proc)
-        obs: dict[str, Any] = {"status": status, "reason": reason, "peak_rss_mb": proc.peak_rss_mb}
-        obs["phases"] = {"process_wall_ms": proc.wall_ms}
-        if status != "ok":
+        tail = ["--backend", sim.backend or "auto"] if sim.kind == "exec" else ["--threads", str(threads)]
+        proc = run_process([*base, *common, *tail], workload.text, env, timeout_s, **extra_kw)
+        obs = _init_obs(proc, affinity)
+        if obs["status"] != "ok":
             return obs
         try:
             data = _last_json(proc.stdout)
@@ -589,12 +732,23 @@ def execute(
         obs["reproducible"] = len(set(hashes)) == 1 if len(hashes) > 1 and reseeds else None
         return obs
 
-    base = [QUEST] if sim.name == "quest" else [PEERS, sim.name]
-    first = run_process([*base, "probabilities", out_path], workload.text, env, timeout_s)
-    status, reason = classify(first)
-    obs = {"status": status, "reason": reason, "peak_rss_mb": first.peak_rss_mb}
-    obs["phases"] = {"process_wall_ms": first.wall_ms}
-    if status != "ok":
+    prob_cmd = "dm-probabilities" if sim.density_matrix else "probabilities"
+    time_cmd = "dm-time" if sim.density_matrix else "time"
+    if out_path is None:
+        timed = run_process([*base, time_cmd, str(iterations)], workload.text, env, timeout_s, **extra_kw)
+        obs = _init_obs(timed, affinity)
+        if obs["status"] != "ok":
+            return obs
+        try:
+            data = _last_json(timed.stdout)
+        except ValueError as exc:
+            return {**obs, "status": "error", "reason": f"unparseable runner output: {exc}"}
+        obs["samples_ms"] = data["times_ms"]
+        obs["phases"]["timed_process_wall_ms"] = timed.wall_ms
+        return obs
+    first = run_process([*base, prob_cmd, out_path], workload.text, env, timeout_s, **extra_kw)
+    obs = _init_obs(first, affinity)
+    if obs["status"] != "ok":
         return obs
     try:
         cold = _last_json(first.stdout).get("first_ms")
@@ -602,11 +756,10 @@ def execute(
         cold = None
     if cold is not None:
         obs["phases"]["first_ms"] = cold
-    # The cold process time bounds one call from above; the budget rule then
-    # matches the one the exec runners apply internally.
+    # Cold process time bounds one call from above; the budget rule matches exec runners.
     affordable = int(budget_s * 1000.0 // max(first.wall_ms, 1e-3))
     count = max(min_iterations, min(iterations, affordable))
-    timed = run_process([*base, "time", str(count)], workload.text, env, timeout_s)
+    timed = run_process([*base, time_cmd, str(count)], workload.text, env, timeout_s, **extra_kw)
     status, reason = classify(timed)
     if status != "ok":
         return {**obs, "status": status, "reason": reason}

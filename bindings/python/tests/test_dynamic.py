@@ -152,8 +152,9 @@ def test_builder_rejects_bad_input():
 
 
 def test_parse_declines_loops_and_points_at_dynamic_entry():
-    with pytest.raises(PrismError, match="parse_dynamic") as err:
+    with pytest.raises(PrismError, match="parse_qasm_dynamic") as err:
         parse_qasm(RUS)
+    assert "openqasm::" not in str(err.value)
     assert err.value.kind == "unsupported_construct"
 
 

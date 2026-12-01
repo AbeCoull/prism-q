@@ -412,7 +412,22 @@ impl Gate {
             Gate::Multi2q(data) => {
                 count_unique_qubits(data.gates.iter().flat_map(|&(q0, q1, _)| [q0, q1]))
             }
-            _ => 1,
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => 1,
         }
     }
 
@@ -651,7 +666,32 @@ impl Gate {
                 }
                 out
             }
-            _ => panic!(
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_)
+            | Gate::Mcu(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => panic!(
                 "matrix_4x4 called on non-standard-2q gate `{}`",
                 self.name()
             ),
@@ -719,15 +759,29 @@ impl Gate {
             | Gate::MultiFused(_)
             | Gate::Multi2q(_)
             | Gate::QftBlock { .. } => None,
-            _ if self.num_qubits() == 1 => {
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => {
                 let m = self.matrix_2x2();
                 Some(vec![m[0][0], m[0][1], m[1][0], m[1][1]])
             }
-            _ if self.num_qubits() == 2 => {
+            Gate::Rzz(_) | Gate::Cx | Gate::Cz | Gate::Swap | Gate::Cu(_) | Gate::Fused2q(_) => {
                 let m = self.matrix_4x4();
                 Some(m.iter().flat_map(|row| row.iter().copied()).collect())
             }
-            _ => None,
         }
     }
 
@@ -880,7 +934,32 @@ impl Gate {
             Gate::Rzz(_) => Some(GeneratorKind::RotZz),
             Gate::P(_) => Some(GeneratorKind::Phase),
             Gate::PauliRot(data) => Some(GeneratorKind::RotPauli(&data.axes)),
-            _ => None,
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => None,
         }
     }
 
@@ -891,7 +970,32 @@ impl Gate {
         match self {
             Gate::Rx(t) | Gate::Ry(t) | Gate::Rz(t) | Gate::Rzz(t) | Gate::P(t) => Some(*t),
             Gate::PauliRot(data) => Some(data.theta),
-            _ => None,
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => None,
         }
     }
 
@@ -901,7 +1005,32 @@ impl Gate {
         match self {
             Gate::Rx(t) | Gate::Ry(t) | Gate::Rz(t) | Gate::Rzz(t) | Gate::P(t) => Some(t),
             Gate::PauliRot(data) => Some(&mut data.theta),
-            _ => None,
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => None,
         }
     }
 
@@ -1076,7 +1205,36 @@ impl Gate {
         let mat = match self {
             Gate::Cu(mat) => &**mat,
             Gate::Mcu(data) => &data.mat,
-            _ => return None,
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => return None,
         };
         if (mat[0][0].re - 1.0).abs() < IDENTITY_EPS
             && mat[0][0].im.abs() < IDENTITY_EPS
@@ -1103,7 +1261,29 @@ impl Gate {
             | Gate::Rz(_)
             | Gate::P(_) => true,
             Gate::Fused(m) => is_diagonal_2x2(m),
-            _ => false,
+            Gate::X
+            | Gate::Y
+            | Gate::H
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rzz(_)
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => false,
         }
     }
 
@@ -1111,13 +1291,38 @@ impl Gate {
     #[inline]
     pub(crate) fn is_diag_batchable(&self) -> bool {
         match self {
-            Gate::Cz | Gate::Rzz(_) | Gate::BatchPhase(_) | Gate::BatchRzz(_) => true,
-            _ if self.is_diagonal_1q() => true,
+            Gate::Id
+            | Gate::Z
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Cz
+            | Gate::Rzz(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_) => true,
+            Gate::Fused(m) => is_diagonal_2x2(m),
             Gate::Cu(mat) => is_diagonal_2x2(mat),
             Gate::Fused2q(mat) => is_diagonal_4x4(mat),
             Gate::MultiFused(data) => data.all_diagonal,
             Gate::Multi2q(data) => data.gates.iter().all(|(_, _, m)| is_diagonal_4x4(m)),
-            _ => false,
+            Gate::X
+            | Gate::Y
+            | Gate::H
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Cx
+            | Gate::Swap
+            | Gate::Mcu(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => false,
         }
     }
 
@@ -1174,13 +1379,41 @@ impl Gate {
                     d1: m[1][1],
                 }))
             }
-            _ => {
+            Gate::Id
+            | Gate::Z
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => {
                 let mat = self.matrix_2x2();
                 out.push(DiagEntry::Phase1q {
                     qubit: targets[0],
                     d0: mat[0][0],
                     d1: mat[1][1],
                 });
+            }
+            Gate::X
+            | Gate::Y
+            | Gate::H
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Cx
+            | Gate::Swap
+            | Gate::Mcu(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => {
+                unreachable!(
+                    "push_diag_entries called on non-batchable gate `{}`",
+                    self.name()
+                );
             }
         }
     }
@@ -1216,7 +1449,17 @@ impl Gate {
             }
             Gate::BatchPhase(_) | Gate::BatchRzz(_) | Gate::DiagonalBatch(_) => true,
             Gate::PauliRot(data) => data.axes.iter().all(|axis| *axis == PauliAxis::Z),
-            _ => false,
+            Gate::H
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => false,
         }
     }
 

@@ -5337,3 +5337,50 @@ fn mps_with_gpu_matches_cpu_on_brickwork() {
         gpu.truncation_discarded()
     );
 }
+
+#[test]
+fn cusolver_cross_thread_svd_and_drop_succeed() {
+    use prism_q::{MpsBackend, PauliTerm};
+
+    let Some(_guard) = Fixture::try_new() else {
+        return;
+    };
+    assert!(
+        prism_q::gpu::cusolver_available(),
+        "cuSOLVER should load on a CUDA host"
+    );
+
+    // Create a dedicated GpuContext on this thread, run MPS SVD via cuSOLVER on a
+    // second thread that has never touched CUDA, and drop the sole Arc<GpuContext> on a
+    // third thread so OwnedHandle::drop binds the CUDA context before cusolverDnDestroy.
+    let ctx = GpuContext::new(0).expect("dedicated GpuContext");
+    let circuit = prism_q::circuits::brickwork_circuit(16, 16, 42);
+    let obs = [vec![PauliTerm::z(7), PauliTerm::z(8)]];
+
+    let mut cpu = MpsBackend::new(42, 128);
+    cpu.init(16, 0).unwrap();
+    cpu.apply_instructions(&circuit.instructions).unwrap();
+    let cpu_val = cpu.pauli_expectations(&obs).unwrap()[0];
+
+    let (gpu_val, ctx_for_drop) = std::thread::spawn(move || {
+        let mut gpu = MpsBackend::new(42, 128).with_gpu(ctx.clone());
+        gpu.init(16, 0).unwrap();
+        gpu.apply_instructions(&circuit.instructions).unwrap();
+        let val = gpu.pauli_expectations(&obs).unwrap()[0];
+        drop(gpu);
+        (val, ctx)
+    })
+    .join()
+    .expect("worker thread panicked during cuSOLVER SVD on another thread");
+
+    assert!(
+        (cpu_val - gpu_val).abs() < 1e-10,
+        "cuSOLVER SVD mismatch across threads: cpu {cpu_val} vs gpu {gpu_val}"
+    );
+
+    std::thread::spawn(move || {
+        drop(ctx_for_drop);
+    })
+    .join()
+    .expect("drop thread panicked while destroying GpuContext/cuSOLVER");
+}

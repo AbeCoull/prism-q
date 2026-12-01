@@ -124,8 +124,10 @@ struct ProgramHandle<'a> {
 
 impl Drop for ProgramHandle<'_> {
     fn drop(&mut self) {
-        // SAFETY: the handle came from nvrtcCreateProgram and is destroyed only here.
-        let _ = unsafe { (self.api.destroy_program)(&mut self.handle) };
+        if !self.handle.is_null() {
+            // SAFETY: the handle came from nvrtcCreateProgram and is destroyed only here.
+            let _ = unsafe { (self.api.destroy_program)(&mut self.handle) };
+        }
     }
 }
 

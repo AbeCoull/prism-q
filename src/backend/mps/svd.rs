@@ -1174,7 +1174,7 @@ pub(super) fn absorb_lower_left(
 }
 
 #[cfg(feature = "parallel")]
-fn tridiag_probe_residual(
+pub(in crate::backend) fn tridiag_probe_residual(
     probe_x: &mut Vec<f64>,
     residual: &mut Vec<f64>,
     diag: &[f64],

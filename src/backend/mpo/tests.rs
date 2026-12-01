@@ -457,3 +457,140 @@ fn mpo_plan_matches_execution_and_rejects_unsupported_inputs() {
         Err(PrismError::IncompatibleBackend { .. })
     ));
 }
+
+#[test]
+fn mpo_high_bond_blas3_qr_and_gram_evd_match_density_matrix_and_svd() {
+    // 8-qubit noisy brickwork at depth 8 pushes intermediate bonds above 16-32
+    // (4*bl * 4*br >= 4096), exercising CholeskyQR2, shifted-Cholesky full-rank
+    // bypass, and one-sided symmetric Gram-EVD.
+    let n = 8;
+    let c = crate::circuits::brickwork_circuit(n, 8, 0xDEAD_BEEF);
+    let noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.015 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+        )
+        .build(&c)
+        .unwrap();
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(3), PauliTerm::z(4)],
+        vec![PauliTerm::x(2), PauliTerm::y(5)],
+    ];
+
+    let dm_exp = simulate(&c)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+
+    // High bond cap (256): exact match against DensityMatrix (exercises CholeskyQR2
+    // and full-rank bypass).
+    let mpo_exact = simulate(&c)
+        .backend(BackendKind::Mpo { max_bond_dim: 256 })
+        .noise(&noise)
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    for (i, (&d, &m)) in dm_exp.iter().zip(&mpo_exact.values).enumerate() {
+        assert!((d - m).abs() < 1e-9, "exact obs[{i}]: dm={d} mpo={m}");
+    }
+
+    // Truncated bond cap (24): exercises one-sided Gram-EVD on 4*24 x 4*24 = 9216 cuts.
+    let mut mpo_trunc = MpoBackend::new(42, 24);
+    mpo_trunc.evolve_with_noise(&c, Some(&noise)).unwrap();
+    assert!(
+        (mpo_trunc.trace() - 1.0).abs() < 1e-2,
+        "trace={}",
+        mpo_trunc.trace()
+    );
+    assert!(mpo_trunc.bond_high_water >= 24);
+    let trunc_vals = mpo_trunc.pauli_expectations(&obs).unwrap();
+    for (i, (&d, &m)) in dm_exp.iter().zip(&trunc_vals).enumerate() {
+        assert!(
+            (d - m).abs() < 5e-2,
+            "truncated obs[{i}]: dm={d} mpo_b24={m}"
+        );
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
+    use crate::backend::mps::WeightSide;
+    use rand::RngExt;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    // Test square (both WeightSide directions) and rectangular (m > n and m < n)
+    // full-rank real matrices so both branches of try_gram_evd_factor_real and
+    // write_gram_evd_sites_real are pinned against faer SVD.
+    for (m, n, chi, preferred_weight) in [
+        (96usize, 96usize, 24usize, WeightSide::Right),
+        (96, 96, 24, WeightSide::Left),
+        (120, 80, 20, WeightSide::Right),
+        (80, 120, 20, WeightSide::Left),
+    ] {
+        let mut a = vec![0.0f64; m * n];
+        for c in 0..n {
+            for r in 0..m {
+                a[c * m + r] = rng.random_range(-1.0..1.0);
+            }
+        }
+
+        let mut ws_gram = linalg::RealSvdWorkspace::default();
+        let (chi_g, weight_g) = linalg::try_gram_evd_factor_real(
+            &mut ws_gram,
+            &a,
+            (m, n, chi),
+            preferred_weight,
+            1e-12,
+            chi,
+        )
+        .expect("Gram-EVD should accept well-separated random cut");
+        assert_eq!(chi_g, chi);
+        let mut left_g = Vec::new();
+        let mut right_g = Vec::new();
+        linalg::write_gram_evd_sites_real(
+            &ws_gram,
+            &a,
+            m,
+            n,
+            chi_g,
+            weight_g,
+            (&mut left_g, &mut right_g),
+        );
+
+        let mut ws_svd = linalg::RealSvdWorkspace::default();
+        linalg::svd_real_into(&mut ws_svd, &a, m, n);
+        let mut left_s = Vec::new();
+        let mut right_s = Vec::new();
+        match weight_g {
+            WeightSide::Right => {
+                fill_isometry_left(&mut left_s, &ws_svd.result.u, m, m / 4, chi);
+                fill_scaled_vt_right(&mut right_s, &ws_svd.result, chi, n / 4);
+            }
+            WeightSide::Left => {
+                fill_scaled_u_left(&mut left_s, &ws_svd.result, m / 4, chi);
+                fill_vt_right(&mut right_s, &ws_svd.result, chi, n / 4);
+            }
+        }
+
+        let mut rec_g = vec![0.0f64; m * n];
+        let mut rec_s = vec![0.0f64; m * n];
+        crate::backend::gemm::gemm_nn_f64(&mut rec_g, &left_g, &right_g, m, chi, n);
+        crate::backend::gemm::gemm_nn_f64(&mut rec_s, &left_s, &right_s, m, chi, n);
+        let max_diff = rec_g
+            .iter()
+            .zip(&rec_s)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_diff < 1e-10,
+            "Gram-EVD vs SVD ({m}x{n}, {preferred_weight:?}->{weight_g:?}) max_diff={max_diff:.3e}"
+        );
+    }
+}

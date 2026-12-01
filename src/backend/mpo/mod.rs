@@ -65,6 +65,11 @@ mod linalg;
 mod ptm;
 
 use linalg::{RealSvdWorkspace, RealThinQr, svd_real_into};
+#[cfg(feature = "parallel")]
+use linalg::{
+    absorb_lower_left_f64, absorb_upper_right_f64, try_full_rank_no_svd_real,
+    try_gram_evd_factor_real, write_gram_evd_sites_real,
+};
 use ptm::{
     ChannelPtm, PAULI_1Q, RESET_PTM_1Q, channel_ptm, permute_ptm_2q_qubits, ptm_1q_from_unitary,
     ptm_2q_from_unitary, swap_ptm_2q_gate,
@@ -458,6 +463,33 @@ impl MpoBackend {
         let bond = self.sites[site].bond_right;
         let rows = bl * 4;
 
+        #[cfg(feature = "parallel")]
+        if self
+            .qr
+            .try_cholesky_qr_right(&self.sites[site].data, rows, bond)
+        {
+            let br = self.sites[site + 1].bond_right;
+            let width = 4 * br;
+            self.scratch_absorb.resize(bond * width, 0.0);
+            absorb_upper_right_f64(
+                &mut self.scratch_absorb,
+                &self.qr.r[..bond * bond],
+                &self.sites[site + 1].data,
+                bond,
+                width,
+            );
+            let right = &mut self.sites[site + 1];
+            right.bond_left = bond;
+            std::mem::swap(&mut right.data, &mut self.scratch_absorb);
+
+            self.sites[site].data.resize(rows * bond, 0.0);
+            self.sites[site]
+                .data
+                .copy_from_slice(&self.qr.q[..rows * bond]);
+            self.sites[site].bond_right = bond;
+            return;
+        }
+
         let data = &self.sites[site].data;
         let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
         for alpha in 0..bl {
@@ -496,6 +528,31 @@ impl MpoBackend {
         let bond = self.sites[site].bond_left;
         let br = self.sites[site].bond_right;
         let rows = 4 * br;
+
+        #[cfg(feature = "parallel")]
+        if self
+            .qr
+            .try_cholesky_qr_left(&self.sites[site].data, bond, rows)
+        {
+            let bl = self.sites[site - 1].bond_left;
+            self.scratch_absorb.resize(bl * 4 * bond, 0.0);
+            absorb_lower_left_f64(
+                &mut self.scratch_absorb,
+                &self.sites[site - 1].data,
+                &self.qr.r[..bond * bond],
+                bl * 4,
+                bond,
+            );
+            let left = &mut self.sites[site - 1];
+            left.bond_right = bond;
+            std::mem::swap(&mut left.data, &mut self.scratch_absorb);
+
+            let t = &mut self.sites[site];
+            t.bond_left = bond;
+            t.data.resize(bond * rows, 0.0);
+            t.data.copy_from_slice(&self.qr.q[..bond * rows]);
+            return;
+        }
 
         let data = &self.sites[site].data;
         let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
@@ -597,6 +654,58 @@ impl MpoBackend {
             }
         }
 
+        #[cfg(feature = "parallel")]
+        {
+            let mut left_data = std::mem::take(&mut self.sites[left_site].data);
+            let mut right_data = std::mem::take(&mut self.sites[right_site].data);
+            if let Some((chi_new, actual_weight)) = try_full_rank_no_svd_real(
+                &mut self.svd,
+                &self.scratch_mat[..rows * cols],
+                (rows, cols, bond_mid),
+                self.svd_epsilon,
+                self.max_bond_dim,
+                (&mut left_data, &mut right_data),
+            ) {
+                self.commit_two_site_split(
+                    left_site,
+                    right_site,
+                    (bl, chi_new, br),
+                    actual_weight,
+                    (left_data, right_data),
+                );
+                return Ok(());
+            }
+            if let Some((chi_new, actual_weight)) = try_gram_evd_factor_real(
+                &mut self.svd,
+                &self.scratch_mat[..rows * cols],
+                (rows, cols, bond_mid),
+                weight,
+                self.svd_epsilon,
+                self.max_bond_dim,
+            ) {
+                self.record_truncation(chi_new);
+                write_gram_evd_sites_real(
+                    &self.svd,
+                    &self.scratch_mat[..rows * cols],
+                    rows,
+                    cols,
+                    chi_new,
+                    actual_weight,
+                    (&mut left_data, &mut right_data),
+                );
+                self.commit_two_site_split(
+                    left_site,
+                    right_site,
+                    (bl, chi_new, br),
+                    actual_weight,
+                    (left_data, right_data),
+                );
+                return Ok(());
+            }
+            self.sites[left_site].data = left_data;
+            self.sites[right_site].data = right_data;
+        }
+
         svd_real_into(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
         let chi_new = truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
         self.record_truncation(chi_new);
@@ -615,6 +724,24 @@ impl MpoBackend {
             }
         }
 
+        self.commit_two_site_split(
+            left_site,
+            right_site,
+            (bl, chi_new, br),
+            weight,
+            (left_data, right_data),
+        );
+        Ok(())
+    }
+
+    fn commit_two_site_split(
+        &mut self,
+        left_site: usize,
+        right_site: usize,
+        (bl, chi_new, br): (usize, usize, usize),
+        weight: WeightSide,
+        (left_data, right_data): (Vec<f64>, Vec<f64>),
+    ) {
         self.sites[left_site] = MpoSite {
             bond_left: bl,
             bond_right: chi_new,
@@ -630,7 +757,6 @@ impl MpoBackend {
             WeightSide::Right => right_site,
             WeightSide::Left => left_site,
         });
-        Ok(())
     }
 
     fn record_truncation(&mut self, chi_new: usize) {

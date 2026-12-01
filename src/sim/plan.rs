@@ -11,6 +11,10 @@ pub enum Query<'a> {
     Counts(usize),
     Marginals,
     Expectation(&'a [Vec<PauliTerm>]),
+    ExpectationSampled {
+        observables: &'a [Vec<PauliTerm>],
+        trajectories: usize,
+    },
     Observable(&'a PauliObservable),
     StateVector,
     ReducedDensityMatrix(&'a [usize]),
@@ -173,6 +177,19 @@ impl<SeedState> Simulate<'_, SeedState> {
                 }
             }
             Query::Expectation(observables) => {
+                for obs in observables {
+                    validate_observable(obs, self.circuit.num_qubits)?;
+                }
+            }
+            Query::ExpectationSampled {
+                observables,
+                trajectories,
+            } => {
+                if trajectories == 0 {
+                    return Err(PrismError::InvalidParameter {
+                        message: "trajectories must be at least 1".into(),
+                    });
+                }
                 for obs in observables {
                     validate_observable(obs, self.circuit.num_qubits)?;
                 }
@@ -458,6 +475,9 @@ pub(super) fn inspect<S>(
     {
         return inspect_shift(request, hamiltonian.terms(), parameters, limits);
     }
+    if let Query::ExpectationSampled { trajectories, .. } = query {
+        return inspect_expectation_sampled(request, trajectories, limits);
+    }
     if matches!(query, Query::Expectation(_) | Query::Observable(_))
         && evolves_resets_as_channels(kind, circuit)
     {
@@ -562,6 +582,8 @@ pub(super) fn inspect<S>(
                              measurements to the end of the circuit without classical conditionals"
                         .into(),
                 });
+            } else if let Err(err) = dispatch::validate_mpo_circuit(circuit) {
+                p.would_fail = Some(err);
             } else if let Query::ReducedDensityMatrix(qubits) = query {
                 p.would_fail = check_diagnostic_width(
                     "mpo",
@@ -859,8 +881,90 @@ pub(super) fn inspect<S>(
                 },
             ))
         }
-        Query::GradientShift { .. } => unreachable!("handled above"),
+        Query::GradientShift { .. } | Query::ExpectationSampled { .. } => {
+            unreachable!("handled above")
+        }
     }
+}
+
+fn inspect_expectation_sampled<S>(
+    request: &Simulate<'_, S>,
+    trajectories: usize,
+    limits: &ResolvedLimits,
+) -> Result<Plan> {
+    let kind = &request.kind;
+    let circuit = request.circuit;
+    if kind.is_density_matrix() {
+        return Err(PrismError::IncompatibleBackend {
+            backend: format!("{kind:?}"),
+            reason: "density matrix evaluates the exact mixture directly; use \
+                     expectation_values_reported() instead of expectation_values_sampled()"
+                .into(),
+        });
+    }
+    if circuit.instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Measure { .. } | Instruction::Conditional { .. } | Instruction::Region(_)
+        )
+    }) {
+        return Err(PrismError::IncompatibleBackend {
+            backend: format!("{kind:?}"),
+            reason: "sampled expectation values require a circuit without measurements or \
+                     conditionals"
+                .into(),
+        });
+    }
+    let initial_amps = match request.initial_state {
+        None => None,
+        Some(start @ StartState::Amplitudes(amps)) => {
+            check_initial_state_len(start, circuit.num_qubits)?;
+            crate::backend::validate_initial_amplitudes(amps)?;
+            Some(amps)
+        }
+        Some(StartState::DensityMatrix(_)) => {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{kind:?}"),
+                reason: "sampled expectation values evolve pure-state trajectories and \
+                         cannot start from a density matrix"
+                    .into(),
+            });
+        }
+    };
+    let empty_noise;
+    let noise_model = match request.noise_model {
+        Some(model) => {
+            reject_readout_at(circuit, model, "sampled expectation values")?;
+            if model.has_leakage() {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: format!("{kind:?}"),
+                    reason: "sampled expectation values do not support leakage channels; \
+                             a Pauli observable is only defined on the computational subspace"
+                        .into(),
+                });
+            }
+            model
+        }
+        None => {
+            empty_noise = NoiseModel::noiseless_for(circuit);
+            &empty_noise
+        }
+    };
+    let backend = match initial_amps {
+        Some(amps) => decide_noisy_initial_state(
+            kind,
+            circuit,
+            noise_model,
+            StartState::Amplitudes(amps),
+            limits,
+        )?,
+        None => decide_noisy_program(kind, circuit, noise_model, limits)?,
+    };
+    let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::PerShot);
+    plan.exactness = PlannedExactness::Estimated {
+        samples: trajectories,
+    };
+    Ok(plan)
 }
 
 fn check_diagnostic_plan_caps(

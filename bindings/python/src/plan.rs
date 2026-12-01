@@ -14,6 +14,7 @@ enum OwnedQuery {
     Counts(usize),
     Marginals,
     Expectation(Vec<Vec<PauliTerm>>),
+    ExpectationSampled(Vec<Vec<PauliTerm>>, usize),
     Observable(PauliObservable),
     StateVector,
     ReducedDensityMatrix(Vec<usize>),
@@ -38,6 +39,10 @@ impl PyQuery {
     pub(crate) fn as_query_without_terms<'a>(&'a self, empty: &'a PauliObservable) -> Query<'a> {
         match &self.0 {
             OwnedQuery::Expectation(_) => Query::Expectation(&[]),
+            OwnedQuery::ExpectationSampled(_, trajectories) => Query::ExpectationSampled {
+                observables: &[],
+                trajectories: *trajectories,
+            },
             OwnedQuery::Observable(_) => Query::Observable(empty),
             OwnedQuery::Gradient(_, parameters) => Query::Gradient {
                 hamiltonian: empty,
@@ -58,6 +63,10 @@ impl PyQuery {
             OwnedQuery::Counts(n) => Query::Counts(*n),
             OwnedQuery::Marginals => Query::Marginals,
             OwnedQuery::Expectation(obs) => Query::Expectation(obs),
+            OwnedQuery::ExpectationSampled(obs, trajectories) => Query::ExpectationSampled {
+                observables: obs,
+                trajectories: *trajectories,
+            },
             OwnedQuery::Observable(obs) => Query::Observable(obs),
             OwnedQuery::StateVector => Query::StateVector,
             OwnedQuery::ReducedDensityMatrix(q) => Query::ReducedDensityMatrix(q),
@@ -97,6 +106,17 @@ impl PyQuery {
         let text_width = widest_string(&observables);
         Ok(Self(
             OwnedQuery::Expectation(parse_observables(observables)?),
+            text_width,
+        ))
+    }
+    #[staticmethod]
+    fn expectation_sampled(
+        observables: Vec<crate::sim::PauliString>,
+        trajectories: usize,
+    ) -> PyPrismResult<Self> {
+        let text_width = widest_string(&observables);
+        Ok(Self(
+            OwnedQuery::ExpectationSampled(parse_observables(observables)?, trajectories),
             text_width,
         ))
     }

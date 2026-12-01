@@ -826,11 +826,11 @@ pub(crate) fn shift_gradient(
     let observables: Vec<Vec<PauliTerm>> =
         hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();
     let evaluate = |c: &Circuit| -> Result<f64> {
-        if require_exact {
-            let mut simulation = super::simulate(c)
-                .backend(kind.clone())
-                .seed(seed)
-                .require_exact();
+        if require_exact || matches!(kind, BackendKind::Mpo { .. }) {
+            let mut simulation = super::simulate(c).backend(kind.clone()).seed(seed);
+            if require_exact {
+                simulation = simulation.require_exact();
+            }
             if let Some(request) = request {
                 simulation = simulation.limits(*request);
             }

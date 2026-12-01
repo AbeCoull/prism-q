@@ -17,8 +17,8 @@ and a scalar path runs otherwise.
 
 ## Backend support by architecture
 
-The nine CPU backends implement the `Backend` trait, and the feature-gated distributed
-statevector is a tenth, covered by the Distributed column. `Roadmap` here marks a ROCm
+The ten CPU backends implement the `Backend` trait, and the feature-gated distributed
+statevector is an eleventh, covered by the Distributed column. `Roadmap` here marks a ROCm
 port of the existing CUDA kernels. A backend without a CUDA kernel has nothing to port,
 so its ROCm cell is `No`. The roadmap carries no distributed execution for any backend
 but the statevector; multi-GPU and distributed GPU work is under
@@ -30,11 +30,12 @@ but the statevector; multi-GPU and distributed GPU work is under
 | Stabilizer | Yes | SIMD | Yes | SIMD | Yes | Roadmap | No |
 | Factored Stabilizer | Yes | SIMD | Yes | SIMD | No | No | No |
 | Sparse | Yes | Scalar | Yes | Scalar | No | No | No |
-| MPS | Yes | SIMD | Yes | SIMD | No | No | No |
+| MPS | Yes | SIMD | Yes | SIMD | Optional SVD | No | No |
 | Product State | Yes | Scalar | Yes | Scalar | No | No | No |
 | Tensor Network | Yes | Scalar | Yes | Scalar | No | No | No |
 | Factored | Yes | SIMD | Yes | SIMD | No | No | No |
 | Density Matrix | Yes | SIMD | Yes | SIMD | Yes | No | No |
+| MPO | Yes | Scalar | Yes | Scalar | No | No | No |
 
 The four Clifford+T engines are not `Backend` implementations; they serve probability,
 shot and observable queries through their own routes (see
@@ -54,7 +55,8 @@ Notes:
   has it. See [Threading, SIMD, and Memory Layout](../architecture/threading-simd.md).
 - **NEON**: a `SIMD` backend's NEON kernel mirrors its x86-64 path.
 - **CUDA**: the optional `gpu` feature. The statevector, stabilizer and density matrix
-  have device kernels, and every other backend runs on CPU. The density matrix runs on
+  have device kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension,
+  and every other backend runs on CPU. The density matrix runs on
   the device only when selected explicitly (`BackendKind::DensityMatrixGpu`). See the
   [GPU Backend](./gpu.md) guide.
 - **Distributed**: the optional `distributed` and `distributed-mpi` features. The
@@ -80,7 +82,8 @@ becomes `Gate::Unitary`, and the table covers that form alone.
 | Density Matrix (CUDA) | Native, `U rho U^dagger` via `apply_unitary_nq` on the doubled device register |
 | MPS | Native, through the same swap network a multi-controlled gate uses |
 | Tensor Network | Native, as one `k`-leg tensor |
-| Sparse | Declines, the gate is dense by construction |
+| Sparse | Native, sparse block action on stored basis amplitudes up to 128 qubits |
+| MPO | Declines, 3+ qubit dense unitaries have no Pauli transfer kernel |
 | Product State | Declines, it entangles its targets |
 | Stabilizer, Factored Stabilizer | Decline, not Clifford |
 | Stabilizer Rank, Stochastic Pauli, Deterministic Pauli, Pauli Path | Decline, no Clifford+T lowering |
@@ -110,6 +113,7 @@ their own representation. Which engine `Auto` picks for each terminal is in
 | Stochastic, Deterministic Pauli, Pauli Path | Not applicable | Native Pauli propagation |
 | Tensor Network | Dense below `PRISM_MAX_PROB_QUBITS`, then native conditional sampling, one doubled-network contraction per qubit per shot | Native, one doubled-network contraction per observable over its backward light cone |
 | Density Matrix | Dense | Native, `Tr(rho P)` per observable |
+| MPO | Native, sequential conditional Born sampling | Native, real Pauli basis contraction across the chain |
 
 Native sampling is deterministic from the seed alone: the same seed and shot count give
 the same bitstrings at any thread count. It does not match the dense route shot for shot,
@@ -148,7 +152,7 @@ Every result type carries a `metadata` field describing how it was produced:
 | `exactness` | `Exact`, or `Approximate` with a fidelity lower bound when the engine reports one |
 | `placement` | `Host` or `Device` |
 | `shots` | Shots drawn, `None` for an analytic result |
-| `bond` | Peak bond dimension against the cap, `None` unless the MPS ran |
+| `bond` | Peak bond dimension against the cap, `None` unless MPS or MPO ran |
 | `blocks` | The engine of each independent block when `backend` is `Decomposed`, ordered by each block's lowest qubit; empty otherwise |
 
 An MPS reports the run. When its cuts discarded no more than rounding, a summed squared
@@ -206,8 +210,7 @@ and answers anyway.
 | Kraus sets reach two qubits | No error. `Kraus2q` is the widest set in the channel enum and three or more qubits has no variant, so a wider set cannot be written. Model a wider interaction by composing the channels the enum carries, or on the density matrix directly |
 | Readout error acts on the measurement record | `InvalidParameter` from `run`, `marginals`, `expectation_values` and `observable_expectation`, naming the terminals that do apply it. A marginal is indexed by qubit and readout by classical bit, so there is nothing to apply it to |
 | `EXP_VAL` in a QEC program must be terminal and live | `InvalidParameter` naming the op that followed it, or the qubit measured since its last reset |
-| `EXP_VAL` on the reference QEC runner reaches 64 qubits | `IncompatibleBackend` naming the cap and the width the program needs. The Pauli-mask reduction is one word per shot; statevector memory binds long before this does |
-| Analytical conditional expectation reaches 12 postselection rows | `BackendUnsupported` naming the count and the cap, and pointing at the reference runner, since the expansion is `2^rows` Pauli evaluations |
+| Subset expansion conditional expectation reaches 16 independent postselection rows | SPD and tensor-network fallback decline past 16 linearly independent rows (`BackendUnsupported`) after GF(2) reduction; CAMPS handles arbitrary row counts in linear time via sequential MPS projection |
 | A start mixture runs on the density matrix | `IncompatibleBackend` from `initial_density_matrix` on every other backend, `Auto` included, since automatic dispatch never selects the density matrix. The `4^n` buffer is checked before any allocation, Hermitian to 1e-12 per entry and unit trace to 1e-9, with `InvalidParameter` naming the failed check. Positive semidefiniteness is not checked, so a mixture with a negative eigenvalue evolves without complaint |
 | Save points are returned by `run` alone | `IncompatibleBackend` naming the terminal and the number of save points. A shot loop runs the circuit many times and a marginal reduces it, so neither has a place to put one record per point |
 | A save needs a route that holds a state | `IncompatibleBackend` naming the save and the route. The compiled samplers reorder measurements, the stabilizer-rank engine carries a weighted sum of branches, and the Pauli-propagation engines carry no state vector at all |

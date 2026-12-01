@@ -1,12 +1,12 @@
 # Backends
 
-PRISM-Q ships nine CPU backends: statevector, stabilizer, factored stabilizer, sparse,
-MPS, product state, tensor network, factored and density matrix. The statevector,
-stabilizer and density matrix also run on CUDA, and the `distributed` feature adds a
-statevector sharded across MPI ranks. Four Clifford+T engines (stabilizer rank, SPP, SPD
-and the Pauli path) hold no state and sit beside the backends. The
-[simulation engine](./engine.md) picks a backend unless the caller names one, and never
-picks the density matrix or the distributed backend.
+PRISM-Q ships ten CPU backends: statevector, stabilizer, factored stabilizer, sparse,
+MPS, product state, tensor network, factored, density matrix and MPO. The statevector,
+stabilizer and density matrix also run on CUDA (with opt-in cuSOLVER SVD offload for MPS),
+and the `distributed` feature adds a statevector sharded across MPI ranks. Four Clifford+T
+engines (stabilizer rank, SPP, SPD and the Pauli path) hold no state and sit beside the
+backends. The [simulation engine](./engine.md) picks a backend unless the caller names one,
+and never picks the density matrix, MPO or distributed backend.
 [Choosing a Backend](../getting-started/choosing-a-backend.md) covers the same ground by
 task.
 
@@ -160,26 +160,31 @@ independent tableaux apart again, so product structure never pays for the joint 
 
 ## Sparse
 
-`FxHashMap<usize, Complex64>` (the crate's multiply-xor hasher) for states with few
-non-zero amplitudes, O(k) memory. After gates that can shrink or cancel amplitudes,
-entries with |a|² at or below a pruning threshold (1e-28, roundoff level) are removed and
-the rest rescaled to keep the norm. A run with the threshold raised above the default
-reports `Approximate` with a fidelity bound from the dropped weight.
+`FxHashMap` (the crate's multiply-xor hasher) keyed by `u64` up to 64 qubits and `u128` up
+to 128 qubits for states with few non-zero amplitudes, O(k) memory. After gates that can
+shrink or cancel amplitudes, entries with |a|² at or below a pruning threshold (1e-28,
+roundoff level) are removed and the rest rescaled to keep the norm. A run with the
+threshold raised above the default reports `Approximate` with a fidelity bound from the
+dropped weight. Dense `Gate::Unitary` gates up to four qubits act directly on the sparse
+map.
 
 An entry costs about 16 times a dense amplitude, so a state holding more than roughly a
 sixteenth of its basis runs slower than a dense vector of the same width. There is no
 mid-run handoff to the statevector: an explicitly selected sparse run on a densifying
 circuit degrades in place. Automatic dispatch picks this backend only above the
-statevector cap, and a run that branches past the entry cap rejects the gate. Keys are
-`usize` basis indices, so a circuit wider than `usize::BITS` qubits is rejected at `init`
-and automatic dispatch sends it to MPS.
+statevector cap, and a run that branches past the entry cap rejects the gate. Circuits
+wider than 128 qubits are rejected at `init`, and automatic dispatch sends them to MPS.
 
 ## MPS (Matrix Product State)
 
 Chain of rank-3 tensors with adaptive bond dimension (default max 256), O(n·χ²) memory.
 Single-qubit gates absorb with FMA SIMD over bond-dimension slices. Two-qubit gates
 contract adjacent sites, apply, and SVD-truncate back; non-adjacent gates route through
-SWAP chains. The SVD is faer's for `m×n ≥ 256` and a Jacobi sweep below.
+SWAP chains. Gauge moves use CholeskyQR2 when well conditioned and blocked Householder QR
+otherwise. Two-qubit splits bypass SVD via a shifted Cholesky full-rank check on
+unsaturated bonds, use one-sided Gram eigendecomposition where singular value separation
+allows, and fall back to faer SVD (`m×n ≥ 256`), opt-in cuSOLVER GPU offload (`gpu`
+feature) or Jacobi sweeps below.
 
 A cut that can reach the bond cap first moves the orthogonality center to the cut, at any
 bond, so the discarded singular weight is the state's 2-norm error. A threshold cut does
@@ -261,6 +266,22 @@ whose answers a mixture does not define. `run` and `marginals`
 reject a model carrying readout error and point at `sample_counts`.
 [Noise across the terminals](./engine.md#noise-across-the-terminals) has the full rules.
 
+## MPO (Matrix Product Operator)
+
+Mixed-state tensor train in the orthonormal Pauli basis `{I, X, Y, Z} / sqrt(2)`, selected
+explicitly via `BackendKind::Mpo { max_bond_dim }`. Every Hermitian density operator has
+real coordinates in this basis, so each site stores a real `f64` rank-3 tensor of shape
+`(bond_left, 4, bond_right)` in O(n·χ²) memory. Unitary gates, `Reset`, and memoryless
+one- and two-qubit noise channels act through real 4x4 and 16x16 Pauli transfer matrices;
+non-adjacent two-qubit operations route via virtual SWAP chains.
+
+MPO targets noisy 1D and weakly entangled circuits past the dense `DensityMatrix` qubit
+ceiling (14 to 100+ qubits) where dissipation bounds the operator Schmidt rank. It answers
+expectation values, marginals, reduced density matrices and conditional Born sampling
+natively without forming a `4^n` buffer, and declines dense 3+ qubit unitaries, shot memory
+channels (`Leakage`, `Seepage`, `LeakageTransport`, `QuasiStatic`), and pure-state
+diagnostics (`state_vector`, `overlap`, `entanglement_entropy`).
+
 ## Stabilizer Rank
 
 `src/sim/stabilizer_rank.rs` expands each T gate as `T = αI + βZ`, so a circuit with `t`
@@ -335,11 +356,11 @@ fills any budget.
 
 Channels enter through their adjoint on the Pauli basis, not a twirl, so nothing is
 approximated at the channel. `Pauli`, `Depolarizing`, `PhaseDamping` and
-`TwoQubitDepolarizing` scale each letter by one eigenvalue. `AmplitudeDamping` and
-`ThermalRelaxation` are not unital: their adjoint sends `Z` to `(1 - gamma) Z + gamma I`,
-and a thermal channel with nonzero `excited_population` scales the identity branch by the
-steady-state polarization `1 - 2 p`. `Custom` Kraus, `Kraus2q` and readout error have no
-Pauli-basis form and are rejected naming the density matrix.
+`TwoQubitDepolarizing` scale each letter by one eigenvalue. `AmplitudeDamping` and `ThermalRelaxation` are not unital: their adjoint sends `Z` to
+`(1 - gamma) Z + gamma I`, and a thermal channel with nonzero `excited_population` scales
+the identity branch by the steady-state polarization `1 - 2 p`. `Custom` and `Kraus2q`
+channels enter through their exact one- and two-qubit Pauli transfer matrices; only
+readout error is rejected naming the density matrix.
 
 With `max_terms = 0` the run is exact and errors at the shared term ceiling instead of
 truncating. With a budget set, terms below `epsilon` are dropped once the sum exceeds it.
@@ -365,6 +386,7 @@ circuit keeps the factored backend and a Clifford circuit its tableau.
 | Factored | Kronecker of the per-block traces | One thin SVD per block the cut splits, summed; the Schmidt spectrum is their sorted Kronecker product | Union connected components across the two block partitions |
 | Product state | Kronecker of the per-qubit factors | `0`, with the single Schmidt value `1` | Product of the per-qubit inner products against another product state, at any width |
 | Density matrix | Partial trace of the mixture | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |
+| MPO | Partial trace over the Pauli basis chain | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |
 | MPS | One environment sweep over the span of the named sites, tracing the rest | One SVD at the cut, or the eigenvalues of the reduced density matrix when the subsystem is not contiguous in chain order | Chain contraction at any width, aligning differing site orders with virtual SWAPs on a clone of the narrower chain |
 | Tensor network | One doubled contraction with the named qubits' ket and bra legs open | Eigenvalues of the smaller side's reduced density matrix | Dense export |
 | Stabilizer, factored-stabilizer | Projector onto the generators supported inside the subsystem | Rank of the generators restricted to the cut, less the subsystem size, in units of `ln 2`, with a flat spectrum | Rank of the two tableaux merged, at any width, across host, device, and factored tableaux |

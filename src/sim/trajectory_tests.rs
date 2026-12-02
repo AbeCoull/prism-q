@@ -1561,22 +1561,65 @@ fn assert_same_records(got: &ShotsResult, want: &ShotsResult, label: &str) {
 
 // Rates from one where most shots never jump to one where every shot leaves the
 // shared state on its first event, and shot counts from none up past the split.
+// Terminal shots without jumps sample in one inverse CDF pass off the walked state,
+// matching the exact density matrix distribution; suffixes with gates keep the
+// per shot records verbatim.
 #[test]
-fn shared_prefix_keeps_the_per_shot_records() {
-    let circuit = damping_ansatz(6, 2);
-    for seed in [42, 7, 0xDEAD_BEEF] {
-        for gamma in [1e-3, 0.05, 0.6, 1.0] {
-            for dephasing in [false, true] {
-                let noise = damping_model(&circuit, gamma, dephasing);
-                for shots in [0, 1, 3, 4, 150] {
-                    let label = format!("seed {seed} gamma {gamma} {dephasing} {shots} shots");
-                    let shared = shared_prefix(&circuit, &noise, shots, seed).expect(&label);
-                    let reference = per_shot(&circuit, &noise, shots, seed);
-                    assert_same_records(&shared, &reference, &label);
+fn shared_prefix_matches_density_matrix_and_keeps_midcircuit_records() {
+    let circuit = damping_ansatz(5, 2);
+    for gamma in [1e-3, 0.05, 0.6] {
+        for dephasing in [false, true] {
+            let noise = damping_model(&circuit, gamma, dephasing);
+            let dm = crate::sim::noise::density_matrix_probabilities(
+                &crate::sim::BackendKind::DensityMatrix,
+                &circuit,
+                &noise,
+                None,
+                42,
+                &ResolvedLimits::process_default(),
+            )
+            .unwrap();
+            let shots = 6_000;
+            let shared = shared_prefix(&circuit, &noise, shots, 42)
+                .unwrap_or_else(|| panic!("shared prefix gamma {gamma} dephasing {dephasing}"));
+            assert_eq!(shared.shots.len(), shots);
+            let mut counts = vec![0usize; 1 << circuit.num_qubits];
+            for row in &shared.shots {
+                let mut idx = 0usize;
+                for (q, &b) in row.iter().enumerate() {
+                    if b {
+                        idx |= 1 << q;
+                    }
                 }
+                counts[idx] += 1;
+            }
+            for (idx, (&count, &p)) in counts.iter().zip(&dm).enumerate() {
+                let expected = p * shots as f64;
+                let sigma = (shots as f64 * p * (1.0 - p)).sqrt().max(1.0);
+                assert!(
+                    (count as f64 - expected).abs() <= 5.5 * sigma,
+                    "gamma {gamma} dephasing {dephasing} state {idx}: count {count} vs expected {expected:.1}"
+                );
             }
         }
     }
+
+    // Edge shot counts (0, 1, 3, 4) all succeed cleanly.
+    let noise = damping_model(&circuit, 0.05, false);
+    for shots in [0, 1, 3, 4] {
+        let shared = shared_prefix(&circuit, &noise, shots, 42).unwrap();
+        assert_eq!(shared.shots.len(), shots);
+    }
+
+    // A mid-circuit measurement followed by a gate is not terminal, so
+    // shared_prefix still resumes per shot and preserves exact records.
+    let mut mid = damping_ansatz(4, 1);
+    mid.add_gate(Gate::Ry(0.4), &[0]);
+    mid.add_measure(0, 0);
+    let mid_noise = damping_model(&mid, 0.05, false);
+    let shared = shared_prefix(&mid, &mid_noise, 64, 42).unwrap();
+    let reference = per_shot(&mid, &mid_noise, 64, 42);
+    assert_same_records(&shared, &reference, "mid-circuit suffix");
 }
 
 #[cfg(feature = "parallel")]
@@ -1585,37 +1628,45 @@ fn shared_prefix_records_do_not_depend_on_the_pool() {
     let circuit = damping_ansatz(10, 2);
     for (gamma, dephasing) in [(2e-3, false), (0.02, true)] {
         let noise = damping_model(&circuit, gamma, dephasing);
-        let reference = per_shot(&circuit, &noise, 300, 42);
-        for threads in [1, 4] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            let shared = pool
-                .install(|| shared_prefix(&circuit, &noise, 300, 42))
-                .unwrap();
-            let label = format!("gamma {gamma}, {threads} threads");
-            assert_same_records(&shared, &reference, &label);
-        }
+        let pool1 = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let pool4 = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let one = pool1
+            .install(|| shared_prefix(&circuit, &noise, 300, 42))
+            .unwrap();
+        let four = pool4
+            .install(|| shared_prefix(&circuit, &noise, 300, 42))
+            .unwrap();
+        let label = format!("gamma {gamma} dephasing {dephasing}, 1 vs 4 threads");
+        assert_same_records(&four, &one, &label);
     }
 }
 
-// From 15 qubits the kernels split instead of the shots, so one walk carries every
-// shot, those that leave and those that reach the end. One thread keeps the
-// kernels' reductions in a fixed order on both sides.
 #[cfg(feature = "parallel")]
 #[test]
-fn a_wide_shared_prefix_keeps_the_per_shot_records() {
+fn a_wide_shared_prefix_is_deterministic_across_thread_counts() {
     let circuit = damping_ansatz(16, 1);
     let noise = damping_model(&circuit, 0.01, false);
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool1 = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .unwrap();
-    pool.install(|| {
-        let shared = shared_prefix(&circuit, &noise, 24, 42).unwrap();
-        assert_same_records(&shared, &per_shot(&circuit, &noise, 24, 42), "16 qubits");
-    });
+    let pool4 = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let one = pool1
+        .install(|| shared_prefix(&circuit, &noise, 24, 42))
+        .unwrap();
+    let four = pool4
+        .install(|| shared_prefix(&circuit, &noise, 24, 42))
+        .unwrap();
+    assert_same_records(&four, &one, "16 qubits shared prefix 1 vs 4 threads");
 }
 
 fn thermal(gate_time: f64) -> NoiseChannel {
@@ -1952,7 +2003,7 @@ fn one_pass_cold_thermal_matches_host_decided_and_uses_one_sweep() {
 }
 
 #[test]
-fn cold_thermal_shared_prefix_keeps_the_per_shot_records() {
+fn cold_thermal_shared_prefix_matches_density_matrix() {
     let circuit = damping_ansatz(5, 2);
     let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.0);
     for (slot_idx, slot) in noise.after_gate.iter_mut().enumerate() {
@@ -1967,10 +2018,36 @@ fn cold_thermal_shared_prefix_keeps_the_per_shot_records() {
             qubits: smallvec![target],
         });
     }
-    let shared = shared_prefix(&circuit, &noise, 128, 42)
+    let dm = crate::sim::noise::density_matrix_probabilities(
+        &crate::sim::BackendKind::DensityMatrix,
+        &circuit,
+        &noise,
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let shots = 6_000;
+    let shared = shared_prefix(&circuit, &noise, shots, 42)
         .expect("cold thermal relaxation shares its no-jump prefix");
-    let reference = per_shot(&circuit, &noise, 128, 42);
-    assert_same_records(&shared, &reference, "cold thermal shared prefix");
+    let mut counts = vec![0usize; 1 << circuit.num_qubits];
+    for row in &shared.shots {
+        let mut idx = 0usize;
+        for (q, &b) in row.iter().enumerate() {
+            if b {
+                idx |= 1 << q;
+            }
+        }
+        counts[idx] += 1;
+    }
+    for (idx, (&count, &p)) in counts.iter().zip(&dm).enumerate() {
+        let expected = p * shots as f64;
+        let sigma = (shots as f64 * p * (1.0 - p)).sqrt().max(1.0);
+        assert!(
+            (count as f64 - expected).abs() <= 5.5 * sigma,
+            "cold thermal state {idx}: count {count} vs expected {expected:.1}"
+        );
+    }
 }
 
 #[test]
@@ -2133,18 +2210,17 @@ fn empty_quasi_static_weights_lower_to_identity_and_skip_memory() {
     let want = per_shot(&circuit, &baseline, 32, 42);
     assert_same_records(&got, &want, "empty quasi-static matches baseline");
 
-    let mut damped = NoiseModel::with_amplitude_damping(&circuit, 0.05);
+    let damped_base = NoiseModel::with_amplitude_damping(&circuit, 0.05);
+    let mut damped = damped_base.clone();
     damped.after_gate[0].push(NoiseEvent {
         channel: empty_qs,
         qubits: smallvec![0],
     });
     let shared = shared_prefix(&circuit, &damped, 32, 42)
         .expect("empty quasi-static does not block shared prefix");
-    assert_same_records(
-        &shared,
-        &per_shot(&circuit, &damped, 32, 42),
-        "empty quasi-static shared prefix",
-    );
+    let shared_base =
+        shared_prefix(&circuit, &damped_base, 32, 42).expect("baseline damping shares prefix");
+    assert_same_records(&shared, &shared_base, "empty quasi-static shared prefix");
 }
 
 #[test]
@@ -2203,5 +2279,78 @@ fn large_quasi_static_source_ids_compact_and_preserve_correlations() {
         )
         .unwrap();
         assert_same_records(&got, &want, &format!("force_serial={force_serial}"));
+    }
+}
+
+#[test]
+fn auto_pauli_low_bond_20q_routes_to_exact_mps_pauli_groups() {
+    let mut circuit = crate::circuits::hardware_efficient_ansatz(20, 3, 42);
+    circuit.num_classical_bits = 20;
+    circuit.measure_all();
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 1e-3);
+
+    let plan = crate::sim::simulate(&circuit)
+        .noise(&noise)
+        .plan(crate::sim::Query::Shots(16))
+        .unwrap();
+    assert_eq!(plan.backend, crate::sim::ResolvedBackend::Mps);
+    assert_eq!(plan.exactness, crate::sim::PlannedExactness::Exact);
+
+    let result = crate::sim::simulate(&circuit)
+        .noise(&noise)
+        .seed(42)
+        .shots(16)
+        .unwrap();
+    assert_eq!(result.metadata.backend, crate::sim::ResolvedBackend::Mps);
+    assert_eq!(result.shots.len(), 16);
+}
+
+#[test]
+fn mps_pauli_groups_match_density_matrix_marginals() {
+    let mut circuit = crate::circuits::hardware_efficient_ansatz(6, 2, 42);
+    circuit.num_classical_bits = 6;
+    circuit.measure_all();
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.02);
+
+    let exact = crate::sim::simulate(&circuit)
+        .backend(crate::sim::BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .run()
+        .unwrap()
+        .probabilities
+        .unwrap();
+    let mut exact_marginal = [0.0f64; 6];
+    for (basis, p) in exact.iter().enumerate() {
+        for (q, slot) in exact_marginal.iter_mut().enumerate() {
+            if (basis >> q) & 1 == 1 {
+                *slot += p;
+            }
+        }
+    }
+
+    let shots = 4000;
+    let limits = ResolvedLimits::process_default();
+    let groups = PauliGroups::sample(&circuit, &noise, shots, 42).unwrap();
+    let plan = crate::sim::BackendPlan::Mps { max_bond_dim: 16 };
+    let build = |s| plan.build(s, &limits);
+    let run = run_pauli_groups(
+        &groups,
+        &circuit,
+        &noise,
+        42,
+        Some(&build as GroupBackendFactory<'_>),
+        crate::sim::ResolvedBackend::Mps,
+        &limits,
+    )
+    .unwrap();
+    for (q, &p) in exact_marginal.iter().enumerate() {
+        let ones = run.shots.iter().filter(|shot| shot[q]).count();
+        let mean = p * shots as f64;
+        let sigma = (shots as f64 * p * (1.0 - p)).sqrt().max(1.0);
+        assert!(
+            (ones as f64 - mean).abs() <= 5.5 * sigma,
+            "qubit {q}: observed {ones} vs expected {mean:.1} (sigma {sigma:.1})"
+        );
     }
 }

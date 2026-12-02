@@ -1970,18 +1970,20 @@ fn with_leak_record(
 /// shot or group with its kernels serial: on an 8P+16E host, 512 shots split one task per
 /// worker took 17% of the unsplit time at 16 qubits, 78% at 18 and 159% at 20.
 /// Bracketed by `noisy_sampling/trajectory_pauli/non_clifford_{16,18,20}q_512`.
-#[cfg(all(feature = "parallel", not(miri)))]
-const SPLIT_STATEVECTOR_QUBITS: usize = 19;
-#[cfg(all(feature = "parallel", miri))]
-const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
+#[cfg(not(miri))]
+pub(super) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
+#[cfg(miri)]
+pub(super) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
 
 /// Whether trajectory runs of `width` qubits on `route` split across workers: below
-/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, and by
+/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, on MPS trajectories (whose
+/// small bond states run serial inside each worker), and by
 /// [`crate::sim::state_splits_across_workers`] on every other route.
 #[cfg(feature = "parallel")]
 fn trajectories_split(route: crate::sim::ResolvedBackend, width: usize) -> bool {
     match route {
         crate::sim::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
+        crate::sim::ResolvedBackend::Mps => true,
         _ => crate::sim::state_splits_across_workers(route, width),
     }
 }
@@ -2276,7 +2278,8 @@ fn group_records(
 }
 
 /// Evolve one pattern's state on the backend `build` makes from the group's
-/// first member seed, then draw its members' records from `probabilities()`.
+/// first member seed, then draw its members' records via native basis sampling
+/// when supported by MPS or from `probabilities()` otherwise.
 #[allow(clippy::too_many_arguments)]
 fn run_built_group(
     groups: &PauliGroups,
@@ -2287,8 +2290,10 @@ fn run_built_group(
     readout: &[Option<ReadoutError>],
     seed: u64,
     build: GroupBackendFactory<'_>,
+    route: crate::sim::ResolvedBackend,
 ) -> Result<GroupRun> {
-    let mut backend = build(crate::sim::mix_seed(seed, groups.members(group)[0]));
+    let members = groups.members(group);
+    let mut backend = build(crate::sim::mix_seed(seed, members[0]));
     if groups.patterns[group].is_empty() {
         evolve_error_free(backend.as_mut(), circuit, groups.prefix)?;
     } else {
@@ -2304,16 +2309,40 @@ fn run_built_group(
             0,
         )?;
     }
-    let probabilities = backend.probabilities()?;
-    let records = group_records(
-        groups,
-        group,
-        circuit,
-        meas_map,
-        readout,
-        seed,
-        probabilities,
-    );
+    let records = if matches!(route, crate::sim::ResolvedBackend::Mps)
+        && backend.supports_native_sampling()
+    {
+        let samples =
+            backend.sample_basis_states(members.len(), crate::sim::mix_seed(seed, members[0]))?;
+        let has_readout = readout.iter().any(Option::is_some);
+        members
+            .iter()
+            .enumerate()
+            .map(|(k, &shot)| {
+                let mut bits = vec![false; circuit.num_classical_bits];
+                for &(qubit, cbit) in meas_map {
+                    bits[cbit] = samples.bit(k, qubit);
+                }
+                if has_readout {
+                    let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                    let _: f64 = rand::RngExt::random(&mut rng);
+                    apply_readout_errors(&mut bits, readout, &mut rng);
+                }
+                bits
+            })
+            .collect()
+    } else {
+        let probabilities = backend.probabilities()?;
+        group_records(
+            groups,
+            group,
+            circuit,
+            meas_map,
+            readout,
+            seed,
+            probabilities,
+        )
+    };
     Ok((
         group,
         records,
@@ -2350,6 +2379,7 @@ fn run_statevector_chunk(
     let fused_tails =
         checkpointed && circuit.num_qubits >= crate::circuit::fusion::MIN_QUBITS_FOR_FUSION;
     let mut tails: BTreeMap<usize, Circuit> = BTreeMap::new();
+    let mut spans: HashMap<(usize, usize), Circuit> = HashMap::new();
     let mut backend = StatevectorBackend::with_limits(seed, limits);
     let mut at = 0usize;
     let mut ordinal = 0usize;
@@ -2382,7 +2412,7 @@ fn run_statevector_chunk(
             backend.copy_state_from(&checkpoint);
             if fused_tails {
                 let tail = groups.lasts[group] + 1;
-                evolve_pattern(
+                evolve_pattern_fused(
                     &mut backend,
                     groups,
                     group,
@@ -2391,6 +2421,7 @@ fn run_statevector_chunk(
                     start,
                     tail,
                     ordinal,
+                    &mut spans,
                 )?;
                 while let Some(entry) = tails.first_entry() {
                     if *entry.key() > start {
@@ -2415,15 +2446,185 @@ fn run_statevector_chunk(
                 )?;
             }
         }
-        let scale = backend.probability_scale();
-        let weights = backend
-            .state_vector()
-            .iter()
-            .map(|amp| amp.norm_sqr() * scale);
-        let records = group_records(groups, group, circuit, meas_map, readout, seed, weights);
+        let records =
+            group_records_statevector(groups, group, circuit, meas_map, readout, seed, &backend);
         runs.push((group, records, crate::sim::backend_metadata(&backend)));
     }
     Ok(runs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evolve_pattern_fused(
+    backend: &mut StatevectorBackend,
+    groups: &PauliGroups,
+    group: usize,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    from: usize,
+    to: usize,
+    mut ordinal: usize,
+    spans: &mut HashMap<(usize, usize), Circuit>,
+) -> Result<()> {
+    let mut insertions = groups.patterns[group].iter().peekable();
+    let mut idx = from;
+    while idx < to {
+        let span_start = idx;
+        let mut span_ord = ordinal;
+        while idx < to {
+            let ev_len = noise.after_gate[idx].len();
+            let hits = insertions
+                .peek()
+                .is_some_and(|ins| ins.event < span_ord + ev_len);
+            if hits {
+                break;
+            }
+            span_ord += ev_len;
+            idx += 1;
+        }
+        let span_len = idx - span_start;
+        if span_len >= 4 {
+            let fused = spans
+                .entry((span_start, idx))
+                .or_insert_with(|| fused_noiseless(backend, circuit, span_start..idx));
+            backend.apply_instructions(&fused.instructions)?;
+        } else {
+            for inst in &circuit.instructions[span_start..idx] {
+                backend.apply(inst)?;
+            }
+        }
+        ordinal = span_ord;
+        if idx < to {
+            backend.apply(&circuit.instructions[idx])?;
+            for event in &noise.after_gate[idx] {
+                if let Some(insertion) = insertions.next_if(|ins| ins.event == ordinal) {
+                    for (&qubit, &letter) in event.qubits.iter().zip(&insertion.letters) {
+                        apply_pauli_op(backend, qubit, letter)?;
+                    }
+                }
+                ordinal += 1;
+            }
+            idx += 1;
+        }
+    }
+    Ok(())
+}
+
+fn inverse_cdf_statevector(draws: &[(f64, usize)], backend: &StatevectorBackend) -> Vec<usize> {
+    let state = backend.state_vector();
+    let scale = backend.probability_scale();
+    #[cfg(feature = "parallel")]
+    if backend.num_qubits() >= crate::backend::kernel_parallel_qubits() && !draws.is_empty() {
+        let chunk_size = crate::backend::MIN_PAR_ELEMS;
+        let chunk_sums: Vec<f64> = state
+            .par_chunks(chunk_size)
+            .map(|chunk| chunk.iter().map(|a| a.norm_sqr()).sum::<f64>() * scale)
+            .collect();
+        let mut outcomes = vec![0usize; draws.len()];
+        let mut cumulative = 0.0f64;
+        let mut next = 0usize;
+        let mut last_nonzero_chunk = None;
+        for (c_idx, &sum) in chunk_sums.iter().enumerate() {
+            if sum == 0.0 {
+                continue;
+            }
+            last_nonzero_chunk = Some(c_idx);
+            let prev = cumulative;
+            cumulative += sum;
+            let start_next = next;
+            while next < draws.len() && draws[next].0 < cumulative {
+                next += 1;
+            }
+            if next > start_next {
+                let base = c_idx * chunk_size;
+                let mut local_cum = prev;
+                let mut cur = start_next;
+                let mut last_nz = base;
+                for (offset, amp) in state[base..(base + chunk_size).min(state.len())]
+                    .iter()
+                    .enumerate()
+                {
+                    let w = amp.norm_sqr() * scale;
+                    if w == 0.0 {
+                        continue;
+                    }
+                    local_cum += w;
+                    last_nz = base + offset;
+                    while cur < next && draws[cur].0 < local_cum {
+                        outcomes[draws[cur].1] = last_nz;
+                        cur += 1;
+                    }
+                    if cur == next {
+                        break;
+                    }
+                }
+                for &(_, slot) in &draws[cur..next] {
+                    outcomes[slot] = last_nz;
+                }
+            }
+            if next == draws.len() {
+                break;
+            }
+        }
+        if next < draws.len() {
+            let mut last_nz = 0usize;
+            if let Some(c_idx) = last_nonzero_chunk {
+                let base = c_idx * chunk_size;
+                let end = (base + chunk_size).min(state.len());
+                for (offset, amp) in state[base..end].iter().enumerate().rev() {
+                    if amp.norm_sqr() > 0.0 {
+                        last_nz = base + offset;
+                        break;
+                    }
+                }
+            }
+            for &(_, slot) in &draws[next..] {
+                outcomes[slot] = last_nz;
+            }
+        }
+        return outcomes;
+    }
+    inverse_cdf(draws, state.iter().map(|amp| amp.norm_sqr() * scale))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_records_statevector(
+    groups: &PauliGroups,
+    group: usize,
+    circuit: &Circuit,
+    meas_map: &[(usize, usize)],
+    readout: &[Option<ReadoutError>],
+    seed: u64,
+    backend: &StatevectorBackend,
+) -> Vec<Vec<bool>> {
+    let members = groups.members(group);
+    let mut draws: Vec<(f64, usize)> = members
+        .iter()
+        .enumerate()
+        .map(|(k, &shot)| {
+            let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+            (rand::RngExt::random::<f64>(&mut rng), k)
+        })
+        .collect();
+    draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let outcomes = inverse_cdf_statevector(&draws, backend);
+
+    let has_readout = readout.iter().any(Option::is_some);
+    members
+        .iter()
+        .zip(&outcomes)
+        .map(|(&shot, &basis)| {
+            let mut bits = vec![false; circuit.num_classical_bits];
+            for &(qubit, cbit) in meas_map {
+                bits[cbit] = (basis >> qubit) & 1 == 1;
+            }
+            if has_readout {
+                let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                let _: f64 = rand::RngExt::random(&mut rng);
+                apply_readout_errors(&mut bits, readout, &mut rng);
+            }
+            bits
+        })
+        .collect()
 }
 
 /// Initialize `backend` and run the circuit's first `prefix` instructions through
@@ -2586,13 +2787,15 @@ pub(crate) fn run_pauli_groups(
 
     let run = |group: usize| {
         run_built_group(
-            groups, group, circuit, noise, &meas_map, &readout, seed, build,
+            groups, group, circuit, noise, &meas_map, &readout, seed, build, route,
         )
     };
     #[cfg(feature = "parallel")]
     if split {
-        let runs: Result<Vec<GroupRun>> =
-            (0..groups.num_groups()).into_par_iter().map(run).collect();
+        let runs: Result<Vec<GroupRun>> = (0..groups.num_groups())
+            .into_par_iter()
+            .map(|group| crate::backend::with_serial_kernels(|| run(group)))
+            .collect();
         return collect_groups(groups, circuit, route, runs?);
     }
     let runs: Result<Vec<GroupRun>> = (0..groups.num_groups()).map(run).collect();
@@ -3064,9 +3267,17 @@ pub(crate) fn run_shared_prefix(
         return Ok(None);
     }
 
+    let end = events.len();
+    let terminal_only = prepared.events.len() == end
+        && circuit.instructions[len..].iter().all(|inst| {
+            matches!(
+                inst,
+                Instruction::Measure { .. } | Instruction::Barrier { .. }
+            )
+        });
+
     #[cfg(feature = "parallel")]
-    let split =
-        num_shots >= 4 && crate::sim::state_splits_across_workers(route, circuit.num_qubits);
+    let split = num_shots >= 4 && trajectories_split(route, circuit.num_qubits);
     let leaves_on = |shot: usize| {
         let mut rng = noise_rng(crate::sim::mix_seed(seed, shot));
         events.iter().position(|event| event.leaves(&mut rng))
@@ -3099,8 +3310,46 @@ pub(crate) fn run_shared_prefix(
         len,
         events,
     };
-    let end = prefix.events.len();
     let shot_backend = || StatevectorBackend::with_limits(seed, limits);
+    let meas_map = terminal_only.then(|| circuit.measurement_map());
+    let written_ro = terminal_only.then(|| written_readout(circuit, &noise.readout));
+
+    let sample_terminal = |walk: &SharedWalk, shots: &[usize]| -> Vec<ShotRun> {
+        let meas_map = meas_map
+            .as_deref()
+            .expect("meas_map built for terminal_only");
+        let ro = written_ro
+            .as_deref()
+            .expect("readout built for terminal_only");
+        let mut draws: Vec<(f64, usize)> = shots
+            .iter()
+            .enumerate()
+            .map(|(k, &shot)| {
+                let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                (rand::RngExt::random::<f64>(&mut rng), k)
+            })
+            .collect();
+        draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let outcomes = inverse_cdf_statevector(&draws, &walk.state);
+        let meta = crate::sim::backend_metadata(&walk.state);
+        let has_readout = ro.iter().any(Option::is_some);
+        shots
+            .iter()
+            .zip(&outcomes)
+            .map(|(&shot, &basis)| {
+                let mut bits = vec![false; circuit.num_classical_bits];
+                for &(qubit, cbit) in meas_map {
+                    bits[cbit] = (basis >> qubit) & 1 == 1;
+                }
+                if has_readout {
+                    let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                    let _: f64 = rand::RngExt::random(&mut rng);
+                    apply_readout_errors(&mut bits, ro, &mut rng);
+                }
+                (shot, bits, meta.clone())
+            })
+            .collect()
+    };
 
     #[cfg(feature = "parallel")]
     if split {
@@ -3112,15 +3361,36 @@ pub(crate) fn run_shared_prefix(
                 chunks
                     .into_par_iter()
                     .map(|chunk| {
-                        let mut walk = prefix.start()?;
-                        let mut runs = Vec::with_capacity(chunk.len());
-                        let shared =
-                            prefix.run_forks(&mut walk, &mut shot_backend(), chunk, &mut runs)?;
-                        Ok(shared.then_some(runs))
+                        crate::backend::with_serial_kernels(|| {
+                            let mut walk = prefix.start()?;
+                            let mut runs = Vec::with_capacity(chunk.len());
+                            let shared = prefix.run_forks(
+                                &mut walk,
+                                &mut shot_backend(),
+                                chunk,
+                                &mut runs,
+                            )?;
+                            Ok(shared.then_some(runs))
+                        })
                     })
                     .collect::<Result<Vec<_>>>()
             },
-            || prefix.run_terminal_split(&terminal, rayon::current_num_threads()),
+            || -> Result<Option<Vec<ShotRun>>> {
+                if terminal_only {
+                    if terminal.is_empty() {
+                        return Ok(Some(Vec::new()));
+                    }
+                    crate::backend::with_serial_kernels(|| {
+                        let mut walk = prefix.start()?;
+                        if !prefix.advance(&mut walk, end)? {
+                            return Ok(None);
+                        }
+                        Ok(Some(sample_terminal(&walk, &terminal)))
+                    })
+                } else {
+                    prefix.run_terminal_split(&terminal, rayon::current_num_threads())
+                }
+            },
         );
         let mut runs = Vec::with_capacity(num_shots);
         for chunk in forked? {
@@ -3145,8 +3415,12 @@ pub(crate) fn run_shared_prefix(
     if !terminal.is_empty() && !prefix.advance(&mut walk, end)? {
         return Ok(None);
     }
-    for &shot in &terminal {
-        runs.push(prefix.resume(&walk, &mut backend, shot)?);
+    if terminal_only && !terminal.is_empty() {
+        runs.extend(sample_terminal(&walk, &terminal));
+    } else {
+        for &shot in &terminal {
+            runs.push(prefix.resume(&walk, &mut backend, shot)?);
+        }
     }
     fold_replayed(circuit, route, num_shots, runs).map(Some)
 }

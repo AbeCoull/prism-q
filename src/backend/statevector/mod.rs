@@ -590,6 +590,18 @@ impl StatevectorBackend {
         self.num_qubits = source.num_qubits;
         self.pending_norm = source.pending_norm;
         self.classical_bits.clone_from(&source.classical_bits);
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= crate::backend::kernel_parallel_qubits() {
+            if self.state.len() != source.state.len() {
+                self.state
+                    .resize(source.state.len(), Complex64::new(0.0, 0.0));
+            }
+            self.state
+                .par_chunks_mut(MIN_PAR_ELEMS)
+                .zip(source.state.par_chunks(MIN_PAR_ELEMS))
+                .for_each(|(dst, src)| dst.copy_from_slice(src));
+            return;
+        }
         self.state.clone_from(&source.state);
     }
 

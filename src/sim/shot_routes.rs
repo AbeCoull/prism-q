@@ -965,7 +965,8 @@ pub(crate) fn run_shots_with_noise(
     let dense_tensor_network = matches!(plan, BackendPlan::TensorNetwork { .. })
         && crate::backend::tensor_probability_len("tensor network", circuit.num_qubits, limits)
             .is_ok();
-    if (host_statevector || dense_tensor_network)
+    let mps_pauli_groups = matches!(plan, BackendPlan::Mps { .. });
+    if (host_statevector || dense_tensor_network || mps_pauli_groups)
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
         let build = |s| plan.build(s, limits);
@@ -974,7 +975,7 @@ pub(crate) fn run_shots_with_noise(
             circuit,
             noise_model,
             seed,
-            dense_tensor_network.then_some(&build as trajectory::GroupBackendFactory<'_>),
+            (!host_statevector).then_some(&build as trajectory::GroupBackendFactory<'_>),
             plan.resolved(),
             limits,
         )

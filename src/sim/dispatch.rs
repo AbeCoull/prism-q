@@ -142,6 +142,86 @@ pub(super) const MIN_FACTORED_STABILIZER_QUBITS: usize = 6;
 /// No bench row brackets this yet.
 pub(super) const MIN_BLOCK_FOR_FACTORED_STAB: usize = 2;
 
+/// Maximum exact MPS bond dimension for automatic Pauli noise trajectory routing at
+/// widths where host statevector trajectories stop splitting across workers.
+pub(super) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = 16;
+
+/// Exact upper bound on the MPS bond dimension reached by `circuit` (and by any Pauli
+/// trajectory of it, since local Pauli errors never increase Schmidt rank), returning
+/// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
+/// `max_bond`.
+pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {
+    let n = circuit.num_qubits;
+    if n < 2 || max_bond == 0 {
+        return None;
+    }
+    let mut bond = vec![1usize; n - 1];
+    let mut max_seen = 1usize;
+    for instruction in &circuit.instructions {
+        match instruction {
+            Instruction::Gate { gate, targets } => {
+                if matches!(gate, Gate::QftBlock { .. } | Gate::PauliRot(_)) {
+                    return None;
+                }
+                if targets.len() > 2 {
+                    return None;
+                }
+                if targets.len() == 2 {
+                    let lo = targets[0].min(targets[1]);
+                    let hi = targets[0].max(targets[1]);
+                    let rank: usize = match gate {
+                        Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) => 2,
+                        Gate::Swap | Gate::Fused2q(_) | Gate::Unitary(_) => 4,
+                        Gate::Id
+                        | Gate::X
+                        | Gate::Y
+                        | Gate::Z
+                        | Gate::H
+                        | Gate::S
+                        | Gate::Sdg
+                        | Gate::T
+                        | Gate::Tdg
+                        | Gate::SX
+                        | Gate::SXdg
+                        | Gate::Rx(_)
+                        | Gate::Ry(_)
+                        | Gate::Rz(_)
+                        | Gate::P(_)
+                        | Gate::Fused(_) => 1,
+                        Gate::Mcu(_)
+                        | Gate::BatchPhase(_)
+                        | Gate::BatchRzz(_)
+                        | Gate::DiagonalBatch(_)
+                        | Gate::MultiFused(_)
+                        | Gate::Multi2q(_)
+                        | Gate::QftBlock { .. }
+                        | Gate::PauliRot(_)
+                        | Gate::MultiPauliRot(_) => return None,
+                    };
+                    for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
+                        let cut_cap = 1usize
+                            .checked_shl((cut + 1).min(n - cut - 1) as u32)
+                            .unwrap_or(usize::MAX);
+                        let next = b.saturating_mul(rank).min(cut_cap);
+                        if next > max_bond {
+                            return None;
+                        }
+                        *b = next;
+                        max_seen = max_seen.max(next);
+                    }
+                }
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. } => {}
+            Instruction::Conditional { .. } | Instruction::Save { .. } | Instruction::Region(_) => {
+                return None;
+            }
+        }
+    }
+    Some(max_seen)
+}
+
 /// Entry bound under which `Auto` takes the sparse map over the MPS past the
 /// statevector cap. A sparse gate costs about 8 ns per entry and an MPS gate at
 /// bond 2 about 2 us, so on a circuit that barely entangles the two tie near 256.

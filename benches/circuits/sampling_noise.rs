@@ -443,6 +443,30 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         );
     }
 
+    let hea16 = with_terminal_measurements(circuits::hardware_efficient_ansatz(16, 3, SEED));
+    let damp16 = prism_q::NoiseModel::with_amplitude_damping(&hea16, gamma);
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("trajectory_amplitude_damping", "hea_16q_g1e-3_256"),
+        BackendKind::Auto,
+        &hea16,
+        &damp16,
+        256,
+        SEED,
+    );
+
+    let hea20 = with_terminal_measurements(circuits::hardware_efficient_ansatz(20, 3, SEED));
+    let depol20 = prism_q::NoiseModel::uniform_depolarizing(&hea20, gamma);
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("trajectory_pauli", "hea_20q_p1e-3_256"),
+        BackendKind::Auto,
+        &hea20,
+        &depol20,
+        256,
+        SEED,
+    );
+
     group.finish();
 }
 

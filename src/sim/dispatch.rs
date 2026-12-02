@@ -82,7 +82,8 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
         let lo = *targets.iter().min().expect("two or more targets");
         let hi = *targets.iter().max().expect("two or more targets");
         let rank = match gate {
-            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
+            Gate::Cx | Gate::Cz | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
+            Gate::Rzz(theta) => 1.0 + theta.sin().abs(),
             _ => 4.0,
         };
         let block = qubit_block[lo];
@@ -146,6 +147,29 @@ pub(super) const MIN_BLOCK_FOR_FACTORED_STAB: usize = 2;
 /// bond 2 about 2 us, so on a circuit that barely entangles the two tie near 256.
 /// Bracketed by `auto/sparse_support_shots` (`wide_k6/64` against `wide_k12/64`).
 const AUTO_SPARSE_MAX_SUPPORT: usize = 128;
+
+/// MPS work estimate above which `Auto` scales the sparse support probe cap past
+/// [`AUTO_SPARSE_MAX_SUPPORT`], keeping small bond circuits like `wide_k12/64` on MPS
+/// while letting long range sparse walks avoid MPS bond saturation.
+const AUTO_SPARSE_HIGH_MPS_COST: f64 = 5e4;
+
+/// Upper bound on the sparse support probe cap scaled by MPS cost.
+const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = 16_384;
+
+fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {
+    let (mps_cost, _) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);
+    if mps_cost < AUTO_SPARSE_HIGH_MPS_COST {
+        return AUTO_SPARSE_MAX_SUPPORT;
+    }
+    let gates = circuit.instructions.len().max(1) as f64;
+    let scaled = ((mps_cost / gates) * 6.0) as usize;
+    let sparse_cap = 1usize
+        .checked_shl(limits.sparse_qubits.value as u32)
+        .unwrap_or(usize::MAX);
+    scaled
+        .clamp(AUTO_SPARSE_MAX_SUPPORT, AUTO_SPARSE_MAX_SCALED_SUPPORT)
+        .min(sparse_cap)
+}
 
 /// Amplitude updates of `instructions` gates applied to a dense `width`-qubit state,
 /// saturating at `usize::MAX`.
@@ -613,7 +637,8 @@ fn select_auto_backend_choice_with_probe(
             if circuit.is_sparse_friendly() {
                 return (Family::Sparse, None);
             }
-            if let Some(probe) = sparse_support_probe(circuit, AUTO_SPARSE_MAX_SUPPORT, limits) {
+            let sparse_cap = auto_sparse_support_cap(circuit, limits);
+            if let Some(probe) = sparse_support_probe(circuit, sparse_cap, limits) {
                 return (Family::Sparse, Some(probe));
             }
         }

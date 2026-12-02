@@ -481,3 +481,69 @@ fn auto_selects_cpu_statevector_skips_sparse_probe_above_cap() {
     );
     assert_eq!(SPARSE_PROBES.with(|c| c.get()), 0);
 }
+
+#[test]
+fn sparse_support_cap_scales_for_high_mps_cost_and_holds_low_cost_at_mps() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+
+    let mut sparse_walk = Circuit::new(30, 30);
+    for q in 0..10 {
+        sparse_walk.add_gate(Gate::H, &[q]);
+    }
+    for step in 0..10 {
+        sparse_walk.add_gate(Gate::Cx, &[step, 29 - step]);
+        sparse_walk.add_gate(Gate::Rz(0.31 * (step + 1) as f64), &[29 - step]);
+    }
+    sparse_walk.measure_all();
+    assert!(
+        auto_sparse_support_cap(&sparse_walk, &limits) >= 1024,
+        "high MPS cost should widen the sparse support probe cap"
+    );
+    let (family, probe) = select_auto_backend_choice_with_probe(&sparse_walk, false, &limits);
+    assert_eq!(family, Family::Sparse);
+    assert!(probe.is_some());
+
+    let mut wide_k12 = Circuit::new(64, 64);
+    for q in 0..12 {
+        wide_k12.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..63 {
+        wide_k12.add_gate(Gate::Cx, &[q, q + 1]);
+        wide_k12.add_gate(Gate::Rz(0.25), &[q + 1]);
+    }
+    wide_k12.measure_all();
+    assert_eq!(
+        auto_sparse_support_cap(&wide_k12, &limits),
+        AUTO_SPARSE_MAX_SUPPORT
+    );
+    let (family, probe) = select_auto_backend_choice_with_probe(&wide_k12, false, &limits);
+    assert_eq!(family, Family::Mps);
+    assert!(probe.is_none());
+}
+
+#[test]
+fn small_angle_rzz_trotter_keeps_mps_while_rcs_takes_tensor() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+    let angle = 0.2;
+    let mut tfim = Circuit::new(128, 0);
+    for _ in 0..4 {
+        for parity in [0, 1] {
+            for i in (parity..127).step_by(2) {
+                tfim.add_gate(Gate::Rzz(angle), &[i, i + 1]);
+            }
+        }
+        for q in 0..128 {
+            tfim.add_gate(Gate::Rx(angle), &[q]);
+        }
+    }
+    let observables = rcs_fixture_observables(128);
+    assert!(
+        crate::sim::route::decide_tensor_over_mps(&tfim, &observables, &limits).is_none(),
+        "small angle Trotter TFIM stays on MPS"
+    );
+    assert!(
+        crate::sim::route::decide_tensor_over_mps(&rcs_brickwork(128, 4), &observables, &limits)
+            .is_some(),
+        "4-layer random brickwork stays on tensor network"
+    );
+}

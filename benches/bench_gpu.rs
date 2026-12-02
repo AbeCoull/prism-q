@@ -277,9 +277,9 @@ fn bench_gpu_readout(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/readout");
     let fast = is_fast();
-    let probability_sizes: &[usize] = if fast { &[24] } else { &[24, 26, 28] };
+    let probability_sizes: &[usize] = if fast { &[24] } else { &[18, 19, 24, 26, 28] };
     let e2e_sizes: &[usize] = if fast { &[26] } else { &[26, 28] };
-    let export_sizes: &[usize] = if fast { &[24] } else { &[24, 26] };
+    let export_sizes: &[usize] = if fast { &[24] } else { &[17, 18, 24, 26] };
     let h = [Instruction::Gate {
         gate: Gate::H,
         targets: smallvec![0],
@@ -338,7 +338,7 @@ fn bench_gpu_sample(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/sample");
     let fast = is_fast();
-    let counts_sizes: &[usize] = if fast { &[24] } else { &[24, 26, 28] };
+    let counts_sizes: &[usize] = if fast { &[24] } else { &[17, 18, 24, 26, 28] };
     let shots_sizes: &[usize] = if fast { &[24] } else { &[24, 26] };
     let partial_sizes: &[usize] = if fast { &[26] } else { &[26, 28] };
     let kind = gpu_kind(&ctx);

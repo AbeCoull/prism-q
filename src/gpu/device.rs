@@ -578,13 +578,25 @@ fn load_or_compile(
 }
 
 /// SASS for `sm_XY` when this NVRTC can emit it, otherwise PTX for the newest
-/// [`KNOWN_ARCHS`] entry at or below the device.
+/// [`KNOWN_ARCHS`] entry at or below the device that this NVRTC also supports.
 fn compile_kernels(source: &str, capability: (i32, i32)) -> Result<KernelImage> {
-    if nvrtc_sass_archs()?.contains(&(capability.0 * 10 + capability.1)) {
+    let supported = nvrtc_sass_archs()?;
+    if supported.contains(&(capability.0 * 10 + capability.1)) {
         let arch = format!("sm_{}{}", capability.0, capability.1);
         return compile_cubin(source, &arch).map(KernelImage::Cubin);
     }
-    let arch = arch_for_capability(capability).ok_or_else(|| below_floor(capability))?;
+    let arch = ptx_arch_for_capability(capability, &supported).ok_or_else(|| {
+        if arch_for_capability(capability).is_none() {
+            below_floor(capability)
+        } else {
+            let nvrtc =
+                nvrtc_version().map_or_else(|| "unknown".to_string(), |(a, b)| format!("{a}.{b}"));
+            gpu_unusable(format!(
+                "NVRTC (CUDA {nvrtc}) does not support compute capability {}.{}",
+                capability.0, capability.1
+            ))
+        }
+    })?;
     let ptx = super::nvrtc::compile(source, arch, false)
         .map_err(|e| driver_err(&format!("PTX compilation (arch={arch})"), e))?;
     Ok(KernelImage::Ptx(String::from_utf8_lossy(&ptx).into_owned()))
@@ -727,9 +739,8 @@ fn gpu_unusable(reason: String) -> PrismError {
 
 /// Virtual architectures the PTX fallback targets, ascending by capability.
 ///
-/// The ceiling tracks the newest arch the pinned `cudarc` NVRTC binding
-/// (`cuda-12040` in `Cargo.toml`) accepts. Naming a newer one fails compilation
-/// outright on a 12.x toolkit, so raise the pin before extending this table.
+/// Selection intersects this table with `nvrtcGetSupportedArchs` so a 12.4 toolkit
+/// clamps to `compute_90` while CUDA 12.8+ and 13.x toolkits reach Blackwell targets.
 const KNOWN_ARCHS: &[((i32, i32), &str)] = &[
     ((6, 0), "compute_60"),
     ((6, 1), "compute_61"),
@@ -742,19 +753,32 @@ const KNOWN_ARCHS: &[((i32, i32), &str)] = &[
     ((8, 7), "compute_87"),
     ((8, 9), "compute_89"),
     ((9, 0), "compute_90"),
+    ((10, 0), "compute_100"),
+    ((12, 0), "compute_120"),
 ];
 
 /// Newest entry of [`KNOWN_ARCHS`] at or below `capability`, or `None` below
 /// the oldest entry (6.0, the floor for double-precision atomics).
-///
-/// Capabilities past the table clamp down rather than fail: the driver JITs PTX
-/// forward, so an under-targeted module still runs, and the clamped string stays
-/// clear of the pre-Turing range NVRTC 13.x refuses.
 fn arch_for_capability(capability: (i32, i32)) -> Option<&'static str> {
     KNOWN_ARCHS
         .iter()
         .rev()
         .find(|&&(known, _)| known <= capability)
+        .map(|&(_, arch)| arch)
+}
+
+/// Newest entry of [`KNOWN_ARCHS`] at or below `capability` that the loaded NVRTC
+/// also reports in `supported_archs` (encoded as `10 * major + minor`).
+fn ptx_arch_for_capability(
+    capability: (i32, i32),
+    supported_archs: &[i32],
+) -> Option<&'static str> {
+    KNOWN_ARCHS
+        .iter()
+        .rev()
+        .find(|&&(known, _)| {
+            known <= capability && supported_archs.contains(&(known.0 * 10 + known.1))
+        })
         .map(|&(_, arch)| arch)
 }
 

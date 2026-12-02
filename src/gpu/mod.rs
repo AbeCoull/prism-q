@@ -225,13 +225,24 @@ impl GpuContext {
         self.fits_bytes(num_qubits, STATEVECTOR_BYTES_PER_AMPLITUDE)
     }
 
+    /// Free VRAM, synchronizing the stream once if the initial read falls short of
+    /// `needed` so queued asynchronous frees from dropped buffers are reclaimed.
+    fn vram_available_for(&self, needed: usize) -> Result<usize> {
+        let free = self.vram_available()?;
+        if needed <= free {
+            return Ok(free);
+        }
+        let _ = self.synchronize();
+        self.vram_available()
+    }
+
     fn fits_bytes(&self, num_qubits: usize, bytes_per_amplitude: usize) -> Result<bool> {
         let bytes = (1usize << num_qubits)
             .checked_mul(bytes_per_amplitude)
             .ok_or_else(|| crate::error::PrismError::InvalidParameter {
                 message: format!("num_qubits={num_qubits} overflows usize"),
             })?;
-        Ok(bytes <= self.vram_available()?)
+        Ok(bytes <= self.vram_available_for(bytes)?)
     }
 
     /// Fail with a [`ResourceKind::DeviceBytes`](crate::error::ResourceKind::DeviceBytes)
@@ -247,7 +258,7 @@ impl GpuContext {
         let Some(needed) = needed else {
             return Ok(());
         };
-        let Ok(free) = self.vram_available() else {
+        let Ok(free) = self.vram_available_for(needed) else {
             return Ok(());
         };
         if needed > free {
@@ -281,7 +292,7 @@ impl GpuContext {
             .and_then(|w| w.checked_mul(8))
             .and_then(|b| b.checked_add(total_rows.unwrap_or(usize::MAX)));
         match bytes {
-            Some(bytes) => Ok(bytes <= self.vram_available()?),
+            Some(bytes) => Ok(bytes <= self.vram_available_for(bytes)?),
             None => Ok(false),
         }
     }

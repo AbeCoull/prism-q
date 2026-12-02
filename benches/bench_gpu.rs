@@ -501,12 +501,56 @@ fn bench_noisy_kraus_groups(c: &mut Criterion) {
     bench_noisy_shots(
         &mut group,
         BenchmarkId::from_parameter(n),
-        kind,
+        kind.clone(),
         &circuit,
         &noise,
         NOISY_SHOTS,
         42,
     );
+    group.finish();
+
+    let mut group = c.benchmark_group("gpu/noisy_shots");
+    configure_group(&mut group);
+    let shot_sizes: &[usize] = if is_fast() { &[18] } else { &[18, 20] };
+    for &n in shot_sizes {
+        let circuit = with_terminal_measurements(circuits::random_circuit(n, 10, SEED));
+        let noise = NoiseModel::uniform_depolarizing(&circuit, 0.002);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new("depolarizing", n),
+            kind.clone(),
+            &circuit,
+            &noise,
+            32,
+            42,
+        );
+
+        let hea = with_terminal_measurements(circuits::hardware_efficient_ansatz(n, 5, SEED));
+        let after_gate = hea
+            .instructions
+            .iter()
+            .map(|instr| match instr {
+                Instruction::Gate { targets, .. } if targets.len() >= 2 => vec![NoiseEvent {
+                    channel: NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+                    qubits: std::iter::once(targets[1]).collect(),
+                }],
+                _ => Vec::new(),
+            })
+            .collect();
+        let damp_noise = NoiseModel {
+            after_gate,
+            readout: vec![None; hea.num_classical_bits],
+        };
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new("damping", n),
+            kind.clone(),
+            &hea,
+            &damp_noise,
+            4,
+            42,
+        );
+    }
     group.finish();
 }
 
@@ -1026,6 +1070,20 @@ fn bench_gpu_dm_groups(c: &mut Criterion) {
         dm_kind.clone(),
         SEED,
         |n| circuits::qaoa_circuit(n, 6, SEED),
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu_dm/hea_l5"),
+        &[10, 12],
+        dm_kind.clone(),
+        SEED,
+        |n| circuits::hardware_efficient_ansatz(n, 5, SEED),
+    );
+    bench_run_sweep(
+        c.benchmark_group("gpu_dm/random_d10"),
+        &[10, 12],
+        dm_kind.clone(),
+        SEED,
+        |n| circuits::random_circuit(n, 10, SEED),
     );
 
     let mut group = c.benchmark_group("gpu_dm/gradient");

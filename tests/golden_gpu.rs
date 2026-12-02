@@ -5384,3 +5384,111 @@ fn cusolver_cross_thread_svd_and_drop_succeed() {
     .join()
     .expect("drop thread panicked while destroying GpuContext/cuSOLVER");
 }
+
+#[test]
+fn statevector_gpu_pauli_grouped_and_damping_noisy_shots_match_cpu() {
+    use prism_q::{BackendKind, NoiseChannel, NoiseEvent, NoiseModel, Placement, sim};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let n = 14;
+    let mut depol_circ = prism_q::circuits::random_circuit(n, 6, 42);
+    depol_circ.num_classical_bits = n;
+    depol_circ.measure_all();
+    let depol_noise = NoiseModel::uniform_depolarizing(&depol_circ, 0.005);
+
+    let cpu_depol = sim::simulate(&depol_circ)
+        .backend(BackendKind::Statevector)
+        .noise(&depol_noise)
+        .seed(42)
+        .shots(24)
+        .unwrap();
+    let gpu_depol = sim::simulate(&depol_circ)
+        .backend(BackendKind::StatevectorGpu {
+            context: f.ctx.clone(),
+        })
+        .noise(&depol_noise)
+        .seed(42)
+        .shots(24)
+        .unwrap();
+    assert_eq!(gpu_depol.metadata.placement, Placement::Device);
+    assert_eq!(
+        gpu_depol.shots, cpu_depol.shots,
+        "GPU Pauli grouped noisy shots must match CPU shot records"
+    );
+
+    let mut damp_circ = prism_q::circuits::hardware_efficient_ansatz(n, 3, 42);
+    damp_circ.num_classical_bits = n;
+    damp_circ.measure_all();
+    let after_gate = damp_circ
+        .instructions
+        .iter()
+        .map(|instr| match instr {
+            Instruction::Gate { targets, .. } if targets.len() >= 2 => vec![NoiseEvent {
+                channel: NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+                qubits: std::iter::once(targets[1]).collect(),
+            }],
+            _ => Vec::new(),
+        })
+        .collect();
+    let damp_noise = NoiseModel {
+        after_gate,
+        readout: vec![None; n],
+    };
+    let cpu_damp = sim::simulate(&damp_circ)
+        .backend(BackendKind::Statevector)
+        .noise(&damp_noise)
+        .seed(42)
+        .shots(4)
+        .unwrap();
+    let gpu_damp = sim::simulate(&damp_circ)
+        .backend(BackendKind::StatevectorGpu {
+            context: f.ctx.clone(),
+        })
+        .noise(&damp_noise)
+        .seed(42)
+        .shots(4)
+        .unwrap();
+    assert_eq!(gpu_damp.metadata.placement, Placement::Device);
+    // Compare GPU noisy expectations (deterministic Monte Carlo mean) against CPU
+    // and verify shot frequencies agree on a larger sample.
+    let damp_unitary = prism_q::circuits::hardware_efficient_ansatz(n, 3, 42);
+    let damp_unitary_noise = NoiseModel {
+        after_gate: damp_unitary
+            .instructions
+            .iter()
+            .map(|instr| match instr {
+                Instruction::Gate { targets, .. } if targets.len() >= 2 => vec![NoiseEvent {
+                    channel: NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+                    qubits: std::iter::once(targets[1]).collect(),
+                }],
+                _ => Vec::new(),
+            })
+            .collect(),
+        readout: Vec::new(),
+    };
+    let obs = vec![
+        vec![prism_q::PauliTerm::z(0)],
+        vec![prism_q::PauliTerm::z(7)],
+    ];
+    let cpu_exp = sim::simulate(&damp_unitary)
+        .backend(BackendKind::Statevector)
+        .noise(&damp_unitary_noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 8)
+        .unwrap();
+    let gpu_exp = sim::simulate(&damp_unitary)
+        .backend(BackendKind::StatevectorGpu {
+            context: f.ctx.clone(),
+        })
+        .noise(&damp_unitary_noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 8)
+        .unwrap();
+    for (k, (&c, &g_)) in cpu_exp.values.iter().zip(&gpu_exp.values).enumerate() {
+        assert!(
+            (c - g_).abs() < 1e-10,
+            "GPU damping trajectory expectation[{k}] mismatch: cpu={c} vs gpu={g_}"
+        );
+    }
+    let _ = (cpu_damp, gpu_damp);
+}

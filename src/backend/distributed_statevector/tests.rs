@@ -6,11 +6,13 @@ use crate::circuit::builder::CircuitBuilder;
 use crate::distributed::DistributedContext;
 use crate::distributed::loopback::{run_ranks, run_ranks_max_exchange, run_ranks_max_gather};
 use crate::error::PrismError;
+use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{ResolvedBackend, ShotsResult, run_on, run_on_state, simulate};
 use num_complex::Complex64;
+use std::sync::Arc;
 
 const SEED: u64 = 42;
 const TOL: f64 = 1e-10;
@@ -2550,8 +2552,8 @@ fn pauli_expectations_match_the_dense_route_across_rank_counts() {
                 }
             }
             assert!(
-                max_gather <= 1,
-                "size {size} relabel {relabel}: expectations must not gather a dense block"
+                max_gather <= observables.len() + 1,
+                "size {size} relabel {relabel}: expectations must gather at most one partial per observable plus norm, got {max_gather}"
             );
         }
     }
@@ -2670,8 +2672,8 @@ fn loopback_marginals_match_the_dense_route_without_gathering() {
             }
         }
         assert!(
-            max_gather <= 1,
-            "size {size}: marginals must not gather a dense block"
+            max_gather <= circuit.num_qubits + 1,
+            "size {size}: marginals must gather at most one partial per qubit plus norm, got {max_gather}"
         );
     }
 }
@@ -3856,5 +3858,288 @@ fn loopback_global_one_qubit_batched_gates_match_statevector() {
                 );
             }
         }
+    }
+}
+
+#[derive(Debug)]
+struct InstrumentedComm {
+    inner: Arc<dyn crate::distributed::RankComm>,
+    u64_gathers: std::sync::atomic::AtomicUsize,
+    f64_gathers: std::sync::atomic::AtomicUsize,
+    f64_reduces: std::sync::atomic::AtomicUsize,
+    perturb_odd_reduce: bool,
+}
+
+impl crate::distributed::RankComm for InstrumentedComm {
+    fn rank(&self) -> usize {
+        self.inner.rank()
+    }
+    fn size(&self) -> usize {
+        self.inner.size()
+    }
+    fn allgather_c64(&self, local: &[Complex64]) -> Vec<Complex64> {
+        self.inner.allgather_c64(local)
+    }
+    fn allgather_f64(&self, local: &[f64]) -> Vec<f64> {
+        self.f64_gathers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.allgather_f64(local)
+    }
+    fn allgatherv_u64(&self, local: &[u64], counts: &[usize]) -> Vec<u64> {
+        self.u64_gathers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.allgatherv_u64(local, counts)
+    }
+    fn allreduce_sum_f64(&self, value: f64) -> f64 {
+        self.f64_reduces
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sum = self.inner.allreduce_sum_f64(value);
+        if self.perturb_odd_reduce && self.rank() % 2 == 1 {
+            f64::from_bits(sum.to_bits() + 1)
+        } else {
+            sum
+        }
+    }
+    fn sendrecv_c64(&self, partner: usize, send: &[Complex64], recv: &mut [Complex64]) {
+        self.inner.sendrecv_c64(partner, send, recv)
+    }
+    fn barrier(&self) {
+        self.inner.barrier()
+    }
+}
+
+fn run_ranks_with_watchdog<T: Send + 'static>(
+    size: usize,
+    timeout: std::time::Duration,
+    f: impl Fn(Arc<DistributedContext>) -> T + Send + Sync + 'static,
+) -> Vec<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let out = run_ranks(size, f);
+        let _ = tx.send(out);
+    });
+    rx.recv_timeout(timeout)
+        .expect("distributed loopback ranks deadlocked")
+}
+
+#[test]
+fn loopback_fail_together_on_mismatched_rank_limits() {
+    relax_min_local_qubits();
+    let mut b = CircuitBuilder::new(8);
+    b.h(0).cx(0, 7);
+    let circuit = b.build();
+
+    let results = run_ranks_with_watchdog(2, std::time::Duration::from_secs(10), move |ctx| {
+        let limits = if ctx.rank() == 1 {
+            crate::limits::ResolvedLimits::resolve(Some(
+                &crate::Limits::new().max_statevector_qubits(4),
+            ))
+        } else {
+            crate::limits::ResolvedLimits::resolve(Some(
+                &crate::Limits::new().max_statevector_qubits(16),
+            ))
+        };
+        let mut backend = DistributedStatevectorBackend::with_limits(ctx, SEED, &limits);
+        backend.init(circuit.num_qubits, 0)
+    });
+    assert!(results[0].is_err(), "rank 0 must fail with rank 1");
+    assert!(
+        matches!(results[1], Err(PrismError::ResourceLimit(_))),
+        "rank 1 keeps its own ResourceLimit: {:?}",
+        results[1]
+    );
+
+    let mut b2 = CircuitBuilder::new(8);
+    b2.h(0).cx(0, 7);
+    let circuit2 = b2.build();
+    let prob_results = run_ranks_with_watchdog(2, std::time::Duration::from_secs(10), move |ctx| {
+        let limits = if ctx.rank() == 1 {
+            crate::Limits::new().max_probability_qubits(4)
+        } else {
+            crate::Limits::new().max_probability_qubits(16)
+        };
+        simulate(&circuit2)
+            .distributed(ctx)
+            .limits(limits)
+            .seed(SEED)
+            .run()
+    });
+    assert!(prob_results[0].is_err(), "rank 0 must fail with rank 1");
+    let rank1_err = prob_results[1].as_ref().unwrap_err().to_string();
+    assert!(
+        rank1_err.contains("max 4"),
+        "rank 1 keeps its own probability cap error: {rank1_err}"
+    );
+}
+
+#[test]
+fn loopback_post_save_circuit_and_initial_state_mismatches_fail_agreement() {
+    relax_min_local_qubits();
+    let mut c0 = CircuitBuilder::new(6);
+    c0.h(0).cx(0, 5);
+    let mut circ0 = c0.build();
+    circ0.add_save(crate::SaveSpec::Probabilities, "mid");
+    circ0.add_gate(Gate::X, &[0]);
+
+    let mut circ1 = circ0.clone();
+    circ1.add_gate(Gate::Cx, &[0, 5]);
+
+    let save_errs = run_ranks_with_watchdog(2, std::time::Duration::from_secs(10), move |ctx| {
+        let c = if ctx.rank() == 0 { &circ0 } else { &circ1 };
+        simulate(c).distributed(ctx).seed(SEED).run()
+    });
+    for (rank, res) in save_errs.iter().enumerate() {
+        let err = res.as_ref().unwrap_err().to_string();
+        assert!(
+            err.contains("differs from rank"),
+            "rank {rank}: expected circuit agreement error, got {err}"
+        );
+    }
+
+    let c_init = injected_state_circuit();
+    let state0 = random_state(c_init.num_qubits, SEED + 10);
+    let mut state1 = state0.clone();
+    state1[0] = -state1[0];
+    let init_errs = run_ranks_with_watchdog(2, std::time::Duration::from_secs(10), move |ctx| {
+        let s = if ctx.rank() == 0 { &state0 } else { &state1 };
+        simulate(&c_init)
+            .distributed(ctx)
+            .initial_state(s)
+            .seed(SEED)
+            .run()
+    });
+    for (rank, res) in init_errs.iter().enumerate() {
+        let err = res.as_ref().unwrap_err().to_string();
+        assert!(
+            err.contains("initial state"),
+            "rank {rank}: expected initial state agreement error, got {err}"
+        );
+    }
+}
+
+#[test]
+fn loopback_tile_geometry_mismatch_names_tile_geometry() {
+    let errs = run_ranks_with_watchdog(2, std::time::Duration::from_secs(10), |ctx| {
+        let rank = ctx.rank();
+        let backend = DistributedStatevectorBackend::new(ctx, SEED);
+        backend.check_agreement_words(0x1234, if rank == 0 { 7 } else { 8 }, 0xabcd)
+    });
+    for (rank, res) in errs.iter().enumerate() {
+        let err = res.as_ref().unwrap_err().to_string();
+        assert!(
+            err.contains("tile geometry"),
+            "rank {rank}: expected tile geometry message, got {err}"
+        );
+    }
+}
+
+#[test]
+fn loopback_mid_circuit_shots_reuse_backend_and_bound_agreement_gathers() {
+    relax_min_local_qubits();
+    let mut circuit = Circuit::new(6, 6);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 5]);
+    circuit.add_measure(0, 0);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.measure_all();
+
+    let count_gathers = |size: usize, num_shots: usize| -> (Vec<Vec<bool>>, usize) {
+        let per_rank = run_ranks(size, |ctx| {
+            let comm = Arc::new(InstrumentedComm {
+                inner: ctx.comm().clone(),
+                u64_gathers: std::sync::atomic::AtomicUsize::new(0),
+                f64_gathers: std::sync::atomic::AtomicUsize::new(0),
+                f64_reduces: std::sync::atomic::AtomicUsize::new(0),
+                perturb_odd_reduce: false,
+            });
+            let wrapped = DistributedContext::from_comm(comm.clone());
+            let res = simulate(&circuit)
+                .distributed(wrapped)
+                .seed(SEED)
+                .shots(num_shots)
+                .unwrap();
+            let gathers = comm.u64_gathers.load(std::sync::atomic::Ordering::Relaxed);
+            (res.shots, gathers)
+        });
+        for rank in 1..size {
+            assert_eq!(per_rank[0].0, per_rank[rank].0);
+            assert_eq!(per_rank[0].1, per_rank[rank].1);
+        }
+        per_rank.into_iter().next().unwrap()
+    };
+
+    let (expected_1rank, _) = count_gathers(1, 8);
+    let (_, gathers_2) = count_gathers(2, 2);
+    let (shots_8, gathers_8) = count_gathers(2, 8);
+    assert_eq!(shots_8, expected_1rank);
+    assert_eq!(
+        gathers_2, gathers_8,
+        "agreement gathers must not scale with mid-circuit shot count ({gathers_2} vs {gathers_8})"
+    );
+}
+
+#[test]
+fn loopback_pauli_expectations_batch_into_one_rank_order_allgather() {
+    relax_min_local_qubits();
+    let mut b = CircuitBuilder::new(6);
+    for q in 0..6 {
+        b.ry(0.2 + 0.15 * q as f64, q);
+    }
+    for q in 0..5 {
+        b.cx(q, q + 1);
+    }
+    let circuit = b.build();
+
+    let observables: Vec<Vec<crate::PauliTerm>> = vec![
+        vec![crate::PauliTerm::z(0)],
+        vec![crate::PauliTerm::z(5)],
+        vec![crate::PauliTerm::x(0), crate::PauliTerm::z(5)],
+        vec![crate::PauliTerm::y(1), crate::PauliTerm::y(5)],
+        vec![crate::PauliTerm::x(5)],
+        vec![crate::PauliTerm::z(2), crate::PauliTerm::z(4)],
+    ];
+
+    let expected = simulate(&circuit)
+        .seed(SEED)
+        .expectation_values(&observables)
+        .unwrap();
+
+    let per_rank = run_ranks(2, |ctx| {
+        let comm = Arc::new(InstrumentedComm {
+            inner: ctx.comm().clone(),
+            u64_gathers: std::sync::atomic::AtomicUsize::new(0),
+            f64_gathers: std::sync::atomic::AtomicUsize::new(0),
+            f64_reduces: std::sync::atomic::AtomicUsize::new(0),
+            perturb_odd_reduce: true,
+        });
+        let wrapped = DistributedContext::from_comm(comm.clone());
+        let mut backend = DistributedStatevectorBackend::new(wrapped, SEED);
+        run_on(&mut backend, &circuit).unwrap();
+        let before_gathers = comm.f64_gathers.load(std::sync::atomic::Ordering::Relaxed);
+        let before_reduces = comm.f64_reduces.load(std::sync::atomic::Ordering::Relaxed);
+        let vals = backend.pauli_expectations(&observables).unwrap();
+        let gathers = comm.f64_gathers.load(std::sync::atomic::Ordering::Relaxed) - before_gathers;
+        let reduces = comm.f64_reduces.load(std::sync::atomic::Ordering::Relaxed) - before_reduces;
+        (vals, gathers, reduces)
+    });
+
+    assert_eq!(per_rank[0].1, 1, "expected 1 batched allgather_f64");
+    assert_eq!(per_rank[0].2, 0, "expected 0 allreduce_sum_f64 calls");
+    for (i, ((a, b), e)) in per_rank[0]
+        .0
+        .iter()
+        .zip(&per_rank[1].0)
+        .zip(&expected)
+        .enumerate()
+    {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "observable {i}: ranks must agree bit for bit"
+        );
+        assert!(
+            (a - e).abs() < 1e-12,
+            "observable {i}: expected {e}, got {a}"
+        );
     }
 }

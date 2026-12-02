@@ -1299,13 +1299,13 @@ fn parity_ancilla_shots_identical_across_thread_counts() {
 
 // Interleaved independent blocks give a non-identity `natural_to_global` permutation,
 // hitting the parallel scatter in `sim::decomposed::combine_block_probabilities` at
-// both native (14 qubits) and miri (6 qubits) thresholds.
+// both native (14 qubits) and miri (8 qubits, `MIN_DECOMPOSITION_QUBITS`) thresholds.
 #[test]
 fn decomposed_permuted_probabilities_identical_across_thread_counts() {
     #[cfg(not(miri))]
     const N: usize = 14;
     #[cfg(miri)]
-    const N: usize = 6;
+    const N: usize = 8;
 
     let mut circuit = Circuit::new(N, 0);
     for q in 0..N {

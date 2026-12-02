@@ -507,6 +507,31 @@ fn bench_density_matrix_noisy_channels(c: &mut Criterion) {
         });
     }
 
+    let hea8 = circuits::hardware_efficient_ansatz(8, 3, SEED);
+    let hea8_noise = prism_q::NoiseBuilder::new()
+        .after_gates(
+            prism_q::GateFilter::all(),
+            prism_q::NoiseChannel::Depolarizing { p: 1e-3 },
+        )
+        .after_gates_joint(
+            prism_q::GateFilter::all().named("cx"),
+            prism_q::NoiseChannel::TwoQubitDepolarizing { p: 1e-2 },
+        )
+        .build(&hea8)
+        .unwrap();
+    group.bench_function(BenchmarkId::new("noisy_hea_depol", 8), |b| {
+        b.iter(|| {
+            black_box(
+                prism_q::simulate(&hea8)
+                    .backend(BackendKind::DensityMatrix)
+                    .noise(&hea8_noise)
+                    .seed(SEED)
+                    .run()
+                    .unwrap(),
+            );
+        });
+    });
+
     group.finish();
 }
 

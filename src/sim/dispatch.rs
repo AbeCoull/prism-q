@@ -82,7 +82,8 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
         let lo = *targets.iter().min().expect("two or more targets");
         let hi = *targets.iter().max().expect("two or more targets");
         let rank = match gate {
-            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
+            Gate::Cx | Gate::Cz | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
+            Gate::Rzz(theta) => 1.0 + theta.sin().abs(),
             _ => 4.0,
         };
         let block = qubit_block[lo];
@@ -141,11 +142,114 @@ pub(super) const MIN_FACTORED_STABILIZER_QUBITS: usize = 6;
 /// No bench row brackets this yet.
 pub(super) const MIN_BLOCK_FOR_FACTORED_STAB: usize = 2;
 
+/// Maximum exact MPS bond dimension for automatic Pauli noise trajectory routing at
+/// widths where host statevector trajectories stop splitting across workers.
+pub(super) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = 16;
+
+/// Exact upper bound on the MPS bond dimension reached by `circuit` (and by any Pauli
+/// trajectory of it, since local Pauli errors never increase Schmidt rank), returning
+/// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
+/// `max_bond`.
+pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {
+    let n = circuit.num_qubits;
+    if n < 2 || max_bond == 0 {
+        return None;
+    }
+    let mut bond = vec![1usize; n - 1];
+    let mut max_seen = 1usize;
+    for instruction in &circuit.instructions {
+        match instruction {
+            Instruction::Gate { gate, targets } => {
+                if matches!(gate, Gate::QftBlock { .. } | Gate::PauliRot(_)) {
+                    return None;
+                }
+                if targets.len() > 2 {
+                    return None;
+                }
+                if targets.len() == 2 {
+                    let lo = targets[0].min(targets[1]);
+                    let hi = targets[0].max(targets[1]);
+                    let rank: usize = match gate {
+                        Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) => 2,
+                        Gate::Swap | Gate::Fused2q(_) | Gate::Unitary(_) => 4,
+                        Gate::Id
+                        | Gate::X
+                        | Gate::Y
+                        | Gate::Z
+                        | Gate::H
+                        | Gate::S
+                        | Gate::Sdg
+                        | Gate::T
+                        | Gate::Tdg
+                        | Gate::SX
+                        | Gate::SXdg
+                        | Gate::Rx(_)
+                        | Gate::Ry(_)
+                        | Gate::Rz(_)
+                        | Gate::P(_)
+                        | Gate::Fused(_) => 1,
+                        Gate::Mcu(_)
+                        | Gate::BatchPhase(_)
+                        | Gate::BatchRzz(_)
+                        | Gate::DiagonalBatch(_)
+                        | Gate::MultiFused(_)
+                        | Gate::Multi2q(_)
+                        | Gate::QftBlock { .. }
+                        | Gate::PauliRot(_)
+                        | Gate::MultiPauliRot(_) => return None,
+                    };
+                    for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
+                        let cut_cap = 1usize
+                            .checked_shl((cut + 1).min(n - cut - 1) as u32)
+                            .unwrap_or(usize::MAX);
+                        let next = b.saturating_mul(rank).min(cut_cap);
+                        if next > max_bond {
+                            return None;
+                        }
+                        *b = next;
+                        max_seen = max_seen.max(next);
+                    }
+                }
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. } => {}
+            Instruction::Conditional { .. } | Instruction::Save { .. } | Instruction::Region(_) => {
+                return None;
+            }
+        }
+    }
+    Some(max_seen)
+}
+
 /// Entry bound under which `Auto` takes the sparse map over the MPS past the
 /// statevector cap. A sparse gate costs about 8 ns per entry and an MPS gate at
 /// bond 2 about 2 us, so on a circuit that barely entangles the two tie near 256.
 /// Bracketed by `auto/sparse_support_shots` (`wide_k6/64` against `wide_k12/64`).
 const AUTO_SPARSE_MAX_SUPPORT: usize = 128;
+
+/// MPS work estimate above which `Auto` scales the sparse support probe cap past
+/// [`AUTO_SPARSE_MAX_SUPPORT`], keeping small bond circuits like `wide_k12/64` on MPS
+/// while letting long range sparse walks avoid MPS bond saturation.
+const AUTO_SPARSE_HIGH_MPS_COST: f64 = 5e4;
+
+/// Upper bound on the sparse support probe cap scaled by MPS cost.
+const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = 16_384;
+
+fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {
+    let (mps_cost, _) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);
+    if mps_cost < AUTO_SPARSE_HIGH_MPS_COST {
+        return AUTO_SPARSE_MAX_SUPPORT;
+    }
+    let gates = circuit.instructions.len().max(1) as f64;
+    let scaled = ((mps_cost / gates) * 6.0) as usize;
+    let sparse_cap = 1usize
+        .checked_shl(limits.sparse_qubits.value as u32)
+        .unwrap_or(usize::MAX);
+    scaled
+        .clamp(AUTO_SPARSE_MAX_SUPPORT, AUTO_SPARSE_MAX_SCALED_SUPPORT)
+        .min(sparse_cap)
+}
 
 /// Amplitude updates of `instructions` gates applied to a dense `width`-qubit state,
 /// saturating at `usize::MAX`.
@@ -613,7 +717,8 @@ fn select_auto_backend_choice_with_probe(
             if circuit.is_sparse_friendly() {
                 return (Family::Sparse, None);
             }
-            if let Some(probe) = sparse_support_probe(circuit, AUTO_SPARSE_MAX_SUPPORT, limits) {
+            let sparse_cap = auto_sparse_support_cap(circuit, limits);
+            if let Some(probe) = sparse_support_probe(circuit, sparse_cap, limits) {
                 return (Family::Sparse, Some(probe));
             }
         }

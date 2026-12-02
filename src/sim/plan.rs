@@ -1216,7 +1216,7 @@ fn execution_plan(
 
 fn backend_plan(
     backend: &BackendPlan,
-    _kind: &BackendKind,
+    kind: &BackendKind,
     circuit: &Circuit,
     limits: &ResolvedLimits,
     rule: RouteRule,
@@ -1226,9 +1226,15 @@ fn backend_plan(
         p.placement = Placement::Device;
     }
     match backend {
-        BackendPlan::Mps { .. } if !circuit.is_sparse_friendly() => {
-            p.exactness = PlannedExactness::Approximate {
-                bound_reported: true,
+        BackendPlan::Mps { max_bond_dim } if !circuit.is_sparse_friendly() => {
+            let exact_auto = kind.is_auto()
+                && circuit.num_qubits <= limits.statevector_qubits.value
+                && dispatch::exact_mps_bond_bound(circuit, *max_bond_dim)
+                    .is_some_and(|b| b <= *max_bond_dim);
+            if !exact_auto {
+                p.exactness = PlannedExactness::Approximate {
+                    bound_reported: true,
+                };
             }
         }
         BackendPlan::Mpo { .. } if !circuit.is_sparse_friendly() => {

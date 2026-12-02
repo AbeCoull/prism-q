@@ -20,8 +20,9 @@ pub(crate) fn performance_cores() -> Option<PerformanceCores> {
 }
 
 /// Whether a run of `route` over `width` qubits should take the narrow pool: MPS runs,
-/// whose faer kernels split evenly and wait at a barrier for the slowest worker, and
-/// statevector runs from the parallel threshold to [`MAX_NARROW_STATEVECTOR_QUBITS`].
+/// whose faer kernels split evenly and wait at a barrier for the slowest worker,
+/// statevector runs from the parallel threshold to [`MAX_NARROW_STATEVECTOR_QUBITS`], and
+/// density matrix runs whose doubled width sits in the same band.
 pub(crate) fn route_wants_narrow_pool(route: crate::sim::ResolvedBackend, width: usize) -> bool {
     use crate::sim::ResolvedBackend;
     match route {
@@ -29,6 +30,9 @@ pub(crate) fn route_wants_narrow_pool(route: crate::sim::ResolvedBackend, width:
         ResolvedBackend::Statevector => {
             (super::PARALLEL_THRESHOLD_QUBITS..=MAX_NARROW_STATEVECTOR_QUBITS).contains(&width)
         }
+        ResolvedBackend::DensityMatrix => (super::PARALLEL_THRESHOLD_QUBITS
+            ..=MAX_NARROW_STATEVECTOR_QUBITS)
+            .contains(&(2 * width)),
         _ => false,
     }
 }

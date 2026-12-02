@@ -1046,7 +1046,20 @@ fn trajectory_plan(
     let plan = if kind.is_auto() && !noise_model.has_only_pauli_channels() {
         general_noise_plan(kind, circuit, noise_model, limits)
     } else {
-        resolve_backend(kind, circuit, false, limits)
+        let mut plan = resolve_backend(kind, circuit, false, limits);
+        if kind.is_auto()
+            && noise_model.has_only_pauli_channels()
+            && matches!(plan, BackendPlan::Statevector { .. })
+            && !plan.is_gpu()
+            && circuit.num_qubits >= super::trajectory::SPLIT_STATEVECTOR_QUBITS
+            && let Some(max_bond_dim) = dispatch::exact_mps_bond_bound(
+                circuit,
+                dispatch::AUTO_NOISY_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
+            )
+        {
+            plan = BackendPlan::Mps { max_bond_dim };
+        }
+        plan
     };
     validate_trajectory_plan(plan, kind, circuit, noise_model, limits)
 }

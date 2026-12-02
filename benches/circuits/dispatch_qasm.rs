@@ -300,6 +300,25 @@ fn bench_auto_expectation_above_cap(c: &mut Criterion) {
             rcs_brickwork_circuit(32, 4, SEED),
             z_and_adjacent_zz(32),
         ),
+        (
+            "tfim_s4/128",
+            {
+                let angle = 0.2;
+                let mut c = Circuit::new(128, 0);
+                for _ in 0..4 {
+                    for parity in [0, 1] {
+                        for i in (parity..127).step_by(2) {
+                            c.add_gate(Gate::Rzz(angle), &[i, i + 1]);
+                        }
+                    }
+                    for q in 0..128 {
+                        c.add_gate(Gate::Rx(angle), &[q]);
+                    }
+                }
+                c
+            },
+            z_and_adjacent_zz(128),
+        ),
     ];
     for (name, circuit, observables) in rows {
         group.bench_with_input(BenchmarkId::from_parameter(name), &circuit, |b, circ| {
@@ -608,6 +627,39 @@ fn wide_support_circuit(n: usize, k: usize) -> Circuit {
     c
 }
 
+fn long_range_sparse_walk_circuit(n: usize, k: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let seeds: Vec<usize> = (0..k).map(|i| i * n / k).collect();
+    for (idx, &s) in seeds.iter().enumerate() {
+        c.add_gate(Gate::Ry(0.3 + 0.13 * idx as f64), &[s]);
+        c.add_gate(Gate::Rz(0.5 + 0.17 * idx as f64), &[s]);
+    }
+    let stride = (n / 3).max(2);
+    for step in 0..2 {
+        for (i, &s) in seeds.iter().enumerate() {
+            let target = (s + (step + 1) * stride + i) % n;
+            if target != s {
+                c.add_gate(Gate::Cx, &[s, target]);
+            }
+        }
+        for q in 0..n {
+            if !seeds.contains(&q) {
+                let src = seeds[(q * 7 + step) % k];
+                c.add_gate(Gate::Cx, &[src, q]);
+            }
+        }
+        for i in 0..k {
+            let a = seeds[i];
+            let b = seeds[(i + k / 2) % k];
+            if a != b {
+                c.add_gate(Gate::Cz, &[a, b]);
+            }
+            c.add_gate(Gate::T, &[a]);
+        }
+    }
+    c
+}
+
 /// Shots past the statevector cap, where `Auto` picks between the sparse map
 /// and the MPS by the circuit's support.
 fn bench_auto_sparse_support(c: &mut Criterion) {
@@ -619,6 +671,7 @@ fn bench_auto_sparse_support(c: &mut Criterion) {
         ("w_state/64", circuits::w_state_circuit(64)),
         ("wide_k6/64", wide_support_circuit(64, 6)),
         ("wide_k12/64", wide_support_circuit(64, 12)),
+        ("sparse_walk_30_k10", long_range_sparse_walk_circuit(30, 10)),
     ];
     for (name, circuit) in cases {
         let circuit = with_terminal_measurements(circuit);

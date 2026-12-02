@@ -144,6 +144,15 @@ impl QecProgram {
                     writeln!(w, "HERALDED_ERASE({probability}) {qubit}").expect("String write");
                     records += 1;
                 }
+                QecOp::HeraldedPauliChannel1 {
+                    probabilities,
+                    qubit,
+                } => {
+                    w.push_str("HERALDED_PAULI_CHANNEL_1");
+                    write_args(w, probabilities);
+                    writeln!(w, " {qubit}").expect("String write");
+                    records += 1;
+                }
                 QecOp::Pad { value } => {
                     writeln!(w, "MPAD {}", u8::from(*value)).expect("String write");
                     records += 1;
@@ -164,6 +173,263 @@ impl QecProgram {
             out.push('\n');
         }
         Ok(out)
+    }
+
+    /// Render the program in the Stim circuit file format, which
+    /// [`parse_stim_circuit`](super::parse_stim_circuit) reads back to the same ops.
+    ///
+    /// Trailing `RecordFlip` ops fold into Stim's measurement flip arguments (`M(p)`,
+    /// `MX(p)`, `MY(p)`, `MPP(p)`, `MPAD(p)`). Single-record Pauli `Feedforward` ops
+    /// with `expected == true` lower to record-controlled gates (`CX rec[-k] q`,
+    /// `CY rec[-k] q`, `CZ rec[-k] q`).
+    ///
+    /// # Errors
+    ///
+    /// Non-Clifford gates, leakage channels, `EXP_VAL`, `POSTSELECT`, `FEEDFORWARD`
+    /// forms that cannot be spelled as `CX`/`CY`/`CZ rec[-k] q`, or a nonzero
+    /// `RecordFlip` attached to a heralded channel.
+    pub fn to_stim(&self) -> Result<String> {
+        let mut out = String::with_capacity(16 * self.ops().len());
+        let used = self.ops().iter().filter_map(max_qubit).max();
+        if self.num_qubits() > 0 && used.is_none_or(|q| q + 1 < self.num_qubits()) {
+            writeln!(out, "QUBIT_COORDS {}", self.num_qubits() - 1).expect("String write");
+        }
+        let mut open: Option<StimLine> = None;
+        let mut records = 0usize;
+        let ops = self.ops();
+        let mut i = 0usize;
+        while i < ops.len() {
+            let op = &ops[i];
+            let mut flip_prob = 0.0f64;
+            let mut consumed = 1usize;
+            if op.produces_record() {
+                while let Some(QecOp::RecordFlip { probability }) = ops.get(i + consumed) {
+                    flip_prob = flip_prob * (1.0 - probability) + probability * (1.0 - flip_prob);
+                    consumed += 1;
+                }
+            }
+            let prob_bits = if flip_prob > 0.0 {
+                flip_prob.to_bits()
+            } else {
+                0.0f64.to_bits()
+            };
+            let line = match op {
+                QecOp::Gate { gate, .. } => Some(StimLine::Gate(stim_gate_name(gate)?)),
+                QecOp::Measure { basis, .. } => Some(StimLine::Measure(*basis, prob_bits)),
+                QecOp::Reset { basis, .. } => Some(StimLine::Reset(*basis)),
+                QecOp::MeasurePauliProduct { .. } => Some(StimLine::Mpp(prob_bits)),
+                QecOp::Pad { .. } => Some(StimLine::Pad(prob_bits)),
+                _ => None,
+            };
+            if line != open {
+                if open.is_some() {
+                    out.push('\n');
+                }
+                if let Some(line) = line {
+                    line.write_header(&mut out);
+                }
+                open = line;
+            }
+            let w = &mut out;
+            match op {
+                QecOp::Gate { targets, .. } => {
+                    for target in targets {
+                        write!(w, " {target}").expect("String write");
+                    }
+                }
+                QecOp::Measure { qubit, .. } => {
+                    write!(w, " {qubit}").expect("String write");
+                    records += 1;
+                }
+                QecOp::Reset { qubit, .. } => write!(w, " {qubit}").expect("String write"),
+                QecOp::MeasurePauliProduct { terms } => {
+                    w.push(' ');
+                    write_product(w, terms);
+                    records += 1;
+                }
+                QecOp::Pad { value } => {
+                    write!(w, " {}", u8::from(*value)).expect("String write");
+                    records += 1;
+                }
+                QecOp::Detector {
+                    records: refs,
+                    coords,
+                } => {
+                    w.push_str("DETECTOR");
+                    write_args(w, coords);
+                    write_records(w, refs, records);
+                    w.push('\n');
+                }
+                QecOp::ObservableInclude {
+                    observable,
+                    records: refs,
+                } => {
+                    write!(w, "OBSERVABLE_INCLUDE({observable})").expect("String write");
+                    write_records(w, refs, records);
+                    w.push('\n');
+                }
+                QecOp::Noise { channel, targets } => {
+                    if channel.is_leakage() {
+                        return Err(PrismError::InvalidParameter {
+                            message: format!(
+                                "Stim format has no spelling for leakage channel `{}`",
+                                channel.name()
+                            ),
+                        });
+                    }
+                    w.push_str(channel.name());
+                    write_args(w, &channel.args());
+                    for target in targets {
+                        write!(w, " {target}").expect("String write");
+                    }
+                    w.push('\n');
+                }
+                QecOp::CorrelatedError { branches } => {
+                    for (idx, branch) in branches.iter().enumerate() {
+                        let name = if idx == 0 {
+                            "E"
+                        } else {
+                            "ELSE_CORRELATED_ERROR"
+                        };
+                        write!(w, "{name}({})", branch.probability).expect("String write");
+                        for term in &branch.terms {
+                            w.push(' ');
+                            write_product(w, std::slice::from_ref(term));
+                        }
+                        w.push('\n');
+                    }
+                }
+                QecOp::HeraldedErase { probability, qubit } => {
+                    if flip_prob > 0.0 {
+                        return Err(PrismError::InvalidParameter {
+                            message: "Stim format cannot attach a readout flip to `HERALDED_ERASE`"
+                                .to_string(),
+                        });
+                    }
+                    writeln!(w, "HERALDED_ERASE({probability}) {qubit}").expect("String write");
+                    records += 1;
+                }
+                QecOp::HeraldedPauliChannel1 {
+                    probabilities,
+                    qubit,
+                } => {
+                    if flip_prob > 0.0 {
+                        return Err(PrismError::InvalidParameter {
+                            message: "Stim format cannot attach a readout flip to \
+                                      `HERALDED_PAULI_CHANNEL_1`"
+                                .to_string(),
+                        });
+                    }
+                    w.push_str("HERALDED_PAULI_CHANNEL_1");
+                    write_args(w, probabilities);
+                    writeln!(w, " {qubit}").expect("String write");
+                    records += 1;
+                }
+                QecOp::Feedforward {
+                    records: refs,
+                    expected,
+                    body,
+                } => {
+                    if refs.len() != 1 || !*expected {
+                        return Err(PrismError::InvalidParameter {
+                            message: "Stim format only spells single-record `FEEDFORWARD` with \
+                                      `expected == true`"
+                                .to_string(),
+                        });
+                    }
+                    let distance = match refs[0] {
+                        QecRecordRef::Absolute(index) => records - index,
+                        QecRecordRef::Lookback(distance) => distance,
+                    };
+                    for inner in body {
+                        let QecOp::Gate { gate, targets } = inner else {
+                            return Err(PrismError::InvalidParameter {
+                                message: "Stim format only spells Pauli gates in `FEEDFORWARD`"
+                                    .to_string(),
+                            });
+                        };
+                        let name = match gate {
+                            Gate::Id => continue,
+                            Gate::X => "CX",
+                            Gate::Y => "CY",
+                            Gate::Z => "CZ",
+                            _ => {
+                                return Err(PrismError::InvalidParameter {
+                                    message: format!(
+                                        "Stim format cannot spell `FEEDFORWARD` gate `{}`",
+                                        gate.name()
+                                    ),
+                                });
+                            }
+                        };
+                        for &target in targets {
+                            writeln!(w, "{name} rec[-{distance}] {target}").expect("String write");
+                        }
+                    }
+                }
+                QecOp::Tick => w.push_str("TICK\n"),
+                QecOp::Postselect { .. } => {
+                    return Err(PrismError::InvalidParameter {
+                        message: "Stim format has no spelling for `POSTSELECT`".to_string(),
+                    });
+                }
+                QecOp::ExpectationValue { .. } => {
+                    return Err(PrismError::InvalidParameter {
+                        message: "Stim format has no spelling for `EXP_VAL`".to_string(),
+                    });
+                }
+                QecOp::RecordFlip { .. } => {
+                    return Err(PrismError::InvalidParameter {
+                        message: "unattached `RECORD_FLIP` has no spelling in Stim format"
+                            .to_string(),
+                    });
+                }
+            }
+            i += consumed;
+        }
+        if open.is_some() {
+            out.push('\n');
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StimLine {
+    Gate(&'static str),
+    Measure(QecBasis, u64),
+    Reset(QecBasis),
+    Mpp(u64),
+    Pad(u64),
+}
+
+impl StimLine {
+    fn write_header(self, out: &mut String) {
+        let (name, prob_bits) = match self {
+            Self::Gate(name) => (name, 0.0f64.to_bits()),
+            Self::Measure(QecBasis::Z, p) => ("M", p),
+            Self::Measure(QecBasis::X, p) => ("MX", p),
+            Self::Measure(QecBasis::Y, p) => ("MY", p),
+            Self::Reset(QecBasis::Z) => ("R", 0.0f64.to_bits()),
+            Self::Reset(QecBasis::X) => ("RX", 0.0f64.to_bits()),
+            Self::Reset(QecBasis::Y) => ("RY", 0.0f64.to_bits()),
+            Self::Mpp(p) => ("MPP", p),
+            Self::Pad(p) => ("MPAD", p),
+        };
+        out.push_str(name);
+        let prob = f64::from_bits(prob_bits);
+        if prob > 0.0 {
+            write!(out, "({prob})").expect("String write");
+        }
+    }
+}
+
+fn stim_gate_name(gate: &Gate) -> Result<&'static str> {
+    match gate {
+        Gate::T | Gate::Tdg => Err(PrismError::InvalidParameter {
+            message: format!("gate `{}` has no spelling in Stim format", gate.name()),
+        }),
+        _ => gate_name(gate),
     }
 }
 
@@ -204,7 +470,10 @@ fn max_qubit(op: &QecOp) -> Option<usize> {
             .iter()
             .flat_map(|branch| branch.terms.iter().map(|term| term.qubit))
             .max(),
-        QecOp::HeraldedErase { qubit, .. } => Some(*qubit),
+        QecOp::HeraldedErase { qubit, .. } | QecOp::HeraldedPauliChannel1 { qubit, .. } => {
+            Some(*qubit)
+        }
+        QecOp::Feedforward { body, .. } => body.iter().filter_map(max_qubit).max(),
         _ => None,
     }
 }

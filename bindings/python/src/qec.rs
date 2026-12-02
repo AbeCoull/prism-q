@@ -8,7 +8,8 @@ use prism_q::{
     BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, MatchingDecoder, OsdMethod,
     PackedShots, PrismError, QecBasis, QecCircuitNoise, QecCompiledSampler, QecDetectorReference,
     QecNoise, QecObservableEstimate, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    QecSampleResult, ShotLayout, UnionFindDecoder, run_qec_program, run_qec_program_reference,
+    QecSampleResult, QecTStrategy, ShotLayout, UnionFindDecoder, run_qec_program,
+    run_qec_program_reference, run_qec_program_with_strategy,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -46,6 +47,40 @@ impl PyQecBasis {
             PyQecBasis::X => QecBasis::X,
             PyQecBasis::Y => QecBasis::Y,
             PyQecBasis::Z => QecBasis::Z,
+        }
+    }
+}
+
+/// Strategy for running a QEC program containing `T`/`Tdg` gates or `EXP_VAL`.
+#[pyclass(name = "QecTStrategy", module = "prism_q", eq, eq_int, from_py_object)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum PyQecTStrategy {
+    Auto,
+    Reference,
+    Camps,
+    Spd,
+}
+
+#[pymethods]
+impl PyQecTStrategy {
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<ReducedMember<'py>> {
+        let name = match *slf.borrow() {
+            PyQecTStrategy::Auto => "Auto",
+            PyQecTStrategy::Reference => "Reference",
+            PyQecTStrategy::Camps => "Camps",
+            PyQecTStrategy::Spd => "Spd",
+        };
+        reduce_member(slf.as_any(), name)
+    }
+}
+
+impl PyQecTStrategy {
+    fn to_core(self) -> QecTStrategy {
+        match self {
+            PyQecTStrategy::Auto => QecTStrategy::Auto,
+            PyQecTStrategy::Reference => QecTStrategy::Reference,
+            PyQecTStrategy::Camps => QecTStrategy::Camps,
+            PyQecTStrategy::Spd => QecTStrategy::Spd,
         }
     }
 }
@@ -258,6 +293,11 @@ impl PyQecProgram {
     /// Render the program in the native QEC text format that `from_text` reads.
     fn to_text(&self) -> PyPrismResult<String> {
         Ok(self.inner.to_text()?)
+    }
+
+    /// Render the program in the Stim circuit file format that `from_stim` reads.
+    fn to_stim(&self) -> PyPrismResult<String> {
+        Ok(self.inner.to_stim()?)
     }
 
     /// Repetition-code Z memory with `distance` data qubits and `rounds` rounds.
@@ -483,10 +523,19 @@ impl PyQecProgram {
         self.inner.num_expectation_values()
     }
 
-    /// Sample the program through the compiled Clifford path.
-    fn run(&self, py: Python<'_>) -> PyPrismResult<PyQecSampleResult> {
+    /// Sample the program. When `strategy` is given, route through
+    /// `run_qec_program_with_strategy`; otherwise use the default runner.
+    #[pyo3(signature = (strategy = None))]
+    fn run(
+        &self,
+        py: Python<'_>,
+        strategy: Option<PyQecTStrategy>,
+    ) -> PyPrismResult<PyQecSampleResult> {
         let program = &self.inner;
-        let result = py.detach(|| run_qec_program(program))?;
+        let result = py.detach(|| match strategy {
+            Some(strategy) => run_qec_program_with_strategy(program, strategy.to_core()),
+            None => run_qec_program(program),
+        })?;
         Ok(PyQecSampleResult { inner: result })
     }
 

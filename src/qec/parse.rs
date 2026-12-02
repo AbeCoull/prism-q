@@ -193,6 +193,9 @@ impl QecTextParser {
                 self.parse_correlated_error(&name, args.as_deref(), &targets, line_num, true)
             }
             "HERALDED_ERASE" => self.parse_heralded_erase(args.as_deref(), &targets, line_num),
+            "HERALDED_PAULI_CHANNEL_1" => {
+                self.parse_heralded_pauli_channel_1(args.as_deref(), &targets, line_num)
+            }
             "RECORD_FLIP" => self.parse_record_flip(args.as_deref(), &targets, line_num),
             "R" | "RZ" | "RX" | "RY" => {
                 self.parse_reset(measurement_basis(&name), &targets, line_num)
@@ -512,6 +515,44 @@ impl QecTextParser {
         for qubit in qubits {
             self.note_qubit(qubit);
             self.ops.push(QecOp::HeraldedErase { probability, qubit });
+            self.measurement_count += 1;
+        }
+        Ok(())
+    }
+
+    fn parse_heralded_pauli_channel_1(
+        &mut self,
+        args: Option<&str>,
+        targets: &[String],
+        line_num: usize,
+    ) -> Result<()> {
+        let probabilities = parse_f64_array_arg::<4>(args, "HERALDED_PAULI_CHANNEL_1", line_num)?;
+        let mut sum = 0.0;
+        for &p in &probabilities {
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(qec_parse_error(
+                    line_num,
+                    format!(
+                        "`HERALDED_PAULI_CHANNEL_1` probability {p} must be finite and in [0, 1]"
+                    ),
+                ));
+            }
+            sum += p;
+        }
+        if sum > 1.0 + QEC_PROBABILITY_SUM_TOLERANCE {
+            return Err(qec_parse_error(
+                line_num,
+                format!("`HERALDED_PAULI_CHANNEL_1` probabilities sum to {sum}, exceeding 1.0"),
+            ));
+        }
+        let qubits = parse_qubit_targets(targets, line_num)?;
+        require_non_empty_targets(&qubits, "HERALDED_PAULI_CHANNEL_1", line_num)?;
+        for qubit in qubits {
+            self.note_qubit(qubit);
+            self.ops.push(QecOp::HeraldedPauliChannel1 {
+                probabilities,
+                qubit,
+            });
             self.measurement_count += 1;
         }
         Ok(())
@@ -1057,6 +1098,7 @@ fn shift_records(op: &mut QecOp, by: usize) {
         | QecOp::Tick
         | QecOp::CorrelatedError { .. }
         | QecOp::HeraldedErase { .. }
+        | QecOp::HeraldedPauliChannel1 { .. }
         | QecOp::Pad { .. }
         | QecOp::RecordFlip { .. } => return,
     };

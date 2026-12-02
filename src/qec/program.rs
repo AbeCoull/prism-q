@@ -428,6 +428,24 @@ impl QecProgram {
                 validate_probability(*probability, "heralded erasure")?;
                 validate_qubit(*qubit, self.num_qubits)?;
             }
+            QecOp::HeraldedPauliChannel1 {
+                probabilities,
+                qubit,
+            } => {
+                let mut sum = 0.0;
+                for &p in probabilities {
+                    validate_probability(p, "heralded Pauli channel")?;
+                    sum += p;
+                }
+                if sum > 1.0 + super::QEC_PROBABILITY_SUM_TOLERANCE {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!(
+                            "heralded Pauli channel probabilities sum to {sum}, exceeding 1.0"
+                        ),
+                    });
+                }
+                validate_qubit(*qubit, self.num_qubits)?;
+            }
             QecOp::RecordFlip { probability } => {
                 validate_probability(*probability, "record flip")?;
                 let follows_record = previous.is_some_and(|last| {

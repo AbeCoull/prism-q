@@ -1909,6 +1909,9 @@ pub prism_q::qec::QecOp::Gate::targets: alloc::vec::Vec<usize>
 pub prism_q::qec::QecOp::HeraldedErase
 pub prism_q::qec::QecOp::HeraldedErase::probability: f64
 pub prism_q::qec::QecOp::HeraldedErase::qubit: usize
+pub prism_q::qec::QecOp::HeraldedPauliChannel1
+pub prism_q::qec::QecOp::HeraldedPauliChannel1::probabilities: [f64; 4]
+pub prism_q::qec::QecOp::HeraldedPauliChannel1::qubit: usize
 pub prism_q::qec::QecOp::Measure
 pub prism_q::qec::QecOp::Measure::basis: prism_q::qec::QecBasis
 pub prism_q::qec::QecOp::Measure::qubit: usize
@@ -2093,6 +2096,7 @@ pub fn prism_q::qec::QecProgram::with_options(usize, prism_q::qec::QecOptions) -
 impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::detector_error_model(&self) -> prism_q::error::Result<prism_q::DetectorErrorModel>
 impl prism_q::qec::QecProgram
+pub fn prism_q::qec::QecProgram::to_stim(&self) -> prism_q::error::Result<alloc::string::String>
 pub fn prism_q::qec::QecProgram::to_text(&self) -> prism_q::error::Result<alloc::string::String>
 #[non_exhaustive] pub struct prism_q::qec::QecSampleResult
 pub prism_q::qec::QecSampleResult::accepted_shots: usize
@@ -3204,6 +3208,9 @@ pub prism_q::QecOp::Gate::targets: alloc::vec::Vec<usize>
 pub prism_q::QecOp::HeraldedErase
 pub prism_q::QecOp::HeraldedErase::probability: f64
 pub prism_q::QecOp::HeraldedErase::qubit: usize
+pub prism_q::QecOp::HeraldedPauliChannel1
+pub prism_q::QecOp::HeraldedPauliChannel1::probabilities: [f64; 4]
+pub prism_q::QecOp::HeraldedPauliChannel1::qubit: usize
 pub prism_q::QecOp::Measure
 pub prism_q::QecOp::Measure::basis: prism_q::qec::QecBasis
 pub prism_q::QecOp::Measure::qubit: usize
@@ -4336,6 +4343,7 @@ pub fn prism_q::qec::QecProgram::with_options(usize, prism_q::qec::QecOptions) -
 impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::detector_error_model(&self) -> prism_q::error::Result<prism_q::DetectorErrorModel>
 impl prism_q::qec::QecProgram
+pub fn prism_q::qec::QecProgram::to_stim(&self) -> prism_q::error::Result<alloc::string::String>
 pub fn prism_q::qec::QecProgram::to_text(&self) -> prism_q::error::Result<alloc::string::String>
 #[non_exhaustive] pub struct prism_q::QecSampleResult
 pub prism_q::QecSampleResult::accepted_shots: usize

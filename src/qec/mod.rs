@@ -378,6 +378,13 @@ pub enum QecOp {
     /// (identity included) to `qubit` and record 1; otherwise record 0. Produces one
     /// record.
     HeraldedErase { probability: f64, qubit: usize },
+    /// Heralded single-qubit Pauli channel: with probabilities `[pi, px, py, pz]`,
+    /// apply `I`, `X`, `Y`, or `Z` to `qubit` and record 1; otherwise apply `I` and
+    /// record 0. Produces one record.
+    HeraldedPauliChannel1 {
+        probabilities: [f64; 4],
+        qubit: usize,
+    },
     /// Constant measurement record holding `value`. Produces one record.
     Pad { value: bool },
     /// Readout error: with probability `probability`, flip the record of the op directly
@@ -388,13 +395,16 @@ pub enum QecOp {
 
 impl QecOp {
     /// True for a noise op that can fire: a Pauli annotation, correlated error, heralded
-    /// erasure, or record flip with a nonzero probability.
+    /// erasure, heralded Pauli channel, or record flip with a nonzero probability.
     pub(crate) fn is_active_noise(&self) -> bool {
         match self {
             Self::Noise { channel, .. } => channel.probability() > 0.0,
             Self::CorrelatedError { branches } => branches.iter().any(|b| b.probability > 0.0),
             Self::HeraldedErase { probability, .. } | Self::RecordFlip { probability } => {
                 *probability > 0.0
+            }
+            Self::HeraldedPauliChannel1 { probabilities, .. } => {
+                probabilities.iter().copied().sum::<f64>() > 0.0
             }
             _ => false,
         }
@@ -407,6 +417,7 @@ impl QecOp {
             Self::Measure { .. }
                 | Self::MeasurePauliProduct { .. }
                 | Self::HeraldedErase { .. }
+                | Self::HeraldedPauliChannel1 { .. }
                 | Self::Pad { .. }
         )
     }
@@ -481,6 +492,7 @@ fn qec_op_name(op: &QecOp) -> &'static str {
         QecOp::Noise { .. } => "noise",
         QecOp::CorrelatedError { .. } => "E",
         QecOp::HeraldedErase { .. } => "HERALDED_ERASE",
+        QecOp::HeraldedPauliChannel1 { .. } => "HERALDED_PAULI_CHANNEL_1",
         QecOp::Pad { .. } => "MPAD",
         QecOp::RecordFlip { .. } => "RECORD_FLIP",
         QecOp::Tick => "TICK",
@@ -598,7 +610,10 @@ pub(crate) fn validate_qec_exp_val_placement(program: &QecProgram) -> Result<()>
                     return Err(terminal_violation("E"));
                 }
             }
-            QecOp::HeraldedErase { .. } | QecOp::Pad { .. } | QecOp::RecordFlip { .. } => {
+            QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. }
+            | QecOp::RecordFlip { .. } => {
                 if seen_exp_val {
                     return Err(terminal_violation(qec_op_name(op)));
                 }
@@ -646,7 +661,10 @@ pub(super) fn qec_lowered_num_qubits(program: &QecProgram) -> usize {
     let needs_scratch = program.ops().iter().any(|op| {
         matches!(
             op,
-            QecOp::MeasurePauliProduct { .. } | QecOp::HeraldedErase { .. } | QecOp::Pad { .. }
+            QecOp::MeasurePauliProduct { .. }
+                | QecOp::HeraldedErase { .. }
+                | QecOp::HeraldedPauliChannel1 { .. }
+                | QecOp::Pad { .. }
         )
     });
     program.num_qubits() + usize::from(needs_scratch)

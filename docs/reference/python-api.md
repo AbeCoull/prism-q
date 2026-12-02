@@ -47,6 +47,7 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `run_qasm` | `run_qasm` |
 | `run_qec_program` | `QecProgram.run` |
 | `run_qec_program_reference` | `QecProgram.run_reference` |
+| `run_qec_program_with_strategy` | `QecProgram.run` |
 | `run_shots_compiled` | `Simulation.shots` |
 | `run_shots_noisy` | `Simulation.shots` |
 | `run_spd` | `BackendKind.deterministic_pauli` |

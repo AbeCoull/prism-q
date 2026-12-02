@@ -254,9 +254,9 @@ fn stim_record_controlled_paulis_lower_to_feedforward() {
 
 #[test]
 fn stim_reader_rejects_unsupported_instructions_with_the_line() {
-    let (line, message) = parse_error("R 0\nHERALDED_PAULI_CHANNEL_1(0.1, 0, 0, 0, 0) 0");
+    let (line, message) = parse_error("R 0\nHERALDED_PAULI_CHANNEL_2(0.1, 0, 0, 0, 0) 0 1");
     assert_eq!(line, 2);
-    assert!(message.contains("unsupported Stim instruction `HERALDED_PAULI_CHANNEL_1`"));
+    assert!(message.contains("unsupported Stim instruction `HERALDED_PAULI_CHANNEL_2`"));
 
     let (line, message) = parse_error("H 0\nT 0");
     assert_eq!(line, 2);
@@ -593,5 +593,138 @@ fn stim_product_and_pad_errors_reject_bad_probabilities() {
             }
             other => panic!("expected a parse error, got {other}"),
         }
+    }
+}
+
+#[test]
+fn stim_export_round_trips_memory_codes_readout_flips_and_feedforward() {
+    use prism_q::{QecBasis, QecCircuitNoise, QecOp, QecRecordRef};
+
+    let noise = QecCircuitNoise::uniform(0.01);
+    for (label, program) in [
+        (
+            "repetition_d5",
+            QecProgram::repetition_memory(5, 3, &noise).expect("repetition"),
+        ),
+        (
+            "surface_d3_z",
+            QecProgram::surface_memory(3, 3, QecBasis::Z, &noise).expect("surface"),
+        ),
+        (
+            "color_d3_z",
+            QecProgram::color_memory(3, 3, QecBasis::Z, &noise).expect("color"),
+        ),
+        (
+            "color_d5_fixture",
+            parse_stim_circuit(COLOR_CODE_MEMORY_XYZ_D5).expect("color d5"),
+        ),
+    ] {
+        let stim = program.to_stim().expect("to_stim");
+        let reparsed = parse_stim_circuit(&stim).expect("reparse stim");
+        assert_eq!(program.num_qubits(), reparsed.num_qubits(), "{label}");
+        assert_eq!(program.ops(), reparsed.ops(), "{label}");
+        let dem_orig = program.detector_error_model().expect("dem orig");
+        let dem_round = reparsed.detector_error_model().expect("dem round");
+        assert_eq!(dem_orig.to_text(), dem_round.to_text(), "{label}");
+    }
+
+    // M(p), MX(p), MPP(p), MPAD(p), and CX/CY/CZ rec[-1] q round-trip identically.
+    let dynamic_stim = "\
+        R 0 1 2\n\
+        H 0\n\
+        M(0.15) 0\n\
+        CX rec[-1] 1\n\
+        CY rec[-1] 2\n\
+        CZ rec[-1] 1\n\
+        R 0\n\
+        MX(0.05) 1\n\
+        MPP(0.02) Z0*Z2\n\
+        MPAD(0.1) 0\n\
+        DETECTOR(1, 2) rec[-4] rec[-2]\n\
+        OBSERVABLE_INCLUDE(0) rec[-1]\n";
+    let parsed = parse_stim_circuit(dynamic_stim).expect("parse dynamic stim");
+    let exported = parsed.to_stim().expect("export dynamic stim");
+    assert!(exported.contains("M(0.15) 0"), "{exported}");
+    assert!(exported.contains("CX rec[-1] 1"), "{exported}");
+    assert!(exported.contains("CY rec[-1] 2"), "{exported}");
+    assert!(exported.contains("CZ rec[-1] 1"), "{exported}");
+    let reparsed = parse_stim_circuit(&exported).expect("reparse dynamic stim");
+    assert_eq!(parsed.ops(), reparsed.ops());
+    assert_eq!(
+        sample(parsed, 128).measurements.to_shots(),
+        sample(reparsed, 128).measurements.to_shots()
+    );
+
+    // Reject native-only constructs in Stim export.
+    for native in [
+        "H 0\nT 0\nM 0",
+        "H 0\nEXP_VAL Z0",
+        "M 0\nPOSTSELECT rec[-1]",
+        "LEAK(0.01) 0\nM 0",
+    ] {
+        let prog = parse_qec_program(native).expect("parse native");
+        assert!(prog.to_stim().is_err(), "expected to_stim reject: {native}");
+    }
+    let mut bad_ff = QecProgram::new(2);
+    let r0 = bad_ff.measure_z(0).unwrap();
+    bad_ff
+        .feedforward(
+            &[QecRecordRef::absolute(r0)],
+            false,
+            vec![QecOp::Gate {
+                gate: prism_q::Gate::X,
+                targets: vec![1],
+            }],
+        )
+        .unwrap();
+    assert!(bad_ff.to_stim().is_err());
+}
+
+#[test]
+fn heralded_pauli_channel_1_round_trip_sampling_and_dem() {
+    let stim = "\
+        R 0\n\
+        HERALDED_PAULI_CHANNEL_1(0.05, 0.2, 0.1, 0.15) 0\n\
+        M 0\n\
+        DETECTOR rec[-2]\n\
+        DETECTOR rec[-1]\n\
+        OBSERVABLE_INCLUDE(0) rec[-1]\n";
+    let parsed = parse_stim_circuit(stim).expect("parse heralded pauli channel");
+    let exported = parsed.to_stim().expect("to_stim");
+    assert!(
+        exported.contains("HERALDED_PAULI_CHANNEL_1(0.05, 0.2, 0.1, 0.15) 0"),
+        "{exported}"
+    );
+    assert_eq!(parse_stim_circuit(&exported).unwrap().ops(), parsed.ops());
+    let native = parsed.to_text().expect("to_text");
+    assert_eq!(parse_qec_program(&native).unwrap().ops(), parsed.ops());
+
+    let dem = parsed.detector_error_model().expect("dem");
+    assert_eq!(dem.num_detectors(), 2);
+    assert_eq!(dem.num_observables(), 1);
+    assert!(!dem.mechanisms().is_empty());
+
+    // Herald rate = 0.05 + 0.2 + 0.1 + 0.15 = 0.50; Z measurement flip rate = px + py = 0.30.
+    let shots = 20_000;
+    let compiled = record_rates(&sample(parsed.clone(), shots));
+    let ref_rates = record_rates(&reference(stim, shots));
+    for rates in [&compiled, &ref_rates] {
+        assert!(
+            (rates[0] - 0.50).abs() < 0.02,
+            "herald rate mismatch: {rates:?}"
+        );
+        assert!(
+            (rates[1] - 0.30).abs() < 0.02,
+            "Z flip rate mismatch: {rates:?}"
+        );
+    }
+
+    // Invalid probabilities are rejected.
+    for bad in [
+        "HERALDED_PAULI_CHANNEL_1(0.4, 0.4, 0.4, 0.0) 0",
+        "HERALDED_PAULI_CHANNEL_1(-0.1, 0.0, 0.0, 0.0) 0",
+        "HERALDED_PAULI_CHANNEL_1(0.1, 0.1, 0.1) 0",
+    ] {
+        assert!(parse_stim_circuit(bad).is_err(), "expected error: {bad}");
     }
 }

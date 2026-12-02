@@ -129,6 +129,27 @@ pub fn run_qec_program_reference(program: &QecProgram) -> Result<QecSampleResult
                     backend.classical_bits[next_record] = erased;
                     next_record += 1;
                 }
+                QecOp::HeraldedPauliChannel1 {
+                    probabilities,
+                    qubit,
+                } => {
+                    let mut heralded = false;
+                    let total: f64 = probabilities.iter().copied().sum();
+                    if total > 0.0 {
+                        let mut draw = noise_rng.random::<f64>();
+                        for (pauli, &prob) in probabilities.iter().enumerate() {
+                            if draw < prob {
+                                heralded = true;
+                                apply_reference_pauli_index(&mut backend, pauli, *qubit)?;
+                                break;
+                            }
+                            draw -= prob;
+                        }
+                    }
+                    set_shot_record(&mut measurement_data, m_words, shot, next_record, heralded);
+                    backend.classical_bits[next_record] = heralded;
+                    next_record += 1;
+                }
                 QecOp::Pad { value } => {
                     set_shot_record(&mut measurement_data, m_words, shot, next_record, *value);
                     backend.classical_bits[next_record] = *value;

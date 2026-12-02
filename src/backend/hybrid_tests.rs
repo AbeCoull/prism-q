@@ -74,5 +74,21 @@ fn only_mps_and_the_statevector_band_take_the_narrow_pool() {
         ResolvedBackend::Statevector,
         MAX_NARROW_STATEVECTOR_QUBITS + 1
     ));
+    assert!(route_wants_narrow_pool(
+        ResolvedBackend::DensityMatrix,
+        threshold.div_ceil(2)
+    ));
+    assert!(route_wants_narrow_pool(
+        ResolvedBackend::DensityMatrix,
+        MAX_NARROW_STATEVECTOR_QUBITS / 2
+    ));
+    assert!(!route_wants_narrow_pool(
+        ResolvedBackend::DensityMatrix,
+        threshold / 2 - 1
+    ));
+    assert!(!route_wants_narrow_pool(
+        ResolvedBackend::DensityMatrix,
+        MAX_NARROW_STATEVECTOR_QUBITS / 2 + 1
+    ));
     assert!(!route_wants_narrow_pool(ResolvedBackend::Stabilizer, 64));
 }

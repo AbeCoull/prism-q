@@ -339,51 +339,64 @@ pub(crate) fn evolve_density_matrix(
         return Ok(dm);
     };
 
-    let defer = circuit.num_qubits >= MIN_DEFERRED_QUBITS;
-    let mut deferred = DeferredSuperoperators::new(circuit.num_qubits);
-    for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
-        let mut trailing: &[NoiseEvent] = events;
-        let mut folded_pair = None;
-        match inst {
-            Instruction::Gate { gate, targets } => match *targets.as_slice() {
-                [q] if (defer || events.iter().any(|e| e.qubits[..] == [q]))
-                    && deferred.defer_gate(gate, q) => {}
-                [q0, q1] if defer && fold_2q(&mut dm, &mut deferred, gate, q0, q1, events) => {
-                    folded_pair = Some((q0, q1));
-                }
+    let evolve = move || -> Result<DensityMatrixBackend> {
+        let defer = circuit.num_qubits >= MIN_DEFERRED_QUBITS;
+        let mut deferred = DeferredSuperoperators::new(circuit.num_qubits);
+        for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
+            let mut trailing: &[NoiseEvent] = events;
+            let mut folded_pair = None;
+            match inst {
+                Instruction::Gate { gate, targets } => match *targets.as_slice() {
+                    [q] if (defer || events.iter().any(|e| e.qubits[..] == [q]))
+                        && deferred.defer_gate(gate, q) => {}
+                    [q0, q1] if defer && fold_2q(&mut dm, &mut deferred, gate, q0, q1, events) => {
+                        folded_pair = Some((q0, q1));
+                    }
+                    _ => {
+                        deferred.flush_qubits(&mut dm, targets);
+                        dm.apply(inst)?;
+                    }
+                },
+                Instruction::Measure { .. } | Instruction::Barrier { .. } => {}
                 _ => {
-                    deferred.flush_qubits(&mut dm, targets);
+                    deferred.flush(&mut dm);
                     dm.apply(inst)?;
                 }
-            },
-            Instruction::Measure { .. } | Instruction::Barrier { .. } => {}
-            _ => {
-                deferred.flush(&mut dm);
-                dm.apply(inst)?;
             }
-        }
-        if let Some((q0, q1)) = folded_pair {
-            let split = events
-                .iter()
-                .position(|e| straddles(e, q0, q1))
-                .unwrap_or(events.len());
-            for event in events[..split]
-                .iter()
-                .filter(|e| e.qubits.iter().all(|&q| q != q0 && q != q1))
-            {
+            if let Some((q0, q1)) = folded_pair {
+                let split = events
+                    .iter()
+                    .position(|e| straddles(e, q0, q1))
+                    .unwrap_or(events.len());
+                for event in events[..split]
+                    .iter()
+                    .filter(|e| e.qubits.iter().all(|&q| q != q0 && q != q1))
+                {
+                    defer_event(&mut dm, &mut deferred, event);
+                }
+                trailing = &events[split..];
+            }
+            for event in trailing {
                 defer_event(&mut dm, &mut deferred, event);
             }
-            trailing = &events[split..];
+            if !defer {
+                deferred.flush(&mut dm);
+            }
         }
-        for event in trailing {
-            defer_event(&mut dm, &mut deferred, event);
-        }
-        if !defer {
-            deferred.flush(&mut dm);
-        }
+        deferred.flush(&mut dm);
+        Ok(dm)
+    };
+    #[cfg(feature = "parallel")]
+    {
+        let narrow = matches!(accel, Accel::Cpu)
+            && crate::backend::hybrid::route_wants_narrow_pool(
+                crate::sim::ResolvedBackend::DensityMatrix,
+                circuit.num_qubits,
+            );
+        crate::backend::hybrid::on_narrow_pool(narrow, evolve)
     }
-    deferred.flush(&mut dm);
-    Ok(dm)
+    #[cfg(not(feature = "parallel"))]
+    evolve()
 }
 
 /// Whether `event` touches exactly one qubit of `(q0, q1)` along with one

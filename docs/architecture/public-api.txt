@@ -2621,6 +2621,9 @@ pub fn prism_q::Probabilities::to_vec(&self) -> alloc::vec::Vec<f64>
 pub prism_q::sim::Query::Counts(usize)
 pub prism_q::sim::Query::Entropy(&'a [usize])
 pub prism_q::sim::Query::Expectation(&'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>])
+pub prism_q::sim::Query::ExpectationSampled
+pub prism_q::sim::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]
+pub prism_q::sim::Query::ExpectationSampled::trajectories: usize
 pub prism_q::sim::Query::Gradient
 pub prism_q::sim::Query::Gradient::hamiltonian: &'a prism_q::PauliObservable
 pub prism_q::sim::Query::Gradient::parameters: &'a prism_q::circuit::parameter::Parameters
@@ -3240,6 +3243,9 @@ pub fn prism_q::QecTStrategy::label(self) -> &'static str
 pub prism_q::Query::Counts(usize)
 pub prism_q::Query::Entropy(&'a [usize])
 pub prism_q::Query::Expectation(&'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>])
+pub prism_q::Query::ExpectationSampled
+pub prism_q::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]
+pub prism_q::Query::ExpectationSampled::trajectories: usize
 pub prism_q::Query::Gradient
 pub prism_q::Query::Gradient::hamiltonian: &'a prism_q::PauliObservable
 pub prism_q::Query::Gradient::parameters: &'a prism_q::circuit::parameter::Parameters

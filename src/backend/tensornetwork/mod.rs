@@ -987,7 +987,9 @@ impl Backend for TensorNetworkBackend {
             return Ok(BasisSamples::new(num_shots, n));
         }
 
-        if tensor_probability_len(self.name(), n, &self.limits).is_ok() {
+        if tensor_probability_len(self.name(), n, &self.limits).is_ok()
+            && dense_statevector_len(self.name(), "contraction", n, &self.limits).is_ok()
+        {
             use rand::RngExt;
 
             let mut samples = BasisSamples::new(num_shots, n);

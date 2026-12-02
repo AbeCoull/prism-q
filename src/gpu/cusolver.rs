@@ -7,9 +7,9 @@
 use std::ffi::{c_char, c_int, c_void};
 #[cfg(windows)]
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use cudarc::driver::DevicePtrMut;
+use cudarc::driver::{CudaContext, DevicePtrMut};
 use num_complex::Complex64;
 
 use crate::error::Result;
@@ -119,16 +119,20 @@ pub(crate) fn present() -> bool {
 struct OwnedHandle {
     api: &'static Api,
     raw: HandleRaw,
+    ctx: Arc<CudaContext>,
 }
 
 // SAFETY: `OwnedHandle` is guarded by a `Mutex` inside `GpuContext`, so only one thread
-// drives cuSOLVER calls through it at a time.
+// drives cuSOLVER calls through it at a time, and `ctx` keeps the CUDA context alive
+// and bound for destruction.
 unsafe impl Send for OwnedHandle {}
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.raw.is_null() {
-            // SAFETY: `self.raw` came from `cusolverDnCreate` and is destroyed once here.
+            let _ = self.ctx.bind_to_thread();
+            // SAFETY: `self.raw` came from `cusolverDnCreate` on `self.ctx`, which is
+            // bound above and stays live until after `destroy` returns.
             let _ = unsafe { (self.api.destroy)(self.raw) };
         }
     }
@@ -152,12 +156,15 @@ impl CuSolverSession {
     pub(crate) fn try_new(device: &GpuDevice) -> Option<Self> {
         let api = api()?;
         let stream = device.stream().ok()?;
+        let ctx = Arc::clone(stream.context());
+        ctx.bind_to_thread().ok()?;
         let mut raw: HandleRaw = std::ptr::null_mut();
-        // SAFETY: `cusolverDnCreate` writes the new handle into `raw` on an active CUDA context.
+        // SAFETY: `cusolverDnCreate` writes the new handle into `raw` on the active
+        // CUDA context bound above.
         if unsafe { (api.create)(&mut raw) } != SUCCESS || raw.is_null() {
             return None;
         }
-        let handle = OwnedHandle { api, raw };
+        let handle = OwnedHandle { api, raw, ctx };
         // SAFETY: `handle.raw` is live and `stream.cu_stream()` is a valid `CUstream` on the
         // same CUDA context.
         if unsafe { (api.set_stream)(handle.raw, stream.cu_stream() as *mut c_void) } != SUCCESS {
@@ -233,9 +240,14 @@ impl CuSolverSession {
             return Ok(false);
         };
 
+        let stream = device.stream()?;
+        stream
+            .context()
+            .bind_to_thread()
+            .map_err(|e| driver_err("cusolver_svd bind_to_thread", e))?;
         let api = self.handle.api;
         let mut lwork: c_int = 0;
-        // SAFETY: `handle.raw` is valid and `rows_i >= cols_i > 0`.
+        // SAFETY: `handle.raw` is valid on the context bound above and `rows_i >= cols_i > 0`.
         let status =
             unsafe { (api.zgesvd_buffer_size)(self.handle.raw, rows_i, cols_i, &mut lwork) };
         if status != SUCCESS || lwork < 0 {
@@ -256,7 +268,6 @@ impl CuSolverSession {
             &a[..rows * cols]
         };
 
-        let stream = device.stream()?;
         let a_f64_len = rows * cols * 2;
         let u_f64_len = rows * cols * 2;
         let vt_f64_len = cols * cols * 2;

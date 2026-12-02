@@ -551,11 +551,12 @@ pub fn gradient_case_from_bytes(data: &[u8]) -> GradientCase {
     }
     let hamiltonian = PauliObservable::from_terms(terms).expect("valid PauliObservable");
 
-    let shift_backend = match b.below(5) {
+    let shift_backend = match b.below(6) {
         0 => BackendKind::Auto,
         1 => BackendKind::Statevector,
         2 if n <= 3 => BackendKind::DensityMatrix,
         3 => BackendKind::Mps { max_bond_dim: 16 },
+        4 if n <= 3 => BackendKind::Mpo { max_bond_dim: 16 },
         _ => BackendKind::Factored,
     };
 

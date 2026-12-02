@@ -459,18 +459,21 @@ pub(crate) fn merge_probabilities(
 
     #[cfg(feature = "parallel")]
     {
+        #[cfg(not(miri))]
         const MIN_PAR_PERM: usize = 1 << 14;
+        #[cfg(miri)]
+        const MIN_PAR_PERM: usize = 1 << 6;
         if n_states >= MIN_PAR_PERM {
             use rayon::prelude::*;
+            let ptr = crate::backend::SendMutPtr(permuted.as_mut_ptr());
             result
                 .par_iter()
                 .zip(perm.par_iter())
                 .for_each(|(&prob, &global_idx)| {
-                    // SAFETY: perm is a bijection so each global_idx is written exactly once.
-                    // No two threads write to the same index.
+                    // SAFETY: perm is a bijection so each global_idx is in bounds and
+                    // written once; no two Rayon tasks touch the same index.
                     unsafe {
-                        let ptr = permuted.as_ptr() as *mut f64;
-                        *ptr.add(global_idx) = prob;
+                        ptr.store(global_idx, prob);
                     }
                 });
             return permuted;

@@ -492,6 +492,40 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
     Ok(())
 }
 
+/// Reject instructions that `MpoBackend` cannot execute so `plan()` and
+/// execution agree before contracting any site tensors.
+pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Gate { gate, targets }
+            | Instruction::Conditional { gate, targets, .. } => {
+                if let crate::gates::Gate::Unitary(data) = gate
+                    && data.num_qubits() > 2
+                {
+                    return Err(PrismError::BackendUnsupported {
+                        backend: "mpo".into(),
+                        operation: format!("{}-qubit dense unitary gate", data.num_qubits()),
+                    });
+                }
+                if matches!(gate, crate::gates::Gate::Mcu(_)) && targets.len() > 3 {
+                    return Err(PrismError::BackendUnsupported {
+                        backend: "mpo".into(),
+                        operation: format!("{}-qubit multi-controlled gate", targets.len()),
+                    });
+                }
+            }
+            Instruction::Region(_) => {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: "Mpo".into(),
+                    reason: "guarded dynamic regions are not supported on the MPO mixture".into(),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Reject a circuit the explicitly selected `kind` cannot run; an `Auto` kind passes.
 pub(super) fn validate_explicit_backend(
     kind: &BackendKind,
@@ -528,6 +562,9 @@ pub(super) fn validate_explicit_backend(
                 limits.density_matrix_qubits,
                 LimitKnob::DensityMatrixQubits,
             )?;
+        }
+        BackendKind::Mpo { .. } => {
+            validate_mpo_circuit(circuit)?;
         }
         _ => {}
     }

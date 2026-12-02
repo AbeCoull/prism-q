@@ -119,6 +119,17 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(report["status"], "baseline_failed")
             mutate.assert_not_called()
 
+    def test_mutations_match_live_source_tree(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        for case in check_mutations.MUTATIONS:
+            with self.subTest(mutation=case.name):
+                source = (repo_root / case.path).read_text(encoding="utf-8")
+                self.assertEqual(
+                    source.count(case.before),
+                    1,
+                    f"{case.name}: expected 1 occurrence in {case.path}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

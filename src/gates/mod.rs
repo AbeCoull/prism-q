@@ -146,6 +146,8 @@ pub enum Gate {
     Unitary(Box<UnitaryData>),
 }
 
+const _: () = assert!(std::mem::size_of::<Gate>() == 16);
+
 /// Widest matrix [`Gate::unitary`] accepts, in qubits.
 pub const MAX_UNITARY_QUBITS: usize = 4;
 

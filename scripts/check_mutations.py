@@ -31,7 +31,7 @@ MUTATIONS = (
     Mutation(
         "target_order",
         "src/circuit/fusion.rs",
-        "        swap_order_4x4(mat)\n",
+        "        swap_qubit_order_4x4(mat)\n",
         "        *mat\n",
         "integration",
         "fusion_correctness::fusion_same_pair_reversed_targets_20q",
@@ -39,8 +39,8 @@ MUTATIONS = (
     Mutation(
         "parameter_replay",
         "src/circuit/plan.rs",
-        "d.set_theta(theta);",
-        "d.set_theta(d.theta());",
+        "        *angle = theta;\n        return true;\n",
+        "        let _ = (angle, theta);\n        return true;\n",
         "integration",
         "parameter_binding::a_bound_pauli_rotation_reaches_the_fused_stream",
     ),

@@ -698,6 +698,7 @@ exclude = [
 "Query::Counts" = "Query.counts"
 "Query::Marginals" = "Query.marginals"
 "Query::Expectation" = "Query.expectation"
+"Query::ExpectationSampled" = "Query.expectation_sampled"
 "Query::Observable" = "Query.observable"
 "Query::StateVector" = "Query.state_vector"
 "Query::ReducedDensityMatrix" = "Query.reduced_density_matrix"

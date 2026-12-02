@@ -548,7 +548,7 @@ impl<'c> Simulate<'c, Seeded> {
     /// conditionals, saves, `initial_density_matrix`, and density-matrix
     /// backends (which evaluate the exact mixture via
     /// [`Simulate::expectation_values_reported`]). Pre-execution [`Simulate::plan`]
-    /// inspection does not yet model this terminal.
+    /// models this terminal through [`Query::ExpectationSampled`].
     pub fn expectation_values_sampled(
         self,
         observables: &[Vec<PauliTerm>],
@@ -1225,10 +1225,10 @@ impl<'c> Simulate<'c, Seeded> {
     /// better choice where it applies. A backend with no native observable path
     /// reports `BackendUnsupported` naming itself. Under a noise model the
     /// backend must be [`BackendKind::DensityMatrix`] or its device sibling,
-    /// where every evaluation reads the exact mixture, or
-    /// [`BackendKind::PauliPath`], which carries the channels through its
-    /// truncated Pauli sum. The shift rule holds because the channels do not
-    /// depend on the shifted angle. See
+    /// where every evaluation reads the exact mixture, [`BackendKind::Mpo`],
+    /// which evolves the mixed state as an MPO, or [`BackendKind::PauliPath`],
+    /// which carries the channels through its truncated Pauli sum. The shift
+    /// rule holds because the channels do not depend on the shifted angle. See
     /// [`gradient::run_expectation_gradient_shift`].
     #[inline]
     pub fn expectation_gradient_shift(
@@ -1243,14 +1243,17 @@ impl<'c> Simulate<'c, Seeded> {
         }
         if self.noise_model.is_some()
             && !self.kind.is_density_matrix()
-            && !matches!(self.kind, BackendKind::PauliPath { .. })
+            && !matches!(
+                self.kind,
+                BackendKind::Mpo { .. } | BackendKind::PauliPath { .. }
+            )
         {
             return Err(PrismError::IncompatibleBackend {
                 backend: format!("{:?}", self.kind),
-                reason: "a parameter-shift gradient under a noise model evaluates the exact \
-                         mixed state, which only the density-matrix backend holds; select \
-                         `BackendKind::DensityMatrix` or its device sibling, or drop the noise \
-                         model"
+                reason: "a parameter-shift gradient under a noise model evaluates the mixed \
+                         state directly; select `BackendKind::DensityMatrix` (or its device \
+                         sibling), `BackendKind::Mpo`, or `BackendKind::PauliPath`, or drop the \
+                         noise model"
                     .into(),
             });
         }

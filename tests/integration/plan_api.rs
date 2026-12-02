@@ -1961,3 +1961,146 @@ fn plan_boundary_cases_match_execution() {
         Err(PrismError::ResourceLimit { .. })
     ));
 }
+
+#[test]
+fn noisy_mpo_shift_gradient_matches_plan_and_density_matrix() {
+    let mut circuit = Circuit::new(4, 0);
+    for q in 0..4 {
+        circuit.add_gate(Gate::Ry(0.25 + 0.17 * q as f64), &[q]);
+    }
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::Cx, &[2, 3]);
+    circuit.add_gate(Gate::Cx, &[1, 2]);
+    for q in 0..4 {
+        circuit.add_gate(Gate::Rx(0.31 - 0.08 * q as f64), &[q]);
+    }
+    let params = prism_q::Parameters::all_rotations(&circuit);
+    let hamiltonian = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.5, vec![PauliTerm::x(1), PauliTerm::z(2)]),
+        (0.75, vec![PauliTerm::z(3)]),
+    ])
+    .unwrap();
+    let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.03);
+    let mpo = BackendKind::Mpo { max_bond_dim: 64 };
+
+    let plan = simulate(&circuit)
+        .backend(mpo.clone())
+        .noise(&noise)
+        .plan(Query::GradientShift {
+            hamiltonian: &hamiltonian,
+            parameters: &params,
+        })
+        .unwrap();
+    assert!(plan.would_fail.is_none(), "noisy MPO shift plan: {plan:?}");
+    assert_eq!(plan.backend, ResolvedBackend::Mpo);
+    assert_eq!(plan.rule, RouteRule::ParameterShift);
+
+    let mpo_grad = simulate(&circuit)
+        .backend(mpo)
+        .noise(&noise)
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap();
+    let dm_grad = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap();
+
+    assert!(
+        (mpo_grad.value - dm_grad.value).abs() < 1e-10,
+        "value mismatch: mpo {} vs dm {}",
+        mpo_grad.value,
+        dm_grad.value
+    );
+    assert_eq!(mpo_grad.gradient.len(), dm_grad.gradient.len());
+    for (idx, (&m, &d)) in mpo_grad.gradient.iter().zip(&dm_grad.gradient).enumerate() {
+        assert!(
+            (m - d).abs() < 1e-10,
+            "gradient[{idx}] mismatch: mpo {m} vs dm {d}"
+        );
+    }
+}
+
+#[test]
+fn plan_expectation_sampled_matches_execution() {
+    let mut circuit = Circuit::new(3, 0);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::Ry(0.4), &[2]);
+    let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.05);
+    let obs = [
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+        vec![PauliTerm::x(2)],
+    ];
+
+    for kind in [
+        BackendKind::Auto,
+        BackendKind::Statevector,
+        BackendKind::Mps { max_bond_dim: 16 },
+        BackendKind::DensityMatrix,
+    ] {
+        let query = Query::ExpectationSampled {
+            observables: &obs,
+            trajectories: 16,
+        };
+        let plan = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&noise)
+            .plan(query)
+            .unwrap();
+        let exec = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&noise)
+            .seed(42)
+            .expectation_values_sampled(&obs, 16);
+        match exec {
+            Ok(result) => {
+                assert!(plan.would_fail.is_none(), "{kind:?}: {:?}", plan.would_fail);
+                assert_eq!(plan.backend, result.metadata.backend, "{kind:?}");
+                assert_eq!(plan.rule, result.metadata.reason, "{kind:?}");
+                assert_eq!(
+                    plan.exactness,
+                    PlannedExactness::Estimated { samples: 16 },
+                    "{kind:?}"
+                );
+            }
+            Err(_) => {
+                assert!(
+                    plan.would_fail.is_some(),
+                    "{kind:?} failed execution but plan predicted success: {plan:?}"
+                );
+            }
+        }
+    }
+
+    // require_exact rejects sampled expectations in both plan and execution.
+    let exact_plan = simulate(&circuit)
+        .noise(&noise)
+        .require_exact()
+        .plan(Query::ExpectationSampled {
+            observables: &obs,
+            trajectories: 16,
+        })
+        .unwrap();
+    assert!(exact_plan.would_fail.is_some());
+    assert!(
+        simulate(&circuit)
+            .noise(&noise)
+            .require_exact()
+            .seed(42)
+            .expectation_values_sampled(&obs, 16)
+            .is_err()
+    );
+
+    // Zero trajectories is an invalid parameter error in both plan and execution.
+    assert!(matches!(
+        simulate(&circuit).plan(Query::ExpectationSampled {
+            observables: &obs,
+            trajectories: 0,
+        }),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+}

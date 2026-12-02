@@ -105,3 +105,16 @@ def test_plan_reports_a_pauli_string_wider_than_the_circuit():
             run()
         assert str(failure) == str(raised.value)
     assert request.plan(Query.expectation(["ZI"])).would_fail is None
+
+
+def test_plan_expectation_sampled():
+    circuit = CircuitBuilder(2).h(0).cx(0, 1).build()
+    plan = simulate(circuit).plan(Query.expectation_sampled(["ZZ", "XI"], 16))
+    assert plan.would_fail is None
+    assert plan.exactness == "estimated"
+    dm_plan = (
+        simulate(circuit)
+        .backend(BackendKind.density_matrix())
+        .plan(Query.expectation_sampled(["ZZ"], 16))
+    )
+    assert dm_plan.would_fail is not None

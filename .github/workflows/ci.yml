@@ -202,6 +202,12 @@ jobs:
       - name: Doc tests
         run: cargo test --doc --no-default-features
 
+      - name: Compile-check optional features without parallel
+        run: |
+          cargo check --all-targets --no-default-features --features gpu
+          cargo check --all-targets --no-default-features --features distributed
+          cargo check --all-targets --no-default-features --features unstable-pulse
+
   # `distributed = []` pulls in nothing; every mpi:: reference sits behind
   # `distributed-mpi`, and the tests drive ranks over threads, so no MPI runtime is
   # needed. nextest is required: one test sets a process-wide environment variable.
@@ -900,9 +906,9 @@ jobs:
       # step below still checks the arms that build without it.
       - name: Compile-check GPU dispatch + golden_gpu coverage
         run: cargo check --all-targets --features "parallel gpu bench-internal"
-      # The only build where all three feature-gated dispatch arms compile together.
+      # The only build where all feature-gated dispatch arms and bench_distributed compile together.
       - name: Compile-check the combined feature matrix
-        run: cargo check --all-targets --features "parallel gpu distributed"
+        run: cargo check --all-targets --features "parallel gpu distributed bench-internal"
       - name: Clippy GPU paths
         run: cargo clippy --all-targets --features "parallel gpu" -- -D warnings -D clippy::undocumented_unsafe_blocks
       # The bindings are not a default workspace member, so the root checks above

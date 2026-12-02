@@ -136,10 +136,14 @@ pub(crate) const STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 25;
 
 /// Device handle and compiled kernel module, shared across backends and simulations
 /// through an `Arc` so the device initializes once.
+///
+/// `launcher_scratch` and `cusolver_session` are declared before `device` so their
+/// device allocations and cuSOLVER handles drop while the underlying `CudaContext`
+/// is still alive.
 pub struct GpuContext {
-    device: Arc<GpuDevice>,
     launcher_scratch: std::sync::Mutex<kernels::LauncherScratch>,
     cusolver_session: std::sync::Mutex<Option<Option<cusolver::CuSolverSession>>>,
+    device: Arc<GpuDevice>,
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -157,9 +161,9 @@ impl GpuContext {
     pub fn new(device_id: usize) -> Result<Arc<Self>> {
         let device = Arc::new(GpuDevice::new(device_id)?);
         Ok(Arc::new(Self {
-            device,
             launcher_scratch: std::sync::Mutex::new(kernels::LauncherScratch::default()),
             cusolver_session: std::sync::Mutex::new(None),
+            device,
         }))
     }
 

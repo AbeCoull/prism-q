@@ -118,7 +118,7 @@ fn noisy_shift_rejects_backends_without_the_mixture() {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("density-matrix") && err.contains("noise model"),
+            err.contains("DensityMatrix") && err.contains("Mpo") && err.contains("noise model"),
             "{kind:?}: {err}"
         );
     }

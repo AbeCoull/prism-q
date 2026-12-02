@@ -21,19 +21,22 @@
 #      Linear drift across the four invocations cancels exactly in that ratio,
 #      and alternating the order cancels any cost tied to a position in the round.
 #   5. Drop a round as disturbed when, on the median row, the two invocations of
-#      any one variant disagree by more than the threshold. Load from other work
-#      shows up there, and the test never compares A with B, so dropping a round
-#      cannot bias the change. Replacement rounds run until ROUNDS undisturbed
-#      ones are in, up to half as many again.
+#      any one variant disagree by more than --disturbed-threshold (default twice
+#      the regression threshold, 10% at a 5% gate). Load from other work shows up
+#      there, and the test never compares A with B, so dropping a round cannot
+#      bias the change. Replacement rounds run until ROUNDS undisturbed ones are
+#      in, up to half as many again.
 #   6. Report each row's median paired change across the undisturbed rounds with
 #      a distribution-free 95% confidence interval for that median (order
 #      statistics of the rounds), for the filter rows and the control rows.
 #   7. From the sixth undisturbed round on, compute the verdicts after each round
 #      and stop early once every one is settled: each target interval lies wholly
-#      on one side of the threshold, each control median lies inside half the
-#      threshold, and no control interval reaches past the threshold. An effect
-#      ten times the gate settles in six rounds; --no-early-stop runs the full
-#      count regardless.
+#      on one side of the threshold, and each control row either sits inside the
+#      threshold with its median inside half the threshold or is wide but
+#      resolved by effect size (every target |change| at least
+#      WIDE_CONTROL_EFFECT_RATIO times the control half-width, with the control
+#      not off zero). An effect ten times the gate settles in six rounds;
+#      --no-early-stop runs the full count regardless.
 #
 # Verdicts, per row:
 #   target rows   FAIL when the interval lies wholly above the threshold,
@@ -63,17 +66,19 @@
 # scripts/bench_ab.sh --interleave measures through this mode.
 #
 # Usage:
-#   scripts/bench_interleave.sh -f '^statevector/qft_textbook/(16|20)$' -c '^mps/random_d10/16$'
-#   scripts/bench_interleave.sh -f '^sparse/' --exe /tmp/circuits-switch --rounds 12
+#   scripts/bench_interleave.sh -f '^statevector/qft_textbook/(16|20)$' -c '^stabilizer/scaling/500$'
+#   scripts/bench_interleave.sh -f '^sparse/' -c '^statevector/random_d10/20$' --exe /tmp/circuits-switch --rounds 12
 #   scripts/bench_interleave.sh -f '^sparse/' --light               # triage, about a fifth of the time
 #   scripts/bench_interleave.sh --build-only /tmp/circuits-switch   # for --exe or a queue
-#   scripts/bench_interleave.sh -f '^sparse/' -c '^mps/random_d10/16$' \
+#   scripts/bench_interleave.sh -f '^sparse/' -c '^statevector/random_d10/20$' \
 #       --base-exe /tmp/circuits-main --exe /tmp/circuits-change    # two binaries
 #
 # Options:
 #   --filter,   -f  Criterion filter regex for the rows the switch changes (required)
 #   --control,  -c  Criterion filter regex for rows the switch does not reach. Run
-#                   in the same rounds, in their own invocation per slot.
+#                   in the same rounds, in their own invocation per slot. Prefer
+#                   millisecond rows (`statevector/random_d10/20`,
+#                   `stabilizer/scaling/500`) over sub-millisecond ones.
 #   --variants      comma-separated letters compared with a, each a change behind
 #                   `prism_q::bench_variant(letter)` (default b). One build carries
 #                   them all; each extra variant adds two invocations per round.
@@ -118,17 +123,20 @@
 #                   previous run wrote, busy rounds included. Settings recorded
 #                   only at run time read "from tsv".
 #   --threshold, -t regression gate in percent (default: REGRESSION_THRESHOLD or 5.0)
+#   --disturbed-threshold
+#                   same-variant spread cutoff in percent on the median row above
+#                   which a round is dropped as disturbed (default: 2 * threshold)
 #
 # Host guards, as in scripts/bench_ab.sh:
 #   --max-host-load percent of all CPUs other work may hold (default 25, 0
 #                   disables). Read before the first invocation, where a busy host
-#                   stops the run, and before each round, where it is recorded
-#                   only: the disturbed-round test decides which rounds count. A
-#                   desktop with chat and editor apps open idles at 12% to 19%, so
-#                   a lower default never clears there.
-#   --wait-idle     seconds to wait for an idle host before giving up (default 0),
-#                   and for another measurement's MEASURING marker to clear
-#                   before the build
+#                   stops the run, and before each round, where a nonzero
+#                   --wait-idle pauses until the spike clears or the wait budget
+#                   runs out. A desktop with chat and editor apps open idles at
+#                   12% to 19%, so a lower default never clears there.
+#   --wait-idle     seconds to wait for an idle host before giving up at preflight
+#                   (default 0), per busy round before proceeding, and for another
+#                   measurement's MEASURING marker to clear before the build
 #   --settle        seconds the host must stay under --max-host-load without a
 #                   break before the first invocation (default 0), as in
 #                   scripts/bench_ab.sh
@@ -171,6 +179,7 @@ ESTIMATE="min"
 OUT=""
 FROM_TSV=""
 THRESHOLD="${REGRESSION_THRESHOLD:-5.0}"
+DISTURBED_THRESHOLD=""
 MAX_HOST_LOAD=25
 WAIT_IDLE=0
 SETTLE=0
@@ -202,6 +211,7 @@ while [[ $# -gt 0 ]]; do
         --out)          OUT="$2"; shift 2 ;;
         --from-tsv)     FROM_TSV="$2"; shift 2 ;;
         --threshold|-t) THRESHOLD="$2"; shift 2 ;;
+        --disturbed-threshold) DISTURBED_THRESHOLD="$2"; shift 2 ;;
         --max-host-load) MAX_HOST_LOAD="$2"; shift 2 ;;
         --wait-idle)    WAIT_IDLE="$2"; shift 2 ;;
         --settle)       SETTLE="$2"; shift 2 ;;
@@ -257,6 +267,9 @@ fi
 if (( SAMPLES < 10 )); then
     echo "Error: --samples is $SAMPLES; Criterion's floor is 10." >&2
     exit 5
+fi
+if [[ -z "$DISTURBED_THRESHOLD" ]]; then
+    DISTURBED_THRESHOLD="$(awk -v t="$THRESHOLD" 'BEGIN { printf "%g", t * 2 }')"
 fi
 IFS=',' read -r -a VARIANTS <<< "$VARIANT_LIST"
 if [[ -z "$FROM_TSV" ]]; then
@@ -422,11 +435,11 @@ run_slot() {
     done
 }
 
-# Rounds whose same-variant invocations disagree past the threshold on the
+# Rounds whose same-variant invocations disagree past DISTURBED_THRESHOLD on the
 # median row, as `round spread_percent`, from the raw table so far. A row's
 # spread in a round is the largest over its variants.
 disturbed_rounds() {
-    awk -F'\t' -v col="$EST_COL" -v threshold="$THRESHOLD" '
+    awk -F'\t' -v col="$EST_COL" -v threshold="$DISTURBED_THRESHOLD" '
         function abs(x) { return x < 0 ? -x : x }
         NF >= 6 && $1 > 0 {
             k = $1 SUBSEP $5 SUBSEP $3
@@ -463,9 +476,15 @@ disturbed_rounds() {
 }
 
 run_round() {
-    local round="$1" load slot order
+    local round="$1" load slot order waited=0
     if (( MAX_HOST_LOAD > 0 )); then
         load="$(host_load)"
+        while [[ -n "$load" ]] && (( load > MAX_HOST_LOAD && waited < WAIT_IDLE )); do
+            echo ">>> host ${load}% busy before round $round, waiting (${waited}s of ${WAIT_IDLE}s)"
+            sleep 8
+            waited=$(( waited + 10 ))
+            load="$(host_load)"
+        done
         if [[ -n "$load" ]] && (( load > MAX_HOST_LOAD )); then
             echo ">>> host ${load}% busy before round $round, over ${MAX_HOST_LOAD}%"
             LOADED_ROUNDS="${LOADED_ROUNDS}${LOADED_ROUNDS:+, }round $round at ${load}%"
@@ -578,7 +597,13 @@ END {
         for (i = 1; i <= n && settled; i++) {
             id = order[i]
             if (kind[id] == "control") {
-                settled = abs(med[id]) < threshold / 2 && hi[id] <= threshold && lo[id] >= -threshold
+                if (lo[id] > threshold || lo[id] > threshold / 2 || hi[id] < -threshold / 2) {
+                    settled = 0
+                } else if (hi[id] > threshold || lo[id] < -threshold) {
+                    settled = (min_effect >= wide_ratio * (hi[id] - lo[id]) / 2)
+                } else {
+                    settled = (abs(med[id]) < threshold / 2)
+                }
             } else {
                 settled = lo[id] > threshold || hi[id] <= threshold
             }
@@ -881,6 +906,7 @@ set +e
     echo "| Toolchain | $(rustc --version 2>/dev/null || echo unknown) |"
     echo "| Wall time | $WALL |"
     echo "| Threshold | ${THRESHOLD}% |"
+    echo "| Disturbed cutoff | ${DISTURBED_THRESHOLD}% same-variant spread on the median row |"
     echo ""
     if (( ${#VARIANTS[@]} == 1 )); then
         analyze report "$DISTURBED" "${VARIANTS[0]}"

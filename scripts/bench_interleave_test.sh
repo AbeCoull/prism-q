@@ -117,6 +117,8 @@ check one-outlier-round-passes  0 PASS    10 target:x/a:1000:1:0.005:0 control:c
 check burst-rounds-dropped      1 FAIL    16 target:x/a:1000:1.10:0.005:0 control:c/a:800:1:0.005:0 burst:1:1.5 burst:2:1.5 burst:3:1.5 burst:5:1.5 burst:7:1.5
 check too-busy-reruns           3 RERUN   10 target:x/a:1000:1:0.005:0 burst:1:1.5 burst:2:1.5 burst:3:1.5 burst:4:1.5 burst:5:1.5
 check threshold-flag-honored    0 PASS    10 target:x/a:1000:1.10:0.005:0 control:c/a:800:1:0.005:0 -- --threshold 15
+check moderate-wobble-kept      0 PASS    10 target:x/a:1000:1:0.005:0 control:c/a:800:1:0.005:0 burst:1:1.07 burst:2:1.07 burst:3:1.07 burst:4:1.07 burst:5:1.07
+check disturbed-threshold-flag  3 RERUN   10 target:x/a:1000:1:0.005:0 control:c/a:800:1:0.005:0 burst:1:1.07 burst:2:1.07 burst:3:1.07 burst:4:1.07 burst:5:1.07 -- --disturbed-threshold 5
 check five-rounds-no-data       5 "NO DATA" 5 target:x/a:1000:1:0.005:0
 check min-rows-no-data          5 "NO DATA" 10 target:x/a:1000:1:0.005:0 -- --min-rows 2
 
@@ -208,8 +210,15 @@ for row in x/a x/b c/a; do
         continue
     fi
     ns="$(awk -v c="$calls" -v v="$PRISM_BENCH_VARIANT" -v row="$row" -v e="${STUB_EFFECT:-1}" \
-        -v burst=" ${STUB_BURST:-} " -v slow="${STUB_SLOW_AS:-}" -v me="$me" 'BEGIN {
+        -v burst=" ${STUB_BURST:-} " -v slow="${STUB_SLOW_AS:-}" -v me="$me" \
+        -v cj="${STUB_CTL_JITTER:-0}" 'BEGIN {
             ns = 1000 * (1 + 0.003 * c); if ((v == "b" || me == slow) && row == "x/b") ns *= e
+            if (cj + 0 != 0 && row == "c/a") {
+                # Alternate paired sign by round so the control straddles zero with width ~2*cj.
+                r = int((c - 1) / 8)
+                s = (r % 2 == 0) ? 1 : -1
+                if (v == "b") ns *= 1 + s * cj
+            }
             if (index(burst, " " c " ") > 0) ns *= 3
             printf "%.3f", ns }')"
     mkdir -p "$home/$row/new"
@@ -312,6 +321,23 @@ if e2e host-busy 2 PRISM_BENCH_HOST_LOAD=50 -- --max-host-load 10; then
     else
         FAIL=$((FAIL + 1)); printf 'FAIL  %-34s measured on a busy host\n' e2e-host-busy
     fi
+fi
+
+# Wide control resolved by effect size settles early at round 6 instead of running
+# all 12 rounds.
+dir="$SCRATCH/e2e-early-wide-control"
+mkdir -p "$dir/state"
+STUB_STATE="$dir/state" STUB_EFFECT=0.50 STUB_CTL_JITTER=0.07 bash "$RUNNER" --exe "$STUB" \
+    -f '^x/b$' -c '^c/a$' --rounds 12 --out "$dir/report.md" --project-dir "$SCRIPT_DIR/.." \
+    --max-host-load 0 > "$dir/log" 2>&1
+got=$?
+if [[ "$got" == 0 ]] \
+    && grep -q 'Stopped after 6 undisturbed rounds' "$dir/report.md" \
+    && grep -q 'control wide, resolved by effect size' "$dir/report.md"; then
+    PASS=$((PASS + 1)); printf 'ok    %-34s exit 0, wide control settled early at round 6\n' e2e-early-wide-control
+else
+    FAIL=$((FAIL + 1)); printf 'FAIL  %-34s exit %s\n' e2e-early-wide-control "$got"
+    sed 's/^/      /' "$dir/report.md" "$dir/log"
 fi
 
 echo

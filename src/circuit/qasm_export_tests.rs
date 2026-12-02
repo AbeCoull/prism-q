@@ -41,7 +41,7 @@ fn u3_matrix_round_trips() {
 }
 
 #[test]
-fn global_phase_on_a_fused_matrix_is_rejected() {
+fn global_phase_on_a_fused_matrix_round_trips() {
     let phase = Complex64::from_polar(1.0, PI / 3.0);
     let h = Gate::H.matrix_2x2();
     let mat = [
@@ -49,16 +49,89 @@ fn global_phase_on_a_fused_matrix_is_rejected() {
         [phase * h[1][0], phase * h[1][1]],
     ];
     let circuit = one_gate(Gate::Fused(Box::new(mat)), &[0]);
-    assert!(matches!(
-        to_qasm3(&circuit),
-        Err(PrismError::ExportUnsupported { index: 0, .. })
-    ));
+    let qasm = to_qasm3(&circuit).expect("export");
+    assert!(qasm.contains("gphase("), "{qasm}");
+    let round = openqasm::parse(&qasm).expect("reparse");
+    let orig_sv = crate::simulate(&circuit)
+        .seed(42)
+        .state_vector()
+        .expect("orig sv");
+    let round_sv = crate::simulate(&round)
+        .seed(42)
+        .state_vector()
+        .expect("round sv");
+    for (a, b) in orig_sv.iter().zip(&round_sv) {
+        assert!((a - b).norm() < EPS, "state mismatch: {a} vs {b}");
+    }
+}
+
+#[test]
+fn pure_and_conditional_global_phase_round_trip() {
+    let gamma = 0.73;
+    let phase = Complex64::from_polar(1.0, gamma);
+    let pure_mat = [
+        [phase, Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), phase],
+    ];
+    let mut pure = Circuit::new(2, 0);
+    pure.add_gate(Gate::H, &[0]);
+    pure.add_gate(Gate::Fused(Box::new(pure_mat)), &[1]);
+    let pure_qasm = to_qasm3(&pure).expect("export pure gphase");
+    assert!(pure_qasm.contains("gphase("), "{pure_qasm}");
+    let pure_round = openqasm::parse(&pure_qasm).expect("reparse pure gphase");
+    let orig_sv = crate::simulate(&pure).seed(42).state_vector().unwrap();
+    let round_sv = crate::simulate(&pure_round)
+        .seed(42)
+        .state_vector()
+        .unwrap();
+    for (a, b) in orig_sv.iter().zip(&round_sv) {
+        assert!((a - b).norm() < EPS, "pure gphase mismatch: {a} vs {b}");
+    }
+
+    let u = gate_library::u_matrix(0.7, -0.4, 1.2);
+    let phased_u = [
+        [phase * u[0][0], phase * u[0][1]],
+        [phase * u[1][0], phase * u[1][1]],
+    ];
+    let mut cond = Circuit::new(2, 1);
+    cond.add_gate(Gate::X, &[0]);
+    cond.add_measure(0, 0);
+    cond.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::Fused(Box::new(phased_u)),
+        targets: smallvec![1],
+    });
+    let cond_qasm = to_qasm3(&cond).expect("export conditional gphase");
+    assert!(cond_qasm.contains("gphase("), "{cond_qasm}");
+    let cond_round = openqasm::parse(&cond_qasm).expect("reparse conditional gphase");
+    use crate::backend::Backend;
+    let mut sv_orig = crate::backend::statevector::StatevectorBackend::new(42);
+    crate::run_on(&mut sv_orig, &cond).expect("run cond");
+    let mut sv_rt = crate::backend::statevector::StatevectorBackend::new(42);
+    crate::run_on(&mut sv_rt, &cond_round).expect("run cond round");
+    for (a, b) in sv_orig
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv_rt.export_statevector().unwrap().iter())
+    {
+        assert!(
+            (a - b).norm() < EPS,
+            "conditional gphase mismatch: {a} vs {b}"
+        );
+    }
 }
 
 #[test]
 fn sx_family_from_a_matrix_keeps_its_name() {
-    assert_eq!(spell_1q(&Gate::SX.matrix_2x2()).unwrap(), "sx");
-    assert_eq!(spell_1q(&Gate::SXdg.matrix_2x2()).unwrap(), "sxdg");
+    assert_eq!(
+        spell_1q(&Gate::SX.matrix_2x2()).unwrap(),
+        GateSpelling::Head("sx".to_string())
+    );
+    assert_eq!(
+        spell_1q(&Gate::SXdg.matrix_2x2()).unwrap(),
+        GateSpelling::Head("sxdg".to_string())
+    );
     let circuit = one_gate(Gate::Fused(Box::new(Gate::SXdg.matrix_2x2())), &[0]);
     assert!(matches!(
         reparse(&circuit).instructions[0],
@@ -73,7 +146,7 @@ fn sx_family_from_a_matrix_keeps_its_name() {
 fn rz_carries_the_phase_u3_cannot() {
     assert_eq!(
         spell_1q(&Gate::Rz(0.9).matrix_2x2()).unwrap(),
-        format!("rz({})", 0.9_f64)
+        GateSpelling::Head(format!("rz({})", 0.9_f64))
     );
 }
 

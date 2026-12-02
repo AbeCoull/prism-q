@@ -19,7 +19,7 @@ use crate::circuit::dynamic::{
 };
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
-use crate::limits::ResolvedLimits;
+use crate::limits::{Limits, ResolvedLimits};
 
 /// Blocks a shot may run before [`SimulateProgram::shots`] stops it, unless
 /// [`SimulateProgram::max_steps`] sets another bound.
@@ -33,6 +33,7 @@ pub struct SimulateProgram<'p, SeedState> {
     seed: SeedState,
     max_steps: u64,
     noise: Option<&'p NoiseBuilder>,
+    limits: Option<Limits>,
 }
 
 /// Start a run of `program` on [`BackendKind::Auto`].
@@ -57,12 +58,27 @@ pub fn simulate_program(program: &DynamicProgram) -> SimulateProgram<'_, Unseede
         seed: Unseeded,
         max_steps: DEFAULT_MAX_STEPS,
         noise: None,
+        limits: None,
     }
 }
 
 impl<'p, SeedState> SimulateProgram<'p, SeedState> {
     pub fn backend(mut self, kind: BackendKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Run under `limits` instead of the process default ([`set_default_limits`]).
+    ///
+    /// Values `limits` leaves unset come from the process default, then the
+    /// `PRISM_MAX_*` variables, then detection; see [`Limits`] for how a memory
+    /// budget interacts with the per-cap values below it. A cap the run exceeds
+    /// reports [`PrismError::ResourceLimit`] naming the field to raise.
+    ///
+    /// [`set_default_limits`]: crate::set_default_limits
+    #[inline]
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = Some(limits);
         self
     }
 
@@ -84,6 +100,12 @@ impl<'p, SeedState> SimulateProgram<'p, SeedState> {
         self.noise = Some(rules);
         self
     }
+
+    fn resolved_limits(&self) -> Result<ResolvedLimits> {
+        let limits = ResolvedLimits::resolve(self.limits.as_ref());
+        limits.validate()?;
+        Ok(limits)
+    }
 }
 
 impl<'p> SimulateProgram<'p, Unseeded> {
@@ -94,6 +116,7 @@ impl<'p> SimulateProgram<'p, Unseeded> {
             seed: Seeded { seed },
             max_steps: self.max_steps,
             noise: self.noise,
+            limits: self.limits,
         }
     }
 }
@@ -113,8 +136,7 @@ impl SimulateProgram<'_, Seeded> {
     /// rotation.
     pub fn shots(self, num_shots: usize) -> Result<ShotsResult> {
         let seed = self.seed.seed;
-        let limits = &ResolvedLimits::process_default();
-        limits.validate()?;
+        let limits = &self.resolved_limits()?;
         if let Some(circuit) = self.program.static_circuit() {
             return match self.noise {
                 Some(rules) => run_shots_with_noise(
@@ -149,8 +171,7 @@ impl SimulateProgram<'_, Seeded> {
         if self.noise.is_none()
             && let Some(circuit) = self.program.static_circuit()
         {
-            let limits = ResolvedLimits::process_default();
-            limits.validate()?;
+            let limits = self.resolved_limits()?;
             let (counts, metadata) =
                 run_counts_with(self.kind, circuit, num_shots, self.seed.seed, &limits)?;
             return Ok(CountsResult {

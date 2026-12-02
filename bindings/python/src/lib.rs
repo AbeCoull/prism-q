@@ -116,6 +116,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(circuit::parse_qasm_parametric, m)?)?;
     m.add_function(wrap_pyfunction!(braket::parse_braket, m)?)?;
     m.add_function(wrap_pyfunction!(program::parse_qasm_dynamic, m)?)?;
+    m.add_function(wrap_pyfunction!(program::run_qasm_dynamic, m)?)?;
     m.add_function(wrap_pyfunction!(program::simulate_program, m)?)?;
     m.add_function(wrap_pyfunction!(sim::simulate, m)?)?;
     m.add_function(wrap_pyfunction!(sim::run_qasm, m)?)?;

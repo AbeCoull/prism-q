@@ -263,3 +263,67 @@ fn the_process_default_applies_without_a_restart() {
 
     set_default_limits(Limits::new());
 }
+
+#[test]
+fn simulate_program_limits_override_process_default() {
+    let dynamic_qasm = r#"
+        OPENQASM 3.0;
+        include "stdgates.inc";
+        qubit[3] q;
+        bit[3] c;
+        uint[8] tries = 0;
+        while (c[0] == 0 && tries < 16) {
+            reset q[0];
+            h q[0];
+            t q[0];
+            cx q[0], q[1];
+            cx q[1], q[2];
+            c[0] = measure q[0];
+            tries += 1;
+        }
+        c[1] = measure q[1];
+        c[2] = measure q[2];
+    "#;
+    let program = prism_q::circuit::openqasm::parse_dynamic(dynamic_qasm).expect("parse");
+    let tight = Limits::new().max_statevector_qubits(2);
+    let err = prism_q::simulate_program(&program)
+        .backend(BackendKind::Statevector)
+        .limits(tight)
+        .seed(42)
+        .shots(8)
+        .unwrap_err();
+    let data = resource_limit(err);
+    assert_eq!(data.knob, Some(LimitKnob::StatevectorQubits));
+    assert_eq!(data.limit_source, LimitSource::Request);
+    assert_eq!(data.limit, 2);
+
+    let ok = prism_q::simulate_program(&program)
+        .backend(BackendKind::Statevector)
+        .limits(Limits::new().max_statevector_qubits(4))
+        .seed(42)
+        .shots(8)
+        .expect("raised limit succeeds");
+    assert_eq!(ok.num_shots(), 8);
+
+    let static_qasm = r#"
+        OPENQASM 3.0;
+        include "stdgates.inc";
+        qubit[3] q;
+        bit[3] c;
+        rx(0.5) q[0];
+        cx q[0], q[1];
+        cx q[1], q[2];
+        c = measure q;
+    "#;
+    let static_prog = prism_q::circuit::openqasm::parse_dynamic(static_qasm).expect("parse static");
+    let count_err = prism_q::simulate_program(&static_prog)
+        .backend(BackendKind::Statevector)
+        .limits(tight)
+        .seed(42)
+        .sample_counts(8)
+        .unwrap_err();
+    let data = resource_limit(count_err);
+    assert_eq!(data.knob, Some(LimitKnob::StatevectorQubits));
+    assert_eq!(data.limit_source, LimitSource::Request);
+    assert_eq!(data.limit, 2);
+}

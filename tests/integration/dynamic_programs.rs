@@ -1473,3 +1473,32 @@ fn compound_and_logical_conditions_parse_with_their_precedence() {
     let program = b.build().unwrap();
     assert!(shots(&program, 4).iter().all(|shot| shot[0]));
 }
+
+#[test]
+fn run_qasm_dynamic_executes_while_and_logical_and() {
+    let source = r#"
+        OPENQASM 3.0;
+        include "stdgates.inc";
+        qubit[2] q;
+        bit[2] c;
+        uint[8] tries = 0;
+        while (c[0] == 0 && tries < 64) {
+            reset q[0];
+            h q[0];
+            c[0] = measure q[0];
+            tries += 1;
+        }
+        if (c[0] == 1 && c[1] == 0) {
+            x q[1];
+        }
+        c[1] = measure q[1];
+    "#;
+    let direct = prism_q::run_qasm_dynamic(source, 32, 42).expect("run_qasm_dynamic");
+    let program = prism_q::circuit::openqasm::parse_dynamic(source).expect("parse");
+    let explicit = simulate_program(&program)
+        .seed(42)
+        .shots(32)
+        .expect("simulate_program");
+    assert_eq!(direct.shots, explicit.shots);
+    assert!(direct.shots.iter().all(|bits| bits[0] && bits[1]));
+}

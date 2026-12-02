@@ -2860,6 +2860,7 @@ pub fn prism_q::SimulateProgram<'_, prism_q::Seeded>::sample_counts(self, usize)
 pub fn prism_q::SimulateProgram<'_, prism_q::Seeded>::shots(self, usize) -> prism_q::error::Result<prism_q::ShotsResult>
 impl<'p, SeedState> prism_q::SimulateProgram<'p, SeedState>
 pub fn prism_q::SimulateProgram<'p, SeedState>::backend(self, prism_q::BackendKind) -> Self
+pub fn prism_q::SimulateProgram<'p, SeedState>::limits(self, prism_q::Limits) -> Self
 pub fn prism_q::SimulateProgram<'p, SeedState>::max_steps(self, u64) -> Self
 pub fn prism_q::SimulateProgram<'p, SeedState>::noise(self, &'p prism_q::sim::noise::builder::NoiseBuilder) -> Self
 impl<'p> prism_q::SimulateProgram<'p, prism_q::Unseeded>
@@ -2872,6 +2873,7 @@ pub fn prism_q::sim::run_observable_expectation(&prism_q::circuit::Circuit, &pri
 pub fn prism_q::sim::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::sim::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::sim::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::sim::run_qasm_dynamic(&str, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::simulate(&prism_q::circuit::Circuit) -> prism_q::Simulate<'_, prism_q::Unseeded>
 pub fn prism_q::sim::simulate_program(&prism_q::circuit::dynamic::DynamicProgram) -> prism_q::SimulateProgram<'_, prism_q::Unseeded>
 pub mod prism_q::threading
@@ -4468,6 +4470,7 @@ pub fn prism_q::SimulateProgram<'_, prism_q::Seeded>::sample_counts(self, usize)
 pub fn prism_q::SimulateProgram<'_, prism_q::Seeded>::shots(self, usize) -> prism_q::error::Result<prism_q::ShotsResult>
 impl<'p, SeedState> prism_q::SimulateProgram<'p, SeedState>
 pub fn prism_q::SimulateProgram<'p, SeedState>::backend(self, prism_q::BackendKind) -> Self
+pub fn prism_q::SimulateProgram<'p, SeedState>::limits(self, prism_q::Limits) -> Self
 pub fn prism_q::SimulateProgram<'p, SeedState>::max_steps(self, u64) -> Self
 pub fn prism_q::SimulateProgram<'p, SeedState>::noise(self, &'p prism_q::sim::noise::builder::NoiseBuilder) -> Self
 impl<'p> prism_q::SimulateProgram<'p, prism_q::Unseeded>
@@ -4785,6 +4788,7 @@ pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec:
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::run_qasm_dynamic(&str, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_qec_program(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_qec_program_reference(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_qec_program_spd_rerouted(&prism_q::qec::QecProgram, &[prism_q::QecObservableReroute]) -> prism_q::error::Result<prism_q::QecSampleResult>

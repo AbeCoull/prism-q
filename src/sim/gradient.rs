@@ -417,13 +417,8 @@ fn generator_masks(kind: GeneratorKind<'_>, targets: &[usize]) -> (usize, usize,
 }
 
 fn inverse_instruction(instruction: &Instruction) -> Instruction {
-    let Instruction::Gate { gate, targets } = instruction else {
-        unreachable!("the light cone keeps gate instructions only")
-    };
-    Instruction::Gate {
-        gate: gate.inverse(),
-        targets: targets.clone(),
-    }
+    crate::circuit::inverse_instruction(instruction)
+        .expect("the light cone keeps gate instructions only")
 }
 
 /// Gates the planner checks above a gate on one qubit before it counts every
@@ -965,8 +960,13 @@ fn prepared_shift_gradient(
         sites.len(),
     );
 
-    let mut prepared =
-        PreparedCircuit::with_limits(circuit.clone(), site_params, kind.clone(), request.copied())?;
+    crate::sim::validate_weighted_observable(hamiltonian, circuit.num_qubits)?;
+    let mut prepared = PreparedCircuit::with_limits_opt(
+        circuit.clone(),
+        site_params,
+        kind.clone(),
+        request.copied(),
+    )?;
     let split = prepared.splits_runs();
     prepared_shift(
         &mut prepared,

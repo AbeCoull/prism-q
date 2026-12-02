@@ -182,3 +182,11 @@ def test_chain_complex_rejects_a_model_for_another_circuit():
         prism_q.ErrorChainComplex(circuit, model)
     with pytest.raises(prism_q.PrismError):
         prism_q.noisy_marginals_analytical(circuit, model)
+
+
+def test_noise_model_with_readout_error_returns_self():
+    circuit = CircuitBuilder(1, 1).x(0).measure_all().build()
+    model = NoiseModel.empty(circuit)
+    chained = model.with_readout_error(0.05, 0.05)
+    assert chained is model
+    model.validate()

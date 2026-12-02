@@ -582,6 +582,7 @@ pub(crate) fn dm_expectation_values(
                 .into(),
         });
     }
+    crate::sim::validate_observables(observables, circuit.num_qubits)?;
     let dm = evolve_density_matrix(kind, circuit, noise, initial_state, seed, limits)?;
     let masks = observables
         .iter()

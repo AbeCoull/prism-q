@@ -372,3 +372,66 @@ def test_prepared_terminals_take_pauli_strings():
             prepared.expectation(values, OBSERVABLES),
             atol=1e-12,
         )
+
+
+def test_prepared_noisy_vqe_sweep_and_custom_limits():
+    from prism_q import BackendKind, Limits, NoiseModel, PauliObservable
+
+    b = CircuitBuilder(2, 2)
+    b.ry(0.0, 0).param(0).cx(0, 1).rz(0.0, 1).param(1)
+    template, params = b.build_parametric()
+    model = NoiseModel.uniform_depolarizing(template, 0.05)
+    points = [[0.2, 0.4], [0.9, -0.3]]
+    obs = ["ZI", "ZZ"]
+
+    dm_prepared = PreparedCircuit(
+        template, params, backend=BackendKind.density_matrix()
+    ).noise(model)
+    many = dm_prepared.expectation_many(points, obs, seed=42)
+    for row, pt in zip(many, points):
+        bound = params.bind(template, pt)
+        ref = (
+            simulate(bound)
+            .backend(BackendKind.density_matrix())
+            .noise(model)
+            .seed(42)
+            .expectation(obs)
+            .values
+        )
+        np.testing.assert_allclose(row, ref, atol=1e-12)
+
+    sv_prepared = PreparedCircuit(
+        template, params, backend=BackendKind.statevector(), noise=model
+    )
+    sampled = sv_prepared.expectation_sampled(points[0], obs, 32, seed=7)
+    sampled_many = sv_prepared.expectation_sampled_many(points, obs, 32, seed=7)
+    np.testing.assert_allclose(sampled.values, sampled_many[0].values, atol=1e-12)
+
+    mb = CircuitBuilder(2, 2)
+    mb.ry(0.0, 0).param(0).cx(0, 1).rz(0.0, 1).param(1).measure_all()
+    m_template, m_params = mb.build_parametric()
+    m_model = NoiseModel.uniform_depolarizing(m_template, 0.05)
+    shot_prep = PreparedCircuit(
+        m_template, m_params, backend=BackendKind.statevector(), noise=m_model
+    )
+    s0 = shot_prep.shots(points[0], 16, seed=11)
+    s_many = shot_prep.shots_many(points, 16, seed=11)
+    np.testing.assert_array_equal(s0.shots, s_many[0].shots)
+    c0 = shot_prep.sample_counts(points[0], 16, seed=11)
+    c_many = shot_prep.sample_counts_many(points, 16, seed=11)
+    assert c0.counts() == c_many[0].counts()
+
+    limited = PreparedCircuit(
+        template,
+        params,
+        backend=BackendKind.statevector(),
+        limits=Limits(max_statevector_qubits=1),
+    )
+    with pytest.raises(PrismError) as err:
+        limited.run(points[0], seed=42)
+    assert err.value.kind == "resource_limit"
+
+    ham = PauliObservable([(1.0, "ZI")])
+    ham.add_term(0.5, "ZZ")
+    grad = dm_prepared.expectation_gradient_shift(points[0], ham, seed=42)
+    assert grad.gradient.shape == (2,)

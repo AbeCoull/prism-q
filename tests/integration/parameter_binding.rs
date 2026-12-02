@@ -1476,3 +1476,369 @@ fn absorbed_diagonal_1q_guard_trip_falls_back_and_recovers() {
         );
     }
 }
+
+#[test]
+fn circuit_compose_and_inverse_fidelity_across_all_gate_variants() {
+    use num_complex::Complex64;
+    use prism_q::{ClassicalCondition, SaveSpec, simulate};
+
+    let mut circuit = Circuit::new(4, 0);
+    for (gate, targets) in [
+        (Gate::Id, vec![0]),
+        (Gate::X, vec![0]),
+        (Gate::Y, vec![1]),
+        (Gate::Z, vec![2]),
+        (Gate::H, vec![0]),
+        (Gate::S, vec![1]),
+        (Gate::Sdg, vec![2]),
+        (Gate::T, vec![0]),
+        (Gate::Tdg, vec![1]),
+        (Gate::SX, vec![2]),
+        (Gate::SXdg, vec![3]),
+        (Gate::Rx(0.37), vec![0]),
+        (Gate::Ry(-0.51), vec![1]),
+        (Gate::Rz(0.83), vec![2]),
+        (Gate::P(0.61), vec![3]),
+        (Gate::Rzz(0.44), vec![0, 1]),
+        (Gate::Cx, vec![0, 1]),
+        (Gate::Cz, vec![1, 2]),
+        (Gate::Swap, vec![2, 3]),
+        (Gate::Fused(Box::new(Gate::Rx(0.29).matrix_2x2())), vec![1]),
+        (
+            Gate::Fused2q(Box::new(Gate::Rzz(0.33).matrix_4x4())),
+            vec![0, 2],
+        ),
+        (Gate::cu(Gate::Ry(0.41).matrix_2x2()), vec![0, 3]),
+        (Gate::mcu(Gate::Rx(0.55).matrix_2x2(), 2), vec![0, 1, 2]),
+        (
+            Gate::QftBlock {
+                start: 1,
+                num: 3,
+                inverse: false,
+                big_endian: false,
+                swaps: true,
+            },
+            vec![1, 2, 3],
+        ),
+    ] {
+        circuit.add_gate(gate, &targets);
+    }
+    circuit.add_pauli_rotation(0.47, &[PauliTerm::x(0), PauliTerm::y(1), PauliTerm::z(3)]);
+    // 2q diagonal unitary lowers to DiagonalBatch; 3q dense non-diagonal stays Gate::Unitary.
+    let mut diag4 = vec![Complex64::new(0.0, 0.0); 16];
+    for (idx, phase) in [0.0, 0.2, -0.35, 0.5].iter().enumerate() {
+        diag4[idx * 4 + idx] = Complex64::from_polar(1.0, *phase);
+    }
+    circuit.add_unitary(diag4, &[0, 1]).unwrap();
+    let mut u8 = vec![Complex64::new(0.0, 0.0); 64];
+    for i in 0..8 {
+        u8[i * 8 + i] = Complex64::new(1.0, 0.0);
+    }
+    let c = (0.37_f64).cos();
+    let s = (0.37_f64).sin();
+    u8[6 * 8 + 6] = Complex64::new(c, 0.0);
+    u8[6 * 8 + 7] = Complex64::new(0.0, -s);
+    u8[7 * 8 + 6] = Complex64::new(0.0, -s);
+    u8[7 * 8 + 7] = Complex64::new(c, 0.0);
+    circuit.add_unitary(u8, &[0, 1, 2]).unwrap();
+    circuit.add_barrier(&[0, 1, 2, 3]);
+
+    let inv = circuit.inverse().expect("inverse");
+    let round = circuit.compose(&inv).expect("compose");
+    let sv = simulate(&round).seed(42).state_vector().expect("sv");
+    let fidelity = sv[0].norm_sqr();
+    assert!(
+        (fidelity - 1.0).abs() < 1e-12,
+        "expected fidelity 1.0, got {fidelity}"
+    );
+
+    // Exercise fused batch variants (BatchPhase, BatchRzz, MultiFused, Multi2q, MultiPauliRot).
+    let mut wide = Circuit::new(16, 0);
+    for q in 0..16 {
+        wide.add_gate(Gate::Rx(0.2 + 0.03 * q as f64), &[q]);
+    }
+    for q in (0..16).step_by(2) {
+        wide.add_gate(Gate::Rzz(0.31), &[q, q + 1]);
+    }
+    for q in 0..16 {
+        wide.add_gate(Gate::P(0.17 + 0.01 * q as f64), &[q]);
+    }
+    for q in (0..14).step_by(2) {
+        wide.add_gate(Gate::Cx, &[q, q + 1]);
+        wide.add_gate(Gate::Ry(0.4), &[q + 1]);
+    }
+    wide.add_pauli_rotation(0.25, &[PauliTerm::x(0), PauliTerm::y(1), PauliTerm::z(2)]);
+    wide.add_pauli_rotation(-0.35, &[PauliTerm::y(3), PauliTerm::z(4), PauliTerm::x(5)]);
+    let fused = fuse_circuit(&wide, true);
+    let fused_round = fused
+        .compose(&fused.inverse().expect("fused inverse"))
+        .expect("fused compose");
+    let fused_sv = simulate(&fused_round)
+        .seed(42)
+        .state_vector()
+        .expect("fused sv");
+    assert!(
+        (fused_sv[0].norm_sqr() - 1.0).abs() < 1e-12,
+        "fused inverse fidelity mismatch: {}",
+        fused_sv[0].norm_sqr()
+    );
+
+    let mut builder = CircuitBuilder::new(4);
+    builder.compose(&circuit).compose(&inv);
+    let built_sv = simulate(&builder.build())
+        .seed(42)
+        .state_vector()
+        .expect("builder compose sv");
+    assert!((built_sv[0].norm_sqr() - 1.0).abs() < 1e-12);
+
+    // Reject wider compose and non-unitary inverse.
+    let small = Circuit::new(2, 0);
+    assert!(small.compose(&circuit).is_err());
+
+    let mut meas = Circuit::new(1, 1);
+    meas.add_measure(0, 0);
+    assert!(meas.inverse().is_err());
+
+    let mut rst = Circuit::new(1, 0);
+    rst.add_reset(0);
+    assert!(rst.inverse().is_err());
+
+    let mut cond = Circuit::new(1, 1);
+    cond.instructions.push(prism_q::Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::X,
+        targets: prism_q::circuit::smallvec![0],
+    });
+    assert!(cond.inverse().is_err());
+
+    let mut saved = Circuit::new(1, 0);
+    saved.add_save(SaveSpec::StateVector, "mid");
+    assert!(saved.inverse().is_err());
+}
+
+#[test]
+fn prepared_circuit_noisy_vqe_sweep_and_custom_limits() {
+    use prism_q::{Limits, NoiseModel, PrismError, simulate};
+
+    let mut b = CircuitBuilder::new_with_classical(2, 2);
+    b.ry(0.0, 0).param(0).cx(0, 1).rz(0.0, 1).param(1);
+    let (template, params) = b.build_parametric();
+    let model = NoiseModel::uniform_depolarizing(&template, 0.05);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+    ];
+    let ham = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0)]),
+        (0.5, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+    ])
+    .unwrap();
+    let points = [[0.2, 0.4], [0.9, -0.3], [1.4, 0.7]];
+
+    // Noisy exact expectations and parameter-shift gradients on DensityMatrix.
+    let mut dm_prepared =
+        PreparedCircuit::with_backend(template.clone(), params.clone(), BackendKind::DensityMatrix)
+            .unwrap()
+            .noise(model.clone())
+            .unwrap();
+    let batch_exp = dm_prepared
+        .expectation_values_many(&points, &obs, 42)
+        .unwrap();
+    for (pt, got) in points.iter().zip(&batch_exp) {
+        let bound = params.bind(&template, pt).unwrap();
+        let expected = simulate(&bound)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&model)
+            .seed(42)
+            .expectation_values(&obs)
+            .unwrap();
+        for (a, b) in got.iter().zip(&expected) {
+            assert!((a - b).abs() < 1e-12, "dm exp mismatch: {a} vs {b}");
+        }
+    }
+    assert!(
+        dm_prepared
+            .expectation_gradient(&points[0], &ham, 42)
+            .is_err()
+    );
+    let shift = dm_prepared
+        .expectation_gradient_shift(&points[0], &ham, 42)
+        .unwrap();
+    let bound0 = params.bind(&template, &points[0]).unwrap();
+    let shift_ref = simulate(&bound0)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&model)
+        .seed(42)
+        .expectation_gradient_shift(&ham, &params)
+        .unwrap();
+    assert!((shift.value - shift_ref.value).abs() < 1e-12);
+    for (a, b) in shift.gradient.iter().zip(&shift_ref.gradient) {
+        assert!((a - b).abs() < 1e-12);
+    }
+
+    // Noisy sampled expectations on Statevector.
+    let mut sv_prepared =
+        PreparedCircuit::with_backend(template.clone(), params.clone(), BackendKind::Statevector)
+            .unwrap()
+            .noise(model.clone())
+            .unwrap();
+    let sampled_many = sv_prepared
+        .expectation_values_sampled_many(&points, &obs, 64, 7)
+        .unwrap();
+    for (pt, got) in points.iter().zip(&sampled_many) {
+        let bound = params.bind(&template, pt).unwrap();
+        let expected = simulate(&bound)
+            .backend(BackendKind::Statevector)
+            .noise(&model)
+            .seed(7)
+            .expectation_values_sampled(&obs, 64)
+            .unwrap();
+        assert_eq!(got.values, expected.values);
+        assert_eq!(got.std_errors, expected.std_errors);
+    }
+
+    // Shots and sample_counts with noise on measured template.
+    let mut meas_b = CircuitBuilder::new_with_classical(2, 2);
+    meas_b
+        .ry(0.0, 0)
+        .param(0)
+        .cx(0, 1)
+        .rz(0.0, 1)
+        .param(1)
+        .measure_all();
+    let (meas_template, meas_params) = meas_b.build_parametric();
+    let meas_model = NoiseModel::uniform_depolarizing(&meas_template, 0.05);
+    let mut shot_prepared = PreparedCircuit::with_backend(
+        meas_template.clone(),
+        meas_params.clone(),
+        BackendKind::Statevector,
+    )
+    .unwrap()
+    .noise(meas_model.clone())
+    .unwrap();
+    let shots_many = shot_prepared.shots_many(&points, 16, 11).unwrap();
+    let counts_many = shot_prepared.sample_counts_many(&points, 16, 11).unwrap();
+    for ((pt, got_shots), got_counts) in points.iter().zip(&shots_many).zip(&counts_many) {
+        let bound = meas_params.bind(&meas_template, pt).unwrap();
+        let expected_shots = simulate(&bound)
+            .backend(BackendKind::Statevector)
+            .noise(&meas_model)
+            .seed(11)
+            .shots(16)
+            .unwrap();
+        let expected_counts = simulate(&bound)
+            .backend(BackendKind::Statevector)
+            .noise(&meas_model)
+            .seed(11)
+            .sample_counts(16)
+            .unwrap();
+        assert_eq!(got_shots.shots, expected_shots.shots);
+        assert_eq!(got_counts.counts, expected_counts.counts);
+    }
+
+    // Custom Limits via PreparedCircuit::with_limits.
+    let tight = Limits::new().max_statevector_qubits(1);
+    let mut limited = PreparedCircuit::with_limits(
+        template.clone(),
+        params.clone(),
+        BackendKind::Statevector,
+        tight,
+    )
+    .unwrap();
+    let err = limited.run(&points[0], 42).unwrap_err();
+    assert!(matches!(err, PrismError::ResourceLimit(_)));
+}
+
+#[test]
+fn hygiene_noisy_entropy_and_centralized_observable_validation() {
+    use prism_q::{NoiseModel, PrismError, Query, simulate};
+
+    let circuit = CircuitBuilder::new_with_classical(2, 2)
+        .h(0)
+        .cx(0, 1)
+        .build();
+    let model = NoiseModel::uniform_depolarizing(&circuit, 0.02);
+
+    for kind in [BackendKind::Auto, BackendKind::Statevector] {
+        let err = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&model)
+            .seed(42)
+            .entanglement_entropy(&[0])
+            .unwrap_err();
+        let PrismError::IncompatibleBackend { ref reason, .. } = err else {
+            panic!("kind {kind:?}: expected IncompatibleBackend, got {err:?}");
+        };
+        assert!(
+            !reason.contains("DensityMatrix") && !reason.contains("density-matrix"),
+            "reason should not suggest DensityMatrix: {reason}"
+        );
+        let plan = simulate(&circuit)
+            .backend(kind)
+            .noise(&model)
+            .plan(Query::Entropy(&[0]))
+            .expect("plan reports would_fail");
+        assert_eq!(plan.would_fail.as_ref(), Some(&err));
+    }
+
+    for (kind, name) in [
+        (BackendKind::DensityMatrix, "density_matrix"),
+        (BackendKind::Mpo { max_bond_dim: 8 }, "mpo"),
+    ] {
+        let err = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&model)
+            .seed(42)
+            .entanglement_entropy(&[0])
+            .unwrap_err();
+        assert_eq!(
+            err,
+            PrismError::BackendUnsupported {
+                backend: name.into(),
+                operation: "Schmidt values of a mixed state".into(),
+            }
+        );
+        let plan = simulate(&circuit)
+            .backend(kind)
+            .noise(&model)
+            .plan(Query::Entropy(&[0]))
+            .expect("plan reports would_fail");
+        assert_eq!(plan.would_fail.as_ref(), Some(&err));
+    }
+
+    // Out-of-range observable fails immediately with InvalidQubit across routes.
+    let bad_obs = vec![vec![PauliTerm::z(9)]];
+    let bad_ham = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(9)])]).unwrap();
+    for kind in [
+        BackendKind::DensityMatrix,
+        BackendKind::Mpo { max_bond_dim: 4 },
+        BackendKind::PauliPath {
+            epsilon: 1e-4,
+            max_terms: 100,
+        },
+    ] {
+        let err = simulate(&circuit)
+            .backend(kind.clone())
+            .noise(&NoiseModel::uniform_depolarizing(&circuit, 0.01))
+            .seed(42)
+            .expectation_values(&bad_obs)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PrismError::InvalidQubit {
+                    index: 9,
+                    register_size: 2
+                }
+            ),
+            "kind {kind:?}: {err:?}"
+        );
+        let err = simulate(&circuit)
+            .backend(kind)
+            .noise(&NoiseModel::uniform_depolarizing(&circuit, 0.01))
+            .seed(42)
+            .observable_expectation(&bad_ham)
+            .unwrap_err();
+        assert!(matches!(err, PrismError::InvalidQubit { index: 9, .. }));
+    }
+}

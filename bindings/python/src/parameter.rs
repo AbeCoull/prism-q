@@ -13,11 +13,14 @@ use crate::backend::PyBackendKind;
 use crate::circuit::PyCircuit;
 use crate::codec::{Pin, decode_parameters, encode_parameters, restore_parameters};
 use crate::error::{PyPrismError, PyPrismResult, invalid};
+use crate::limits::PyLimits;
+use crate::noise::PyNoiseModel;
 use crate::numpy_util::{f64_array, f64_matrix};
 use crate::pickle::{Reduced, reduce};
 use crate::sim::{
-    DEFAULT_SEED, Hamiltonian, Observables, PyExpectationGradient, PyObservableExpectation,
-    PyRunOutcome, parse_observables,
+    DEFAULT_SEED, Hamiltonian, Observables, PauliString, PyCountsResult, PyExpectationGradient,
+    PyExpectationResult, PyObservableExpectation, PyRunOutcome, PyShotsResult, check_text_width,
+    parse_observables,
 };
 
 /// Parameter slots over the rotation angles of a circuit.
@@ -192,6 +195,7 @@ impl PyParameters {
 pub struct PyPreparedCircuit {
     // The held backend is `Send` but not `Sync`; the lock lets `run` release the GIL.
     inner: Mutex<PreparedCircuit>,
+    limits: Option<prism_q::Limits>,
 }
 
 impl PyPreparedCircuit {
@@ -208,20 +212,49 @@ impl PyPreparedCircuit {
     /// Settle the fused structure and the backend choice for `circuit` under
     /// `parameters`, with automatic backend selection unless `backend` is given.
     #[new]
-    #[pyo3(signature = (circuit, parameters, backend = None))]
+    #[pyo3(signature = (circuit, parameters, backend = None, limits = None, noise = None))]
     fn new(
         circuit: &PyCircuit,
         parameters: &PyParameters,
         backend: Option<PyBackendKind>,
+        limits: Option<&PyLimits>,
+        noise: Option<&PyNoiseModel>,
     ) -> PyPrismResult<Self> {
         let kind = backend.map_or(BackendKind::Auto, |b| b.0);
-        Ok(Self {
-            inner: Mutex::new(PreparedCircuit::with_backend(
+        let limit_val = limits.map(|l| l.0);
+        let mut prepared = match limit_val {
+            Some(limits) => PreparedCircuit::with_limits(
                 circuit.inner().clone(),
                 parameters.0.clone(),
                 kind,
-            )?),
+                limits,
+            )?,
+            None => {
+                PreparedCircuit::with_backend(circuit.inner().clone(), parameters.0.clone(), kind)?
+            }
+        };
+        if let Some(model) = noise {
+            prepared = prepared.noise(model.inner.clone())?;
+        }
+        Ok(Self {
+            inner: Mutex::new(prepared),
+            limits: limit_val,
         })
+    }
+
+    /// Attach a noise model validated against the template circuit. Returns
+    /// `self` for chaining.
+    fn noise<'py>(slf: Bound<'py, Self>, model: &PyNoiseModel) -> PyPrismResult<Bound<'py, Self>> {
+        {
+            let this = slf.borrow();
+            let mut guard = this.locked();
+            model.inner.validate_for(guard.template())?;
+            let dummy = PreparedCircuit::new(Circuit::new(0, 0), Parameters::new(0))
+                .expect("empty template is valid");
+            let current = std::mem::replace(&mut *guard, dummy);
+            *guard = current.noise(model.inner.clone())?;
+        }
+        Ok(slf)
     }
 
     /// Bind `values` and return the unfused circuit, ready for `simulate` or
@@ -235,7 +268,58 @@ impl PyPreparedCircuit {
     #[pyo3(signature = (values, seed = DEFAULT_SEED))]
     fn run(&self, py: Python<'_>, values: Vec<f64>, seed: u64) -> PyPrismResult<PyRunOutcome> {
         let outcome: RunOutcome = py.detach(|| self.locked().run(&values, seed))?;
-        Ok(PyRunOutcome::from_outcome(outcome))
+        Ok(PyRunOutcome::from_outcome_with_limits(outcome, self.limits))
+    }
+
+    /// Bind `values` and collect `num_shots` measurement records.
+    #[pyo3(signature = (values, num_shots, seed = DEFAULT_SEED))]
+    fn shots(
+        &self,
+        py: Python<'_>,
+        values: Vec<f64>,
+        num_shots: usize,
+        seed: u64,
+    ) -> PyPrismResult<PyShotsResult> {
+        let result = py.detach(|| self.locked().shots(&values, num_shots, seed))?;
+        Ok(PyShotsResult::from_result(result))
+    }
+
+    /// Bind `values` and count distinct measurement outcomes across `num_shots`.
+    #[pyo3(signature = (values, num_shots, seed = DEFAULT_SEED))]
+    fn sample_counts(
+        &self,
+        py: Python<'_>,
+        values: Vec<f64>,
+        num_shots: usize,
+        seed: u64,
+    ) -> PyPrismResult<PyCountsResult> {
+        let result = py.detach(|| self.locked().sample_counts(&values, num_shots, seed))?;
+        Ok(PyCountsResult::from_result(result))
+    }
+
+    /// Bind `values` and estimate Pauli expectation values across `trajectories`
+    /// noise trajectories.
+    #[pyo3(signature = (values, observables, trajectories, seed = DEFAULT_SEED))]
+    fn expectation_sampled(
+        &self,
+        py: Python<'_>,
+        values: Vec<f64>,
+        observables: Vec<PauliString>,
+        trajectories: usize,
+        seed: u64,
+    ) -> PyPrismResult<PyExpectationResult> {
+        let max_width = observables
+            .iter()
+            .map(PauliString::text_width)
+            .max()
+            .unwrap_or(0);
+        check_text_width(max_width, self.locked().template().num_qubits)?;
+        let parsed = parse_observables(observables)?;
+        let result = py.detach(|| {
+            self.locked()
+                .expectation_values_sampled(&values, &parsed, trajectories, seed)
+        })?;
+        Ok(PyExpectationResult::from_result(result))
     }
 
     /// Bind `values` and evaluate `observables` as `Simulation.expectation()` does on
@@ -253,11 +337,11 @@ impl PyPreparedCircuit {
         observables.check_width(self.locked().template().num_qubits)?;
         match observables {
             Observables::Weighted(held) => {
-                let observable = &held.get().0;
+                let observable = held.borrow().0.clone();
                 let result = py
                     .detach(|| {
                         self.locked()
-                            .observable_expectation(&values, observable, seed)
+                            .observable_expectation(&values, &observable, seed)
                     })
                     .map_err(PyPrismError::from)?;
                 Ok(Bound::new(py, PyObservableExpectation::from_result(result))?.into_any())
@@ -288,7 +372,69 @@ impl PyPreparedCircuit {
         let outcomes = py.detach(|| self.locked().run_many(&rows, seed))?;
         Ok(outcomes
             .into_iter()
-            .map(PyRunOutcome::from_outcome)
+            .map(|o| PyRunOutcome::from_outcome_with_limits(o, self.limits))
+            .collect())
+    }
+
+    /// `shots` on each row of `bindings`, split as `run_many` splits.
+    #[pyo3(signature = (bindings, num_shots, seed = DEFAULT_SEED))]
+    fn shots_many(
+        &self,
+        py: Python<'_>,
+        bindings: &Bound<'_, PyAny>,
+        num_shots: usize,
+        seed: u64,
+    ) -> PyPrismResult<Vec<PyShotsResult>> {
+        let rows = binding_rows(bindings)?;
+        let results = py.detach(|| self.locked().shots_many(&rows, num_shots, seed))?;
+        Ok(results
+            .into_iter()
+            .map(PyShotsResult::from_result)
+            .collect())
+    }
+
+    /// `sample_counts` on each row of `bindings`, split as `run_many` splits.
+    #[pyo3(signature = (bindings, num_shots, seed = DEFAULT_SEED))]
+    fn sample_counts_many(
+        &self,
+        py: Python<'_>,
+        bindings: &Bound<'_, PyAny>,
+        num_shots: usize,
+        seed: u64,
+    ) -> PyPrismResult<Vec<PyCountsResult>> {
+        let rows = binding_rows(bindings)?;
+        let results = py.detach(|| self.locked().sample_counts_many(&rows, num_shots, seed))?;
+        Ok(results
+            .into_iter()
+            .map(PyCountsResult::from_result)
+            .collect())
+    }
+
+    /// `expectation_sampled` on each row of `bindings`, split as `run_many` splits.
+    #[pyo3(signature = (bindings, observables, trajectories, seed = DEFAULT_SEED))]
+    fn expectation_sampled_many(
+        &self,
+        py: Python<'_>,
+        bindings: &Bound<'_, PyAny>,
+        observables: Vec<PauliString>,
+        trajectories: usize,
+        seed: u64,
+    ) -> PyPrismResult<Vec<PyExpectationResult>> {
+        let rows = binding_rows(bindings)?;
+        let max_width = observables
+            .iter()
+            .map(PauliString::text_width)
+            .max()
+            .unwrap_or(0);
+        check_text_width(max_width, self.locked().template().num_qubits)?;
+        let parsed = parse_observables(observables)?;
+        let results = py.detach(|| {
+            self.locked()
+                .expectation_values_sampled_many(&rows, &parsed, trajectories, seed)
+        })?;
+        Ok(results
+            .into_iter()
+            .map(PyExpectationResult::from_result)
             .collect())
     }
 
@@ -307,11 +453,11 @@ impl PyPreparedCircuit {
         observables.check_width(self.locked().template().num_qubits)?;
         match observables {
             Observables::Weighted(held) => {
-                let observable = &held.get().0;
+                let observable = held.borrow().0.clone();
                 let results = py
                     .detach(|| {
                         self.locked()
-                            .observable_expectation_many(&rows, observable, seed)
+                            .observable_expectation_many(&rows, &observable, seed)
                     })
                     .map_err(PyPrismError::from)?;
                 let results: Vec<PyObservableExpectation> = results

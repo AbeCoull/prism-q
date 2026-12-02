@@ -18,6 +18,7 @@ mod parameter;
 mod pickle;
 mod plan;
 mod program;
+mod pulse;
 mod qec;
 mod sampler;
 mod sim;
@@ -126,6 +127,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(noise::noisy_marginals_analytical, m)?)?;
 
     circuit::register_circuits(m)?;
+    pulse::register_pulse(m)?;
 
     Ok(())
 }

@@ -8,3 +8,4 @@ prism_q._prism_q.__all__
 # A submodule at runtime. A single-file stub cannot declare one, so the stub
 # describes it as a class of static methods, which types the same call sites.
 prism_q._prism_q.circuits
+prism_q._prism_q.pulse

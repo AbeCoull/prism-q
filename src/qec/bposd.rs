@@ -7,6 +7,7 @@ use std::collections::hash_map::Entry;
 use super::DetectorErrorModel;
 use super::decoder::{ShotDecoder, decode_batch, logical_error_rate};
 use super::dem::symptom_label;
+use super::splitting::{SplittingEstimate, SplittingOptions, estimate_splitting};
 use crate::error::{PrismError, Result};
 use crate::sim::compiled::PackedShots;
 
@@ -281,6 +282,20 @@ impl BpOsdDecoder {
         observables: &PackedShots,
     ) -> Result<f64> {
         logical_error_rate(&self.decode_packed(detectors)?, observables)
+    }
+
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::UnionFindDecoder::estimate_logical_error_rate_splitting`].
+    pub fn estimate_logical_error_rate_splitting(
+        &self,
+        model: &DetectorErrorModel,
+        options: &SplittingOptions,
+    ) -> Result<SplittingEstimate> {
+        estimate_splitting(model, self, options)
     }
 
     /// Decode one shot into `s.solution` (one byte per column) and XOR its

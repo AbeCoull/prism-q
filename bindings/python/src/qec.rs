@@ -8,8 +8,8 @@ use prism_q::{
     BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, MatchingDecoder, OsdMethod,
     PackedShots, PrismError, QecBasis, QecCircuitNoise, QecCompiledSampler, QecDetectorReference,
     QecNoise, QecObservableEstimate, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    QecSampleResult, QecTStrategy, ShotLayout, UnionFindDecoder, run_qec_program,
-    run_qec_program_reference, run_qec_program_with_strategy,
+    QecSampleResult, QecTStrategy, ShotLayout, SplittingEstimate, SplittingLevel, SplittingOptions,
+    UnionFindDecoder, run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -884,6 +884,23 @@ impl PyUnionFindDecoder {
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
     }
 
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    #[pyo3(signature = (model, options = None))]
+    fn estimate_logical_error_rate_splitting(
+        &self,
+        py: Python<'_>,
+        model: &PyDetectorErrorModel,
+        options: Option<PySplittingOptions>,
+    ) -> PyPrismResult<PySplittingEstimate> {
+        let options = options.map_or_else(SplittingOptions::default, |o| o.0);
+        let estimate = py.detach(|| {
+            self.inner
+                .estimate_logical_error_rate_splitting(&model.inner, &options)
+        })?;
+        Ok(PySplittingEstimate { inner: estimate })
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "UnionFindDecoder(detectors={}, observables={})",
@@ -956,6 +973,23 @@ impl PyMatchingDecoder {
         let detectors = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
         let observables = pack_rows(observables, self.inner.num_observables(), "observables")?;
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
+    }
+
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    #[pyo3(signature = (model, options = None))]
+    fn estimate_logical_error_rate_splitting(
+        &self,
+        py: Python<'_>,
+        model: &PyDetectorErrorModel,
+        options: Option<PySplittingOptions>,
+    ) -> PyPrismResult<PySplittingEstimate> {
+        let options = options.map_or_else(SplittingOptions::default, |o| o.0);
+        let estimate = py.detach(|| {
+            self.inner
+                .estimate_logical_error_rate_splitting(&model.inner, &options)
+        })?;
+        Ok(PySplittingEstimate { inner: estimate })
     }
 
     fn __repr__(&self) -> String {
@@ -1082,11 +1116,196 @@ impl PyBpOsdDecoder {
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
     }
 
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    #[pyo3(signature = (model, options = None))]
+    fn estimate_logical_error_rate_splitting(
+        &self,
+        py: Python<'_>,
+        model: &PyDetectorErrorModel,
+        options: Option<PySplittingOptions>,
+    ) -> PyPrismResult<PySplittingEstimate> {
+        let options = options.map_or_else(SplittingOptions::default, |o| o.0);
+        let estimate = py.detach(|| {
+            self.inner
+                .estimate_logical_error_rate_splitting(&model.inner, &options)
+        })?;
+        Ok(PySplittingEstimate { inner: estimate })
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "BpOsdDecoder(detectors={}, observables={})",
             self.inner.num_detectors(),
             self.inner.num_observables()
+        )
+    }
+}
+
+/// Configuration for Bravyi-Vargo Metropolis-Hastings multilevel splitting.
+#[pyclass(
+    name = "SplittingOptions",
+    module = "prism_q",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct PySplittingOptions(SplittingOptions);
+
+#[pymethods]
+impl PySplittingOptions {
+    #[new]
+    #[pyo3(signature = (
+        seed = 42,
+        top_level_shots = 8_000,
+        num_walkers = 8,
+        burn_steps = 1_500,
+        sample_steps = 4_000,
+        thin = 10,
+        initial_scale = None,
+    ))]
+    fn new(
+        seed: u64,
+        top_level_shots: usize,
+        num_walkers: usize,
+        burn_steps: usize,
+        sample_steps: usize,
+        thin: usize,
+        initial_scale: Option<f64>,
+    ) -> Self {
+        Self(SplittingOptions {
+            seed,
+            top_level_shots,
+            num_walkers,
+            burn_steps,
+            sample_steps,
+            thin,
+            initial_scale,
+        })
+    }
+
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.0.seed
+    }
+    #[getter]
+    fn top_level_shots(&self) -> usize {
+        self.0.top_level_shots
+    }
+    #[getter]
+    fn num_walkers(&self) -> usize {
+        self.0.num_walkers
+    }
+    #[getter]
+    fn burn_steps(&self) -> usize {
+        self.0.burn_steps
+    }
+    #[getter]
+    fn sample_steps(&self) -> usize {
+        self.0.sample_steps
+    }
+    #[getter]
+    fn thin(&self) -> usize {
+        self.0.thin
+    }
+    #[getter]
+    fn initial_scale(&self) -> Option<f64> {
+        self.0.initial_scale
+    }
+
+    fn __repr__(&self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+
+/// Summary of one noise-scale level in a multilevel splitting ladder.
+#[pyclass(
+    name = "SplittingLevel",
+    module = "prism_q",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct PySplittingLevel(SplittingLevel);
+
+#[pymethods]
+impl PySplittingLevel {
+    #[getter]
+    fn scale(&self) -> f64 {
+        self.0.scale
+    }
+    #[getter]
+    fn ratio(&self) -> f64 {
+        self.0.ratio
+    }
+    #[getter]
+    fn cumulative_rate(&self) -> f64 {
+        self.0.cumulative_rate
+    }
+    #[getter]
+    fn mean_weight(&self) -> f64 {
+        self.0.mean_weight
+    }
+    #[getter]
+    fn acceptance_rate(&self) -> f64 {
+        self.0.acceptance_rate
+    }
+
+    fn __repr__(&self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+
+/// Logical error rate estimate produced by multilevel splitting.
+#[pyclass(name = "SplittingEstimate", module = "prism_q", frozen, eq)]
+#[derive(PartialEq)]
+pub struct PySplittingEstimate {
+    inner: SplittingEstimate,
+}
+
+#[pymethods]
+impl PySplittingEstimate {
+    #[getter]
+    fn logical_error_rate(&self) -> f64 {
+        self.inner.logical_error_rate
+    }
+    #[getter]
+    fn log10_error_rate(&self) -> f64 {
+        self.inner.log10_error_rate
+    }
+    #[getter]
+    fn standard_error(&self) -> f64 {
+        self.inner.standard_error
+    }
+    #[getter]
+    fn relative_error(&self) -> f64 {
+        self.inner.relative_error
+    }
+    #[getter]
+    fn total_decoder_calls(&self) -> usize {
+        self.inner.total_decoder_calls
+    }
+    #[getter]
+    fn levels(&self) -> Vec<PySplittingLevel> {
+        self.inner
+            .levels
+            .iter()
+            .copied()
+            .map(PySplittingLevel)
+            .collect()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SplittingEstimate(logical_error_rate={:.6e}, log10_error_rate={:.3}, \
+             relative_error={:.4}, levels={}, total_decoder_calls={})",
+            self.inner.logical_error_rate,
+            self.inner.log10_error_rate,
+            self.inner.relative_error,
+            self.inner.levels.len(),
+            self.inner.total_decoder_calls
         )
     }
 }

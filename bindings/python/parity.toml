@@ -30,6 +30,7 @@ types = [
   "QecBasis", "QecPauli", "QecRecordRef", "QecNoise", "QecCircuitNoise", "QecTStrategy",
   "DetectorErrorModel", "ErrorMechanism", "UnionFindDecoder", "MatchingDecoder",
   "BpOsdDecoder", "BpOsdOptions", "BpMethod", "OsdMethod",
+  "SplittingOptions", "SplittingLevel", "SplittingEstimate",
   # Noise construction
   "NoiseModel", "NoiseBuilder", "NoiseChannel", "GateFilter", "GateTimes",
   "DriftDistribution", "DeviceCalibration", "ReadoutError",
@@ -608,16 +609,19 @@ exclude = [
 "ErrorMechanism::probability" = "DetectorErrorModel.probabilities"
 "ErrorMechanism::suggested_decomposition" = "DetectorErrorModel.suggested_decompositions"
 "UnionFindDecoder::decode_packed" = "UnionFindDecoder.decode_packed"
+"UnionFindDecoder::estimate_logical_error_rate_splitting" = "UnionFindDecoder.estimate_logical_error_rate_splitting"
 "UnionFindDecoder::from_model" = "UnionFindDecoder"
 "UnionFindDecoder::logical_error_rate" = "UnionFindDecoder.logical_error_rate"
 "UnionFindDecoder::num_detectors" = "UnionFindDecoder.num_detectors"
 "UnionFindDecoder::num_observables" = "UnionFindDecoder.num_observables"
 "MatchingDecoder::decode_packed" = "MatchingDecoder.decode_packed"
+"MatchingDecoder::estimate_logical_error_rate_splitting" = "MatchingDecoder.estimate_logical_error_rate_splitting"
 "MatchingDecoder::from_model" = "MatchingDecoder"
 "MatchingDecoder::logical_error_rate" = "MatchingDecoder.logical_error_rate"
 "MatchingDecoder::num_detectors" = "MatchingDecoder.num_detectors"
 "MatchingDecoder::num_observables" = "MatchingDecoder.num_observables"
 "BpOsdDecoder::decode_packed" = "BpOsdDecoder.decode_packed"
+"BpOsdDecoder::estimate_logical_error_rate_splitting" = "BpOsdDecoder.estimate_logical_error_rate_splitting"
 "BpOsdDecoder::from_model" = "BpOsdDecoder"
 "BpOsdDecoder::logical_error_rate" = "BpOsdDecoder.logical_error_rate"
 "BpOsdDecoder::num_detectors" = "BpOsdDecoder.num_detectors"
@@ -632,6 +636,31 @@ exclude = [
 "OsdMethod::CombinationSweep" = "BpOsdDecoder"
 "OsdMethod::Exhaustive" = "BpOsdDecoder"
 "OsdMethod::Zero" = "BpOsdDecoder"
+"SplittingOptions::seed" = "SplittingOptions.seed"
+"SplittingOptions::top_level_shots" = "SplittingOptions.top_level_shots"
+"SplittingOptions::num_walkers" = "SplittingOptions.num_walkers"
+"SplittingOptions::burn_steps" = "SplittingOptions.burn_steps"
+"SplittingOptions::sample_steps" = "SplittingOptions.sample_steps"
+"SplittingOptions::thin" = "SplittingOptions.thin"
+"SplittingOptions::initial_scale" = "SplittingOptions.initial_scale"
+"SplittingOptions::with_seed" = "SplittingOptions"
+"SplittingOptions::with_top_level_shots" = "SplittingOptions"
+"SplittingOptions::with_num_walkers" = "SplittingOptions"
+"SplittingOptions::with_burn_steps" = "SplittingOptions"
+"SplittingOptions::with_sample_steps" = "SplittingOptions"
+"SplittingOptions::with_thin" = "SplittingOptions"
+"SplittingOptions::with_initial_scale" = "SplittingOptions"
+"SplittingLevel::scale" = "SplittingLevel.scale"
+"SplittingLevel::ratio" = "SplittingLevel.ratio"
+"SplittingLevel::cumulative_rate" = "SplittingLevel.cumulative_rate"
+"SplittingLevel::mean_weight" = "SplittingLevel.mean_weight"
+"SplittingLevel::acceptance_rate" = "SplittingLevel.acceptance_rate"
+"SplittingEstimate::logical_error_rate" = "SplittingEstimate.logical_error_rate"
+"SplittingEstimate::log10_error_rate" = "SplittingEstimate.log10_error_rate"
+"SplittingEstimate::standard_error" = "SplittingEstimate.standard_error"
+"SplittingEstimate::relative_error" = "SplittingEstimate.relative_error"
+"SplittingEstimate::total_decoder_calls" = "SplittingEstimate.total_decoder_calls"
+"SplittingEstimate::levels" = "SplittingEstimate.levels"
 
 # Noise construction
 "NoiseModel::after_gate" = { rust_only = "event table; Python appends events through add_event" }

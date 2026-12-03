@@ -677,3 +677,52 @@ def test_qec_run_with_t_strategy():
         QecTStrategy.Spd,
     ):
         assert pickle.loads(pickle.dumps(s)) == s
+
+
+def test_multilevel_splitting_decoders():
+    noise = prism_q.QecCircuitNoise.uniform(0.001)
+    prog = QecProgram.surface_memory(3, 3, QecBasis.Z, noise)
+    dem = prog.detector_error_model().decompose_graphlike()
+    matcher = prism_q.MatchingDecoder(dem)
+    uf = prism_q.UnionFindDecoder(dem)
+
+    opts = prism_q.SplittingOptions(
+        seed=7,
+        top_level_shots=2000,
+        num_walkers=4,
+        burn_steps=300,
+        sample_steps=800,
+        thin=10,
+    )
+    assert opts.seed == 7
+    assert opts.top_level_shots == 2000
+    assert opts.num_walkers == 4
+    assert opts.burn_steps == 300
+    assert opts.sample_steps == 800
+    assert opts.thin == 10
+    assert opts.initial_scale is None
+
+    est = matcher.estimate_logical_error_rate_splitting(dem, opts)
+    est_repeat = matcher.estimate_logical_error_rate_splitting(dem, opts)
+    assert est == est_repeat
+    assert 1e-5 < est.logical_error_rate < 1e-2
+    assert np.isfinite(est.log10_error_rate)
+    assert est.standard_error >= 0.0
+    assert est.relative_error >= 0.0
+    assert est.total_decoder_calls > 0
+    assert len(est.levels) >= 1
+    assert est.levels[-1].scale == 1.0
+    assert "SplittingEstimate" in repr(est)
+
+    uf_est = uf.estimate_logical_error_rate_splitting(dem, opts)
+    assert uf_est.logical_error_rate > 0.0
+
+    color_dem = QecProgram.color_memory(3, 3, QecBasis.Z, noise).detector_error_model()
+    bposd = prism_q.BpOsdDecoder(color_dem)
+    bp_est = bposd.estimate_logical_error_rate_splitting(color_dem, opts)
+    assert bp_est.logical_error_rate > 0.0
+
+    with pytest.raises(prism_q.PrismError):
+        matcher.estimate_logical_error_rate_splitting(
+            dem, prism_q.SplittingOptions(num_walkers=0)
+        )

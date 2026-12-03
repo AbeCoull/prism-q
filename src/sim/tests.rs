@@ -586,7 +586,9 @@ fn test_validate_passes_for_compatible() {
 #[test]
 fn test_auto_moderate_qubit_count_uses_statevector() {
     let mut circuit = Circuit::new(20, 0);
-    circuit.add_gate(Gate::H, &[0]);
+    for q in 0..10 {
+        circuit.add_gate(Gate::H, &[q]);
+    }
     circuit.add_gate(Gate::T, &[0]);
     circuit.add_gate(Gate::Cx, &[0, 1]);
     let backend = resolve_backend(

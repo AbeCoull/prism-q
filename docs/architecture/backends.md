@@ -172,9 +172,11 @@ map.
 An entry costs about 16 times a dense amplitude, so a state holding more than roughly a
 sixteenth of its basis runs slower than a dense vector of the same width. There is no
 mid-run handoff to the statevector: an explicitly selected sparse run on a densifying
-circuit degrades in place. Automatic dispatch picks this backend only above the
-statevector cap, and a run that branches past the entry cap rejects the gate. Circuits
-wider than 128 qubits are rejected at `init`, and automatic dispatch sends them to MPS.
+circuit degrades in place. Automatic dispatch picks this backend above the statevector
+cap and, from 16 qubits below the cap, when structural branching bounds or a bounded
+256-entry dry-run probe prove the active support stays small. A run that branches past
+the entry cap rejects the gate. Circuits wider than 128 qubits are rejected at `init`,
+and automatic dispatch sends them to MPS.
 
 ## MPS (Matrix Product State)
 
@@ -371,9 +373,11 @@ here when the register parts decline, and expectation values on Clifford circuit
 ## Pauli Path
 
 Heisenberg propagation of an observable through a noisy circuit as a weighted sum of
-Pauli strings, reached directly like SPP and SPD. It serves `expectation_values` and
-`observable_expectation` (and the parameter-shift gradient built on them); `run`,
-`shots`, `marginals` and `probabilities` are rejected naming those two terminals.
+Pauli strings, reached directly like SPP and SPD. It serves `expectation_values`,
+`observable_expectation` (and the parameter-shift gradient built on them), and automatic
+routing for damped noisy expectations on circuits of 10 qubits and above when the L1
+truncation error stays within the tolerance; `run`, `shots`, `marginals` and
+`probabilities` are rejected naming those two terminals.
 
 `Rz` and `Rzz` split each anticommuting term into a `cos` and a `-i sin` branch, which
 grows the sum, and a noise channel scales each term by its action on the letters it
@@ -448,12 +452,12 @@ the `resolved` default is named by `Backend::name`. They are reports, not predic
 `exactness` is read after the run, from the singular values actually discarded, and
 `placement` after any device fallback.
 
-The MPS sums discarded weight per SVD. A total at or under 1e-24, the weight of one
-singular value at the default 1e-12 cutoff, reports `Exact` at any bond cap; a larger total
-reports `Approximate` with `1 - total` as the fidelity lower bound. That is a first-order
-estimate, not a certificate: errors compound across SVDs, and the strict infidelity bound
-is the square of the summed square roots, which matches the sum only when one SVD
-truncates.
+The MPS tracks both summed discarded weight per SVD and the cumulative Fubini-Study
+truncation angle `Theta = sum_i arcsin(sqrt(d_i))`. A summed discard at or under 1e-24,
+the weight of one singular value at the default 1e-12 cutoff, reports `Exact` at any bond
+cap; a larger total reports `Approximate` with the certified Fubini-Study fidelity lower
+bound `cos^2(min(Theta, pi/2))`. `MpsBackend` also exposes `truncation_angle()` and
+`truncation_2norm_bound()`.
 
 The decomposed route runs one backend per independent block and merges: exactness is the
 weakest of the parts, the fidelity bound is the product, the bond report is the peak over

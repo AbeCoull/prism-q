@@ -41,16 +41,22 @@ fn raised_epsilon_lowers_bond_and_reports_the_discard() {
     );
     let discarded = b.truncation_discarded();
     assert!(discarded > 0.0, "raised threshold reported no discard");
+    let cert_bound = b.fidelity_lower_bound();
     match b.exactness() {
         crate::sim::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
-        } => assert!((bound - (1.0 - discarded)).abs() < 1e-15),
+        } => assert!((bound - cert_bound).abs() < 1e-15),
         other => panic!("expected a reported bound, got {other:?}"),
     }
 
     let v = b.export_statevector().unwrap();
     let inner: Complex64 = reference.iter().zip(&v).map(|(r, x)| r.conj() * x).sum();
-    let realized_err = 1.0 - inner.norm_sqr();
+    let true_fidelity = inner.norm_sqr();
+    assert!(
+        cert_bound <= true_fidelity + 1e-12,
+        "certified bound {cert_bound:.6e} exceeded true fidelity {true_fidelity:.6e}"
+    );
+    let realized_err = 1.0 - true_fidelity;
     assert!(
         realized_err < 10.0 * discarded,
         "realized error {realized_err:.3e} against reported discard {discarded:.3e}"
@@ -670,6 +676,7 @@ fn the_block_rollback_puts_back_every_field_it_touched() {
         assert_eq!(b.bond_high_water, 1);
         let sites = b.sites.clone();
         let booked = b.truncation_discarded();
+        let booked_angle = b.truncation_angle();
 
         let mut attempt = b.clone();
         assert!(
@@ -684,6 +691,11 @@ fn the_block_rollback_puts_back_every_field_it_touched() {
             attempt.truncation_discarded(),
             booked,
             "first {first:e}: the attempt left its booking"
+        );
+        assert_eq!(
+            attempt.truncation_angle(),
+            booked_angle,
+            "first {first:e}: the attempt left its truncation angle"
         );
         for (site, (x, y)) in attempt.sites.iter().zip(&sites).enumerate() {
             assert_eq!(
@@ -750,6 +762,11 @@ fn a_block_retry_puts_back_what_the_attempt_booked() {
         retried.truncation_discarded(),
         reference.truncation_discarded(),
         "the attempt left its booking behind"
+    );
+    assert_eq!(
+        retried.truncation_angle(),
+        reference.truncation_angle(),
+        "the attempt left its truncation angle behind"
     );
     assert_eq!(retried.bond_high_water, reference.bond_high_water);
     for (site, (x, y)) in retried.sites.iter().zip(&reference.sites).enumerate() {
@@ -966,7 +983,7 @@ fn min_fidelity_estimate_aborts_brickwork_before_last_gate() {
     let mut first_breach = None;
     for (idx, inst) in circuit.instructions.iter().enumerate() {
         step_unfloored.apply(inst).unwrap();
-        let est = (1.0 - step_unfloored.truncation_discarded()).max(0.0);
+        let est = step_unfloored.fidelity_lower_bound();
         if est < 0.5 && first_breach.is_none() {
             first_breach = Some((idx, step_unfloored.truncation_discarded()));
         }
@@ -1163,4 +1180,122 @@ fn min_fidelity_estimate_one_aborts_tiny_truncation_past_exact_bound() {
             "theta={theta}: {err:?}"
         );
     }
+}
+
+fn tfim_trotter(n: usize, steps: usize, zz_angle: f64, x_angle: f64) -> Circuit {
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for _ in 0..steps {
+        for parity in [0usize, 1] {
+            for q in (parity..n - 1).step_by(2) {
+                circuit.add_gate(Gate::Rzz(zz_angle), &[q, q + 1]);
+            }
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(x_angle), &[q]);
+        }
+    }
+    circuit
+}
+
+#[test]
+fn fubini_study_certificate_is_sound_on_coherent_trotter_and_qaoa() {
+    let tfim = tfim_trotter(12, 16, 0.35, 0.25);
+    let qaoa = crate::circuits::qaoa_circuit(10, 8, 42);
+
+    let mut linear_heuristic_violated = false;
+
+    for (label, circuit, caps) in [
+        ("tfim_12q_s16", &tfim, &[2usize, 4, 8, 16, 32][..]),
+        ("qaoa_10q_l8", &qaoa, &[2usize, 4, 8, 16][..]),
+    ] {
+        let mut sv = crate::backend::statevector::StatevectorBackend::new(42);
+        sv.init(circuit.num_qubits, 0).unwrap();
+        sv.apply_instructions(&circuit.instructions).unwrap();
+        let exact_sv = sv.export_statevector().unwrap();
+
+        for &cap in caps {
+            let b = mps_after(circuit, cap);
+            let mps_sv = b.export_statevector().unwrap();
+            let overlap: Complex64 = exact_sv
+                .iter()
+                .zip(&mps_sv)
+                .map(|(e, a)| e.conj() * a)
+                .sum();
+            let true_overlap = overlap.norm().min(1.0);
+            let true_fidelity = true_overlap * true_overlap;
+            let true_2norm_err = (2.0 * (1.0 - true_overlap)).max(0.0).sqrt();
+
+            let cert_fidelity = b.fidelity_lower_bound();
+            let cert_2norm = b.truncation_2norm_bound();
+
+            assert!(
+                cert_fidelity <= true_fidelity + 1e-12,
+                "{label} cap {cap}: fidelity_lower_bound {cert_fidelity:.6e} > true {true_fidelity:.6e}"
+            );
+            assert!(
+                cert_2norm + 1e-12 >= true_2norm_err,
+                "{label} cap {cap}: truncation_2norm_bound {cert_2norm:.6e} < true {true_2norm_err:.6e}"
+            );
+
+            let linear_est = (1.0 - b.truncation_discarded()).max(0.0);
+            if linear_est > true_fidelity + 1e-4 {
+                linear_heuristic_violated = true;
+            }
+        }
+    }
+
+    assert!(
+        linear_heuristic_violated,
+        "expected coherent Trotter/QAOA fixtures to include a case where 1 - sum(d_i) violates soundness"
+    );
+}
+
+#[test]
+fn reset_truncation_tracking_zeroes_fubini_study_state() {
+    let circuit = crate::circuits::brickwork_circuit(10, 12, 42);
+    let mut b = MpsBackend::new(42, 4);
+    b.init(10, 0).unwrap();
+    b.apply_instructions(&circuit.instructions).unwrap();
+
+    assert!(b.truncation_discarded() > 0.0);
+    assert!(b.truncation_angle() > 0.0);
+    assert!(b.truncation_2norm_bound() > 0.0);
+    assert!(b.fidelity_lower_bound() < 1.0);
+
+    b.reset_truncation_tracking();
+    assert_eq!(b.truncation_discarded(), 0.0);
+    assert_eq!(b.truncation_angle(), 0.0);
+    assert_eq!(b.truncation_2norm_bound(), 0.0);
+    assert_eq!(b.fidelity_lower_bound(), 1.0);
+}
+
+#[test]
+fn min_fidelity_estimate_refuses_when_fubini_study_bound_drops_below_floor() {
+    let tfim = tfim_trotter(12, 16, 0.35, 0.25);
+    let unfloored = mps_after(&tfim, 8);
+    let cert_bound = unfloored.fidelity_lower_bound();
+    let linear_est = (1.0 - unfloored.truncation_discarded()).max(0.0);
+    assert!(
+        cert_bound < linear_est,
+        "expected Fubini-Study bound {cert_bound} strictly below linear sum {linear_est}"
+    );
+
+    let floor = 0.5 * (cert_bound + linear_est);
+    let limits = crate::limits::ResolvedLimits::resolve(Some(
+        &crate::Limits::new().min_fidelity_estimate(floor),
+    ));
+    let mut floored = MpsBackend::with_limits(42, 8, &limits);
+    floored.init(tfim.num_qubits, 0).unwrap();
+    let err = floored.apply_instructions(&tfim.instructions).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            crate::PrismError::IncompatibleBackend { backend, reason }
+                if backend == "Mps" && reason.contains("min_fidelity_estimate")
+        ),
+        "{err:?}"
+    );
 }

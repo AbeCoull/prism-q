@@ -185,6 +185,7 @@ pub struct MpsBackend {
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     truncation_discarded: f64,
+    truncation_angle: f64,
     min_fidelity_estimate: Option<f64>,
     /// Site the chain is canonical about, or `None` when no gauge is
     /// recorded. `Some` claims that every site left of it is a left isometry
@@ -244,6 +245,7 @@ impl Clone for MpsBackend {
             classical_bits: self.classical_bits.clone(),
             rng: self.rng.clone(),
             truncation_discarded: self.truncation_discarded,
+            truncation_angle: self.truncation_angle,
             min_fidelity_estimate: self.min_fidelity_estimate,
             center: self.center,
             bond_high_water: self.bond_high_water,
@@ -281,6 +283,7 @@ impl MpsBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             truncation_discarded: 0.0,
+            truncation_angle: 0.0,
             min_fidelity_estimate: limits.min_fidelity_estimate,
             center: None,
             bond_high_water: 1,
@@ -335,14 +338,15 @@ impl MpsBackend {
         self.svd_epsilon = epsilon;
     }
 
-    /// Zero the cumulative SVD-truncation weight. [`Backend::init`] does this,
-    /// so a caller needs it only to scope the total to a sequence shorter than a
-    /// run: the CAMPS T-gate path, which must reject silent truncation, brackets
-    /// its sequence with this and [`Self::truncation_discarded`].
+    /// Zero the cumulative SVD truncation weight and Fubini-Study angle. [`Backend::init`]
+    /// does this, so a caller needs it only to scope the total to a sequence shorter than a
+    /// run: the CAMPS T-gate path, which must reject silent truncation, brackets its
+    /// sequence with this and [`Self::truncation_discarded`].
     ///
     /// [`Backend::init`]: crate::backend::Backend::init
     pub fn reset_truncation_tracking(&mut self) {
         self.truncation_discarded = 0.0;
+        self.truncation_angle = 0.0;
     }
 
     /// Cumulative fraction of the state's squared weight discarded by SVD
@@ -368,9 +372,8 @@ impl MpsBackend {
     /// [`svd()`] rather than by the exact walk, so the environment is
     /// orthonormal to that factorization's isometry.
     ///
-    /// The total sums one relative discard per SVD rather than measuring the
-    /// final state, so a chain that truncates heavily can carry it past 1,
-    /// where the fidelity it implies clamps to zero and certifies nothing.
+    /// For a certified compositional bound across multiple SVDs, use
+    /// [`Self::fidelity_lower_bound`] or [`Self::truncation_2norm_bound`].
     ///
     /// Truncation does not renormalize the chain. Every read rescales instead:
     /// expectation values, shot sampling, the probability terminal and
@@ -379,6 +382,37 @@ impl MpsBackend {
     /// [`Backend::init`]: crate::backend::Backend::init
     pub fn truncation_discarded(&self) -> f64 {
         self.truncation_discarded
+    }
+
+    /// Cumulative Fubini-Study truncation angle in radians since [`Backend::init`] or the
+    /// last [`Self::reset_truncation_tracking`], summing `arcsin(sqrt(d_i))` over each
+    /// truncating SVD.
+    ///
+    /// [`Backend::init`]: crate::backend::Backend::init
+    pub fn truncation_angle(&self) -> f64 {
+        self.truncation_angle
+    }
+
+    /// Certified upper bound on the pure-state 2-norm error `||psi - psi_hat||_2` (up to
+    /// global phase) accumulated by SVD truncation since [`Backend::init`] or the last
+    /// [`Self::reset_truncation_tracking`].
+    ///
+    /// [`Backend::init`]: crate::backend::Backend::init
+    pub fn truncation_2norm_bound(&self) -> f64 {
+        if self.truncation_angle >= std::f64::consts::FRAC_PI_2 {
+            return std::f64::consts::SQRT_2;
+        }
+        2.0 * (self.truncation_angle * 0.5).sin()
+    }
+
+    /// Certified lower bound on the pure-state fidelity `|<psi|psi_hat>|^2`, computed as
+    /// `cos^2(min(Theta, pi/2))` from [`Self::truncation_angle`].
+    pub fn fidelity_lower_bound(&self) -> f64 {
+        if self.truncation_angle >= std::f64::consts::FRAC_PI_2 {
+            return 0.0;
+        }
+        let c = self.truncation_angle.cos();
+        c * c
     }
 
     pub(super) fn record_svd_truncation(&mut self, chi_kept: usize) {
@@ -391,7 +425,9 @@ impl MpsBackend {
             return;
         }
         let discarded: f64 = singular_values[chi_kept..].iter().map(|s| s * s).sum();
-        self.truncation_discarded += discarded / total;
+        let d = discarded / total;
+        self.truncation_discarded += d;
+        self.truncation_angle += d.clamp(0.0, 1.0).sqrt().asin();
     }
 
     #[inline(always)]
@@ -399,9 +435,9 @@ impl MpsBackend {
         let Some(floor) = self.min_fidelity_estimate else {
             return Ok(());
         };
-        let estimate = (1.0 - self.truncation_discarded).max(0.0);
-        if estimate < floor || (floor == 1.0 && self.truncation_discarded > EXACT_DISCARD_BOUND) {
-            return Err(self.min_fidelity_error(estimate, floor));
+        let bound = self.fidelity_lower_bound();
+        if bound < floor || (floor == 1.0 && self.truncation_discarded > EXACT_DISCARD_BOUND) {
+            return Err(self.min_fidelity_error(bound, floor));
         }
         Ok(())
     }
@@ -551,13 +587,13 @@ impl Backend for MpsBackend {
 
     /// A run whose [`Self::truncation_discarded`] stays at or under
     /// `EXACT_DISCARD_BOUND` reports `Exact` at any bond cap; past it, the run
-    /// reports `Approximate` with the bound that total implies.
+    /// reports `Approximate` with [`Self::fidelity_lower_bound`].
     fn exactness(&self) -> crate::sim::Exactness {
         if self.truncation_discarded <= EXACT_DISCARD_BOUND {
             return crate::sim::Exactness::Exact;
         }
         crate::sim::Exactness::Approximate {
-            fidelity_lower_bound: Some((1.0 - self.truncation_discarded).max(0.0)),
+            fidelity_lower_bound: Some(self.fidelity_lower_bound()),
         }
     }
 
@@ -572,6 +608,7 @@ impl Backend for MpsBackend {
         self.limits.validate()?;
         self.num_qubits = num_qubits;
         self.truncation_discarded = 0.0;
+        self.truncation_angle = 0.0;
         self.center = None;
         self.bond_high_water = 1;
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);

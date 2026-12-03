@@ -280,7 +280,10 @@ fn decide_tensor_over_mps_for_plan_declines_when_planning_overhead_exhausts_budg
     let observables: Vec<Vec<PauliTerm>> = (0..too_many_obs)
         .map(|k| vec![PauliTerm::z(k % 32)])
         .collect();
-    let plan = BackendPlan::Mps { max_bond_dim: 256 };
+    let plan = BackendPlan::Mps {
+        max_bond_dim: 256,
+        exact: false,
+    };
     assert!(
         decide_tensor_over_mps_for_plan(&circuit, &observables, &plan, &limits()).is_none(),
         "planning overhead exceeding mps_cost must decline before planning"
@@ -348,4 +351,288 @@ fn auto_sparse_shots_reuses_probe_state_without_reexecuting() {
     let sparse_shots =
         super::shot_routes::run_shots_with(BackendKind::Sparse, &circuit, 16, 42, &limits).unwrap();
     assert_eq!(auto_shots.shots, sparse_shots.shots);
+}
+
+#[test]
+fn below_cap_sparse_routes_terminal_and_mid_circuit_circuits_without_perturbing_small_widths() {
+    let cap_limits =
+        ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(28)));
+
+    // Small width (< 16) stays on Statevector.
+    let mut w12 = crate::circuits::w_state_circuit(12);
+    w12.measure_all();
+    let (route12, _) = decide_shots_with_probe(&BackendKind::Auto, &w12, 32, &cap_limits).unwrap();
+    assert!(matches!(route12, ShotRoute::TerminalStatevector(_)));
+
+    // Below-cap W state (24q) takes Sparse via small probe with zero re-execution.
+    let mut w24 = crate::circuits::w_state_circuit(24);
+    w24.measure_all();
+    super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+    super::shot_routes::NATIVE_SHOT_SOURCE_EXECUTIONS.with(|c| c.set(0));
+    let (auto_counts, meta) =
+        super::shot_routes::run_counts_with(BackendKind::Auto, &w24, 32, 42, &cap_limits).unwrap();
+    assert_eq!(meta.backend, ResolvedBackend::Sparse);
+    assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
+    assert_eq!(
+        super::shot_routes::NATIVE_SHOT_SOURCE_EXECUTIONS.with(|c| c.get()),
+        0
+    );
+    let (sparse_counts, _) =
+        super::shot_routes::run_counts_with(BackendKind::Sparse, &w24, 32, 42, &cap_limits)
+            .unwrap();
+    assert_eq!(auto_counts, sparse_counts);
+
+    // Below-cap exact 2^B sparse walk (24q, k=8): zero probes needed for both terminal and mid-circuit.
+    let mut walk_term = crate::circuits::sparse_walk_circuit(24, 8, 2, 42);
+    walk_term.measure_all();
+    super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+    let (route_term, _) =
+        decide_shots_with_probe(&BackendKind::Auto, &walk_term, 32, &cap_limits).unwrap();
+    assert!(matches!(
+        route_term,
+        ShotRoute::Native(BackendPlan::Sparse, _)
+    ));
+    assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 0);
+
+    // Mid-circuit measurement sparse walk (24q, k=8) routes per-shot to Sparse.
+    let mut walk_midm = crate::circuits::sparse_walk_circuit(24, 8, 2, 42);
+    walk_midm.num_classical_bits = 24;
+    walk_midm.add_measure(0, 0);
+    walk_midm.add_gate(Gate::Cx, &[0, 1]);
+    walk_midm.add_measure(1, 1);
+    let midm_plan = simulate(&walk_midm)
+        .limits(crate::Limits::new().max_statevector_qubits(28))
+        .plan(Query::Shots(16))
+        .unwrap();
+    assert_eq!(midm_plan.backend, ResolvedBackend::Sparse);
+    assert_eq!(midm_plan.rule, RouteRule::PerShot);
+    let midm_auto = simulate(&walk_midm)
+        .limits(crate::Limits::new().max_statevector_qubits(28))
+        .seed(42)
+        .shots(8)
+        .unwrap();
+    assert_eq!(midm_auto.metadata.backend, ResolvedBackend::Sparse);
+    let midm_sparse = simulate(&walk_midm)
+        .backend(BackendKind::Sparse)
+        .limits(crate::Limits::new().max_statevector_qubits(28))
+        .seed(42)
+        .shots(8)
+        .unwrap();
+    assert_eq!(midm_auto.shots, midm_sparse.shots);
+}
+
+#[test]
+fn below_cap_exact_low_bond_mps_routes_shots_and_expectations_with_zero_error() {
+    let lim = crate::Limits::new().max_statevector_qubits(28);
+    let rlim = ResolvedLimits::resolve(Some(&lim));
+
+    // Shallow 24q brickwork and HEA terminal shots route to exact MPS.
+    for circuit in [
+        crate::circuits::brickwork_circuit(24, 4, 42),
+        crate::circuits::hardware_efficient_ansatz(24, 2, 42),
+    ] {
+        let mut measured = circuit.clone();
+        measured.measure_all();
+        let plan = simulate(&measured)
+            .limits(lim)
+            .require_exact()
+            .plan(Query::Shots(32))
+            .unwrap();
+        assert_eq!(plan.backend, ResolvedBackend::Mps);
+        assert_eq!(plan.rule, RouteRule::NativeSampling);
+        assert_eq!(plan.exactness, PlannedExactness::Exact);
+        assert!(plan.would_fail.is_none());
+
+        let shots = simulate(&measured)
+            .limits(lim)
+            .require_exact()
+            .seed(42)
+            .shots(32)
+            .unwrap();
+        assert_eq!(shots.metadata.backend, ResolvedBackend::Mps);
+        assert!(shots.metadata.is_exact());
+    }
+
+    // Below-cap 20q 8-layer brickwork (exact 1D bond = 16) with wide observables where TN declines
+    // routes to exact MPS and matches Statevector to machine precision.
+    let bw20 = crate::circuits::brickwork_circuit(20, 8, 42);
+    let wide_obs: Vec<Vec<PauliTerm>> = vec![
+        (0..20).step_by(2).map(PauliTerm::z).collect(),
+        vec![PauliTerm::x(0), PauliTerm::y(10), PauliTerm::z(19)],
+    ];
+    let route = decide_expectations(&BackendKind::Auto, &bw20, &wide_obs, &rlim).unwrap();
+    assert!(matches!(
+        route,
+        ExpectationRoute::Native(BackendPlan::Mps { exact: true, .. })
+    ));
+    let auto_exp = simulate(&bw20)
+        .limits(lim)
+        .require_exact()
+        .seed(42)
+        .expectation_values_reported(&wide_obs)
+        .unwrap();
+    assert_eq!(auto_exp.metadata.backend, ResolvedBackend::Mps);
+    assert!(auto_exp.metadata.is_exact());
+    let sv_exp = simulate(&bw20)
+        .backend(BackendKind::Statevector)
+        .limits(lim)
+        .seed(42)
+        .expectation_values(&wide_obs)
+        .unwrap();
+    for (g, w) in auto_exp.values.iter().zip(&sv_exp) {
+        assert!((g - w).abs() < 1e-10, "got {g} vs statevector {w}");
+    }
+}
+
+#[test]
+fn above_cap_2d_grid_local_expectations_take_tensor_without_scaled_sparse_probe() {
+    // 6x6 2D grid (36q) with 4 layers of rotations + nearest-neighbor 2D CZ edges.
+    let (rows, cols) = (6usize, 6usize);
+    let n = rows * cols;
+    let mut grid = Circuit::new(n, 0);
+    for layer in 0..4 {
+        for q in 0..n {
+            grid.add_gate(Gate::Ry(0.37 + 0.03 * (q + layer) as f64), &[q]);
+            grid.add_gate(Gate::Rz(0.21 + 0.02 * q as f64), &[q]);
+        }
+        for r in 0..rows {
+            for c in (layer % 2..cols - 1).step_by(2) {
+                grid.add_gate(Gate::Cz, &[r * cols + c, r * cols + c + 1]);
+            }
+        }
+        for r in (layer % 2..rows - 1).step_by(2) {
+            for c in 0..cols {
+                grid.add_gate(Gate::Cz, &[r * cols + c, (r + 1) * cols + c]);
+            }
+        }
+    }
+
+    let obs = vec![vec![PauliTerm::z(14)]];
+    let cap = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+    // High MPS cost would otherwise scale sparse_support_probe up to 16,384 entries.
+    assert!(dispatch::auto_sparse_support_cap(&grid, &cap) > fingerprint::SMALL_SPARSE_SUPPORT_CAP);
+
+    super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+    let route = decide_expectations(&BackendKind::Auto, &grid, &obs, &cap).unwrap();
+    assert!(matches!(
+        route,
+        ExpectationRoute::Tensor(_, RouteRule::TensorOverMps)
+    ));
+    // Only the tiny 256-slot small probe ran; the scaled sparse_support_probe never ran.
+    assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
+
+    let auto_val = simulate(&grid)
+        .limits(crate::Limits::new().max_statevector_qubits(24))
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(auto_val.metadata.backend, ResolvedBackend::TensorNetwork);
+    assert_eq!(auto_val.metadata.reason, RouteRule::TensorOverMps);
+}
+
+#[test]
+fn auto_noisy_expectations_route_damped_circuits_to_pauli_path_with_l1_certificate() {
+    // 10q HEA with 5 layers and p = 0.05 depolarizing noise: exact DensityMatrix oracle exists.
+    let hea10 = crate::circuits::hardware_efficient_ansatz(10, 5, 42);
+    let noise10 = NoiseModel::uniform_depolarizing(&hea10, 0.05);
+    let obs10 = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+    ];
+
+    let dm_exact = simulate(&hea10)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise10)
+        .seed(42)
+        .expectation_values(&obs10)
+        .unwrap();
+
+    // Sampled noisy expectations under Auto route to PauliPath and stay inside L1 tolerance.
+    let sampled_plan = simulate(&hea10)
+        .noise(&noise10)
+        .plan(Query::ExpectationSampled {
+            observables: &obs10,
+            trajectories: 400,
+        })
+        .unwrap();
+    assert_eq!(sampled_plan.backend, ResolvedBackend::PauliPath);
+    assert_eq!(sampled_plan.rule, RouteRule::NoisyPauliPath);
+    assert!(!sampled_plan.fallbacks.is_empty());
+
+    let sampled = simulate(&hea10)
+        .noise(&noise10)
+        .seed(42)
+        .expectation_values_sampled(&obs10, 400)
+        .unwrap();
+    assert_eq!(sampled.metadata.backend, ResolvedBackend::PauliPath);
+    assert_eq!(sampled.metadata.reason, RouteRule::NoisyPauliPath);
+    for (g, w) in sampled.values.iter().zip(&dm_exact) {
+        assert!((g - w).abs() <= 0.01 + 1e-9, "sampled got {g} vs DM {w}");
+    }
+
+    // Analytic noisy expectations under Auto also route to PauliPath (and require_exact rejects).
+    let analytic = simulate(&hea10)
+        .noise(&noise10)
+        .seed(42)
+        .expectation_values_reported(&obs10)
+        .unwrap();
+    assert_eq!(analytic.metadata.backend, ResolvedBackend::PauliPath);
+    assert_eq!(analytic.metadata.reason, RouteRule::NoisyPauliPath);
+    for (g, w) in analytic.values.iter().zip(&dm_exact) {
+        assert!((g - w).abs() <= 1e-3 + 1e-9, "analytic got {g} vs DM {w}");
+    }
+    assert!(
+        simulate(&hea10)
+            .noise(&noise10)
+            .require_exact()
+            .seed(42)
+            .expectation_values(&obs10)
+            .is_err()
+    );
+
+    // Wide 32q damped TFIM routes to PauliPath well above the statevector cap.
+    let mut ising32 = Circuit::new(32, 0);
+    for _ in 0..6 {
+        for parity in [0usize, 1] {
+            for q in (parity..31).step_by(2) {
+                ising32.add_gate(Gate::Rzz(0.3), &[q, q + 1]);
+            }
+        }
+        for q in 0..32 {
+            ising32.add_gate(Gate::Rx(0.4), &[q]);
+        }
+    }
+    let noise32 = NoiseModel::uniform_depolarizing(&ising32, 0.05);
+    let obs32 = vec![vec![PauliTerm::z(15)]];
+    let res32 = simulate(&ising32)
+        .noise(&noise32)
+        .seed(42)
+        .expectation_values_sampled(&obs32, 256)
+        .unwrap();
+    assert_eq!(res32.metadata.backend, ResolvedBackend::PauliPath);
+    assert_eq!(res32.metadata.reason, RouteRule::NoisyPauliPath);
+
+    // When an observable's L1 discard exceeds the certificate tolerance within the term
+    // budget, sampled Auto falls back to trajectory simulation instead of returning an
+    // uncertified truncation.
+    let wide_cone_obs = vec![vec![PauliTerm::z(4), PauliTerm::z(5)]];
+    let fallback = simulate(&hea10)
+        .noise(&noise10)
+        .seed(42)
+        .expectation_values_sampled(&wide_cone_obs, 32)
+        .unwrap();
+    assert_eq!(fallback.metadata.backend, ResolvedBackend::Statevector);
+    assert_eq!(fallback.metadata.reason, RouteRule::PerShot);
+
+    // Low noise (p = 0.001) does NOT trigger automatic PauliPath; stays on trajectories.
+    let weak_noise = NoiseModel::uniform_depolarizing(&hea10, 0.001);
+    let weak_plan = simulate(&hea10)
+        .noise(&weak_noise)
+        .plan(Query::ExpectationSampled {
+            observables: &obs10,
+            trajectories: 16,
+        })
+        .unwrap();
+    assert_eq!(weak_plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(weak_plan.rule, RouteRule::PerShot);
 }

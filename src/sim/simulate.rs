@@ -498,6 +498,24 @@ impl<'c> Simulate<'c, Seeded> {
             return Ok(result);
         }
         if let Some(noise_model) = self.noise_model {
+            if self.kind.is_auto()
+                && self.initial_state.is_none()
+                && fingerprint::should_auto_pauli_path(self.circuit, noise_model, observables.len())
+            {
+                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
+                if self.require_exact {
+                    reject_predicted_route(Some("PauliPath"))?;
+                }
+                if let Some(result) = try_auto_pauli_path_expectations(
+                    self.circuit,
+                    noise_model,
+                    observables,
+                    fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
+                    fingerprint::AUTO_PAULI_PATH_ANALYTIC_L1_TOL,
+                )? {
+                    return Ok(result);
+                }
+            }
             require_exact_mixture(&self.kind, "expectation values")?;
             require_unitary_expectation_circuit(&self.kind, self.circuit)?;
             let values = noise::dm_expectation_values(
@@ -630,6 +648,23 @@ impl<'c> Simulate<'c, Seeded> {
                 &empty_noise
             }
         };
+        if self.kind.is_auto()
+            && initial_amps.is_none()
+            && !self.circuit.has_resets()
+            && let Some(model) = self.noise_model
+            && fingerprint::should_auto_pauli_path(self.circuit, model, observables.len())
+        {
+            let l1_tol = fingerprint::auto_pauli_path_sampled_l1_tol(trajectories);
+            if let Some(result) = try_auto_pauli_path_expectations(
+                self.circuit,
+                model,
+                observables,
+                fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
+                l1_tol,
+            )? {
+                return Ok(result);
+            }
+        }
         let plan = match initial_amps {
             Some(amps) => decide_noisy_initial_state(
                 &self.kind,
@@ -747,6 +782,28 @@ impl<'c> Simulate<'c, Seeded> {
             ));
         }
         if let Some(noise_model) = self.noise_model {
+            if self.kind.is_auto()
+                && self.initial_state.is_none()
+                && fingerprint::should_auto_pauli_path(
+                    self.circuit,
+                    noise_model,
+                    observable.terms().len(),
+                )
+            {
+                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
+                if self.require_exact {
+                    reject_predicted_route(Some("PauliPath"))?;
+                }
+                if let Some(result) = try_auto_pauli_path_observable(
+                    self.circuit,
+                    noise_model,
+                    observable,
+                    fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
+                    fingerprint::AUTO_PAULI_PATH_ANALYTIC_L1_TOL,
+                )? {
+                    return Ok(result);
+                }
+            }
             require_exact_mixture(&self.kind, "expectation values")?;
             require_unitary_expectation_circuit(&self.kind, self.circuit)?;
             let values = noise::dm_expectation_values(

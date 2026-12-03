@@ -1514,6 +1514,7 @@ const RULES: &[RouteRule] = &[
     RouteRule::SpdExact,
     RouteRule::TensorExpectation,
     RouteRule::TensorOverMps,
+    RouteRule::NoisyPauliPath,
     RouteRule::StartState,
     RouteRule::ExactMixture,
     RouteRule::DiagnosticReroute,

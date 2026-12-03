@@ -612,6 +612,57 @@ pub(super) fn decide_shots_with_probe(
     } else {
         None
     };
+    if kind.is_auto()
+        && let Some(terminal) = terminal
+    {
+        match plan_probability_route(kind, &terminal.circuit, limits) {
+            ProbabilityRoute::Direct {
+                has_partial_independence,
+            } => {
+                let (ExecutionPlan::Backend(plan), probe) = super::dispatch::resolve_with_probe(
+                    kind,
+                    &terminal.circuit,
+                    has_partial_independence,
+                    limits,
+                ) else {
+                    return Ok((ShotRoute::TerminalProbabilities(terminal), None));
+                };
+                if matches!(plan, BackendPlan::Statevector { .. }) {
+                    let n = terminal.circuit.num_qubits;
+                    if !plan.is_gpu()
+                        && n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
+                        && n <= limits.statevector_qubits.value
+                        && let Some(bound) = fingerprint::CircuitFingerprint::analyze(
+                            &terminal.circuit,
+                            fingerprint::AUTO_EXACT_MPS_MAX_BOND
+                                .min(limits.auto_mps_bond_dim.value),
+                        )
+                        .exact_1d_mps_bond
+                    {
+                        return Ok((
+                            ShotRoute::Native(
+                                BackendPlan::Mps {
+                                    max_bond_dim: bound,
+                                    exact: true,
+                                },
+                                terminal,
+                            ),
+                            None,
+                        ));
+                    }
+                    return Ok((ShotRoute::TerminalStatevector(terminal), None));
+                }
+                if plan.supports_native_sampling() {
+                    return Ok((ShotRoute::Native(plan, terminal), probe));
+                }
+                return Ok((ShotRoute::TerminalProbabilities(terminal), None));
+            }
+            ProbabilityRoute::Decomposed(_) if terminal.circuit.num_qubits > 64 => {
+                return Ok((ShotRoute::PerShot, None));
+            }
+            _ => return Ok((ShotRoute::TerminalProbabilities(terminal), None)),
+        }
+    }
     let terminal = match terminal {
         Some(terminal) if terminal_statevector_candidate(kind, &terminal.circuit, limits) => {
             return Ok((ShotRoute::TerminalStatevector(terminal), None));
@@ -684,15 +735,92 @@ pub(super) fn decide_expectations(
             if let Some(plan) = decide_register_expectations(circuit, observables, limits) {
                 return Ok(ExpectationRoute::Register(Box::new(plan)));
             }
-            let above_cap = circuit.num_qubits > limits.statevector_qubits.value;
+            let n = circuit.num_qubits;
+            let above_cap = n > limits.statevector_qubits.value;
             if above_cap {
-                let plan = decide_native_expectations(kind, circuit, limits)?;
+                if !circuit.has_entangling_gates() {
+                    return Ok(ExpectationRoute::Native(BackendPlan::ProductState));
+                }
+                let mps_plan = BackendPlan::Mps {
+                    max_bond_dim: limits.auto_mps_bond_dim.value,
+                    exact: false,
+                };
+                if n <= MAX_SPARSE_INDEX_QUBITS {
+                    if circuit.is_sparse_friendly() {
+                        return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                    }
+                    let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
+                    let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
+                    if fp.exact_support_within(sparse_cap) {
+                        return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                    }
+                    match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
+                        fingerprint::SmallSparseProbe::Fits(_) => {
+                            return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                        }
+                        fingerprint::SmallSparseProbe::Exceeded => {
+                            if let Some(planned) = decide_tensor_over_mps_for_plan(
+                                circuit,
+                                observables,
+                                &mps_plan,
+                                limits,
+                            ) {
+                                return Ok(ExpectationRoute::Tensor(
+                                    planned?,
+                                    RouteRule::TensorOverMps,
+                                ));
+                            }
+                            if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP
+                                && dispatch::sparse_support_probe(circuit, sparse_cap, limits)
+                                    .is_some()
+                            {
+                                return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                            }
+                            return Ok(ExpectationRoute::Native(mps_plan));
+                        }
+                        fingerprint::SmallSparseProbe::Unsupported => {}
+                    }
+                }
                 if let Some(planned) =
-                    decide_tensor_over_mps_for_plan(circuit, observables, &plan, limits)
+                    decide_tensor_over_mps_for_plan(circuit, observables, &mps_plan, limits)
                 {
                     return Ok(ExpectationRoute::Tensor(planned?, RouteRule::TensorOverMps));
                 }
+                let plan = decide_native_expectations(kind, circuit, limits)?;
                 return Ok(ExpectationRoute::Native(plan));
+            }
+            if (fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS).contains(&n)
+                && circuit.has_entangling_gates()
+            {
+                let fp = fingerprint::CircuitFingerprint::analyze(
+                    circuit,
+                    fingerprint::AUTO_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
+                );
+                if fp.has_exact_small_support() {
+                    return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                }
+                if let fingerprint::SmallSparseProbe::Fits(_) = fingerprint::probe_small_sparse(
+                    circuit,
+                    fingerprint::SMALL_SPARSE_SUPPORT_CAP,
+                    limits,
+                ) {
+                    return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                }
+                if let Some(planned) = decide_tensor_expectations(circuit, observables, limits) {
+                    return Ok(ExpectationRoute::Tensor(
+                        planned?,
+                        RouteRule::TensorExpectation,
+                    ));
+                }
+                if n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
+                    && let Some(bound) = fp.exact_1d_mps_bond
+                {
+                    return Ok(ExpectationRoute::Native(BackendPlan::Mps {
+                        max_bond_dim: bound,
+                        exact: true,
+                    }));
+                }
+                return Ok(ExpectationRoute::Statevector);
             }
             if let Some(planned) = decide_tensor_expectations(circuit, observables, limits) {
                 return Ok(ExpectationRoute::Tensor(
@@ -839,14 +967,77 @@ pub(super) fn decide_marginals_after_spd(
                 ProbabilityRoute::Decomposed(_) => (true, false),
                 _ => return Ok(MarginalRoute::Probabilities),
             };
-            let ExecutionPlan::Backend(plan) = resolve(kind, circuit, partial, limits) else {
-                return Ok(MarginalRoute::Probabilities);
+            if !circuit.has_entangling_gates() {
+                return Ok(MarginalRoute::Native(BackendPlan::ProductState));
+            }
+            if circuit.is_clifford_only() {
+                let ExecutionPlan::Backend(plan) = resolve(kind, circuit, partial, limits) else {
+                    return Ok(MarginalRoute::Probabilities);
+                };
+                if decomposed {
+                    return Ok(MarginalRoute::Probabilities);
+                }
+                return Ok(MarginalRoute::Native(plan));
+            }
+            let mps_plan = BackendPlan::Mps {
+                max_bond_dim: limits.auto_mps_bond_dim.value,
+                exact: false,
             };
+            if circuit.num_qubits <= MAX_SPARSE_INDEX_QUBITS {
+                if circuit.is_sparse_friendly() {
+                    return Ok(if decomposed {
+                        MarginalRoute::Probabilities
+                    } else {
+                        MarginalRoute::Native(BackendPlan::Sparse)
+                    });
+                }
+                let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
+                let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
+                if fp.exact_support_within(sparse_cap) {
+                    return Ok(if decomposed {
+                        MarginalRoute::Probabilities
+                    } else {
+                        MarginalRoute::Native(BackendPlan::Sparse)
+                    });
+                }
+                match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
+                    fingerprint::SmallSparseProbe::Fits(_) => {
+                        return Ok(if decomposed {
+                            MarginalRoute::Probabilities
+                        } else {
+                            MarginalRoute::Native(BackendPlan::Sparse)
+                        });
+                    }
+                    fingerprint::SmallSparseProbe::Exceeded => {
+                        if let Some(planned) = decide_tensor_over_mps_for_plan(
+                            circuit,
+                            &observables,
+                            &mps_plan,
+                            limits,
+                        ) {
+                            return Ok(MarginalRoute::Tensor(planned?, RouteRule::TensorOverMps));
+                        }
+                        if decomposed {
+                            return Ok(MarginalRoute::Probabilities);
+                        }
+                        if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP
+                            && dispatch::sparse_support_probe(circuit, sparse_cap, limits).is_some()
+                        {
+                            return Ok(MarginalRoute::Native(BackendPlan::Sparse));
+                        }
+                        return Ok(MarginalRoute::Native(mps_plan));
+                    }
+                    fingerprint::SmallSparseProbe::Unsupported => {}
+                }
+            }
             if let Some(planned) =
-                decide_tensor_over_mps_for_plan(circuit, &observables, &plan, limits)
+                decide_tensor_over_mps_for_plan(circuit, &observables, &mps_plan, limits)
             {
                 return Ok(MarginalRoute::Tensor(planned?, RouteRule::TensorOverMps));
             }
+            let ExecutionPlan::Backend(plan) = resolve(kind, circuit, partial, limits) else {
+                return Ok(MarginalRoute::Probabilities);
+            };
             if decomposed && !matches!(plan, BackendPlan::ProductState) {
                 return Ok(MarginalRoute::Probabilities);
             }
@@ -1051,7 +1242,10 @@ fn trajectory_plan(
                 dispatch::AUTO_NOISY_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
             )
         {
-            plan = BackendPlan::Mps { max_bond_dim };
+            plan = BackendPlan::Mps {
+                max_bond_dim,
+                exact: false,
+            };
         }
         plan
     };

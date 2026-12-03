@@ -40,6 +40,7 @@ mod reference_runner;
 mod result;
 mod rows;
 mod runner;
+mod splitting;
 mod t_sampler;
 mod text;
 
@@ -56,6 +57,7 @@ pub use rows::{QecCompiledRows, QecMeasurementRow, compile_qec_program_rows};
 pub use runner::run_qec_program;
 #[cfg(feature = "bench-internal")]
 pub use runner::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
+pub use splitting::{SplittingEstimate, SplittingLevel, SplittingOptions};
 pub use t_sampler::{
     QecObservableReroute, QecTStrategy, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
 };

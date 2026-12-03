@@ -9,6 +9,7 @@ use std::collections::hash_map::Entry;
 
 use super::DetectorErrorModel;
 use super::dem::symptom_label;
+use super::splitting::{SplittingEstimate, SplittingOptions, estimate_splitting};
 use crate::error::{PrismError, Result};
 use crate::sim::compiled::{PackedShots, ShotLayout};
 
@@ -137,6 +138,22 @@ impl UnionFindDecoder {
         observables: &PackedShots,
     ) -> Result<f64> {
         logical_error_rate(&self.decode_packed(detectors)?, observables)
+    }
+
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    ///
+    /// # Errors
+    ///
+    /// Rejects detector or observable count mismatches, zero observables,
+    /// mechanism probabilities outside `[0, 0.5)`, invalid `options`, or
+    /// unexplainable syndromes.
+    pub fn estimate_logical_error_rate_splitting(
+        &self,
+        model: &DetectorErrorModel,
+        options: &SplittingOptions,
+    ) -> Result<SplittingEstimate> {
+        estimate_splitting(model, self, options)
     }
 
     fn decode_shot(
@@ -500,7 +517,7 @@ impl ShotDecoder for UnionFindDecoder {
 /// one shot-major detector row and XORs its prediction into a zeroed
 /// observable row.
 pub(super) trait ShotDecoder: Sync {
-    type Scratch;
+    type Scratch: Send;
     type Failure: Send;
     /// Batches at least this large decode on Rayon.
     #[cfg(feature = "parallel")]

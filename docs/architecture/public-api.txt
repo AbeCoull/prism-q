@@ -1969,6 +1969,7 @@ pub fn prism_q::QecTStrategy::label(self) -> &'static str
 pub struct prism_q::qec::BpOsdDecoder
 impl prism_q::BpOsdDecoder
 pub fn prism_q::BpOsdDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::BpOsdDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::BpOsdDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::BpOsdDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
@@ -2000,6 +2001,7 @@ pub fn prism_q::ErrorMechanism::suggested_decomposition(&self) -> &[(alloc::vec:
 pub struct prism_q::qec::MatchingDecoder
 impl prism_q::MatchingDecoder
 pub fn prism_q::MatchingDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::MatchingDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::MatchingDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::MatchingDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::MatchingDecoder::num_detectors(&self) -> usize
@@ -2139,9 +2141,41 @@ pub fn prism_q::QecSampleResult::survivor_rate_wilson_interval(&self, f64) -> (f
 pub fn prism_q::QecSampleResult::with_expectation_values(self, alloc::vec::Vec<prism_q::QecObservableEstimate>) -> Self
 pub fn prism_q::QecSampleResult::with_heralds(self, prism_q::PackedShots) -> Self
 pub fn prism_q::QecSampleResult::with_observable_expectations(self, alloc::vec::Vec<prism_q::QecObservableEstimate>) -> prism_q::error::Result<Self>
+pub struct prism_q::qec::SplittingEstimate
+pub prism_q::qec::SplittingEstimate::levels: alloc::vec::Vec<prism_q::SplittingLevel>
+pub prism_q::qec::SplittingEstimate::log10_error_rate: f64
+pub prism_q::qec::SplittingEstimate::logical_error_rate: f64
+pub prism_q::qec::SplittingEstimate::relative_error: f64
+pub prism_q::qec::SplittingEstimate::standard_error: f64
+pub prism_q::qec::SplittingEstimate::total_decoder_calls: usize
+pub struct prism_q::qec::SplittingLevel
+pub prism_q::qec::SplittingLevel::acceptance_rate: f64
+pub prism_q::qec::SplittingLevel::cumulative_rate: f64
+pub prism_q::qec::SplittingLevel::mean_weight: f64
+pub prism_q::qec::SplittingLevel::ratio: f64
+pub prism_q::qec::SplittingLevel::scale: f64
+pub struct prism_q::qec::SplittingOptions
+pub prism_q::qec::SplittingOptions::burn_steps: usize
+pub prism_q::qec::SplittingOptions::initial_scale: core::option::Option<f64>
+pub prism_q::qec::SplittingOptions::num_walkers: usize
+pub prism_q::qec::SplittingOptions::sample_steps: usize
+pub prism_q::qec::SplittingOptions::seed: u64
+pub prism_q::qec::SplittingOptions::thin: usize
+pub prism_q::qec::SplittingOptions::top_level_shots: usize
+impl prism_q::SplittingOptions
+pub fn prism_q::SplittingOptions::with_burn_steps(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_initial_scale(self, f64) -> Self
+pub fn prism_q::SplittingOptions::with_num_walkers(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_sample_steps(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_seed(self, u64) -> Self
+pub fn prism_q::SplittingOptions::with_thin(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_top_level_shots(self, usize) -> Self
+impl core::default::Default for prism_q::SplittingOptions
+pub fn prism_q::SplittingOptions::default() -> Self
 pub struct prism_q::qec::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::UnionFindDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize
@@ -3368,6 +3402,7 @@ pub fn prism_q::BondReport::saturated(&self) -> bool
 pub struct prism_q::BpOsdDecoder
 impl prism_q::BpOsdDecoder
 pub fn prism_q::BpOsdDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::BpOsdDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::BpOsdDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::BpOsdDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
@@ -3896,6 +3931,7 @@ pub fn prism_q::sim::MarginalsResult::into_vec(self) -> alloc::vec::Vec<(f64, f6
 pub struct prism_q::MatchingDecoder
 impl prism_q::MatchingDecoder
 pub fn prism_q::MatchingDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::MatchingDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::MatchingDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::MatchingDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::MatchingDecoder::num_detectors(&self) -> usize
@@ -4566,6 +4602,37 @@ pub prism_q::SpdResult::expectations: alloc::vec::Vec<f64>
 pub prism_q::SpdResult::max_terms: usize
 pub prism_q::SpdResult::t_count: usize
 pub prism_q::SpdResult::total_discarded: f64
+pub struct prism_q::SplittingEstimate
+pub prism_q::SplittingEstimate::levels: alloc::vec::Vec<prism_q::SplittingLevel>
+pub prism_q::SplittingEstimate::log10_error_rate: f64
+pub prism_q::SplittingEstimate::logical_error_rate: f64
+pub prism_q::SplittingEstimate::relative_error: f64
+pub prism_q::SplittingEstimate::standard_error: f64
+pub prism_q::SplittingEstimate::total_decoder_calls: usize
+pub struct prism_q::SplittingLevel
+pub prism_q::SplittingLevel::acceptance_rate: f64
+pub prism_q::SplittingLevel::cumulative_rate: f64
+pub prism_q::SplittingLevel::mean_weight: f64
+pub prism_q::SplittingLevel::ratio: f64
+pub prism_q::SplittingLevel::scale: f64
+pub struct prism_q::SplittingOptions
+pub prism_q::SplittingOptions::burn_steps: usize
+pub prism_q::SplittingOptions::initial_scale: core::option::Option<f64>
+pub prism_q::SplittingOptions::num_walkers: usize
+pub prism_q::SplittingOptions::sample_steps: usize
+pub prism_q::SplittingOptions::seed: u64
+pub prism_q::SplittingOptions::thin: usize
+pub prism_q::SplittingOptions::top_level_shots: usize
+impl prism_q::SplittingOptions
+pub fn prism_q::SplittingOptions::with_burn_steps(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_initial_scale(self, f64) -> Self
+pub fn prism_q::SplittingOptions::with_num_walkers(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_sample_steps(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_seed(self, u64) -> Self
+pub fn prism_q::SplittingOptions::with_thin(self, usize) -> Self
+pub fn prism_q::SplittingOptions::with_top_level_shots(self, usize) -> Self
+impl core::default::Default for prism_q::SplittingOptions
+pub fn prism_q::SplittingOptions::default() -> Self
 pub struct prism_q::SppObservableResult
 pub prism_q::SppObservableResult::mean: f64
 pub prism_q::SppObservableResult::nonzero_fraction: f64
@@ -4770,6 +4837,7 @@ pub fn prism_q::threading::ThreadPool::with_threads(usize) -> prism_q::error::Re
 pub struct prism_q::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::UnionFindDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize

@@ -40,7 +40,8 @@ use program::{PyDynamicProgram, PyDynamicProgramBuilder, PyProgramSimulation};
 use qec::{
     PyBpOsdDecoder, PyDetectorErrorModel, PyMatchingDecoder, PyQecBasis, PyQecCircuitNoise,
     PyQecCompiledSampler, PyQecNoise, PyQecObservableEstimate, PyQecProgram, PyQecSampleResult,
-    PyQecTStrategy, PyRecordRef, PyUnionFindDecoder,
+    PyQecTStrategy, PyRecordRef, PySplittingEstimate, PySplittingLevel, PySplittingOptions,
+    PyUnionFindDecoder,
 };
 use sampler::PyCompiledSampler;
 use sim::{
@@ -105,6 +106,9 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyQecCircuitNoise>()?;
     m.add_class::<PyMatchingDecoder>()?;
     m.add_class::<PyBpOsdDecoder>()?;
+    m.add_class::<PySplittingOptions>()?;
+    m.add_class::<PySplittingLevel>()?;
+    m.add_class::<PySplittingEstimate>()?;
     m.add_class::<PyBraketProgram>()?;
     m.add_class::<PyDynamicProgram>()?;
     m.add_class::<PyDynamicProgramBuilder>()?;

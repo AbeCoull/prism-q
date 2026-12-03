@@ -1150,6 +1150,210 @@ impl StatevectorBackend {
     }
 }
 
+#[cfg(kani)]
+mod subcube_index_proofs {
+    use super::*;
+
+    const MAX_QUBITS: usize = 8;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn subcube_base_is_injective_and_in_bounds() {
+        let num_qubits: usize = kani::any();
+        kani::assume((2..=MAX_QUBITS).contains(&num_qubits));
+        let low: usize = kani::any();
+        kani::assume(low < num_qubits);
+        let rest_len: usize = kani::any();
+        kani::assume((1..=(num_qubits - low)).contains(&rest_len));
+
+        let mut rest = [0usize; MAX_QUBITS];
+        let mut rest_mask = 0usize;
+        for j in 0..rest_len {
+            let p: usize = kani::any();
+            kani::assume((low..num_qubits).contains(&p));
+            if j > 0 {
+                kani::assume(rest[j - 1] < p);
+            }
+            rest[j] = p;
+            rest_mask |= 1usize << p;
+        }
+        let rest_slice = &rest[..rest_len];
+        let low_mask = (1usize << low) - 1;
+
+        let subcubes = 1usize << rest_len;
+        let outer1: usize = kani::any();
+        let outer2: usize = kani::any();
+        kani::assume(outer1 < subcubes && outer2 < subcubes);
+
+        let b1 = subcube_base(rest_slice, outer1);
+        let b2 = subcube_base(rest_slice, outer2);
+
+        assert!(b1 < (1usize << num_qubits));
+        assert!(b2 < (1usize << num_qubits));
+        assert_eq!(b1 & !rest_mask, 0);
+        assert_eq!(b2 & !rest_mask, 0);
+        assert_eq!(b1 & low_mask, 0);
+        assert_eq!(b1 == b2, outer1 == outer2);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn subcube_base_and_run_offset_are_disjoint_and_in_bounds() {
+        let num_qubits: usize = kani::any();
+        kani::assume((3..=MAX_QUBITS).contains(&num_qubits));
+        let low: usize = kani::any();
+        kani::assume((1..=(num_qubits - 2)).contains(&low));
+
+        let low_mask = (1usize << low) - 1;
+        let upper_mask = ((1usize << num_qubits) - 1) & !low_mask;
+        let high_mask: usize = kani::any();
+        kani::assume((high_mask & !upper_mask) == 0);
+        kani::assume(high_mask != 0 && high_mask != upper_mask);
+        let rest_mask = upper_mask & !high_mask;
+
+        let mut high_buf = [0usize; MAX_QUBITS];
+        let mut high_len = 0usize;
+        let mut rest_buf = [0usize; MAX_QUBITS];
+        let mut rest_len = 0usize;
+        for q in low..num_qubits {
+            if (high_mask >> q) & 1 != 0 {
+                high_buf[high_len] = q;
+                high_len += 1;
+            } else {
+                rest_buf[rest_len] = q;
+                rest_len += 1;
+            }
+        }
+
+        let plan = SubcubePlan {
+            tile_bits: low + high_len,
+            low,
+            high: SmallVec::from_slice(&high_buf[..high_len]),
+            map: Vec::new(),
+        };
+        let rest = &rest_buf[..rest_len];
+
+        let outer: usize = kani::any();
+        let c: usize = kani::any();
+        let l: usize = kani::any();
+        kani::assume(outer < (1usize << rest_len));
+        kani::assume(c < (1usize << high_len));
+        kani::assume(l < (1usize << low));
+
+        let state_len = 1usize << num_qubits;
+        let run_len = 1usize << low;
+
+        let base = subcube_base(rest, outer);
+        let run_off = subcube_run_offset(&plan, base, c);
+        let idx = run_off + l;
+
+        assert_eq!(base & !rest_mask, 0);
+        assert_eq!(run_off & low_mask, 0);
+        assert_eq!(run_off & rest_mask, base);
+        assert_eq!(run_off & !upper_mask, 0);
+        assert!(run_off + run_len <= state_len);
+        assert_eq!(idx, run_off | l);
+        assert!(idx < state_len);
+
+        // Exact left inverse of `(outer, c, l) -> run_off + l` proves distinct
+        // `(outer, c)` pairs touch disjoint runs and distinct `outer` values address
+        // disjoint subcubes.
+        let mut recovered_outer = 0usize;
+        for (j, &p) in rest.iter().enumerate() {
+            recovered_outer |= ((idx >> p) & 1) << j;
+        }
+        let mut recovered_c = 0usize;
+        for (j, &h) in plan.high.iter().enumerate() {
+            recovered_c |= ((idx >> h) & 1) << j;
+        }
+        let recovered_l = idx & low_mask;
+        assert_eq!(recovered_outer, outer);
+        assert_eq!(recovered_c, c);
+        assert_eq!(recovered_l, l);
+    }
+}
+
+#[cfg(test)]
+mod subcube_index_tests {
+    use super::*;
+
+    #[test]
+    fn subcube_base_and_run_offset_partition_state_exhaustively() {
+        for num_qubits in 2..=6 {
+            let state_len = 1usize << num_qubits;
+            for low in 1..num_qubits {
+                let run_len = 1usize << low;
+                let upper_bits = num_qubits - low;
+                for high_bits in 1..((1usize << upper_bits) - 1) {
+                    let mut high: SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> = SmallVec::new();
+                    for u in 0..upper_bits {
+                        if (high_bits >> u) & 1 != 0 {
+                            high.push(low + u);
+                        }
+                    }
+                    let plan = SubcubePlan {
+                        tile_bits: low + high.len(),
+                        low,
+                        high,
+                        map: Vec::new(),
+                    };
+                    let rest = plan.rest(num_qubits);
+                    assert_eq!(rest.len(), num_qubits - plan.tile_bits);
+
+                    let mut seen = vec![false; state_len];
+                    for outer in 0..(1usize << rest.len()) {
+                        let base = subcube_base(&rest, outer);
+                        for c in 0..(1usize << plan.high.len()) {
+                            let run_off = subcube_run_offset(&plan, base, c);
+                            assert_eq!(run_off & (run_len - 1), 0);
+                            assert!(run_off + run_len <= state_len);
+                            for l in 0..run_len {
+                                let idx = run_off + l;
+                                assert!(
+                                    !seen[idx],
+                                    "duplicate index {idx} at n={num_qubits}, low={low}, high={:?}",
+                                    plan.high
+                                );
+                                seen[idx] = true;
+                            }
+                        }
+                    }
+                    assert!(
+                        seen.iter().all(|&s| s),
+                        "missed index at n={num_qubits}, low={low}, high={:?}",
+                        plan.high
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qubit_subcube_plan_produces_disjoint_full_partition() {
+        let num_qubits = 8;
+        let plan = qubit_subcube_plan_with([0, 2, 5, 7].into_iter(), num_qubits, 5, 2, 3)
+            .expect("subcube plan");
+        let rest = plan.rest(num_qubits);
+        let run_len = 1usize << plan.low;
+        let state_len = 1usize << num_qubits;
+        let mut seen = vec![false; state_len];
+
+        for outer in 0..(1usize << rest.len()) {
+            let base = subcube_base(&rest, outer);
+            for c in 0..(1usize << plan.high.len()) {
+                let run_off = subcube_run_offset(&plan, base, c);
+                assert!(run_off + run_len <= state_len);
+                for l in 0..run_len {
+                    let idx = run_off + l;
+                    assert!(!seen[idx]);
+                    seen[idx] = true;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&s| s));
+    }
+}
+
 #[cfg(test)]
 #[path = "multi_1q_tier_tests.rs"]
 mod multi_1q_tier_tests;

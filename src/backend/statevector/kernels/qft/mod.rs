@@ -23,11 +23,11 @@ use radix4::{fft_stage_pair_in_slice, fft_stage_pair_par};
 #[cfg(test)]
 use bit_reverse::apply_bit_reverse_permutation;
 #[cfg(test)]
-use gather::{QftGatherPass, qft_gather_pass, qft_gather_phases, with_qft_gather_buf};
+use gather::{QftGatherPass, qft_gather_pass, with_qft_gather_buf};
 #[cfg(all(test, target_arch = "x86_64"))]
 use gather::{
-    qft_scatter_row_avx2fma, qft_scatter_row_avx512, radix2_rows_avx2fma, radix2_rows_avx512,
-    radix4_rows_avx2fma, radix4_rows_avx512,
+    qft_gather_phases, qft_scatter_row_avx2fma, qft_scatter_row_avx512, radix2_rows_avx2fma,
+    radix2_rows_avx512, radix4_rows_avx2fma, radix4_rows_avx512,
 };
 #[cfg(test)]
 use radix2::{apply_radix2_span, radix2_butterfly_values};
@@ -37,11 +37,12 @@ use radix2::{
     radix2_stride1_avx2fma, radix2_stride1_avx512, radix2_stride2_avx2fma, radix2_stride2_avx512,
 };
 #[cfg(test)]
-use radix4::{apply_radix4_groups, radix4_butterfly_scalar, radix4_butterfly_values};
+use radix4::{apply_radix4_groups, radix4_butterfly_scalar};
 #[cfg(all(test, target_arch = "x86_64"))]
 use radix4::{
     radix4_butterfly_pair_avx2fma, radix4_butterfly_pair_slices_avx2fma,
-    radix4_butterfly_quad_avx512, radix4_groups_avx2fma, radix4_groups_avx512,
+    radix4_butterfly_quad_avx512, radix4_butterfly_values, radix4_groups_avx2fma,
+    radix4_groups_avx512,
 };
 #[cfg(all(test, feature = "parallel"))]
 use radix4::{radix4_butterfly_quartet_scalar, radix4_runs};

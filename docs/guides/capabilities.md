@@ -50,9 +50,10 @@ shot and observable queries through their own routes (see
 
 Notes:
 
-- **AVX2/FMA/BMI2**: the x86-64 tier is chosen at runtime, AVX2+FMA, then FMA, then the
-  SSE2 baseline, with an AVX-512 tier first when `PRISM_AVX512=1` is set on a CPU that
-  has it. See [Threading, SIMD, and Memory Layout](../architecture/threading-simd.md).
+- **AVX2/FMA/BMI2**: the x86-64 tier is chosen at runtime: AVX-512 (automatic when
+  `avx512f` and `avx512vpopcntdq` are detected, or disabled with `PRISM_AVX512=0`), then
+  AVX2+FMA, then FMA, then the SSE2 baseline. See
+  [Threading, SIMD, and Memory Layout](../architecture/threading-simd.md).
 - **NEON**: a `SIMD` backend's NEON kernel mirrors its x86-64 path.
 - **CUDA**: the optional `gpu` feature. The statevector, stabilizer and density matrix
   have device kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension,

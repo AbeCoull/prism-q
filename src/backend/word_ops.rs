@@ -155,30 +155,41 @@ pub(crate) fn avx512_detected() -> bool {
 
 /// Widest x86 tier the word kernels dispatch to, read once per process.
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum WordTier {
     Scalar,
     Avx2,
     Avx512,
 }
 
-/// The tier for [`WordTier`] dispatch. AVX-512 takes part only when detected and
-/// `PRISM_AVX512=1` is set: its kernels are verified under emulation but not yet
-/// timed on AVX-512 hardware.
+/// Resolve the word SIMD tier from hardware feature flags and `PRISM_AVX512` (`"0"` disables
+/// AVX-512).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn resolve_word_tier(
+    avx512_hw: bool,
+    avx2_hw: bool,
+    env_val: Option<&std::ffi::OsStr>,
+) -> WordTier {
+    if avx512_hw && avx2_hw && env_val != Some(std::ffi::OsStr::new("0")) {
+        WordTier::Avx512
+    } else if avx2_hw {
+        WordTier::Avx2
+    } else {
+        WordTier::Scalar
+    }
+}
+
+/// Return the cached [`WordTier`] for dispatch, enabling AVX-512 automatically when
+/// `avx512f` and `avx512vpopcntdq` are detected unless `PRISM_AVX512=0` is set.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn word_tier() -> WordTier {
     static CACHED: std::sync::OnceLock<WordTier> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        if avx512_detected()
-            && has_avx2()
-            && std::env::var_os("PRISM_AVX512").is_some_and(|v| v == "1")
-        {
-            WordTier::Avx512
-        } else if has_avx2() {
-            WordTier::Avx2
-        } else {
-            WordTier::Scalar
-        }
+        resolve_word_tier(
+            avx512_detected(),
+            has_avx2(),
+            std::env::var_os("PRISM_AVX512").as_deref(),
+        )
     })
 }
 
@@ -246,5 +257,39 @@ mod tests {
             unsafe { xor_words_avx512(dst.as_mut_ptr(), src.as_ptr(), len) };
             assert_eq!(dst, expected, "{len} words");
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn resolve_word_tier_covers_all_cases() {
+        use std::ffi::OsStr;
+
+        let cases = [
+            (true, true, None, WordTier::Avx512),
+            (true, true, Some(OsStr::new("1")), WordTier::Avx512),
+            (true, true, Some(OsStr::new("0")), WordTier::Avx2),
+            (true, false, None, WordTier::Scalar),
+            (false, true, None, WordTier::Avx2),
+            (false, true, Some(OsStr::new("1")), WordTier::Avx2),
+            (false, true, Some(OsStr::new("0")), WordTier::Avx2),
+            (false, false, None, WordTier::Scalar),
+        ];
+
+        for (avx512_hw, avx2_hw, env_val, expected) in cases {
+            assert_eq!(
+                resolve_word_tier(avx512_hw, avx2_hw, env_val),
+                expected,
+                "avx512_hw={avx512_hw}, avx2_hw={avx2_hw}, env_val={env_val:?}"
+            );
+        }
+
+        assert_eq!(
+            word_tier(),
+            resolve_word_tier(
+                avx512_detected(),
+                has_avx2(),
+                std::env::var_os("PRISM_AVX512").as_deref(),
+            )
+        );
     }
 }

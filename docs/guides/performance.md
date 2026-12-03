@@ -21,8 +21,9 @@ Internals are in [Fusion Pipeline](../architecture/fusion.md) and
    `PRISM_MULTI_2Q_TILE_BITS`, and `PRISM_MULTI_2Q_LOW_BITS`; budgets above 256 KB are
    derived rather than measured.
 3. SIMD vectorizes the inner complex arithmetic loop, picking the tier at runtime:
-   AVX-512 (opt-in via `PRISM_AVX512`), AVX2+FMA, FMA or SSE2 on x86_64, NEON on
-   aarch64, scalar elsewhere.
+   AVX-512 (automatic when `avx512f` and `avx512vpopcntdq` are detected; set
+   `PRISM_AVX512=0` to disable), AVX2+FMA, FMA or SSE2 on x86_64, NEON on aarch64,
+   scalar elsewhere.
 
 Removing arithmetic beats issuing it faster. A kernel whose operations an algebraic
 identity or operator structure eliminates hits the memory floor, while a vectorized
@@ -83,7 +84,7 @@ caps. `auto_mps_bond_dim` (default 256) has no variable.
 |----------|---------|--------|
 | `PRISM_MAX_DENSE_OUTCOME_BITS` | detected | Measured bit cap for dense terminal sampling |
 | `PRISM_QFT_TWIDDLE_CACHE_LIMIT_MB` | `256` | Soft cap on cached QFT twiddle tables (`0` disables caching) |
-| `PRISM_AVX512` | unset | `1` enables AVX-512 kernels (statevector, QFT, density-matrix 2q Kraus, stabilizer rows, compiled sampler) where `avx512f` and `avx512vpopcntdq` exist; verified under emulation, not yet timed on AVX-512 silicon |
+| `PRISM_AVX512` | auto | AVX-512 kernels (statevector, QFT, density-matrix 2q Kraus, stabilizer rows, compiled sampler) are enabled automatically where `avx512f` and `avx512vpopcntdq` are detected; set `0` to disable (`1` is accepted as a no-op) |
 | `PRISM_GPU_MIN_QUBITS` | `14` | Auto GPU crossover qubit count (`gpu` feature) |
 | `PRISM_STABILIZER_GPU_MIN_QUBITS` | `1000` | Stabilizer GPU crossover qubit count |
 | `PRISM_GPU_BTS_MIN_SHOTS` | `131072` | Shot threshold for compiled BTS sampling on device |

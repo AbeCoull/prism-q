@@ -430,16 +430,8 @@ fn observable_and_entropy_plans_match_execution() {
 #[cfg(feature = "gpu")]
 #[test]
 fn device_plan_matches_execution_and_adjoint_keeps_host_limits() {
-    let context = match prism_q::gpu::GpuContext::new(0) {
-        Ok(context) => context,
-        Err(error) => {
-            assert!(
-                std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
-                "GPU required: {error}"
-            );
-            eprintln!("SKIP: no usable GPU ({error})");
-            return;
-        }
+    let Some(context) = crate::common::gpu_context_or_skip() else {
+        return;
     };
     let mut circuit = Circuit::new(prism_q::gpu::min_qubits().max(3), 0);
     circuit.add_gate(Gate::Ry(0.4), &[0]);
@@ -1187,24 +1179,9 @@ fn plan_matrix_distributed_serial_and_rank_pins() {
 }
 
 #[cfg(feature = "gpu")]
-fn acquire_gpu_context_or_skip() -> Option<std::sync::Arc<prism_q::gpu::GpuContext>> {
-    match prism_q::gpu::GpuContext::new(0) {
-        Ok(context) => Some(context),
-        Err(error) => {
-            assert!(
-                std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
-                "GPU required: {error}"
-            );
-            eprintln!("SKIP: no usable GPU ({error})");
-            None
-        }
-    }
-}
-
-#[cfg(feature = "gpu")]
 #[test]
 fn device_plan_matrix_matches_execution() {
-    let Some(context) = acquire_gpu_context_or_skip() else {
+    let Some(context) = crate::common::gpu_context_or_skip() else {
         return;
     };
     let gpu_kinds = [
@@ -1351,7 +1328,7 @@ fn device_plan_matrix_matches_execution() {
 #[cfg(feature = "gpu")]
 #[test]
 fn device_plan_stabilizer_gpu_1000q_ghz_matches_execution() {
-    let Some(context) = acquire_gpu_context_or_skip() else {
+    let Some(context) = crate::common::gpu_context_or_skip() else {
         return;
     };
     let n = prism_q::gpu::stabilizer_min_qubits();

@@ -26,15 +26,6 @@ fn bit_rate(shots: &PackedShots, column: usize) -> f64 {
     count as f64 / shots.num_shots() as f64
 }
 
-#[track_caller]
-fn assert_rate_close(label: &str, actual: f64, expected: f64, tolerance: f64) {
-    let diff = (actual - expected).abs();
-    assert!(
-        diff <= tolerance,
-        "{label}: actual {actual:.4}, expected {expected:.4}, diff {diff:.4}, tolerance {tolerance:.4}"
-    );
-}
-
 #[test]
 fn qec_noisy_single_qubit_channels_match_expected_rates() {
     let p = 0.25;
@@ -178,17 +169,17 @@ fn qec_noisy_compiled_runner_matches_reference_statistics() {
 
     let compiled = run_qec_program(&program).unwrap();
     let reference = run_qec_program_reference(&program).unwrap();
-    assert_rate_close(
-        "compiled versus reference detector rate",
+    crate::common::stats::assert_two_sample_rate(
         bit_rate(&compiled.detectors, 0),
         bit_rate(&reference.detectors, 0),
-        0.05,
+        STAT_SHOTS,
+        "compiled versus reference detector rate",
     );
-    assert_rate_close(
-        "compiled versus reference observable rate",
+    crate::common::stats::assert_two_sample_rate(
         bit_rate(&compiled.observables, 0),
         bit_rate(&reference.observables, 0),
-        0.05,
+        STAT_SHOTS,
+        "compiled versus reference observable rate",
     );
 }
 

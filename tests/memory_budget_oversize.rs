@@ -1,15 +1,21 @@
-//! Oversize guards for the backend memory-budget contract. Isolated in its
-//! own test binary: it overrides `PRISM_MAX_SV_QUBITS` and
-//! `PRISM_MAX_DM_QUBITS`, which the cap helpers cache per process. Every
-//! rejection is decided before the backend reserves anything, so no test
-//! allocates an oversize state.
+//! Oversize guards for the backend memory-budget contract and the tensor-network
+//! planned peak-intermediate cap with slicing off. Isolated in its own test
+//! binary: it overrides `PRISM_MAX_SV_QUBITS`, `PRISM_MAX_DM_QUBITS`,
+//! `PRISM_MAX_TN_PEAK_QUBITS`, and `PRISM_MAX_TN_SLICES`, which the cap helpers
+//! cache per process. Every rejection is decided before the backend reserves
+//! anything, so no test allocates an oversize state.
 
 mod common;
 
-use common::caps;
+use common::{SEED, caps};
+use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
-use prism_q::{BackendKind, PrismError, StatevectorBackend, circuits, run_on, simulate};
+use prism_q::backend::tensornetwork::TensorNetworkBackend;
+use prism_q::gates::Gate;
+use prism_q::{
+    BackendKind, Circuit, PauliTerm, PrismError, StatevectorBackend, circuits, run_on, simulate,
+};
 
 /// A density matrix of `n` qubits is a `2n`-qubit statevector, so the effective
 /// density-matrix cap is half the statevector cap. `PRISM_MAX_DM_QUBITS` is set
@@ -18,9 +24,15 @@ use prism_q::{BackendKind, PrismError, StatevectorBackend, circuits, run_on, sim
 const SV_CAP: usize = 8;
 const DM_CAP: usize = SV_CAP / 2;
 const DM_OVERRIDE: usize = DM_CAP + 2;
+const TN_PEAK_CAP: usize = 8;
 
 fn small_caps() {
-    caps::set_once(&[("PRISM_MAX_SV_QUBITS", "8"), ("PRISM_MAX_DM_QUBITS", "6")]);
+    caps::set_once(&[
+        ("PRISM_MAX_SV_QUBITS", "8"),
+        ("PRISM_MAX_DM_QUBITS", "6"),
+        ("PRISM_MAX_TN_PEAK_QUBITS", "8"),
+        ("PRISM_MAX_TN_SLICES", "1"),
+    ]);
 }
 
 // The path a caller reaches by driving a backend directly instead of through
@@ -128,4 +140,43 @@ fn unaddressable_qubit_count_is_rejected_before_the_shift() {
         }
         other => panic!("expected a clean addressability error, got {other:?}"),
     }
+}
+
+// A 30-qubit register with one 6-qubit MCU: no path here builds a 2^30
+// vector, and any contraction touching the 12-leg MCU tensor plans an
+// intermediate well past the pinned peak cap.
+#[test]
+fn doubled_contraction_over_the_peak_cap_errors_before_allocating() {
+    small_caps();
+    let n = 30;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    let x_mat = [
+        [Complex64::new(0.0, 0.0), Complex64::new(1.0, 0.0)],
+        [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+    ];
+    circuit.add_gate(Gate::mcu(x_mat, 5), &[0, 1, 2, 3, 4, 5]);
+
+    let mut tn = TensorNetworkBackend::new(SEED);
+    tn.init(n, 0).unwrap();
+    tn.apply_instructions(&circuit.instructions).unwrap();
+
+    let err = tn.pauli_expectations(&[vec![PauliTerm::z(0)]]).unwrap_err();
+    let (operation, peak, limit) = caps::cap_fields(err, "tensornetwork");
+    assert!(operation.contains("pauli expectation"), "{operation}");
+    assert_eq!(limit, 1 << TN_PEAK_CAP);
+    assert!(peak > limit, "planned peak {peak}");
+
+    let err = tn.reduced_density_matrix_1q(0).unwrap_err();
+    assert!(
+        caps::cap_message(err, "tensornetwork").contains("reduced density matrix"),
+        "the marginal path shares the guard"
+    );
+    let err = tn.reduced_density_matrix(&[0, 5]).unwrap_err();
+    assert!(
+        caps::cap_message(err, "tensornetwork").contains("reduced density matrix"),
+        "the pair path shares the guard"
+    );
 }

@@ -8,9 +8,8 @@
 # cover the device sampler walk, the kernels and the NVRTC image cache.
 # tests/gpu_pass_census.rs checks the launch, pass and drain counters behind
 # bench-internal, and the integration binary's device_plan_ test checks a device plan
-# against its execution. The three golden and census binaries fail when no CUDA device
-# opens unless PRISM_ALLOW_NO_GPU is set, which this script clears; the lib and
-# integration tests skip unless PRISM_REQUIRE_GPU is set, which this script sets.
+# against its execution. Every GPU test fails when no CUDA device opens unless
+# PRISM_ALLOW_NO_GPU is set, which this script clears.
 # CI never opens a device (the gpu-check job runs the device-free kernel
 # name registry test only), so run this on a host with a card before merging a
 # change to device code (src/gpu/ and the gpu modules elsewhere), the gate
@@ -22,7 +21,6 @@
 $ErrorActionPreference = 'Stop'
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
-$env:PRISM_REQUIRE_GPU = '1'
 Remove-Item Env:PRISM_ALLOW_NO_GPU -ErrorAction SilentlyContinue
 $features = 'parallel gpu bench-internal'
 $suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_density_matrix', '--test', 'gpu_pass_census', '--test', 'integration')
@@ -32,7 +30,7 @@ Write-Host "`n== Building GPU golden suites ($features) =="
 cargo nextest run --features $features @suites --no-run
 if ($LASTEXITCODE -ne 0) { throw "GPU golden suite build failed" }
 
-Write-Host "`n== Running GPU golden suites (PRISM_REQUIRE_GPU=1) =="
+Write-Host "`n== Running GPU golden suites =="
 cargo nextest run --features $features @suites @filter
 if ($LASTEXITCODE -ne 0) { throw "GPU golden suites failed" }
 

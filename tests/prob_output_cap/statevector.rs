@@ -1,24 +1,12 @@
-//! Dense output caps on the statevector backend. Isolated in its own test
-//! binary: it overrides `PRISM_MAX_PROB_QUBITS` and `PRISM_MAX_EXPORT_QUBITS`,
-//! which the cap helpers cache per process. Every rejection is decided before
-//! the output allocates, so no test builds an oversize vector.
+//! Dense output caps on the statevector backend. Every rejection is decided
+//! before the output allocates, so no test builds an oversize vector.
 
-mod common;
-
-use common::{SEED, caps};
+use crate::common::{SEED, caps};
+use crate::{PROB_CAP as CAP, small_prob_cap as small_caps};
 use prism_q::backend::Backend;
 use prism_q::backend::statevector::StatevectorBackend;
 use prism_q::circuits;
 use prism_q::{BackendKind, PrismError, simulate};
-
-const CAP: usize = 4;
-
-fn small_caps() {
-    caps::set_once(&[
-        ("PRISM_MAX_PROB_QUBITS", "4"),
-        ("PRISM_MAX_EXPORT_QUBITS", "4"),
-    ]);
-}
 
 fn cap_message(err: PrismError) -> String {
     caps::cap_message(err, "statevector")

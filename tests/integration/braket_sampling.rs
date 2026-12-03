@@ -218,10 +218,10 @@ fn a_probability_stays_in_the_computational_basis() {
         &format!("{bell}\n#pragma braket result probability"),
         SHOTS,
     );
-    assert_probs_close(
+    crate::common::stats::assert_rates(
         numbers(&alone[0]),
         &[0.5, 0.0, 0.0, 0.5],
-        STATISTICAL_EPS,
+        SHOTS,
         "probability alone",
     );
 
@@ -233,10 +233,10 @@ fn a_probability_stays_in_the_computational_basis() {
         ),
         SHOTS,
     );
-    assert_probs_close(
+    crate::common::stats::assert_rates(
         numbers(&beside[1]),
         &[0.5, 0.0, 0.0, 0.5],
-        STATISTICAL_EPS,
+        SHOTS,
         "probability beside a rotated observable",
     );
     assert_probs_close(

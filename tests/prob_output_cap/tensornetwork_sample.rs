@@ -11,9 +11,8 @@ use prism_q::circuits;
 
 // A random 6-qubit circuit two qubits over the pinned cap, so the public
 // route runs the sweep with the plan cache read on every shot after the
-// first. Joint distribution against the exported statevector (the export cap
-// is a separate variable) with per-outcome binomial bands, and the seed
-// contract on the packed words.
+// first. Joint distribution against the statevector backend's amplitudes
+// with per-outcome binomial bands, and the seed contract on the packed words.
 #[test]
 fn sweep_on_a_random_circuit_matches_statevector_distribution() {
     small_prob_cap();
@@ -22,12 +21,7 @@ fn sweep_on_a_random_circuit_matches_statevector_distribution() {
     let mut sv = StatevectorBackend::new(SEED);
     sv.init(n, 0).unwrap();
     sv.apply_instructions(&circuit.instructions).unwrap();
-    let probs: Vec<f64> = sv
-        .export_statevector()
-        .unwrap()
-        .iter()
-        .map(|amp| amp.norm_sqr())
-        .collect();
+    let probs: Vec<f64> = sv.state_vector().iter().map(|amp| amp.norm_sqr()).collect();
 
     let mut tn = TensorNetworkBackend::new(SEED);
     tn.init(n, 0).unwrap();

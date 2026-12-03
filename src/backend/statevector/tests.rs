@@ -1992,7 +1992,7 @@ mod gpu_scaffold {
 
     // Real-device smoke test: |0000⟩ state round-trips correctly through the GPU path.
     //
-    // Skips without a usable GPU unless PRISM_REQUIRE_GPU is set, as the golden suites do.
+    // Fails without a usable GPU unless PRISM_ALLOW_NO_GPU is set, as the golden suites do.
     #[test]
     fn gpu_init_and_readback_zero_state() {
         let Some(ctx) = device_or_skip() else {

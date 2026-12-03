@@ -130,12 +130,13 @@ fn try_svd_complex_returns_false_on_stub_context() {
 
 #[test]
 fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
-    let require_gpu = std::env::var("PRISM_REQUIRE_GPU").is_ok_and(|v| v == "1");
     if !GpuContext::is_available() || !cusolver_available() {
         assert!(
-            !require_gpu,
-            "PRISM_REQUIRE_GPU=1 set but CUDA device or cuSOLVER is unavailable"
+            std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+            "CUDA device or cuSOLVER is unavailable. Set PRISM_ALLOW_NO_GPU=1 to let \
+             the GPU suites skip on a host without one."
         );
+        eprintln!("SKIP: CUDA device or cuSOLVER is unavailable; PRISM_ALLOW_NO_GPU is set");
         return;
     }
     let ctx = GpuContext::new(0).expect("CUDA device 0 opens");
@@ -184,15 +185,9 @@ fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
 
 #[test]
 fn dropped_state_reclaims_vram_before_rejecting_next_check() {
-    let require_gpu = std::env::var("PRISM_REQUIRE_GPU").is_ok_and(|v| v == "1");
-    if !GpuContext::is_available() {
-        assert!(
-            !require_gpu,
-            "PRISM_REQUIRE_GPU=1 set but CUDA device is unavailable"
-        );
+    let Some(ctx) = crate::test_support::gpu_context_or_skip() else {
         return;
-    }
-    let ctx = GpuContext::new(0).expect("CUDA device 0 opens");
+    };
     let before = ctx.vram_available().expect("vram_available");
     // Allocate the largest power of two statevector that leaves at least 256 MiB
     // headroom (at least half of free VRAM so a stale read before sync would reject
@@ -200,6 +195,7 @@ fn dropped_state_reclaims_vram_before_rejecting_next_check() {
     let budget = before.saturating_sub(256 << 20);
     let max_q = (budget / 16).ilog2() as usize;
     if max_q < 20 {
+        eprintln!("SKIP: insufficient free VRAM ({before} bytes) for reclaim test");
         return;
     }
     let alloc_bytes = 16usize << max_q;

@@ -68,20 +68,18 @@ fn arch_rejects_capabilities_below_the_floor() {
 fn require_gpu(need_nvrtc: bool) -> bool {
     let ok = GpuDevice::is_available() && (!need_nvrtc || nvrtc_present());
     if !ok {
+        let what = if need_nvrtc { " or NVRTC" } else { "" };
         assert!(
-            std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
-            "PRISM_REQUIRE_GPU is set but no usable GPU{}",
-            if need_nvrtc { " or NVRTC" } else { "" }
+            std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+            "no usable GPU{what}. Set PRISM_ALLOW_NO_GPU=1 to let the GPU suites \
+             skip on a host without one."
         );
-        eprintln!(
-            "SKIP: no usable GPU{}",
-            if need_nvrtc { " or NVRTC" } else { "" }
-        );
+        eprintln!("SKIP: no usable GPU{what}; PRISM_ALLOW_NO_GPU is set");
     }
     ok
 }
 
-// Skips without a usable GPU unless PRISM_REQUIRE_GPU is set.
+// Fails without a usable GPU unless PRISM_ALLOW_NO_GPU is set.
 #[test]
 fn second_device_reuses_the_process_cached_image() {
     if !require_gpu(false) {
@@ -96,7 +94,7 @@ fn second_device_reuses_the_process_cached_image() {
     assert!(Arc::ptr_eq(&before, &after));
 }
 
-// Skips without a usable GPU or without NVRTC unless PRISM_REQUIRE_GPU is set.
+// Fails without a usable GPU or without NVRTC unless PRISM_ALLOW_NO_GPU is set.
 #[test]
 fn device_architecture_known_to_nvrtc_compiles_to_sass() {
     if !require_gpu(true) {

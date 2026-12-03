@@ -1,7 +1,7 @@
 //! `Backend::reduced_density_matrix` and the `Simulate` terminal over it:
 //! closed forms, agreement with the statevector over the shared small-circuit
 //! corpus, the row-index convention, the trajectory routines at one and two
-//! qubits, and subsystem validation. The cap is pinned in `export_cap_oversize.rs`.
+//! qubits, and subsystem validation. The cap is pinned in `prob_output_cap/export.rs`.
 
 use crate::common;
 

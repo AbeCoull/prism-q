@@ -1,13 +1,8 @@
 //! Queries that cross the statevector cap: expectation values, result
-//! metadata, and parameter-shift gradients. One binary because each pins
-//! `PRISM_MAX_SV_QUBITS` to 4, and the cap is cached per process.
+//! metadata, and parameter-shift gradients, configured per request via `Limits`.
 
-mod common;
-
-use common::{SEED, caps};
+use crate::common::SEED;
 use prism_q::gates::Gate;
-use prism_q::sim::gradient::run_expectation_gradient;
-use prism_q::sim::run_expectation_values;
 use prism_q::{
     BackendKind, Circuit, Limits, Parameters, PauliObservable, PauliTerm, PrismError,
     ResolvedBackend, simulate,
@@ -16,8 +11,8 @@ use prism_q::{
 const CAP: usize = 4;
 const TOL: f64 = 1e-9;
 
-fn small_sv_cap() {
-    caps::set_once(&[("PRISM_MAX_SV_QUBITS", "4")]);
+fn sv_cap() -> Limits {
+    Limits::new().max_statevector_qubits(CAP)
 }
 
 // Above the cap the route lands on a backend that evaluates the observable on
@@ -25,8 +20,6 @@ fn small_sv_cap() {
 // unavailable under the same cap.
 #[test]
 fn auto_non_clifford_oversize_evaluates_on_the_selected_backend() {
-    small_sv_cap();
-
     let theta = 0.3_f64;
     let mut c = Circuit::new(6, 0);
     for q in 0..6 {
@@ -37,17 +30,16 @@ fn auto_non_clifford_oversize_evaluates_on_the_selected_backend() {
     // Rx(theta) on every qubit, then CX(0->1). Z0 commutes through the control,
     // so <Z0> = cos(theta). Z5 is untouched by the CX, so <Z5> = cos(theta) too.
     // Z0*Z1 is the CX-conjugated Z0*Z0*Z1 = Z1, giving <Z0 Z1> = cos(theta).
-    let vals = run_expectation_values(
-        &c,
-        &[
+    let vals = simulate(&c)
+        .limits(sv_cap())
+        .seed(SEED)
+        .expectation_values(&[
             vec![PauliTerm::z(0)],
             vec![PauliTerm::z(5)],
             vec![PauliTerm::z(0), PauliTerm::z(1)],
             vec![],
-        ],
-        SEED,
-    )
-    .unwrap();
+        ])
+        .unwrap();
 
     let want = [theta.cos(), theta.cos(), theta.cos(), 1.0];
     for (i, (&got, &expected)) in vals.iter().zip(&want).enumerate() {
@@ -82,17 +74,18 @@ fn oversize_dense(num_qubits: usize) -> Circuit {
 // cap holds it whole and a cap of 1 cuts it.
 #[test]
 fn auto_reports_what_the_mps_cut_above_the_statevector_cap() {
-    small_sv_cap();
     let below = simulate(&oversize_dense(CAP - 2))
+        .limits(sv_cap())
         .seed(SEED)
         .marginals()
         .unwrap();
     let above = simulate(&oversize_dense(CAP + 4))
+        .limits(sv_cap())
         .seed(SEED)
         .marginals()
         .unwrap();
     let clamped = simulate(&oversize_dense(CAP + 4))
-        .limits(Limits::new().auto_mps_bond_dim(1))
+        .limits(sv_cap().auto_mps_bond_dim(1))
         .seed(SEED)
         .marginals()
         .unwrap();
@@ -107,9 +100,9 @@ fn auto_reports_what_the_mps_cut_above_the_statevector_cap() {
 
 #[test]
 fn require_exact_rejects_the_approximate_route() {
-    small_sv_cap();
     let circuit = oversize_dense(CAP + 4);
     let err = simulate(&circuit)
+        .limits(sv_cap())
         .seed(SEED)
         .require_exact()
         .marginals()
@@ -120,7 +113,13 @@ fn require_exact_rejects_the_approximate_route() {
     );
 
     // The same builder without the requirement answers.
-    assert!(simulate(&circuit).seed(SEED).marginals().is_ok());
+    assert!(
+        simulate(&circuit)
+            .limits(sv_cap())
+            .seed(SEED)
+            .marginals()
+            .is_ok()
+    );
 }
 
 // Diagonal and permutation gates hold the all-zero start on a single basis
@@ -128,7 +127,6 @@ fn require_exact_rejects_the_approximate_route() {
 // and has nothing to truncate. The route check used to reject the whole class.
 #[test]
 fn require_exact_accepts_a_wide_basis_preserving_circuit() {
-    small_sv_cap();
     const WIDE: usize = 130;
     let mut circuit = Circuit::new(WIDE, 0);
     circuit.add_gate(Gate::X, &[0]);
@@ -140,6 +138,7 @@ fn require_exact_accepts_a_wide_basis_preserving_circuit() {
     }
 
     let result = simulate(&circuit)
+        .limits(sv_cap())
         .seed(SEED)
         .require_exact()
         .marginals()
@@ -160,7 +159,6 @@ fn require_exact_accepts_a_wide_basis_preserving_circuit() {
 // rejection has to come back with it.
 #[test]
 fn require_exact_still_rejects_a_wide_superposing_circuit() {
-    small_sv_cap();
     const WIDE: usize = 130;
     let mut circuit = Circuit::new(WIDE, 0);
     circuit.add_gate(Gate::H, &[0]);
@@ -170,6 +168,7 @@ fn require_exact_still_rejects_a_wide_superposing_circuit() {
     circuit.add_gate(Gate::P(0.3), &[0]);
 
     let err = simulate(&circuit)
+        .limits(sv_cap())
         .seed(SEED)
         .require_exact()
         .marginals()
@@ -232,17 +231,22 @@ fn assert_gradient(label: &str, gradient: &[f64], want: &[f64]) {
 // than a statevector comparison.
 #[test]
 fn shift_gradient_above_the_cap_on_mps_and_factored() {
-    small_sv_cap();
-
     let f = fixture(8);
 
     // The adjoint declines at this width: it holds two statevectors.
-    assert!(run_expectation_gradient(&f.circuit, &f.hamiltonian, &f.params, SEED).is_err());
+    assert!(
+        simulate(&f.circuit)
+            .limits(sv_cap())
+            .seed(SEED)
+            .expectation_gradient(&f.hamiltonian, &f.params)
+            .is_err()
+    );
 
     for kind in [BackendKind::Mps { max_bond_dim: 16 }, BackendKind::Factored] {
         let label = format!("{kind:?}");
         let g = simulate(&f.circuit)
             .backend(kind)
+            .limits(sv_cap())
             .seed(SEED)
             .expectation_gradient_shift(&f.hamiltonian, &f.params)
             .unwrap();
@@ -251,6 +255,7 @@ fn shift_gradient_above_the_cap_on_mps_and_factored() {
 
     // Auto routes past the cap to a native observable path of its own.
     let g = simulate(&f.circuit)
+        .limits(sv_cap())
         .seed(SEED)
         .expectation_gradient_shift(&f.hamiltonian, &f.params)
         .unwrap();

@@ -11,6 +11,7 @@ use rand_chacha::ChaCha8Rng;
 use smallvec::smallvec;
 
 use crate::backend::Backend;
+use crate::backend::mps::MpsBackend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::error::Result;
@@ -291,6 +292,35 @@ impl PauliThresholds {
         }
     }
 
+    /// Per-axis Pauli rates `(px, py, pz)` recovered from the cumulative bounds.
+    #[inline]
+    fn probs(self) -> (f64, f64, f64) {
+        (
+            self.x,
+            (self.xy - self.x).max(0.0),
+            (self.xyz - self.xy).max(0.0),
+        )
+    }
+
+    /// Split into `(q_reset, rx, ry, rz)` where `q_reset = 4 * min(p0, px, py, pz)`
+    /// is the completely depolarizing weight and `rx, ry, rz` are the residual
+    /// Pauli rates, or `None` when no symmetric depolarizing component exists.
+    #[inline]
+    fn depolarizing_parts(self) -> Option<(f64, f64, f64, f64)> {
+        let (px, py, pz) = self.probs();
+        let p0 = (1.0 - self.xyz).max(0.0);
+        let c = p0.min(px).min(py).min(pz);
+        if c <= 0.0 {
+            return None;
+        }
+        Some((
+            4.0 * c,
+            (px - c).max(0.0),
+            (py - c).max(0.0),
+            (pz - c).max(0.0),
+        ))
+    }
+
     #[inline]
     pub(crate) fn apply(
         self,
@@ -298,6 +328,10 @@ impl PauliThresholds {
         qubit: usize,
         rng: &mut ChaCha8Rng,
     ) -> Result<()> {
+        let (px, py, pz) = self.probs();
+        if let Some(res) = backend.depolarizing_1q_trajectory(qubit, px, py, pz, rng) {
+            return res;
+        }
         match self.draw(rng) {
             Some(op) => apply_pauli_op(backend, qubit, op),
             None => Ok(()),
@@ -784,6 +818,9 @@ fn apply_two_qubit_depolarizing(
     branch_width: f64,
     rng: &mut ChaCha8Rng,
 ) -> Result<()> {
+    if let Some(res) = backend.depolarizing_2q_trajectory(q0, q1, p, rng) {
+        return res;
+    }
     let Some(idx) = draw_two_qubit_depolarizing(p, branch_width, rng) else {
         return Ok(());
     };
@@ -1607,8 +1644,183 @@ pub(crate) fn evolve_noisy(
         let evolved = evolve_noisy_gpu_tiled(backend, circuit, noise, from, rng);
         return evolved.and(backend.end_deferred_measurements());
     }
+    if readout.is_empty()
+        && noise.num_slots() == circuit.instructions.len()
+        && let Some(mps) = backend.as_mps_mut()
+    {
+        let evolved = evolve_noisy_mps(mps, circuit, noise, from, rng);
+        return evolved.and(backend.end_deferred_measurements());
+    }
     let evolved = evolve_noisy_eager::<NoiseEvents>(backend, circuit, noise, from, readout, rng);
     evolved.and(backend.end_deferred_measurements())
+}
+
+fn is_mps_1q_unitary(instr: &Instruction) -> bool {
+    matches!(
+        instr,
+        Instruction::Gate {
+            gate: Gate::Id
+                | Gate::X
+                | Gate::Y
+                | Gate::Z
+                | Gate::H
+                | Gate::S
+                | Gate::Sdg
+                | Gate::T
+                | Gate::Tdg
+                | Gate::SX
+                | Gate::SXdg
+                | Gate::Rx(_)
+                | Gate::Ry(_)
+                | Gate::Rz(_)
+                | Gate::P(_)
+                | Gate::Fused(_),
+            ..
+        }
+    )
+}
+
+fn slot_is_1q_pauli_only(events: &[PreparedEvent]) -> bool {
+    events.iter().all(|e| {
+        matches!(
+            e.channel,
+            PreparedChannel::Identity | PreparedChannel::Pauli(_)
+        )
+    })
+}
+
+fn next_center_destination(
+    mps: &MpsBackend,
+    instructions: &[Instruction],
+    from: usize,
+) -> Option<usize> {
+    for instr in &instructions[from..] {
+        match instr {
+            Instruction::Barrier { .. } => continue,
+            Instruction::Gate { targets, .. } if targets.len() == 2 => {
+                let s0 = mps.site_for_qubit(targets[0]);
+                let s1 = mps.site_for_qubit(targets[1]);
+                let left = s0.min(s1);
+                return Some(match mps.center_site() {
+                    Some(c) if c > left => left + 1,
+                    _ => left,
+                });
+            }
+            Instruction::Measure { qubit, .. } | Instruction::Reset { qubit } => {
+                return Some(mps.site_for_qubit(*qubit));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn evolve_noisy_mps(
+    mps: &mut MpsBackend,
+    circuit: &Circuit,
+    noise: &PreparedNoise,
+    from: usize,
+    rng: &mut ChaCha8Rng,
+) -> Result<()> {
+    let instructions = &circuit.instructions;
+    let mut pending_sites: Vec<usize> = Vec::new();
+    let mut idx = from;
+    while idx < instructions.len() {
+        if mps.uses_projective_depolarizing()
+            && is_mps_1q_unitary(&instructions[idx])
+            && slot_is_1q_pauli_only(noise.slot(idx))
+        {
+            let mut end = idx + 1;
+            while end < instructions.len()
+                && is_mps_1q_unitary(&instructions[end])
+                && slot_is_1q_pauli_only(noise.slot(end))
+            {
+                end += 1;
+            }
+            pending_sites.clear();
+            for (instr, events) in instructions[idx..end].iter().zip(noise.slots_from(idx)) {
+                mps.apply(instr)?;
+                for event in events {
+                    if let PreparedChannel::Pauli(thresholds) = &event.channel {
+                        let qubit = event.qubits[0];
+                        if let Some((q_reset, rx, ry, rz)) = thresholds.depolarizing_parts() {
+                            let r: f64 = rand::RngExt::random(rng);
+                            if r < q_reset {
+                                pending_sites.push(mps.site_for_qubit(qubit));
+                            } else if r < q_reset + rx {
+                                apply_pauli_op(mps, qubit, PauliOp::X)?;
+                            } else if r < q_reset + rx + ry {
+                                apply_pauli_op(mps, qubit, PauliOp::Y)?;
+                            } else if r < q_reset + rx + ry + rz {
+                                apply_pauli_op(mps, qubit, PauliOp::Z)?;
+                            }
+                        } else if let Some(op) = thresholds.draw(rng) {
+                            apply_pauli_op(mps, qubit, op)?;
+                        }
+                    }
+                }
+            }
+            if !pending_sites.is_empty() {
+                let next_site = next_center_destination(mps, instructions, end);
+                mps.flush_pending_depolarizing_1q(&mut pending_sites, next_site, rng)?;
+            }
+            idx = end;
+            continue;
+        }
+
+        mps.apply(&instructions[idx])?;
+        let events = noise.slot(idx);
+        if mps.uses_projective_depolarizing() && !events.is_empty() {
+            if events.len() >= 2 && slot_is_1q_pauli_only(events) {
+                pending_sites.clear();
+                for event in events {
+                    if let PreparedChannel::Pauli(thresholds) = &event.channel {
+                        let qubit = event.qubits[0];
+                        if let Some((q_reset, rx, ry, rz)) = thresholds.depolarizing_parts() {
+                            let r: f64 = rand::RngExt::random(rng);
+                            if r < q_reset {
+                                pending_sites.push(mps.site_for_qubit(qubit));
+                            } else if r < q_reset + rx {
+                                apply_pauli_op(mps, qubit, PauliOp::X)?;
+                            } else if r < q_reset + rx + ry {
+                                apply_pauli_op(mps, qubit, PauliOp::Y)?;
+                            } else if r < q_reset + rx + ry + rz {
+                                apply_pauli_op(mps, qubit, PauliOp::Z)?;
+                            }
+                        } else if let Some(op) = thresholds.draw(rng) {
+                            apply_pauli_op(mps, qubit, op)?;
+                        }
+                    }
+                }
+                if !pending_sites.is_empty() {
+                    let next_site = next_center_destination(mps, instructions, idx + 1);
+                    mps.flush_pending_depolarizing_1q(&mut pending_sites, next_site, rng)?;
+                }
+            } else {
+                for event in events {
+                    if let PreparedChannel::PauliPair { p, branch_width } = &event.channel {
+                        let [q0, q1] = event.qubits;
+                        let next_site = next_center_destination(mps, instructions, idx + 1);
+                        if let Some(res) =
+                            mps.try_depolarizing_2q_toward(q0, q1, *p, next_site, rng)
+                        {
+                            res?;
+                        } else {
+                            apply_two_qubit_depolarizing(mps, [q0, q1], *p, *branch_width, rng)?;
+                        }
+                    } else {
+                        apply_noise_event(mps, event, rng)?;
+                    }
+                }
+            }
+        } else {
+            for event in events {
+                apply_noise_event(mps, event, rng)?;
+            }
+        }
+        idx += 1;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "gpu")]

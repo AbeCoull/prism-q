@@ -1172,3 +1172,301 @@ fn large_and_max_quasi_static_sources_preserve_correlations_without_oom() {
     .unwrap();
     assert_eq!(huge.shots, dense.shots);
 }
+
+#[test]
+fn mps_projective_depolarizing_matches_density_matrix_unbiased() {
+    let n = 6;
+    let circuit = prism_q::circuits::hardware_efficient_ansatz(n, 4, 42);
+
+    let mut obs: Vec<Vec<PauliTerm>> = Vec::new();
+    for q in 0..n {
+        obs.push(vec![PauliTerm::z(q)]);
+    }
+    obs.push(vec![PauliTerm::x(0)]);
+    obs.push(vec![PauliTerm::y(2)]);
+    obs.push(vec![PauliTerm::x(n - 1)]);
+    for q in 0..n - 1 {
+        obs.push(vec![PauliTerm::z(q), PauliTerm::z(q + 1)]);
+    }
+
+    let models = [
+        (
+            "depol_1q_and_2q",
+            NoiseBuilder::new()
+                .after_gates(
+                    GateFilter::all().arity(1),
+                    NoiseChannel::Depolarizing { p: 0.03 },
+                )
+                .after_gates_joint(
+                    GateFilter::all().arity(2),
+                    NoiseChannel::TwoQubitDepolarizing { p: 0.05 },
+                )
+                .build(&circuit)
+                .unwrap(),
+        ),
+        (
+            "uniform_depolarizing",
+            NoiseModel::uniform_depolarizing(&circuit, 0.04),
+        ),
+        (
+            "biased_pauli",
+            NoiseBuilder::new()
+                .after_gates(
+                    GateFilter::all(),
+                    NoiseChannel::Pauli {
+                        px: 0.01,
+                        py: 0.01,
+                        pz: 0.04,
+                    },
+                )
+                .build(&circuit)
+                .unwrap(),
+        ),
+    ];
+
+    let trajectories = 4_000usize;
+    for (label, noise) in models {
+        let exact = density_matrix_expectation_values(&circuit, &obs, Some(&noise), 42).unwrap();
+        let sampled = sim::simulate(&circuit)
+            .backend(BackendKind::Mps { max_bond_dim: 32 })
+            .noise(&noise)
+            .seed(42)
+            .expectation_values_sampled(&obs, trajectories)
+            .unwrap();
+        let std_errors = sampled.std_errors.as_ref().expect("sampled std_errors");
+        for (k, ((&got, &want), &se)) in sampled
+            .values
+            .iter()
+            .zip(&exact)
+            .zip(std_errors)
+            .enumerate()
+        {
+            let tol = 3.5 * se.max(1.0 / (trajectories as f64).sqrt());
+            assert!(
+                (got - want).abs() <= tol,
+                "{label} obs {k}: got {got:.5} vs exact {want:.5} (se={se:.5}, tol={tol:.5})"
+            );
+        }
+    }
+}
+
+#[test]
+fn mps_projective_depolarizing_high_chi_agreement_and_determinism() {
+    let n = 12;
+    let circuit = prism_q::circuits::hardware_efficient_ansatz(n, 6, 42);
+    let noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::Depolarizing { p: 0.04 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+        )
+        .build(&circuit)
+        .unwrap();
+
+    let obs: Vec<Vec<PauliTerm>> = (0..n).map(|q| vec![PauliTerm::z(q)]).collect();
+    let low_chi = sim::simulate(&circuit)
+        .backend(BackendKind::Mps { max_bond_dim: 32 })
+        .noise(&noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 200)
+        .unwrap();
+    let low_chi_repeat = sim::simulate(&circuit)
+        .backend(BackendKind::Mps { max_bond_dim: 32 })
+        .noise(&noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 200)
+        .unwrap();
+    assert_eq!(
+        low_chi.values, low_chi_repeat.values,
+        "same seed must produce identical noisy MPS expectation values"
+    );
+
+    let high_chi = sim::simulate(&circuit)
+        .backend(BackendKind::Mps { max_bond_dim: 128 })
+        .noise(&noise)
+        .seed(123)
+        .expectation_values_sampled(&obs, 200)
+        .unwrap();
+    let se_lo = low_chi.std_errors.as_ref().unwrap();
+    let se_hi = high_chi.std_errors.as_ref().unwrap();
+    for (q, ((&a, &b), (&sa, &sb))) in low_chi
+        .values
+        .iter()
+        .zip(&high_chi.values)
+        .zip(se_lo.iter().zip(se_hi))
+        .enumerate()
+    {
+        let combined_se = (sa * sa + sb * sb).sqrt().max(0.01);
+        assert!(
+            (a - b).abs() <= 4.0 * combined_se,
+            "qubit {q}: chi=32 ({a:.4}) vs chi=128 ({b:.4}), combined_se={combined_se:.4}"
+        );
+    }
+
+    let mut measured = circuit.clone();
+    measured.measure_all();
+    let measured_noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::Depolarizing { p: 0.04 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+        )
+        .build(&measured)
+        .unwrap();
+    let s1 = run_shots_with_noise(
+        BackendKind::Mps { max_bond_dim: 32 },
+        &measured,
+        &measured_noise,
+        32,
+        42,
+    )
+    .unwrap();
+    let s2 = run_shots_with_noise(
+        BackendKind::Mps { max_bond_dim: 32 },
+        &measured,
+        &measured_noise,
+        32,
+        42,
+    )
+    .unwrap();
+    assert_eq!(
+        s1.shots, s2.shots,
+        "same seed must produce identical noisy MPS shots"
+    );
+}
+
+#[test]
+fn mps_projective_depolarizing_edge_cases() {
+    let circuit = prism_q::circuits::hardware_efficient_ansatz(4, 3, 42);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::z(3)],
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+    ];
+
+    // p = 0.0 must match ideal noiseless values.
+    let zero_noise = NoiseModel::uniform_depolarizing(&circuit, 0.0);
+    let ideal = density_matrix_expectation_values(&circuit, &obs, None, 42).unwrap();
+    let got_zero = sim::simulate(&circuit)
+        .backend(BackendKind::Mps { max_bond_dim: 16 })
+        .noise(&zero_noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 8)
+        .unwrap();
+    for (k, (&got, &want)) in got_zero.values.iter().zip(&ideal).enumerate() {
+        assert!(
+            (got - want).abs() < 1e-12,
+            "p=0 obs {k}: got {got} vs ideal {want}"
+        );
+    }
+
+    // p = 0.75 (fully depolarizing 1q) on every qubit at the end of an entangled circuit.
+    let mut c_full_1q = circuit.clone();
+    for q in 0..4 {
+        c_full_1q.add_gate(Gate::Id, &[q]);
+    }
+    let mut n_full_1q = NoiseModel::uniform_depolarizing(&c_full_1q, 0.0);
+    let len = c_full_1q.instructions.len();
+    for q in 0..4 {
+        n_full_1q.after_gate[len - 4 + q] = vec![NoiseEvent {
+            channel: NoiseChannel::Depolarizing { p: 0.75 },
+            qubits: SmallVec::from_slice(&[q]),
+        }];
+    }
+    let res_1q = sim::simulate(&c_full_1q)
+        .backend(BackendKind::Mps { max_bond_dim: 16 })
+        .noise(&n_full_1q)
+        .seed(42)
+        .expectation_values_sampled(&obs, 2_000)
+        .unwrap();
+    let sigma = 1.0 / 2_000.0_f64.sqrt();
+    for (k, &val) in res_1q.values.iter().enumerate() {
+        assert!(
+            val.abs() <= 4.0 * sigma,
+            "p=0.75 obs {k}: got {val:.4}, expected 0"
+        );
+    }
+
+    // p = 15/16 (fully depolarizing 2q) on pair (1, 2).
+    let mut c_full_2q = circuit.clone();
+    c_full_2q.add_gate(Gate::Cx, &[1, 2]);
+    let mut n_full_2q = NoiseModel::uniform_depolarizing(&c_full_2q, 0.0);
+    let last = c_full_2q.instructions.len() - 1;
+    n_full_2q.after_gate[last] = vec![NoiseEvent {
+        channel: NoiseChannel::TwoQubitDepolarizing { p: 15.0 / 16.0 },
+        qubits: SmallVec::from_slice(&[1, 2]),
+    }];
+    let obs_pair = vec![
+        vec![PauliTerm::z(1)],
+        vec![PauliTerm::x(1)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+    ];
+    let res_2q = sim::simulate(&c_full_2q)
+        .backend(BackendKind::Mps { max_bond_dim: 16 })
+        .noise(&n_full_2q)
+        .seed(42)
+        .expectation_values_sampled(&obs_pair, 2_000)
+        .unwrap();
+    for (k, &val) in res_2q.values.iter().enumerate() {
+        assert!(
+            val.abs() <= 4.0 * sigma,
+            "p=15/16 obs {k}: got {val:.4}, expected 0"
+        );
+    }
+
+    // Super-depolarizing regime (p > 0.75 for 1q and p > 15/16 for 2q) must remain unbiased.
+    let super_noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::Depolarizing { p: 0.9 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.98 },
+        )
+        .build(&circuit)
+        .unwrap();
+    let exact_super =
+        density_matrix_expectation_values(&circuit, &obs, Some(&super_noise), 42).unwrap();
+    let got_super = sim::simulate(&circuit)
+        .backend(BackendKind::Mps { max_bond_dim: 16 })
+        .noise(&super_noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 2_000)
+        .unwrap();
+    for (k, (&got, &want)) in got_super.values.iter().zip(&exact_super).enumerate() {
+        assert!(
+            (got - want).abs() <= 4.0 * sigma,
+            "super-depol obs {k}: got {got:.4} vs exact {want:.4}"
+        );
+    }
+
+    // Product state (bond dim 1) matches exact DM.
+    let mut prod = Circuit::new(4, 0);
+    for q in 0..4 {
+        prod.add_gate(Gate::Ry(0.4 + 0.2 * q as f64), &[q]);
+    }
+    let prod_noise = NoiseModel::uniform_depolarizing(&prod, 0.15);
+    let exact_prod = density_matrix_expectation_values(&prod, &obs, Some(&prod_noise), 42).unwrap();
+    let got_prod = sim::simulate(&prod)
+        .backend(BackendKind::Mps { max_bond_dim: 16 })
+        .noise(&prod_noise)
+        .seed(42)
+        .expectation_values_sampled(&obs, 2_000)
+        .unwrap();
+    for (k, (&got, &want)) in got_prod.values.iter().zip(&exact_prod).enumerate() {
+        assert!(
+            (got - want).abs() <= 4.0 * sigma,
+            "product state obs {k}: got {got:.4} vs exact {want:.4}"
+        );
+    }
+}

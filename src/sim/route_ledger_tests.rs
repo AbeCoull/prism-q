@@ -120,7 +120,7 @@ const LEDGER: &[Entry] = &[
     elsewhere("run", "ResolvedBackend::Other", CleanError,
         "tests/integration/result_metadata.rs", "every_terminal_stamps_metadata"),
     elsewhere("run", "auto_over_statevector_cap", ClosedForm,
-        "tests/statevector_cap_oversize.rs", "require_exact_accepts_a_wide_basis_preserving_circuit"),
+        "tests/integration/statevector_cap.rs", "require_exact_accepts_a_wide_basis_preserving_circuit"),
     here("run_batch", "run_batch_split", Sv, "run_batch_split_matches_the_unfused_statevector"),
     here("probabilities_of", "probabilities_of", Sv, "probabilities_of_matches_the_unfused_statevector"),
 
@@ -347,8 +347,8 @@ const OTHER_SOURCES: &[(&str, &str)] = &[
         include_str!("../../tests/integration/result_metadata.rs"),
     ),
     (
-        "tests/statevector_cap_oversize.rs",
-        include_str!("../../tests/statevector_cap_oversize.rs"),
+        "tests/integration/statevector_cap.rs",
+        include_str!("../../tests/integration/statevector_cap.rs"),
     ),
     (
         "tests/integration/tensor_route.rs",

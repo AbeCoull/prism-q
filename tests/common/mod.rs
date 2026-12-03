@@ -29,6 +29,23 @@ pub const DM_EPS: f64 = 1e-12;
 
 pub const SEED: u64 = 42;
 
+/// Device 0, or `None` when it does not open and `PRISM_ALLOW_NO_GPU` is set.
+#[cfg(feature = "gpu")]
+pub fn gpu_context_or_skip() -> Option<std::sync::Arc<prism_q::gpu::GpuContext>> {
+    match prism_q::gpu::GpuContext::new(0) {
+        Ok(ctx) => Some(ctx),
+        Err(e) => {
+            assert!(
+                std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+                "no usable GPU ({e}). Set PRISM_ALLOW_NO_GPU=1 to let the GPU suites \
+                 skip on a host without one."
+            );
+            eprintln!("SKIP: no usable GPU ({e}); PRISM_ALLOW_NO_GPU is set");
+            None
+        }
+    }
+}
+
 /// Seed of shot `index` in a run seeded `seed`: a copy of the crate-private
 /// `mix_seed` in `src/sim/mod.rs`, which the per-shot tests pin against.
 pub fn mix_seed(seed: u64, index: usize) -> u64 {

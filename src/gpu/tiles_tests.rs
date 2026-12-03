@@ -125,9 +125,7 @@ fn random_ops<'a>(
 }
 
 fn assert_close(got: &[Complex64], want: &[Complex64]) {
-    for (i, (g, w)) in got.iter().zip(want).enumerate() {
-        assert!((g - w).norm() < 1e-12, "amplitude {i}: {g} vs {w}");
-    }
+    crate::test_support::assert_amps_close(got, want, 1e-12);
 }
 
 fn run_plan(state: &mut [Complex64], ops: &[TileOp<'_>], plan: &Plan) {

@@ -475,42 +475,24 @@ fn test_run_with_auto_matches_explicit() {
 #[test]
 fn test_run_with_explicit_backends() {
     let circuit = make_clifford_circuit();
-    assert!(
-        run_with(
-            BackendKind::Statevector,
-            &circuit,
-            42,
-            &ResolvedLimits::process_default()
-        )
-        .is_ok()
-    );
-    assert!(
-        run_with(
-            BackendKind::Stabilizer,
-            &circuit,
-            42,
-            &ResolvedLimits::process_default()
-        )
-        .is_ok()
-    );
-    assert!(
-        run_with(
-            BackendKind::Sparse,
-            &circuit,
-            42,
-            &ResolvedLimits::process_default()
-        )
-        .is_ok()
-    );
-    assert!(
-        run_with(
-            BackendKind::Mps { max_bond_dim: 64 },
-            &circuit,
-            42,
-            &ResolvedLimits::process_default()
-        )
-        .is_ok()
-    );
+    let limits = ResolvedLimits::process_default();
+    let sv = run_with(BackendKind::Statevector, &circuit, 42, &limits)
+        .unwrap()
+        .probabilities
+        .unwrap()
+        .to_vec();
+    for kind in [
+        BackendKind::Stabilizer,
+        BackendKind::Sparse,
+        BackendKind::Mps { max_bond_dim: 64 },
+    ] {
+        let got = run_with(kind, &circuit, 42, &limits)
+            .unwrap()
+            .probabilities
+            .unwrap()
+            .to_vec();
+        crate::test_support::assert_probs_close(&got, &sv, 1e-10);
+    }
 }
 
 #[test]
@@ -2928,15 +2910,19 @@ fn test_validate_stabilizer_rank_rejects_no_t_gates() {
 
 #[test]
 fn test_validate_factored_stabilizer_accepts_clifford() {
-    assert!(
-        run_with(
-            BackendKind::FactoredStabilizer,
-            &make_clifford_circuit(),
-            42,
-            &ResolvedLimits::process_default()
-        )
-        .is_ok()
-    );
+    let circuit = make_clifford_circuit();
+    let limits = ResolvedLimits::process_default();
+    let got = run_with(BackendKind::FactoredStabilizer, &circuit, 42, &limits)
+        .unwrap()
+        .probabilities
+        .unwrap()
+        .to_vec();
+    let sv = run_with(BackendKind::Statevector, &circuit, 42, &limits)
+        .unwrap()
+        .probabilities
+        .unwrap()
+        .to_vec();
+    crate::test_support::assert_probs_close(&got, &sv, 1e-10);
 }
 
 // ---- Pauli backend error paths ----

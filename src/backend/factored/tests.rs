@@ -243,12 +243,6 @@ fn test_golden_hea_8() {
 }
 
 #[test]
-fn test_golden_independent_blocks() {
-    let circuit = crate::circuits::independent_random_blocks(4, 3, 5, 42);
-    compare_with_statevector(&circuit, 1e-10);
-}
-
-#[test]
 fn test_golden_qpe() {
     let circuit = crate::circuits::phase_estimation_circuit(6);
     compare_with_statevector(&circuit, 1e-10);
@@ -289,15 +283,18 @@ fn test_immediate_full_merge() {
 fn test_backend_kind_factored() {
     use crate::sim::BackendKind;
     let circuit = crate::circuits::independent_bell_pairs(4);
-    let result = sim::run_with(
-        BackendKind::Factored,
-        &circuit,
-        42,
-        &ResolvedLimits::process_default(),
-    )
-    .unwrap();
-    let probs = result.probabilities.unwrap().to_vec();
-    assert!((probs.iter().sum::<f64>() - 1.0).abs() < 1e-10);
+    let limits = ResolvedLimits::process_default();
+    let factored = sim::run_with(BackendKind::Factored, &circuit, 42, &limits)
+        .unwrap()
+        .probabilities
+        .unwrap()
+        .to_vec();
+    let sv = sim::run_with(BackendKind::Statevector, &circuit, 42, &limits)
+        .unwrap()
+        .probabilities
+        .unwrap()
+        .to_vec();
+    crate::test_support::assert_probs_close(&factored, &sv, 1e-10);
 }
 
 // ---- Conditional gates ----

@@ -1207,22 +1207,9 @@ mod tests {
         CHUNK_SHOTS, NoiseMaskGenerate, NoiseRowApply, apply_noise_row_major, generate_noise_masks,
         launch_bts_transpose_meas_to_shot,
     };
-    use crate::gpu::{GpuBuffer, GpuContext};
+    use crate::gpu::GpuBuffer;
     use crate::sim::compiled::shot_tail_mask;
-
-    fn try_gpu_ctx() -> Option<std::sync::Arc<GpuContext>> {
-        match GpuContext::new(0) {
-            Ok(ctx) => Some(ctx),
-            Err(e) => {
-                assert!(
-                    std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
-                    "PRISM_REQUIRE_GPU is set but no usable GPU was found ({e})"
-                );
-                eprintln!("SKIP: no usable GPU ({e})");
-                None
-            }
-        }
-    }
+    use crate::test_support::gpu_context_or_skip as try_gpu_ctx;
 
     fn splitmix64_step(mut x: u64) -> u64 {
         x ^= x >> 30;

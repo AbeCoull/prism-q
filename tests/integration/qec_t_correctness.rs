@@ -816,7 +816,12 @@ fn multi_row_postselection_matches_closed_form_and_is_deterministic() {
 
     let reference = run_qec_program_reference(&program).unwrap();
     let ref_accept = reference.accepted_shots as f64 / reference.total_shots as f64;
-    assert!((ref_accept - expected_accept).abs() < 0.03);
+    crate::common::stats::assert_rate(
+        ref_accept,
+        expected_accept,
+        reference.total_shots,
+        "reference accept rate",
+    );
 }
 
 #[test]

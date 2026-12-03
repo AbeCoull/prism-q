@@ -24,6 +24,19 @@ pub fn assert_rates(sampled: &[f64], exact: &[f64], n: usize, label: &str) {
     }
 }
 
+/// Assert two independent `n`-shot rates agree within five two-sample binomial standard
+/// errors, floored at `1e-3`.
+#[track_caller]
+pub fn assert_two_sample_rate(first: f64, second: f64, n: usize, label: &str) {
+    let var = (first * (1.0 - first) + second * (1.0 - second)) / n as f64;
+    let tolerance = 5.0 * var.sqrt().max(1e-3);
+    assert!(
+        (first - second).abs() <= tolerance,
+        "{label}: first {first:.4}, second {second:.4}, diff {:.4}, tolerance {tolerance:.4}",
+        (first - second).abs()
+    );
+}
+
 /// FNV-1a over `values`, one multiply per value whatever its width.
 pub fn fnv1a(values: impl IntoIterator<Item = u64>) -> u64 {
     values

@@ -179,6 +179,38 @@ fn the_process_default_applies_without_a_restart() {
     assert_eq!(data.knob, Some(LimitKnob::StatevectorQubits));
     assert!(data.operation.contains("FEEDFORWARD"), "{}", data.operation);
 
+    // Noisy EXP_VAL past the density-matrix cap stays on the sampled reference path.
+    set_default_limits(Limits::new().max_density_matrix_qubits(1));
+    let mut noisy_exp_val = QecProgram::with_options(
+        2,
+        QecOptions {
+            shots: 512,
+            seed: 42,
+            chunk_size: Some(2048),
+            keep_measurements: false,
+            ..QecOptions::default()
+        },
+    );
+    noisy_exp_val.push_gate(Gate::H, &[0]).unwrap();
+    noisy_exp_val.push_gate(Gate::Cx, &[0, 1]).unwrap();
+    noisy_exp_val
+        .noise(prism_q::QecNoise::XError(0.3), &[0])
+        .unwrap();
+    noisy_exp_val
+        .expectation_value(&[QecPauli::z(0), QecPauli::z(1)], 1.0)
+        .unwrap();
+    let routed = prism_q::run_qec_program(&noisy_exp_val).unwrap();
+    let reference = prism_q::run_qec_program_reference(&noisy_exp_val).unwrap();
+    assert_eq!(
+        routed.expectation_values.as_deref(),
+        reference.expectation_values.as_deref(),
+        "over the density-matrix cap must match the reference runner"
+    );
+    assert!(
+        routed.expectation_values.unwrap()[0].variance > 0.0,
+        "a program over the density-matrix cap must keep the sampled reference path"
+    );
+
     set_default_limits(Limits::new());
     assert!(
         run().is_ok(),

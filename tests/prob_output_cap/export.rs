@@ -1,11 +1,8 @@
 //! Dense export cap on the queries priced against it: reduced density matrices
-//! and Schmidt spectra, on the backends and through the terminal. One binary
-//! because each pins `PRISM_MAX_EXPORT_QUBITS` to 4, and the cap is cached per
-//! process.
+//! and Schmidt spectra, on the backends and through the terminal.
 
-mod common;
-
-use common::{SEED, caps};
+use crate::common::SEED;
+use crate::small_prob_cap as small_export_cap;
 use prism_q::PrismError;
 use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
@@ -20,10 +17,6 @@ use prism_q::circuits::ghz_circuit;
 use prism_q::gates::Gate;
 use prism_q::sim;
 use prism_q::{BackendKind, simulate};
-
-fn small_export_cap() {
-    caps::set_once(&[("PRISM_MAX_EXPORT_QUBITS", "4")]);
-}
 
 // Loaded without a run, which would read probabilities: the tensor network
 // prices that dense readout against the same cap.
@@ -119,8 +112,10 @@ fn a_spectrum_declines_when_its_transient_prices_past_the_export_cap() {
 
     // Two qubits on the smaller side price as a 4-qubit statevector, at the
     // cap; three price as six, past it.
+    let ghz8 = ghz_circuit(8);
     let mut mps = MpsBackend::new(SEED, 64);
-    sim::run_on(&mut mps, &ghz_circuit(8)).unwrap();
+    mps.init(ghz8.num_qubits, ghz8.num_classical_bits).unwrap();
+    mps.apply_instructions(&ghz8.instructions).unwrap();
     assert_ghz_spectrum(&mps.schmidt_values(&[0, 2]).unwrap());
     assert_declines_past_the_cap(
         &mut mps,

@@ -1358,7 +1358,7 @@ fn walsh_pruning_reduces_visited_nodes_and_triggers_frozen_blind() {
     assert_eq!(synthetic.value(y1, 1).to_bits(), 0.0f64.to_bits());
     assert_ne!(synthetic.value(z0, 1), 0.0);
 
-    // Part with 6 anchors, 4 excess rotations on qubits 0..3, and 3 frozen anchors merged via canonical_parts.
+    // Part with 6 anchors, 4 non-foldable excess rotations on qubits 0..3, and 3 frozen anchors merged via canonical_parts.
     let mut circuit = Circuit::new(6, 6);
     for q in 0..6 {
         if q % 2 == 1 {
@@ -1367,11 +1367,16 @@ fn walsh_pruning_reduces_visited_nodes_and_triggers_frozen_blind() {
         circuit.add_gate(Gate::H, &[q]);
         circuit.add_gate(Gate::T, &[q]);
     }
-    for &(a, b) in &[(0, 1), (1, 2), (0, 2), (0, 1)] {
+    for &(a, b) in &[(0, 1), (1, 2), (0, 2)] {
         circuit.add_gate(Gate::Cx, &[a, b]);
         circuit.add_gate(Gate::T, &[b]);
         circuit.add_gate(Gate::Cx, &[a, b]);
     }
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::T, &[1]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::H, &[0]);
     for q in 0..3 {
         circuit.add_gate(Gate::Cx, &[q, q + 3]);
         circuit.add_gate(Gate::H, &[q]);

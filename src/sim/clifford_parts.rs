@@ -2,16 +2,15 @@
 //! parts of its register in the product gauge, the sets of qubits excess rotations link.
 
 use num_complex::Complex64;
-use std::f64::consts::FRAC_PI_8;
 
 use super::{
     CliffordRegister, MAX_REGISTER_QUBITS, RegisterPauli, apply_rotation, bit, find,
     fold_anchor_rest, groups, join, mul_rows,
 };
-use crate::circuit::{Circuit, Instruction};
-use crate::error::{PrismError, Result};
-use crate::gates::Gate;
+use crate::circuit::Circuit;
+use crate::error::Result;
 use crate::qec::camps_prefix::SignedPauli;
+use crate::sim::pauli_folding::FoldedCliffordFrame;
 use crate::sim::unified_pauli::{PauliAxis, PauliTerm, propagate_register_rotations};
 
 /// Most register qubits the gauge holds, one bit of a word each.
@@ -56,93 +55,57 @@ impl ProductGauge {
         measures: &mut Vec<(usize, usize)>,
     ) -> Result<Option<Self>> {
         debug_assert!(max_anchors <= MAX_GAUGE_QUBITS);
-        let mut register = CliffordRegister::new(circuit.num_qubits);
+        let mut folded = FoldedCliffordFrame::fold_clifford_t(circuit)?;
+        measures.extend(folded.measures);
+        let mut register = CliffordRegister::from_prefix(folded.prefix);
         let mut anchors = Vec::new();
         let mut excess = Vec::new();
         let mut unit_parent: Vec<usize> = Vec::new();
         let mut unit_width: Vec<usize> = Vec::new();
-        for inst in &circuit.instructions {
-            match inst {
-                Instruction::Gate {
-                    gate: gate @ (Gate::T | Gate::Tdg),
-                    targets,
-                } => {
-                    let theta = if matches!(gate, Gate::T) {
-                        FRAC_PI_8
-                    } else {
-                        -FRAC_PI_8
-                    };
-                    let q = targets[0];
-                    let width = register.width;
-                    let Some(p) = register.admit_z(q, max_anchors) else {
-                        return Ok(None);
-                    };
-                    if register.width == width {
-                        let axis = register.restrict(&p);
-                        let mask = axis.x | axis.z;
-                        if mask == 0 {
-                            continue;
-                        }
-                        let first = find(&mut unit_parent, mask.trailing_zeros() as usize);
-                        let mut rest = mask & (mask - 1);
-                        while rest != 0 {
-                            let root = find(&mut unit_parent, rest.trailing_zeros() as usize);
-                            rest &= rest - 1;
-                            if root != first {
-                                unit_parent[root] = first;
-                                unit_width[first] += unit_width[root];
-                            }
-                        }
-                        if unit_width[first] > max_unit {
-                            return Ok(None);
-                        }
-                        excess.push((axis, theta));
-                        continue;
+        for m in 0..folded.gadgets.len() {
+            let slice = &mut folded.gadgets[m..];
+            let theta = slice[0].half_angle();
+            let Some(admitted) = register.admit_gadget(slice, max_anchors) else {
+                return Ok(None);
+            };
+            let Some(anchor) = admitted else {
+                let axis = register.restrict(&slice[0].pauli);
+                let mask = axis.x | axis.z;
+                if mask == 0 {
+                    continue;
+                }
+                let first = find(&mut unit_parent, mask.trailing_zeros() as usize);
+                let mut rest = mask & (mask - 1);
+                while rest != 0 {
+                    let root = find(&mut unit_parent, rest.trailing_zeros() as usize);
+                    rest &= rest - 1;
+                    if root != first {
+                        unit_parent[root] = first;
+                        unit_width[first] += unit_width[root];
                     }
-                    unit_parent.push(width);
-                    unit_width.push(1);
-                    let anchor = register
-                        .slot
-                        .iter()
-                        .position(|&s| s == Some(width))
-                        .expect("the admitted qubit holds the last slot");
-                    fold_anchor_rest(&mut register.prefix, &register.slot, anchor, &p);
-                    let axis = register.prefix.conjugate_z(q);
-                    debug_assert!((0..circuit.num_qubits).all(|j| {
-                        j == anchor
-                            || !bit(&axis.x, j) && (register.slot[j].is_none() || !bit(&axis.z, j))
-                    }));
-                    let angle = if axis.phase4 == 2 { -theta } else { theta };
-                    let (sin, cos) = angle.sin_cos();
-                    let one = if bit(&axis.z, anchor) {
-                        Complex64::new(sin, 0.0)
-                    } else {
-                        Complex64::new(0.0, -sin)
-                    };
-                    anchors.push([Complex64::new(cos, 0.0), one]);
                 }
-                Instruction::Gate { gate, targets } => {
-                    register
-                        .prefix
-                        .apply_state_gate(gate, targets)
-                        .map_err(|_| PrismError::BackendUnsupported {
-                            backend: "stabilizer_rank".into(),
-                            operation: format!("gate `{}` in the Clifford register", gate.name()),
-                        })?;
+                if unit_width[first] > max_unit {
+                    return Ok(None);
                 }
-                Instruction::Measure {
-                    qubit,
-                    classical_bit,
-                } => measures.push((*qubit, *classical_bit)),
-                Instruction::Barrier { .. } => {}
-                _ => {
-                    return Err(PrismError::IncompatibleBackend {
-                        backend: "stabilizer_rank".into(),
-                        reason: "the Clifford register samples terminal measurements of a                                  unitary circuit"
-                            .into(),
-                    });
-                }
-            }
+                excess.push((axis, theta));
+                continue;
+            };
+            let width = register.width - 1;
+            unit_parent.push(width);
+            unit_width.push(1);
+            fold_anchor_rest(&mut register.prefix, slice, &register.slot, anchor);
+            let axis = &slice[0].pauli;
+            debug_assert!((0..circuit.num_qubits).all(|j| {
+                j == anchor || !bit(&axis.x, j) && (register.slot[j].is_none() || !bit(&axis.z, j))
+            }));
+            let angle = if axis.phase4 == 2 { -theta } else { theta };
+            let (sin, cos) = angle.sin_cos();
+            let one = if bit(&axis.z, anchor) {
+                Complex64::new(sin, 0.0)
+            } else {
+                Complex64::new(0.0, -sin)
+            };
+            anchors.push([Complex64::new(cos, 0.0), one]);
         }
         Ok(Some(Self {
             register,

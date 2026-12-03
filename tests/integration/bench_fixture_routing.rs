@@ -1545,11 +1545,12 @@ fn register_split_cuts_hand_built_registers() {
         })
     );
 
-    // Two parts of width 2: {0, 1}, which a T on qubit 0 after the chain gives a second
-    // excess rotation, and {2, 3}, merged by rows X and Z on qubits 2 and 3 alone. The
-    // first reported part is {0, 1}, one unit, so no cut is reported even though {2, 3}
-    // has one.
+    // Two parts of width 2: {0, 1}, which an H then T on qubit 0 after the chain gives a
+    // second non-commuting excess rotation, and {2, 3}, merged by rows X and Z on qubits 2
+    // and 3 alone. The first reported part is {0, 1}, one unit, so no cut is reported even
+    // though {2, 3} has one.
     let mut circuit = anchored(4, (0, 1));
+    circuit.add_gate(Gate::H, &[0]);
     circuit.add_gate(Gate::T, &[0]);
     let split = split_of(circuit, &[(3, 2)], 3, [2, 3]);
     assert_eq!(split.parts, [part(2, 2, 0), part(2, 0, 2)]);

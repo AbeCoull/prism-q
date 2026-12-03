@@ -83,6 +83,169 @@ impl SignedPauli {
             .filter_map(|q| self.pauli_at(q).to_mps_axis().map(|axis| (q, axis)))
             .collect()
     }
+
+    #[inline]
+    pub(crate) fn is_identity(&self) -> bool {
+        self.x.iter().all(|&w| w == 0) && self.z.iter().all(|&w| w == 0)
+    }
+
+    #[inline]
+    pub(crate) fn is_z_only(&self) -> bool {
+        self.x.iter().all(|&w| w == 0)
+    }
+
+    #[inline]
+    pub(crate) fn anticommutes_with(&self, other: &SignedPauli) -> bool {
+        let mut parity = 0u64;
+        for w in 0..self.x.len() {
+            parity ^= (self.x[w] & other.z[w]) ^ (self.z[w] & other.x[w]);
+        }
+        (parity.count_ones() & 1) == 1
+    }
+
+    /// Conjugate this row in place as `U† R U` for a supported Clifford gate.
+    pub(crate) fn fold_right_state_gate(
+        &mut self,
+        gate: &Gate,
+        targets: &[usize],
+    ) -> Result<(), &'static str> {
+        match gate {
+            Gate::Id => Ok(()),
+            Gate::H => {
+                self.fold_right_h(targets[0]);
+                Ok(())
+            }
+            Gate::S => {
+                self.fold_right_s(targets[0]);
+                Ok(())
+            }
+            Gate::Sdg => {
+                self.fold_right_sdg(targets[0]);
+                Ok(())
+            }
+            Gate::X => {
+                self.fold_right_x(targets[0]);
+                Ok(())
+            }
+            Gate::Y => {
+                self.fold_right_y(targets[0]);
+                Ok(())
+            }
+            Gate::Z => {
+                self.fold_right_z(targets[0]);
+                Ok(())
+            }
+            Gate::Cx => {
+                self.fold_right_cx(targets[0], targets[1]);
+                Ok(())
+            }
+            Gate::Cz => {
+                self.fold_right_cz(targets[0], targets[1]);
+                Ok(())
+            }
+            Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => Err("gate not supported in fold_right_state_gate"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_h(&mut self, p: usize) {
+        let xp = self.get_x(p);
+        let zp = self.get_z(p);
+        self.set_x(p, zp);
+        self.set_z(p, xp);
+        if xp && zp {
+            self.phase4 = (self.phase4 + 2) & 3;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_s(&mut self, p: usize) {
+        if self.get_x(p) {
+            let had_z = self.get_z(p);
+            self.set_z(p, !had_z);
+            if !had_z {
+                self.phase4 = (self.phase4 + 2) & 3;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_sdg(&mut self, p: usize) {
+        if self.get_x(p) {
+            let had_z = self.get_z(p);
+            self.set_z(p, !had_z);
+            if had_z {
+                self.phase4 = (self.phase4 + 2) & 3;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_x(&mut self, p: usize) {
+        if self.get_z(p) {
+            self.phase4 = (self.phase4 + 2) & 3;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_y(&mut self, p: usize) {
+        if self.get_x(p) ^ self.get_z(p) {
+            self.phase4 = (self.phase4 + 2) & 3;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_z(&mut self, p: usize) {
+        if self.get_x(p) {
+            self.phase4 = (self.phase4 + 2) & 3;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_cx(&mut self, c: usize, t: usize) {
+        let xc = self.get_x(c);
+        let zc = self.get_z(c);
+        let xt = self.get_x(t);
+        let zt = self.get_z(t);
+        if xc && zt && (xt ^ zc ^ true) {
+            self.phase4 = (self.phase4 + 2) & 3;
+        }
+        if xc {
+            self.set_x(t, !xt);
+        }
+        if zt {
+            self.set_z(c, !zc);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_right_cz(&mut self, a: usize, b: usize) {
+        self.fold_right_h(b);
+        self.fold_right_cx(a, b);
+        self.fold_right_h(b);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +327,55 @@ impl SignedCliffordPrefix {
 
     pub fn conjugate_x(&self, q: usize) -> SignedPauli {
         self.inv_x[q].clone()
+    }
+
+    pub(crate) fn conjugate_y(&self, q: usize) -> SignedPauli {
+        let mut row = self.inv_x[q].clone();
+        rowmul_into(&mut row, &self.inv_z[q], 1);
+        row
+    }
+
+    /// Conjugate a tensor product of single-qubit Paulis `C† (⊗_k P_k) C`.
+    pub(crate) fn conjugate_pauli_axes(
+        &self,
+        targets: &[usize],
+        axes: &[crate::sim::unified_pauli::PauliAxis],
+    ) -> SignedPauli {
+        use crate::sim::unified_pauli::PauliAxis;
+        let num_words = self.num_qubits.div_ceil(64).max(1);
+        let mut combined = SignedPauli::zero(num_words);
+        for (&q, &axis) in targets.iter().zip(axes) {
+            match axis {
+                PauliAxis::Z => rowmul_into(&mut combined, &self.inv_z[q], 0),
+                PauliAxis::X => rowmul_into(&mut combined, &self.inv_x[q], 0),
+                PauliAxis::Y => {
+                    rowmul_into(&mut combined, &self.inv_x[q], 1);
+                    rowmul_into(&mut combined, &self.inv_z[q], 0);
+                }
+            }
+        }
+        combined
+    }
+
+    /// Right-compose `C <- C * V` for the Clifford rotation `V = exp(-i * (k * pi/4) * P)`
+    /// with unsigned Hermitian Pauli `p` (`p.phase4 == 0`) and `quarter_turns` in `1..=3`.
+    pub(crate) fn fold_right_pauli_clifford(&mut self, p: &SignedPauli, quarter_turns: u8) {
+        debug_assert_eq!(
+            p.phase4, 0,
+            "Pauli axis for Clifford absorption must be unsigned"
+        );
+        debug_assert!(matches!(quarter_turns, 1..=3));
+        for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
+            if !row.anticommutes_with(p) {
+                continue;
+            }
+            match quarter_turns {
+                1 => rowmul_into(row, p, 3),
+                2 => row.phase4 = (row.phase4 + 2) & 3,
+                3 => rowmul_into(row, p, 1),
+                _ => unreachable!(),
+            }
+        }
     }
 
     pub fn apply_state_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<(), &'static str> {
@@ -325,102 +537,78 @@ impl SignedCliffordPrefix {
                 self.fold_right_cz(targets[0], targets[1]);
                 Ok(())
             }
-            _ => Err("gate not supported in fold_right_state_gate"),
+            Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => Err("gate not supported in fold_right_state_gate"),
         }
     }
 
     fn fold_right_h(&mut self, p: usize) {
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            let xp = row.get_x(p);
-            let zp = row.get_z(p);
-            row.set_x(p, zp);
-            row.set_z(p, xp);
-            if xp && zp {
-                row.phase4 = (row.phase4 + 2) & 3;
-            }
+            row.fold_right_h(p);
         }
     }
 
     fn fold_right_s(&mut self, p: usize) {
-        // Sdg · P · S at position p: X → -Y, Y → X, Z/I unchanged.
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            if row.get_x(p) {
-                let had_z = row.get_z(p);
-                row.set_z(p, !had_z);
-                if !had_z {
-                    row.phase4 = (row.phase4 + 2) & 3;
-                }
-            }
+            row.fold_right_s(p);
         }
     }
 
     fn fold_right_sdg(&mut self, p: usize) {
-        // S · P · Sdg at position p: X → Y, Y → -X, Z/I unchanged.
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            if row.get_x(p) {
-                let had_z = row.get_z(p);
-                row.set_z(p, !had_z);
-                if had_z {
-                    row.phase4 = (row.phase4 + 2) & 3;
-                }
-            }
+            row.fold_right_sdg(p);
         }
     }
 
     fn fold_right_x(&mut self, p: usize) {
-        // X · P · X at position p: Y → -Y, Z → -Z, X/I unchanged.
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            if row.get_z(p) {
-                row.phase4 = (row.phase4 + 2) & 3;
-            }
+            row.fold_right_x(p);
         }
     }
 
     fn fold_right_y(&mut self, p: usize) {
-        // Y · P · Y at position p: X → -X, Z → -Z, Y/I unchanged.
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            let xp = row.get_x(p);
-            let zp = row.get_z(p);
-            if xp ^ zp {
-                row.phase4 = (row.phase4 + 2) & 3;
-            }
+            row.fold_right_y(p);
         }
     }
 
     fn fold_right_z(&mut self, p: usize) {
-        // Z · P · Z at position p: X → -X, Y → -Y, Z/I unchanged.
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            if row.get_x(p) {
-                row.phase4 = (row.phase4 + 2) & 3;
-            }
+            row.fold_right_z(p);
         }
     }
 
     fn fold_right_cx(&mut self, c: usize, t: usize) {
-        // CX · P · CX: X_c → X_c X_t, Z_t → Z_c Z_t. Phase increment per
-        // Aaronson-Gottesman: x_c · z_t · (x_t XOR z_c XOR 1).
         for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
-            let xc = row.get_x(c);
-            let zc = row.get_z(c);
-            let xt = row.get_x(t);
-            let zt = row.get_z(t);
-            if xc && zt && (xt ^ zc ^ true) {
-                row.phase4 = (row.phase4 + 2) & 3;
-            }
-            if xc {
-                row.set_x(t, !xt);
-            }
-            if zt {
-                row.set_z(c, !zc);
-            }
+            row.fold_right_cx(c, t);
         }
     }
 
     fn fold_right_cz(&mut self, a: usize, b: usize) {
-        // CZ = H_b · CX(a,b) · H_b, fold-right composes left-to-right.
-        self.fold_right_h(b);
-        self.fold_right_cx(a, b);
-        self.fold_right_h(b);
+        for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
+            row.fold_right_cz(a, b);
+        }
     }
 }
 

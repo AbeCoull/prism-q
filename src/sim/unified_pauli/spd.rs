@@ -425,39 +425,36 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         self.branch_z_rotation(qubit, sin, cos);
     }
 
-    pub(super) fn truncate(&mut self, epsilon: f64) -> f64 {
+    pub(super) fn truncate(&mut self, epsilon: f64, discard: &mut SpdDiscardStats) {
         let threshold = epsilon.max(0.0);
         let threshold_sqr = threshold * threshold;
-        let mut discarded = 0.0;
         self.terms.retain(|(_, coeff)| {
-            if coeff.norm_sqr() < threshold_sqr {
-                discarded += coeff.norm();
+            let norm_sqr = coeff.norm_sqr();
+            if norm_sqr < threshold_sqr {
+                discard.record_norm_sqr(norm_sqr);
                 false
             } else {
                 true
             }
         });
-        discarded
     }
 
     /// Drop exactly the smallest-magnitude surplus terms until at most
-    /// `max_terms` remain, returning the 1-norm of what was dropped. Ties at
-    /// the cut fall to term order, so which of two equal-magnitude terms
-    /// survives is not stable across runs; the returned bound holds either
-    /// way.
-    fn truncate_to_budget(&mut self, max_terms: usize) -> f64 {
+    /// `max_terms` remain, accumulating their L1 and L2 magnitudes into
+    /// `discard`. Ties at the cut fall to term order, so which of two
+    /// equal-magnitude terms survives is not stable across runs; the returned
+    /// bound holds either way.
+    fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
         let surplus = self.terms.len().saturating_sub(max_terms);
         if surplus == 0 {
-            return 0.0;
+            return;
         }
         self.terms.select_nth_unstable_by(surplus - 1, |a, b| {
             a.1.norm_sqr().total_cmp(&b.1.norm_sqr())
         });
-        let mut discarded = 0.0;
         for (_, coeff) in self.terms.drain(..surplus) {
-            discarded += coeff.norm();
+            discard.record_norm_sqr(coeff.norm_sqr());
         }
-        discarded
     }
 
     pub(super) fn diagonal_expectation(&self) -> f64 {
@@ -473,7 +470,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
 
 /// Words of the Pauli string `axes[i]` on `targets[i]` over `num_words` words, and its Y
 /// count.
-fn pauli_rotation_words(
+pub(super) fn pauli_rotation_words(
     num_words: usize,
     targets: &[usize],
     axes: &[PauliAxis],
@@ -551,6 +548,32 @@ pub struct SpdResult {
     pub total_discarded: f64,
 }
 
+/// Accumulated L1 and L2 Frobenius weight dropped during Pauli pruning.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SpdDiscardStats {
+    pub(super) total_discarded: f64,
+    pub(super) l2_discarded_sq: f64,
+}
+
+impl SpdDiscardStats {
+    #[inline(always)]
+    pub(super) fn record_norm_sqr(&mut self, norm_sqr: f64) {
+        self.total_discarded += norm_sqr.sqrt();
+        self.l2_discarded_sq += norm_sqr;
+    }
+
+    #[inline(always)]
+    pub(super) fn record_real(&mut self, coeff: f64) {
+        self.total_discarded += coeff.abs();
+        self.l2_discarded_sq += coeff * coeff;
+    }
+
+    #[inline(always)]
+    pub(super) fn l2_discarded(&self) -> f64 {
+        self.l2_discarded_sq.sqrt()
+    }
+}
+
 /// Truncation policy for deterministic sparse Pauli dynamics.
 ///
 /// Both arms report the discarded coefficient magnitude on the result, and
@@ -597,22 +620,22 @@ impl SpdTruncation {
     }
 
     /// Mid-run enforcement after one instruction. Discarded mass accumulates
-    /// into `total_discarded` only when a drop fires, so the exact path keeps
-    /// no unconditional float add in the per-instruction loop.
+    /// into `discard` only when a drop fires, so the exact path keeps no
+    /// unconditional float add in the per-instruction loop.
     pub(super) fn enforce<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
-        total_discarded: &mut f64,
+        discard: &mut SpdDiscardStats,
     ) {
         match *self {
             SpdTruncation::Threshold { epsilon, max_terms } => {
                 if max_terms > 0 && sum.terms.len() > max_terms {
-                    *total_discarded += sum.truncate(epsilon);
+                    sum.truncate(epsilon, discard);
                 }
             }
             SpdTruncation::Budget { max_terms } => {
                 if sum.terms.len() > max_terms {
-                    *total_discarded += sum.truncate_to_budget(max_terms);
+                    sum.truncate_to_budget(max_terms, discard);
                 }
             }
         }
@@ -622,12 +645,12 @@ impl SpdTruncation {
     pub(super) fn final_sweep<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
-        total_discarded: &mut f64,
+        discard: &mut SpdDiscardStats,
     ) {
         if let SpdTruncation::Threshold { epsilon, .. } = *self
             && epsilon > 0.0
         {
-            *total_discarded += sum.truncate(epsilon);
+            sum.truncate(epsilon, discard);
         }
     }
 }
@@ -760,13 +783,13 @@ fn propagate_spd<K: SpdKey>(
     truncation: &SpdTruncation,
 ) -> Option<SpdObservableResult> {
     let mut peak_terms = sum.terms.len();
-    let mut total_discarded = 0.0;
+    let mut discard = SpdDiscardStats::default();
 
     for inst in circuit.instructions.iter().rev() {
         if let Instruction::Gate { gate, targets } = inst {
             sum.apply_backward(gate, targets);
         }
-        truncation.enforce(&mut sum, &mut total_discarded);
+        truncation.enforce(&mut sum, &mut discard);
         if sum.terms.len() > SPD_MAX_TERMS_CEILING {
             return None;
         }
@@ -775,13 +798,13 @@ fn propagate_spd<K: SpdKey>(
         }
     }
 
-    truncation.final_sweep(&mut sum, &mut total_discarded);
+    truncation.final_sweep(&mut sum, &mut discard);
 
     Some(SpdObservableResult {
         mean: sum.diagonal_expectation(),
         t_count: 0,
         peak_terms,
-        total_discarded,
+        total_discarded: discard.total_discarded,
     })
 }
 
@@ -1004,7 +1027,7 @@ fn run_spd_lowered<K: SpdKey>(
     let identity = K::from_words(&zeros, &zeros);
     let mut expectations = Vec::with_capacity(n);
     let mut peak_terms = 0usize;
-    let mut total_discarded = 0.0;
+    let mut discard = SpdDiscardStats::default();
     let mut work = 0usize;
 
     for q in 0..n {
@@ -1019,7 +1042,7 @@ fn run_spd_lowered<K: SpdKey>(
                 apply_precomputed_backward(&mut sum, rotations[idx].as_ref(), gate, targets);
             }
 
-            truncation.enforce(&mut sum, &mut total_discarded);
+            truncation.enforce(&mut sum, &mut discard);
             if let Some(budget) = work_budget {
                 let terms = sum.terms.len();
                 work += terms;
@@ -1038,7 +1061,7 @@ fn run_spd_lowered<K: SpdKey>(
             }
         }
 
-        truncation.final_sweep(&mut sum, &mut total_discarded);
+        truncation.final_sweep(&mut sum, &mut discard);
 
         expectations.push(sum.diagonal_expectation());
     }
@@ -1048,7 +1071,7 @@ fn run_spd_lowered<K: SpdKey>(
             expectations,
             t_count,
             max_terms: peak_terms,
-            total_discarded,
+            total_discarded: discard.total_discarded,
         }),
         work,
     ))
@@ -1127,7 +1150,7 @@ fn propagate_light_cone<K: SpdKey>(
     let mut sum = WeightedPauliSum::new();
     sum.insert(observable, coeff);
     let mut peak_terms = sum.terms.len();
-    let mut total_discarded = 0.0;
+    let mut discard = SpdDiscardStats::default();
 
     for (idx, inst) in circuit.instructions.iter().enumerate().rev() {
         if !keep[idx] {
@@ -1137,7 +1160,7 @@ fn propagate_light_cone<K: SpdKey>(
             apply_precomputed_backward(&mut sum, rotations[idx].as_ref(), gate, targets);
         }
         if max_terms > 0 && sum.terms.len() > max_terms {
-            total_discarded += sum.truncate(epsilon);
+            sum.truncate(epsilon, &mut discard);
         }
         check_spd_term_ceiling(sum.terms.len(), "SPD")?;
         if sum.terms.len() > peak_terms {
@@ -1146,13 +1169,13 @@ fn propagate_light_cone<K: SpdKey>(
     }
 
     if epsilon > 0.0 {
-        total_discarded += sum.truncate(epsilon);
+        sum.truncate(epsilon, &mut discard);
     }
 
     Ok(SpdObservableResult {
         mean: sum.diagonal_expectation(),
         t_count,
         peak_terms,
-        total_discarded,
+        total_discarded: discard.total_discarded,
     })
 }

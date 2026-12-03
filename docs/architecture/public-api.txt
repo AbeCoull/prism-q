@@ -2341,8 +2341,35 @@ pub mod prism_q::sim::gradient
 pub struct prism_q::sim::gradient::ExpectationGradient
 pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
 pub prism_q::sim::gradient::ExpectationGradient::value: f64
+pub struct prism_q::sim::gradient::PauliDagAd
+impl prism_q::PauliDagAd
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
+pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
+pub fn prism_q::PauliDagAd::l1_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::l2_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::num_params(&self) -> usize
+pub fn prism_q::PauliDagAd::peak_terms(&self) -> usize
+pub struct prism_q::sim::gradient::PauliDagGradient
+pub prism_q::sim::gradient::PauliDagGradient::exact: bool
+pub prism_q::sim::gradient::PauliDagGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::sim::gradient::PauliDagGradient::l1_discarded: f64
+pub prism_q::sim::gradient::PauliDagGradient::l2_discarded: f64
+pub prism_q::sim::gradient::PauliDagGradient::peak_terms: usize
+pub prism_q::sim::gradient::PauliDagGradient::value: f64
+pub struct prism_q::sim::gradient::PauliDagOptions
+pub prism_q::sim::gradient::PauliDagOptions::max_terms: usize
+pub prism_q::sim::gradient::PauliDagOptions::prune_threshold: f64
+impl prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::new() -> Self
+pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
+impl core::default::Default for prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::default() -> Self
 pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub mod prism_q::sim::homological
 pub struct prism_q::sim::homological::ErrorChainComplex
 impl prism_q::sim::homological::ErrorChainComplex
@@ -2525,6 +2552,32 @@ pub prism_q::sim::unified_pauli::SpdTruncation::Budget::max_terms: usize
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::epsilon: f64
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::max_terms: usize
+pub struct prism_q::sim::unified_pauli::PauliDagAd
+impl prism_q::PauliDagAd
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
+pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
+pub fn prism_q::PauliDagAd::l1_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::l2_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::num_params(&self) -> usize
+pub fn prism_q::PauliDagAd::peak_terms(&self) -> usize
+pub struct prism_q::sim::unified_pauli::PauliDagGradient
+pub prism_q::sim::unified_pauli::PauliDagGradient::exact: bool
+pub prism_q::sim::unified_pauli::PauliDagGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::sim::unified_pauli::PauliDagGradient::l1_discarded: f64
+pub prism_q::sim::unified_pauli::PauliDagGradient::l2_discarded: f64
+pub prism_q::sim::unified_pauli::PauliDagGradient::peak_terms: usize
+pub prism_q::sim::unified_pauli::PauliDagGradient::value: f64
+pub struct prism_q::sim::unified_pauli::PauliDagOptions
+pub prism_q::sim::unified_pauli::PauliDagOptions::max_terms: usize
+pub prism_q::sim::unified_pauli::PauliDagOptions::prune_threshold: f64
+impl prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::new() -> Self
+pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
+impl core::default::Default for prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::default() -> Self
 pub struct prism_q::sim::unified_pauli::PauliPathResult
 pub prism_q::sim::unified_pauli::PauliPathResult::mean: f64
 pub prism_q::sim::unified_pauli::PauliPathResult::peak_terms: usize
@@ -2561,6 +2614,7 @@ pub prism_q::sim::unified_pauli::SppResult::num_samples: usize
 pub prism_q::sim::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
 pub prism_q::sim::unified_pauli::SppResult::t_count: usize
 pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> alloc::vec::Vec<bool>
+pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
@@ -4138,6 +4192,32 @@ pub prism_q::ParityStats::mean_weight: f64
 pub prism_q::ParityStats::min_weight: usize
 pub prism_q::ParityStats::num_deterministic: usize
 pub prism_q::ParityStats::total_weight: usize
+pub struct prism_q::PauliDagAd
+impl prism_q::PauliDagAd
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
+pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
+pub fn prism_q::PauliDagAd::l1_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::l2_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::num_params(&self) -> usize
+pub fn prism_q::PauliDagAd::peak_terms(&self) -> usize
+pub struct prism_q::PauliDagGradient
+pub prism_q::PauliDagGradient::exact: bool
+pub prism_q::PauliDagGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::PauliDagGradient::l1_discarded: f64
+pub prism_q::PauliDagGradient::l2_discarded: f64
+pub prism_q::PauliDagGradient::peak_terms: usize
+pub prism_q::PauliDagGradient::value: f64
+pub struct prism_q::PauliDagOptions
+pub prism_q::PauliDagOptions::max_terms: usize
+pub prism_q::PauliDagOptions::prune_threshold: f64
+impl prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::new() -> Self
+pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
+impl core::default::Default for prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::default() -> Self
 pub struct prism_q::PauliExpectationAccumulator
 impl prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::expectations(&self) -> alloc::vec::Vec<f64>
@@ -4823,6 +4903,7 @@ pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::u
 pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
+pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>

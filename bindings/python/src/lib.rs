@@ -7,6 +7,7 @@ mod backend;
 mod braket;
 mod circuit;
 mod codec;
+mod dag_ad;
 mod distributed;
 mod error;
 mod gate;
@@ -27,6 +28,7 @@ mod threading;
 use backend::{PyBackendKind, PyStabilizerBackend};
 use braket::PyBraketProgram;
 use circuit::{PyCircuit, PyCircuitBuilder, PyClassicalCondition, PySaveSpec};
+use dag_ad::{PyPauliDagAd, PyPauliDagGradient, PyPauliDagOptions};
 use error::PrismError;
 use gate::PyGate;
 use gpu::{PyGpuContext, PyGpuInfo};
@@ -88,6 +90,9 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyObservableVariance>()?;
     m.add_class::<PyEntropyResult>()?;
     m.add_class::<PyExpectationGradient>()?;
+    m.add_class::<PyPauliDagOptions>()?;
+    m.add_class::<PyPauliDagGradient>()?;
+    m.add_class::<PyPauliDagAd>()?;
     m.add_class::<PyExpectationResult>()?;
     m.add_class::<PyMarginalsResult>()?;
     m.add_class::<PyOverlapResult>()?;
@@ -127,6 +132,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(limits::set_default_limits, m)?)?;
     m.add_function(wrap_pyfunction!(limits::default_limits, m)?)?;
     m.add_function(wrap_pyfunction!(noise::noisy_marginals_analytical, m)?)?;
+    m.add_function(wrap_pyfunction!(dag_ad::run_noisy_expectation_gradient, m)?)?;
 
     circuit::register_circuits(m)?;
     pulse::register_pulse(m)?;

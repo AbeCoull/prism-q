@@ -20,16 +20,43 @@ fn arch_maps_exact_capabilities() {
     assert_eq!(arch_for_capability((6, 1)), Some("compute_61"));
     assert_eq!(arch_for_capability((8, 9)), Some("compute_89"));
     assert_eq!(arch_for_capability((9, 0)), Some("compute_90"));
+    assert_eq!(arch_for_capability((10, 0)), Some("compute_100"));
+    assert_eq!(arch_for_capability((12, 0)), Some("compute_120"));
 }
 
 #[test]
 fn arch_clamps_down_to_the_newest_entry_at_or_below() {
-    // Blackwell (10.0 / 12.0) and any gap inside the table take the newest
-    // entry below them, never the oldest.
-    assert_eq!(arch_for_capability((10, 0)), Some("compute_90"));
-    assert_eq!(arch_for_capability((12, 0)), Some("compute_90"));
+    // Future capabilities and gaps inside the table take the newest entry below
+    // them, never the oldest.
+    assert_eq!(arch_for_capability((10, 1)), Some("compute_100"));
+    assert_eq!(arch_for_capability((12, 1)), Some("compute_120"));
+    assert_eq!(arch_for_capability((13, 0)), Some("compute_120"));
     assert_eq!(arch_for_capability((8, 8)), Some("compute_87"));
     assert_eq!(arch_for_capability((7, 1)), Some("compute_70"));
+}
+
+#[test]
+fn ptx_arch_respects_nvrtc_supported_archs() {
+    let nvrtc_12_4 = [60, 61, 62, 70, 72, 75, 80, 86, 87, 89, 90];
+    assert_eq!(
+        ptx_arch_for_capability((10, 0), &nvrtc_12_4),
+        Some("compute_90")
+    );
+    assert_eq!(
+        ptx_arch_for_capability((12, 0), &nvrtc_12_4),
+        Some("compute_90")
+    );
+
+    let nvrtc_13_0 = [75, 80, 86, 87, 89, 90, 100, 120];
+    assert_eq!(
+        ptx_arch_for_capability((12, 1), &nvrtc_13_0),
+        Some("compute_120")
+    );
+    assert_eq!(
+        ptx_arch_for_capability((10, 3), &nvrtc_13_0),
+        Some("compute_100")
+    );
+    assert_eq!(ptx_arch_for_capability((6, 1), &nvrtc_13_0), None);
 }
 
 #[test]

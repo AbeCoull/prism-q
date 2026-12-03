@@ -181,3 +181,43 @@ fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
         );
     }
 }
+
+#[test]
+fn dropped_state_reclaims_vram_before_rejecting_next_check() {
+    let require_gpu = std::env::var("PRISM_REQUIRE_GPU").is_ok_and(|v| v == "1");
+    if !GpuContext::is_available() {
+        assert!(
+            !require_gpu,
+            "PRISM_REQUIRE_GPU=1 set but CUDA device is unavailable"
+        );
+        return;
+    }
+    let ctx = GpuContext::new(0).expect("CUDA device 0 opens");
+    let before = ctx.vram_available().expect("vram_available");
+    // Allocate the largest power of two statevector that leaves at least 256 MiB
+    // headroom (at least half of free VRAM so a stale read before sync would reject
+    // a large check immediately after drop).
+    let budget = before.saturating_sub(256 << 20);
+    let max_q = (budget / 16).ilog2() as usize;
+    if max_q < 20 {
+        return;
+    }
+    let alloc_bytes = 16usize << max_q;
+    let state = GpuState::new(ctx.clone(), max_q).expect("allocate large GpuState");
+    let during = ctx.vram_available().expect("vram_available during");
+    assert!(
+        during + alloc_bytes / 2 <= before,
+        "expected allocation of {alloc_bytes} bytes to reduce free VRAM ({before} -> {during})"
+    );
+    drop(state);
+
+    // Ask for more bytes than remained during allocation, well within `before`.
+    let needed = during.saturating_add(alloc_bytes / 2);
+    assert!(needed < before.saturating_sub(128 << 20));
+    ctx.require_device_bytes("gpu", "reclaim check".to_string(), Some(needed))
+        .expect("dropped state VRAM must be reclaimed before rejecting");
+    assert!(
+        ctx.fits_statevector(max_q).expect("fits_statevector"),
+        "max_q={max_q} must still fit immediately after drop"
+    );
+}

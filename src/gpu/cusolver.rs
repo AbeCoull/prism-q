@@ -24,9 +24,18 @@ type Status = c_int;
 const SUCCESS: Status = 0;
 
 #[cfg(windows)]
-const LIBRARY_NAMES: &[&str] = &["cusolver64_12.dll", "cusolver64_11.dll"];
+const LIBRARY_NAMES: &[&str] = &[
+    "cusolver64_12.dll",
+    "cusolver64_13.dll",
+    "cusolver64_11.dll",
+];
 #[cfg(not(windows))]
-const LIBRARY_NAMES: &[&str] = &["libcusolver.so.12", "libcusolver.so.11", "libcusolver.so"];
+const LIBRARY_NAMES: &[&str] = &[
+    "libcusolver.so.12",
+    "libcusolver.so.13",
+    "libcusolver.so.11",
+    "libcusolver.so",
+];
 
 struct Api {
     _library: libloading::Library,

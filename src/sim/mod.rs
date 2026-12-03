@@ -12,6 +12,7 @@ mod diagnostic;
 mod dispatch;
 mod dynamic;
 mod expectation;
+mod fastnorm;
 pub mod gradient;
 pub mod homological;
 mod initial_state;

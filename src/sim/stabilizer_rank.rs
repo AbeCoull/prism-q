@@ -1279,10 +1279,12 @@ pub(super) fn sample_mps_branches_online(
 /// Terminal measurements of a unitary circuit are drawn from a Clifford tableau over a
 /// register holding only the qubits the T gates reach, split into independent parts: a
 /// part is held as one dense table of up to 26 qubits or cut in two sides of at most 20,
-/// up to 64 register qubits in all. A circuit whose register does not split that
-/// way returns `BackendUnsupported`. A circuit with mid-circuit measurements, guards or
-/// resets takes the same register once its measurements move to the end, which holds when
-/// every guard applies a Pauli and no gate reuses a measured qubit before a reset.
+/// up to 64 register qubits in all. Past that split cap, circuits with up to 32 active T
+/// gates fall back to Chained-Cat stabilizer decomposition with FastNorm sequential Born
+/// sampling (reporting [`Exactness::Approximate`](super::Exactness::Approximate)); wider
+/// circuits return `BackendUnsupported`. A circuit with mid-circuit measurements, guards
+/// or resets takes the same register once its measurements move to the end, which holds
+/// when every guard applies a Pauli and no gate reuses a measured qubit before a reset.
 /// Otherwise its measurements are sampled by projecting coherent weighted branches and
 /// contracting branch overlaps, up to 20 T gates, guarded ones included; past that it
 /// returns `BackendUnsupported` before the first shot. Neither route is bound by the dense
@@ -1292,7 +1294,17 @@ pub fn run_stabilizer_rank_shots(
     num_shots: usize,
     seed: u64,
 ) -> Result<super::ShotsResult> {
-    crate::limits::ResolvedLimits::process_default().validate()?;
+    let limits = crate::limits::ResolvedLimits::process_default();
+    limits.validate()?;
+    run_stabilizer_rank_shots_with_limits(circuit, num_shots, seed, &limits)
+}
+
+pub(super) fn run_stabilizer_rank_shots_with_limits(
+    circuit: &Circuit,
+    num_shots: usize,
+    seed: u64,
+    limits: &crate::limits::ResolvedLimits,
+) -> Result<super::ShotsResult> {
     let lowered = lower_clifford_t_circuit(circuit)?;
     let circuit = &*lowered;
     if !circuit.has_t_gates() {
@@ -1301,26 +1313,39 @@ pub fn run_stabilizer_rank_shots(
             circuit,
             num_shots,
             seed,
-            &crate::limits::ResolvedLimits::process_default(),
+            limits,
         );
     }
 
     if circuit.has_terminal_measurements_only() && !circuit.has_resets() {
-        let Some(sampler) = SplitSampler::compile(circuit)? else {
-            return Err(PrismError::BackendUnsupported {
-                backend: "stabilizer_rank".into(),
-                operation: "terminal sampling with a Clifford register that does not split \
-                            into parts of at most 26 qubits, or cuts of at most 20 a side"
-                    .into(),
-            });
-        };
-        return Ok(super::ShotsResult::from_shots(
-            sampler.sample(num_shots, seed),
-            circuit.num_classical_bits,
-        )
-        .with_metadata(super::RunMetadata::exact(
-            super::ResolvedBackend::StabilizerRank,
-        )));
+        if let Some(sampler) = SplitSampler::compile(circuit)? {
+            return Ok(super::ShotsResult::from_shots(
+                sampler.sample(num_shots, seed),
+                circuit.num_classical_bits,
+            )
+            .with_metadata(super::RunMetadata::exact(
+                super::ResolvedBackend::StabilizerRank,
+            )));
+        }
+        if let Some(sampler) = super::fastnorm::FastNormSampler::compile(circuit, limits)? {
+            return Ok(super::ShotsResult::from_shots(
+                sampler.sample(num_shots, seed),
+                circuit.num_classical_bits,
+            )
+            .with_metadata(super::RunMetadata::approximate(
+                super::ResolvedBackend::StabilizerRank,
+            )));
+        }
+        return Err(PrismError::BackendUnsupported {
+            backend: "stabilizer_rank".into(),
+            operation: format!(
+                "terminal sampling with a Clifford register that does not split into parts of \
+                 at most 26 qubits or cuts of at most 20 a side, and exceeds the Chained-Cat \
+                 FastNorm fallback budget (max {} active T gates, {} terms)",
+                super::fastnorm::MAX_FASTNORM_T,
+                super::fastnorm::MAX_FASTNORM_TERMS,
+            ),
+        });
     }
 
     if let Some(sampler) = deferred_sampler(circuit)? {
@@ -1344,6 +1369,22 @@ fn deferred_sampler(circuit: &Circuit) -> Result<Option<SplitSampler>> {
         return Ok(None);
     };
     SplitSampler::compile(&deferred)
+}
+
+/// Whether `circuit` would decline the exact split register and fall back to the
+/// Chained-Cat FastNorm sampler under `limits`.
+pub(super) fn would_use_fastnorm(
+    circuit: &Circuit,
+    limits: &crate::limits::ResolvedLimits,
+) -> bool {
+    let Ok(lowered) = lower_clifford_t_circuit(circuit) else {
+        return false;
+    };
+    lowered.has_t_gates()
+        && lowered.has_terminal_measurements_only()
+        && !lowered.has_resets()
+        && SplitPlan::new(&lowered).ok().flatten().is_none()
+        && super::fastnorm::FastNormSampler::can_compile(&lowered, limits)
 }
 
 /// Refuse a circuit whose branches would pass [`MAX_TERMS`] before the first shot: every

@@ -376,7 +376,14 @@ pub(crate) fn run_counts_with(
             noise::run_shots_noisy_guarded(&deferred, num_shots, seed)?.counts()
         }
         ShotSource::StabilizerRank => {
-            stabilizer_rank::run_stabilizer_rank_shots(circuit, num_shots, seed)?.counts()
+            let result = stabilizer_rank::run_stabilizer_rank_shots_with_limits(
+                circuit, num_shots, seed, limits,
+            )?;
+            metadata = result
+                .metadata
+                .clone()
+                .with_reason(RouteRule::CliffordRegister);
+            result.counts()
         }
         ShotSource::PerShot => unreachable!("handled above"),
     };
@@ -600,7 +607,14 @@ pub(crate) fn run_shots_with(
             noise::run_shots_noisy_guarded(&deferred, num_shots, seed)?
         }
         ShotSource::StabilizerRank => {
-            stabilizer_rank::run_stabilizer_rank_shots(circuit, num_shots, seed)?
+            let result = stabilizer_rank::run_stabilizer_rank_shots_with_limits(
+                circuit, num_shots, seed, limits,
+            )?;
+            metadata = result
+                .metadata
+                .clone()
+                .with_reason(RouteRule::CliffordRegister);
+            result
         }
         ShotSource::PerShot => unreachable!("handled above"),
     };
@@ -632,7 +646,9 @@ pub(super) fn run_shots_per_shot(
     let (decompose, has_partial_independence) = analyze_independence(circuit);
 
     if matches!(kind, BackendKind::StabilizerRank) {
-        return stabilizer_rank::run_stabilizer_rank_shots(circuit, num_shots, seed);
+        return stabilizer_rank::run_stabilizer_rank_shots_with_limits(
+            circuit, num_shots, seed, limits,
+        );
     }
     if matches!(
         kind,

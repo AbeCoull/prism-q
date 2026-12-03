@@ -29,12 +29,12 @@ const PROPAGATED_TERM_AMPLITUDES: f64 = 16.0;
 /// flips a qubit in `|0>` anchors it as register bit `b` in the one-qubit state `α_b`, with
 /// the rest of the axis on register qubits folded into `C`; every other T gate is an excess rotation in `E`,
 /// applied in circuit order.
-pub(super) struct ProductGauge {
-    pub(super) register: CliffordRegister,
+pub(in crate::sim) struct ProductGauge {
+    pub(in crate::sim) register: CliffordRegister,
     /// `[<0|α_b>, <1|α_b>]` per register bit.
-    pub(super) anchors: Vec<[Complex64; 2]>,
+    pub(in crate::sim) anchors: Vec<[Complex64; 2]>,
     /// `(R, θ)` for each excess rotation `exp(-i θ R)`, `R` over register bits.
-    pub(super) excess: Vec<(RegisterPauli, f64)>,
+    pub(in crate::sim) excess: Vec<(RegisterPauli, f64)>,
 }
 
 impl ProductGauge {
@@ -49,7 +49,7 @@ impl ProductGauge {
     /// Walk `circuit` into the gauge, pushing its measurements onto `measures`. `None` at
     /// the anchor past `max_anchors`, at most 64, or at the T gate whose excess rotation
     /// links a unit of register qubits wider than `max_unit`; units only grow.
-    pub(super) fn walk(
+    pub(in crate::sim) fn walk(
         circuit: &Circuit,
         max_anchors: usize,
         max_unit: usize,

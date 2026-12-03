@@ -9,9 +9,10 @@
 //! extension; for output another toolchain reads, run
 //! [`expand_pauli_rotations`](super::expand_pauli_rotations) first. Gates with no
 //! OpenQASM spelling are rejected: `MultiFused`, `Multi2q`, `BatchPhase`,
-//! `BatchRzz`, `DiagonalBatch`, a dense [`Gate::Unitary`], a `Fused2q` outside the
-//! two-qubit families the parser builds, and a single-qubit matrix carrying a
-//! global phase no named rotation absorbs.
+//! `BatchRzz`, `DiagonalBatch`, a dense [`Gate::Unitary`], and a `Fused2q`
+//! outside the two-qubit families the parser builds. Single-qubit unitaries
+//! with a global phase no named rotation absorbs emit `u(...)` and
+//! `gphase(...)` (or `gphase(...)` alone for a pure global phase).
 
 use num_complex::Complex64;
 use std::collections::BTreeSet;
@@ -83,14 +84,18 @@ fn emit(
 ) -> Result<()> {
     let pad = "  ".repeat(depth);
     match inst {
-        Instruction::Gate { gate, targets } => {
-            let _ = writeln!(
-                out,
-                "{pad}{} {};",
-                require_head(gate, index)?,
-                args(targets)
-            );
-        }
+        Instruction::Gate { gate, targets } => match require_spelling(gate, index)? {
+            GateSpelling::Head(head) => {
+                let _ = writeln!(out, "{pad}{head} {};", args(targets));
+            }
+            GateSpelling::GlobalPhase(gamma) => {
+                let _ = writeln!(out, "{pad}gphase({gamma});");
+            }
+            GateSpelling::WithGlobalPhase { head, gamma } => {
+                let _ = writeln!(out, "{pad}{head} {};", args(targets));
+                let _ = writeln!(out, "{pad}gphase({gamma});");
+            }
+        },
         Instruction::Measure {
             qubit,
             classical_bit,
@@ -124,13 +129,21 @@ fn emit(
             gate,
             targets,
         } => {
-            let _ = writeln!(
-                out,
-                "{pad}if ({}) {} {};",
-                cregs.condition(condition, index)?,
-                require_head(gate, index)?,
-                args(targets)
-            );
+            let cond = cregs.condition(condition, index)?;
+            match require_spelling(gate, index)? {
+                GateSpelling::Head(head) => {
+                    let _ = writeln!(out, "{pad}if ({cond}) {head} {};", args(targets));
+                }
+                GateSpelling::GlobalPhase(gamma) => {
+                    let _ = writeln!(out, "{pad}if ({cond}) gphase({gamma});");
+                }
+                GateSpelling::WithGlobalPhase { head, gamma } => {
+                    let _ = writeln!(out, "{pad}if ({cond}) {{");
+                    let _ = writeln!(out, "{pad}  {head} {};", args(targets));
+                    let _ = writeln!(out, "{pad}  gphase({gamma});");
+                    let _ = writeln!(out, "{pad}}}");
+                }
+            }
         }
         Instruction::Region(region) => {
             let _ = writeln!(
@@ -155,11 +168,25 @@ fn args(targets: &[usize]) -> String {
         .join(", ")
 }
 
-fn require_head(gate: &Gate, index: usize) -> Result<String> {
-    gate_head(gate).ok_or_else(|| PrismError::ExportUnsupported {
+#[derive(Debug, PartialEq)]
+enum GateSpelling {
+    Head(String),
+    GlobalPhase(f64),
+    WithGlobalPhase { head: String, gamma: f64 },
+}
+
+fn require_spelling(gate: &Gate, index: usize) -> Result<GateSpelling> {
+    gate_spelling(gate).ok_or_else(|| PrismError::ExportUnsupported {
         index,
         reason: format!("gate `{}` has no OpenQASM 3.0 spelling", gate.name()),
     })
+}
+
+fn gate_spelling(gate: &Gate) -> Option<GateSpelling> {
+    if let Gate::Fused(mat) = gate {
+        return spell_1q(mat);
+    }
+    gate_head(gate).map(GateSpelling::Head)
 }
 
 /// The gate name, parameters, and any `ctrl @` prefix, without the qubit
@@ -193,7 +220,10 @@ fn gate_head(gate: &Gate) -> Option<String> {
         Gate::Cx => "cx".to_string(),
         Gate::Cz => "cz".to_string(),
         Gate::Swap => "swap".to_string(),
-        Gate::Fused(mat) => spell_1q(mat)?,
+        Gate::Fused(mat) => match spell_1q(mat)? {
+            GateSpelling::Head(head) => head,
+            GateSpelling::GlobalPhase(_) | GateSpelling::WithGlobalPhase { .. } => return None,
+        },
         Gate::Fused2q(mat) => spell_2q(mat)?,
         Gate::Cu(mat) => match gate.controlled_phase() {
             Some(phase) => format!("cp({})", phase.arg()),
@@ -215,32 +245,47 @@ fn gate_head(gate: &Gate) -> Option<String> {
     })
 }
 
-/// A single-qubit matrix as `p`, `rz`, or `u`, or as `sx` or `sxdg`, the two
-/// named gates whose phase `u` cannot carry (`pow(3) @ sx` is `sxdg`, and
-/// `sxdg` is not `rx(-pi / 2)`), or `None` when it carries a global phase
-/// none of those absorb.
-fn spell_1q(mat: &[[Complex64; 2]; 2]) -> Option<String> {
+/// A single-qubit matrix as `p`, `rz`, `u`, `sx`, `sxdg`, or `u` paired with
+/// `gphase(gamma)` (or `gphase(gamma)` alone for a pure global phase).
+fn spell_1q(mat: &[[Complex64; 2]; 2]) -> Option<GateSpelling> {
     let phase = mat[1][1].arg();
     if close_2x2(&Gate::P(phase).matrix_2x2(), mat) {
-        return Some(format!("p({phase})"));
+        return Some(GateSpelling::Head(format!("p({phase})")));
     }
     let theta = 2.0 * phase;
     if close_2x2(&Gate::Rz(theta).matrix_2x2(), mat) {
-        return Some(format!("rz({theta})"));
+        return Some(GateSpelling::Head(format!("rz({theta})")));
     }
     let (theta, phi, lam, gamma) = zyz(mat);
-    if gamma.abs() < EPS && close_2x2(&gate_library::u_matrix(theta, phi, lam), mat) {
-        return Some(format!("u({theta}, {phi}, {lam})"));
+    let u_mat = gate_library::u_matrix(theta, phi, lam);
+    if gamma.abs() < EPS && close_2x2(&u_mat, mat) {
+        return Some(GateSpelling::Head(format!("u({theta}, {phi}, {lam})")));
     }
     if (gamma.abs() - PI).abs() < EPS
         && close_2x2(&gate_library::u_matrix(theta + TAU, phi, lam), mat)
     {
-        return Some(format!("u({}, {phi}, {lam})", theta + TAU));
+        return Some(GateSpelling::Head(format!(
+            "u({}, {phi}, {lam})",
+            theta + TAU
+        )));
     }
-    [Gate::SX, Gate::SXdg]
+    if let Some(head) = [Gate::SX, Gate::SXdg]
         .iter()
         .find(|gate| close_2x2(&gate.matrix_2x2(), mat))
         .and_then(gate_head)
+    {
+        return Some(GateSpelling::Head(head));
+    }
+    if close_2x2(&gate_library::cu_target_matrix(theta, phi, lam, gamma), mat) {
+        if close_2x2(&u_mat, &Gate::Id.matrix_2x2()) {
+            return Some(GateSpelling::GlobalPhase(gamma));
+        }
+        return Some(GateSpelling::WithGlobalPhase {
+            head: format!("u({theta}, {phi}, {lam})"),
+            gamma,
+        });
+    }
+    None
 }
 
 /// The controlled form, whose fourth parameter carries the global phase `u`

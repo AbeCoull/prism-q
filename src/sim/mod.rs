@@ -920,6 +920,30 @@ pub fn run_qasm(qasm: &str, seed: u64) -> Result<RunOutcome> {
     simulate(&circuit).seed(seed).run()
 }
 
+/// Parse a dynamic OpenQASM 3.0 program and run `shots` shots with automatic
+/// backend selection.
+///
+/// # Examples
+/// ```
+/// let qasm = r#"
+///     OPENQASM 3.0;
+///     include "stdgates.inc";
+///     qubit[1] q;
+///     bit[1] c;
+///     c[0] = 0;
+///     while (c[0] == 0) {
+///         h q[0];
+///         c[0] = measure q[0];
+///     }
+/// "#;
+/// let result = prism_q::run_qasm_dynamic(qasm, 8, 42).expect("run");
+/// assert!(result.shots.iter().all(|bits| bits[0]));
+/// ```
+pub fn run_qasm_dynamic(source: &str, shots: usize, seed: u64) -> Result<ShotsResult> {
+    let program = crate::circuit::openqasm::parse_dynamic(source)?;
+    simulate_program(&program).seed(seed).shots(shots)
+}
+
 /// Components to decompose with, and whether every gate is Clifford.
 type Decomposition = (Vec<Vec<usize>>, bool);
 

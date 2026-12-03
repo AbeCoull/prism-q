@@ -5,9 +5,11 @@ from prism_q import (
     BackendKind,
     DynamicProgramBuilder,
     Gate,
+    Limits,
     PrismError,
     parse_qasm,
     parse_qasm_dynamic,
+    run_qasm_dynamic,
     simulate,
     simulate_program,
 )
@@ -179,3 +181,68 @@ def test_a_subroutine_bit_stays_out_of_the_shot_record():
     shots = simulate_program(program).seed(42).shots(10).shots
     assert shots.shape == (10, 1)
     assert shots.all()
+
+
+def test_run_qasm_dynamic_while_and_logical_and():
+    source = """
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[2] q;
+    bit[2] c;
+    uint[8] tries = 0;
+    while (c[0] == 0 && tries < 64) {
+        reset q[0];
+        h q[0];
+        c[0] = measure q[0];
+        tries += 1;
+    }
+    if (c[0] == 1 && c[1] == 0) {
+        x q[1];
+    }
+    c[1] = measure q[1];
+    """
+    direct = run_qasm_dynamic(source, 24, seed=42)
+    explicit = simulate_program(parse_qasm_dynamic(source)).seed(42).shots(24)
+    assert np.array_equal(direct.shots, explicit.shots)
+    assert direct.shots.shape == (24, 2)
+    assert direct.shots.all()
+
+
+def test_program_simulation_limits():
+    source = """
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[3] q;
+    bit[3] c;
+    uint[8] tries = 0;
+    while (c[0] == 0 && tries < 16) {
+        reset q[0];
+        h q[0];
+        t q[0];
+        cx q[0], q[1];
+        cx q[1], q[2];
+        c[0] = measure q[0];
+        tries += 1;
+    }
+    c[1] = measure q[1];
+    c[2] = measure q[2];
+    """
+    program = parse_qasm_dynamic(source)
+    tight = Limits(max_statevector_qubits=2)
+    with pytest.raises(PrismError) as err:
+        (
+            simulate_program(program)
+            .backend(BackendKind.statevector())
+            .limits(tight)
+            .seed(42)
+            .shots(8)
+        )
+    assert err.value.kind == "resource_limit"
+    ok = (
+        simulate_program(program)
+        .backend(BackendKind.statevector())
+        .limits(Limits(max_statevector_qubits=4))
+        .seed(42)
+        .shots(8)
+    )
+    assert ok.shots.shape == (8, 3)

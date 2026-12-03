@@ -45,6 +45,7 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `parse_qec_program` | `QecProgram.from_text` |
 | `parse_stim_circuit` | `QecProgram.from_stim` |
 | `run_qasm` | `run_qasm` |
+| `run_qasm_dynamic` | `run_qasm_dynamic` |
 | `run_qec_program` | `QecProgram.run` |
 | `run_qec_program_reference` | `QecProgram.run_reference` |
 | `run_shots_compiled` | `Simulation.shots` |

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use prism_q::circuit::dynamic::{ClassicalExpr, ClassicalType, ClassicalValue, RotationKind};
 use prism_q::circuit::openqasm::{self, Externs};
 use prism_q::{
-    BackendKind, CountsResult, DynamicProgram, DynamicProgramBuilder, ShotsResult,
+    BackendKind, CountsResult, DynamicProgram, DynamicProgramBuilder, Limits, ShotsResult,
     simulate_program as core_simulate_program,
 };
 use pyo3::prelude::*;
@@ -17,6 +17,7 @@ use crate::backend::PyBackendKind;
 use crate::circuit::PyCircuit;
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::gate::PyGate;
+use crate::limits::PyLimits;
 use crate::noise::PyNoiseBuilder;
 use crate::sim::{DEFAULT_SEED, PyCountsResult, PyShotsResult};
 
@@ -326,13 +327,14 @@ impl PyDynamicProgramBuilder {
 }
 
 /// A configured run of a `DynamicProgram`. Set options with `.seed()`,
-/// `.backend()`, `.max_steps()` and `.noise()`, then call `shots` or
-/// `sample_counts`.
+/// `.backend()`, `.limits()`, `.max_steps()` and `.noise()`, then call
+/// `shots` or `sample_counts`.
 #[pyclass(name = "ProgramSimulation", module = "prism_q")]
 pub struct PyProgramSimulation {
     program: Py<PyDynamicProgram>,
     seed: Option<u64>,
     kind: Option<BackendKind>,
+    limits: Option<Limits>,
     max_steps: Option<u64>,
     noise: Option<Py<PyNoiseBuilder>>,
 }
@@ -349,12 +351,16 @@ impl PyProgramSimulation {
         let program = &program.0;
         let seed = self.seed.unwrap_or(DEFAULT_SEED);
         let kind = self.kind.clone();
+        let limits = self.limits;
         let max_steps = self.max_steps;
         let rules = self.noise.as_ref().map(|rules| rules.borrow(py).0.clone());
         py.detach(|| {
             let mut sim = core_simulate_program(program);
             if let Some(k) = kind {
                 sim = sim.backend(k);
+            }
+            if let Some(limits) = limits {
+                sim = sim.limits(limits);
             }
             if let Some(bound) = max_steps {
                 sim = sim.max_steps(bound);
@@ -379,6 +385,12 @@ impl PyProgramSimulation {
 
     fn backend(mut slf: PyRefMut<'_, Self>, kind: PyBackendKind) -> PyRefMut<'_, Self> {
         slf.kind = Some(kind.0);
+        slf
+    }
+
+    /// Run under `limits` instead of the process default.
+    fn limits<'py>(mut slf: PyRefMut<'py, Self>, limits: &PyLimits) -> PyRefMut<'py, Self> {
+        slf.limits = Some(limits.0);
         slf
     }
 
@@ -543,7 +555,22 @@ pub fn simulate_program(program: Py<PyDynamicProgram>) -> PyProgramSimulation {
         program,
         seed: None,
         kind: None,
+        limits: None,
         max_steps: None,
         noise: None,
     }
+}
+
+/// Parse a dynamic OpenQASM 3.0 program and run `shots` shots with automatic
+/// backend selection.
+#[pyfunction]
+#[pyo3(signature = (source, shots, seed = DEFAULT_SEED))]
+pub fn run_qasm_dynamic(
+    py: Python<'_>,
+    source: &str,
+    shots: usize,
+    seed: u64,
+) -> PyPrismResult<PyShotsResult> {
+    let result = py.detach(|| prism_q::run_qasm_dynamic(source, shots, seed))?;
+    Ok(PyShotsResult::from_result(result))
 }

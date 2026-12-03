@@ -105,6 +105,7 @@ exclude = [
 "run_on" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_on_state" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_qasm" = "run_qasm"
+"run_qasm_dynamic" = "run_qasm_dynamic"
 "run_qec_program" = "QecProgram.run"
 "run_qec_program_reference" = "QecProgram.run_reference"
 "run_qec_program_spd_rerouted" = { rust_only = "SPD observable rerouting for research runs" }
@@ -167,6 +168,7 @@ exclude = [
 "Simulate::shots" = "Simulation.shots"
 "Simulate::state_vector" = "Simulation.state_vector"
 "SimulateProgram::backend" = "ProgramSimulation.backend"
+"SimulateProgram::limits" = "ProgramSimulation.limits"
 "SimulateProgram::max_steps" = "ProgramSimulation.max_steps"
 "SimulateProgram::noise" = "ProgramSimulation.noise"
 "SimulateProgram::sample_counts" = "ProgramSimulation.sample_counts"

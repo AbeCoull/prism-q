@@ -29,6 +29,10 @@ gpu = ["prism-q/gpu"]
 # from-source path rather than a wheel.
 distributed-mpi = ["prism-q/distributed-mpi"]
 
+# Experimental pulse compilation surface (`prism_q.pulse`). Off by default;
+# `prism_q.pulse` stays registered and raises PrismError when absent.
+unstable-pulse = ["prism-q/unstable-pulse"]
+
 [dependencies]
 prism-q = { path = "../..", default-features = false, features = ["parallel"] }
 pyo3 = { version = "0.29", features = ["extension-module", "abi3-py311", "num-complex"] }

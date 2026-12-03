@@ -74,6 +74,7 @@ from ._prism_q import (
     parse_qasm,
     parse_qasm_dynamic,
     parse_qasm_parametric,
+    pulse,
     run_batch,
     run_qasm,
     run_qasm_dynamic,
@@ -83,6 +84,7 @@ from ._prism_q import (
 )
 
 _sys.modules[__name__ + ".circuits"] = circuits
+_sys.modules[__name__ + ".pulse"] = pulse
 
 __all__ = [
     "__version__",
@@ -152,6 +154,7 @@ __all__ = [
     "parse_qasm",
     "parse_qasm_dynamic",
     "parse_qasm_parametric",
+    "pulse",
     "run_batch",
     "run_qasm",
     "run_qasm_dynamic",

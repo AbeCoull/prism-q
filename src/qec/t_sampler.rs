@@ -247,6 +247,7 @@ fn lower_qec_program_for_pauli_observable(
             }
             QecOp::CorrelatedError { .. }
             | QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
             | QecOp::RecordFlip { .. }
                 if op.is_active_noise() =>
             {

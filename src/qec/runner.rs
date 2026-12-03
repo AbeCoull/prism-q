@@ -1136,6 +1136,7 @@ pub(super) fn validate_qec_compiled_program(program: &QecProgram) -> Result<(boo
             QecOp::Noise { .. }
             | QecOp::CorrelatedError { .. }
             | QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
             | QecOp::RecordFlip { .. } => {
                 has_noise |= op.is_active_noise();
             }
@@ -1188,7 +1189,9 @@ pub(super) fn lower_qec_program_to_clifford_circuit(program: &QecProgram) -> Res
                 circuit.add_reset(*qubit);
                 append_z_to_basis_rotation(&mut circuit, *basis, *qubit);
             }
-            QecOp::HeraldedErase { .. } | QecOp::Pad { .. } => {
+            QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. } => {
                 if scratch_needs_reset {
                     circuit.add_reset(scratch_qubit);
                 }

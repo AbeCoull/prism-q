@@ -318,7 +318,9 @@ fn forced_backend_records(program: &QecProgram, run_feedforward: bool) -> Result
                 });
                 next_record += 1;
             }
-            QecOp::HeraldedErase { .. } | QecOp::Pad { .. } => {
+            QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. } => {
                 instructions.push(Instruction::Reset { qubit: scratch });
                 if matches!(op, QecOp::Pad { value: true }) {
                     push_gate(&mut instructions, Gate::X, &[scratch]);

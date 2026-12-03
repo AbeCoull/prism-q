@@ -86,6 +86,7 @@ pub(in crate::qec) fn lower_qec_program_to_density_matrix(
             QecOp::Measure { .. }
             | QecOp::MeasurePauliProduct { .. }
             | QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
             | QecOp::Pad { .. }
             | QecOp::RecordFlip { .. } => {
                 return Err(PrismError::IncompatibleBackend {
@@ -403,6 +404,49 @@ pub(super) fn lower_qec_program_to_deferred_circuit_inner(
                         &mut product_tables,
                         &mut last_use,
                     );
+                }
+                deferred_measurements.push((scratch_alias, next_record));
+                measured_aliases[scratch_alias] = true;
+                next_record += 1;
+            }
+            QecOp::HeraldedPauliChannel1 {
+                probabilities,
+                qubit,
+            } => {
+                let scratch_alias = qec_scratch_alias(
+                    gates.len(),
+                    &mut aliases,
+                    &mut measured_aliases,
+                    &mut alias_positions,
+                    &mut last_use,
+                    &mut next_qubit,
+                    scratch_qubit,
+                );
+                if probabilities.iter().copied().sum::<f64>() > 0.0 {
+                    let target = qec_deferred_noise_target(*qubit, &aliases, &measured_aliases)?;
+                    let herald = (scratch_alias, 1u8);
+                    let lowered: Vec<(f64, Vec<(usize, u8)>)> = probabilities
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|&(_, rate)| rate > 0.0)
+                        .map(|(letter, rate)| {
+                            let mut letters = vec![herald];
+                            if let (Some(alias), 1..=3) = (target, letter as u8) {
+                                letters.push((alias, letter as u8));
+                            }
+                            (rate, letters)
+                        })
+                        .collect();
+                    if !lowered.is_empty() {
+                        push_qec_deferred_product_event(
+                            &lowered,
+                            gates.len(),
+                            &mut noise_events,
+                            &mut product_tables,
+                            &mut last_use,
+                        );
+                    }
                 }
                 deferred_measurements.push((scratch_alias, next_record));
                 measured_aliases[scratch_alias] = true;

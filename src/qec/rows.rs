@@ -240,7 +240,9 @@ pub fn compile_qec_program_rows(program: &QecProgram) -> Result<QecCompiledRows>
                         .to_string(),
                 });
             }
-            QecOp::HeraldedErase { .. } | QecOp::Pad { .. } => {
+            QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. } => {
                 return Err(PrismError::IncompatibleBackend {
                     backend: "QEC row compiler".to_string(),
                     reason: format!(

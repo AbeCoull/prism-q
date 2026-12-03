@@ -222,7 +222,9 @@ pub(super) fn forced_tableau_records(
                 let outcome = tableau.measure_z(scratch);
                 record(&mut records, &mut next_record, outcome);
             }
-            QecOp::HeraldedErase { .. } | QecOp::Pad { .. } => {
+            QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. } => {
                 tableau.reset_z(scratch);
                 if matches!(op, QecOp::Pad { value: true }) {
                     tableau.x(scratch);

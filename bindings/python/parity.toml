@@ -109,7 +109,7 @@ exclude = [
 "run_qec_program" = "QecProgram.run"
 "run_qec_program_reference" = "QecProgram.run_reference"
 "run_qec_program_spd_rerouted" = { rust_only = "SPD observable rerouting for research runs" }
-"run_qec_program_with_strategy" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
+"run_qec_program_with_strategy" = "QecProgram.run"
 "run_shots_compiled" = "Simulation.shots"
 "run_shots_compiled_with_gpu" = { rust_only = "Python selects BackendKind.stabilizer_gpu(context) for device shots" }
 "run_shots_noisy" = "Simulation.shots"
@@ -501,6 +501,7 @@ exclude = [
 "QecProgram::reset" = "QecProgram.reset"
 "QecProgram::set_options" = "QecProgram.set_options"
 "QecProgram::surface_memory" = "QecProgram.surface_memory"
+"QecProgram::to_stim" = "QecProgram.to_stim"
 "QecProgram::to_text" = "QecProgram.to_text"
 "QecProgram::with_options" = { rust_only = "Python constructs then calls set_options" }
 "QecOptions::chunk_size" = "QecProgram.set_options"
@@ -566,11 +567,11 @@ exclude = [
 "QecCircuitNoise::before_measure_flip_probability" = "QecCircuitNoise.before_measure_flip_probability"
 "QecCircuitNoise::before_round_data_depolarization" = "QecCircuitNoise.before_round_data_depolarization"
 "QecCircuitNoise::uniform" = "QecCircuitNoise.uniform"
-"QecTStrategy::Auto" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
-"QecTStrategy::Camps" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
-"QecTStrategy::Reference" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
-"QecTStrategy::Spd" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
-"QecTStrategy::label" = { rust_only = "T-strategy override; Python runs the automatic strategy" }
+"QecTStrategy::Auto" = "QecTStrategy.Auto"
+"QecTStrategy::Camps" = "QecTStrategy.Camps"
+"QecTStrategy::Reference" = "QecTStrategy.Reference"
+"QecTStrategy::Spd" = "QecTStrategy.Spd"
+"QecTStrategy::label" = { rust_only = "display label helper" }
 
 # Detector error models and decoders
 "DetectorErrorModel::decompose_graphlike" = "DetectorErrorModel.decompose_graphlike"

@@ -1255,6 +1255,16 @@ fn write_ops(w: &mut Writer, ops: &[QecOp]) -> PyPrismResult<()> {
                 w.u8(14);
                 w.f64(*probability);
             }
+            QecOp::HeraldedPauliChannel1 {
+                probabilities,
+                qubit,
+            } => {
+                w.u8(15);
+                for &p in probabilities {
+                    w.f64(p);
+                }
+                w.usize(*qubit);
+            }
             other => {
                 return Err(invalid(format!("QEC op {other:?} has no pickle encoding")));
             }
@@ -1328,6 +1338,10 @@ fn read_ops(r: &mut Reader<'_>) -> PyPrismResult<Vec<QecOp>> {
             13 => QecOp::Pad { value: r.bool()? },
             14 => QecOp::RecordFlip {
                 probability: r.f64()?,
+            },
+            15 => QecOp::HeraldedPauliChannel1 {
+                probabilities: [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+                qubit: r.usize()?,
             },
             other => return Err(bad_tag("QEC op", other)),
         });

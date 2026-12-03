@@ -628,3 +628,52 @@ def test_packed_export_matches_numpy_packbits(n_meas, shots):
         np.unpackbits(res.packed_detectors(), axis=1, bitorder="little")[:, :n_meas],
         res.detectors.astype(np.uint8),
     )
+
+
+def test_qec_to_stim_and_heralded_pauli_channel_1():
+    import pickle
+
+    noise = prism_q.QecCircuitNoise.uniform(0.01)
+    for prog in (
+        QecProgram.repetition_memory(5, 3, noise),
+        QecProgram.surface_memory(3, 3, QecBasis.Z, noise),
+        QecProgram.color_memory(3, 3, QecBasis.Z, noise),
+    ):
+        stim = prog.to_stim()
+        rt = QecProgram.from_stim(stim)
+        assert rt.to_stim() == stim
+        assert rt.detector_error_model().to_text() == prog.detector_error_model().to_text()
+
+    heralded = QecProgram.from_stim(
+        "R 0\nHERALDED_PAULI_CHANNEL_1(0.05, 0.2, 0.1, 0.15) 0\nM(0.02) 0\nCX rec[-1] 0\n"
+    )
+    assert "HERALDED_PAULI_CHANNEL_1(0.05, 0.2, 0.1, 0.15) 0" in heralded.to_stim()
+    assert "M(0.02) 0" in heralded.to_stim()
+    assert "CX rec[-1] 0" in heralded.to_stim()
+    restored = pickle.loads(pickle.dumps(heralded))
+    assert restored.to_stim() == heralded.to_stim()
+
+
+def test_qec_run_with_t_strategy():
+    import pickle
+    from prism_q import QecTStrategy
+
+    prog = QecProgram.from_text("H 0\nT 0\nH 0\nEXP_VAL Z0\n")
+    prog.set_options(shots=256, seed=42)
+    auto = prog.run(strategy=QecTStrategy.Auto)
+    camps = prog.run(strategy=QecTStrategy.Camps)
+    spd = prog.run(strategy=QecTStrategy.Spd)
+    ref = prog.run(strategy=QecTStrategy.Reference)
+
+    expected = np.cos(np.pi / 4.0)
+    assert abs(auto.expectation_values[0].mean - expected) < 1e-12
+    assert abs(camps.expectation_values[0].mean - expected) < 1e-12
+    assert abs(spd.expectation_values[0].mean - expected) < 1e-12
+    assert abs(ref.expectation_values[0].mean - expected) < 1e-12
+    for s in (
+        QecTStrategy.Auto,
+        QecTStrategy.Reference,
+        QecTStrategy.Camps,
+        QecTStrategy.Spd,
+    ):
+        assert pickle.loads(pickle.dumps(s)) == s

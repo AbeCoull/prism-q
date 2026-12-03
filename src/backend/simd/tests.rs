@@ -1136,3 +1136,22 @@ fn target_feature_kernel_count_is_pinned() {
         );
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_tier_matches_word_tier() {
+    let expected = if has_avx2_fma() && word_tier() == WordTier::Avx512 {
+        SimdTier::Avx512
+    } else if has_avx2_fma() {
+        SimdTier::Avx2Fma
+    } else if has_fma() {
+        SimdTier::Fma
+    } else {
+        SimdTier::Sse2
+    };
+    assert_eq!(simd_tier(), expected);
+    assert_eq!(
+        simd_tier() == SimdTier::Avx512,
+        has_avx2_fma() && word_tier() == WordTier::Avx512
+    );
+}

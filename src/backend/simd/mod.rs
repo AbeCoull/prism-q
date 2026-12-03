@@ -5,7 +5,7 @@
 //!
 //! | Tier | Requirement | Complex multiply cost |
 //! |----------|------------------|---------------------------------|
-//! | AVX-512  | `avx512f` + `avx512vpopcntdq`, `PRISM_AVX512=1` | 512-bit: 1 mul + 1 fmaddsub (4 pairs) |
+//! | AVX-512  | `avx512f` + `avx512vpopcntdq` (auto; `PRISM_AVX512=0` disables) | 512-bit: 1 mul + 1 fmaddsub (4 pairs) |
 //! | AVX2+FMA | `avx2` + `fma`   | 256-bit: 1 mul + 1 fmaddsub (2 pairs) |
 //! | FMA      | `fma`            | 128-bit: 1 mul + 1 fmaddsub |
 //! | NEON     | aarch64 baseline | 128-bit: 1 mul + 1 fma (pre-negated) |
@@ -154,7 +154,7 @@ pub(crate) unsafe fn complex_mul_avx512(c_rr: __m512d, c_ii: __m512d, z: __m512d
 }
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SimdTier {
     Avx512,
     Avx2Fma,
@@ -162,8 +162,9 @@ pub(crate) enum SimdTier {
     Sse2,
 }
 
-/// The widest complex-arithmetic tier, read once per process. AVX-512 takes part under
-/// the same detection and `PRISM_AVX512=1` opt-in as [`word_tier`].
+/// Return the widest complex arithmetic tier, cached once per process. AVX-512 is
+/// enabled automatically under the same runtime detection and `PRISM_AVX512=0` override
+/// as [`word_tier`].
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn simd_tier() -> SimdTier {
     static CACHED: std::sync::OnceLock<SimdTier> = std::sync::OnceLock::new();

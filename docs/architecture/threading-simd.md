@@ -51,10 +51,10 @@ width can change results ([Determinism](#determinism)).
 One `Complex64` fills a 128-bit register. Single-qubit gate kernels use `PreparedGate1q`
 with runtime CPU detection and tiered dispatch:
 
-1. AVX-512 (512-bit): 4 complex pairs per iteration, with masked tails. Opt in through
-   `PRISM_AVX512=1` on CPUs with `avx512f` and `avx512vpopcntdq`; it follows the same
-   `MAX_AVX2_STATE` and tile rules as AVX2. Verified under emulation, not yet timed on
-   AVX-512 hardware.
+1. AVX-512 (512-bit): 4 complex pairs per iteration, with masked tails. Enabled
+   automatically at runtime on CPUs with `avx512f` and `avx512vpopcntdq` (set
+   `PRISM_AVX512=0` to disable); it follows the same `MAX_AVX2_STATE` and tile rules as
+   AVX2. Verified under emulation, not yet timed on AVX-512 hardware.
 2. AVX2+FMA (256-bit): 2 complex pairs per iteration. Held back by `MAX_AVX2_STATE` on
    passes over the full state (Skylake frequency throttling), and used freely inside
    MultiFused L2 tiles, where the data sits in cache.

@@ -227,8 +227,8 @@ jobs:
 
   # No hosted runner guarantees AVX-512, so the AVX-512 kernels run under Intel SDE
   # emulating Sapphire Rapids. PRISM_REQUIRE_AVX512 fails a test that would otherwise
-  # skip for want of the features, and PRISM_AVX512 routes the suites that own AVX-512
-  # kernels through the AVX-512 dispatch. The distributed features compile the
+  # skip for want of the features; default runtime detection routes the suites that own
+  # AVX-512 kernels through the AVX-512 dispatch. The distributed features compile the
   # global-half combine kernel. Each test binary runs as one libtest process: SDE
   # spends about 10 s starting every process, which under nextest's process per test
   # was most of the job. The pinned local-qubit floor keeps the distributed tests'
@@ -258,7 +258,6 @@ jobs:
 
       - name: Kernel suites through the AVX-512 dispatch
         env:
-          PRISM_AVX512: "1"
           PRISM_REQUIRE_AVX512: "1"
           PRISM_DIST_MIN_LOCAL_QUBITS: "1"
         run: >-
@@ -268,7 +267,6 @@ jobs:
 
       - name: Density-matrix integration through the AVX-512 dispatch
         env:
-          PRISM_AVX512: "1"
           PRISM_REQUIRE_AVX512: "1"
         run: >-
           cargo test --profile ci-release --features "$CI_DIST_FEATURES" --test integration --

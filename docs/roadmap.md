@@ -46,7 +46,7 @@ says what each release promises.
 
 | Item | Status |
 | --- | --- |
-| AVX-512 on by default. The kernels ship behind `PRISM_AVX512=1`, verified under emulation and not yet timed on AVX-512 hardware | Needs hardware |
+| AVX-512 kernel tuning on real hardware. The kernels are enabled automatically at runtime when `avx512f` and `avx512vpopcntdq` are detected (`PRISM_AVX512=0` disables them), verified under emulation, and not yet timed on AVX-512 silicon | Needs hardware |
 | Tile sizes and the NEON two-qubit kernel measured on ARM64 and Apple silicon; both were tuned on x86-64 | Needs hardware |
 | Cache-tile and thread floors measured on many-core AMD Zen hosts, and NUMA placement for 28 qubits and up on multi-socket machines | Needs hardware |
 

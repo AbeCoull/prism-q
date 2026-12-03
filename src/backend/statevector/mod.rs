@@ -373,7 +373,7 @@ impl StatevectorBackend {
     /// [`crate::gpu::tiles`]; measurements, resets, conditionals, regions and saves
     /// flush the lowered window and apply in place.
     #[cfg(feature = "gpu")]
-    fn apply_tiled_gpu(&mut self, instructions: &[Instruction]) -> Result<()> {
+    pub(crate) fn apply_tiled_gpu(&mut self, instructions: &[Instruction]) -> Result<()> {
         let mut window = crate::gpu::tiles::Window::default();
         for instruction in instructions {
             match instruction {
@@ -603,6 +603,31 @@ impl StatevectorBackend {
             return;
         }
         self.state.clone_from(&source.state);
+    }
+
+    /// Copy `source`'s device state into `self` with a device to device transfer,
+    /// reusing `self`'s device buffer when it already matches `source`'s width.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn copy_gpu_state_from(&mut self, source: &Self) -> Result<()> {
+        let src = source
+            .gpu_state
+            .as_ref()
+            .expect("copy_gpu_state_from called without source gpu_state");
+        self.num_qubits = source.num_qubits;
+        self.pending_norm = source.pending_norm;
+        self.classical_bits.clone_from(&source.classical_bits);
+        self.measure_defer = None;
+        match self.gpu_state.as_mut() {
+            Some(dst) if dst.num_qubits() == src.num_qubits() => {
+                let device = src.context().device();
+                dst.buffer_mut().copy_from_device(device, src.buffer())?;
+                dst.set_pending_norm(src.pending_norm());
+            }
+            _ => {
+                self.gpu_state = Some(src.duplicate()?);
+            }
+        }
+        Ok(())
     }
 
     /// Probabilities of the host state, skipping the dense-output cap.

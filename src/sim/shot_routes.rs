@@ -967,6 +967,31 @@ pub(crate) fn run_shots_with_noise(
         }
         NoisyRoute::Trajectory(plan) => plan,
     };
+    #[cfg(feature = "gpu")]
+    if let BackendPlan::Statevector {
+        accel: dispatch::Accel::Gpu { context, soft },
+    } = &plan
+        && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
+    {
+        return trajectory::run_gpu_statevector_groups(
+            &groups,
+            circuit,
+            noise_model,
+            seed,
+            context.clone(),
+            *soft,
+            plan.resolved(),
+            limits,
+        )
+        .map(|mut result| {
+            result.metadata.reason = if result.metadata.placement == Placement::Host {
+                RouteRule::DeviceInitializationFallback
+            } else {
+                RouteRule::PerShot
+            };
+            result
+        });
+    }
     let host_statevector = matches!(plan, BackendPlan::Statevector { .. }) && !plan.is_gpu();
     let dense_tensor_network = matches!(plan, BackendPlan::TensorNetwork { .. })
         && crate::backend::tensor_probability_len("tensor network", circuit.num_qubits, limits)

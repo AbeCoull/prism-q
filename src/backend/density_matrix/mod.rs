@@ -1447,6 +1447,233 @@ impl DensityMatrixBackend {
             .map(|(value, &(_, _, num_y))| (value * i_pow(num_y)).re)
             .collect()
     }
+
+    #[cfg(feature = "gpu")]
+    fn apply_instructions_gpu_tiled(&mut self, instructions: &[Instruction]) -> Result<()> {
+        let n = self.num_qubits;
+        let doubled_n = 2 * n;
+        let mut bra = Vec::new();
+        let mut ket = Vec::new();
+        let mut span_start = 0usize;
+
+        let flush_span = |this: &mut Self,
+                          bra: &mut Vec<Instruction>,
+                          ket: &mut Vec<Instruction>,
+                          span: &[Instruction]|
+         -> Result<()> {
+            if span.is_empty() {
+                bra.clear();
+                ket.clear();
+                return Ok(());
+            }
+            if bra.len() < 3
+                || !crate::gpu::tiles::enabled_for_stream(doubled_n, bra)
+                    && !crate::gpu::tiles::enabled_for_stream(doubled_n, ket)
+            {
+                bra.clear();
+                ket.clear();
+                for inst in span {
+                    this.apply(inst)?;
+                }
+                return Ok(());
+            }
+            bra.append(ket);
+            let res = this.sv.apply_tiled_gpu(bra);
+            bra.clear();
+            res
+        };
+
+        for (i, inst) in instructions.iter().enumerate() {
+            match inst {
+                Instruction::Barrier { .. } => {}
+                Instruction::Gate { gate, targets }
+                    if push_dm_unitary_pair(gate, targets, n, &mut bra, &mut ket) => {}
+                _ => {
+                    flush_span(self, &mut bra, &mut ket, &instructions[span_start..i])?;
+                    self.apply(inst)?;
+                    span_start = i + 1;
+                }
+            }
+        }
+        flush_span(self, &mut bra, &mut ket, &instructions[span_start..])
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn push_dm_unitary_pair(
+    gate: &Gate,
+    targets: &[usize],
+    n: usize,
+    bra: &mut Vec<Instruction>,
+    ket: &mut Vec<Instruction>,
+) -> bool {
+    const ZERO: Complex64 = Complex64::new(0.0, 0.0);
+    const ONE: Complex64 = Complex64::new(1.0, 0.0);
+
+    if matches!(gate, Gate::Id) {
+        return true;
+    }
+    if let Some(mat) = matrix_1q(gate) {
+        let q = targets[0];
+        bra.push(Instruction::Gate {
+            gate: Gate::Fused(Box::new(conjugate_2x2(&mat))),
+            targets: smallvec::smallvec![q],
+        });
+        ket.push(Instruction::Gate {
+            gate: Gate::Fused(Box::new(mat)),
+            targets: smallvec::smallvec![q + n],
+        });
+        return true;
+    }
+    match gate {
+        Gate::MultiFused(data) => {
+            for &(q, mat) in &data.gates {
+                bra.push(Instruction::Gate {
+                    gate: Gate::Fused(Box::new(conjugate_2x2(&mat))),
+                    targets: smallvec::smallvec![q],
+                });
+                ket.push(Instruction::Gate {
+                    gate: Gate::Fused(Box::new(mat)),
+                    targets: smallvec::smallvec![q + n],
+                });
+            }
+            true
+        }
+        Gate::Multi2q(data) => {
+            for &(q0, q1, ref mat) in data.gates.iter() {
+                bra.push(Instruction::Gate {
+                    gate: Gate::Fused2q(Box::new(conjugate_4x4(mat))),
+                    targets: smallvec::smallvec![q0, q1],
+                });
+                ket.push(Instruction::Gate {
+                    gate: Gate::Fused2q(Box::new(*mat)),
+                    targets: smallvec::smallvec![q0 + n, q1 + n],
+                });
+            }
+            true
+        }
+        Gate::Cx | Gate::Cz | Gate::Swap | Gate::Rzz(_) | Gate::Fused2q(_) => {
+            let conj = conjugate_gate(gate).expect("handled 2q gate has conjugate");
+            bra.push(Instruction::Gate {
+                gate: conj,
+                targets: targets.iter().copied().collect(),
+            });
+            ket.push(Instruction::Gate {
+                gate: gate.clone(),
+                targets: targets.iter().map(|&t| t + n).collect(),
+            });
+            true
+        }
+        Gate::Cu(mat)
+            if gate.controlled_phase().is_some() || crate::gates::is_diagonal_2x2(mat) =>
+        {
+            bra.push(Instruction::Gate {
+                gate: Gate::Cu(Box::new(conjugate_2x2(mat))),
+                targets: targets.iter().copied().collect(),
+            });
+            ket.push(Instruction::Gate {
+                gate: gate.clone(),
+                targets: targets.iter().map(|&t| t + n).collect(),
+            });
+            true
+        }
+        Gate::BatchRzz(data) => {
+            for &(a, b, theta) in &data.edges {
+                bra.push(Instruction::Gate {
+                    gate: Gate::Rzz(-theta),
+                    targets: smallvec::smallvec![a, b],
+                });
+                ket.push(Instruction::Gate {
+                    gate: Gate::Rzz(theta),
+                    targets: smallvec::smallvec![a + n, b + n],
+                });
+            }
+            true
+        }
+        Gate::BatchPhase(data) => {
+            let ctrl = targets[0];
+            for &(target, phase) in &data.phases {
+                bra.push(Instruction::Gate {
+                    gate: Gate::Cu(Box::new([[ONE, ZERO], [ZERO, phase.conj()]])),
+                    targets: smallvec::smallvec![ctrl, target],
+                });
+                ket.push(Instruction::Gate {
+                    gate: Gate::Cu(Box::new([[ONE, ZERO], [ZERO, phase]])),
+                    targets: smallvec::smallvec![ctrl + n, target + n],
+                });
+            }
+            true
+        }
+        Gate::DiagonalBatch(data) => {
+            for entry in &data.entries {
+                match *entry {
+                    DiagEntry::Phase1q { qubit, d0, d1 } => {
+                        bra.push(Instruction::Gate {
+                            gate: Gate::Fused(Box::new([[d0.conj(), ZERO], [ZERO, d1.conj()]])),
+                            targets: smallvec::smallvec![qubit],
+                        });
+                        ket.push(Instruction::Gate {
+                            gate: Gate::Fused(Box::new([[d0, ZERO], [ZERO, d1]])),
+                            targets: smallvec::smallvec![qubit + n],
+                        });
+                    }
+                    DiagEntry::Phase2q { q0, q1, phase } => {
+                        bra.push(Instruction::Gate {
+                            gate: Gate::Cu(Box::new([[ONE, ZERO], [ZERO, phase.conj()]])),
+                            targets: smallvec::smallvec![q0, q1],
+                        });
+                        ket.push(Instruction::Gate {
+                            gate: Gate::Cu(Box::new([[ONE, ZERO], [ZERO, phase]])),
+                            targets: smallvec::smallvec![q0 + n, q1 + n],
+                        });
+                    }
+                    DiagEntry::Parity2q { q0, q1, same, diff } => {
+                        let mut bmat = [[ZERO; 4]; 4];
+                        bmat[0][0] = same.conj();
+                        bmat[1][1] = diff.conj();
+                        bmat[2][2] = diff.conj();
+                        bmat[3][3] = same.conj();
+                        let mut kmat = [[ZERO; 4]; 4];
+                        kmat[0][0] = same;
+                        kmat[1][1] = diff;
+                        kmat[2][2] = diff;
+                        kmat[3][3] = same;
+                        bra.push(Instruction::Gate {
+                            gate: Gate::Fused2q(Box::new(bmat)),
+                            targets: smallvec::smallvec![q0, q1],
+                        });
+                        ket.push(Instruction::Gate {
+                            gate: Gate::Fused2q(Box::new(kmat)),
+                            targets: smallvec::smallvec![q0 + n, q1 + n],
+                        });
+                    }
+                }
+            }
+            true
+        }
+        Gate::Id
+        | Gate::X
+        | Gate::Y
+        | Gate::Z
+        | Gate::H
+        | Gate::S
+        | Gate::Sdg
+        | Gate::T
+        | Gate::Tdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Rx(_)
+        | Gate::Ry(_)
+        | Gate::Rz(_)
+        | Gate::P(_)
+        | Gate::Fused(_)
+        | Gate::Cu(_)
+        | Gate::Mcu(_)
+        | Gate::QftBlock { .. }
+        | Gate::PauliRot(_)
+        | Gate::MultiPauliRot(_)
+        | Gate::Unitary(_) => false,
+    }
 }
 
 impl crate::backend::sealed::Sealed for DensityMatrixBackend {
@@ -1574,7 +1801,11 @@ impl Backend for DensityMatrixBackend {
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
         use crate::backend::statevector::schedule;
-        if self.sv.is_gpu_resident() || !schedule::enabled(2 * self.num_qubits) {
+        #[cfg(feature = "gpu")]
+        if self.sv.is_gpu_resident() {
+            return self.apply_instructions_gpu_tiled(instructions);
+        }
+        if !schedule::enabled(2 * self.num_qubits) {
             for inst in instructions {
                 self.apply(inst)?;
             }

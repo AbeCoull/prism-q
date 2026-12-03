@@ -926,3 +926,37 @@ fn dm_gpu_dense_3q_and_4q_unitary_matches_cpu() {
         "dense 3q/4q unitary on density matrix GPU",
     );
 }
+
+#[test]
+fn dm_gpu_9q_tiled_unitary_spans_match_cpu() {
+    let Some(fx) = Fixture::try_new() else {
+        return;
+    };
+    let n = 9;
+    for (label, circuit) in [
+        ("qaoa_9q", prism_q::circuits::qaoa_circuit(n, 3, SEED)),
+        (
+            "hea_9q",
+            prism_q::circuits::hardware_efficient_ansatz(n, 3, SEED),
+        ),
+        ("random_9q", prism_q::circuits::random_circuit(n, 5, SEED)),
+    ] {
+        let host = sim::simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .seed(SEED)
+            .run()
+            .unwrap();
+        let device = sim::simulate(&circuit)
+            .backend(fx.kind())
+            .seed(SEED)
+            .run()
+            .unwrap();
+        assert_eq!(device.metadata.placement, Placement::Device);
+        assert_probs_close(
+            &device.probabilities.unwrap().to_vec(),
+            &host.probabilities.unwrap().to_vec(),
+            EPS,
+            label,
+        );
+    }
+}

@@ -432,19 +432,25 @@ pub(super) fn run_shots_distributed(
         .with_metadata(backend_metadata(&backend)));
     }
 
-    let probe = DistributedStatevectorBackend::with_limits(context.clone(), seed, limits);
-    let expanded = expand_for_backend(&probe, circuit);
-    let fused = fuse_for_backend(&probe, &expanded);
-    let opts = SimOptions::classical_only();
+    let mut backend = DistributedStatevectorBackend::with_limits(context, seed, limits);
+    let expanded = expand_for_backend(&backend, circuit);
+    let fused = fuse_for_backend(&backend, &expanded);
+    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
+    backend.check_stream_agreement(
+        &circuit.instructions,
+        &fused.instructions,
+        circuit.num_qubits,
+    )?;
     let mut shots = Vec::with_capacity(num_shots);
     let mut metadata = RunMetadata::exact(ResolvedBackend::Distributed);
     for i in 0..num_shots {
         let shot_seed = mix_seed(seed, i);
-        let mut backend =
-            DistributedStatevectorBackend::with_limits(context.clone(), shot_seed, limits);
-        let result = execute_circuit(&mut backend, &fused, &opts)?;
-        metadata.weaken_with(&result.metadata);
-        shots.push(result.classical_bits);
+        backend.set_seed(shot_seed);
+        backend.reset_for_shot(circuit.num_qubits, circuit.num_classical_bits)?;
+        let saves = apply_recording_saves(&mut backend, &fused.instructions)?;
+        debug_assert!(saves.is_empty());
+        metadata.weaken_with(&backend_metadata(&backend));
+        shots.push(backend.classical_results().to_vec());
     }
     Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
 }

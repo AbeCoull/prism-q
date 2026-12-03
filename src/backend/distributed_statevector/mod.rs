@@ -213,9 +213,9 @@ pub struct DistributedStatevectorBackend {
     /// Send-side buffer for the indexed exchanges and the forwarded partial of
     /// the two global butterfly. Grow-only like `recv`.
     pack: Vec<Complex64>,
-    /// Armed by `init`, spent by the first instruction batch, which is where the
-    /// circuit fingerprint is cross-checked.
-    circuit_check_pending: bool,
+    /// Armed by `init`, spent by the first instruction batch or full stream check,
+    /// which verifies the circuit fingerprint across ranks.
+    circuit_check_pending: std::cell::Cell<bool>,
 }
 
 impl DistributedStatevectorBackend {
@@ -251,7 +251,7 @@ impl DistributedStatevectorBackend {
             last_used: Vec::new(),
             tick: 0,
             pack: Vec::new(),
-            circuit_check_pending: true,
+            circuit_check_pending: std::cell::Cell::new(true),
         }
     }
 
@@ -303,6 +303,156 @@ impl DistributedStatevectorBackend {
                 "rank {failed} rejected the run, so every rank stops with it"
             ))),
         }
+    }
+
+    /// Propagate a local failure across all ranks so no peer enters a later
+    /// collective alone.
+    pub(crate) fn fail_together_local(&self, local: Result<()>) -> Result<()> {
+        if self.context.size() <= 1 {
+            return local;
+        }
+        let flags = self
+            .context
+            .comm()
+            .allgather_u64(&[u64::from(local.is_err())]);
+        local?;
+        match flags.iter().position(|&failed| failed != 0) {
+            None => Ok(()),
+            Some(failed) => Err(self.unsupported(&format!(
+                "rank {failed} rejected the run, so every rank stops with it"
+            ))),
+        }
+    }
+
+    fn amplitudes_fingerprint(amplitudes: &[Complex64]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        amplitudes.len().hash(&mut hasher);
+        for amp in amplitudes {
+            amp.re.to_bits().hash(&mut hasher);
+            amp.im.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn fail_together_amplitudes(&self, fingerprint: u64, local: Result<()>) -> Result<()> {
+        if self.context.size() <= 1 {
+            return local;
+        }
+        let words = self
+            .context
+            .comm()
+            .allgather_u64(&[fingerprint, u64::from(local.is_err())]);
+        let chunks = words.as_chunks::<2>().0;
+        local?;
+        if let Some(failed) = chunks.iter().position(|w| w[1] != 0) {
+            return Err(self.unsupported(&format!(
+                "rank {failed} rejected the run, so every rank stops with it"
+            )));
+        }
+        if let Some(other) = chunks.iter().position(|w| w[0] != fingerprint) {
+            return Err(self.unsupported(&format!(
+                "the initial state on rank {} differs from rank {other}: every rank must load \
+                 the same start state",
+                self.context.rank()
+            )));
+        }
+        Ok(())
+    }
+
+    fn tile_geometry_fingerprint(num_qubits: usize) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (
+            crate::gates::multi_2q_tile_bits_for(num_qubits),
+            crate::gates::multi_2q_low_bits(),
+            crate::circuit::fusion_stage::stages_at(num_qubits, num_qubits),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn check_agreement_words(
+        &self,
+        circuit_fp: u64,
+        geometry_fp: u64,
+        fused_fp: u64,
+    ) -> Result<()> {
+        let words = self
+            .context
+            .comm()
+            .allgather_u64(&[circuit_fp, geometry_fp, fused_fp]);
+        let chunks = words.as_chunks::<3>().0;
+        if let Some(other) = chunks.iter().position(|w| w[0] != circuit_fp) {
+            return Err(PrismError::BackendUnsupported {
+                backend: BACKEND_NAME.to_string(),
+                operation: format!(
+                    "the circuit on rank {} differs from rank {other}: every rank enters every \
+                     collective, so every rank must run the same circuit",
+                    self.context.rank()
+                ),
+            });
+        }
+        if let Some(other) = chunks
+            .iter()
+            .position(|w| w[1] != geometry_fp || w[2] != fused_fp)
+        {
+            return Err(PrismError::BackendUnsupported {
+                backend: BACKEND_NAME.to_string(),
+                operation: format!(
+                    "tile geometry on rank {} differs from rank {other}: ranks fused the same \
+                     circuit differently; align PRISM_TILE_KB, PRISM_MULTI_2Q_TILE_BITS, \
+                     PRISM_MULTI_2Q_LOW_BITS, PRISM_MIN_TILES_PER_CPU, and host cache or thread \
+                     topology",
+                    self.context.rank()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Check unfused circuit and tile geometry agreement across ranks before save
+    /// splitting, disarming the batch fallback check in `apply_instructions`.
+    pub(crate) fn check_stream_agreement(
+        &self,
+        unfused: &[Instruction],
+        fused: &[Instruction],
+        num_qubits: usize,
+    ) -> Result<()> {
+        if !self.circuit_check_pending.replace(false) || self.context.size() <= 1 {
+            return Ok(());
+        }
+        let circuit_fp = Self::debug_fingerprint(&unfused);
+        let geometry_fp = Self::tile_geometry_fingerprint(num_qubits);
+        let fused_fp = Self::debug_fingerprint(&fused);
+        self.check_agreement_words(circuit_fp, geometry_fp, fused_fp)
+    }
+
+    /// Reinitialize shard amplitudes, RNG, and qubit map for the next shot on a
+    /// held backend without repeating config or circuit agreement collectives.
+    pub(crate) fn reset_for_shot(
+        &mut self,
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        let local_qubits = num_qubits - self.global_qubits;
+        self.meas_rng = ChaCha8Rng::seed_from_u64(self.seed);
+        self.exchange_messages = 0;
+        self.exchange_amplitudes = 0;
+        self.qubit_map.clear();
+        self.qubit_map.extend(0..num_qubits);
+        self.phys_map.clear();
+        self.phys_map.extend(0..num_qubits);
+        self.map_identity = true;
+        self.last_used.fill(0);
+        self.tick = 0;
+        self.inner.init(local_qubits, num_classical_bits)?;
+        if self.context.rank() != 0
+            && let Some(amp) = self.inner.state.get_mut(0)
+        {
+            *amp = Complex64::new(0.0, 0.0);
+        }
+        Ok(())
     }
 
     /// Number of `sendrecv` messages this rank has issued since `init`, gate and
@@ -452,7 +602,7 @@ impl DistributedStatevectorBackend {
         if size > 1 {
             self.check_config_agreement(num_qubits, num_classical_bits)?;
         }
-        self.circuit_check_pending = true;
+        self.circuit_check_pending.set(true);
         if !size.is_power_of_two() {
             return Err(PrismError::BackendUnsupported {
                 backend: BACKEND_NAME.to_string(),
@@ -1424,7 +1574,7 @@ impl Backend for DistributedStatevectorBackend {
     }
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
-        if std::mem::take(&mut self.circuit_check_pending) && self.context.size() > 1 {
+        if self.circuit_check_pending.replace(false) && self.context.size() > 1 {
             self.check_circuit_agreement(instructions)?;
         }
         if self.relabel && self.global_qubits > 0 {
@@ -1438,7 +1588,8 @@ impl Backend for DistributedStatevectorBackend {
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
         let local_qubits = self.prepare_shard(num_qubits, num_classical_bits)?;
-        self.inner.init(local_qubits, num_classical_bits)?;
+        let ready = self.inner.init(local_qubits, num_classical_bits);
+        self.fail_together_local(ready)?;
 
         // inner.init seeds index 0 on every rank; only rank 0 owns |0...0>.
         if self.context.rank() != 0
@@ -1464,13 +1615,20 @@ impl Backend for DistributedStatevectorBackend {
         amplitudes: Vec<Complex64>,
         num_classical_bits: usize,
     ) -> Result<()> {
-        crate::backend::validate_initial_amplitudes(&amplitudes)?;
+        let valid = crate::backend::validate_initial_amplitudes(&amplitudes);
+        let fp = if valid.is_ok() && self.context.size() > 1 {
+            Self::amplitudes_fingerprint(&amplitudes)
+        } else {
+            0
+        };
+        self.fail_together_amplitudes(fp, valid)?;
         let num_qubits = amplitudes.len().trailing_zeros() as usize;
         let local_qubits = self.prepare_shard(num_qubits, num_classical_bits)?;
         if self.is_single_rank() {
             return self.inner.init_from_state(amplitudes, num_classical_bits);
         }
-        self.inner.init(local_qubits, num_classical_bits)?;
+        let ready = self.inner.init(local_qubits, num_classical_bits);
+        self.fail_together_local(ready)?;
         let len = 1usize << local_qubits;
         let start = self.context.rank() * len;
         self.inner
@@ -1529,11 +1687,13 @@ impl Backend for DistributedStatevectorBackend {
     }
 
     fn probabilities(&self) -> Result<Vec<f64>> {
-        let local = self.inner.probabilities()?;
         if self.global_qubits == 0 {
-            return Ok(local);
+            return self.inner.probabilities();
         }
-        dense_probability_len(BACKEND_NAME, self.num_qubits, &self.inner.limits)?;
+        let cap =
+            dense_probability_len(BACKEND_NAME, self.num_qubits, &self.inner.limits).map(|_| ());
+        self.fail_together_local(cap)?;
+        let local = self.inner.probabilities()?;
         let gathered = self.context.comm().allgather_f64(&local);
         Ok(self.unpermuted(gathered))
     }
@@ -1543,16 +1703,18 @@ impl Backend for DistributedStatevectorBackend {
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {
-        let local = self.inner.export_statevector()?;
         if self.global_qubits == 0 {
-            return Ok(local);
+            return self.inner.export_statevector();
         }
-        dense_statevector_len(
+        let cap = dense_statevector_len(
             BACKEND_NAME,
             "statevector export",
             self.num_qubits,
             &self.inner.limits,
-        )?;
+        )
+        .map(|_| ());
+        self.fail_together_local(cap)?;
+        let local = self.inner.export_statevector()?;
         let gathered = self.context.comm().allgather_c64(&local);
         Ok(self.unpermuted(gathered))
     }
@@ -1586,19 +1748,20 @@ impl Backend for DistributedStatevectorBackend {
 
     /// Evaluate each observable on the sharded state with no dense gather.
     ///
-    /// A Z factor on a rank bit is a constant sign for the whole slice, so an
-    /// observable whose X and Y factors are all local costs one `Allreduce` and
-    /// no transfer. X and Y factors on rank bits displace the bra by the same
-    /// rank offset for every amplitude, so however many there are they name one
-    /// partner rank, and one slice exchange covers them. That is the direct
-    /// route rather than a relabel because relabeling mutates the state, which
-    /// a `&self` query cannot do. The exchange streams in power of two tiles
-    /// within `exchange_chunk`, so the receive buffer is one tile.
+    /// A Z factor on a rank bit is a constant sign for the whole slice, so
+    /// observables whose X and Y factors are all local need no slice exchange.
+    /// X and Y factors on rank bits displace the bra by the same rank offset for
+    /// every amplitude, so however many there are they name one partner rank, and
+    /// one slice exchange covers them. That is the direct route rather than a
+    /// relabel because relabeling mutates the state, which a `&self` query cannot
+    /// do. The exchange streams in power of two tiles within `exchange_chunk`, so
+    /// the receive buffer is one tile. Partial norm and observable terms from
+    /// each rank gather in one collective and sum in rank order so every rank gets
+    /// identical bits.
     ///
     /// Collective: every rank must call it with identical observables.
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         let comm = self.context.comm();
-        let norm = comm.allreduce_sum_f64(crate::backend::state_norm_sqr(&self.inner.state));
         let local_qubits = self.local_qubits();
         let local_mask = (1usize << local_qubits) - 1;
         let state = self.inner.state.as_slice();
@@ -1606,9 +1769,15 @@ impl Backend for DistributedStatevectorBackend {
         let tile_mask = tile - 1;
         let mut recv: Vec<Complex64> = Vec::new();
 
-        let mut values = Vec::with_capacity(observables.len());
+        let mut masks = Vec::with_capacity(observables.len());
         for observable in observables {
-            let (xmask, zmask, num_y) = crate::sim::pauli_masks(observable, self.num_qubits)?;
+            masks.push(crate::sim::pauli_masks(observable, self.num_qubits)?);
+        }
+
+        let stride = 1 + observables.len();
+        let mut partials = Vec::with_capacity(stride);
+        partials.push(crate::backend::state_norm_sqr(state));
+        for &(xmask, zmask, num_y) in &masks {
             let xphys = self.to_physical_mask(xmask);
             let zphys = self.to_physical_mask(zmask);
             let (xlocal, zlocal) = (xphys & local_mask, zphys & local_mask);
@@ -1648,11 +1817,21 @@ impl Backend for DistributedStatevectorBackend {
             } else {
                 sandwich.re
             };
-            // The total is real, so summing the per-rank real parts loses
-            // nothing even where a rank's own term is not.
-            let total = comm.allreduce_sum_f64(signed);
-            values.push(if norm == 0.0 { 0.0 } else { total / norm });
+            partials.push(signed);
         }
+
+        let gathered = comm.allgather_f64(&partials);
+        let mut totals = vec![0.0f64; stride];
+        for chunk in gathered.chunks_exact(stride) {
+            for (total, &part) in totals.iter_mut().zip(chunk) {
+                *total += part;
+            }
+        }
+        let norm = totals[0];
+        let values = totals[1..]
+            .iter()
+            .map(|&total| if norm == 0.0 { 0.0 } else { total / norm })
+            .collect();
         Ok(values)
     }
 

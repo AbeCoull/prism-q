@@ -144,12 +144,14 @@ fn timed_reps() -> Option<usize> {
     )
 }
 
-/// Time `reps` applications of a global 1q wall and a boundary SWAP wall at 20
-/// and 22 qubits in direct exchange mode. Every rank prints one `TIMED:` line
+/// Time `reps` applications of a global 1q wall, a boundary SWAP wall (direct
+/// exchange), a planned cyclic wall (relabeling on), and an 8-observable Pauli
+/// expectation query at 20 and 22 qubits. Every rank prints one `TIMED:` line
 /// per circuit and width, after a warmup pass that grows the staging buffers.
 /// Set `PRISM_DIST_EXCHANGE_CHUNK` to tile and pipeline the exchange.
 #[cfg(feature = "distributed-mpi")]
 fn timed_check(ctx: std::sync::Arc<prism_q::distributed::DistributedContext>, reps: usize) {
+    use prism_q::PauliTerm;
     use prism_q::backend::Backend;
     use prism_q::backend::distributed_statevector::DistributedStatevectorBackend;
     use prism_q::circuit::Circuit;
@@ -173,12 +175,22 @@ fn timed_check(ctx: std::sync::Arc<prism_q::distributed::DistributedContext>, re
         for _ in 0..8 {
             wall_swap.add_gate(Gate::Swap, &[0, top]);
         }
-        for (label, circuit) in [
-            ("global_1q_wall", &wall_1q),
-            ("boundary_swap_wall", &wall_swap),
+        let mut cyclic_wall = Circuit::new(n, 0);
+        for layer in 0..3 {
+            for q in 0..n {
+                cyclic_wall.add_gate(Gate::Ry(0.2 + 0.03 * (layer + q) as f64), &[q]);
+            }
+            for q in 0..n {
+                cyclic_wall.add_gate(Gate::Cx, &[q, (q + 1) % n]);
+            }
+        }
+        for (label, circuit, relabel) in [
+            ("global_1q_wall", &wall_1q, false),
+            ("boundary_swap_wall", &wall_swap, false),
+            ("cyclic_wall_relabel", &cyclic_wall, true),
         ] {
             let mut backend = DistributedStatevectorBackend::new(ctx.clone(), SEED);
-            backend.set_relabel(false);
+            backend.set_relabel(relabel);
             backend.init(n, 0).expect("init");
             backend
                 .apply_instructions(&circuit.instructions)
@@ -200,6 +212,29 @@ fn timed_check(ctx: std::sync::Arc<prism_q::distributed::DistributedContext>, re
                 wall_ms / reps as f64
             );
         }
+
+        let mut backend = DistributedStatevectorBackend::new(ctx.clone(), SEED);
+        backend.init(n, 0).expect("init");
+        backend
+            .apply_instructions(&cyclic_wall.instructions)
+            .expect("prep");
+        let observables: Vec<Vec<PauliTerm>> = (0..4)
+            .map(|k| vec![PauliTerm::z(k * n / 4)])
+            .chain((0..4).map(|k| vec![PauliTerm::x(k * n / 4), PauliTerm::z(top)]))
+            .collect();
+        let _ = backend.pauli_expectations(&observables).expect("warmup");
+        backend.qubit_probability(0).expect("sync");
+        let start = Instant::now();
+        for _ in 0..reps {
+            let _ = backend.pauli_expectations(&observables).expect("timed");
+        }
+        let wall_ms = start.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "TIMED: ranks={size} rank={rank} circuit=pauli_expectations_8 qubits={n} reps={reps} \
+             chunk={chunk} messages={} wall_ms={wall_ms:.3} per_rep_ms={:.3}",
+            backend.exchange_messages(),
+            wall_ms / reps as f64
+        );
     }
 }
 

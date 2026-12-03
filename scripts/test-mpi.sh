@@ -20,7 +20,7 @@
 # --timed runs only the timed arm at 2 and 4 ranks and prints one TIMED: line
 # per rank, circuit, and width. With --hostfile the ranks spread one per host
 # first, so 2 ranks is the cross-host case. --chunk 0 leaves the exchange
-# untiled.
+# untiled (omits PRISM_DIST_EXCHANGE_CHUNK so ranks use the untiled default).
 #
 # MPIEXEC selects the launcher (default mpirun). Open MPI flags are assumed.
 set -euo pipefail
@@ -48,15 +48,29 @@ launch=("$mpiexec")
 [ -z "$hostfile" ] || launch+=(--hostfile "$hostfile" --map-by node --bind-to none)
 [ -n "$hostfile" ] || launch+=(--oversubscribe --bind-to none)
 
+host_count=1
+if [ -n "$hostfile" ] && [ -f "$hostfile" ]; then
+    host_count=$(awk 'NF && $1 !~ /^#/' "$hostfile" | wc -l | tr -d '[:space:]')
+    [ "${host_count:-0}" -ge 1 ] || host_count=1
+fi
+host_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+
 # Launch `cmd` on N ranks with the named variables set for this launch only and
-# forwarded to every rank. A local launch hands ranks the launcher's whole
-# environment, so exporting them instead would leak one configuration into the
-# next.
+# forwarded to every rank. Sets RAYON_NUM_THREADS to cores / ranks_per_host
+# unless the caller already exported it, preventing oversubscription when ranks
+# share a host.
 run() {
     local n="$1"; shift
+    local extra=("$@")
+    if [ -z "${RAYON_NUM_THREADS:-}" ]; then
+        local rph=$(( (n + host_count - 1) / host_count ))
+        local threads=$(( host_cores / rph ))
+        [ "$threads" -ge 1 ] || threads=1
+        extra+=("RAYON_NUM_THREADS=$threads")
+    fi
     local flags=()
-    for kv in "$@"; do flags+=(-x "${kv%%=*}"); done
-    env "$@" "${launch[@]}" -n "$n" "${flags[@]}" "${cmd[@]}"
+    for kv in "${extra[@]}"; do flags+=(-x "${kv%%=*}"); done
+    env "${extra[@]}" "${launch[@]}" -n "$n" "${flags[@]}" "${cmd[@]}"
 }
 
 features="parallel distributed-mpi"
@@ -64,9 +78,13 @@ if [ "$timed" = 1 ]; then
     echo; echo "== Building check binary (release) =="
     cargo build --release --example dist_mpi_check --features "$features"
     cmd=(target/release/examples/dist_mpi_check)
+    chunk_env=()
+    if [ "$chunk" != "0" ]; then
+        chunk_env+=("PRISM_DIST_EXCHANGE_CHUNK=$chunk")
+    fi
     for n in 2 4; do
         echo; echo "== $mpiexec -n $n dist_mpi_check [timed, chunk $chunk, reps $reps] =="
-        run "$n" "PRISM_DIST_TIMED_REPS=$reps" "PRISM_DIST_EXCHANGE_CHUNK=$chunk" | grep '^TIMED:' | sort
+        run "$n" "PRISM_DIST_TIMED_REPS=$reps" "${chunk_env[@]}" | grep '^TIMED:' | sort
     done
     exit 0
 fi

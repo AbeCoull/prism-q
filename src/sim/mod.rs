@@ -393,6 +393,16 @@ fn apply_fused_without_saves(
 fn apply_fused_circuit(backend: &mut dyn Backend, circuit: &Circuit) -> Result<Vec<SaveRecord>> {
     let expanded = expand_for_backend(&*backend, circuit);
     let fused = fuse_for_backend(&*backend, &expanded);
+    #[cfg(feature = "distributed")]
+    if let Some(dist) = backend.as_any().and_then(|any| {
+        any.downcast_ref::<crate::backend::distributed_statevector::DistributedStatevectorBackend>()
+    }) {
+        dist.check_stream_agreement(
+            &circuit.instructions,
+            &fused.instructions,
+            circuit.num_qubits,
+        )?;
+    }
     apply_recording_saves(backend, &fused.instructions)
 }
 
@@ -584,11 +594,23 @@ fn try_backend_probabilities(backend: &dyn Backend) -> Result<Option<Probabiliti
     }
 }
 
-/// Core execution: fuse, init, apply, extract.
+/// Core execution: init, fuse, apply, extract.
 fn execute(backend: &mut dyn Backend, circuit: &Circuit, opts: &SimOptions) -> Result<RunOutcome> {
-    let expanded = expand_for_backend(&*backend, circuit);
-    let fused = fuse_for_backend(&*backend, &expanded);
-    execute_circuit(backend, &fused, opts)
+    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
+    let saves = apply_fused_circuit(backend, circuit)?;
+
+    let probabilities = if opts.probabilities {
+        try_backend_probabilities(backend)?
+    } else {
+        None
+    };
+
+    Ok(RunOutcome {
+        classical_bits: backend.classical_results().to_vec(),
+        probabilities,
+        metadata: backend_metadata(backend),
+        saves,
+    })
 }
 
 /// Shared init → apply → extract logic.
@@ -724,16 +746,24 @@ fn run_with_internal(
     // reshape execution per sub-block, which would desynchronize the collective
     // calls every rank must issue in the same order. Dispatch directly.
     #[cfg(feature = "distributed")]
-    if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
-        let mut backend = resolve_backend(&kind, circuit, false, limits).build(seed, limits);
+    if let BackendKind::StatevectorDistributed { context } = &kind {
+        let mut backend =
+            crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
+                context.clone(),
+                seed,
+                limits,
+            );
         if opts.probabilities {
             // The gather cap follows from the register width alone, so a
             // register past it is rejected here rather than after the run has
             // been paid for. Same check `probabilities()` applies, so the
             // message does not depend on where it surfaced.
-            crate::backend::dense_probability_len(backend.name(), circuit.num_qubits, limits)?;
+            let cap =
+                crate::backend::dense_probability_len(backend.name(), circuit.num_qubits, limits)
+                    .map(|_| ());
+            backend.fail_together_local(cap)?;
         }
-        return execute(&mut *backend, circuit, &opts).map(|mut result| {
+        return execute(&mut backend, circuit, &opts).map(|mut result| {
             result.metadata.reason = RouteRule::ExplicitBackend;
             result
         });

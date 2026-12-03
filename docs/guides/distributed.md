@@ -46,6 +46,12 @@ mpiexec -n 4 ./target/release/my_simulation
 Every rank runs the same program and enters every collective inside the backend (SPMD),
 so branching on `context.rank()` before a simulation call deadlocks the other ranks.
 
+When running multiple MPI ranks on the same host, set `RAYON_NUM_THREADS` to the host
+core count divided by ranks per host so parallel kernels do not oversubscribe CPU cores.
+Each rank budgets its own amplitude slice against host memory (`16 * 2^(n - p)` bytes),
+plus up to two staging buffers bounded by `PRISM_DIST_EXCHANGE_CHUNK` (default 2^29
+amplitudes) for pairwise exchanges and relabels.
+
 ## Other transports
 
 `DistributedContext::from_comm(Arc<dyn RankComm>)` wraps any transport. `RankComm`

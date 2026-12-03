@@ -103,10 +103,8 @@ pub(super) fn decide_tensor_expectations(
     if circuit.num_qubits < TENSOR_ROUTE_MIN_QUBITS || observables.is_empty() {
         return None;
     }
-    for observable in observables {
-        if let Err(e) = validate_observable(observable, circuit.num_qubits) {
-            return Some(Err(e));
-        }
+    if let Err(e) = validate_observables(observables, circuit.num_qubits) {
+        return Some(Err(e));
     }
     let planned = match crate::backend::tensornetwork::plan_bounded_expectations(
         circuit,
@@ -180,10 +178,8 @@ fn decide_tensor_over_mps_for_plan(
     if !over_cost && block_cuts < TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE * observables.len() {
         return None;
     }
-    for observable in observables {
-        if let Err(e) = validate_observable(observable, circuit.num_qubits) {
-            return Some(Err(e));
-        }
+    if let Err(e) = validate_observables(observables, circuit.num_qubits) {
+        return Some(Err(e));
     }
     let remaining_mps_cost =
         mps_cost - TENSOR_PLAN_MPS_COST_PER_OBSERVABLE * observables.len() as f64;
@@ -670,9 +666,7 @@ pub(super) fn decide_expectations(
     limits: &ResolvedLimits,
 ) -> Result<ExpectationRoute> {
     require_unitary_expectation_circuit(kind, circuit)?;
-    for observable in observables {
-        validate_observable(observable, circuit.num_qubits)?;
-    }
+    validate_observables(observables, circuit.num_qubits)?;
     match kind {
         BackendKind::StochasticPauli { num_samples } => {
             Ok(ExpectationRoute::Stochastic(*num_samples))

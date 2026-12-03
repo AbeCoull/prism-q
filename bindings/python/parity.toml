@@ -182,6 +182,7 @@ exclude = [
 "CircuitBuilder::ccx" = "CircuitBuilder.ccx"
 "CircuitBuilder::ch" = "CircuitBuilder.ch"
 "CircuitBuilder::circuit" = { rust_only = "borrow of the circuit in progress; Python's build() returns a copy and keeps the builder" }
+"CircuitBuilder::compose" = "CircuitBuilder.compose"
 "CircuitBuilder::conditional" = "CircuitBuilder.conditional"
 "CircuitBuilder::cphase" = "CircuitBuilder.cphase"
 "CircuitBuilder::crx" = "CircuitBuilder.crx"
@@ -240,6 +241,7 @@ exclude = [
 "Circuit::add_reset" = "Circuit.add_reset"
 "Circuit::add_save" = "Circuit.add_save"
 "Circuit::add_unitary" = { rust_only = "Python builds the gate with Gate.unitary and appends it with add_gate" }
+"Circuit::compose" = "Circuit.compose"
 "Circuit::depth" = "Circuit.depth"
 "Circuit::draw" = "Circuit.draw"
 "Circuit::fold_static_guards" = { rust_only = "lowering pass run before dispatch" }
@@ -251,6 +253,7 @@ exclude = [
 "Circuit::heatmap" = "Circuit.heatmap"
 "Circuit::independent_subsystems" = { rust_only = "dispatch analysis" }
 "Circuit::instructions" = { rust_only = "the instruction list is not exposed; Python reads gate_count, measurement_map and to_qasm" }
+"Circuit::inverse" = "Circuit.inverse"
 "Circuit::is_clifford_only" = "Circuit.is_clifford_only"
 "Circuit::is_clifford_plus_t" = { rust_only = "dispatch predicate" }
 "Circuit::is_sparse_friendly" = { rust_only = "dispatch predicate" }
@@ -318,18 +321,26 @@ exclude = [
 "PreparedCircuit::expectation_gradient_shift_many" = "PreparedCircuit.expectation_gradient_shift_many"
 "PreparedCircuit::expectation_values" = "PreparedCircuit.expectation"
 "PreparedCircuit::expectation_values_many" = "PreparedCircuit.expectation_many"
+"PreparedCircuit::expectation_values_sampled" = "PreparedCircuit.expectation_sampled"
+"PreparedCircuit::expectation_values_sampled_many" = "PreparedCircuit.expectation_sampled_many"
 "PreparedCircuit::new" = "PreparedCircuit"
+"PreparedCircuit::noise" = "PreparedCircuit.noise"
 "PreparedCircuit::observable_expectation" = "PreparedCircuit.expectation"
 "PreparedCircuit::observable_expectation_many" = "PreparedCircuit.expectation_many"
 "PreparedCircuit::parameters" = "PreparedCircuit.parameters"
 "PreparedCircuit::reuses_fusion_plan" = "PreparedCircuit.reuses_fusion_plan"
 "PreparedCircuit::run" = "PreparedCircuit.run"
 "PreparedCircuit::run_many" = "PreparedCircuit.run_many"
+"PreparedCircuit::sample_counts" = "PreparedCircuit.sample_counts"
+"PreparedCircuit::sample_counts_many" = "PreparedCircuit.sample_counts_many"
+"PreparedCircuit::shots" = "PreparedCircuit.shots"
+"PreparedCircuit::shots_many" = "PreparedCircuit.shots_many"
 "PreparedCircuit::template" = "PreparedCircuit.template"
 "PreparedCircuit::with_backend" = "PreparedCircuit"
+"PreparedCircuit::with_limits" = "PreparedCircuit"
 
 # PauliObservable and CompiledSampler
-"PauliObservable::add_term" = { rust_only = "Python builds an observable from its full term list" }
+"PauliObservable::add_term" = "PauliObservable.add_term"
 "PauliObservable::from_terms" = "PauliObservable"
 "PauliObservable::new" = "PauliObservable"
 "PauliObservable::num_groups" = "PauliObservable.num_groups"

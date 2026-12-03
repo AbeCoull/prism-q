@@ -566,6 +566,54 @@ def test_circuit_depth_counts_layers():
     assert circuit.depth() == 3
 
 
+def test_circuit_compose_and_inverse():
+    u = (
+        CircuitBuilder(3)
+        .h(0)
+        .rx(0.4, 1)
+        .ry(-0.3, 2)
+        .cx(0, 1)
+        .rzz(0.7, 1, 2)
+        .t(0)
+        .build()
+    )
+    inv = u.inverse()
+    round_trip = u.compose(inv)
+    sv = simulate(round_trip).seed(42).state_vector()
+    assert abs(abs(sv[0]) ** 2 - 1.0) < 1e-12
+
+    via_builder = CircuitBuilder(3).compose(u).compose(inv).build()
+    sv2 = simulate(via_builder).seed(42).state_vector()
+    assert abs(abs(sv2[0]) ** 2 - 1.0) < 1e-12
+
+    measured = CircuitBuilder(1, 1).h(0).measure_all().build()
+    with pytest.raises(prism_q.PrismError):
+        measured.inverse()
+
+
+def test_pauli_observable_operators_and_add_term():
+    from prism_q import PauliObservable
+
+    a = PauliObservable([(1.0, "ZI")])
+    b = PauliObservable([(0.5, "IZ"), (0.25, "ZZ")])
+    assert len(a) == 1
+    assert len(a + b) == 3
+    assert len(a - a) == 1
+    assert abs((a - a).terms()[0][0]) < 1e-15
+    assert (-a).terms()[0][0] == -1.0
+    assert (2.5 * a).terms()[0][0] == 2.5
+    assert (a * 2.5).terms()[0][0] == 2.5
+    with pytest.raises(prism_q.PrismError):
+        _ = a * float("nan")
+
+    built = PauliObservable()
+    assert len(built) == 0
+    chained = built.add_term(1.0, "ZI").add_term(0.5, "ZI").add_term(-0.25, "XX")
+    assert chained is built
+    assert len(built) == 2
+    assert dict((tuple(f), c) for c, f in built.terms())[((0, "Z"),)] == 1.5
+
+
 def test_expectation_result_reports_std_errors_only_when_sampled():
     from prism_q import BackendKind
 

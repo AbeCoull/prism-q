@@ -723,6 +723,17 @@ impl PyCircuit {
         })
     }
 
+    /// Return a new circuit with `other`'s instructions appended after this one's.
+    fn compose(&self, other: &PyCircuit) -> PyPrismResult<PyCircuit> {
+        Ok(PyCircuit(self.0.compose(&other.0)?))
+    }
+
+    /// Return the unitary adjoint of this circuit (reversed instruction order,
+    /// each gate inverted).
+    fn inverse(&self) -> PyPrismResult<PyCircuit> {
+        Ok(PyCircuit(self.0.inverse()?))
+    }
+
     fn __str__(&self) -> String {
         self.0.to_string()
     }
@@ -1276,6 +1287,29 @@ impl PyCircuitBuilder {
     ) -> PyPrismResult<PyRefMut<'py, Self>> {
         check_targets(slf.inner.circuit().num_qubits, gate.inner(), &targets)?;
         slf.inner.gate(gate.inner().clone(), &targets);
+        Ok(slf)
+    }
+
+    /// Append every instruction of `other` onto this builder.
+    fn compose<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        other: &PyCircuit,
+    ) -> PyPrismResult<PyRefMut<'py, Self>> {
+        let num_qubits = slf.inner.circuit().num_qubits;
+        let num_clbits = slf.inner.circuit().num_classical_bits;
+        if other.0.num_qubits > num_qubits {
+            return Err(invalid(format!(
+                "cannot compose circuit with {} qubits onto builder with {num_qubits} qubits",
+                other.0.num_qubits
+            )));
+        }
+        if other.0.num_classical_bits > num_clbits {
+            return Err(invalid(format!(
+                "cannot compose circuit with {} classical bits onto builder with {num_clbits} classical bits",
+                other.0.num_classical_bits
+            )));
+        }
+        slf.inner.compose(&other.0);
         Ok(slf)
     }
 

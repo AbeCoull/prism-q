@@ -295,11 +295,11 @@ impl PySimulation {
         let owned_noise = self.owned_noise(py);
         match observables {
             Observables::Weighted(held) => {
-                let observable = &held.get().0;
+                let observable = held.borrow().0.clone();
                 let result = py
                     .detach(|| {
                         self.core(owned_noise.as_ref())
-                            .observable_expectation(observable)
+                            .observable_expectation(&observable)
                     })
                     .map_err(PyPrismError::from)?;
                 Ok(Bound::new(py, PyObservableExpectation::from_result(result))?.into_any())
@@ -518,7 +518,7 @@ impl PauliString {
     /// Characters of a text string, `0` for factors. Trailing identities parse to
     /// no factor, so the qubit range check alone would let `"ZIII"` pass on two
     /// qubits; [`check_text_width`] compares this against the register instead.
-    fn text_width(&self) -> usize {
+    pub(crate) fn text_width(&self) -> usize {
         match self {
             Self::Text(text) => text.chars().count(),
             Self::Factors(_) => 0,
@@ -607,7 +607,7 @@ impl<'py> FromPyObject<'_, 'py> for Observables<'py> {
 impl Observables<'_> {
     pub(crate) fn check_width(&self, num_qubits: usize) -> PyPrismResult<()> {
         match self {
-            Self::Weighted(held) => held.get().check_width(num_qubits),
+            Self::Weighted(held) => held.borrow().check_width(num_qubits),
             Self::Strings(strings) => check_text_width(widest_string(strings), num_qubits),
         }
     }
@@ -639,14 +639,14 @@ impl Hamiltonian<'_> {
     /// Characters in the longest Pauli text, the width [`check_text_width`] takes.
     pub(crate) fn text_width(&self) -> usize {
         match self {
-            Self::Held(held) => held.get().1,
+            Self::Held(held) => held.borrow().1,
             Self::Terms(terms) => widest_term(terms),
         }
     }
 
     pub(crate) fn observable(&self) -> PyPrismResult<Cow<'_, PauliObservable>> {
         match self {
-            Self::Held(held) => Ok(Cow::Borrowed(&held.get().0)),
+            Self::Held(held) => Ok(Cow::Owned(held.borrow().0.clone())),
             Self::Terms(terms) => Ok(Cow::Owned(build_observable(terms)?)),
         }
     }
@@ -658,7 +658,7 @@ impl Hamiltonian<'_> {
 /// `pauli` a string such as `"XZ"` (character `i` on qubit `i`) or `(qubit, axis)`
 /// factors, and every such argument accepts one in its place. The
 /// qubit-wise-commuting grouping is computed on first use and kept.
-#[pyclass(name = "PauliObservable", module = "prism_q", frozen)]
+#[pyclass(name = "PauliObservable", module = "prism_q")]
 pub struct PyPauliObservable(pub(crate) PauliObservable, pub(crate) usize);
 
 impl PyPauliObservable {
@@ -672,8 +672,23 @@ impl PyPauliObservable {
 #[pymethods]
 impl PyPauliObservable {
     #[new]
+    #[pyo3(signature = (terms = vec![]))]
     fn new(terms: Vec<(f64, PauliString)>) -> PyPrismResult<Self> {
         Ok(Self(build_observable(&terms)?, widest_term(&terms)))
+    }
+
+    /// Add `coefficient` times `pauli`, merging into an existing term with the
+    /// same string. Returns `self` for chaining.
+    fn add_term<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        coefficient: f64,
+        pauli: PauliString,
+    ) -> PyPrismResult<PyRefMut<'py, Self>> {
+        let width = pauli.text_width();
+        let factors = pauli.terms()?;
+        slf.0.add_term(coefficient, factors)?;
+        slf.1 = slf.1.max(width);
+        Ok(slf)
     }
 
     /// Canonical terms: factors sorted by qubit, identical strings merged,
@@ -702,6 +717,35 @@ impl PyPauliObservable {
         self.0.num_groups()
     }
 
+    fn __len__(&self) -> usize {
+        self.0.num_terms()
+    }
+
+    fn __add__(&self, other: &PyPauliObservable) -> PyPauliObservable {
+        PyPauliObservable(self.0.clone() + other.0.clone(), self.1.max(other.1))
+    }
+
+    fn __sub__(&self, other: &PyPauliObservable) -> PyPauliObservable {
+        PyPauliObservable(self.0.clone() - other.0.clone(), self.1.max(other.1))
+    }
+
+    fn __neg__(&self) -> PyPauliObservable {
+        PyPauliObservable(-self.0.clone(), self.1)
+    }
+
+    fn __mul__(&self, scalar: f64) -> PyPrismResult<PyPauliObservable> {
+        if !scalar.is_finite() {
+            return Err(invalid(format!(
+                "observable scale factor {scalar} is not finite"
+            )));
+        }
+        Ok(PyPauliObservable(self.0.clone() * scalar, self.1))
+    }
+
+    fn __rmul__(&self, scalar: f64) -> PyPrismResult<PyPauliObservable> {
+        self.__mul__(scalar)
+    }
+
     #[staticmethod]
     fn _from_pickle(data: &[u8]) -> PyPrismResult<Self> {
         let (observable, text_width) = codec::decode_observable(data)?;
@@ -709,7 +753,7 @@ impl PyPauliObservable {
     }
 
     fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Reduced<'py>> {
-        let held = slf.get();
+        let held = slf.borrow();
         reduce(slf.as_any(), codec::encode_observable(&held.0, held.1))
     }
 
@@ -1189,6 +1233,16 @@ impl PyExpectationResult {
 
     fn __repr__(&self) -> String {
         format!("ExpectationResult(values={} terms)", self.values.len())
+    }
+}
+
+impl PyExpectationResult {
+    pub(crate) fn from_result(result: prism_q::ExpectationResult) -> Self {
+        Self {
+            values: result.values,
+            std_errors: result.std_errors,
+            metadata: PyRunMetadata::new(result.metadata),
+        }
     }
 }
 

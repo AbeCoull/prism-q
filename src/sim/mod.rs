@@ -69,7 +69,8 @@ pub(crate) use observable::pauli_sandwich;
 pub use observable::{ObservableExpectation, PauliObservable};
 pub(crate) use observable::{
     i_pow, pauli_expectation_from_masks, pauli_expectations_from_masks, pauli_masks,
-    pauli_sandwiches_from_masks, validate_observable,
+    pauli_sandwiches_from_masks, validate_observable, validate_observables,
+    validate_weighted_observable,
 };
 pub use probability::{FactoredBlock, Probabilities, ProbabilitiesIter};
 use shot_routes::*;

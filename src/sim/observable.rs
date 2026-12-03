@@ -640,14 +640,60 @@ mod tests;
 /// it also covers the backends that run past 64 qubits.
 pub(crate) fn validate_observable(observable: &[PauliTerm], num_qubits: usize) -> Result<()> {
     let mut seen = vec![false; num_qubits];
-    for term in observable {
+    validate_observable_with_scratch(observable, num_qubits, &mut seen)
+}
+
+/// Reject out-of-range qubits and duplicate factors across a list of joint
+/// Pauli observables, reusing one scratch buffer across the list.
+pub(crate) fn validate_observables(
+    observables: &[Vec<PauliTerm>],
+    num_qubits: usize,
+) -> Result<()> {
+    if observables.is_empty() {
+        return Ok(());
+    }
+    let mut seen = vec![false; num_qubits];
+    for obs in observables {
+        validate_observable_with_scratch(obs, num_qubits, &mut seen)?;
+    }
+    Ok(())
+}
+
+/// Reject out-of-range qubits and duplicate factors across a weighted Pauli
+/// sum, reusing one scratch buffer across all terms.
+pub(crate) fn validate_weighted_observable(
+    terms: &[(f64, Vec<PauliTerm>)],
+    num_qubits: usize,
+) -> Result<()> {
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let mut seen = vec![false; num_qubits];
+    for (_, obs) in terms {
+        validate_observable_with_scratch(obs, num_qubits, &mut seen)?;
+    }
+    Ok(())
+}
+
+fn validate_observable_with_scratch(
+    observable: &[PauliTerm],
+    num_qubits: usize,
+    seen: &mut [bool],
+) -> Result<()> {
+    for (idx, term) in observable.iter().enumerate() {
         if term.qubit >= num_qubits {
+            for prev in &observable[..idx] {
+                seen[prev.qubit] = false;
+            }
             return Err(PrismError::InvalidQubit {
                 index: term.qubit,
                 register_size: num_qubits,
             });
         }
         if seen[term.qubit] {
+            for prev in &observable[..idx] {
+                seen[prev.qubit] = false;
+            }
             return Err(PrismError::InvalidParameter {
                 message: format!(
                     "joint Pauli observable has duplicate factor on qubit {}",
@@ -656,6 +702,9 @@ pub(crate) fn validate_observable(observable: &[PauliTerm], num_qubits: usize) -
             });
         }
         seen[term.qubit] = true;
+    }
+    for term in observable {
+        seen[term.qubit] = false;
     }
     Ok(())
 }

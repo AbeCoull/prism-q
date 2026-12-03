@@ -172,14 +172,10 @@ impl<SeedState> Simulate<'_, SeedState> {
                 parameters,
             } => {
                 parameters.validate(self.circuit)?;
-                for (_, obs) in hamiltonian.terms() {
-                    validate_observable(obs, self.circuit.num_qubits)?;
-                }
+                validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
             }
             Query::Expectation(observables) => {
-                for obs in observables {
-                    validate_observable(obs, self.circuit.num_qubits)?;
-                }
+                validate_observables(observables, self.circuit.num_qubits)?;
             }
             Query::ExpectationSampled {
                 observables,
@@ -190,14 +186,10 @@ impl<SeedState> Simulate<'_, SeedState> {
                         message: "trajectories must be at least 1".into(),
                     });
                 }
-                for obs in observables {
-                    validate_observable(obs, self.circuit.num_qubits)?;
-                }
+                validate_observables(observables, self.circuit.num_qubits)?;
             }
             Query::Observable(observable) => {
-                for (_, obs) in observable.terms() {
-                    validate_observable(obs, self.circuit.num_qubits)?;
-                }
+                validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
             }
             Query::ReducedDensityMatrix(qubits) => {
                 crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?
@@ -566,7 +558,7 @@ pub(super) fn inspect<S>(
             if matches!(query, Query::Entropy(_)) {
                 return Err(PrismError::BackendUnsupported {
                     backend: "mpo".into(),
-                    operation: "entanglement entropy".into(),
+                    operation: "Schmidt values of a mixed state".into(),
                 });
             }
             model.validate_for(circuit)?;

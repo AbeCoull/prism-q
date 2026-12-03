@@ -426,6 +426,36 @@ impl CircuitBuilder {
         self
     }
 
+    /// Append every instruction of `other` onto this builder.
+    ///
+    /// # Panics
+    /// Panics if `other` uses more qubits or classical bits than this builder,
+    /// or if `other` contains save points while building a guarded region.
+    pub fn compose(&mut self, other: &Circuit) -> &mut Self {
+        assert!(
+            other.num_qubits <= self.circuit.num_qubits,
+            "cannot compose circuit with {} qubits onto builder with {} qubits",
+            other.num_qubits,
+            self.circuit.num_qubits
+        );
+        assert!(
+            other.num_classical_bits <= self.circuit.num_classical_bits,
+            "cannot compose circuit with {} classical bits onto builder with {} classical bits",
+            other.num_classical_bits,
+            self.circuit.num_classical_bits
+        );
+        assert!(
+            !(self.in_guarded && other.save_count() > 0),
+            "save points are not supported inside a guarded region"
+        );
+        super::extend_composed_instructions(
+            &mut self.circuit.instructions,
+            self.circuit.num_qubits,
+            &other.instructions,
+        );
+        self
+    }
+
     fn push_expansion<const N: usize>(&mut self, expansion: [Instruction; N]) -> &mut Self {
         for instruction in &expansion {
             let Instruction::Gate { gate, targets } = instruction else {

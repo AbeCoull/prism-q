@@ -33,6 +33,7 @@ pub(super) fn pauli_path_expectations(
     epsilon: f64,
     max_terms: usize,
 ) -> Result<ExpectationResult> {
+    validate_observables(observables, circuit.num_qubits)?;
     let empty;
     let noise = match noise {
         Some(model) => model,
@@ -129,6 +130,7 @@ pub(super) fn mpo_expectations(
     seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ExpectationResult> {
+    validate_observables(observables, circuit.num_qubits)?;
     let mpo = evolve_mpo(circuit, noise, max_bond_dim, seed, limits)?;
     let values = mpo.pauli_expectations(observables)?;
     Ok(analytic_expectations(values, mpo_metadata(&mpo)))
@@ -674,13 +676,10 @@ pub(super) fn grouped_expectation_statevector(
     limits: &ResolvedLimits,
 ) -> Result<ObservableExpectation> {
     require_unitary_expectation_circuit(kind, circuit)?;
-    let terms = observable.terms();
     // Validate before the 2^n simulation so bad observables fail cheaply. The
     // mask reduction shifts by qubit index, so it follows the `init` that
     // rejects a width no mask can address.
-    for (_, factors) in terms {
-        validate_observable(factors, circuit.num_qubits)?;
-    }
+    validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
 
     let (backend, expected_device, ()) =
         evolved_statevector(kind, circuit, seed, limits, || Ok(()))?;
@@ -715,9 +714,7 @@ pub(super) fn operator_variance_statevector(
     limits: &ResolvedLimits,
 ) -> Result<ObservableVariance> {
     require_unitary_expectation_circuit(kind, circuit)?;
-    for (_, factors) in observable.terms() {
-        validate_observable(factors, circuit.num_qubits)?;
-    }
+    validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
     let (offset, traceless) = observable.split_identity();
     let terms = traceless
         .terms()
@@ -928,9 +925,7 @@ pub(super) fn expectation_values_statevector(
     // Validate before the 2^n simulation so bad observables fail cheaply. The
     // mask reduction shifts by qubit index, so it follows the `init` that
     // rejects a width no mask can address.
-    for obs in observables {
-        validate_observable(obs, circuit.num_qubits)?;
-    }
+    validate_observables(observables, circuit.num_qubits)?;
 
     let (backend, expected_device, masks) =
         evolved_statevector(kind, circuit, seed, limits, || {

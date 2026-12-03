@@ -444,6 +444,56 @@ impl Circuit {
         c
     }
 
+    /// Return a new circuit with `other`'s instructions appended after `self`'s.
+    ///
+    /// # Errors
+    /// Returns [`PrismError::InvalidParameter`](crate::PrismError::InvalidParameter)
+    /// when `other` uses more qubits or classical bits than `self`.
+    pub fn compose(&self, other: &Circuit) -> crate::error::Result<Circuit> {
+        if other.num_qubits > self.num_qubits {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!(
+                    "cannot compose circuit with {} qubits onto circuit with {} qubits",
+                    other.num_qubits, self.num_qubits
+                ),
+            });
+        }
+        if other.num_classical_bits > self.num_classical_bits {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!(
+                    "cannot compose circuit with {} classical bits onto circuit with {} classical bits",
+                    other.num_classical_bits, self.num_classical_bits
+                ),
+            });
+        }
+        let mut combined = self.clone();
+        extend_composed_instructions(
+            &mut combined.instructions,
+            combined.num_qubits,
+            &other.instructions,
+        );
+        Ok(combined)
+    }
+
+    /// Return the unitary adjoint of this circuit (reversed instruction order,
+    /// each gate inverted). Barriers are preserved in reverse order.
+    ///
+    /// # Errors
+    /// Returns [`PrismError::InvalidParameter`](crate::PrismError::InvalidParameter)
+    /// when the circuit contains non-unitary instructions (measurements, resets,
+    /// conditionals, guarded regions, or save points).
+    pub fn inverse(&self) -> crate::error::Result<Circuit> {
+        let mut instructions = Vec::with_capacity(self.instructions.len());
+        for inst in self.instructions.iter().rev() {
+            instructions.push(inverse_instruction(inst)?);
+        }
+        Ok(Circuit {
+            num_qubits: self.num_qubits,
+            num_classical_bits: self.num_classical_bits,
+            instructions,
+        })
+    }
+
     /// Length of [`NoiseModel::after_gate`](crate::sim::noise::NoiseModel::after_gate)
     /// for this circuit: one slot per top-level instruction, then the slots of
     /// guarded bodies.
@@ -863,6 +913,54 @@ impl Circuit {
             }
         });
         depth
+    }
+}
+
+pub(crate) fn extend_composed_instructions(
+    dst: &mut Vec<Instruction>,
+    dst_num_qubits: usize,
+    src: &[Instruction],
+) {
+    dst.reserve(src.len());
+    for inst in src {
+        match inst {
+            Instruction::Save { spec, label, .. } => {
+                dst.push(Instruction::Save {
+                    spec: *spec,
+                    qubits: (0..dst_num_qubits).collect(),
+                    label: label.clone(),
+                });
+            }
+            other => dst.push(other.clone()),
+        }
+    }
+}
+
+/// Adjoint of a single unitary instruction (gates and barriers).
+pub(crate) fn inverse_instruction(instruction: &Instruction) -> crate::error::Result<Instruction> {
+    match instruction {
+        Instruction::Gate { gate, targets } => Ok(Instruction::Gate {
+            gate: gate.inverse(),
+            targets: targets.clone(),
+        }),
+        Instruction::Barrier { qubits } => Ok(Instruction::Barrier {
+            qubits: qubits.clone(),
+        }),
+        Instruction::Measure { .. } => Err(crate::error::PrismError::InvalidParameter {
+            message: "cannot invert a circuit containing measurements".into(),
+        }),
+        Instruction::Reset { .. } => Err(crate::error::PrismError::InvalidParameter {
+            message: "cannot invert a circuit containing resets".into(),
+        }),
+        Instruction::Conditional { .. } => Err(crate::error::PrismError::InvalidParameter {
+            message: "cannot invert a circuit containing classical conditionals".into(),
+        }),
+        Instruction::Region(_) => Err(crate::error::PrismError::InvalidParameter {
+            message: "cannot invert a circuit containing guarded regions".into(),
+        }),
+        Instruction::Save { .. } => Err(crate::error::PrismError::InvalidParameter {
+            message: "cannot invert a circuit containing save points".into(),
+        }),
     }
 }
 

@@ -514,9 +514,10 @@ impl PyNoiseModel {
         Ok(())
     }
 
-    /// Set the same readout error on every classical bit.
-    fn with_readout_error(&mut self, p01: f64, p10: f64) {
-        self.inner.with_readout_error(p01, p10);
+    /// Set the same readout error on every classical bit. Returns `self` for chaining.
+    fn with_readout_error(mut slf: PyRefMut<'_, Self>, p01: f64, p10: f64) -> PyRefMut<'_, Self> {
+        slf.inner.with_readout_error(p01, p10);
+        slf
     }
 
     /// Validate channel probabilities and Kraus operators.

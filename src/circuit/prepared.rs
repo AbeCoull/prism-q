@@ -8,10 +8,11 @@ use super::plan::FusionPlan;
 use crate::error::Result;
 use crate::limits::{Limits, ResolvedLimits};
 use crate::sim::gradient::{self, ExpectationGradient};
+use crate::sim::noise::NoiseModel;
 use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{
-    BackendKind, ObservableExpectation, PauliObservable, PreparedRoute, RunOutcome, Simulate,
-    Unseeded, prepared_route, simulate,
+    BackendKind, CountsResult, ExpectationResult, ObservableExpectation, PauliObservable,
+    PreparedRoute, RunOutcome, ShotsResult, Simulate, Unseeded, prepared_route, simulate,
 };
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -32,6 +33,7 @@ pub struct PreparedCircuit {
     kind: BackendKind,
     /// A request's own limits, when it set them; `None` runs under the process default.
     limits: Option<Limits>,
+    noise: Option<NoiseModel>,
     plan: Option<FusionPlan>,
     route: Option<PreparedRoute>,
     skeleton: Circuit,
@@ -44,13 +46,19 @@ pub struct PreparedCircuit {
 
 impl Clone for PreparedCircuit {
     fn clone(&self) -> Self {
+        let route = self
+            .noise
+            .is_none()
+            .then(|| prepared_route(&self.kind, &self.template, self.limits.as_ref()))
+            .flatten();
         Self {
             template: self.template.clone(),
             params: self.params.clone(),
             kind: self.kind.clone(),
             limits: self.limits,
+            noise: self.noise.clone(),
             plan: self.plan.clone(),
-            route: prepared_route(&self.kind, &self.template, self.limits.as_ref()),
+            route,
             skeleton: self.skeleton.clone(),
             bound: self.bound.clone(),
             fused: self.fused.clone(),
@@ -75,11 +83,23 @@ impl PreparedCircuit {
     /// # Errors
     /// Same conditions as [`new`](Self::new).
     pub fn with_backend(template: Circuit, params: Parameters, kind: BackendKind) -> Result<Self> {
-        Self::with_limits(template, params, kind, None)
+        Self::with_limits_opt(template, params, kind, None)
     }
 
-    /// [`with_backend`](Self::with_backend) under a request's own limits.
-    pub(crate) fn with_limits(
+    /// Settle against an explicit backend under a request's own [`Limits`].
+    ///
+    /// # Errors
+    /// Same conditions as [`new`](Self::new), plus [`Limits`] validation errors.
+    pub fn with_limits(
+        template: Circuit,
+        params: Parameters,
+        kind: BackendKind,
+        limits: Limits,
+    ) -> Result<Self> {
+        Self::with_limits_opt(template, params, kind, Some(limits))
+    }
+
+    pub(crate) fn with_limits_opt(
         template: Circuit,
         params: Parameters,
         kind: BackendKind,
@@ -95,15 +115,29 @@ impl PreparedCircuit {
             fusion_profile(route.as_ref()),
         );
         Ok(Self::assemble(
-            template, params, kind, limits, route, plan, skeleton,
+            template, params, kind, limits, None, route, plan, skeleton,
         ))
     }
 
+    /// Attach a noise model validated against the template circuit.
+    ///
+    /// # Errors
+    /// Returns [`PrismError::InvalidParameter`](crate::PrismError::InvalidParameter)
+    /// when `model` does not match the template's slot count or fails validation.
+    pub fn noise(mut self, model: NoiseModel) -> Result<Self> {
+        model.validate_for(&self.template)?;
+        self.noise = Some(model);
+        self.route = None;
+        Ok(self)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         template: Circuit,
         params: Parameters,
         kind: BackendKind,
         limits: Option<Limits>,
+        noise: Option<NoiseModel>,
         route: Option<PreparedRoute>,
         plan: Option<FusionPlan>,
         skeleton: Circuit,
@@ -115,6 +149,7 @@ impl PreparedCircuit {
             params,
             kind,
             limits,
+            noise,
             plan,
             route,
             skeleton,
@@ -192,6 +227,7 @@ impl PreparedCircuit {
         let Self {
             kind,
             limits,
+            noise,
             route,
             bound,
             fused: fused_circuit,
@@ -200,8 +236,63 @@ impl PreparedCircuit {
         let circuit = if fused { &*fused_circuit } else { &*bound };
         match route {
             Some(route) => route.run(circuit, seed),
-            None => request(circuit, kind, *limits).seed(seed).run(),
+            None => request(circuit, kind, *limits, noise.as_ref())
+                .seed(seed)
+                .run(),
         }
+    }
+
+    /// Bind `values` and collect `num_shots` measurement records, as
+    /// [`Simulate::shots`](crate::sim::Simulate::shots) does.
+    ///
+    /// # Errors
+    /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
+    /// terminal reports.
+    pub fn shots(&mut self, values: &[f64], num_shots: usize, seed: u64) -> Result<ShotsResult> {
+        self.bind(values)?;
+        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
+            .seed(seed)
+            .shots(num_shots)
+    }
+
+    /// Bind `values` and count distinct measurement outcomes across `num_shots`,
+    /// as [`Simulate::sample_counts`](crate::sim::Simulate::sample_counts) does.
+    ///
+    /// # Errors
+    /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
+    /// terminal reports.
+    pub fn sample_counts(
+        &mut self,
+        values: &[f64],
+        num_shots: usize,
+        seed: u64,
+    ) -> Result<CountsResult> {
+        self.bind(values)?;
+        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
+            .seed(seed)
+            .sample_counts(num_shots)
+    }
+
+    /// Bind `values` and estimate Pauli expectation values across `trajectories`
+    /// noise trajectories, as
+    /// [`Simulate::expectation_values_sampled`](crate::sim::Simulate::expectation_values_sampled)
+    /// does.
+    ///
+    /// # Errors
+    /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
+    /// terminal reports.
+    pub fn expectation_values_sampled(
+        &mut self,
+        values: &[f64],
+        observables: &[Vec<PauliTerm>],
+        trajectories: usize,
+        seed: u64,
+    ) -> Result<ExpectationResult> {
+        crate::sim::validate_observables(observables, self.template.num_qubits)?;
+        self.bind(values)?;
+        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
+            .seed(seed)
+            .expectation_values_sampled(observables, trajectories)
     }
 
     /// Bind `values` and compute `⟨ψ|P|ψ⟩` for each joint Pauli observable, as
@@ -229,10 +320,12 @@ impl PreparedCircuit {
         seed: u64,
         require_exact: bool,
     ) -> Result<Vec<f64>> {
+        crate::sim::validate_observables(observables, self.template.num_qubits)?;
         let fused = self.bind_shifted_for_route(values, shift)?;
         let Self {
             kind,
             limits,
+            noise,
             route,
             bound,
             fused: fused_circuit,
@@ -244,7 +337,7 @@ impl PreparedCircuit {
         }) {
             return result;
         }
-        let mut simulation = request(bound, kind, *limits).seed(seed);
+        let mut simulation = request(bound, kind, *limits, noise.as_ref()).seed(seed);
         if require_exact {
             simulation = simulation.require_exact();
         }
@@ -264,10 +357,12 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ObservableExpectation> {
+        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         let fused = self.bind_for_route(values)?;
         let Self {
             kind,
             limits,
+            noise,
             route,
             bound,
             fused: fused_circuit,
@@ -280,7 +375,7 @@ impl PreparedCircuit {
         {
             return result;
         }
-        request(bound, kind, *limits)
+        request(bound, kind, *limits, noise.as_ref())
             .seed(seed)
             .observable_expectation(observable)
     }
@@ -300,6 +395,56 @@ impl PreparedCircuit {
     ) -> Result<Vec<RunOutcome>> {
         self.map_split(bindings, |prepared, values| {
             prepared.run(values.as_ref(), seed)
+        })
+    }
+
+    /// [`shots`](Self::shots) on each binding in order, split as
+    /// [`run_many`](Self::run_many) splits.
+    ///
+    /// # Errors
+    /// The error of the first failing binding in list order.
+    pub fn shots_many<V: AsRef<[f64]> + Sync>(
+        &mut self,
+        bindings: &[V],
+        num_shots: usize,
+        seed: u64,
+    ) -> Result<Vec<ShotsResult>> {
+        self.map_split(bindings, |prepared, values| {
+            prepared.shots(values.as_ref(), num_shots, seed)
+        })
+    }
+
+    /// [`sample_counts`](Self::sample_counts) on each binding in order, split as
+    /// [`run_many`](Self::run_many) splits.
+    ///
+    /// # Errors
+    /// The error of the first failing binding in list order.
+    pub fn sample_counts_many<V: AsRef<[f64]> + Sync>(
+        &mut self,
+        bindings: &[V],
+        num_shots: usize,
+        seed: u64,
+    ) -> Result<Vec<CountsResult>> {
+        self.map_split(bindings, |prepared, values| {
+            prepared.sample_counts(values.as_ref(), num_shots, seed)
+        })
+    }
+
+    /// [`expectation_values_sampled`](Self::expectation_values_sampled) on each
+    /// binding in order, split as [`run_many`](Self::run_many) splits.
+    ///
+    /// # Errors
+    /// The error of the first failing binding in list order.
+    pub fn expectation_values_sampled_many<V: AsRef<[f64]> + Sync>(
+        &mut self,
+        bindings: &[V],
+        observables: &[Vec<PauliTerm>],
+        trajectories: usize,
+        seed: u64,
+    ) -> Result<Vec<ExpectationResult>> {
+        crate::sim::validate_observables(observables, self.template.num_qubits)?;
+        self.map_split(bindings, |prepared, values| {
+            prepared.expectation_values_sampled(values.as_ref(), observables, trajectories, seed)
         })
     }
 
@@ -349,11 +494,13 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ExpectationGradient> {
-        if self.template.save_count() != 0
+        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        if self.noise.is_some()
+            || self.template.save_count() != 0
             || !(self.kind.is_auto() || matches!(self.kind, BackendKind::Statevector))
         {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits)
+            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
                 .seed(seed)
                 .expectation_gradient(observable, &self.params);
         }
@@ -441,9 +588,10 @@ impl PreparedCircuit {
         seed: u64,
         split: bool,
     ) -> Result<ExpectationGradient> {
-        if self.template.save_count() != 0 {
+        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        if self.noise.is_some() || self.template.save_count() != 0 {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits)
+            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
                 .seed(seed)
                 .expectation_gradient_shift(observable, &self.params);
         }
@@ -548,6 +696,7 @@ impl PreparedCircuit {
                 params,
                 kind,
                 limits,
+                noise,
                 plan,
                 skeleton,
                 ..
@@ -567,12 +716,17 @@ impl PreparedCircuit {
                             return claimed;
                         };
                         let worker = worker.get_or_insert_with(|| {
+                            let route = noise
+                                .is_none()
+                                .then(|| prepared_route(kind, template, limits.as_ref()))
+                                .flatten();
                             Self::assemble(
                                 template.clone(),
                                 params.clone(),
                                 kind.clone(),
                                 *limits,
-                                prepared_route(kind, template, limits.as_ref()),
+                                noise.clone(),
+                                route,
                                 plan.clone(),
                                 skeleton.clone(),
                             )
@@ -604,10 +758,14 @@ fn request<'c>(
     circuit: &'c Circuit,
     kind: &BackendKind,
     limits: Option<Limits>,
+    noise: Option<&'c NoiseModel>,
 ) -> Simulate<'c, Unseeded> {
-    let sim = simulate(circuit).backend(kind.clone());
-    match limits {
-        Some(limits) => sim.limits(limits),
-        None => sim,
+    let mut sim = simulate(circuit).backend(kind.clone());
+    if let Some(limits) = limits {
+        sim = sim.limits(limits);
     }
+    if let Some(model) = noise {
+        sim = sim.noise(model);
+    }
+    sim
 }

@@ -200,9 +200,7 @@ impl PreparedRoute {
         observables: &[Vec<PauliTerm>],
         seed: u64,
     ) -> Result<(Vec<f64>, RunMetadata)> {
-        for observable in observables {
-            validate_observable(observable, circuit.num_qubits)?;
-        }
+        validate_observables(observables, circuit.num_qubits)?;
         let backend = self.held_backend(seed);
         execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
         Ok((
@@ -217,9 +215,7 @@ impl PreparedRoute {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ObservableExpectation> {
-        for (_, factors) in observable.terms() {
-            validate_observable(factors, circuit.num_qubits)?;
-        }
+        validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
         let backend = self.held_backend(seed);
         execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
         let statevector = backend

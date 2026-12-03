@@ -77,10 +77,9 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
     /// [`Simulate::reduced_density_matrix`] answer from the exact mixture
     /// instead, which only [`BackendKind::DensityMatrix`] and its device
     /// sibling hold, so they require one of those, as does
-    /// [`Simulate::expectation_gradient_shift`] and, only to decline on it,
-    /// [`Simulate::entanglement_entropy`]: a mixture has no Schmidt
-    /// decomposition. [`Simulate::expectation_gradient`] rejects a noise model
-    /// on every backend.
+    /// [`Simulate::expectation_gradient_shift`].
+    /// [`Simulate::entanglement_entropy`] and [`Simulate::expectation_gradient`]
+    /// reject a noise model on every backend.
     #[inline]
     pub fn noise(mut self, model: &'c noise::NoiseModel) -> Self {
         self.noise_model = Some(model);
@@ -448,6 +447,7 @@ impl<'c> Simulate<'c, Seeded> {
         observables: &[Vec<PauliTerm>],
     ) -> Result<ExpectationResult> {
         self.reject_saves("expectation_values_reported")?;
+        validate_observables(observables, self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         if let Some(noise_model) = self.noise_model {
@@ -568,9 +568,7 @@ impl<'c> Simulate<'c, Seeded> {
                     .into(),
             });
         }
-        for obs in observables {
-            validate_observable(obs, self.circuit.num_qubits)?;
-        }
+        validate_observables(observables, self.circuit.num_qubits)?;
         if self.kind.is_density_matrix() {
             return Err(PrismError::IncompatibleBackend {
                 backend: format!("{:?}", self.kind),
@@ -693,6 +691,7 @@ impl<'c> Simulate<'c, Seeded> {
         &self,
         observable: &PauliObservable,
     ) -> Result<ObservableExpectation> {
+        validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         if let Some(noise_model) = self.noise_model {
@@ -821,6 +820,7 @@ impl<'c> Simulate<'c, Seeded> {
     /// terms over `H`'s `T`; see [`PauliObservable::square`].
     pub fn observable_variance(self, observable: &PauliObservable) -> Result<ObservableVariance> {
         self.reject_saves("observable_variance")?;
+        validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
         let limits = &self.resolved_limits()?;
         if self.noise_model.is_none()
             && self.initial_state.is_none()
@@ -1024,8 +1024,8 @@ impl<'c> Simulate<'c, Seeded> {
     /// An explicitly selected backend that holds neither reports
     /// `BackendUnsupported` naming itself; under [`BackendKind::Auto`] such a
     /// route falls back to the statevector while the circuit fits its cap. A
-    /// noise model declines outright: it sends the run to the density matrix,
-    /// whose mixed state has no Schmidt decomposition.
+    /// noise model declines outright on every backend because a mixed state
+    /// has no Schmidt decomposition.
     pub fn entanglement_entropy(self, subsystem: &[usize]) -> Result<EntropyResult> {
         self.reject_saves("entanglement_entropy")?;
         let seed = self.seed_value();
@@ -1179,6 +1179,7 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("expectation_gradient")?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
+        validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         if self.noise_model.is_some() {
             return Err(PrismError::IncompatibleBackend {
                 backend: format!("{:?}", self.kind),
@@ -1237,6 +1238,7 @@ impl<'c> Simulate<'c, Seeded> {
         params: &crate::circuit::Parameters,
     ) -> Result<gradient::ExpectationGradient> {
         self.reject_saves("expectation_gradient_shift")?;
+        validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
         if let Some(noise_model) = self.noise_model {
             reject_readout_at(self.circuit, noise_model, "expectation_gradient_shift")?;

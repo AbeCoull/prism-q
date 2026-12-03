@@ -53,6 +53,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
+      # Linux wheels build inside a manylinux container as root, so host rust-cache
+      # applies only to native macOS and Windows builds.
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.platform.os != 'linux'
+        with:
+          cache-bin: false
+          key: python-wheel-${{ matrix.platform.os }}-${{ matrix.platform.target }}
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
@@ -68,7 +75,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pytest
           python -m pip install --no-index --find-links dist prism-q
-          pytest bindings/python/tests -q
+          if [[ "${{ github.event_name }}" == "pull_request" && "${{ matrix.platform.os }}" == "linux" && "${{ matrix.platform.target }}" == "aarch64" ]]; then
+            pytest -q bindings/python/tests/test_core.py bindings/python/tests/test_backends.py bindings/python/tests/test_qec.py bindings/python/tests/test_exports.py
+          else
+            pytest bindings/python/tests -q
+          fi
 
       # Compares the hand-written stub with the extension it describes. The
       # allowlist names the shapes a stub cannot state for a PyO3 class; drift in
@@ -88,34 +99,67 @@ jobs:
           path: dist
 
   wheel-compatibility:
-    name: Test wheel (Python ${{ matrix.python }})
+    name: Test ABI3 wheel compatibility
     needs: build
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.11", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
       - uses: actions/download-artifact@v8
         with:
           name: wheels-linux-x86_64
           path: dist
-      - name: Test the ABI3 wheel across Python versions
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Test ABI3 wheel on Python 3.11
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install numpy pytest
-          python -m pip install --no-index --find-links dist prism-q
-          python -m pytest bindings/python/tests -q
+          python -m venv "$RUNNER_TEMP/venv-311"
+          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet --no-index --find-links dist prism-q
+          "$RUNNER_TEMP/venv-311/bin/pytest" bindings/python/tests -q
+      - uses: actions/setup-python@v7
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.13"
+      - name: Test ABI3 wheel on Python 3.13
+        if: github.event_name != 'pull_request'
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-313"
+          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet --no-index --find-links dist prism-q
+          "$RUNNER_TEMP/venv-313/bin/pytest" bindings/python/tests -q
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Test ABI3 wheel on Python 3.14
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-314"
+          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet --no-index --find-links dist prism-q
+          "$RUNNER_TEMP/venv-314/bin/pytest" bindings/python/tests -q
 
   sdist:
     name: sdist
     runs-on: ubuntu-latest
+    outputs:
+      validate: ${{ steps.scope.outputs.validate }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Decide whether sdist build validation is needed
+        id: scope
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "validate=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if grep -Eq '^(Cargo\.(toml|lock)$|src/lib\.rs$|bindings/python/(Cargo\.toml|pyproject\.toml)$|README\.md$|\.github/workflows/python\.yml$)' <<< "$changed"; then
+            echo "validate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "validate=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build sdist
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
@@ -132,6 +176,7 @@ jobs:
   sdist-validation:
     name: Test source distribution
     needs: sdist
+    if: needs.sdist.outputs.validate == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

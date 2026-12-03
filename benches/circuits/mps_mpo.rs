@@ -134,6 +134,38 @@ fn bench_mps_noisy_trajectory(c: &mut Criterion) {
             });
         }
     }
+
+    let hea = with_terminal_measurements(circuits::hardware_efficient_ansatz(20, 10, SEED));
+    for (name, p) in [
+        ("depolarizing_hea_b64_p01", 0.01_f64),
+        ("depolarizing_hea_b64_p05", 0.05_f64),
+    ] {
+        let noise = prism_q::NoiseBuilder::new()
+            .after_gates(
+                prism_q::GateFilter::all().arity(1),
+                prism_q::NoiseChannel::Depolarizing { p },
+            )
+            .after_gates_joint(
+                prism_q::GateFilter::all().arity(2),
+                prism_q::NoiseChannel::TwoQubitDepolarizing { p },
+            )
+            .build(&hea)
+            .unwrap();
+        group.bench_with_input(BenchmarkId::new(name, 20), &hea, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    run_shots_with_noise(
+                        BackendKind::Mps { max_bond_dim: 64 },
+                        circ,
+                        &noise,
+                        8,
+                        SEED,
+                    )
+                    .unwrap(),
+                )
+            });
+        });
+    }
     group.finish();
 }
 

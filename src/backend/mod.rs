@@ -691,6 +691,39 @@ pub(crate) mod sealed {
         fn end_deferred_measurements(&mut self) -> crate::error::Result<()> {
             Ok(())
         }
+
+        /// Concrete MPS handle for trajectory loops that batch single-qubit
+        /// layers and center-local projective jumps.
+        fn as_mps_mut(&mut self) -> Option<&mut crate::backend::mps::MpsBackend> {
+            None
+        }
+
+        /// Unravel a single-qubit Pauli channel with per-axis rates `(px, py, pz)`
+        /// using a backend-specific Kraus decomposition, or return `None` for the
+        /// standard unitary Pauli draw.
+        fn depolarizing_1q_trajectory(
+            &mut self,
+            _qubit: usize,
+            _px: f64,
+            _py: f64,
+            _pz: f64,
+            _rng: &mut rand_chacha::ChaCha8Rng,
+        ) -> Option<crate::error::Result<()>> {
+            None
+        }
+
+        /// Unravel a symmetric two-qubit depolarizing channel of total rate `p`
+        /// using a backend-specific Kraus decomposition, or return `None` for the
+        /// standard unitary 15-Pauli draw.
+        fn depolarizing_2q_trajectory(
+            &mut self,
+            _q0: usize,
+            _q1: usize,
+            _p: f64,
+            _rng: &mut rand_chacha::ChaCha8Rng,
+        ) -> Option<crate::error::Result<()>> {
+            None
+        }
     }
 }
 

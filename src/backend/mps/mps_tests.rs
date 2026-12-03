@@ -4573,3 +4573,186 @@ fn brickwork_at_bond_64_keeps_gauge_through_gram_evd_and_cholesky_qr() {
     );
     assert_eq!(mps.current_max_bond_dim(), 64);
 }
+
+#[test]
+fn projective_depolarizing_1q_collapses_bell_pair_and_maximally_mixes() {
+    let mut bell = MpsBackend::new(42, 16);
+    bell.init(2, 0).unwrap();
+    bell.apply(&Instruction::Gate {
+        gate: Gate::H,
+        targets: crate::circuit::SmallVec::from_slice(&[0]),
+    })
+    .unwrap();
+    bell.apply(&Instruction::Gate {
+        gate: Gate::Cx,
+        targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+    })
+    .unwrap();
+    assert_eq!(bell.current_max_bond_dim(), 2);
+
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(1)],
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+        vec![PauliTerm::x(0), PauliTerm::x(1)],
+    ];
+
+    for target_q in [0usize, 1] {
+        let mut rng = ChaCha8Rng::seed_from_u64(100 + target_q as u64);
+        let samples = 2_000usize;
+        let mut sums = vec![0.0_f64; obs.len()];
+        for i in 0..samples {
+            let mut state = bell.clone();
+            state
+                .apply_depolarizing_projective_1q(target_q, &mut rng)
+                .unwrap();
+            assert_eq!(
+                state.current_max_bond_dim(),
+                1,
+                "projecting qubit {target_q} of a Bell pair must collapse bond dim to 1"
+            );
+            if i < 16 {
+                let center = state.center.expect("bounded MPS preserves center");
+                state.assert_gauge(center);
+                let norm = state.pauli_expectation(&[]).unwrap().re;
+                assert!(
+                    (norm - 1.0).abs() < 1e-12,
+                    "post-projection norm {norm} off unity"
+                );
+            }
+            let vals = state.pauli_expectations(&obs).unwrap();
+            for (acc, v) in sums.iter_mut().zip(vals) {
+                *acc += v;
+            }
+        }
+        let sigma = 1.0 / (samples as f64).sqrt();
+        for (k, &sum) in sums.iter().enumerate() {
+            let mean = sum / samples as f64;
+            assert!(
+                mean.abs() <= 4.0 * sigma,
+                "target_q={target_q} observable {k}: mean {mean:.4} exceeds 4 sigma ({:.4})",
+                4.0 * sigma
+            );
+        }
+    }
+}
+
+#[test]
+fn projective_depolarizing_1q_handles_edge_states_and_truncated_chain() {
+    let mut rng = ChaCha8Rng::seed_from_u64(777);
+
+    // Single-qubit states covering delta > 0, delta < 0, real/complex rho01, and zero off-diagonal.
+    let mut prep_gates: Vec<Vec<Gate>> = vec![
+        vec![],
+        vec![Gate::X],
+        vec![Gate::H],
+        vec![Gate::H, Gate::S],
+        vec![Gate::Ry(2.1), Gate::Rz(0.8)],
+        vec![Gate::Ry(0.6), Gate::Rz(-1.3)],
+    ];
+    for gates in prep_gates.drain(..) {
+        let mut mps = MpsBackend::new(42, 8);
+        mps.init(1, 0).unwrap();
+        for gate in gates {
+            mps.apply(&Instruction::Gate {
+                gate,
+                targets: crate::circuit::SmallVec::from_slice(&[0]),
+            })
+            .unwrap();
+        }
+        mps.apply_depolarizing_projective_1q(0, &mut rng).unwrap();
+        let norm = mps.pauli_expectation(&[]).unwrap().re;
+        assert!((norm - 1.0).abs() < 1e-12, "1q norm {norm}");
+    }
+
+    // Truncated chain with squared norm well below 1.
+    let mut trunc = MpsBackend::new(42, 1);
+    trunc.init(3, 0).unwrap();
+    let mut circuit = Circuit::new(3, 0);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::H, &[1]);
+    circuit.add_gate(Gate::Cx, &[1, 2]);
+    trunc.apply_instructions(&circuit.instructions).unwrap();
+    assert!(trunc.truncation_discarded() > 0.1);
+    trunc.apply_depolarizing_projective_1q(1, &mut rng).unwrap();
+    let norm = trunc.pauli_expectation(&[]).unwrap().re;
+    assert!((norm - 1.0).abs() < 1e-12, "truncated norm {norm}");
+    let center = trunc.center.expect("center stays recorded");
+    trunc.assert_gauge(center);
+}
+
+#[test]
+fn projective_depolarizing_2q_zero_qr_and_unbiased_partial_trace() {
+    // Adjacent pair on an entangled 6q chain with center on the pair: zero extra QR steps.
+    let circuit = crate::circuits::hardware_efficient_ansatz(6, 4, 42);
+    let mut mps = MpsBackend::new(42, 16);
+    mps.init(6, 0).unwrap();
+    mps.apply_instructions(&circuit.instructions).unwrap();
+    mps.establish_center(3);
+    let steps_before = mps.center_steps;
+    let mut rng = ChaCha8Rng::seed_from_u64(99);
+    mps.apply_depolarizing_projective_2q_toward(2, 3, Some(4), &mut rng)
+        .unwrap();
+    assert_eq!(
+        mps.center_steps, steps_before,
+        "adjacent projective 2q jump at the center should take zero QR steps"
+    );
+    let center = mps.center.expect("center stays recorded");
+    mps.assert_gauge(center);
+    let norm = mps.pauli_expectation(&[]).unwrap().re;
+    assert!((norm - 1.0).abs() < 1e-12);
+
+    // Statistical verification: depolarizing (q1, q2) zeroes all observables on
+    // {q1, q2} while preserving exact reduced expectations on {q0, q3}.
+    let c4 = crate::circuits::hardware_efficient_ansatz(4, 3, 17);
+    let mut base = MpsBackend::new(42, 16);
+    base.init(4, 0).unwrap();
+    base.apply_instructions(&c4.instructions).unwrap();
+
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::z(3)],
+        vec![PauliTerm::z(0), PauliTerm::z(3)],
+        vec![PauliTerm::z(1)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+        vec![PauliTerm::x(0), PauliTerm::z(1)],
+    ];
+    let exact_before = base.pauli_expectations(&obs).unwrap();
+    let expected = [
+        exact_before[0],
+        exact_before[1],
+        exact_before[2],
+        exact_before[3],
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+
+    let samples = 2_000usize;
+    let mut sums = vec![0.0_f64; obs.len()];
+    let mut rng = ChaCha8Rng::seed_from_u64(314);
+    for _ in 0..samples {
+        let mut state = base.clone();
+        state
+            .apply_depolarizing_projective_2q(1, 2, &mut rng)
+            .unwrap();
+        let vals = state.pauli_expectations(&obs).unwrap();
+        for (acc, v) in sums.iter_mut().zip(vals) {
+            *acc += v;
+        }
+    }
+    let sigma = 1.0 / (samples as f64).sqrt();
+    for (k, (&sum, &want)) in sums.iter().zip(&expected).enumerate() {
+        let mean = sum / samples as f64;
+        assert!(
+            (mean - want).abs() <= 4.0 * sigma,
+            "observable {k}: mean {mean:.4} vs expected {want:.4}"
+        );
+    }
+}

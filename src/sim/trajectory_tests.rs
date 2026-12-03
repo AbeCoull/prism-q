@@ -2354,3 +2354,86 @@ fn mps_pauli_groups_match_density_matrix_marginals() {
         );
     }
 }
+
+#[test]
+fn mps_projective_depolarizing_cuts_truncation_discard_vs_unitary_pauli() {
+    use crate::backend::mps::MpsBackend;
+    use crate::sim::noise::{GateFilter, NoiseBuilder};
+
+    let n = 12;
+    let depth = 8;
+    let cap = 32;
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, depth, 42);
+    let noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::Depolarizing { p: 0.04 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+        )
+        .build(&circuit)
+        .unwrap();
+    let prepared = PreparedNoise::new(&noise);
+
+    let trajectories = 16usize;
+    let mut proj_discard = 0.0_f64;
+    let mut proj_bond = 0usize;
+    let mut unitary_discard = 0.0_f64;
+    let mut unitary_bond = 0usize;
+
+    for i in 0..trajectories {
+        let shot_seed = crate::sim::mix_seed(42, i);
+
+        let mut proj = MpsBackend::new(shot_seed, cap);
+        proj.init(n, 0).unwrap();
+        let mut rng_p = noise_rng(shot_seed);
+        evolve_noisy(&mut proj, &circuit, &prepared, 0, &[], &mut rng_p).unwrap();
+        proj_discard += proj.truncation_discarded();
+        proj_bond += proj.current_max_bond_dim();
+
+        // Unitary-Pauli baseline on the same circuit, noise model, and bond cap.
+        let mut base = MpsBackend::new(shot_seed, cap);
+        base.init(n, 0).unwrap();
+        let mut rng_u = noise_rng(shot_seed);
+        for (instr, events) in circuit.instructions.iter().zip(prepared.slots_from(0)) {
+            base.apply(instr).unwrap();
+            for event in events {
+                match &event.channel {
+                    PreparedChannel::Pauli(thresholds) => {
+                        if let Some(op) = thresholds.draw(&mut rng_u) {
+                            apply_pauli_op(&mut base, event.qubits[0], op).unwrap();
+                        }
+                    }
+                    PreparedChannel::PauliPair { p, branch_width } => {
+                        if let Some(idx) =
+                            draw_two_qubit_depolarizing(*p, *branch_width, &mut rng_u)
+                        {
+                            let (p0, p1) = TWO_QUBIT_PAULIS[idx];
+                            apply_pauli_op(&mut base, event.qubits[0], p0).unwrap();
+                            apply_pauli_op(&mut base, event.qubits[1], p1).unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        unitary_discard += base.truncation_discarded();
+        unitary_bond += base.current_max_bond_dim();
+    }
+
+    let mean_proj_discard = proj_discard / trajectories as f64;
+    let mean_unitary_discard = unitary_discard / trajectories as f64;
+    let mean_proj_bond = proj_bond as f64 / trajectories as f64;
+    let mean_unitary_bond = unitary_bond as f64 / trajectories as f64;
+
+    assert!(
+        mean_proj_discard * 5.0 < mean_unitary_discard,
+        "expected >=5x discard reduction: projective {mean_proj_discard:.3e} vs unitary {mean_unitary_discard:.3e}"
+    );
+    assert!(
+        mean_proj_bond < mean_unitary_bond,
+        "expected lower realized bond dim: projective {mean_proj_bond:.2} vs unitary {mean_unitary_bond:.2}"
+    );
+}

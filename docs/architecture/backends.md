@@ -1,12 +1,13 @@
 # Backends
 
-PRISM-Q ships ten CPU backends: statevector, stabilizer, factored stabilizer, sparse,
-MPS, product state, tensor network, factored, density matrix and MPO. The statevector,
-stabilizer and density matrix also run on CUDA (with opt-in cuSOLVER SVD offload for MPS),
-and the `distributed` feature adds a statevector sharded across MPI ranks. Four Clifford+T
-engines (stabilizer rank, SPP, SPD and the Pauli path) hold no state and sit beside the
-backends. The [simulation engine](./engine.md) picks a backend unless the caller names one,
-and never picks the density matrix, MPO or distributed backend.
+PRISM-Q ships eleven CPU backends: statevector, stabilizer, factored stabilizer, sparse,
+MPS, product state, tensor network, tensor-network belief propagation (TN-BP), factored,
+density matrix and MPO. The statevector, stabilizer and density matrix also run on CUDA
+(with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
+statevector sharded across MPI ranks. Four Clifford+T engines (stabilizer rank, SPP, SPD
+and the Pauli path) hold no state and sit beside the backends. The
+[simulation engine](./engine.md) picks a backend unless the caller names one, and never
+picks the density matrix, MPO, TN-BP or distributed backend.
 [Choosing a Backend](../getting-started/choosing-a-backend.md) covers the same ground by
 task.
 
@@ -232,6 +233,34 @@ amplitude damping, phase damping, thermal relaxation and custom Kraus channels o
 two qubits run here under explicit dispatch. The two-qubit reduction is the same doubled
 contraction with both qubits' ket and bra legs left open.
 
+## Tensor Network Belief Propagation (TN-BP)
+
+Graph-native tensor network with simple-update SVD truncation and belief-propagation
+message passing, selected explicitly via `BackendKind::TensorNetworkBp { max_bond_dim }`.
+`Auto` never selects it. Each qubit holds a local tensor `[2, d_0, ..., d_{deg-1}]` on
+the interaction graph discovered from two-qubit gates, avoiding 1D SWAP chains on
+heavy-hex and 2D topologies. Total state memory scales as `O(n * 2 * chi^deg)`.
+
+Single-qubit gates absorb into the site tensor without changing belief-propagation
+messages. Two-qubit gates run reduced QR on both endpoints, contract the reduced cores
+through the 4x4 gate, and SVD-truncate back to `max_bond_dim` weighted by incoming
+message square roots when truncation can occur. Messages refresh locally after truncating
+gates and sweep globally at layer boundaries and before readout; forests converge in one
+exact two-pass sweep, and cyclic graphs run damped Gauss-Seidel sweeps.
+
+Expectations read single-qubit and adjacent two-qubit observables from converged local
+environments, with optional 2x2 plaquette 1-loop readout wherever 4-cycles exist, and
+evaluate wider Pauli strings by contracting a BFS Steiner tree against BP boundaries.
+Native Born sampling walks qubits in BFS order with one-hop collapse propagation.
+Full dense statevector and probability contraction is available up to 16 qubits and
+declines past that width with `BackendUnsupported`.
+
+Prefer TN-BP for 25 to 127+ qubit high-girth heavy-hex and sparse-graph approximate
+simulation at moderate depth. Do not use it for exact Clifford circuits (use
+`Stabilizer`), small dense circuits (use `Statevector`), or deep girth-4 2D square grids
+(`d >= 5`) requiring `< 1e-3` error, where length-6 and length-8 loops leave a readout
+floor beyond 2x2 plaquette correction.
+
 ## Factored
 
 Starts with n independent 1-qubit states and merges by tensor product only when a 2q gate
@@ -389,6 +418,7 @@ circuit keeps the factored backend and a Clifford circuit its tableau.
 | MPO | Partial trace over the Pauli basis chain | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |
 | MPS | One environment sweep over the span of the named sites, tracing the rest | One SVD at the cut, or the eigenvalues of the reduced density matrix when the subsystem is not contiguous in chain order | Chain contraction at any width, aligning differing site orders with virtual SWAPs on a clone of the narrower chain |
 | Tensor network | One doubled contraction with the named qubits' ket and bra legs open | Eigenvalues of the smaller side's reduced density matrix | Dense export |
+| TN-BP | Local BP environment (with optional 2x2 plaquette correction) for 1-2 qubits; dense contraction up to 16 qubits | Dense contraction up to 16 qubits; declines past that width | Dense export up to 16 qubits |
 | Stabilizer, factored-stabilizer | Projector onto the generators supported inside the subsystem | Rank of the generators restricted to the cut, less the subsystem size, in units of `ln 2`, with a flat spectrum | Rank of the two tableaux merged, at any width, across host, device, and factored tableaux |
 | Distributed statevector | Rank-local partial trace after relabeling the kept qubits local, summed across ranks; a subsystem wider than the slice reads the gathered state | Eigenvalues of the smaller side's reduced density matrix | Dense export |
 

@@ -53,6 +53,13 @@ impl PyBackendKind {
     fn tensor_network_bounded(tolerance: f64) -> Self {
         Self(BackendKind::TensorNetworkBounded { tolerance })
     }
+    /// Graph-native tensor-network belief propagation with bounded bond
+    /// dimension. Explicit-dispatch only; never selected by `auto()`.
+    #[staticmethod]
+    #[pyo3(signature = (max_bond_dim = 16))]
+    fn tensor_network_bp(max_bond_dim: usize) -> Self {
+        Self(BackendKind::TensorNetworkBp { max_bond_dim })
+    }
     #[staticmethod]
     fn factored() -> Self {
         Self(BackendKind::Factored)

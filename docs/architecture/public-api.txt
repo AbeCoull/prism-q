@@ -521,6 +521,62 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_exp
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_two_qubit_kraus(&self) -> bool
+pub mod prism_q::backend::tn_bp
+pub struct prism_q::backend::tn_bp::TensorNetworkBpBackend
+impl prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bp_iterations(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bp_residual(&self) -> f64
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::max_bond_dim(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::max_plaquette_loop_weight(&self) -> f64
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_edges(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_bp_max_iters(&mut self, usize)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_bp_tolerance(&mut self, f64)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_plaquette_readout(&mut self, bool)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::total_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::backend::BasisSamples
 impl prism_q::backend::BasisSamples
 pub fn prism_q::backend::BasisSamples::bit(&self, usize, usize) -> bool
@@ -993,6 +1049,45 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_exp
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_two_qubit_kraus(&self) -> bool
+impl prism_q::backend::Backend for prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_two_qubit_kraus(&self) -> bool
 pub mod prism_q::circuit
 pub use prism_q::circuit::SmallVec
 pub use prism_q::circuit::smallvec
@@ -2691,6 +2786,8 @@ pub prism_q::sim::BackendKind::StochasticPauli::num_samples: usize
 pub prism_q::sim::BackendKind::TensorNetwork
 pub prism_q::sim::BackendKind::TensorNetworkBounded
 pub prism_q::sim::BackendKind::TensorNetworkBounded::tolerance: f64
+pub prism_q::sim::BackendKind::TensorNetworkBp
+pub prism_q::sim::BackendKind::TensorNetworkBp::max_bond_dim: usize
 impl prism_q::BackendKind
 pub fn prism_q::BackendKind::supports_general_noise(&self) -> bool
 pub fn prism_q::BackendKind::supports_noisy_per_shot(&self) -> bool
@@ -2766,6 +2863,7 @@ pub prism_q::sim::ResolvedBackend::StabilizerRank
 pub prism_q::sim::ResolvedBackend::Statevector
 pub prism_q::sim::ResolvedBackend::StochasticPauli
 pub prism_q::sim::ResolvedBackend::TensorNetwork
+pub prism_q::sim::ResolvedBackend::TensorNetworkBp
 #[non_exhaustive] pub enum prism_q::sim::ResultValue
 pub prism_q::sim::ResultValue::Amplitude(alloc::vec::Vec<(alloc::string::String, num_complex::Complex64)>)
 pub prism_q::sim::ResultValue::DensityMatrix(alloc::vec::Vec<alloc::vec::Vec<num_complex::Complex64>>)
@@ -3027,6 +3125,8 @@ pub prism_q::BackendKind::StochasticPauli::num_samples: usize
 pub prism_q::BackendKind::TensorNetwork
 pub prism_q::BackendKind::TensorNetworkBounded
 pub prism_q::BackendKind::TensorNetworkBounded::tolerance: f64
+pub prism_q::BackendKind::TensorNetworkBp
+pub prism_q::BackendKind::TensorNetworkBp::max_bond_dim: usize
 impl prism_q::BackendKind
 pub fn prism_q::BackendKind::supports_general_noise(&self) -> bool
 pub fn prism_q::BackendKind::supports_noisy_per_shot(&self) -> bool
@@ -3393,6 +3493,7 @@ pub prism_q::ResolvedBackend::StabilizerRank
 pub prism_q::ResolvedBackend::Statevector
 pub prism_q::ResolvedBackend::StochasticPauli
 pub prism_q::ResolvedBackend::TensorNetwork
+pub prism_q::ResolvedBackend::TensorNetworkBp
 #[non_exhaustive] pub enum prism_q::ResourceKind
 pub prism_q::ResourceKind::Amplitudes
 pub prism_q::ResourceKind::DeviceBytes
@@ -4901,6 +5002,61 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_exp
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::supports_two_qubit_kraus(&self) -> bool
+pub struct prism_q::TensorNetworkBpBackend
+impl prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bp_iterations(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bp_residual(&self) -> f64
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::max_bond_dim(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::max_plaquette_loop_weight(&self) -> f64
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_edges(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_bp_max_iters(&mut self, usize)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_bp_tolerance(&mut self, f64)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_plaquette_readout(&mut self, bool)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::total_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::tn_bp::TensorNetworkBpBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::TextOptions
 pub prism_q::TextOptions::fold_width: usize
 pub prism_q::TextOptions::max_moments: core::option::Option<usize>

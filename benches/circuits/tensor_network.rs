@@ -430,6 +430,105 @@ fn bench_tn_sample_capped(c: &mut Criterion) {
     group.finish();
 }
 
+/// Graph-native TN-BP kicked Ising expectations on 21-qubit and 127-qubit heavy-hex
+/// topologies and a 5x5 square grid.
+fn bench_tn_bp_heavy_hex(c: &mut Criterion) {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+
+    fn heavy_hex_edges(hex_rows: usize, hex_cols: usize, cap: usize) -> Vec<(usize, usize)> {
+        let mut coord_to_id: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut corner_edges = Vec::new();
+        let mut get_id = |coord: (usize, usize)| -> usize {
+            let next = coord_to_id.len();
+            *coord_to_id.entry(coord).or_insert(next)
+        };
+        for r in 0..=hex_rows {
+            for c in 0..=(2 * hex_cols + 1) {
+                let u = get_id((r, c));
+                if c < 2 * hex_cols + 1 {
+                    let v = get_id((r, c + 1));
+                    corner_edges.push((u, v));
+                }
+                if r < hex_rows && (r + c) % 2 == 0 {
+                    let v = get_id((r + 1, c));
+                    corner_edges.push((u, v));
+                }
+            }
+        }
+        let mut n = coord_to_id.len();
+        let mut full_edges = Vec::with_capacity(corner_edges.len() * 2);
+        for (u, v) in corner_edges {
+            let mid = n;
+            n += 1;
+            full_edges.push((u, mid));
+            full_edges.push((mid, v));
+        }
+        let mut adj = vec![Vec::new(); n];
+        for &(u, v) in &full_edges {
+            adj[u].push(v);
+            adj[v].push(u);
+        }
+        let mut remap = vec![usize::MAX; n];
+        let mut queue = VecDeque::new();
+        let mut count = 0usize;
+        remap[0] = 0;
+        count += 1;
+        queue.push_back(0);
+        while let Some(u) = queue.pop_front() {
+            for &v in &adj[u] {
+                if remap[v] == usize::MAX && count < cap {
+                    remap[v] = count;
+                    count += 1;
+                    queue.push_back(v);
+                }
+            }
+        }
+        full_edges
+            .into_iter()
+            .filter(|&(u, v)| remap[u] != usize::MAX && remap[v] != usize::MAX)
+            .map(|(u, v)| (remap[u].min(remap[v]), remap[u].max(remap[v])))
+            .collect()
+    }
+
+    fn kicked_ising(n: usize, edges: &[(usize, usize)], depth: usize) -> Circuit {
+        let mut circuit = Circuit::new(n, 0);
+        for _ in 0..depth {
+            for q in 0..n {
+                circuit.add_gate(Gate::Rx(2.0 * FRAC_PI_8), &[q]);
+            }
+            for &(u, v) in edges {
+                circuit.add_gate(Gate::Rzz(-2.0 * FRAC_PI_4), &[u, v]);
+            }
+        }
+        circuit
+    }
+
+    let mut group = c.benchmark_group("tn_bp/heavy_hex");
+    configure_group(&mut group);
+
+    for &(label, rows, cols, n, depth, chi) in &[
+        ("21q_d5_c16", 1usize, 2usize, 21usize, 5usize, 16usize),
+        ("127q_d5_c16", 5, 5, 127, 5, 16),
+    ] {
+        let edges = heavy_hex_edges(rows, cols, n);
+        let circuit = kicked_ising(n, &edges, depth);
+        let observables: Vec<Vec<PauliTerm>> = (0..n).map(|q| vec![PauliTerm::z(q)]).collect();
+        group.bench_with_input(BenchmarkId::from_parameter(label), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetworkBp { max_bond_dim: chi })
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_tn_scaling(c);
     bench_tn_linear_chain(c);
@@ -445,4 +544,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_noisy_chain(c);
     bench_tn_sample_chain(c);
     bench_tn_sample_capped(c);
+    bench_tn_bp_heavy_hex(c);
 }

@@ -84,6 +84,10 @@ const RUST_TO_PYTHON_REPLACEMENTS: &[(&str, &str)] = &[
         "BackendKind::TensorNetworkBounded",
         "BackendKind.tensor_network_bounded()",
     ),
+    (
+        "BackendKind::TensorNetworkBp",
+        "BackendKind.tensor_network_bp()",
+    ),
     ("BackendKind::TensorNetwork", "BackendKind.tensor_network()"),
     ("BackendKind::Sparse", "BackendKind.sparse()"),
     ("BackendKind::Mps", "BackendKind.mps()"),

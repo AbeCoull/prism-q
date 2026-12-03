@@ -84,12 +84,18 @@ use super::{MIN_PAR_ELEMS, SendPtr};
 /// Width from which `init` zeroes the state with the thread pool, which spreads the first
 /// touch of every page of a fresh buffer: 157 ms to 63 ms at 26 qubits. At 16 qubits
 /// waking the pool cost more than the fill and read +6% on a loop of fresh runs.
-#[cfg(feature = "parallel")]
+/// Under miri the floor and chunk drop so `tests/determinism.rs` exercises the parallel
+/// zeroing path at its reduced widths.
+#[cfg(all(feature = "parallel", not(miri)))]
 const PARALLEL_INIT_QUBITS: usize = 20;
+#[cfg(all(feature = "parallel", miri))]
+const PARALLEL_INIT_QUBITS: usize = 6;
 
 /// Amplitudes one pool task zeroes on `init`, 1 MiB.
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", not(miri)))]
 const INIT_ZERO_CHUNK: usize = 1 << 16;
+#[cfg(all(feature = "parallel", miri))]
+const INIT_ZERO_CHUNK: usize = 16;
 
 /// `pending_norm` past which a no-jump damping branch folds it into the amplitudes.
 /// Each branch shrinks the `|1>` half and grows the deferred norm, so a long

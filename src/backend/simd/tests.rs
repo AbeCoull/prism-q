@@ -1104,7 +1104,7 @@ fn target_feature_kernel_count_is_pinned() {
     let needle = concat!("target_feature", "(enable");
     let root = env!("CARGO_MANIFEST_DIR");
     // Per-file expected counts; the breakdown makes a drift easy to localise.
-    let expected: [(&str, usize); 17] = [
+    let expected: [(&str, usize); 21] = [
         ("src/backend/simd/mod.rs", 3),
         ("src/backend/simd/gate1q.rs", 18),
         ("src/backend/simd/gate2q.rs", 8),
@@ -1116,7 +1116,11 @@ fn target_feature_kernel_count_is_pinned() {
         ("src/backend/statevector/kernels/mod.rs", 2),
         ("src/backend/statevector/kernels/batch_tables/mod.rs", 4),
         ("src/backend/statevector/kernels/pauli_rot.rs", 4),
-        ("src/backend/statevector/kernels/qft/mod.rs", 27),
+        ("src/backend/statevector/kernels/qft/mod.rs", 0),
+        ("src/backend/statevector/kernels/qft/bit_reverse.rs", 0),
+        ("src/backend/statevector/kernels/qft/gather.rs", 6),
+        ("src/backend/statevector/kernels/qft/radix2.rs", 8),
+        ("src/backend/statevector/kernels/qft/radix4.rs", 13),
         ("src/backend/statevector/kernels/tiling.rs", 0),
         ("src/sim/compiled/accumulator.rs", 2),
         ("src/sim/compiled/bts.rs", 4),

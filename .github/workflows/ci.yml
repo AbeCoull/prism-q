@@ -50,8 +50,94 @@ env:
   REGRESSION_THRESHOLD: ${{ vars.REGRESSION_THRESHOLD || '5.0' }}
 
 jobs:
+  # Classifies pull request diffs so heavy specialized lanes run only when touched
+  # files can reach them. Pushes to main and manual dispatches set every flag to true.
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      backend_or_sim: ${{ steps.filter.outputs.backend_or_sim }}
+      kani: ${{ steps.filter.outputs.kani }}
+      distributed: ${{ steps.filter.outputs.distributed }}
+      gpu: ${{ steps.filter.outputs.gpu }}
+      pulse: ${{ steps.filter.outputs.pulse }}
+      public_api: ${{ steps.filter.outputs.public_api }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Determine affected lanes
+        id: filter
+        run: |
+          all_true() {
+            for k in rust backend_or_sim kani distributed gpu pulse public_api; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            all_true
+            exit 0
+          fi
+
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          echo "Changed files:"
+          echo "$changed"
+
+          if grep -Eq '^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|build\.rs$|\.github/workflows/ci\.yml$|\.github/actions/)' <<< "$changed"; then
+            all_true
+            exit 0
+          fi
+
+          emit() {
+            local key="$1" pattern="$2"
+            if grep -Eq "$pattern" <<< "$changed"; then
+              echo "$key=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$key=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+
+          emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
+          emit backend_or_sim '(^src/(backend|sim|gates|circuit|distributed|gpu|lib\.rs)|^tests/(determinism|backend_equivalence)\.rs$)'
+          emit kani '(^src/(backend|sim/compiled|gpu|gates)/)'
+          emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)\.rs$|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$)'
+          emit gpu '(^src/(gpu|gates|qec)/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
+          emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$))'
+          emit public_api '(^src/|^docs/architecture/public-api\.txt$)'
+
+  # Fast policy, script, manifest, and license checks bundled on one runner.
+  lint-and-meta:
+    name: Lint, Scripts & Licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - name: Verify release bump level and breaking title checks
+        run: |
+          bash scripts/release_bump_level_test.sh
+          bash scripts/compat_breaking_title_test.sh
+      - name: Verify benchmark gate and local pre-PR planner scripts
+        run: |
+          bash scripts/bench_ci_test.sh
+          bash scripts/bench_queue_test.sh
+          bash scripts/bench_interleave_test.sh
+          bash scripts/bench_batch_test.sh
+          bash scripts/pre_pr_plan_test.sh
+      - name: Correctness tooling tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      # A new public Rust item needs a decision in bindings/python/parity.toml. The
+      # wheel jobs run this too, but only after a full extension build.
+      - name: Python parity manifest
+        run: pipx run pytest -q bindings/python/tests/test_parity.py -k "not resolves"
+
   check:
     name: Lint & Test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -62,14 +148,6 @@ jobs:
 
       - name: Formatting
         run: cargo fmt --all -- --check
-
-      - name: Correctness tooling tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-
-      # A new public Rust item needs a decision in bindings/python/parity.toml. The
-      # wheel jobs run this too, but only after a full extension build.
-      - name: Python parity manifest
-        run: pipx run pytest -q bindings/python/tests/test_parity.py -k "not resolves"
 
       - name: Clippy
         run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
@@ -96,6 +174,8 @@ jobs:
 
   check-release-profile:
     name: Test (release profile)
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -105,12 +185,19 @@ jobs:
           nextest: true
 
       # `[profile.test]` keeps debug assertions on, so a wrong answer that only a
-      # `debug_assert!` notices never reaches a test. This lane runs the unit
-      # tests and the integration and equivalence binaries with assertions off.
+      # `debug_assert!` notices never reaches a test. On pull requests this lane runs
+      # unit tests, equivalence, determinism, and the numerical/kernel integration
+      # suites; pushes to main run the full integration binary.
       - name: Tests with debug assertions off
-        run: >-
-          cargo nextest run --cargo-profile ci-release --features "$CI_FEATURES"
-          --lib --test integration --test backend_equivalence
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            cargo nextest run --cargo-profile ci-release --features "$CI_FEATURES" \
+              --lib --test backend_equivalence --test determinism --test integration \
+              -E 'not binary(integration) | test(/^(backend_matrix|measurement_matrix|conformance_matrix|golden_small_circuits|fusion_correctness|density_matrix_correctness|mps_correctness|stabilizer_correctness|sparse_correctness|factored_correctness|tensornetwork_correctness|trajectory_correctness|qec_e2e_d3|qec_t_correctness|differential_wide|sampling_contract)::/)'
+          else
+            cargo nextest run --cargo-profile ci-release --features "$CI_FEATURES" \
+              --lib --test integration --test backend_equivalence
+          fi
 
   # Routes behind a size or count crossover (the tensor expectation route, the
   # Clifford register, the factored stabilizer split, the wide frame sampler, the
@@ -120,6 +207,8 @@ jobs:
   # constants only.
   check-lowered-thresholds:
     name: Test (lowered route thresholds)
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: --cfg prism_lowered_thresholds
@@ -146,6 +235,8 @@ jobs:
   # cached knob the same whichever runs first in the shared process.
   avx512-sde:
     name: AVX-512 kernels (SDE)
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     env:
       SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
@@ -185,6 +276,8 @@ jobs:
 
   check-no-default-features:
     name: Lint & Test (no default features)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -197,7 +290,14 @@ jobs:
         run: cargo clippy --all-targets --no-default-features -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --no-default-features
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            cargo nextest run --no-default-features \
+              --lib --test backend_equivalence --test determinism --test integration \
+              -E 'not binary(integration) | test(/^(backend_matrix|measurement_matrix|mps_correctness|qec_e2e_d3|qec_noisy_validation|sampling_contract|stabilizer_correctness|trajectory_correctness)::/)'
+          else
+            cargo nextest run --no-default-features
+          fi
 
       - name: Doc tests
         run: cargo test --doc --no-default-features
@@ -213,6 +313,8 @@ jobs:
   # needed. nextest is required: one test sets a process-wide environment variable.
   check-distributed:
     name: Lint & Test (distributed)
+    needs: changes
+    if: needs.changes.outputs.distributed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -225,15 +327,20 @@ jobs:
         run: cargo clippy --all-targets --features "$CI_DIST_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --features "$CI_DIST_FEATURES"
+        run: cargo nextest run --features "$CI_DIST_FEATURES" -E 'test(distributed)'
 
   # The pulse module sits behind a feature outside CI_DOC_FEATURES, so no other job
   # builds it.
   check-pulse:
     name: Lint & Test (unstable-pulse)
+    needs: changes
+    if: needs.changes.outputs.pulse == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
@@ -242,8 +349,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --features "parallel unstable-pulse" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
+      - name: Clippy Python bindings (unstable-pulse)
+        run: cargo clippy -p prism-q-py --all-targets --features unstable-pulse -- -D warnings -D clippy::undocumented_unsafe_blocks
+
       - name: Tests
         run: cargo nextest run --features "parallel unstable-pulse" --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
+
+      - name: Python pulse tests
+        run: |
+          python -m venv "$RUNNER_TEMP/pulse-venv"
+          "$RUNNER_TEMP/pulse-venv/bin/pip" install --quiet numpy pytest
+          PYO3_PYTHON="$RUNNER_TEMP/pulse-venv/bin/python" cargo build -p prism-q-py --features unstable-pulse
+          mkdir -p "$RUNNER_TEMP/pulse-pkg"
+          cp -r bindings/python/python/prism_q "$RUNNER_TEMP/pulse-pkg/prism_q"
+          cp target/debug/lib_prism_q.so "$RUNNER_TEMP/pulse-pkg/prism_q/_prism_q.so"
+          PYTHONPATH="$RUNNER_TEMP/pulse-pkg" "$RUNNER_TEMP/pulse-venv/bin/pytest" -q bindings/python/tests/test_pulse.py
 
       - name: Docs
         run: cargo doc --no-deps --features "$CI_DOC_FEATURES unstable-pulse"
@@ -257,6 +377,8 @@ jobs:
   # failure, and each launch asserts the world size it asked for.
   mpi-linux:
     name: MPI acceptance (Linux, Open MPI)
+    needs: changes
+    if: needs.changes.outputs.distributed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -305,6 +427,8 @@ jobs:
   # Interpreting the full suite is not viable, hence the single-target scope.
   miri:
     name: Miri
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -349,6 +473,8 @@ jobs:
   # arithmetic and lane accesses.
   miri-avx2:
     name: Miri (AVX2)
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -390,6 +516,8 @@ jobs:
   # `scripts/kani.sh` runs these legs locally under WSL2 or a container.
   kani:
     name: Kani (${{ matrix.group.name }})
+    needs: changes
+    if: needs.changes.outputs.kani == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -407,7 +535,17 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: 'false'
+      - name: Cache Kani toolchain
+        id: kani-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani-driver
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}
       - name: Install Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
         run: |
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
@@ -431,6 +569,8 @@ jobs:
   # statevector leg checks one radix-4 butterfly for memory safety alone.
   kani-neon:
     name: Kani NEON (${{ matrix.group.name }})
+    needs: changes
+    if: needs.changes.outputs.kani == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     strategy:
@@ -446,7 +586,17 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: 'false'
+      - name: Cache Kani toolchain
+        id: kani-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani-driver
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}
       - name: Install Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
         run: |
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
@@ -467,6 +617,8 @@ jobs:
   # 16q/20q on top of the determinism target's kernel sweep.
   tsan:
     name: ThreadSanitizer
+    needs: changes
+    if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -503,6 +655,8 @@ jobs:
   # stays out because mpi-sys needs a system MPI to build.
   msrv:
     name: MSRV floor
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -D warnings
@@ -536,37 +690,6 @@ jobs:
       - name: Check (unstable-pulse)
         run: cargo +"$CI_MSRV" check --features "parallel unstable-pulse"
 
-  # The release workflow publishes to crates.io with --no-confirm --execute and no
-  # manual gate, so the version arithmetic in front of it is verified here rather
-  # than at dispatch time. Seconds of runtime against a version number that can
-  # be yanked but never unpublished.
-  release-bump-level:
-    name: Release bump level
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify the conventional-commit mapping and the pre-1.0 clamp
-        run: bash scripts/release_bump_level_test.sh
-      - name: Verify the breaking title check for compatibility entries
-        run: bash scripts/compat_breaking_title_test.sh
-
-  bench-gate-confirmation:
-    name: Bench gate confirmation
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify that only a valid second run clears a FAIL
-        run: bash scripts/bench_ci_test.sh
-      - name: Verify queue retries, build-only, and the build lock wait
-        run: bash scripts/bench_queue_test.sh
-      - name: Verify the interleaved runner's statistics and variant order
-        run: bash scripts/bench_interleave_test.sh
-      - name: Verify the combined tree and queue a batch writes
-        run: bash scripts/bench_batch_test.sh
-      # Reads no toolchain, so this job needs no Rust setup.
-      - name: Verify which checks the local gate plans for a diff
-        run: bash scripts/pre_pr_plan_test.sh
-
   # Compares the public API against the last release, at the release type the
   # conventional commits since it imply before the pre-1.0 clamp, with the PR
   # title standing in for the squash subject it becomes. A break therefore passes
@@ -578,6 +701,8 @@ jobs:
   # with nothing here to change. The feature set is the documented surface.
   semver:
     name: Semver checks
+    needs: changes
+    if: needs.changes.outputs.public_api == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -873,6 +998,8 @@ jobs:
   # host does not compile.
   test-linux-arm:
     name: Test Linux ARM64
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
@@ -895,6 +1022,8 @@ jobs:
   # scripts/test-gpu.ps1 runs them on a host with a device.
   gpu-check:
     name: GPU compile-check (no device)
+    needs: changes
+    if: needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -925,6 +1054,8 @@ jobs:
 
   test-macos-arm:
     name: Test macOS ARM64
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -934,8 +1065,17 @@ jobs:
           nextest: true
       - name: Clippy
         run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+      # `test-linux-arm` already runs the full NEON suite on pull requests. Here pull
+      # requests check OS glue, memory probes, and core equivalence; pushes to main
+      # run the full suite.
       - name: Tests
-        run: cargo nextest run --features "$CI_FEATURES"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            cargo nextest run --features "$CI_FEATURES" \
+              --lib --test backend_equivalence --test limits --test thread_pool
+          else
+            cargo nextest run --features "$CI_FEATURES"
+          fi
       - name: Doc tests
         run: cargo test --doc --features "$CI_FEATURES"
 
@@ -944,6 +1084,8 @@ jobs:
   # which does not expand `$CI_FEATURES`.
   test-windows:
     name: Test Windows x64
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -957,7 +1099,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
       - name: Tests
-        run: cargo nextest run --features "$CI_FEATURES"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            cargo nextest run --features "$CI_FEATURES" \
+              --lib --test backend_equivalence --test determinism --test limits --test thread_pool
+          else
+            cargo nextest run --features "$CI_FEATURES"
+          fi
       - name: Doc tests
         run: cargo test --doc --features "$CI_FEATURES"
       - name: Debug examples on the main thread
@@ -966,19 +1114,12 @@ jobs:
             cargo run --features "$CI_FEATURES" --example "$example"
           done
 
-  security:
-    name: Security & Licenses
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-
   # Same surface as the docs build: rustdoc never links, so gpu and distributed build on
   # a bare runner.
   public-api:
     name: Public API snapshot
+    needs: changes
+    if: needs.changes.outputs.public_api == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -988,7 +1129,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache cargo-public-api
+        id: public-api-tool
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-public-api
+          key: cargo-public-api-${{ runner.os }}-${{ runner.arch }}-${{ env.API_TOOL_VERSION }}
       - name: Install cargo-public-api
+        if: steps.public-api-tool.outputs.cache-hit != 'true'
         run: cargo install cargo-public-api --locked --version "$API_TOOL_VERSION"
       - name: Compare against docs/architecture/public-api.txt
         run: |
@@ -1059,11 +1207,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y valgrind
 
       # The runner must match the crate version pinned in Cargo.toml exactly.
-      - name: Install the iai-callgrind runner
+      - name: Read iai-callgrind pin
+        id: iai-pin
         if: steps.base.outputs.run == 'true'
-        run: |
-          version="$(sed -n 's/^iai-callgrind = "=\(.*\)"$/\1/p' Cargo.toml)"
-          cargo install --locked iai-callgrind-runner --version "$version"
+        run: echo "version=$(sed -n 's/^iai-callgrind = "=\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache iai-callgrind-runner
+        id: iai-runner-cache
+        if: steps.base.outputs.run == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/iai-callgrind-runner
+          key: iai-callgrind-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.iai-pin.outputs.version }}
+
+      - name: Install the iai-callgrind runner
+        if: steps.base.outputs.run == 'true' && steps.iai-runner-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked iai-callgrind-runner --version "${{ steps.iai-pin.outputs.version }}"
 
       # Its own target directory. Cargo keys the crate artifact on the path relative
       # to the workspace root, so in a shared one the head build reads the base
@@ -1126,6 +1285,8 @@ jobs:
     name: CI result
     if: always()
     needs:
+      - changes
+      - lint-and-meta
       - check
       - check-release-profile
       - check-lowered-thresholds
@@ -1140,15 +1301,12 @@ jobs:
       - kani-neon
       - tsan
       - msrv
-      - release-bump-level
-      - bench-gate-confirmation
       - semver
       - coverage
       - test-linux-arm
       - gpu-check
       - test-macos-arm
       - test-windows
-      - security
       - public-api
       - instruction-counts
     runs-on: ubuntu-latest

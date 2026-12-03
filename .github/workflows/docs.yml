@@ -29,7 +29,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@0.4.52
+      - name: Cache mdBook preprocessors
+        id: mdbook-preprocessors
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/mdbook-admonish
+            ~/.cargo/bin/mdbook-mermaid
+            ~/.cargo/bin/mdbook-katex
+          key: mdbook-preprocessors-${{ runner.os }}-${{ runner.arch }}-1.20.0-0.14.0-0.9.4
       - name: Install mdBook preprocessors
+        if: steps.mdbook-preprocessors.outputs.cache-hit != 'true'
         run: cargo install --locked mdbook-admonish@1.20.0 mdbook-mermaid@0.14.0 mdbook-katex@0.9.4
       - name: Build book
         run: mdbook build docs

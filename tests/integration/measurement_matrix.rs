@@ -7,6 +7,7 @@ use common::circuits::{
     BackendKind, measurement_cases, pauli_measurement_cases, random_measurement_cases,
 };
 use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, TN_EPS};
+use prism_q::backend::camps::CampsBackend;
 use prism_q::backend::factored::FactoredBackend;
 use prism_q::backend::mps::MpsBackend;
 use prism_q::backend::product::ProductStateBackend;
@@ -95,6 +96,12 @@ entangling_measurement_tests!(
     SPARSE_EPS
 );
 entangling_measurement_tests!(mps, BackendKind::Mps, || MpsBackend::new(SEED, 64), MPS_EPS);
+entangling_measurement_tests!(
+    camps,
+    BackendKind::Camps,
+    || CampsBackend::new(SEED, 64),
+    MPS_EPS
+);
 entangling_measurement_tests!(
     tensor_network,
     BackendKind::TensorNetwork,

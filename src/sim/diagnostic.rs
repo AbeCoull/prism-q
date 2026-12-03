@@ -44,6 +44,7 @@ pub(super) fn plan_answers(plan: &BackendPlan, diagnostic: Diagnostic) -> bool {
                     | BackendPlan::Factored
                     | BackendPlan::Mps { .. }
                     | BackendPlan::Mpo { .. }
+                    | BackendPlan::Camps { .. }
                     | BackendPlan::TensorNetwork { .. }
                     | BackendPlan::TensorNetworkBp { .. }
                     | BackendPlan::ProductState
@@ -63,6 +64,7 @@ pub(super) fn plan_answers(plan: &BackendPlan, diagnostic: Diagnostic) -> bool {
                     | BackendPlan::Sparse
                     | BackendPlan::Factored
                     | BackendPlan::Mps { .. }
+                    | BackendPlan::Camps { .. }
                     | BackendPlan::TensorNetwork { .. }
                     | BackendPlan::TensorNetworkBp { .. }
                     | BackendPlan::ProductState

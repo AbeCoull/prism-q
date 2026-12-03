@@ -276,6 +276,7 @@ exclude = [
 # BackendKind
 "BackendKind::Auto" = "BackendKind.auto"
 "BackendKind::AutoGpu" = "BackendKind.auto_gpu"
+"BackendKind::Camps" = "BackendKind.camps"
 "BackendKind::DensityMatrix" = "BackendKind.density_matrix"
 "BackendKind::DensityMatrixGpu" = "BackendKind.density_matrix_gpu"
 "BackendKind::DeterministicPauli" = "BackendKind.deterministic_pauli"

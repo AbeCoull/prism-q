@@ -9,6 +9,7 @@ use common::circuits::{
 use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, TN_EPS};
 use num_complex::Complex64;
 use prism_q::backend::Backend;
+use prism_q::backend::camps::CampsBackend;
 use prism_q::backend::factored::FactoredBackend;
 use prism_q::backend::factored_stabilizer::FactoredStabilizerBackend;
 use prism_q::backend::mps::MpsBackend;
@@ -71,6 +72,12 @@ exact_backend!(
     SPARSE_EPS
 );
 exact_backend!(mps, BackendKind::Mps, || MpsBackend::new(SEED, 64), MPS_EPS);
+exact_backend!(
+    camps,
+    BackendKind::Camps,
+    || CampsBackend::new(SEED, 64),
+    MPS_EPS
+);
 exact_backend!(
     tensor_network,
     BackendKind::TensorNetwork,
@@ -224,6 +231,7 @@ fn terminal_kind(backend: BackendKind) -> Kind {
     match backend {
         BackendKind::Sparse => Kind::Sparse,
         BackendKind::Mps => Kind::Mps { max_bond_dim: 64 },
+        BackendKind::Camps => Kind::Camps { max_bond_dim: 64 },
         BackendKind::TensorNetwork => Kind::TensorNetwork,
         BackendKind::Factored => Kind::Factored,
         BackendKind::Stabilizer => Kind::Stabilizer,
@@ -234,7 +242,7 @@ fn terminal_kind(backend: BackendKind) -> Kind {
 fn terminal_eps(backend: BackendKind) -> f64 {
     match backend {
         BackendKind::Sparse => SPARSE_EPS,
-        BackendKind::Mps => MPS_EPS,
+        BackendKind::Mps | BackendKind::Camps => MPS_EPS,
         BackendKind::TensorNetwork => TN_EPS,
         BackendKind::Factored => FACTORED_EPS,
         BackendKind::Stabilizer => STAB_EPS,
@@ -268,6 +276,7 @@ fn matrix_overlap_agrees_with_the_statevector() {
         for backend in [
             BackendKind::Sparse,
             BackendKind::Mps,
+            BackendKind::Camps,
             BackendKind::TensorNetwork,
             BackendKind::Factored,
             BackendKind::Stabilizer,

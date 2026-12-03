@@ -1,13 +1,13 @@
 # Backends
 
-PRISM-Q ships eleven CPU backends: statevector, stabilizer, factored stabilizer, sparse,
-MPS, product state, tensor network, tensor-network belief propagation (TN-BP), factored,
-density matrix and MPO. The statevector, stabilizer and density matrix also run on CUDA
-(with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
+PRISM-Q ships twelve CPU backends: statevector, stabilizer, factored stabilizer, sparse,
+MPS, CAMPS, product state, tensor network, tensor-network belief propagation (TN-BP),
+factored, density matrix and MPO. The statevector, stabilizer and density matrix also run
+on CUDA (with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
 statevector sharded across MPI ranks. Four Clifford+T engines (stabilizer rank, SPP, SPD
 and the Pauli path) hold no state and sit beside the backends. The
 [simulation engine](./engine.md) picks a backend unless the caller names one, and never
-picks the density matrix, MPO, TN-BP or distributed backend.
+picks CAMPS, the density matrix, MPO, TN-BP or the distributed backend.
 [Choosing a Backend](../getting-started/choosing-a-backend.md) covers the same ground by
 task.
 
@@ -195,6 +195,30 @@ the same once any bond reaches 128. Below that, a threshold cut runs ungauged an
 drops under four machine epsilons of the largest value as rounding; one that would drop a
 larger value is thrown away and made again in gauge. Once a center is recorded, every
 later two-qubit gate keeps it.
+
+## CAMPS (Clifford-Augmented MPS)
+
+Pure-state representation `|psi> = C |phi>`, selected explicitly via
+`BackendKind::Camps { max_bond_dim }`. A packed inverse Pauli tableau tracks the Clifford
+frame `C` in O(n^2 / 64) words, while an `MpsBackend` holds the magic core `|phi>` capped
+at `max_bond_dim` in O(n * chi^2) complex elements.
+
+Clifford gates update `C` directly in O(n) word operations with zero entanglement growth
+on `|phi>`. Non-Clifford Pauli rotations conjugate through `C` to `exp(-i theta/2 P)` on
+`|phi>`. When a free `|0>` qubit sits on an X or Y site of `P`, Optimization-Free
+Disentangling (OFD) absorbs the entangling cascade back into `C` with no two-qubit MPS
+work. Otherwise, an exact bond-2 MPO applies the rotation and 20-coset local-Clifford
+2-Renyi purity sweeps disentangle the affected bonds before and after SVD compression. The
+20 right cosets of `(Cl_1 x Cl_1) \ Cl_2` (1 identity, 1 SWAP, 9 CZ class, 9 iSWAP class)
+screen each bond through a pre-contracted `T[p, q, r, s]` tensor in 20 short dot products.
+Single-qubit unitaries decompose via ZYZ, controlled unitaries via Barenco ABC, and dense
+multi-qubit gates or Kraus operators localize their target qubits in `C`.
+
+Prefer CAMPS for Clifford-heavy and moderate-magic circuits (roughly `t <= n + 10`
+non-Clifford rotations on 20 to 100 qubits, such as brickwork Clifford+T and fault-tolerant
+gadgets) where plain MPS saturates its bond dimension. Avoid CAMPS on dense rotation
+circuits (Trotterized Hamiltonians, hardware-efficient ansatze, Kicked Ising) where every
+layer breaks Clifford structure and plain MPS is faster.
 
 ## Product State
 
@@ -421,6 +445,7 @@ circuit keeps the factored backend and a Clifford circuit its tableau.
 | Density matrix | Partial trace of the mixture | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |
 | MPO | Partial trace over the Pauli basis chain | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |
 | MPS | One environment sweep over the span of the named sites, tracing the rest | One SVD at the cut, or the eigenvalues of the reduced density matrix when the subsystem is not contiguous in chain order | Chain contraction at any width, aligning differing site orders with virtual SWAPs on a clone of the narrower chain |
+| CAMPS | Batched Pauli tomography over the Clifford frame for up to 4 qubits; dense export past that | Dense SVD within the export cap, or eigenvalues of the Pauli-tomography reduced density matrix when the smaller side is at most 4 qubits | Dense export |
 | Tensor network | One doubled contraction with the named qubits' ket and bra legs open | Eigenvalues of the smaller side's reduced density matrix | Dense export |
 | TN-BP | Local BP environment (with optional 2x2 plaquette correction) for 1-2 qubits; dense contraction up to 16 qubits | Dense contraction up to 16 qubits; declines past that width | Dense export up to 16 qubits |
 | Stabilizer, factored-stabilizer | Projector onto the generators supported inside the subsystem | Rank of the generators restricted to the cut, less the subsystem size, in units of `ln 2`, with a flat spectrum | Rank of the two tableaux merged, at any width, across host, device, and factored tableaux |

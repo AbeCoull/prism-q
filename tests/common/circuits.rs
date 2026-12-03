@@ -9,6 +9,7 @@ use super::SEED;
 pub enum BackendKind {
     Sparse,
     Mps,
+    Camps,
     TensorNetwork,
     Factored,
     Stabilizer,
@@ -20,6 +21,7 @@ impl BackendKind {
         match self {
             Self::Sparse => "sparse",
             Self::Mps => "mps",
+            Self::Camps => "camps",
             Self::TensorNetwork => "tensor_network",
             Self::Factored => "factored",
             Self::Stabilizer => "stabilizer",
@@ -101,6 +103,7 @@ impl CircuitCase {
             BackendKind::Sparse
             | BackendKind::Factored
             | BackendKind::Mps
+            | BackendKind::Camps
             | BackendKind::TensorNetwork => supported,
             BackendKind::Stabilizer if !self.capabilities.requires_non_clifford => supported,
             BackendKind::Product if self.capabilities.product_separable => supported,

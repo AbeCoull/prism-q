@@ -38,6 +38,8 @@ pub enum ResolvedBackend {
     Mps,
     /// Matrix Product Operator mixed-state engine.
     Mpo,
+    /// Clifford-Augmented Matrix Product State pure-state engine.
+    Camps,
     Factored,
     TensorNetwork,
     /// Graph-native tensor-network belief propagation engine.

@@ -26,7 +26,7 @@ pub(crate) fn performance_cores() -> Option<PerformanceCores> {
 pub(crate) fn route_wants_narrow_pool(route: crate::sim::ResolvedBackend, width: usize) -> bool {
     use crate::sim::ResolvedBackend;
     match route {
-        ResolvedBackend::Mps | ResolvedBackend::Mpo => true,
+        ResolvedBackend::Mps | ResolvedBackend::Mpo | ResolvedBackend::Camps => true,
         ResolvedBackend::Statevector => {
             (super::PARALLEL_THRESHOLD_QUBITS..=MAX_NARROW_STATEVECTOR_QUBITS).contains(&width)
         }

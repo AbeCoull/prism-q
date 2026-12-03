@@ -5,7 +5,8 @@ use num_complex::Complex64;
 use smallvec::SmallVec as SmallVecArray;
 
 use super::spd::{
-    InlinePauli, SpdKey, SpdTruncation, WeightedPauliSum, weighted_sum, with_spd_key,
+    InlinePauli, SpdDiscardStats, SpdKey, SpdTruncation, WeightedPauliSum, weighted_sum,
+    with_spd_key,
 };
 use super::{PauliTerm, SPD_MAX_TERMS_CEILING, is_spd_native, spd_term_ceiling_error};
 use crate::circuit::clifford_t::lower_to_pauli_forms;
@@ -217,7 +218,7 @@ fn channel_action(channel: &NoiseChannel) -> Option<ChannelAction> {
 
 /// Ordered-basis code `(x << 1) | z` for `qubit` (`0=I, 1=Z, 2=X, 3=XZ`).
 #[inline(always)]
-fn ordered_code<K: SpdKey>(pauli: &K, qubit: usize) -> usize {
+pub(super) fn ordered_code<K: SpdKey>(pauli: &K, qubit: usize) -> usize {
     ((get_bit(pauli.x(), qubit) as usize) << 1) | (get_bit(pauli.z(), qubit) as usize)
 }
 
@@ -233,7 +234,7 @@ fn set_bit(words: &mut [u64], qubit: usize, val: bool) {
 }
 
 #[inline(always)]
-fn set_ordered_code<K: SpdKey>(pauli: &mut K, qubit: usize, code: u8) {
+pub(super) fn set_ordered_code<K: SpdKey>(pauli: &mut K, qubit: usize, code: u8) {
     let (x, z) = pauli.words_mut();
     set_bit(x, qubit, (code & 2) != 0);
     set_bit(z, qubit, (code & 1) != 0);
@@ -242,7 +243,7 @@ fn set_ordered_code<K: SpdKey>(pauli: &mut K, qubit: usize, code: u8) {
 /// Index into [`ChannelAction::Local`]'s eigenvalue triple for the letter on
 /// `qubit`, or `None` for the identity letter.
 #[inline]
-fn pauli_letter<K: SpdKey>(pauli: &K, qubit: usize) -> Option<usize> {
+pub(super) fn pauli_letter<K: SpdKey>(pauli: &K, qubit: usize) -> Option<usize> {
     match (get_bit(pauli.x(), qubit), get_bit(pauli.z(), qubit)) {
         (false, false) => None,
         (true, false) => Some(0),
@@ -585,25 +586,25 @@ fn propagate_pauli_path<K: SpdKey>(
     truncation: &SpdTruncation,
 ) -> Option<PauliPathResult> {
     let mut peak_terms = sum.terms.len();
-    let mut total_discarded = 0.0;
+    let mut discard = SpdDiscardStats::default();
 
     for op in ops.iter().rev() {
         match op {
             PathOp::Gate(gate, targets) => sum.apply_backward(gate, targets),
             PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
         }
-        truncation.enforce(&mut sum, &mut total_discarded);
+        truncation.enforce(&mut sum, &mut discard);
         if sum.terms.len() > SPD_MAX_TERMS_CEILING {
             return None;
         }
         peak_terms = peak_terms.max(sum.terms.len());
     }
 
-    truncation.final_sweep(&mut sum, &mut total_discarded);
+    truncation.final_sweep(&mut sum, &mut discard);
 
     Some(PauliPathResult {
         mean: sum.diagonal_expectation(),
         peak_terms,
-        total_discarded,
+        total_discarded: discard.total_discarded,
     })
 }

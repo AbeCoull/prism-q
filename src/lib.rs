@@ -122,7 +122,10 @@ pub use sim::compiled::{
     PauliExpectationAccumulator, ShotAccumulator, ShotLayout, compile_detector_sampler,
     compile_forward, compile_measurements, run_shots_compiled,
 };
-pub use sim::gradient::ExpectationGradient;
+pub use sim::gradient::{
+    ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions,
+    run_noisy_expectation_gradient,
+};
 pub use sim::homological::{ErrorChainComplex, noisy_marginals_analytical};
 pub use sim::noise::{
     DriftDistribution, GateFilter, NoiseBuilder, NoiseChannel, NoiseEvent, NoiseModel,

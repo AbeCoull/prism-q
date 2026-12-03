@@ -24,6 +24,7 @@ types = [
   "RunOutcome", "ShotsResult", "CountsResult", "MarginalsResult", "ExpectationResult",
   "ObservableExpectation", "ObservableVariance", "OverlapResult", "EntropyResult",
   "ReducedDensityMatrix", "RunMetadata", "BondReport", "ExpectationGradient",
+  "PauliDagOptions", "PauliDagGradient", "PauliDagAd",
   # QEC
   "QecProgram", "QecCompiledSampler", "QecSampleResult", "QecObservableEstimate", "QecOptions",
   "QecBasis", "QecPauli", "QecRecordRef", "QecNoise", "QecCircuitNoise", "QecTStrategy",
@@ -102,6 +103,7 @@ exclude = [
 "noisy_marginals_analytical" = "noisy_marginals_analytical"
 "parse_qec_program" = "QecProgram.from_text"
 "parse_stim_circuit" = "QecProgram.from_stim"
+"run_noisy_expectation_gradient" = "run_noisy_expectation_gradient"
 "run_on" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_on_state" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_qasm" = "run_qasm"
@@ -462,6 +464,25 @@ exclude = [
 "BondReport::saturated" = "BondReport.saturated"
 "ExpectationGradient::gradient" = "ExpectationGradient.gradient"
 "ExpectationGradient::value" = "ExpectationGradient.value"
+"PauliDagOptions::max_terms" = "PauliDagOptions.max_terms"
+"PauliDagOptions::prune_threshold" = "PauliDagOptions.prune_threshold"
+"PauliDagOptions::new" = "PauliDagOptions"
+"PauliDagOptions::with_max_terms" = "PauliDagOptions"
+"PauliDagOptions::with_prune_threshold" = "PauliDagOptions"
+"PauliDagGradient::value" = "PauliDagGradient.value"
+"PauliDagGradient::gradient" = "PauliDagGradient.gradient"
+"PauliDagGradient::peak_terms" = "PauliDagGradient.peak_terms"
+"PauliDagGradient::l1_discarded" = "PauliDagGradient.l1_discarded"
+"PauliDagGradient::l2_discarded" = "PauliDagGradient.l2_discarded"
+"PauliDagGradient::exact" = "PauliDagGradient.exact"
+"PauliDagAd::compile" = "PauliDagAd.compile"
+"PauliDagAd::evaluate" = "PauliDagAd.evaluate"
+"PauliDagAd::evaluate_at_template" = "PauliDagAd.evaluate_at_template"
+"PauliDagAd::num_params" = "PauliDagAd.num_params"
+"PauliDagAd::peak_terms" = "PauliDagAd.peak_terms"
+"PauliDagAd::l1_discarded" = "PauliDagAd.l1_discarded"
+"PauliDagAd::l2_discarded" = "PauliDagAd.l2_discarded"
+"PauliDagAd::is_exact" = "PauliDagAd.is_exact"
 
 # QEC programs and results
 "QecProgram::color_memory" = "QecProgram.color_memory"

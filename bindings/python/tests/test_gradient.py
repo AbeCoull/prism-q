@@ -268,3 +268,84 @@ def test_gradient_takes_parameters_not_links():
     circuit, params = _prepared_ansatz()
     with pytest.raises(TypeError):
         simulate(circuit).seed(42).expectation_gradient(PREPARED_HAMILTONIAN, params.links())
+
+
+def test_pauli_dag_ad_and_run_noisy_gradient_match_density_matrix():
+    from prism_q import (
+        BackendKind,
+        GateFilter,
+        NoiseBuilder,
+        NoiseChannel,
+        PauliDagAd,
+        PauliDagGradient,
+        PauliDagOptions,
+        PauliObservable,
+        PrismError,
+        run_noisy_expectation_gradient,
+    )
+
+    builder = CircuitBuilder(3)
+    builder.ry(0.35, 0).param(0)
+    builder.rx(0.6, 1).param(1)
+    builder.rz(0.45, 2).param(2)
+    builder.cx(0, 1).cx(1, 2)
+    builder.rzz(0.5, 0, 2).param(3)
+    builder.p(0.25, 1).param(1)
+    circuit, params = builder.build_parametric()
+
+    noise = (
+        NoiseBuilder()
+        .after_gates(GateFilter.all().arity(1), NoiseChannel.amplitude_damping(0.04))
+        .after_gates_joint(GateFilter.all().arity(2), NoiseChannel.two_qubit_depolarizing(0.03))
+        .build(circuit)
+    )
+    hamiltonian = PauliObservable([(1.0, "ZZI"), (0.4, "IXZ"), (-0.25, "YII")])
+    exact_opts = PauliDagOptions().with_max_terms(0)
+
+    one_shot = run_noisy_expectation_gradient(circuit, hamiltonian, params, noise, exact_opts)
+    assert isinstance(one_shot, PauliDagGradient)
+    assert one_shot.exact is True
+    assert one_shot.l1_discarded == 0.0
+    assert one_shot.l2_discarded == 0.0
+    assert one_shot.peak_terms >= 1
+    unpacked_val, unpacked_grad = one_shot
+    assert unpacked_val == one_shot.value
+    assert np.array_equal(unpacked_grad, one_shot.gradient)
+
+    dag = PauliDagAd.compile(circuit, hamiltonian, params, noise=noise, options=exact_opts)
+    assert dag.num_params == params.num_slots
+    assert dag.is_exact is True
+    assert dag.l1_discarded == 0.0
+    assert dag.l2_discarded == 0.0
+
+    at_template = dag.evaluate_at_template()
+    assert math.isclose(at_template.value, one_shot.value, abs_tol=1e-13)
+    np.testing.assert_allclose(at_template.gradient, one_shot.gradient, atol=1e-13)
+
+    # Verify re-evaluation at new parameters against DensityMatrix central finite differences.
+    new_theta = [0.85, -0.4, 1.15, -0.7]
+    reeval = dag.evaluate(new_theta)
+
+    def dm_expectation(values):
+        bound = params.bind(circuit, values)
+        res = (
+            simulate(bound)
+            .backend(BackendKind.density_matrix())
+            .noise(noise)
+            .seed(42)
+            .expectation(hamiltonian)
+        )
+        return res.mean
+
+    assert math.isclose(reeval.value, dm_expectation(new_theta), abs_tol=1e-12)
+    eps = 1e-6
+    for slot in range(params.num_slots):
+        plus = list(new_theta)
+        minus = list(new_theta)
+        plus[slot] += eps
+        minus[slot] -= eps
+        fd = (dm_expectation(plus) - dm_expectation(minus)) / (2.0 * eps)
+        assert math.isclose(reeval.gradient[slot], fd, abs_tol=1e-7)
+
+    with pytest.raises(PrismError):
+        dag.evaluate([0.1])

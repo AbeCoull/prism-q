@@ -21,10 +21,12 @@ use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::sim::compiled::PauliVec;
 
+mod dag_ad;
 mod pauli_path;
 mod spd;
 mod spp;
 
+pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
 pub use pauli_path::{PauliPathResult, run_pauli_path_observable};
 pub(crate) use pauli_path::{run_pauli_path_weighted_observable, validate_pauli_path_noise};
 pub(super) use spd::propagate_register_rotations;

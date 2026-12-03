@@ -28,6 +28,9 @@ use crate::limits::{Limits, ResolvedLimits};
 
 use super::noise::NoiseModel;
 use super::unified_pauli::PauliTerm;
+pub use super::unified_pauli::{
+    PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient,
+};
 use super::{BackendKind, PauliObservable, i_pow, pauli_masks, pauli_sandwiches_from_masks};
 
 /// Expectation value and its gradient with respect to each parameter slot.

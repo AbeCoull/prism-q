@@ -896,12 +896,24 @@ fn threshold_truncation_drops_below_epsilon_and_reports_the_one_norm() {
         .map(|c| c.norm())
         .filter(|&m| m < epsilon)
         .sum();
+    let expected_l2: f64 = coeffs
+        .iter()
+        .map(|c| c.norm_sqr())
+        .filter(|&m| m < epsilon * epsilon)
+        .sum::<f64>()
+        .sqrt();
     let mut sum = build();
-    assert!((sum.truncate(epsilon) - expected).abs() < 1e-15);
+    let mut discard = super::spd::SpdDiscardStats::default();
+    sum.truncate(epsilon, &mut discard);
+    assert!((discard.total_discarded - expected).abs() < 1e-15);
+    assert!((discard.l2_discarded() - expected_l2).abs() < 1e-15);
     assert_eq!(sum.terms.len(), 2);
 
     let mut sum = build();
-    assert_eq!(sum.truncate(-1.0), 0.0);
+    let mut discard_neg = super::spd::SpdDiscardStats::default();
+    sum.truncate(-1.0, &mut discard_neg);
+    assert_eq!(discard_neg.total_discarded, 0.0);
+    assert_eq!(discard_neg.l2_discarded(), 0.0);
     assert_eq!(sum.terms.len(), coeffs.len());
 }
 

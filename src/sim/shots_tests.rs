@@ -281,3 +281,53 @@ fn shots_result_display_breaks_count_ties_by_key() {
         assert_eq!(format!("{result}"), expected);
     }
 }
+
+#[test]
+fn packed_shots_to_classical_counts_matches_reference_across_layouts_and_maps() {
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let cases: &[(usize, usize, usize, Vec<usize>)] = &[
+        (0, 4, 4, vec![0, 1, 2, 3]),
+        (17, 0, 0, vec![]),
+        (130, 30, 30, (0..30).collect()),
+        (130, 30, 30, (0..30).rev().collect()),
+        (130, 20, 12, (0..20).map(|i| i % 10).collect()),
+        (130, 100, 100, (0..100).collect()),
+        (130, 100, 80, (0..100).map(|i| (i * 7) % 85).collect()),
+        (130, 250, 250, (0..250).collect()),
+        (96, 600, 580, (0..600).map(|i| (i * 13) % 580).collect()),
+    ];
+    for (num_shots, num_meas, num_cbits, cbits) in cases {
+        let m_words = num_meas.div_ceil(64);
+        let tail = compiled::measurement_tail_mask(*num_meas);
+        let mut data = vec![0u64; num_shots * m_words];
+        for row in data.chunks_exact_mut(m_words.max(1)).take(*num_shots) {
+            if m_words == 0 {
+                break;
+            }
+            for w in row.iter_mut() {
+                *w = rand::Rng::next_u64(&mut rng);
+            }
+            row[m_words - 1] &= tail;
+        }
+        let shot_major = PackedShots::from_shot_major(data, *num_shots, *num_meas);
+        let meas_major = shot_major.to_meas_major();
+        let meas_map: Vec<(usize, usize)> = cbits.iter().map(|&c| (0, c)).collect();
+        let expected = ShotsResult::from_shots(
+            packed_shots_to_classical_bits(&shot_major, &meas_map, *num_cbits),
+            *num_cbits,
+        )
+        .counts();
+        for rank_hint in [2usize, 64] {
+            assert_eq!(
+                packed_shots_to_classical_counts(&shot_major, cbits, *num_cbits, rank_hint),
+                expected,
+                "ShotMajor mismatch: shots={num_shots} meas={num_meas} cbits={num_cbits} rank={rank_hint}"
+            );
+            assert_eq!(
+                packed_shots_to_classical_counts(&meas_major, cbits, *num_cbits, rank_hint),
+                expected,
+                "MeasMajor mismatch: shots={num_shots} meas={num_meas} cbits={num_cbits} rank={rank_hint}"
+            );
+        }
+    }
+}

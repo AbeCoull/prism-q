@@ -399,7 +399,7 @@ pub(crate) fn counts_from_basis_samples(
     counts
 }
 
-pub(super) fn packed_shots_to_classical_bits(
+pub(crate) fn packed_shots_to_classical_bits(
     packed: &compiled::PackedShots,
     meas_map: &[(usize, usize)],
     num_classical_bits: usize,
@@ -482,6 +482,193 @@ pub(super) fn packed_shots_to_classical_bits(
         }
     }
     shots
+}
+
+/// Project packed measurement outcomes directly onto classical-bit counts in a
+/// single pass, without materializing `Vec<Vec<bool>>` or an intermediate
+/// record-order histogram. Later measurements of the same classical bit
+/// overwrite earlier ones, matching `packed_shots_to_classical_bits` +
+/// `ShotsResult::counts`.
+pub(crate) fn packed_shots_to_classical_counts(
+    packed: &compiled::PackedShots,
+    classical_bit_order: &[usize],
+    num_classical_bits: usize,
+    rank_hint: usize,
+) -> HashMap<Vec<u64>, u64> {
+    let num_shots = packed.num_shots();
+    if num_shots == 0 {
+        return HashMap::new();
+    }
+    let c_words = num_classical_bits.div_ceil(64).max(1);
+    if num_classical_bits == 0 || packed.num_measurements() == 0 {
+        let mut counts = HashMap::with_capacity(1);
+        counts.insert(vec![0u64; c_words], num_shots as u64);
+        return counts;
+    }
+
+    let mut last_meas: Vec<Option<usize>> = vec![None; num_classical_bits];
+    for (mi, &cbit) in classical_bit_order.iter().enumerate() {
+        if cbit < num_classical_bits && mi < packed.num_measurements() {
+            last_meas[cbit] = Some(mi);
+        }
+    }
+
+    let max_outcomes = if rank_hint < 63 {
+        1usize << rank_hint
+    } else {
+        usize::MAX
+    };
+    let high_entropy = max_outcomes > num_shots / 2 && num_shots >= 64;
+
+    if high_entropy {
+        let mut counts: HashMap<Vec<u64>, u64> =
+            HashMap::with_capacity(num_shots.min(max_outcomes).min(1 << 18));
+        project_packed_rows(packed, &last_meas, num_classical_bits, c_words, |row| {
+            *counts.entry(row.to_vec()).or_insert(0) += 1;
+        });
+        return counts;
+    }
+
+    match c_words {
+        1 => count_projected_inline::<1>(packed, &last_meas, num_classical_bits, max_outcomes),
+        2 => count_projected_inline::<2>(packed, &last_meas, num_classical_bits, max_outcomes),
+        3 => count_projected_inline::<3>(packed, &last_meas, num_classical_bits, max_outcomes),
+        4 => count_projected_inline::<4>(packed, &last_meas, num_classical_bits, max_outcomes),
+        5 => count_projected_inline::<5>(packed, &last_meas, num_classical_bits, max_outcomes),
+        6 => count_projected_inline::<6>(packed, &last_meas, num_classical_bits, max_outcomes),
+        7 => count_projected_inline::<7>(packed, &last_meas, num_classical_bits, max_outcomes),
+        8 => count_projected_inline::<8>(packed, &last_meas, num_classical_bits, max_outcomes),
+        _ => {
+            let mut fx: FxHashMap<Vec<u64>, u64> = FxHashMap::default();
+            fx.reserve(num_shots.min(max_outcomes).min(1 << 16));
+            project_packed_rows(packed, &last_meas, num_classical_bits, c_words, |row| {
+                compiled::count_vec_key(&mut fx, row);
+            });
+            fx.into_iter().collect()
+        }
+    }
+}
+
+fn count_projected_inline<const W: usize>(
+    packed: &compiled::PackedShots,
+    last_meas: &[Option<usize>],
+    num_classical_bits: usize,
+    max_outcomes: usize,
+) -> HashMap<Vec<u64>, u64> {
+    let mut fx: FxHashMap<[u64; W], u64> = FxHashMap::default();
+    fx.reserve(packed.num_shots().min(max_outcomes).min(1 << 16));
+    project_packed_rows(packed, last_meas, num_classical_bits, W, |row| {
+        let mut key = [0u64; W];
+        key.copy_from_slice(row);
+        *fx.entry(key).or_insert(0) += 1;
+    });
+    let mut out = HashMap::with_capacity(fx.len());
+    for (key, count) in fx {
+        out.insert(key.to_vec(), count);
+    }
+    out
+}
+
+fn project_packed_rows(
+    packed: &compiled::PackedShots,
+    last_meas: &[Option<usize>],
+    num_classical_bits: usize,
+    c_words: usize,
+    mut on_shot: impl FnMut(&[u64]),
+) {
+    let num_shots = packed.num_shots();
+    match packed.layout() {
+        compiled::ShotLayout::MeasMajor => {
+            let s_words = packed.s_words();
+            let data = packed.raw_data();
+            let mut matrix = [0u64; 64];
+            if c_words == 1 {
+                let bits_in_word = num_classical_bits.min(64);
+                for sw in 0..s_words {
+                    let shots_in_batch = (num_shots - sw * 64).min(64);
+                    for b in 0..bits_in_word {
+                        matrix[b] = match last_meas[b] {
+                            Some(mi) => data[mi * s_words + sw],
+                            None => 0,
+                        };
+                    }
+                    matrix[bits_in_word..].fill(0);
+                    compiled::transpose_64x64_dispatch(&mut matrix);
+                    for &word in &matrix[..shots_in_batch] {
+                        on_shot(&[word]);
+                    }
+                }
+            } else {
+                let mut batch = vec![0u64; 64 * c_words];
+                for sw in 0..s_words {
+                    let shots_in_batch = (num_shots - sw * 64).min(64);
+                    for cw in 0..c_words {
+                        let base_cbit = cw * 64;
+                        let bits_in_word = num_classical_bits.saturating_sub(base_cbit).min(64);
+                        for b in 0..bits_in_word {
+                            matrix[b] = match last_meas[base_cbit + b] {
+                                Some(mi) => data[mi * s_words + sw],
+                                None => 0,
+                            };
+                        }
+                        matrix[bits_in_word..].fill(0);
+                        compiled::transpose_64x64_dispatch(&mut matrix);
+                        for s in 0..shots_in_batch {
+                            batch[s * c_words + cw] = matrix[s];
+                        }
+                    }
+                    for s in 0..shots_in_batch {
+                        on_shot(&batch[s * c_words..(s + 1) * c_words]);
+                    }
+                }
+            }
+        }
+        compiled::ShotLayout::ShotMajor => {
+            let m_words = packed.m_words();
+            let data = packed.raw_data();
+            let num_meas = packed.num_measurements();
+            let is_prefix_identity = last_meas.iter().enumerate().all(|(cbit, &slot)| {
+                if cbit < num_meas {
+                    slot == Some(cbit)
+                } else {
+                    slot.is_none()
+                }
+            });
+            let mut key = vec![0u64; c_words];
+            if is_prefix_identity {
+                let copy_words = c_words.min(m_words);
+                let tail_mask = compiled::measurement_tail_mask(num_classical_bits.min(num_meas));
+                let mask_idx = num_classical_bits
+                    .min(num_meas)
+                    .div_ceil(64)
+                    .saturating_sub(1);
+                for shot in data.chunks_exact(m_words).take(num_shots) {
+                    key[..copy_words].copy_from_slice(&shot[..copy_words]);
+                    key[copy_words..].fill(0);
+                    if copy_words > mask_idx {
+                        key[mask_idx] &= tail_mask;
+                    }
+                    on_shot(&key);
+                }
+            } else {
+                let active: Vec<(usize, u32, usize, u32)> = last_meas
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(cbit, slot)| {
+                        slot.map(|mi| (mi / 64, (mi % 64) as u32, cbit / 64, (cbit % 64) as u32))
+                    })
+                    .collect();
+                for shot in data.chunks_exact(m_words).take(num_shots) {
+                    key.fill(0);
+                    for &(sw, sb, dw, db) in &active {
+                        let bit = (shot[sw] >> sb) & 1;
+                        key[dw] |= bit << db;
+                    }
+                    on_shot(&key);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

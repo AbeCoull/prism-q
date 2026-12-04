@@ -219,7 +219,132 @@ fn bench_compiled_sampler(c: &mut Criterion) {
         );
     }
 
+    // Mid-circuit Clifford with ancilla parity measurement, single-bit conditional X
+    // feed-forward, and ancilla reset (matches the comparison matrix's
+    // `midcircuit_clifford` workload).
+    for &n in &[18usize, 60, 150] {
+        let circuit = midcircuit_clifford_circuit(n, 3, SEED);
+        group.bench_function(BenchmarkId::new("midcircuit_counts", n), |b| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(&circuit)
+                        .seed(SEED)
+                        .sample_counts(10_000)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    // Same 3-round structure with a two-bit register guard so execution lands on
+    // `ShotSource::Guarded`.
+    for &n in &[18usize, 60, 150] {
+        let circuit = midcircuit_guarded_clifford_circuit(n, 3, SEED);
+        group.bench_function(BenchmarkId::new("midcircuit_guarded_counts", n), |b| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(&circuit)
+                        .seed(SEED)
+                        .sample_counts(10_000)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
     group.finish();
+}
+
+fn midcircuit_clifford_circuit(n: usize, rounds: usize, seed: u64) -> Circuit {
+    use prism_q::{ClassicalCondition, Instruction};
+    use rand::RngExt;
+    use rand::SeedableRng;
+    let anc = n / 3;
+    let data = 2 * anc;
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, rounds * anc + data);
+    for r in 0..rounds {
+        for q in 0..data {
+            match rng.random_range(0u8..4) {
+                0 => c.add_gate(Gate::H, &[q]),
+                1 => c.add_gate(Gate::S, &[q]),
+                2 => {
+                    c.add_gate(Gate::H, &[q]);
+                    c.add_gate(Gate::S, &[q]);
+                }
+                _ => c.add_gate(Gate::X, &[q]),
+            }
+        }
+        for i in (r % 2..data - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[i, i + 1]);
+        }
+        for j in 0..anc {
+            let a = data + j;
+            let bit = r * anc + j;
+            c.add_gate(Gate::Cx, &[2 * j, a]);
+            c.add_gate(Gate::Cx, &[2 * j + 1, a]);
+            c.add_measure(a, bit);
+            c.instructions.push(Instruction::Conditional {
+                condition: ClassicalCondition::BitIsOne(bit),
+                gate: Gate::X,
+                targets: smallvec::smallvec![2 * j],
+            });
+            c.add_reset(a);
+        }
+    }
+    for i in 0..data {
+        c.add_measure(i, rounds * anc + i);
+    }
+    c
+}
+
+fn midcircuit_guarded_clifford_circuit(n: usize, rounds: usize, seed: u64) -> Circuit {
+    use prism_q::{ClassicalCondition, Instruction};
+    use rand::RngExt;
+    use rand::SeedableRng;
+    let anc = n / 3;
+    let data = 2 * anc;
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, rounds * anc + data);
+    for r in 0..rounds {
+        for q in 0..data {
+            match rng.random_range(0u8..4) {
+                0 => c.add_gate(Gate::H, &[q]),
+                1 => c.add_gate(Gate::S, &[q]),
+                2 => {
+                    c.add_gate(Gate::H, &[q]);
+                    c.add_gate(Gate::S, &[q]);
+                }
+                _ => c.add_gate(Gate::X, &[q]),
+            }
+        }
+        for i in (r % 2..data - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[i, i + 1]);
+        }
+        for j in 0..anc {
+            let a = data + j;
+            let bit = r * anc + j;
+            c.add_gate(Gate::Cx, &[2 * j, a]);
+            c.add_gate(Gate::Cx, &[2 * j + 1, a]);
+            c.add_measure(a, bit);
+            if j >= 1 {
+                c.instructions.push(Instruction::Conditional {
+                    condition: ClassicalCondition::RegisterEquals {
+                        offset: bit - 1,
+                        size: 2,
+                        value: 3,
+                    },
+                    gate: Gate::X,
+                    targets: smallvec::smallvec![2 * j],
+                });
+            }
+            c.add_reset(a);
+        }
+    }
+    for i in 0..data {
+        c.add_measure(i, rounds * anc + i);
+    }
+    c
 }
 
 fn bench_noisy_sampling(c: &mut Criterion) {

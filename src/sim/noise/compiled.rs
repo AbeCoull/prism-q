@@ -415,6 +415,55 @@ pub(super) fn record_readout(circuit: &Circuit, noise: &NoiseModel) -> Vec<Recor
         .collect()
 }
 
+pub(super) fn apply_readout_meas_major(
+    rows: &mut [u64],
+    num_shots: usize,
+    s_words: usize,
+    readout: &[RecordReadout],
+    rng: &mut ChaCha8Rng,
+) {
+    for entry in readout {
+        let p_max = entry.p01.max(entry.p10);
+        let row = &mut rows[entry.record * s_words..(entry.record + 1) * s_words];
+
+        if p_max >= 0.5 || num_shots < 32 {
+            for s in 0..num_shots {
+                let slot = &mut row[s / 64];
+                let bit = 1u64 << (s % 64);
+                let p = if *slot & bit != 0 {
+                    entry.p10
+                } else {
+                    entry.p01
+                };
+                let r: f64 = rand::RngExt::random(rng);
+                if r < p {
+                    *slot ^= bit;
+                }
+            }
+            continue;
+        }
+
+        let ln_1mp = (-p_max).ln_1p();
+        let accept_set = entry.p10 / p_max;
+        let accept_clear = entry.p01 / p_max;
+        let mut pos = geometric_sample(rng, ln_1mp);
+        while pos < num_shots {
+            let slot = &mut row[pos / 64];
+            let bit = 1u64 << (pos % 64);
+            let accept = if *slot & bit != 0 {
+                accept_set
+            } else {
+                accept_clear
+            };
+            let r: f64 = rand::RngExt::random(rng);
+            if r < accept {
+                *slot ^= bit;
+            }
+            pos += 1 + geometric_sample(rng, ln_1mp);
+        }
+    }
+}
+
 /// Flip readout errors into a shot-major packed record, in place.
 ///
 /// Runs after the reference bits are folded in, so a set bit is a measured one
@@ -574,6 +623,10 @@ impl NoisyCompiledSampler {
         self.noiseless = self.noiseless.with_gpu(context);
         self.gpu_noise_cache = None;
         self
+    }
+
+    pub(super) fn has_no_gate_events(&self) -> bool {
+        self.events.is_empty() && !self.events.has_pairs()
     }
 
     pub(super) fn sample_bulk_words_shot_major_cpu(
@@ -1287,6 +1340,23 @@ pub(super) fn compile_validated_noisy(
 ) -> Result<NoisyCompiledSampler> {
     noise.ensure_only_pauli_channels()?;
     noise.ensure_no_guarded_events(circuit, "compiled noisy sampler")?;
+    let total_noise_events: usize = noise.after_gate.iter().map(|ops| ops.len()).sum();
+    if total_noise_events == 0 {
+        let noiseless = compile_measurements(circuit, seed)?;
+        let num_measurements = noiseless.num_measurements();
+        let m_words = num_measurements.div_ceil(64);
+        return Ok(NoisyCompiledSampler {
+            noiseless,
+            events: FlatNoiseSensitivity::new(m_words, 0),
+            readout: record_readout(circuit, noise),
+            num_measurements,
+            rng: ChaCha8Rng::seed_from_u64(seed.wrapping_add(0xCAFE_BABE)),
+            z_lut: None,
+            x_lut: None,
+            #[cfg(feature = "gpu")]
+            gpu_noise_cache: None,
+        });
+    }
     if circuit.num_qubits >= 4 {
         let blocks = circuit.independent_subsystems();
         if blocks.len() > 1 {

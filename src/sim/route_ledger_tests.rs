@@ -101,6 +101,7 @@ const LEDGER: &[Entry] = &[
     here("run", "ResolvedBackend::Mps", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Mpo", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::TensorNetwork", Sv, "run_explicit_backends_match_the_unfused_statevector"),
+    here("run", "ResolvedBackend::TensorNetworkBp", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::DensityMatrix", Sv, "run_explicit_backends_match_the_unfused_statevector"),
     here("run", "ProbabilityRoute::Decomposed", Sv, "run_decomposed_matches_the_unfused_statevector"),
     here("run", "ResolvedBackend::Decomposed", Sv, "run_decomposed_matches_the_unfused_statevector"),
@@ -304,6 +305,7 @@ route_keys!(resolved_key, resolved_keys, ResolvedBackend, {
     ResolvedBackend::Mpo => "ResolvedBackend::Mpo",
     ResolvedBackend::Factored => "ResolvedBackend::Factored",
     ResolvedBackend::TensorNetwork => "ResolvedBackend::TensorNetwork",
+    ResolvedBackend::TensorNetworkBp => "ResolvedBackend::TensorNetworkBp",
     ResolvedBackend::Statevector => "ResolvedBackend::Statevector",
     ResolvedBackend::DensityMatrix => "ResolvedBackend::DensityMatrix",
     ResolvedBackend::Distributed => "ResolvedBackend::Distributed",
@@ -706,6 +708,10 @@ fn run_explicit_backends_match_the_unfused_statevector() {
         (
             BackendKind::TensorNetworkBounded { tolerance: 1e-12 },
             ResolvedBackend::TensorNetwork,
+        ),
+        (
+            BackendKind::TensorNetworkBp { max_bond_dim: 64 },
+            ResolvedBackend::TensorNetworkBp,
         ),
         (BackendKind::DensityMatrix, ResolvedBackend::DensityMatrix),
         (BackendKind::Statevector, ResolvedBackend::Statevector),

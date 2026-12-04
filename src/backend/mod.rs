@@ -64,6 +64,7 @@ pub mod sparse;
 pub mod stabilizer;
 pub mod statevector;
 pub mod tensornetwork;
+pub mod tn_bp;
 pub(crate) mod word_ops;
 
 use num_complex::Complex64;

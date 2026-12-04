@@ -37,6 +37,7 @@
 //! - [`MpsBackend`]: Matrix Product State O(n * chi^2) simulation
 //! - [`ProductStateBackend`]: per-qubit O(n) simulation for non-entangling circuits
 //! - [`TensorNetworkBackend`]: deferred contraction for low-treewidth circuits
+//! - [`TensorNetworkBpBackend`]: graph-native tensor-network belief propagation for sparse and heavy-hex graphs
 //! - [`FactoredBackend`]: dynamic split-state simulation for sparse-entanglement circuits
 //! - [`FactoredStabilizerBackend`]: per-group tableaux for large sparse-entanglement Clifford circuits
 //! - [`backend::density_matrix::DensityMatrixBackend`]: 4^n density matrix for exact channel semantics
@@ -89,6 +90,7 @@ pub use backend::statevector::sweeps::{
     sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
 };
 pub use backend::tensornetwork::TensorNetworkBackend;
+pub use backend::tn_bp::TensorNetworkBpBackend;
 pub use circuit::builder::CircuitBuilder;
 pub use circuit::dynamic::{DynamicProgram, DynamicProgramBuilder};
 pub use circuit::{

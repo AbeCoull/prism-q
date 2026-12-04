@@ -89,11 +89,11 @@ pub(crate) use svd::svd_singular_values;
 #[doc(hidden)]
 pub use svd::{SvdResult, svd, svd_jacobi};
 
-pub(in crate::backend) use svd::{WeightSide, scratch_slice, truncated_svd_rank};
+pub(in crate::backend) use svd::{
+    SvdWorkspace, ThinQr, WeightSide, scratch_slice, svd_with_workspace, truncated_svd_rank,
+};
 #[cfg(feature = "parallel")]
 pub(in crate::backend) use svd::{ensure_mem_stack, tridiag_probe_residual};
-
-use svd::{SvdWorkspace, ThinQr};
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);

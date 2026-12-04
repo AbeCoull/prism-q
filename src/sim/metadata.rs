@@ -40,6 +40,8 @@ pub enum ResolvedBackend {
     Mpo,
     Factored,
     TensorNetwork,
+    /// Graph-native tensor-network belief propagation engine.
+    TensorNetworkBp,
     Statevector,
     DensityMatrix,
     Distributed,

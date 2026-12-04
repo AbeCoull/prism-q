@@ -10,6 +10,7 @@ use crate::backend::sparse::{MAX_SPARSE_INDEX_QUBITS, SparseBackend};
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::backend::tensornetwork::TensorNetworkBackend;
+use crate::backend::tn_bp::TensorNetworkBpBackend;
 use crate::backend::{Backend, check_state_allocation};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
@@ -337,6 +338,17 @@ pub enum BackendKind {
     TensorNetworkBounded {
         tolerance: f64,
     },
+    /// Graph-native tensor-network belief propagation with a bounded bond dimension.
+    ///
+    /// Explicit-dispatch only: [`BackendKind::Auto`] never selects it. Represents the
+    /// state directly on the circuit's interaction graph with simple-update SVD
+    /// truncation and belief-propagation message passing, plus optional 2x2 plaquette
+    /// 1-loop readout. Exact on trees and suited for 25 to 127+ qubit high-girth
+    /// heavy-hex and sparse-graph approximate simulation; approximate on loopy girth-4
+    /// 2D grids at deep circuits.
+    TensorNetworkBp {
+        max_bond_dim: usize,
+    },
     /// Dynamic split-state simulation for sparse-entanglement circuits.
     Factored,
     /// Clifford+T decomposition into weighted stabilizer branches.
@@ -517,6 +529,7 @@ impl BackendKind {
             | BackendKind::Factored
             | BackendKind::TensorNetwork
             | BackendKind::TensorNetworkBounded { .. }
+            | BackendKind::TensorNetworkBp { .. }
             | BackendKind::DensityMatrix => true,
             #[cfg(feature = "gpu")]
             BackendKind::AutoGpu { .. }
@@ -588,6 +601,11 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
                 message: "MPO max_bond_dim must be at least 1, got 0".into(),
             });
         }
+        BackendKind::TensorNetworkBp { max_bond_dim: 0 } => {
+            return Err(PrismError::InvalidParameter {
+                message: "TN-BP max_bond_dim must be at least 1, got 0".into(),
+            });
+        }
         BackendKind::DeterministicPauli { truncation } => {
             truncation.validate()?;
         }
@@ -625,6 +643,32 @@ pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
                 });
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reject instructions that `TensorNetworkBpBackend` cannot execute so `plan()` and
+/// execution agree before evolving tensors.
+fn validate_tn_bp_circuit(circuit: &Circuit) -> Result<()> {
+    for inst in &circuit.instructions {
+        if let Instruction::Gate { gate, targets }
+        | Instruction::Conditional { gate, targets, .. } = inst
+        {
+            if let crate::gates::Gate::Unitary(data) = gate
+                && data.num_qubits() > 2
+            {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "tn_bp".into(),
+                    operation: format!("{}-qubit dense unitary gate", data.num_qubits()),
+                });
+            }
+            if matches!(gate, crate::gates::Gate::Mcu(_)) && targets.len() > 3 {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "tn_bp".into(),
+                    operation: format!("{}-qubit multi-controlled gate", targets.len()),
+                });
+            }
         }
     }
     Ok(())
@@ -669,6 +713,9 @@ pub(super) fn validate_explicit_backend(
         }
         BackendKind::Mpo { .. } => {
             validate_mpo_circuit(circuit)?;
+        }
+        BackendKind::TensorNetworkBp { .. } => {
+            validate_tn_bp_circuit(circuit)?;
         }
         _ => {}
     }
@@ -1014,6 +1061,9 @@ pub(super) enum BackendPlan {
     TensorNetwork {
         tolerance: Option<f64>,
     },
+    TensorNetworkBp {
+        max_bond_dim: usize,
+    },
     Factored,
     FactoredStabilizer,
     Mps {
@@ -1074,6 +1124,10 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
             BackendPlan::TensorNetwork { tolerance: x },
             BackendPlan::TensorNetwork { tolerance: y },
         ) => x == y,
+        (
+            BackendPlan::TensorNetworkBp { max_bond_dim: x },
+            BackendPlan::TensorNetworkBp { max_bond_dim: y },
+        ) => x == y,
         (BackendPlan::Mps { max_bond_dim: x }, BackendPlan::Mps { max_bond_dim: y }) => x == y,
         (BackendPlan::Mpo { max_bond_dim: x }, BackendPlan::Mpo { max_bond_dim: y }) => x == y,
         (
@@ -1100,6 +1154,7 @@ impl BackendPlan {
             Self::ProductState
             | Self::Sparse
             | Self::TensorNetwork { .. }
+            | Self::TensorNetworkBp { .. }
             | Self::Factored
             | Self::Mps { .. }
             | Self::Mpo { .. } => true,
@@ -1116,6 +1171,7 @@ impl BackendPlan {
             BackendPlan::ProductState => ResolvedBackend::ProductState,
             BackendPlan::Sparse => ResolvedBackend::Sparse,
             BackendPlan::TensorNetwork { .. } => ResolvedBackend::TensorNetwork,
+            BackendPlan::TensorNetworkBp { .. } => ResolvedBackend::TensorNetworkBp,
             BackendPlan::Factored => ResolvedBackend::Factored,
             BackendPlan::FactoredStabilizer => ResolvedBackend::FactoredStabilizer,
             BackendPlan::Mps { .. } => ResolvedBackend::Mps,
@@ -1135,6 +1191,9 @@ impl BackendPlan {
             BackendPlan::TensorNetwork { tolerance } => {
                 Box::new(TensorNetworkBackend::with_limits(seed, *tolerance, limits))
             }
+            BackendPlan::TensorNetworkBp { max_bond_dim } => Box::new(
+                TensorNetworkBpBackend::with_limits(seed, *max_bond_dim, limits),
+            ),
             BackendPlan::Factored => Box::new(
                 crate::backend::factored::FactoredBackend::with_limits(seed, limits),
             ),
@@ -1188,6 +1247,7 @@ impl BackendPlan {
             BackendPlan::ProductState => Family::ProductState,
             BackendPlan::Sparse => Family::Sparse,
             BackendPlan::TensorNetwork { .. } => Family::TensorNetwork,
+            BackendPlan::TensorNetworkBp { .. } => Family::TensorNetwork,
             BackendPlan::Factored => Family::Factored,
             BackendPlan::FactoredStabilizer => Family::FactoredStabilizer,
             BackendPlan::Mps { .. } => Family::Mps,
@@ -1260,6 +1320,12 @@ pub(super) fn approximate_route_name(
             return Some("Mpo");
         }
         BackendKind::TensorNetworkBounded { .. } => return Some("TensorNetworkBounded"),
+        BackendKind::TensorNetworkBp { .. } => {
+            if mps_is_exact {
+                return None;
+            }
+            return Some("TensorNetworkBp");
+        }
         BackendKind::StochasticPauli { .. } => return Some("StochasticPauli"),
         BackendKind::DeterministicPauli { truncation } => {
             return truncation.can_discard().then_some("DeterministicPauli");
@@ -1378,6 +1444,14 @@ pub(super) fn resolve_with_probe(
         BackendKind::ProductState => Family::ProductState,
         BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. } => {
             Family::TensorNetwork
+        }
+        BackendKind::TensorNetworkBp { max_bond_dim } => {
+            return (
+                ExecutionPlan::Backend(BackendPlan::TensorNetworkBp {
+                    max_bond_dim: *max_bond_dim,
+                }),
+                None,
+            );
         }
         BackendKind::Factored => Family::Factored,
         BackendKind::FactoredStabilizer => Family::FactoredStabilizer,

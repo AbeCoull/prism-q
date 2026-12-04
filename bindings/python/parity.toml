@@ -295,6 +295,7 @@ exclude = [
 "BackendKind::StochasticPauli" = "BackendKind.stochastic_pauli"
 "BackendKind::TensorNetwork" = "BackendKind.tensor_network"
 "BackendKind::TensorNetworkBounded" = "BackendKind.tensor_network_bounded"
+"BackendKind::TensorNetworkBp" = "BackendKind.tensor_network_bp"
 "BackendKind::supports_general_noise" = { rust_only = "capability query the dispatcher reads" }
 "BackendKind::supports_noisy_per_shot" = { rust_only = "capability query the dispatcher reads" }
 

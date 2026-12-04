@@ -264,6 +264,12 @@ impl<SeedState> Simulate<'_, SeedState> {
             ),
             (BackendKind::TensorNetwork, ResolvedBackend::TensorNetwork),
             (
+                BackendKind::TensorNetworkBp {
+                    max_bond_dim: limits.auto_mps_bond_dim.value,
+                },
+                ResolvedBackend::TensorNetworkBp,
+            ),
+            (
                 BackendKind::StochasticPauli { num_samples: 1000 },
                 ResolvedBackend::StochasticPauli,
             ),
@@ -1244,6 +1250,11 @@ fn backend_plan(
         BackendPlan::TensorNetwork { tolerance: Some(_) } => {
             p.exactness = PlannedExactness::Approximate {
                 bound_reported: true,
+            }
+        }
+        BackendPlan::TensorNetworkBp { .. } if !circuit.is_sparse_friendly() => {
+            p.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
             }
         }
         _ => {}

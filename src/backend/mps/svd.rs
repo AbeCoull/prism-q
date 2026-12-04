@@ -29,8 +29,8 @@ pub struct SvdResult {
 /// [`svd_singular_values_with_workspace`], kept across gates so steady-state
 /// cuts allocate nothing.
 #[derive(Default)]
-pub(super) struct SvdWorkspace {
-    pub(super) result: SvdResult,
+pub(in crate::backend) struct SvdWorkspace {
+    pub(in crate::backend) result: SvdResult,
     #[cfg(feature = "parallel")]
     s_cplx: Vec<Complex64>,
     #[cfg(feature = "parallel")]
@@ -91,7 +91,12 @@ pub fn svd(a: &[Complex64], m: usize, n: usize) -> SvdResult {
 }
 
 /// Thin SVD into `ws.result`, reusing `ws`'s scratch allocations.
-pub(super) fn svd_with_workspace(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize) {
+pub(in crate::backend) fn svd_with_workspace(
+    ws: &mut SvdWorkspace,
+    a: &[Complex64],
+    m: usize,
+    n: usize,
+) {
     #[cfg(feature = "parallel")]
     if m * n >= 256 {
         svd_faer_into(ws, a, m, n);
@@ -189,9 +194,9 @@ const QR_RANK_REL_TOL: f64 = 1e-14;
 /// buffers are grow-only scratch held across steps, so what lies past the
 /// stated extent is stale.
 #[derive(Default)]
-pub(super) struct ThinQr {
-    pub(super) q: Vec<Complex64>,
-    pub(super) r: Vec<Complex64>,
+pub(in crate::backend) struct ThinQr {
+    pub(in crate::backend) q: Vec<Complex64>,
+    pub(in crate::backend) r: Vec<Complex64>,
     v: Vec<Complex64>,
     #[cfg(feature = "parallel")]
     qr_work: Vec<Complex64>,
@@ -203,7 +208,7 @@ pub(super) struct ThinQr {
     chol_l2: Vec<Complex64>,
     #[cfg(feature = "parallel")]
     faer_scratch: Option<faer::dyn_stack::MemBuffer>,
-    pub(super) rank: usize,
+    pub(in crate::backend) rank: usize,
     /// Squared weight the last [`ThinQr::factorize`] left with the columns it
     /// dropped, relative to the whole input. A column is dropped only where
     /// the columns before it already span it, so this reads the factorization's
@@ -225,7 +230,7 @@ impl ThinQr {
     /// A gauge move wants the isometry rather than the spectrum, and one
     /// Gram-Schmidt pass with reorthogonalization reaches it at rounding where
     /// [`svd`] sweeps to convergence.
-    pub(super) fn factorize(&mut self, a: &[Complex64], rows: usize, cols: usize) {
+    pub(in crate::backend) fn factorize(&mut self, a: &[Complex64], rows: usize, cols: usize) {
         #[cfg(feature = "parallel")]
         if rows * cols >= QR_FAER_MIN_ELEMS {
             self.factorize_faer(a, rows, cols);

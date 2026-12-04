@@ -2,10 +2,18 @@
 //!
 //! Exact primal-dual blossom matching on each shot's defects, with defect-to-defect
 //! distances discovered on demand by one Dijkstra ball per defect.
+//!
+//! Herald-aware dynamic erasure decoding updates only the edges touched by fired
+//! heralds per shot and discovers boundary distances lazily during ball growth
+//! (Wu, Kolkowitz, Puri, and Thompson, <https://arxiv.org/abs/2201.03540>;
+//! Delfosse and Zemor, <https://arxiv.org/abs/1703.01517>).
+
+mod herald;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use self::herald::{MatchHeraldScratch, MatchingHeraldTable};
 use super::DetectorErrorModel;
 use super::decoder::{
     BOUNDARY, GraphEdges, ShotDecoder, Stuck, decode_batch, graphlike_edges, logical_error_rate,
@@ -51,6 +59,7 @@ pub struct MatchingDecoder {
     edge_obs: Vec<u64>,
     boundary_dist: Vec<i64>,
     boundary_obs: Vec<u64>,
+    herald: Option<Box<MatchingHeraldTable>>,
 }
 
 impl MatchingDecoder {
@@ -75,8 +84,29 @@ impl MatchingDecoder {
             edge_p,
             edge_obs,
         } = graph;
-        let obs_words = num_observables.div_ceil(64);
         let weights = quantized_weights(&edge_p);
+        let (decoder, _) = Self::build_from_weights(
+            num_detectors,
+            num_observables,
+            edge_u,
+            edge_v,
+            &weights,
+            edge_obs,
+        );
+        decoder
+    }
+
+    /// Build the static matching graph and precomputed multi-source boundary distances,
+    /// returning `(decoder, vertex_boundary_edge)`.
+    fn build_from_weights(
+        num_detectors: usize,
+        num_observables: usize,
+        edge_u: Vec<u32>,
+        edge_v: Vec<u32>,
+        weights: &[i64],
+        edge_obs: Vec<u64>,
+    ) -> (Self, Vec<u32>) {
+        let obs_words = num_observables.div_ceil(64);
 
         let mut adj_offsets = vec![0u32; num_detectors + 1];
         let mut boundary_edge = vec![NONE; num_detectors];
@@ -145,18 +175,22 @@ impl MatchingDecoder {
             }
         }
 
-        Self {
-            num_detectors,
-            num_observables,
-            obs_words,
-            adj_offsets,
-            adj_target,
-            adj_weight,
-            adj_edge,
-            edge_obs,
-            boundary_dist,
-            boundary_obs,
-        }
+        (
+            Self {
+                num_detectors,
+                num_observables,
+                obs_words,
+                adj_offsets,
+                adj_target,
+                adj_weight,
+                adj_edge,
+                edge_obs,
+                boundary_dist,
+                boundary_obs,
+                herald: None,
+            },
+            boundary_edge,
+        )
     }
 
     pub fn num_detectors(&self) -> usize {
@@ -217,6 +251,16 @@ impl MatchingDecoder {
         out_row: &mut [u64],
         s: &mut MatchScratch,
     ) -> std::result::Result<i64, Stuck> {
+        self.match_shot_mode::<false>(row, out_row, s, None)
+    }
+
+    fn match_shot_mode<const DYNAMIC: bool>(
+        &self,
+        row: &[u64],
+        out_row: &mut [u64],
+        s: &mut MatchScratch,
+        mut hs: Option<&mut MatchHeraldScratch>,
+    ) -> std::result::Result<i64, Stuck> {
         s.begin_shot();
         for (word_index, &bits) in row.iter().enumerate() {
             let mut bits = bits;
@@ -231,12 +275,15 @@ impl MatchingDecoder {
             return Ok(0);
         }
         s.prepare(k);
-        for defect in 0..k as u32 {
-            let vertex = s.defects[defect as usize];
-            self.settle(s, defect, vertex, 0, NONE, NONE);
+        if DYNAMIC {
+            hs.as_deref_mut().unwrap().prepare_boundaries(k);
         }
         for defect in 0..k as u32 {
-            self.schedule_growth(s, defect);
+            let vertex = s.defects[defect as usize];
+            self.settle::<DYNAMIC>(s, hs.as_deref_mut(), defect, vertex, 0, NONE, NONE);
+        }
+        for defect in 0..k as u32 {
+            self.schedule_growth::<DYNAMIC>(s, hs.as_deref(), defect);
         }
 
         while s.roots > 0 {
@@ -246,20 +293,22 @@ impl MatchingDecoder {
             debug_assert!(event.time >= s.now);
             s.now = event.time;
             match event.kind {
-                EVENT_FRONTIER => self.on_frontier(s, event.id),
-                EVENT_PAIR => self.on_pair(s, event.id),
-                EVENT_BOUNDARY => self.on_boundary(s, event.id),
-                _ => self.on_expand(s, event.id),
+                EVENT_FRONTIER => self.on_frontier::<DYNAMIC>(s, hs.as_deref_mut(), event.id),
+                EVENT_PAIR => self.on_pair::<DYNAMIC>(s, hs.as_deref(), event.id),
+                EVENT_BOUNDARY => self.on_boundary::<DYNAMIC>(s, hs.as_deref(), event.id),
+                _ => self.on_expand::<DYNAMIC>(s, hs.as_deref(), event.id),
             }
         }
-        Ok(self.extract(s, out_row))
+        Ok(self.extract::<DYNAMIC>(s, hs.as_deref(), out_row))
     }
 
     /// Settle `vertex` into `defect`'s ball, offer every pair the new entry
     /// meets (at the vertex or across one edge), and push unsettled neighbors.
-    fn settle(
+    #[allow(clippy::too_many_arguments)]
+    fn settle<const DYNAMIC: bool>(
         &self,
         s: &mut MatchScratch,
+        mut hs: Option<&mut MatchHeraldScratch>,
         defect: u32,
         vertex: u32,
         dist: i64,
@@ -287,9 +336,31 @@ impl MatchingDecoder {
         });
         s.vertex_head[at] = entry;
 
+        if DYNAMIC {
+            let table = self.herald.as_deref().unwrap();
+            let hs = hs.as_deref_mut().unwrap();
+            let b_edge = table.vertex_boundary_edge[at];
+            if b_edge != NONE {
+                let cand = dist + hs.edge_weight[b_edge as usize];
+                if cand < hs.boundary_best_dist[defect as usize] {
+                    hs.boundary_best_dist[defect as usize] = cand;
+                    hs.boundary_best_entry[defect as usize] = entry;
+                    hs.boundary_best_edge[defect as usize] = b_edge;
+                    if prev != NONE && s.nodes[s.top[defect as usize] as usize].label == Label::S {
+                        s.push_event(cand - s.radius(defect), EVENT_BOUNDARY, defect);
+                    }
+                }
+            }
+        }
+
         for slot in self.adj_offsets[at] as usize..self.adj_offsets[at + 1] as usize {
             let next = self.adj_target[slot];
-            let reach = dist + self.adj_weight[slot];
+            let edge_w = if DYNAMIC {
+                hs.as_deref().unwrap().edge_weight[self.adj_edge[slot] as usize]
+            } else {
+                self.adj_weight[slot]
+            };
+            let reach = dist + edge_w;
             let mut reached = false;
             if s.vertex_stamp[next as usize] == s.stamp {
                 let mut other = s.vertex_head[next as usize];
@@ -316,19 +387,33 @@ impl MatchingDecoder {
         }
     }
 
-    fn schedule_growth(&self, s: &mut MatchScratch, defect: u32) {
+    fn schedule_growth<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        defect: u32,
+    ) {
         let radius = s.radius(defect);
         if let Some(&Reverse((dist, ..))) = s.heaps[defect as usize].peek() {
             s.push_event((dist - radius).max(0), EVENT_FRONTIER, defect);
         }
-        let boundary = self.boundary_dist[s.defects[defect as usize] as usize];
+        let boundary = if DYNAMIC {
+            hs.unwrap().boundary_best_dist[defect as usize]
+        } else {
+            self.boundary_dist[s.defects[defect as usize] as usize]
+        };
         if boundary < INF {
             debug_assert!(boundary >= radius);
             s.push_event(boundary - radius, EVENT_BOUNDARY, defect);
         }
     }
 
-    fn reschedule(&self, s: &mut MatchScratch, node: u32) {
+    fn reschedule<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        node: u32,
+    ) {
         let label = s.nodes[node as usize].label;
         let tail = s.nodes[node as usize].tail;
         let mut defect = s.nodes[node as usize].head;
@@ -338,7 +423,7 @@ impl MatchingDecoder {
                 s.schedule_pair(pair);
             }
             if label == Label::S {
-                self.schedule_growth(s, defect);
+                self.schedule_growth::<DYNAMIC>(s, hs, defect);
             }
             if defect == tail {
                 break;
@@ -351,7 +436,12 @@ impl MatchingDecoder {
         }
     }
 
-    fn on_frontier(&self, s: &mut MatchScratch, defect: u32) {
+    fn on_frontier<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        mut hs: Option<&mut MatchHeraldScratch>,
+        defect: u32,
+    ) {
         if s.nodes[s.top[defect as usize] as usize].label != Label::S {
             return;
         }
@@ -376,14 +466,19 @@ impl MatchingDecoder {
                     continue;
                 }
             }
-            self.settle(s, defect, vertex, dist, prev, via);
+            self.settle::<DYNAMIC>(s, hs.as_deref_mut(), defect, vertex, dist, prev, via);
         }
         if let Some(&Reverse((dist, ..))) = s.heaps[defect as usize].peek() {
             s.push_event(dist - radius, EVENT_FRONTIER, defect);
         }
     }
 
-    fn on_pair(&self, s: &mut MatchScratch, pair: u32) {
+    fn on_pair<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        pair: u32,
+    ) {
         let Pair { a, b, cand, .. } = s.pairs[pair as usize];
         let (x, y) = (s.top[a as usize], s.top[b as usize]);
         if x == y || cand - s.radius(a) - s.radius(b) != 0 {
@@ -392,52 +487,79 @@ impl MatchingDecoder {
         match (s.nodes[x as usize].label, s.nodes[y as usize].label) {
             (Label::S, Label::S) => {
                 if s.nodes[x as usize].tree == s.nodes[y as usize].tree {
-                    self.form_blossom(s, x, y, pair);
+                    self.form_blossom::<DYNAMIC>(s, hs, x, y, pair);
                 } else {
-                    self.augment(s, x, y, pair);
+                    self.augment::<DYNAMIC>(s, hs, x, y, pair);
                 }
             }
-            (Label::S, Label::Frozen) => self.hit_frozen(s, x, y, pair),
-            (Label::Frozen, Label::S) => self.hit_frozen(s, y, x, pair),
+            (Label::S, Label::Frozen) => self.hit_frozen::<DYNAMIC>(s, hs, x, y, pair),
+            (Label::Frozen, Label::S) => self.hit_frozen::<DYNAMIC>(s, hs, y, x, pair),
             _ => {}
         }
     }
 
-    fn on_boundary(&self, s: &mut MatchScratch, defect: u32) {
+    fn on_boundary<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        defect: u32,
+    ) {
         let x = s.top[defect as usize];
-        if s.nodes[x as usize].label != Label::S
-            || s.radius(defect) != self.boundary_dist[s.defects[defect as usize] as usize]
-        {
+        let boundary = if DYNAMIC {
+            hs.unwrap().boundary_best_dist[defect as usize]
+        } else {
+            self.boundary_dist[s.defects[defect as usize] as usize]
+        };
+        if s.nodes[x as usize].label != Label::S || s.radius(defect) != boundary {
             return;
         }
         let tree = s.nodes[x as usize].tree;
         s.augment_path(x);
         s.nodes[x as usize].mate = Mate::Boundary(defect);
-        self.dissolve(s, tree);
+        self.dissolve::<DYNAMIC>(s, hs, tree);
     }
 
-    fn on_expand(&self, s: &mut MatchScratch, node: u32) {
+    fn on_expand<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        node: u32,
+    ) {
         let n = &s.nodes[node as usize];
         if n.blossom_parent != NONE || n.label != Label::T || s.dual(node) != 0 {
             return;
         }
-        self.expand(s, node);
+        self.expand::<DYNAMIC>(s, hs, node);
     }
 
-    fn augment(&self, s: &mut MatchScratch, x: u32, y: u32, pair: u32) {
+    fn augment<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        x: u32,
+        y: u32,
+        pair: u32,
+    ) {
         let (tx, ty) = (s.nodes[x as usize].tree, s.nodes[y as usize].tree);
         s.augment_path(x);
         s.augment_path(y);
         s.nodes[x as usize].mate = Mate::Pair(pair);
         s.nodes[y as usize].mate = Mate::Pair(pair);
-        self.dissolve(s, tx);
-        self.dissolve(s, ty);
+        self.dissolve::<DYNAMIC>(s, hs, tx);
+        self.dissolve::<DYNAMIC>(s, hs, ty);
     }
 
     /// Tree node `x` reaches the out-of-tree node `y` through `pair`: grow
     /// the tree through `y` and its mate, or augment when `y` is matched to
     /// the boundary.
-    fn hit_frozen(&self, s: &mut MatchScratch, x: u32, y: u32, pair: u32) {
+    fn hit_frozen<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        x: u32,
+        y: u32,
+        pair: u32,
+    ) {
         let tree = s.nodes[x as usize].tree;
         match s.nodes[y as usize].mate {
             Mate::Pair(mate_pair) => {
@@ -454,20 +576,25 @@ impl MatchingDecoder {
                 nz.parent = mate_pair;
                 s.trees[tree as usize].push(y);
                 s.trees[tree as usize].push(z);
-                self.reschedule(s, y);
-                self.reschedule(s, z);
+                self.reschedule::<DYNAMIC>(s, hs, y);
+                self.reschedule::<DYNAMIC>(s, hs, z);
             }
             Mate::Boundary(_) => {
                 s.augment_path(x);
                 s.nodes[x as usize].mate = Mate::Pair(pair);
                 s.nodes[y as usize].mate = Mate::Pair(pair);
-                self.dissolve(s, tree);
+                self.dissolve::<DYNAMIC>(s, hs, tree);
             }
             Mate::None => unreachable!("out-of-tree nodes are matched"),
         }
     }
 
-    fn dissolve(&self, s: &mut MatchScratch, tree: u32) {
+    fn dissolve<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        tree: u32,
+    ) {
         s.roots -= 1;
         let mut members = std::mem::take(&mut s.trees[tree as usize]);
         members.retain(|&node| {
@@ -482,13 +609,20 @@ impl MatchingDecoder {
             n.parent = NONE;
         }
         for &node in &members {
-            self.reschedule(s, node);
+            self.reschedule::<DYNAMIC>(s, hs, node);
         }
         members.clear();
         s.trees[tree as usize] = members;
     }
 
-    fn form_blossom(&self, s: &mut MatchScratch, x: u32, y: u32, pair: u32) {
+    fn form_blossom<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        x: u32,
+        y: u32,
+        pair: u32,
+    ) {
         if s.mark.len() < s.nodes.len() {
             s.mark.resize(s.nodes.len(), 0);
         }
@@ -583,14 +717,19 @@ impl MatchingDecoder {
         }
         let tree = s.nodes[blossom as usize].tree;
         s.trees[tree as usize].push(blossom);
-        self.reschedule(s, blossom);
+        self.reschedule::<DYNAMIC>(s, hs, blossom);
     }
 
     /// Expand a T blossom whose dual reached zero: the even-length cycle arc
     /// from the child holding the tree edge to the child holding the match
     /// stays in the tree as alternating T and S nodes, and the rest of the
     /// cycle leaves the tree as matched pairs.
-    fn expand(&self, s: &mut MatchScratch, blossom: u32) {
+    fn expand<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        blossom: u32,
+    ) {
         let b = s.nodes[blossom as usize];
         let Mate::Pair(out_pair) = b.mate else {
             unreachable!("T blossoms are matched to their tree child");
@@ -678,13 +817,18 @@ impl MatchingDecoder {
         }
         for at in start..start + len {
             let child = s.cycles[at].child;
-            self.reschedule(s, child);
+            self.reschedule::<DYNAMIC>(s, hs, child);
         }
     }
 
     /// Resolve every blossom to its internal matching, XOR the observable
     /// mask of each matched path into `out_row`, and return the total weight.
-    fn extract(&self, s: &mut MatchScratch, out_row: &mut [u64]) -> i64 {
+    fn extract<const DYNAMIC: bool>(
+        &self,
+        s: &mut MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        out_row: &mut [u64],
+    ) -> i64 {
         let k = s.defects.len() as u32;
         let mut weight = 0i64;
         s.stack.clear();
@@ -706,7 +850,7 @@ impl MatchingDecoder {
                     s.stack.push((node, inside));
                 }
                 Mate::Boundary(defect) => {
-                    weight += self.boundary_flips(s, defect, out_row);
+                    weight += self.boundary_flips::<DYNAMIC>(s, hs, defect, out_row);
                     s.stack.push((node, defect));
                 }
                 Mate::None => unreachable!("every defect is matched when no tree is left"),
@@ -759,7 +903,26 @@ impl MatchingDecoder {
         p.cand
     }
 
-    fn boundary_flips(&self, s: &MatchScratch, defect: u32, out_row: &mut [u64]) -> i64 {
+    fn boundary_flips<const DYNAMIC: bool>(
+        &self,
+        s: &MatchScratch,
+        hs: Option<&MatchHeraldScratch>,
+        defect: u32,
+        out_row: &mut [u64],
+    ) -> i64 {
+        if DYNAMIC {
+            let hs = hs.unwrap();
+            self.xor_edge(hs.boundary_best_edge[defect as usize], out_row);
+            let mut entry = hs.boundary_best_entry[defect as usize];
+            while entry != NONE {
+                let e = s.entries[entry as usize];
+                if e.via != NONE {
+                    self.xor_edge(e.via, out_row);
+                }
+                entry = e.prev;
+            }
+            return hs.boundary_best_dist[defect as usize];
+        }
         let vertex = s.defects[defect as usize] as usize;
         let row = &self.boundary_obs[vertex * self.obs_words..(vertex + 1) * self.obs_words];
         for (word, mask) in out_row.iter_mut().zip(row) {
@@ -1164,5 +1327,4 @@ impl MatchScratch {
 }
 
 #[cfg(test)]
-#[path = "matching_tests.rs"]
 mod tests;

@@ -246,3 +246,47 @@ Python exposes `UnionFindDecoder(model)`, `MatchingDecoder(model)`,
 `decode_packed(detectors)` over the packed `uint8` rows of `packed_detectors()`, and
 `logical_error_rate(detectors, observables)` over either form. `TesseractDecoder` also
 exposes `decode_detailed(detectors)` returning a `TesseractDecodeReport`.
+
+## Heralded erasure decoding
+
+When a program contains `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` operations (Wu,
+Kolkowitz, Puri, and Thompson, <https://arxiv.org/abs/2201.03540>; Delfosse and Zemor,
+<https://arxiv.org/abs/1703.01517>), `QecProgram::heralded_detector_error_model` derives
+a `HeraldedDem` containing:
+
+- `static_model()`, the standard marginal `DetectorErrorModel`;
+- `background_probabilities()`, each mechanism's conditional probability when all
+  targeting heralds are 0 (`0.0` for pure erasure mechanisms);
+- CSR tables `(herald_records(), herald_offsets(), herald_targets())` mapping each
+  herald column to `(mechanism_index, conditional_probability)` pairs.
+
+Conditioned on a herald firing (`h = 1`), any single-qubit channel satisfying the exact
+product relation `|q_I * q_Y - q_X * q_Z| <= 1e-12` (including `HERALDED_ERASE` with
+`q = [1/4, 1/4, 1/4, 1/4]` and biased X/Z erasures) factorizes into independent X and Z
+mechanisms of conditional probability `q_X + q_Y` and `q_Z + q_Y`, eliminating spurious
+Y hyperedges. Channels outside that manifold emit direct conditional branch entries.
+When multiple independent heralds and background noise target the same mechanism `m`,
+the shot probability combines via `p_m(h) = p_bg XOR q_1 XOR ...`.
+
+`HeraldedDem::decompose_graphlike` splits hypergraph mechanisms into graphlike
+components while propagating background probabilities via independent XOR and summing
+mutually exclusive conditional contributions from the same herald.
+
+All three decoders support dynamic decoding on each shot with no graph rebuilds and zero
+overhead on static models:
+
+- `BpOsdDecoder` (including layered `f32`, AVX2 8-wide SIMD BP, OSD, and BP+LSD) keeps
+  pure erasure columns in the check matrix with a finite sentinel LLR (`50.0`) when
+  unheralded and patches only the `O(|H_fired|)` columns touched in each shot,
+  bypassing the zero-syndrome early exit whenever a negative LLR (`q > 0.5`) appears.
+- `MatchingDecoder` keeps pure erasure edges at a finite even sentinel weight when
+  unheralded, patches `O(|H_fired|)` edges in scratch (with an `O(1)` weight zero fast
+  path for `p >= 0.5`), and switches `settle` to lazy boundary discovery so erased paths
+  to the open boundary are exact without recomputing multi-source Dijkstra. Shots with
+  no fired heralds fall straight onto the precomputed static boundary table.
+- `UnionFindDecoder` applies the same `O(|H_fired|)` sparse weight patch and restore
+  directly over its edge weight slice.
+
+On the parity sampling route (`keep_measurements: false`), herald records enter
+`QecParityProjection` as locally recycled columns alongside detectors, populating
+`QecSampleResult::heralds` directly in one pass without keeping raw measurements.

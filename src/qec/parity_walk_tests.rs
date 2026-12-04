@@ -326,6 +326,7 @@ fn candidate_count_follows_the_channel_arity() {
         channel,
         targets: targets.into(),
         position: 0,
+        herald: None,
     };
     assert_eq!(
         candidate_count(&event(

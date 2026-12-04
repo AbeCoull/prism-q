@@ -41,11 +41,25 @@ const QEC_PARALLEL_MIN_UNITS: usize = 2;
 #[cfg(feature = "parallel")]
 const QEC_PARALLEL_MIN_FIRINGS: f64 = 1e4;
 
+/// Metadata linking a deferred `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1`
+/// event to its herald measurement record and per-branch conditional Pauli
+/// distribution given that the herald fired.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::qec) struct QecHeraldSite {
+    /// Absolute measurement record index carrying this site's herald bit.
+    pub(in crate::qec) record: usize,
+    /// Conditional `[q_I, q_X, q_Y, q_Z]` given that the herald fired.
+    pub(in crate::qec) cond_probs: [f64; 4],
+    /// Pauli letter (`0=I, 1=X, 2=Y, 3=Z`) for each kept branch of the product event.
+    pub(in crate::qec) branch_letters: [u8; 4],
+}
+
 #[derive(Clone)]
 pub(super) struct QecDeferredNoiseEvent {
     pub(super) channel: QecDeferredChannel,
     pub(super) targets: SmallVec<[usize; 2]>,
     pub(super) position: usize,
+    pub(super) herald: Option<QecHeraldSite>,
 }
 
 /// Noise channel of a deferred event, with `PAULI_CHANNEL_2` rates held in

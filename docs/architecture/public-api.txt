@@ -2170,6 +2170,13 @@ pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
 pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
+impl prism_q::BpOsdDecoder
+pub fn prism_q::BpOsdDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::BpOsdDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::BpOsdDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
+pub fn prism_q::BpOsdDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::BpOsdDecoder::num_heralds(&self) -> usize
+pub fn prism_q::BpOsdDecoder::with_heralded_options(&prism_q::HeraldedDem, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::qec::BpOsdOptions
 pub prism_q::qec::BpOsdOptions::bp_method: prism_q::BpMethod
 pub prism_q::qec::BpOsdOptions::max_iterations: usize
@@ -2192,6 +2199,20 @@ pub fn prism_q::ErrorMechanism::detectors(&self) -> &[usize]
 pub fn prism_q::ErrorMechanism::observables(&self) -> &[usize]
 pub fn prism_q::ErrorMechanism::probability(&self) -> f64
 pub fn prism_q::ErrorMechanism::suggested_decomposition(&self) -> &[(alloc::vec::Vec<usize>, alloc::vec::Vec<usize>)]
+pub struct prism_q::qec::HeraldedDem
+impl prism_q::HeraldedDem
+pub fn prism_q::HeraldedDem::background_probabilities(&self) -> &[f64]
+pub fn prism_q::HeraldedDem::decompose_graphlike(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::HeraldedDem::extract_heralds(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::HeraldedDem::from_parts(prism_q::DetectorErrorModel, alloc::vec::Vec<f64>, alloc::vec::Vec<usize>, alloc::vec::Vec<u32>, alloc::vec::Vec<(u32, f64)>) -> prism_q::error::Result<Self>
+pub fn prism_q::HeraldedDem::herald_offsets(&self) -> &[u32]
+pub fn prism_q::HeraldedDem::herald_records(&self) -> &[usize]
+pub fn prism_q::HeraldedDem::herald_targets(&self) -> &[(u32, f64)]
+pub fn prism_q::HeraldedDem::num_detectors(&self) -> usize
+pub fn prism_q::HeraldedDem::num_heralds(&self) -> usize
+pub fn prism_q::HeraldedDem::num_mechanisms(&self) -> usize
+pub fn prism_q::HeraldedDem::num_observables(&self) -> usize
+pub fn prism_q::HeraldedDem::static_model(&self) -> &prism_q::DetectorErrorModel
 pub struct prism_q::qec::MatchingDecoder
 impl prism_q::MatchingDecoder
 pub fn prism_q::MatchingDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -2200,6 +2221,12 @@ pub fn prism_q::MatchingDecoder::from_model(&prism_q::DetectorErrorModel) -> pri
 pub fn prism_q::MatchingDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::MatchingDecoder::num_detectors(&self) -> usize
 pub fn prism_q::MatchingDecoder::num_observables(&self) -> usize
+impl prism_q::MatchingDecoder
+pub fn prism_q::MatchingDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::MatchingDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::MatchingDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
+pub fn prism_q::MatchingDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::MatchingDecoder::num_heralds(&self) -> usize
 pub struct prism_q::qec::QecCircuitNoise
 pub prism_q::qec::QecCircuitNoise::after_clifford_depolarization: f64
 pub prism_q::qec::QecCircuitNoise::after_reset_flip_probability: f64
@@ -2311,6 +2338,8 @@ pub fn prism_q::qec::QecProgram::with_options(usize, prism_q::qec::QecOptions) -
 impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::detector_error_model(&self) -> prism_q::error::Result<prism_q::DetectorErrorModel>
 impl prism_q::qec::QecProgram
+pub fn prism_q::qec::QecProgram::heralded_detector_error_model(&self) -> prism_q::error::Result<prism_q::HeraldedDem>
+impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::to_stim(&self) -> prism_q::error::Result<alloc::string::String>
 pub fn prism_q::qec::QecProgram::to_text(&self) -> prism_q::error::Result<alloc::string::String>
 #[non_exhaustive] pub struct prism_q::qec::QecSampleResult
@@ -2402,10 +2431,15 @@ pub fn prism_q::TesseractOptions::default() -> Self
 pub struct prism_q::qec::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
 pub fn prism_q::UnionFindDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
+pub fn prism_q::UnionFindDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::UnionFindDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize
+pub fn prism_q::UnionFindDecoder::num_heralds(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_observables(&self) -> usize
 pub fn prism_q::qec::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::qec::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
@@ -3710,6 +3744,13 @@ pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
 pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
+impl prism_q::BpOsdDecoder
+pub fn prism_q::BpOsdDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::BpOsdDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::BpOsdDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
+pub fn prism_q::BpOsdDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::BpOsdDecoder::num_heralds(&self) -> usize
+pub fn prism_q::BpOsdDecoder::with_heralded_options(&prism_q::HeraldedDem, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::BpOsdOptions
 pub prism_q::BpOsdOptions::bp_method: prism_q::BpMethod
 pub prism_q::BpOsdOptions::max_iterations: usize
@@ -4228,6 +4269,20 @@ pub fn prism_q::sim::calibration::GateTimes::with_gate(self, impl core::convert:
 pub fn prism_q::sim::calibration::GateTimes::with_measure(self, f64) -> Self
 pub fn prism_q::sim::calibration::GateTimes::with_pair(self, usize, usize, f64) -> Self
 pub fn prism_q::sim::calibration::GateTimes::with_reset(self, f64) -> Self
+pub struct prism_q::HeraldedDem
+impl prism_q::HeraldedDem
+pub fn prism_q::HeraldedDem::background_probabilities(&self) -> &[f64]
+pub fn prism_q::HeraldedDem::decompose_graphlike(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::HeraldedDem::extract_heralds(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::HeraldedDem::from_parts(prism_q::DetectorErrorModel, alloc::vec::Vec<f64>, alloc::vec::Vec<usize>, alloc::vec::Vec<u32>, alloc::vec::Vec<(u32, f64)>) -> prism_q::error::Result<Self>
+pub fn prism_q::HeraldedDem::herald_offsets(&self) -> &[u32]
+pub fn prism_q::HeraldedDem::herald_records(&self) -> &[usize]
+pub fn prism_q::HeraldedDem::herald_targets(&self) -> &[(u32, f64)]
+pub fn prism_q::HeraldedDem::num_detectors(&self) -> usize
+pub fn prism_q::HeraldedDem::num_heralds(&self) -> usize
+pub fn prism_q::HeraldedDem::num_mechanisms(&self) -> usize
+pub fn prism_q::HeraldedDem::num_observables(&self) -> usize
+pub fn prism_q::HeraldedDem::static_model(&self) -> &prism_q::DetectorErrorModel
 pub struct prism_q::HistogramAccumulator
 impl prism_q::HistogramAccumulator
 pub fn prism_q::HistogramAccumulator::into_counts(self) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
@@ -4287,6 +4342,12 @@ pub fn prism_q::MatchingDecoder::from_model(&prism_q::DetectorErrorModel) -> pri
 pub fn prism_q::MatchingDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::MatchingDecoder::num_detectors(&self) -> usize
 pub fn prism_q::MatchingDecoder::num_observables(&self) -> usize
+impl prism_q::MatchingDecoder
+pub fn prism_q::MatchingDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::MatchingDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::MatchingDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
+pub fn prism_q::MatchingDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::MatchingDecoder::num_heralds(&self) -> usize
 pub struct prism_q::McuData
 impl prism_q::gates::McuData
 pub fn prism_q::gates::McuData::mat(&self) -> &[[num_complex::Complex64; 2]; 2]
@@ -4790,6 +4851,8 @@ pub fn prism_q::qec::QecProgram::set_options(&mut self, prism_q::qec::QecOptions
 pub fn prism_q::qec::QecProgram::with_options(usize, prism_q::qec::QecOptions) -> Self
 impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::detector_error_model(&self) -> prism_q::error::Result<prism_q::DetectorErrorModel>
+impl prism_q::qec::QecProgram
+pub fn prism_q::qec::QecProgram::heralded_detector_error_model(&self) -> prism_q::error::Result<prism_q::HeraldedDem>
 impl prism_q::qec::QecProgram
 pub fn prism_q::qec::QecProgram::to_stim(&self) -> prism_q::error::Result<alloc::string::String>
 pub fn prism_q::qec::QecProgram::to_text(&self) -> prism_q::error::Result<alloc::string::String>
@@ -5305,10 +5368,15 @@ pub fn prism_q::threading::ThreadPool::with_threads(usize) -> prism_q::error::Re
 pub struct prism_q::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::decode_packed_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::UnionFindDecoder::decode_shot_heralded(&self, &[bool], &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
 pub fn prism_q::UnionFindDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
+pub fn prism_q::UnionFindDecoder::from_heralded_model(&prism_q::HeraldedDem) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
 pub fn prism_q::UnionFindDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::UnionFindDecoder::logical_error_rate_heralded(&self, &prism_q::PackedShots, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize
+pub fn prism_q::UnionFindDecoder::num_heralds(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_observables(&self) -> usize
 pub struct prism_q::UnitaryData
 impl prism_q::gates::UnitaryData

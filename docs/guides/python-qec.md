@@ -87,7 +87,8 @@ come with `logical_error_rate_wilson_intervals(z_score)` and
 `survivor_rate_wilson_interval(z_score)`, whose default `z_score` gives a two-sided 95
 percent interval. `total_shots`, `accepted_shots` and `discarded_shots` count
 postselection, `logical_errors` the failures per observable, and `heralds` holds one
-column per `LEAK` target, or `None`.
+column per `LEAK` target or per `HERALDED_ERASE` / `HERALDED_PAULI_CHANNEL_1` op, or
+`None`.
 
 `expectation_value(terms, coefficient=1.0)` appends the text format's `EXP_VAL` op over
 `(basis, qubit)` terms. Estimates arrive in op order as
@@ -177,6 +178,24 @@ rates = [
     d.logical_error_rate(res.detectors, res.observables)
     for d in (matching, bposd, tesseract)
 ]
+```
+
+### Heralded erasure decoding
+
+Programs with `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` populate `res.heralds` and
+`res.packed_heralds()` even when `keep_measurements=False`.
+`heralded_detector_error_model()` returns a `HeraldedDem`, and all three decoders expose
+`from_heralded_model`, `decode_heralded`, `decode_packed_heralded`, and
+`logical_error_rate_heralded`:
+
+```python
+hdem = qp.heralded_detector_error_model()
+dyn_bp = prism_q.BpOsdDecoder.from_heralded_model(hdem, localized_statistics=True)
+dyn_mwpm = prism_q.MatchingDecoder.from_heralded_model(hdem.decompose_graphlike())
+bp_rate = dyn_bp.logical_error_rate_heralded(res.detectors, res.heralds, res.observables)
+mwpm_rate = dyn_mwpm.logical_error_rate_heralded(
+    res.packed_detectors(), res.packed_heralds(), res.packed_observables()
+)
 ```
 
 ## Feedforward

@@ -37,6 +37,7 @@ pub struct QecCompiledSampler {
     detector_rows: Vec<Vec<usize>>,
     observable_rows: Vec<Vec<usize>>,
     postselection_rows: Vec<(Vec<usize>, bool)>,
+    herald_records: Vec<usize>,
     chunk_size: Option<usize>,
     keep_measurements: bool,
     reference: Option<QecReference>,
@@ -87,12 +88,18 @@ impl QecProgram {
         let options = self.options();
         qec_runner_chunk_size(options)?;
         let referenced = options.detector_reference == QecDetectorReference::Noiseless;
+        let herald_records = if self.has_leakage() {
+            Vec::new()
+        } else {
+            self.herald_records()
+        };
         let mut sampler = QecCompiledSampler {
             route: QecSamplerRoute::Empty,
             num_measurements: self.num_measurements(),
             postselection_rows: Vec::new(),
             detector_rows: Vec::new(),
             observable_rows: Vec::new(),
+            herald_records,
             chunk_size: options.chunk_size,
             keep_measurements: options.keep_measurements,
             reference: None,
@@ -122,14 +129,16 @@ impl QecProgram {
             return Ok(sampler);
         }
         if parity_route {
+            let herald_records_ref = &sampler.herald_records;
             let (rows, deferred) = qec_join(
                 || -> Result<_> {
                     let detector_rows = self.detector_rows()?;
                     let observable_rows = self.observable_rows()?;
-                    let projection = QecParityProjection::new(
+                    let projection = QecParityProjection::with_heralds(
                         self.num_measurements(),
                         &detector_rows,
                         &observable_rows,
+                        herald_records_ref,
                     );
                     Ok((detector_rows, observable_rows, projection))
                 },
@@ -267,6 +276,7 @@ impl QecCompiledSampler {
             detector_rows: &self.detector_rows,
             observable_rows: &self.observable_rows,
             postselection_rows: &self.postselection_rows,
+            herald_records: &self.herald_records,
             reference: self.reference.as_ref(),
         };
         match &mut self.route {

@@ -40,10 +40,10 @@ use noise::{
 use parameter::{PyParameters, PyPreparedCircuit};
 use program::{PyDynamicProgram, PyDynamicProgramBuilder, PyProgramSimulation};
 use qec::{
-    PyBpOsdDecoder, PyDetectorErrorModel, PyMatchingDecoder, PyQecBasis, PyQecCircuitNoise,
-    PyQecCompiledSampler, PyQecNoise, PyQecObservableEstimate, PyQecProgram, PyQecSampleResult,
-    PyQecTStrategy, PyRecordRef, PySplittingEstimate, PySplittingLevel, PySplittingOptions,
-    PyTesseractDecodeReport, PyTesseractDecoder, PyUnionFindDecoder,
+    PyBpOsdDecoder, PyDetectorErrorModel, PyHeraldedDem, PyMatchingDecoder, PyQecBasis,
+    PyQecCircuitNoise, PyQecCompiledSampler, PyQecNoise, PyQecObservableEstimate, PyQecProgram,
+    PyQecSampleResult, PyQecTStrategy, PyRecordRef, PySplittingEstimate, PySplittingLevel,
+    PySplittingOptions, PyTesseractDecodeReport, PyTesseractDecoder, PyUnionFindDecoder,
 };
 use sampler::PyCompiledSampler;
 use sim::{
@@ -107,6 +107,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyQecCompiledSampler>()?;
     m.add_class::<PyQecObservableEstimate>()?;
     m.add_class::<PyDetectorErrorModel>()?;
+    m.add_class::<PyHeraldedDem>()?;
     m.add_class::<PyUnionFindDecoder>()?;
     m.add_class::<PyQecCircuitNoise>()?;
     m.add_class::<PyMatchingDecoder>()?;

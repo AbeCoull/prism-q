@@ -3,14 +3,19 @@
 //! included.
 //!
 //! References: Panteleev and Kalachev (<https://arxiv.org/abs/1904.02703>),
-//! Roffe et al. (<https://arxiv.org/abs/2005.07016>), and Hillmann et al.
-//! (<https://arxiv.org/abs/2406.18655>).
+//! Roffe et al. (<https://arxiv.org/abs/2005.07016>), Hillmann et al.
+//! (<https://arxiv.org/abs/2406.18655>), Wu, Kolkowitz, Puri, and Thompson
+//! (<https://arxiv.org/abs/2201.03540>), and Delfosse and Zemor
+//! (<https://arxiv.org/abs/1703.01517>).
+
+mod herald;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use self::herald::{BpOsdHeraldTable, NO_HERALD_LLR};
 use super::DetectorErrorModel;
 use super::decoder::{ShotDecoder, decode_batch, logical_error_rate};
 use super::dem::symptom_label;
@@ -25,6 +30,10 @@ const TANH_CLAMP: f64 = 1.0 - 1e-15;
 /// Minimum Tanner graph nonzeros before switching min-sum from scalar `f64`
 /// flooding to layered `f32` and AVX2 batching.
 const MIN_NNZ_FOR_LAYERED_BP: usize = 512;
+
+/// Per-lane CSR slice of `(column, llr)` patches for 8-wide SIMD BP.
+#[cfg(target_arch = "x86_64")]
+type SimdLanePatches<'a> = (&'a [usize; 9], &'a [(u32, f64)]);
 
 /// Check-node update rule for belief propagation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,6 +117,7 @@ pub struct BpOsdDecoder {
     max_check_degree: usize,
     options: BpOsdOptions,
     localized_statistics: bool,
+    herald: Option<Box<BpOsdHeraldTable>>,
 }
 
 impl BpOsdDecoder {
@@ -219,7 +229,11 @@ impl BpOsdDecoder {
                 column_slots.push(slot);
             }
             column_offsets[column + 1] = column_slots.len() as u32;
-            prior.push(((1.0 - p) / p).ln());
+            prior.push(if *p == 0.0 {
+                NO_HERALD_LLR
+            } else {
+                ((1.0 - p) / p).ln()
+            });
             for &o in *observables {
                 column_obs[column * obs_words + o / 64] |= 1u64 << (o % 64);
             }
@@ -249,6 +263,7 @@ impl BpOsdDecoder {
             max_check_degree,
             options,
             localized_statistics: false,
+            herald: None,
         };
         let mut scratch = decoder.scratch();
         for (position, column) in scratch.order.iter_mut().enumerate() {
@@ -363,19 +378,28 @@ impl BpOsdDecoder {
             return Ok(0.0);
         }
 
-        let converged = self.belief_propagation(s);
-        self.finish_after_bp(converged, any, out_row, s)
+        let converged = self.belief_propagation(&self.prior, &self.prior_f32, s);
+        self.finish_after_bp(
+            &self.prior,
+            converged,
+            any,
+            self.nonnegative_priors,
+            out_row,
+            s,
+        )
     }
 
     fn finish_after_bp(
         &self,
+        prior: &[f64],
         converged: bool,
         any_defect: bool,
+        shot_nonnegative: bool,
         out_row: &mut [u64],
         s: &mut BpOsdScratch,
     ) -> std::result::Result<f64, Unexplained> {
         if converged {
-            self.refine_support(s);
+            self.refine_support(prior, s);
         } else {
             for (position, column) in s.order.iter_mut().enumerate() {
                 *column = position as u32;
@@ -386,17 +410,17 @@ impl BpOsdDecoder {
                     .total_cmp(&posterior[b as usize])
                     .then(a.cmp(&b))
             });
-            if self.localized_statistics && (any_defect || self.nonnegative_priors) {
-                self.localized_statistics_decode(s)?;
+            if self.localized_statistics && (any_defect || shot_nonnegative) {
+                self.localized_statistics_decode(prior, s)?;
             } else {
                 s.use_all_rows();
-                self.ordered_statistics(s, self.num_columns, self.rank)?;
+                self.ordered_statistics(prior, s, self.num_columns, self.rank)?;
             }
         }
         let mut weight = 0.0;
-        for column in 0..self.num_columns {
+        for (column, &llr) in prior.iter().enumerate().take(self.num_columns) {
             if s.solution[column] != 0 {
-                weight += self.prior[column];
+                weight += llr;
                 let base = column * self.obs_words;
                 for (word, mask) in out_row
                     .iter_mut()
@@ -567,8 +591,9 @@ impl BpOsdDecoder {
                     }
                 }
                 // SAFETY: AVX2 detected.
-                let converged_mask =
-                    unsafe { self.belief_propagation_layered_f32_avx2_x8(scaling, count, simd) };
+                let converged_mask = unsafe {
+                    self.belief_propagation_layered_f32_avx2_x8::<false>(scaling, count, simd, None)
+                };
                 for (lane, &offset) in pending_offsets.iter().enumerate().take(count) {
                     let shot = chunk_start + offset;
                     let bit_mask = 1u8 << lane;
@@ -587,9 +612,14 @@ impl BpOsdDecoder {
                         &mut []
                     };
                     let converged = (converged_mask & bit_mask) != 0;
-                    if let Err(failure) =
-                        self.finish_after_bp(converged, pending_any[lane], shot_out, s)
-                    {
+                    if let Err(failure) = self.finish_after_bp(
+                        &self.prior,
+                        converged,
+                        pending_any[lane],
+                        self.nonnegative_priors,
+                        shot_out,
+                        s,
+                    ) {
                         return Some((shot, failure));
                     }
                 }
@@ -650,17 +680,22 @@ impl BpOsdDecoder {
     /// [`BpMethod::ProductSum`]. Returns whether the hard decision left in
     /// `s.solution` satisfies the syndrome; `s.posterior` holds the final LLRs
     /// either way.
-    fn belief_propagation(&self, s: &mut BpOsdScratch) -> bool {
+    fn belief_propagation(&self, prior: &[f64], prior_f32: &[f32], s: &mut BpOsdScratch) -> bool {
         if let BpMethod::MinSum { scaling } = self.options.bp_method
             && self.use_layered_min_sum()
         {
-            return self.belief_propagation_layered_f32(s, scaling as f32);
+            return self.belief_propagation_layered_f32(prior_f32, s, scaling as f32);
         }
-        self.belief_propagation_flooding_f64(s)
+        self.belief_propagation_flooding_f64(prior, s)
     }
 
-    fn belief_propagation_layered_f32(&self, s: &mut BpOsdScratch, scaling: f32) -> bool {
-        s.posterior_f32.copy_from_slice(&self.prior_f32);
+    fn belief_propagation_layered_f32(
+        &self,
+        prior_f32: &[f32],
+        s: &mut BpOsdScratch,
+        scaling: f32,
+    ) -> bool {
+        s.posterior_f32.copy_from_slice(prior_f32);
         if self.satisfies_syndrome_f32(s) {
             for (col, &llr) in s.posterior_f32.iter().enumerate() {
                 s.posterior[col] = f64::from(llr);
@@ -744,11 +779,12 @@ impl BpOsdDecoder {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    unsafe fn belief_propagation_layered_f32_avx2_x8(
+    unsafe fn belief_propagation_layered_f32_avx2_x8<const PATCHED: bool>(
         &self,
         scaling: f32,
         count: usize,
         simd: &mut BpOsdSimdScratch,
+        lane_patches: Option<SimdLanePatches<'_>>,
     ) -> u8 {
         use std::arch::x86_64::*;
 
@@ -765,21 +801,51 @@ impl BpOsdDecoder {
         for (slot, &prior) in simd.posterior.iter_mut().zip(&self.prior_f32) {
             *slot = [prior; 8];
         }
+        if PATCHED && let Some((offsets, patches)) = lane_patches {
+            for lane in 0..count {
+                for &(col, llr) in &patches[offsets[lane]..offsets[lane + 1]] {
+                    simd.posterior[col as usize][lane] = llr as f32;
+                }
+            }
+        }
 
         let mut active: u8 = ((1u16 << count) - 1) as u8;
         let mut converged: u8 = 0;
 
         let mut unsat = 0u8;
-        for check in 0..num_detectors {
-            let begin = self.check_offsets[check] as usize;
-            let end = self.check_offsets[check + 1] as usize;
-            let parity_bit = self.slot_column[begin..end].iter().fold(0u8, |acc, &col| {
-                acc ^ u8::from(self.prior_f32[col as usize] < 0.0)
-            });
-            let parity_mask = if parity_bit != 0 { 0xFF } else { 0x00 };
-            unsat |= parity_mask ^ simd.syndrome_mask[check];
-            if (active & !unsat) == 0 {
-                break;
+        if !PATCHED {
+            for check in 0..num_detectors {
+                let begin = self.check_offsets[check] as usize;
+                let end = self.check_offsets[check + 1] as usize;
+                let parity_bit = self.slot_column[begin..end].iter().fold(0u8, |acc, &col| {
+                    acc ^ u8::from(self.prior_f32[col as usize] < 0.0)
+                });
+                let parity_mask = if parity_bit != 0 { 0xFF } else { 0x00 };
+                unsat |= parity_mask ^ simd.syndrome_mask[check];
+                if (active & !unsat) == 0 {
+                    break;
+                }
+            }
+        } else {
+            // SAFETY: AVX2 is required by the enclosing unsafe fn, and every slice
+            // length is asserted above to match the CSR graph bounds.
+            unsafe {
+                let v_zero = _mm256_setzero_ps();
+                for check in 0..num_detectors {
+                    let begin = *self.check_offsets.get_unchecked(check) as usize;
+                    let end = *self.check_offsets.get_unchecked(check + 1) as usize;
+                    let mut parity = 0u8;
+                    for slot in begin..end {
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let post = _mm256_loadu_ps(simd.posterior.get_unchecked(col).as_ptr());
+                        let neg = _mm256_cmp_ps(post, v_zero, _CMP_LT_OQ);
+                        parity ^= _mm256_movemask_ps(neg) as u8;
+                    }
+                    unsat |= parity ^ *simd.syndrome_mask.get_unchecked(check);
+                    if (active & !unsat) == 0 {
+                        break;
+                    }
+                }
             }
         }
         let init_conv = active & !unsat;
@@ -788,8 +854,14 @@ impl BpOsdDecoder {
             while bits != 0 {
                 let lane = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns]
-                    .copy_from_slice(&self.prior_f32);
+                let dst = &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                if !PATCHED {
+                    dst.copy_from_slice(&self.prior_f32);
+                } else {
+                    for (col, out_val) in dst.iter_mut().enumerate() {
+                        *out_val = simd.posterior[col][lane];
+                    }
+                }
             }
             converged |= init_conv;
             active &= !init_conv;
@@ -799,8 +871,14 @@ impl BpOsdDecoder {
             while bits != 0 {
                 let lane = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns]
-                    .copy_from_slice(&self.prior_f32);
+                let dst = &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                if !PATCHED {
+                    dst.copy_from_slice(&self.prior_f32);
+                } else {
+                    for (col, out_val) in dst.iter_mut().enumerate() {
+                        *out_val = simd.posterior[col][lane];
+                    }
+                }
             }
             return converged;
         }
@@ -928,22 +1006,22 @@ impl BpOsdDecoder {
     /// Flooding belief propagation in `f64`. Returns whether the hard decision,
     /// left in `s.solution`, satisfies the syndrome; `s.posterior` holds the
     /// final log-likelihood ratios either way.
-    fn belief_propagation_flooding_f64(&self, s: &mut BpOsdScratch) -> bool {
+    fn belief_propagation_flooding_f64(&self, prior: &[f64], s: &mut BpOsdScratch) -> bool {
         let nnz = self.slot_column.len();
         if s.v2c.len() != nnz {
             s.v2c.resize(nnz, 0.0);
             s.c2v.resize(nnz, 0.0);
             s.partial.resize(self.max_check_degree, 0.0);
         }
-        s.posterior.copy_from_slice(&self.prior);
-        for (column, &llr) in self.prior.iter().enumerate() {
+        s.posterior.copy_from_slice(prior);
+        for (column, &llr) in prior.iter().enumerate() {
             s.solution[column] = u8::from(llr < 0.0);
         }
         if self.satisfies_syndrome(s) {
             return true;
         }
         for (slot, &column) in self.slot_column.iter().enumerate() {
-            s.v2c[slot] = self.prior[column as usize];
+            s.v2c[slot] = prior[column as usize];
         }
         for _ in 0..self.options.max_iterations {
             for check in 0..self.num_detectors {
@@ -995,10 +1073,10 @@ impl BpOsdDecoder {
                     }
                 }
             }
-            for column in 0..self.num_columns {
+            for (column, &llr) in prior.iter().enumerate().take(self.num_columns) {
                 let begin = self.column_offsets[column] as usize;
                 let end = self.column_offsets[column + 1] as usize;
-                let mut total = self.prior[column];
+                let mut total = llr;
                 for &slot in &self.column_slots[begin..end] {
                     total += s.c2v[slot as usize];
                 }
@@ -1030,7 +1108,7 @@ impl BpOsdDecoder {
     /// zero-syndrome cycle (a stabilizer or a logical) on top of a lighter
     /// solution. Rerun the OSD search restricted to the decision's support and
     /// the checks it touches, which keeps the cost proportional to its size.
-    fn refine_support(&self, s: &mut BpOsdScratch) {
+    fn refine_support(&self, prior: &[f64], s: &mut BpOsdScratch) {
         let mut count = 0;
         for column in 0..self.num_columns {
             if s.solution[column] != 0 {
@@ -1065,12 +1143,12 @@ impl BpOsdDecoder {
             s.order[..count]
                 .iter()
                 .filter(|&&column| s.solution[column as usize] != 0)
-                .map(|&column| self.prior[column as usize])
+                .map(|&column| prior[column as usize])
                 .sum()
         };
         let decision_weight = support_weight(s);
         let max_rank = count.min(s.rows.len());
-        let refined = self.ordered_statistics(s, count, max_rank);
+        let refined = self.ordered_statistics(prior, s, count, max_rank);
         debug_assert!(refined.is_ok(), "the BP decision explains the syndrome");
         if support_weight(s) > decision_weight {
             for &column in &s.order[..count] {
@@ -1149,6 +1227,7 @@ impl BpOsdDecoder {
     /// solution over those columns into `s.solution`.
     fn ordered_statistics(
         &self,
+        prior: &[f64],
         s: &mut BpOsdScratch,
         count: usize,
         max_rank: usize,
@@ -1193,7 +1272,7 @@ impl BpOsdDecoder {
         }
 
         let column_weight =
-            |s: &BpOsdScratch, position: u32| self.prior[s.order[position as usize] as usize];
+            |s: &BpOsdScratch, position: u32| prior[s.order[position as usize] as usize];
         let pivot_weight = |s: &BpOsdScratch, x: &[u64]| {
             let mut total = 0.0;
             for (w, &bits) in x.iter().enumerate() {
@@ -1201,7 +1280,7 @@ impl BpOsdDecoder {
                 while bits != 0 {
                     let r = w * 64 + bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    total += self.prior[s.order[s.pivot_position[r] as usize] as usize];
+                    total += prior[s.order[s.pivot_position[r] as usize] as usize];
                 }
             }
             total
@@ -1305,6 +1384,7 @@ impl BpOsdDecoder {
     /// on each cluster's interior columns.
     fn localized_statistics_decode(
         &self,
+        prior: &[f64],
         s: &mut BpOsdScratch,
     ) -> std::result::Result<(), Unexplained> {
         let rows = self.num_detectors;
@@ -1491,7 +1571,7 @@ impl BpOsdDecoder {
                     .then(a.cmp(&b))
             });
             let max_rank = count.min(s.rows.len());
-            self.ordered_statistics(s, count, max_rank)?;
+            self.ordered_statistics(prior, s, count, max_rank)?;
         }
         Ok(())
     }
@@ -1767,5 +1847,4 @@ impl BpOsdSimdScratch {
 }
 
 #[cfg(test)]
-#[path = "bposd_tests.rs"]
 mod tests;

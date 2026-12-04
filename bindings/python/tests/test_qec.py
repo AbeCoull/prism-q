@@ -786,3 +786,90 @@ def test_tesseract_decoder_and_report():
         prism_q.TesseractDecoder(dem, num_det_orders=0)
     with pytest.raises(prism_q.PrismError, match="pqlimit"):
         prism_q.TesseractDecoder(dem, pqlimit=0)
+
+
+def test_heralded_dem_and_decoders():
+    prog = QecProgram.from_text(
+        """
+        R 0 1 2 3 4
+        HERALDED_ERASE(0.08) 0 2 4
+        X_ERROR(0.002) 0 2 4
+        CX 0 1 2 1 2 3 4 3
+        M 1 3
+        DETECTOR rec[-2]
+        DETECTOR rec[-1]
+        M 0 2 4
+        OBSERVABLE_INCLUDE(0) rec[-3] rec[-2] rec[-1]
+        """
+    )
+    prog.set_options(shots=2000, seed=42, keep_measurements=False)
+    res_parity = prog.run()
+    assert res_parity.heralds is not None
+    assert res_parity.heralds.shape == (2000, 3)
+    assert res_parity.packed_heralds() is not None
+
+    prog.set_options(shots=2000, seed=42, keep_measurements=True)
+    res_records = prog.run()
+    assert res_records.heralds is not None
+    assert np.array_equal(res_parity.detectors, res_records.detectors)
+    assert np.array_equal(res_parity.observables, res_records.observables)
+    assert np.array_equal(res_parity.heralds, res_records.heralds)
+
+    hdem = prog.heralded_detector_error_model()
+    assert hdem.num_heralds == 3
+    assert hdem.num_detectors == 2
+    assert hdem.num_observables == 1
+    assert len(hdem.background_probabilities()) == hdem.num_mechanisms
+    assert len(hdem.herald_records()) == 3
+    assert len(hdem.herald_offsets()) == 4
+    assert len(hdem.herald_targets()) >= 3
+    assert np.array_equal(hdem.extract_heralds(res_records.measurements), res_records.heralds)
+    assert "HeraldedDem" in repr(hdem)
+
+    gdem = hdem.decompose_graphlike()
+    static_bp = prism_q.BpOsdDecoder(hdem.static_model())
+    dyn_bp = prism_q.BpOsdDecoder.from_heralded_model(hdem)
+    dyn_lsd = prism_q.BpOsdDecoder.from_heralded_model(hdem, localized_statistics=True)
+    dyn_mwpm = prism_q.MatchingDecoder.from_heralded_model(gdem)
+    dyn_uf = prism_q.UnionFindDecoder.from_heralded_model(gdem)
+
+    assert dyn_bp.num_heralds == 3
+    assert dyn_mwpm.num_heralds == 3
+    assert dyn_uf.num_heralds == 3
+
+    ler_static = static_bp.logical_error_rate(res_parity.detectors, res_parity.observables)
+    ler_bp = dyn_bp.logical_error_rate_heralded(
+        res_parity.detectors, res_parity.heralds, res_parity.observables
+    )
+    ler_lsd = dyn_lsd.logical_error_rate_heralded(
+        res_parity.packed_detectors(), res_parity.packed_heralds(), res_parity.packed_observables()
+    )
+    ler_mwpm = dyn_mwpm.logical_error_rate_heralded(
+        res_parity.detectors, res_parity.heralds, res_parity.observables
+    )
+    ler_uf = dyn_uf.logical_error_rate_heralded(
+        res_parity.detectors, res_parity.heralds, res_parity.observables
+    )
+    assert ler_bp < ler_static
+    assert ler_lsd < ler_static
+    assert ler_mwpm < ler_static
+    assert ler_uf < ler_static
+
+    pred_bool = dyn_bp.decode_heralded(res_parity.detectors, res_parity.heralds)
+    pred_packed = dyn_bp.decode_packed_heralded(
+        res_parity.packed_detectors(), res_parity.packed_heralds()
+    )
+    unpacked = np.unpackbits(pred_packed, axis=1, count=1, bitorder="little").astype(bool)
+    assert np.array_equal(pred_bool, unpacked)
+
+    pred_mwpm_bool = dyn_mwpm.decode_heralded(res_parity.detectors, res_parity.heralds)
+    pred_mwpm_packed = dyn_mwpm.decode_packed_heralded(
+        res_parity.packed_detectors(), res_parity.packed_heralds()
+    )
+    unpacked_mwpm = np.unpackbits(pred_mwpm_packed, axis=1, count=1, bitorder="little").astype(bool)
+    assert np.array_equal(pred_mwpm_bool, unpacked_mwpm)
+
+    with pytest.raises(prism_q.PrismError):
+        dyn_bp.decode_heralded(res_parity.detectors, res_parity.heralds[:, :2])
+    with pytest.raises(prism_q.PrismError):
+        dyn_mwpm.decode_heralded(res_parity.detectors[:10], res_parity.heralds)

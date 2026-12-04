@@ -421,12 +421,12 @@ fn derive_detector_error_model(program: &QecProgram) -> Result<DetectorErrorMode
 }
 
 /// Graphlike mechanisms by the detectors they flip, for [`partition_cover`].
-struct CoverIndex {
+pub(super) struct CoverIndex {
     by_detector: Vec<Vec<u32>>,
 }
 
 impl CoverIndex {
-    fn new(graphlike: &[ErrorMechanism], num_detectors: usize) -> Self {
+    pub(super) fn new(graphlike: &[ErrorMechanism], num_detectors: usize) -> Self {
         let mut by_detector = vec![Vec::new(); num_detectors];
         for (at, mechanism) in graphlike.iter().enumerate() {
             for &detector in &mechanism.detectors {
@@ -440,7 +440,7 @@ impl CoverIndex {
 /// Depth-first over candidates in mechanism order; the first cover found is
 /// the result. Only graphlike mechanisms whose detectors all belong to `mechanism` can
 /// sit in a cover, so the search walks those alone, which finds the same first cover.
-fn partition_cover(
+pub(super) fn partition_cover(
     mechanism: &ErrorMechanism,
     graphlike: &[ErrorMechanism],
     index: &CoverIndex,
@@ -537,7 +537,7 @@ pub(super) fn symptom_label(mechanism: &ErrorMechanism) -> String {
     label
 }
 
-fn detector_coordinates(program: &QecProgram) -> Vec<Vec<f64>> {
+pub(super) fn detector_coordinates(program: &QecProgram) -> Vec<Vec<f64>> {
     program
         .ops()
         .iter()

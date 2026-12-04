@@ -335,12 +335,14 @@ impl MpsBackend {
 
         let saved = self.sites[block.clone()].to_vec();
         let booked = self.truncation_discarded;
+        let angle = self.truncation_angle;
         let high_water = self.bond_high_water;
         if self.decompose_n_sites(&theta_prime, start_site, n, bl, br, true) {
             return true;
         }
         self.sites[block].clone_from_slice(&saved);
         self.truncation_discarded = booked;
+        self.truncation_angle = angle;
         self.bond_high_water = high_water;
         false
     }

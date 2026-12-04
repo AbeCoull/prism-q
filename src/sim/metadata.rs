@@ -211,18 +211,14 @@ impl RunMetadata {
     /// Reported fidelity floor for the produced state, `None` when the result
     /// is exact or the engine reports none.
     ///
-    /// For the MPS backend this is 1 minus the summed per-SVD relative
-    /// discarded weights: a first-order truncation estimate, not a
-    /// certificate. Errors compound across SVDs, and summing the weights
-    /// understates the compounded error, since the strict bound on the
-    /// infidelity is the square of the summed square roots. The two agree
-    /// only when a single SVD truncates. A chain that truncates heavily can
-    /// carry the summed discard past 1, where the bound clamps to zero and
-    /// certifies nothing. The sparse backend at a raised
-    /// pruning threshold reports 1 minus the absolute squared weight it
-    /// dropped, the same first-order estimate; it renormalizes what it keeps,
-    /// so the dropped weight is the whole of the error it reports. The
-    /// budgeted Pauli engines leave this `None` and report their additive
+    /// For the MPS backend this is the certified Fubini-Study lower bound
+    /// `cos^2(min(Theta, pi/2))`, where `Theta = sum_i arcsin(sqrt(d_i))`
+    /// accumulates the angle moved by each truncating SVD on an orthogonalized
+    /// cut. When `Theta` reaches `pi/2` the bound clamps to zero. The sparse
+    /// backend at a raised pruning threshold reports 1 minus the absolute
+    /// squared weight it dropped, a first-order estimate; it renormalizes what
+    /// it keeps, so the dropped weight is the whole of the error it reports.
+    /// The budgeted Pauli engines leave this `None` and report their additive
     /// observable bound on the result types instead.
     pub fn fidelity_lower_bound(&self) -> Option<f64> {
         match self.exactness {

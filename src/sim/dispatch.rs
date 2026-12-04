@@ -237,7 +237,7 @@ const AUTO_SPARSE_HIGH_MPS_COST: f64 = 5e4;
 /// Upper bound on the sparse support probe cap scaled by MPS cost.
 const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = 16_384;
 
-fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {
+pub(super) fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {
     let (mps_cost, _) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);
     if mps_cost < AUTO_SPARSE_HIGH_MPS_COST {
         return AUTO_SPARSE_MAX_SUPPORT;
@@ -383,7 +383,9 @@ pub enum BackendKind {
     /// Heisenberg Pauli propagation through a noise model; serves expectation
     /// values and observable expectations only.
     ///
-    /// Explicit-dispatch only: [`BackendKind::Auto`] never selects it. Noise
+    /// [`BackendKind::Auto`] also selects this engine for damped noisy expectation
+    /// queries from 10 qubits when channel damping outpaces non-Clifford rotations
+    /// and the L1 truncation error stays within the target tolerance. Noise
     /// enters as the channel's action on the Pauli basis, which shrinks
     /// coefficients while the circuit's rotations grow the term count, so the
     /// weighted sum stays small exactly when noise outpaces the branching
@@ -761,18 +763,53 @@ fn select_auto_backend_choice_with_probe(
         (Family::Stabilizer, None)
     } else if circuit.num_qubits > limits.statevector_qubits.value {
         if circuit.num_qubits <= MAX_SPARSE_INDEX_QUBITS {
+            let fp = super::fingerprint::CircuitFingerprint::analyze(circuit, 0);
             if circuit.is_sparse_friendly() {
                 return (Family::Sparse, None);
             }
             let sparse_cap = auto_sparse_support_cap(circuit, limits);
-            if let Some(probe) = sparse_support_probe(circuit, sparse_cap, limits) {
-                return (Family::Sparse, Some(probe));
+            if fp.exact_support_within(sparse_cap.min(super::fingerprint::SMALL_SPARSE_SUPPORT_CAP))
+            {
+                return (Family::Sparse, None);
+            }
+            match super::fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
+                super::fingerprint::SmallSparseProbe::Fits(probe) => {
+                    return (Family::Sparse, Some(*probe));
+                }
+                super::fingerprint::SmallSparseProbe::Exceeded
+                    if sparse_cap <= super::fingerprint::SMALL_SPARSE_SUPPORT_CAP =>
+                {
+                    return (Family::Mps, None);
+                }
+                super::fingerprint::SmallSparseProbe::Exceeded
+                | super::fingerprint::SmallSparseProbe::Unsupported => {
+                    if let Some(probe) = sparse_support_probe(circuit, sparse_cap, limits) {
+                        return (Family::Sparse, Some(probe));
+                    }
+                }
             }
         }
         (Family::Mps, None)
     } else if has_partial_independence {
         (Family::Factored, None)
     } else {
+        if (super::fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS)
+            .contains(&circuit.num_qubits)
+        {
+            let fp = super::fingerprint::CircuitFingerprint::analyze(circuit, 0);
+            if fp.has_exact_small_support() {
+                return (Family::Sparse, None);
+            }
+            if let super::fingerprint::SmallSparseProbe::Fits(probe) =
+                super::fingerprint::probe_small_sparse(
+                    circuit,
+                    super::fingerprint::SMALL_SPARSE_SUPPORT_CAP,
+                    limits,
+                )
+            {
+                return (Family::Sparse, Some(*probe));
+            }
+        }
         (Family::Statevector, None)
     }
 }
@@ -780,7 +817,7 @@ fn select_auto_backend_choice_with_probe(
 /// Run the circuit's gates on a sparse map and return the evolved backend when
 /// every step stays within `cap` entries. Declines resets, saves, and anything
 /// after a measurement, whose branch could reach a different support.
-fn sparse_support_probe(
+pub(super) fn sparse_support_probe(
     circuit: &Circuit,
     cap: usize,
     limits: &ResolvedLimits,
@@ -1068,6 +1105,9 @@ pub(super) enum BackendPlan {
     FactoredStabilizer,
     Mps {
         max_bond_dim: usize,
+        /// When true, the caller proved no cut can exceed `max_bond_dim`, so the built
+        /// backend disables SVD threshold truncation (`svd_epsilon = 0.0`) for zero loss.
+        exact: bool,
     },
     Mpo {
         max_bond_dim: usize,
@@ -1128,7 +1168,16 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
             BackendPlan::TensorNetworkBp { max_bond_dim: x },
             BackendPlan::TensorNetworkBp { max_bond_dim: y },
         ) => x == y,
-        (BackendPlan::Mps { max_bond_dim: x }, BackendPlan::Mps { max_bond_dim: y }) => x == y,
+        (
+            BackendPlan::Mps {
+                max_bond_dim: x,
+                exact: ex,
+            },
+            BackendPlan::Mps {
+                max_bond_dim: y,
+                exact: ey,
+            },
+        ) => x == y && ex == ey,
         (BackendPlan::Mpo { max_bond_dim: x }, BackendPlan::Mpo { max_bond_dim: y }) => x == y,
         (
             BackendPlan::Stabilizer {
@@ -1202,8 +1251,15 @@ impl BackendPlan {
                     seed, limits,
                 ),
             ),
-            BackendPlan::Mps { max_bond_dim } => {
-                Box::new(MpsBackend::with_limits(seed, *max_bond_dim, limits))
+            BackendPlan::Mps {
+                max_bond_dim,
+                exact,
+            } => {
+                let mut mps = MpsBackend::with_limits(seed, *max_bond_dim, limits);
+                if *exact {
+                    mps.set_svd_epsilon(0.0);
+                }
+                Box::new(mps)
             }
             BackendPlan::Mpo { max_bond_dim } => Box::new(
                 crate::backend::mpo::MpoBackend::with_limits(seed, *max_bond_dim, limits),
@@ -1368,6 +1424,7 @@ pub(super) fn plan_for_family(
         Family::FactoredStabilizer => BackendPlan::FactoredStabilizer,
         Family::Mps => BackendPlan::Mps {
             max_bond_dim: limits.auto_mps_bond_dim.value,
+            exact: false,
         },
         Family::Stabilizer => BackendPlan::Stabilizer {
             accel: accel_for(kind, Family::Stabilizer, num_qubits),
@@ -1429,6 +1486,7 @@ pub(super) fn resolve_with_probe(
             return (
                 ExecutionPlan::Backend(BackendPlan::Mps {
                     max_bond_dim: *max_bond_dim,
+                    exact: false,
                 }),
                 None,
             );

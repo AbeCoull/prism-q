@@ -846,18 +846,32 @@ fn min_fidelity_estimate_propagates_across_shots_decomposed_and_plan() {
 fn min_fidelity_estimate_enforces_decomposed_product_floor_and_precision_bounds() {
     use prism_q::circuit::braket::{Observable, ObservableFactor, ResultSpec, Targets};
 
-    let single_block = brickwork_circuit(5, 9, SEED);
-    let single_outcome = simulate(&single_block)
+    let single_block = brickwork_circuit(5, 6, SEED);
+    let single_unfloored = simulate(&single_block)
         .backend(BackendKind::Mps { max_bond_dim: 2 })
-        .limits(Limits::new().min_fidelity_estimate(0.5))
+        .limits(Limits::default())
         .seed(SEED)
         .run()
         .unwrap();
-    let single_bound = single_outcome
+    let single_bound = single_unfloored
         .metadata
         .fidelity_lower_bound()
         .expect("single 5-qubit brickwork block truncates at bond 2");
-    assert!(single_bound >= 0.5, "expected >= 0.5, got {single_bound}");
+    assert!(
+        single_bound > 0.0 && single_bound < 1.0,
+        "expected truncating single block bound in (0, 1), got {single_bound}"
+    );
+    let floor = 0.5 * (single_bound + single_bound * single_bound);
+    let single_outcome = simulate(&single_block)
+        .backend(BackendKind::Mps { max_bond_dim: 2 })
+        .limits(Limits::new().min_fidelity_estimate(floor))
+        .seed(SEED)
+        .run()
+        .unwrap();
+    assert!(
+        single_outcome.metadata.fidelity_lower_bound().unwrap() >= floor,
+        "expected >= {floor}"
+    );
 
     let mut two_blocks = Circuit::new(10, 0);
     two_blocks
@@ -883,11 +897,14 @@ fn min_fidelity_estimate_enforces_decomposed_product_floor_and_precision_bounds(
         .metadata
         .fidelity_lower_bound()
         .expect("merged decomposed bound");
-    assert!(merged_bound < 0.5, "expected < 0.5, got {merged_bound}");
+    assert!(
+        merged_bound < floor,
+        "expected < {floor}, got {merged_bound}"
+    );
 
     let dec_err = simulate(&two_blocks)
         .backend(BackendKind::Mps { max_bond_dim: 2 })
-        .limits(Limits::new().min_fidelity_estimate(0.5))
+        .limits(Limits::new().min_fidelity_estimate(floor))
         .seed(SEED)
         .run()
         .unwrap_err();

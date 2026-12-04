@@ -608,3 +608,99 @@ fn propagate_pauli_path<K: SpdKey>(
         total_discarded: discard.total_discarded,
     })
 }
+
+fn propagate_pauli_path_certified<K: SpdKey>(
+    ops: &[PathOp],
+    mut sum: WeightedPauliSum<K>,
+    truncation: &SpdTruncation,
+    term_ceiling: usize,
+    max_l1_discard: f64,
+) -> Option<PauliPathResult> {
+    let mut peak_terms = sum.terms.len();
+    let mut discard = SpdDiscardStats::default();
+
+    for op in ops.iter().rev() {
+        match op {
+            PathOp::Gate(gate, targets) => sum.apply_backward(gate, targets),
+            PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
+        }
+        truncation.enforce(&mut sum, &mut discard);
+        if sum.terms.len() > term_ceiling || discard.total_discarded > max_l1_discard {
+            return None;
+        }
+        peak_terms = peak_terms.max(sum.terms.len());
+    }
+
+    truncation.final_sweep(&mut sum, &mut discard);
+    if discard.total_discarded > max_l1_discard {
+        return None;
+    }
+
+    Some(PauliPathResult {
+        mean: sum.diagonal_expectation(),
+        peak_terms,
+        total_discarded: discard.total_discarded,
+    })
+}
+
+/// Evaluate each observable through one shared backward op list using budgeted truncation,
+/// returning `None` if any observable's certified L1 discard exceeds `max_l1_discard`.
+pub(crate) fn run_pauli_path_observables_certified(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observables: &[Vec<PauliTerm>],
+    max_terms: usize,
+    max_l1_discard: f64,
+) -> Result<Option<(Vec<f64>, f64)>> {
+    let ops = pauli_path_ops(circuit, noise, "PauliPath")?;
+    let truncation = SpdTruncation::Budget { max_terms };
+    let term_ceiling = max_terms
+        .saturating_mul(4)
+        .max(SPD_MAX_TERMS_CEILING.min(65_536));
+    let n = circuit.num_qubits;
+    let mut values = Vec::with_capacity(observables.len());
+    let mut max_discarded = 0.0f64;
+
+    for obs in observables {
+        let terms = [(1.0, obs.as_slice())];
+        let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+            &ops,
+            weighted_sum::<K>(n, &terms)?,
+            &truncation,
+            term_ceiling,
+            max_l1_discard,
+        ));
+        let Some(r) = res else {
+            return Ok(None);
+        };
+        max_discarded = max_discarded.max(r.total_discarded);
+        values.push(r.mean);
+    }
+
+    Ok(Some((values, max_discarded)))
+}
+
+/// Evaluate a weighted Pauli observable using budgeted truncation with an L1 error
+/// certificate, returning `None` if the certified discard exceeds `max_l1_discard`.
+pub(crate) fn run_pauli_path_weighted_certified(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    terms: &[(f64, &[PauliTerm])],
+    max_terms: usize,
+    max_l1_discard: f64,
+) -> Result<Option<PauliPathResult>> {
+    let ops = pauli_path_ops(circuit, noise, "PauliPath")?;
+    let truncation = SpdTruncation::Budget { max_terms };
+    let term_ceiling = max_terms
+        .saturating_mul(4)
+        .max(SPD_MAX_TERMS_CEILING.min(65_536));
+    let n = circuit.num_qubits;
+    let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+        &ops,
+        weighted_sum::<K>(n, terms)?,
+        &truncation,
+        term_ceiling,
+        max_l1_discard,
+    ));
+    Ok(res)
+}

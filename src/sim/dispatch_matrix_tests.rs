@@ -161,7 +161,7 @@ fn auto_oversize_mps_uses_auto_bond_dim() {
         let auto_bond = ResolvedLimits::process_default().auto_mps_bond_dim.value;
         assert!(matches!(
             plan,
-            BackendPlan::Mps { max_bond_dim } if max_bond_dim == auto_bond
+            BackendPlan::Mps { max_bond_dim, .. } if max_bond_dim == auto_bond
         ));
     }
 }
@@ -185,7 +185,13 @@ fn explicit_cpu_kind_matrix() {
     }
 
     let plan = resolved(&BackendKind::Mps { max_bond_dim: 77 }, &circuit, false);
-    assert!(matches!(plan, BackendPlan::Mps { max_bond_dim: 77 }));
+    assert!(matches!(
+        plan,
+        BackendPlan::Mps {
+            max_bond_dim: 77,
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -64,9 +64,12 @@ pub struct Limits {
     /// The default is fixed rather than derived from memory because that runner costs
     /// time, shots times `2^n`, before it costs memory.
     pub max_qec_reference_qubits: Option<usize>,
-    /// Minimum truncation fidelity estimate (`(1.0 - discarded).max(0.0)`) an MPS run
-    /// must maintain before aborting mid-circuit. Opt-in with no default (`None`). Not a
-    /// memory cap, so `memory_budget_bytes` leaves it untouched.
+    /// Minimum certified Fubini-Study truncation fidelity lower bound
+    /// ([`MpsBackend::fidelity_lower_bound`]) an MPS run must maintain before aborting
+    /// mid-circuit. Opt-in with no default (`None`). Not a memory cap, so
+    /// `memory_budget_bytes` leaves it untouched.
+    ///
+    /// [`MpsBackend::fidelity_lower_bound`]: crate::backend::mps::MpsBackend::fidelity_lower_bound
     pub min_fidelity_estimate: Option<f64>,
 }
 

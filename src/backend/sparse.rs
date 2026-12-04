@@ -1085,6 +1085,52 @@ impl SparseBackend {
         }
     }
 
+    pub(crate) fn from_u64_entries(
+        num_qubits: usize,
+        num_classical_bits: usize,
+        seed: u64,
+        limits: &ResolvedLimits,
+        entries: &[(u64, Complex64)],
+    ) -> Result<Self> {
+        limits.validate()?;
+        check_index_width(num_qubits)?;
+        let mut backend = Self::with_limits(seed, limits);
+        backend.num_qubits = num_qubits;
+        crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
+        let mut state = FxHashMap::with_capacity_and_hasher(entries.len(), Default::default());
+        for &(k, v) in entries {
+            state.insert(k, v);
+        }
+        backend.storage = SparseStorage::U64(SparseState {
+            state,
+            swap_buf: FxHashMap::default(),
+        });
+        Ok(backend)
+    }
+
+    pub(crate) fn from_u128_entries(
+        num_qubits: usize,
+        num_classical_bits: usize,
+        seed: u64,
+        limits: &ResolvedLimits,
+        entries: &[(u128, Complex64)],
+    ) -> Result<Self> {
+        limits.validate()?;
+        check_index_width(num_qubits)?;
+        let mut backend = Self::with_limits(seed, limits);
+        backend.num_qubits = num_qubits;
+        crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
+        let mut state = FxHashMap::with_capacity_and_hasher(entries.len(), Default::default());
+        for &(k, v) in entries {
+            state.insert(k, v);
+        }
+        backend.storage = SparseStorage::U128(SparseState {
+            state,
+            swap_buf: FxHashMap::default(),
+        });
+        Ok(backend)
+    }
+
     /// Number of nonzero amplitudes currently stored, the `k` in the O(k) cost
     /// of every gate walk.
     pub fn entry_count(&self) -> usize {

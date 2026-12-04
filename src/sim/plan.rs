@@ -50,6 +50,7 @@ pub enum RouteRule {
     SpdExact,
     TensorExpectation,
     TensorOverMps,
+    NoisyPauliPath,
     StartState,
     ExactMixture,
     DiagnosticReroute,
@@ -473,8 +474,12 @@ pub(super) fn inspect<S>(
     {
         return inspect_shift(request, hamiltonian.terms(), parameters, limits);
     }
-    if let Query::ExpectationSampled { trajectories, .. } = query {
-        return inspect_expectation_sampled(request, trajectories, limits);
+    if let Query::ExpectationSampled {
+        observables,
+        trajectories,
+    } = query
+    {
+        return inspect_expectation_sampled(request, observables, trajectories, limits);
     }
     if matches!(query, Query::Expectation(_) | Query::Observable(_))
         && evolves_resets_as_channels(kind, circuit)
@@ -658,6 +663,22 @@ pub(super) fn inspect<S>(
             "the planned terminal"
         };
         reject_readout_at(circuit, model, terminal)?;
+        let auto_pauli_obs = match query {
+            Query::Expectation(observables) => Some(observables.len()),
+            Query::Observable(observable) => Some(observable.terms().len()),
+            _ => None,
+        };
+        if let Some(num_obs) = auto_pauli_obs
+            && kind.is_auto()
+            && request.initial_state.is_none()
+            && fingerprint::should_auto_pauli_path(circuit, model, num_obs)
+        {
+            let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
+            plan.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
+            };
+            return Ok(plan);
+        }
         require_exact_mixture(kind, terminal)?;
         if matches!(query, Query::Entropy(_)) {
             return Err(PrismError::BackendUnsupported {
@@ -894,6 +915,7 @@ pub(super) fn inspect<S>(
 
 fn inspect_expectation_sampled<S>(
     request: &Simulate<'_, S>,
+    observables: &[Vec<PauliTerm>],
     trajectories: usize,
     limits: &ResolvedLimits,
 ) -> Result<Plan> {
@@ -969,6 +991,25 @@ fn inspect_expectation_sampled<S>(
     plan.exactness = PlannedExactness::Estimated {
         samples: trajectories,
     };
+    if kind.is_auto()
+        && initial_amps.is_none()
+        && !circuit.has_resets()
+        && let Some(model) = request.noise_model
+        && fingerprint::should_auto_pauli_path(circuit, model, observables.len())
+    {
+        let mut pauli_plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
+        pauli_plan.exactness = PlannedExactness::Approximate {
+            bound_reported: false,
+        };
+        pauli_plan.fallbacks.push(PlanFallback {
+            backend: plan.backend,
+            rule: RouteRule::PerShot,
+            exactness: plan.exactness,
+            placement: plan.placement,
+            would_fail: plan.would_fail,
+        });
+        return Ok(pauli_plan);
+    }
     Ok(plan)
 }
 
@@ -1231,7 +1272,10 @@ fn backend_plan(
         p.placement = Placement::Device;
     }
     match backend {
-        BackendPlan::Mps { max_bond_dim } if !circuit.is_sparse_friendly() => {
+        BackendPlan::Mps {
+            max_bond_dim,
+            exact,
+        } if !exact && !circuit.is_sparse_friendly() => {
             let exact_auto = kind.is_auto()
                 && circuit.num_qubits <= limits.statevector_qubits.value
                 && dispatch::exact_mps_bond_bound(circuit, *max_bond_dim)

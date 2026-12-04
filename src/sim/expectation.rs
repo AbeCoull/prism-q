@@ -85,14 +85,68 @@ pub(super) fn pauli_path_observable(
     ))
 }
 
-/// Metadata for an explicit Pauli path run, approximate once any term was discarded.
+/// Metadata for a Pauli path run, approximate once any term was discarded.
 pub(super) fn pauli_path_metadata(total_discarded: f64) -> RunMetadata {
+    pauli_path_metadata_with_rule(total_discarded, RouteRule::ExplicitBackend)
+}
+
+pub(super) fn pauli_path_metadata_with_rule(total_discarded: f64, rule: RouteRule) -> RunMetadata {
     let metadata = if total_discarded > 0.0 {
         RunMetadata::approximate(ResolvedBackend::PauliPath)
     } else {
         RunMetadata::exact(ResolvedBackend::PauliPath)
     };
-    metadata.with_reason(RouteRule::ExplicitBackend)
+    metadata.with_reason(rule)
+}
+
+/// Evaluate noisy expectations through automatic `PauliPath` with an L1 error certificate,
+/// returning `None` if the certified L1 discard exceeds `max_l1_discard`.
+pub(super) fn try_auto_pauli_path_expectations(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observables: &[Vec<PauliTerm>],
+    max_terms: usize,
+    max_l1_discard: f64,
+) -> Result<Option<ExpectationResult>> {
+    let Some((values, discarded)) = unified_pauli::run_pauli_path_observables_certified(
+        circuit,
+        noise,
+        observables,
+        max_terms,
+        max_l1_discard,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(analytic_expectations(
+        values,
+        pauli_path_metadata_with_rule(discarded, RouteRule::NoisyPauliPath),
+    )))
+}
+
+/// Evaluate a noisy weighted observable through automatic `PauliPath` with an L1 error
+/// certificate, returning `None` if the certified L1 discard exceeds `max_l1_discard`.
+pub(super) fn try_auto_pauli_path_observable(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observable: &PauliObservable,
+    max_terms: usize,
+    max_l1_discard: f64,
+) -> Result<Option<ObservableExpectation>> {
+    let Some(result) = unified_pauli::run_pauli_path_weighted_certified(
+        circuit,
+        noise,
+        &weighted_terms(observable),
+        max_terms,
+        max_l1_discard,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(analytic_observable(
+        result.mean,
+        pauli_path_metadata_with_rule(result.total_discarded, RouteRule::NoisyPauliPath),
+    )))
 }
 
 pub(super) fn reject_mpo_initial_state(state: Option<StartState<'_>>) -> Result<()> {

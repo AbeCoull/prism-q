@@ -28,7 +28,10 @@ mod spp;
 
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
 pub use pauli_path::{PauliPathResult, run_pauli_path_observable};
-pub(crate) use pauli_path::{run_pauli_path_weighted_observable, validate_pauli_path_noise};
+pub(crate) use pauli_path::{
+    run_pauli_path_observables_certified, run_pauli_path_weighted_certified,
+    run_pauli_path_weighted_observable, validate_pauli_path_noise,
+};
 pub(super) use spd::propagate_register_rotations;
 pub(crate) use spd::{
     PreparedSpd, run_spd_exact_within, run_spd_observable_with, run_spd_weighted_observable_with,

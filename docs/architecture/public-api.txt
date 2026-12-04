@@ -242,9 +242,12 @@ pub mod prism_q::backend::mps
 pub struct prism_q::backend::mps::MpsBackend
 impl prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::mps::MpsBackend::fidelity_lower_bound(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mps::MpsBackend::reset_truncation_tracking(&mut self)
 pub fn prism_q::backend::mps::MpsBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::mps::MpsBackend::truncation_2norm_bound(&self) -> f64
+pub fn prism_q::backend::mps::MpsBackend::truncation_angle(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::truncation_discarded(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::mps::MpsBackend
@@ -2885,6 +2888,7 @@ pub prism_q::sim::RouteRule::IndependentBlocks
 pub prism_q::sim::RouteRule::LargeCliffordBlocks
 pub prism_q::sim::RouteRule::NativeSampling
 pub prism_q::sim::RouteRule::NoEntanglingGates
+pub prism_q::sim::RouteRule::NoisyPauliPath
 pub prism_q::sim::RouteRule::OverStatevectorCapMps
 pub prism_q::sim::RouteRule::OverStatevectorCapSparse
 pub prism_q::sim::RouteRule::ParameterShift
@@ -3515,6 +3519,7 @@ pub prism_q::RouteRule::IndependentBlocks
 pub prism_q::RouteRule::LargeCliffordBlocks
 pub prism_q::RouteRule::NativeSampling
 pub prism_q::RouteRule::NoEntanglingGates
+pub prism_q::RouteRule::NoisyPauliPath
 pub prism_q::RouteRule::OverStatevectorCapMps
 pub prism_q::RouteRule::OverStatevectorCapSparse
 pub prism_q::RouteRule::ParameterShift
@@ -4154,9 +4159,12 @@ pub fn prism_q::backend::mpo::MpoBackend::supports_two_qubit_kraus(&self) -> boo
 pub struct prism_q::MpsBackend
 impl prism_q::backend::mps::MpsBackend
 pub fn prism_q::backend::mps::MpsBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::mps::MpsBackend::fidelity_lower_bound(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mps::MpsBackend::reset_truncation_tracking(&mut self)
 pub fn prism_q::backend::mps::MpsBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::mps::MpsBackend::truncation_2norm_bound(&self) -> f64
+pub fn prism_q::backend::mps::MpsBackend::truncation_angle(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::truncation_discarded(&self) -> f64
 pub fn prism_q::backend::mps::MpsBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::mps::MpsBackend

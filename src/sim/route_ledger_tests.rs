@@ -2226,6 +2226,7 @@ fn register_declined() -> Circuit {
     for q in 0..n - 1 {
         circuit.add_gate(Gate::Cx, &[q, q + 1]);
     }
+    circuit.add_gate(Gate::Cx, &[n - 1, 0]);
     for i in 0..21 {
         let q = (7 * i + 3) % n;
         circuit.add_gate(Gate::T, &[q]);

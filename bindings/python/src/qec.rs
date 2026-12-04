@@ -1023,7 +1023,9 @@ impl PyBpOsdDecoder {
         min_sum_scaling = 0.625,
         osd_method = "cs",
         osd_order = 7,
+        localized_statistics = false,
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         model: &PyDetectorErrorModel,
         max_iterations: usize,
@@ -1031,6 +1033,7 @@ impl PyBpOsdDecoder {
         min_sum_scaling: f64,
         osd_method: &str,
         osd_order: usize,
+        localized_statistics: bool,
     ) -> PyPrismResult<Self> {
         let bp_method = match bp_method {
             "min_sum" => BpMethod::MinSum {
@@ -1065,7 +1068,8 @@ impl PyBpOsdDecoder {
             osd_method,
         };
         Ok(Self {
-            inner: BpOsdDecoder::with_options(&model.inner, options)?,
+            inner: BpOsdDecoder::with_options(&model.inner, options)?
+                .with_localized_statistics(localized_statistics),
         })
     }
 
@@ -1076,6 +1080,10 @@ impl PyBpOsdDecoder {
     #[getter]
     fn num_observables(&self) -> usize {
         self.inner.num_observables()
+    }
+    #[getter]
+    fn localized_statistics(&self) -> bool {
+        self.inner.localized_statistics()
     }
 
     /// Decode a `(shots, num_detectors)` bool array of detector samples into

@@ -5,8 +5,11 @@
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use prism_q::{
-    BpOsdDecoder, MatchingDecoder, QecOptions, QecProgram, UnionFindDecoder, run_qec_program,
+    BpOsdDecoder, DetectorErrorModel, MatchingDecoder, PackedShots, QecBasis, QecCircuitNoise,
+    QecOptions, QecProgram, UnionFindDecoder, run_qec_program,
 };
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 use std::hint::black_box;
 
 mod common;
@@ -137,7 +140,129 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
             |b, input| b.iter(|| black_box(bposd.decode_packed(black_box(input)).unwrap())),
         );
     }
+
+    // Circuit-level color code d=5 (90 detectors, ~2115 mechanisms) and multi-round
+    // Bivariate Bicycle qLDPC codes where scalar flooding BP + global OSD bottleneck.
+    let mut color5 =
+        QecProgram::color_memory(5, 5, QecBasis::Z, &QecCircuitNoise::uniform(0.005)).unwrap();
+    color5.set_options(bench_options(512));
+    let color5_model = color5.detector_error_model().unwrap();
+    let color5_dets = run_qec_program(&color5).unwrap().detectors;
+    let color5_bposd = BpOsdDecoder::from_model(&color5_model).unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("bposd/color_d5_r5_p5e-3", 512),
+        &color5_dets,
+        |b, input| b.iter(|| black_box(color5_bposd.decode_packed(black_box(input)).unwrap())),
+    );
+
+    let (bb144_model, bb144_dets) = bb_qldpc_fixture(
+        12,
+        6,
+        [(3, 0), (0, 1), (0, 2)],
+        [(0, 3), (1, 0), (2, 0)],
+        12,
+        0.025,
+        256,
+    );
+    let bb144_osd = BpOsdDecoder::from_model(&bb144_model).unwrap();
+    let bb144_lsd = bb144_osd.clone().with_localized_statistics(true);
+    group.bench_with_input(
+        BenchmarkId::new("bposd/bb144_r12_p25e-3", 256),
+        &bb144_dets,
+        |b, input| b.iter(|| black_box(bb144_osd.decode_packed(black_box(input)).unwrap())),
+    );
+    group.bench_with_input(
+        BenchmarkId::new("bplsd/bb144_r12_p25e-3", 256),
+        &bb144_dets,
+        |b, input| b.iter(|| black_box(bb144_lsd.decode_packed(black_box(input)).unwrap())),
+    );
+
+    let (bb288_model, bb288_dets) = bb_qldpc_fixture(
+        12,
+        12,
+        [(3, 0), (0, 2), (0, 7)],
+        [(0, 3), (1, 0), (2, 0)],
+        12,
+        0.02,
+        128,
+    );
+    let bb288_osd = BpOsdDecoder::from_model(&bb288_model).unwrap();
+    let bb288_lsd = bb288_osd.clone().with_localized_statistics(true);
+    group.bench_with_input(
+        BenchmarkId::new("bposd/bb288_r12_p2e-2", 128),
+        &bb288_dets,
+        |b, input| b.iter(|| black_box(bb288_osd.decode_packed(black_box(input)).unwrap())),
+    );
+    group.bench_with_input(
+        BenchmarkId::new("bplsd/bb288_r12_p2e-2", 128),
+        &bb288_dets,
+        |b, input| b.iter(|| black_box(bb288_lsd.decode_packed(black_box(input)).unwrap())),
+    );
     group.finish();
+}
+
+fn bb_qldpc_fixture(
+    l: usize,
+    m: usize,
+    a_terms: [(usize, usize); 3],
+    b_terms: [(usize, usize); 3],
+    rounds: usize,
+    p: f64,
+    shots: usize,
+) -> (DetectorErrorModel, PackedShots) {
+    let block = l * m;
+    let num_detectors = rounds * block;
+    let shift = |row: usize, dx: usize, dy: usize| -> usize {
+        let rx = row / m;
+        let ry = row % m;
+        ((rx + dx) % l) * m + ((ry + dy) % m)
+    };
+    let mut text = String::new();
+    let mut columns: Vec<Vec<usize>> = Vec::new();
+    for r in 0..rounds {
+        for side in 0..2 {
+            let terms = if side == 0 { a_terms } else { b_terms };
+            for q in 0..block {
+                let mut dets = Vec::with_capacity(3);
+                for (dx, dy) in terms {
+                    dets.push(r * block + shift(q, (l - dx % l) % l, (m - dy % m) % m));
+                }
+                dets.sort_unstable();
+                text.push_str(&format!("error({p})"));
+                for &d in &dets {
+                    text.push_str(&format!(" D{d}"));
+                }
+                if side == 0 && q < 12 {
+                    text.push_str(&format!(" L{q}"));
+                }
+                text.push('\n');
+                columns.push(dets);
+            }
+        }
+        if r + 1 < rounds {
+            for c in 0..block {
+                let d0 = r * block + c;
+                let d1 = (r + 1) * block + c;
+                text.push_str(&format!("error({p}) D{d0} D{d1}\n"));
+                columns.push(vec![d0, d1]);
+            }
+        }
+    }
+    let model = DetectorErrorModel::from_text(&text).unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    let m_words = num_detectors.div_ceil(64);
+    let mut data = vec![0u64; shots * m_words];
+    for shot in 0..shots {
+        for dets in &columns {
+            if rng.random::<f64>() < p {
+                for &d in dets {
+                    data[shot * m_words + d / 64] ^= 1u64 << (d % 64);
+                }
+            }
+        }
+    }
+    let detectors = PackedShots::from_shot_major(data, shots, num_detectors);
+    (model, detectors)
 }
 
 // Model derivation alone: the walk over the deferred circuit and the symptom merge.

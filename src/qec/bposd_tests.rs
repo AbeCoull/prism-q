@@ -202,4 +202,190 @@ fn bposd_rejects_syndromes_outside_the_column_space() {
     let mut scratch = decoder.scratch();
     assert!(decoder.solve_shot(&[0b11], &mut [], &mut scratch).is_ok());
     assert!(decoder.solve_shot(&[0b01], &mut [], &mut scratch).is_err());
+
+    let lsd = decoder.with_localized_statistics(true);
+    assert!(lsd.localized_statistics());
+    assert!(lsd.solve_shot(&[0b11], &mut [], &mut scratch).is_ok());
+    assert!(lsd.solve_shot(&[0b01], &mut [], &mut scratch).is_err());
+    let batch = PackedShots::from_shot_major(vec![0b11, 0b00, 0b01, 0b11], 4, 2);
+    let err = lsd.decode_packed(&batch).unwrap_err();
+    assert!(
+        err.to_string().contains("shot 2"),
+        "expected first failing shot index 2, got: {err}"
+    );
+}
+
+#[test]
+fn bplsd_recovers_every_weight_one_and_two_error() {
+    let checks = bch_checks();
+    for osd_method in [
+        OsdMethod::Zero,
+        OsdMethod::CombinationSweep { order: 7 },
+        OsdMethod::Exhaustive { order: 7 },
+    ] {
+        let decoder = bch_decoder(
+            &[0.05; N],
+            BpOsdOptions {
+                max_iterations: 30,
+                bp_method: BpMethod::MinSum { scaling: 0.625 },
+                osd_method,
+            },
+        )
+        .with_localized_statistics(true);
+        let mut scratch = decoder.scratch();
+        for a in 0..N {
+            for b in a..N {
+                let error = (1u32 << a) | (1u32 << b);
+                let (decoded, _) = decode(&decoder, &mut scratch, syndrome_of(&checks, error));
+                assert_eq!(decoded, error, "LSD {osd_method:?}: error {error:015b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_batch_is_bit_identical_to_scalar_solve_shot() {
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let priors: Vec<f64> = (0..N).map(|_| rng.random_range(0.01..0.25)).collect();
+    let shots: Vec<u64> = (0u64..1 << CHECKS).collect();
+    let shot_major = PackedShots::from_shot_major(shots.clone(), shots.len(), CHECKS);
+    let meas_major = shot_major.to_meas_major();
+
+    for lsd in [false, true] {
+        for max_iterations in [0usize, 1, 5, 30] {
+            let decoder = bch_decoder(
+                &priors,
+                BpOsdOptions {
+                    max_iterations,
+                    bp_method: BpMethod::MinSum { scaling: 0.625 },
+                    osd_method: OsdMethod::CombinationSweep { order: 7 },
+                },
+            )
+            .with_localized_statistics(lsd);
+            let mut scratch = decoder.scratch();
+            let mut expected = vec![0u64; shots.len()];
+            for (i, &syn) in shots.iter().enumerate() {
+                decoder
+                    .solve_shot(&[syn], &mut expected[i..i + 1], &mut scratch)
+                    .unwrap();
+            }
+            let got_sm = decoder.decode_packed(&shot_major).unwrap();
+            let got_mm = decoder.decode_packed(&meas_major).unwrap();
+            assert_eq!(
+                got_sm.raw_data(),
+                expected.as_slice(),
+                "ShotMajor batch mismatch (lsd={lsd}, max_iter={max_iterations})"
+            );
+            assert_eq!(
+                got_mm.raw_data(),
+                expected.as_slice(),
+                "MeasMajor batch mismatch (lsd={lsd}, max_iter={max_iterations})"
+            );
+        }
+    }
+}
+
+type DemColumn = (Vec<usize>, f64, Vec<usize>);
+
+/// Multi-round phenomenological Bivariate Bicycle qLDPC check matrix:
+/// `H_X = [A | B]` over `F_2[x, y] / (x^l - 1, y^m - 1)` repeated for `rounds`.
+fn bb_qldpc_columns(
+    l: usize,
+    m: usize,
+    a_terms: [(usize, usize); 3],
+    b_terms: [(usize, usize); 3],
+    rounds: usize,
+    p: f64,
+) -> (usize, Vec<DemColumn>) {
+    let block = l * m;
+    let num_detectors = rounds * block;
+    let mut columns = Vec::new();
+    let shift = |row: usize, dx: usize, dy: usize| -> usize {
+        let rx = row / m;
+        let ry = row % m;
+        ((rx + dx) % l) * m + ((ry + dy) % m)
+    };
+    for r in 0..rounds {
+        for side in 0..2 {
+            let terms = if side == 0 { a_terms } else { b_terms };
+            for q in 0..block {
+                let mut dets = Vec::with_capacity(3);
+                for (dx, dy) in terms {
+                    let check = shift(q, (l - dx % l) % l, (m - dy % m) % m);
+                    dets.push(r * block + check);
+                }
+                dets.sort_unstable();
+                columns.push((dets, p, vec![side * block + q]));
+            }
+        }
+        if r + 1 < rounds {
+            for c in 0..block {
+                columns.push((vec![r * block + c, (r + 1) * block + c], p, Vec::new()));
+            }
+        }
+    }
+    (num_detectors, columns)
+}
+
+#[test]
+fn bplsd_solves_bivariate_bicycle_qldpc_consistently() {
+    // [[72, 12, 6]] gross family BB code over 4 rounds (288 detectors, 864 columns).
+    let (num_detectors, raw_cols) = bb_qldpc_columns(
+        6,
+        6,
+        [(3, 0), (0, 1), (0, 2)],
+        [(0, 3), (1, 0), (2, 0)],
+        4,
+        0.025,
+    );
+    let cols: Vec<(&[usize], f64, &[usize])> = raw_cols
+        .iter()
+        .map(|(d, p, o)| (d.as_slice(), *p, o.as_slice()))
+        .collect();
+    let num_obs = 72;
+    let osd = BpOsdDecoder::from_columns(num_detectors, num_obs, &cols, BpOsdOptions::default());
+    let lsd = osd.clone().with_localized_statistics(true);
+
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let num_shots = 128;
+    let m_words = num_detectors.div_ceil(64);
+    let mut syn_data = vec![0u64; num_shots * m_words];
+    for shot in 0..num_shots {
+        for (dets, p, _) in &raw_cols {
+            if rng.random::<f64>() < *p {
+                for &d in dets {
+                    syn_data[shot * m_words + d / 64] ^= 1u64 << (d % 64);
+                }
+            }
+        }
+    }
+    let packed = PackedShots::from_shot_major(syn_data, num_shots, num_detectors);
+    let out_osd = osd.decode_packed(&packed).unwrap();
+    let out_lsd = lsd.decode_packed(&packed).unwrap();
+    let out_lsd_mm = lsd.decode_packed(&packed.to_meas_major()).unwrap();
+    assert_eq!(out_lsd.raw_data(), out_lsd_mm.raw_data());
+
+    // Every single shot decoded by both OSD and LSD must reproduce its syndrome.
+    let mut s_osd = osd.scratch();
+    let mut s_lsd = lsd.scratch();
+    let obs_words = num_obs.div_ceil(64);
+    let mut dummy = vec![0u64; obs_words];
+    for shot in 0..num_shots {
+        let row = packed.shot_words(shot);
+        dummy.fill(0);
+        osd.solve_shot(row, &mut dummy, &mut s_osd).unwrap();
+        assert!(
+            osd.satisfies_syndrome(&s_osd),
+            "OSD failed syndrome on shot {shot}"
+        );
+        assert_eq!(dummy.as_slice(), out_osd.shot_words(shot));
+
+        dummy.fill(0);
+        lsd.solve_shot(row, &mut dummy, &mut s_lsd).unwrap();
+        assert!(
+            lsd.satisfies_syndrome(&s_lsd),
+            "LSD failed syndrome on shot {shot}"
+        );
+        assert_eq!(dummy.as_slice(), out_lsd.shot_words(shot));
+    }
 }

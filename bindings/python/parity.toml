@@ -625,10 +625,12 @@ exclude = [
 "BpOsdDecoder::decode_packed" = "BpOsdDecoder.decode_packed"
 "BpOsdDecoder::estimate_logical_error_rate_splitting" = "BpOsdDecoder.estimate_logical_error_rate_splitting"
 "BpOsdDecoder::from_model" = "BpOsdDecoder"
+"BpOsdDecoder::localized_statistics" = "BpOsdDecoder.localized_statistics"
 "BpOsdDecoder::logical_error_rate" = "BpOsdDecoder.logical_error_rate"
 "BpOsdDecoder::num_detectors" = "BpOsdDecoder.num_detectors"
 "BpOsdDecoder::num_observables" = "BpOsdDecoder.num_observables"
 "BpOsdDecoder::options" = { rust_only = "options are fixed at construction and not read back" }
+"BpOsdDecoder::with_localized_statistics" = "BpOsdDecoder"
 "BpOsdDecoder::with_options" = "BpOsdDecoder"
 "BpOsdOptions::bp_method" = "BpOsdDecoder"
 "BpOsdOptions::max_iterations" = "BpOsdDecoder"

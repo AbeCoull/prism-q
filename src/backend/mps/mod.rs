@@ -507,6 +507,224 @@ impl MpsBackend {
         Ok(p_one < tol)
     }
 
+    /// Logical qubit currently hosted at `site`.
+    #[inline(always)]
+    pub(crate) fn logical_at_site(&self, site: usize) -> usize {
+        self.site_to_logical[site]
+    }
+
+    /// Current bond dimension between `bond` and `bond + 1`.
+    #[inline(always)]
+    pub(crate) fn bond_dim(&self, bond: usize) -> usize {
+        self.sites[bond].bond_right
+    }
+
+    /// Local O(chi^2) check that the `|1>` slice of `qubit`'s site tensor vanishes
+    /// relative to the `|0>` slice, guaranteeing `qubit` is in pure `|0>` without
+    /// contracting environments.
+    pub(crate) fn is_site_strictly_zero(&self, qubit: usize, tol_sq: f64) -> bool {
+        let t = &self.sites[self.logical_to_site[qubit]];
+        let br = t.bond_right;
+        let mut w0 = 0.0f64;
+        let mut w1 = 0.0f64;
+        for alpha in 0..t.bond_left {
+            let base = alpha * (2 * br);
+            for beta in 0..br {
+                w0 += t.data[base + beta].norm_sqr();
+                w1 += t.data[base + br + beta].norm_sqr();
+            }
+        }
+        w0 > 0.0 && w1 <= tol_sq * w0
+    }
+
+    /// Local state vector `[a0, a1]` when `qubit`'s site is unentangled (`bond_left == 1`
+    /// and `bond_right == 1`), or `None` otherwise.
+    pub(crate) fn site_product_vector(&self, qubit: usize) -> Option<[Complex64; 2]> {
+        let t = &self.sites[self.logical_to_site[qubit]];
+        if t.bond_left == 1 && t.bond_right == 1 {
+            Some([t.data[0], t.data[1]])
+        } else {
+            None
+        }
+    }
+
+    /// Apply a single-qubit unitary to `qubit` in place without boxing a `Gate::Fused`.
+    pub(crate) fn apply_single_qubit_unitary(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) {
+        let site = self.site_for_logical(qubit);
+        self.apply_single_qubit_gate(site, u);
+    }
+
+    /// Put the orthogonality center on `(left_site, left_site + 1)` and contract both
+    /// sites into `scratch_theta` with shape `(bl, 4, br)`, returning the slice and bond
+    /// dimensions.
+    pub(crate) fn contract_two_site_for_disentangle(
+        &mut self,
+        left_site: usize,
+    ) -> (&[Complex64], usize, usize) {
+        let _ = self.prepare_center(left_site);
+        let right_site = left_site + 1;
+        let bl = self.sites[left_site].bond_left;
+        let bond_mid = self.sites[left_site].bond_right;
+        let br = self.sites[right_site].bond_right;
+        let len = bl * 4 * br;
+        let theta = scratch_slice(&mut self.scratch_theta, len);
+        crate::backend::gemm::gemm_nn(
+            theta,
+            &self.sites[left_site].data,
+            &self.sites[right_site].data,
+            bl * 2,
+            bond_mid,
+            2 * br,
+        );
+        (&self.scratch_theta[..len], bl, br)
+    }
+
+    /// Apply an adjacent two-qubit unitary on `(left_site, left_site + 1)` with site
+    /// `left_site` as the first qubit.
+    pub(crate) fn apply_adjacent_two_qubit_unitary(
+        &mut self,
+        gate: &[[Complex64; 4]; 4],
+        left_site: usize,
+    ) -> Result<()> {
+        self.apply_adjacent_two_qubit(gate, left_site, true)
+    }
+
+    /// Apply the exact bond-2 MPO `cos_half * I + neg_i_sin_half * prod P_s` across
+    /// `site_paulis` (sorted ascending by site index, length at least 2) without
+    /// truncating, then shift the orthogonality center to the first site via exact QR.
+    pub(crate) fn apply_pauli_rotation_mpo_uncompressed(
+        &mut self,
+        site_paulis: &[(usize, MpsPauliAxis)],
+        cos_half: f64,
+        neg_i_sin_half: Complex64,
+    ) -> Result<(usize, usize)> {
+        debug_assert!(site_paulis.len() >= 2);
+        let first = site_paulis[0].0;
+        let last = site_paulis[site_paulis.len() - 1].0;
+        debug_assert!(first < last);
+
+        // Place orthogonality center at `last` so sites outside `[first..=last]` keep
+        // exact left/right isometries across the MPO update.
+        match self.center {
+            Some(_) => self.move_center(last),
+            None => self.establish_center(last),
+        }
+
+        let mut axes = vec![None; last - first + 1];
+        for &(site, axis) in site_paulis {
+            axes[site - first] = Some(axis);
+        }
+
+        // Check workspace budget for the doubled site tensors before allocating.
+        let mut total_elems = 0u128;
+        for s in first..=last {
+            let bl = self.sites[s].bond_left as u128;
+            let br = self.sites[s].bond_right as u128;
+            let mult = if s == first || s == last { 2 } else { 4 };
+            total_elems = total_elems.saturating_add(mult * 2 * bl * br);
+        }
+        if total_elems > self.workspace_cap {
+            return Err(crate::backend::workspace_allocation_error(
+                "camps",
+                "Pauli rotation MPO application",
+                total_elems,
+                &self.limits,
+            ));
+        }
+
+        let a = Complex64::new(cos_half, 0.0);
+        let b = neg_i_sin_half;
+        let apply_p = |axis: Option<MpsPauliAxis>, v0: Complex64, v1: Complex64| match axis {
+            None => (v0, v1),
+            Some(MpsPauliAxis::X) => (v1, v0),
+            Some(MpsPauliAxis::Y) => (Complex64::new(v1.im, -v1.re), Complex64::new(-v0.im, v0.re)),
+            Some(MpsPauliAxis::Z) => (v0, -v1),
+        };
+
+        for s in first..=last {
+            let old = &self.sites[s];
+            let bl = old.bond_left;
+            let br = old.bond_right;
+            let axis = axes[s - first];
+
+            if s == first {
+                let new_br = 2 * br;
+                let mut data = vec![ZERO; bl * 2 * new_br];
+                for alpha in 0..bl {
+                    let old_base = alpha * (2 * br);
+                    let new_base = alpha * (2 * new_br);
+                    for beta in 0..br {
+                        let v0 = old.data[old_base + beta];
+                        let v1 = old.data[old_base + br + beta];
+                        let (p0, p1) = apply_p(axis, v0, v1);
+                        data[new_base + beta] = a * v0;
+                        data[new_base + new_br + beta] = a * v1;
+                        data[new_base + br + beta] = b * p0;
+                        data[new_base + new_br + br + beta] = b * p1;
+                    }
+                }
+                self.sites[s] = SiteTensor {
+                    bond_left: bl,
+                    bond_right: new_br,
+                    data,
+                };
+            } else if s == last {
+                let new_bl = 2 * bl;
+                let mut data = vec![ZERO; new_bl * 2 * br];
+                for alpha in 0..bl {
+                    let old_base = alpha * (2 * br);
+                    let top_base = alpha * (2 * br);
+                    let bot_base = (bl + alpha) * (2 * br);
+                    for beta in 0..br {
+                        let v0 = old.data[old_base + beta];
+                        let v1 = old.data[old_base + br + beta];
+                        let (p0, p1) = apply_p(axis, v0, v1);
+                        data[top_base + beta] = v0;
+                        data[top_base + br + beta] = v1;
+                        data[bot_base + beta] = p0;
+                        data[bot_base + br + beta] = p1;
+                    }
+                }
+                self.sites[s] = SiteTensor {
+                    bond_left: new_bl,
+                    bond_right: br,
+                    data,
+                };
+            } else {
+                let new_bl = 2 * bl;
+                let new_br = 2 * br;
+                let mut data = vec![ZERO; new_bl * 2 * new_br];
+                for alpha in 0..bl {
+                    let old_base = alpha * (2 * br);
+                    let top_base = alpha * (2 * new_br);
+                    let bot_base = (bl + alpha) * (2 * new_br);
+                    for beta in 0..br {
+                        let v0 = old.data[old_base + beta];
+                        let v1 = old.data[old_base + br + beta];
+                        let (p0, p1) = apply_p(axis, v0, v1);
+                        data[top_base + beta] = v0;
+                        data[top_base + new_br + beta] = v1;
+                        data[bot_base + br + beta] = p0;
+                        data[bot_base + new_br + br + beta] = p1;
+                    }
+                }
+                self.sites[s] = SiteTensor {
+                    bond_left: new_bl,
+                    bond_right: new_br,
+                    data,
+                };
+            }
+        }
+
+        // Exact QR sweep right-to-left restores right-canonical form on `(first..=last]`,
+        // leaving the orthogonality center at `first`.
+        for s in (first + 1..=last).rev() {
+            self.shift_center_left(s);
+        }
+        self.center = Some(first);
+        Ok((first, last))
+    }
+
     #[inline(always)]
     fn site_for_logical(&self, qubit: usize) -> usize {
         self.logical_to_site[qubit]

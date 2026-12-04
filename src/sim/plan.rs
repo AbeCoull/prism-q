@@ -263,6 +263,12 @@ impl<SeedState> Simulate<'_, SeedState> {
                 },
                 ResolvedBackend::Mpo,
             ),
+            (
+                BackendKind::Camps {
+                    max_bond_dim: limits.auto_mps_bond_dim.value,
+                },
+                ResolvedBackend::Camps,
+            ),
             (BackendKind::TensorNetwork, ResolvedBackend::TensorNetwork),
             (
                 BackendKind::TensorNetworkBp {
@@ -1289,6 +1295,13 @@ fn backend_plan(
         BackendPlan::Mpo { .. } if !circuit.is_sparse_friendly() => {
             p.exactness = PlannedExactness::Approximate {
                 bound_reported: false,
+            }
+        }
+        BackendPlan::Camps { .. }
+            if !(circuit.is_clifford_only() || circuit.is_sparse_friendly()) =>
+        {
+            p.exactness = PlannedExactness::Approximate {
+                bound_reported: true,
             }
         }
         BackendPlan::TensorNetwork { tolerance: Some(_) } => {

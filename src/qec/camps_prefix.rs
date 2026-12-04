@@ -325,10 +325,12 @@ impl SignedCliffordPrefix {
         self.inv_z[q].clone()
     }
 
+    #[cfg(test)]
     pub fn conjugate_x(&self, q: usize) -> SignedPauli {
         self.inv_x[q].clone()
     }
 
+    /// Return `C† Y_q C = i · (C† X_q C)(C† Z_q C)`.
     pub(crate) fn conjugate_y(&self, q: usize) -> SignedPauli {
         let mut row = self.inv_x[q].clone();
         rowmul_into(&mut row, &self.inv_z[q], 1);
@@ -357,6 +359,27 @@ impl SignedCliffordPrefix {
         combined
     }
 
+    /// Return `C† (Π_k P_k) C` for a product of single-qubit Pauli terms.
+    pub(crate) fn conjugate_pauli(
+        &self,
+        terms: &[crate::sim::unified_pauli::PauliTerm],
+    ) -> SignedPauli {
+        use crate::sim::unified_pauli::PauliAxis;
+        let num_words = self.num_qubits.div_ceil(64).max(1);
+        let mut combined = SignedPauli::zero(num_words);
+        for term in terms {
+            match term.axis {
+                PauliAxis::Z => rowmul_into(&mut combined, &self.inv_z[term.qubit], 0),
+                PauliAxis::X => rowmul_into(&mut combined, &self.inv_x[term.qubit], 0),
+                PauliAxis::Y => {
+                    let row = self.conjugate_y(term.qubit);
+                    rowmul_into(&mut combined, &row, 0);
+                }
+            }
+        }
+        combined
+    }
+
     /// Right-compose `C <- C * V` for the Clifford rotation `V = exp(-i * (k * pi/4) * P)`
     /// with unsigned Hermitian Pauli `p` (`p.phase4 == 0`) and `quarter_turns` in `1..=3`.
     pub(crate) fn fold_right_pauli_clifford(&mut self, p: &SignedPauli, quarter_turns: u8) {
@@ -376,6 +399,27 @@ impl SignedCliffordPrefix {
                 _ => unreachable!(),
             }
         }
+    }
+
+    /// Return true when `inv_x[q] = +X_q` and `inv_z[q] = +Z_q` for every qubit.
+    pub(crate) fn is_identity(&self) -> bool {
+        let num_words = self.num_qubits.div_ceil(64).max(1);
+        for q in 0..self.num_qubits {
+            let rx = &self.inv_x[q];
+            let rz = &self.inv_z[q];
+            if rx.phase4 != 0 || rz.phase4 != 0 {
+                return false;
+            }
+            let target_word = q >> 6;
+            let target_mask = 1u64 << (q & 63);
+            for w in 0..num_words {
+                let want = if w == target_word { target_mask } else { 0 };
+                if rx.x[w] != want || rx.z[w] != 0 || rz.x[w] != 0 || rz.z[w] != want {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     pub fn apply_state_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<(), &'static str> {
@@ -517,6 +561,14 @@ impl SignedCliffordPrefix {
                 self.fold_right_sdg(targets[0]);
                 Ok(())
             }
+            Gate::SX => {
+                self.fold_right_sx(targets[0]);
+                Ok(())
+            }
+            Gate::SXdg => {
+                self.fold_right_sxdg(targets[0]);
+                Ok(())
+            }
             Gate::X => {
                 self.fold_right_x(targets[0]);
                 Ok(())
@@ -537,16 +589,17 @@ impl SignedCliffordPrefix {
                 self.fold_right_cz(targets[0], targets[1]);
                 Ok(())
             }
+            Gate::Swap => {
+                self.fold_right_swap(targets[0], targets[1]);
+                Ok(())
+            }
             Gate::T
             | Gate::Tdg
-            | Gate::SX
-            | Gate::SXdg
             | Gate::Rx(_)
             | Gate::Ry(_)
             | Gate::Rz(_)
             | Gate::P(_)
             | Gate::Rzz(_)
-            | Gate::Swap
             | Gate::Cu(_)
             | Gate::Mcu(_)
             | Gate::Fused(_)
@@ -610,6 +663,148 @@ impl SignedCliffordPrefix {
             row.fold_right_cz(a, b);
         }
     }
+
+    fn fold_right_sx(&mut self, p: usize) {
+        // SX† · P · SX at position p: Z -> Y, Y -> -Z, X/I unchanged.
+        for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
+            if row.get_z(p) {
+                let had_x = row.get_x(p);
+                row.set_x(p, !had_x);
+                if had_x {
+                    row.phase4 = (row.phase4 + 2) & 3;
+                }
+            }
+        }
+    }
+
+    fn fold_right_sxdg(&mut self, p: usize) {
+        // SX · P · SX† at position p: Z -> -Y, Y -> Z, X/I unchanged.
+        for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
+            if row.get_z(p) {
+                let had_x = row.get_x(p);
+                row.set_x(p, !had_x);
+                if !had_x {
+                    row.phase4 = (row.phase4 + 2) & 3;
+                }
+            }
+        }
+    }
+
+    fn fold_right_swap(&mut self, a: usize, b: usize) {
+        if a == b {
+            return;
+        }
+        for row in self.inv_x.iter_mut().chain(self.inv_z.iter_mut()) {
+            let xa = row.get_x(a);
+            let za = row.get_z(a);
+            let xb = row.get_x(b);
+            let zb = row.get_z(b);
+            row.set_x(a, xb);
+            row.set_z(a, zb);
+            row.set_x(b, xa);
+            row.set_z(b, za);
+        }
+    }
+
+    /// Transform `self` as `C <- C · L†` so `inv_z[q] = +Z_q` and `inv_x[q] = +X_q` for
+    /// every `q` in `qubits`, returning the gate sequence for `L` in circuit order.
+    ///
+    /// Applying the returned gates to `|phi>` and keeping the updated `self` preserves
+    /// `C |phi>` up to global phase while mapping every operator on `qubits` identically
+    /// onto `qubits` in the MPS frame.
+    pub(crate) fn localize_qubits(
+        &mut self,
+        qubits: &[usize],
+    ) -> Vec<(Gate, crate::circuit::SmallVec<[usize; 4]>)> {
+        use crate::circuit::SmallVec;
+        let n = self.num_qubits;
+        let mut locked = vec![false; n];
+        let mut ops: Vec<(Gate, SmallVec<[usize; 4]>)> = Vec::new();
+
+        let mut emit = |tab: &mut Self, fold_gate: Gate, targets: &[usize]| {
+            tab.fold_right_state_gate(&fold_gate, targets)
+                .expect("Clifford gate in localize_qubits");
+            let mps_gate = match fold_gate {
+                Gate::S => Gate::Sdg,
+                Gate::Sdg => Gate::S,
+                Gate::SX => Gate::SXdg,
+                Gate::SXdg => Gate::SX,
+                other => other,
+            };
+            ops.push((mps_gate, SmallVec::from_slice(targets)));
+        };
+
+        for &q in qubits {
+            // 1. Reduce inv_z[q] to +-Z_q without touching locked columns.
+            if matches!(self.inv_z[q].pauli_at(q), PauliKind::I) {
+                let pivot = (0..n)
+                    .find(|&j| !locked[j] && !matches!(self.inv_z[q].pauli_at(j), PauliKind::I))
+                    .expect("symplectic row inv_z[q] has non-identity support");
+                emit(self, Gate::Swap, &[q, pivot]);
+            }
+            for (j, &is_locked) in locked.iter().enumerate() {
+                if is_locked {
+                    continue;
+                }
+                match self.inv_z[q].pauli_at(j) {
+                    PauliKind::X => emit(self, Gate::H, &[j]),
+                    PauliKind::Y => {
+                        emit(self, Gate::S, &[j]);
+                        emit(self, Gate::H, &[j]);
+                    }
+                    PauliKind::Z | PauliKind::I => {}
+                }
+            }
+            for (j, &is_locked) in locked.iter().enumerate() {
+                if j == q || is_locked {
+                    continue;
+                }
+                if matches!(self.inv_z[q].pauli_at(j), PauliKind::Z) {
+                    emit(self, Gate::Cx, &[j, q]);
+                }
+            }
+
+            // 2. Reduce inv_x[q] to +-X_q while keeping inv_z[q] = +-Z_q.
+            if matches!(self.inv_x[q].pauli_at(q), PauliKind::Y) {
+                emit(self, Gate::S, &[q]);
+            }
+            debug_assert_eq!(self.inv_x[q].pauli_at(q), PauliKind::X);
+            for (j, &is_locked) in locked.iter().enumerate() {
+                if j == q || is_locked {
+                    continue;
+                }
+                match self.inv_x[q].pauli_at(j) {
+                    PauliKind::X => emit(self, Gate::Cx, &[q, j]),
+                    PauliKind::Z => emit(self, Gate::Cz, &[q, j]),
+                    PauliKind::Y => {
+                        emit(self, Gate::S, &[j]);
+                        emit(self, Gate::Cx, &[q, j]);
+                    }
+                    PauliKind::I => {}
+                }
+            }
+
+            // 3. Clear signs on inv_z[q] and inv_x[q].
+            let neg_z = (self.inv_z[q].phase4 & 3) == 2;
+            let neg_x = (self.inv_x[q].phase4 & 3) == 2;
+            match (neg_z, neg_x) {
+                (true, true) => emit(self, Gate::Y, &[q]),
+                (true, false) => emit(self, Gate::X, &[q]),
+                (false, true) => emit(self, Gate::Z, &[q]),
+                (false, false) => {}
+            }
+            locked[q] = true;
+        }
+        ops
+    }
+
+    /// Synthesize a Clifford gate sequence applying `C` (up to global phase) in circuit
+    /// order.
+    pub(crate) fn synthesize_gates(&self) -> Vec<(Gate, crate::circuit::SmallVec<[usize; 4]>)> {
+        let mut copy = self.clone();
+        let all: Vec<usize> = (0..self.num_qubits).collect();
+        copy.localize_qubits(&all)
+    }
 }
 
 /// One disentangler gate with its targets.
@@ -623,7 +818,11 @@ impl SignedCliffordPrefix {
 /// prefix.
 pub(crate) type OfdGate = (Gate, Vec<usize>);
 
-fn build_xy_anchor_cascade(p: &SignedPauli, n: usize, num_qubits: usize) -> Vec<OfdGate> {
+pub(crate) fn build_xy_anchor_cascade(
+    p: &SignedPauli,
+    n: usize,
+    num_qubits: usize,
+) -> Vec<OfdGate> {
     let mut cascade: Vec<OfdGate> = Vec::new();
     for m in 0..num_qubits {
         if m == n {
@@ -815,22 +1014,8 @@ pub(crate) fn evaluate_pauli_observable_camps(
     mps: &crate::backend::mps::MpsBackend,
     terms: &[crate::sim::unified_pauli::PauliTerm],
 ) -> crate::error::Result<f64> {
-    use crate::sim::unified_pauli::PauliAxis;
     let n = prefix.num_qubits();
-    let num_words = n.div_ceil(64).max(1);
-    let mut combined = SignedPauli::zero(num_words);
-    for term in terms {
-        let row = match term.axis {
-            PauliAxis::Z => prefix.conjugate_z(term.qubit),
-            PauliAxis::X => prefix.conjugate_x(term.qubit),
-            PauliAxis::Y => {
-                let mut row = prefix.conjugate_x(term.qubit);
-                rowmul_into(&mut row, &prefix.inv_z[term.qubit], 1);
-                row
-            }
-        };
-        rowmul_into(&mut combined, &row, 0);
-    }
+    let combined = prefix.conjugate_pauli(terms);
     let factors = combined.mps_factors(n);
     let p = u32::from(combined.phase4);
     let coef_re = match p {

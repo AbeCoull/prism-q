@@ -42,6 +42,7 @@
 #[cfg(all(target_arch = "x86_64", any(kani, test)))]
 pub(crate) mod avx2_model;
 pub(crate) mod cache;
+pub mod camps;
 pub mod density_matrix;
 #[cfg(feature = "distributed")]
 pub mod distributed_statevector;

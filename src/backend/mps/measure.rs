@@ -145,6 +145,27 @@ impl MpsBackend {
         Ok(self.project_site_outcome(site, outcome, weights))
     }
 
+    /// Sample `Z` (or `-Z` when `invert_sign`) on `qubit` using `rng`, collapse the site
+    /// onto the surviving branch, and rotate `|1>` back to `|0>` on that site.
+    ///
+    /// Returns `(logical_outcome, mps_was_one)` so a Clifford-frame caller can fold `X`
+    /// into its prefix when `mps_was_one` is true.
+    pub(crate) fn sample_and_collapse_to_zero(
+        &mut self,
+        qubit: usize,
+        rng: &mut rand_chacha::ChaCha8Rng,
+        invert_sign: bool,
+    ) -> Result<(bool, bool)> {
+        let site = self.site_for_logical(qubit);
+        let weights = self.born_weights(site)?;
+        let total = weights[0] + weights[1];
+        let logical_w1 = if invert_sign { weights[0] } else { weights[1] };
+        let logical_outcome = rng.random::<f64>() * total < logical_w1;
+        let mps_was_one = logical_outcome ^ invert_sign;
+        self.collapse_site_to_zero(site, usize::from(mps_was_one), weights);
+        Ok((logical_outcome, mps_was_one))
+    }
+
     /// Sites left of a recorded center are left isometries and sites right of
     /// it right isometries, so each environment starts at the center or at the
     /// site itself instead of at the chain end, and the center's own site needs

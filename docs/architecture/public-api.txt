@@ -1,5 +1,56 @@
 pub mod prism_q
 pub mod prism_q::backend
+pub mod prism_q::backend::camps
+pub struct prism_q::backend::camps::CampsBackend
+impl prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::coset_disentangle_count(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::max_bond_dim(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::camps::CampsBackend::ofd_count(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::camps::CampsBackend::truncation_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::camps::CampsBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::camps::CampsBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::camps::CampsBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::camps::CampsBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::camps::CampsBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::camps::CampsBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
+pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::camps::CampsBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::camps::CampsBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::camps::CampsBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_two_qubit_kraus(&self) -> bool
 pub mod prism_q::backend::density_matrix
 pub struct prism_q::backend::density_matrix::DensityMatrixBackend
 impl prism_q::backend::density_matrix::DensityMatrixBackend
@@ -623,6 +674,45 @@ pub fn prism_q::backend::Backend::supports_pauli_expectation(&self) -> bool
 pub fn prism_q::backend::Backend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::Backend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::Backend::supports_two_qubit_kraus(&self) -> bool
+impl prism_q::backend::Backend for prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::camps::CampsBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::camps::CampsBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::camps::CampsBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::camps::CampsBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::camps::CampsBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::camps::CampsBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
+pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::camps::CampsBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::camps::CampsBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::camps::CampsBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_two_qubit_kraus(&self) -> bool
 impl prism_q::backend::Backend for prism_q::backend::density_matrix::DensityMatrixBackend
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -2759,6 +2849,8 @@ pub fn prism_q::sim::unified_pauli::run_spp_observable(&prism_q::circuit::Circui
 pub prism_q::sim::BackendKind::Auto
 pub prism_q::sim::BackendKind::AutoGpu
 pub prism_q::sim::BackendKind::AutoGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
+pub prism_q::sim::BackendKind::Camps
+pub prism_q::sim::BackendKind::Camps::max_bond_dim: usize
 pub prism_q::sim::BackendKind::DensityMatrix
 pub prism_q::sim::BackendKind::DensityMatrixGpu
 pub prism_q::sim::BackendKind::DensityMatrixGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
@@ -2848,6 +2940,7 @@ pub prism_q::sim::Query::Run
 pub prism_q::sim::Query::Shots(usize)
 pub prism_q::sim::Query::StateVector
 #[non_exhaustive] pub enum prism_q::sim::ResolvedBackend
+pub prism_q::sim::ResolvedBackend::Camps
 pub prism_q::sim::ResolvedBackend::CompiledStabilizer
 pub prism_q::sim::ResolvedBackend::Decomposed
 pub prism_q::sim::ResolvedBackend::DensityMatrix
@@ -3099,6 +3192,8 @@ pub fn prism_q::threading::ThreadPool::with_threads(usize) -> prism_q::error::Re
 pub prism_q::BackendKind::Auto
 pub prism_q::BackendKind::AutoGpu
 pub prism_q::BackendKind::AutoGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
+pub prism_q::BackendKind::Camps
+pub prism_q::BackendKind::Camps::max_bond_dim: usize
 pub prism_q::BackendKind::DensityMatrix
 pub prism_q::BackendKind::DensityMatrixGpu
 pub prism_q::BackendKind::DensityMatrixGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
@@ -3479,6 +3574,7 @@ pub prism_q::Query::Run
 pub prism_q::Query::Shots(usize)
 pub prism_q::Query::StateVector
 #[non_exhaustive] pub enum prism_q::ResolvedBackend
+pub prism_q::ResolvedBackend::Camps
 pub prism_q::ResolvedBackend::CompiledStabilizer
 pub prism_q::ResolvedBackend::Decomposed
 pub prism_q::ResolvedBackend::DensityMatrix
@@ -3575,6 +3671,56 @@ pub prism_q::BpOsdOptions::max_iterations: usize
 pub prism_q::BpOsdOptions::osd_method: prism_q::OsdMethod
 impl core::default::Default for prism_q::BpOsdOptions
 pub fn prism_q::BpOsdOptions::default() -> Self
+pub struct prism_q::CampsBackend
+impl prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::coset_disentangle_count(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::current_max_bond_dim(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::max_bond_dim(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::new(u64, usize) -> Self
+pub fn prism_q::backend::camps::CampsBackend::ofd_count(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::set_svd_epsilon(&mut self, f64)
+pub fn prism_q::backend::camps::CampsBackend::truncation_discarded(&self) -> f64
+impl core::clone::Clone for prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::clone(&self) -> Self
+impl prism_q::backend::Backend for prism_q::backend::camps::CampsBackend
+pub fn prism_q::backend::camps::CampsBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::camps::CampsBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::camps::CampsBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::camps::CampsBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::camps::CampsBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::camps::CampsBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::camps::CampsBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
+pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::camps::CampsBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::camps::CampsBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::camps::CampsBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::camps::CampsBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::camps::CampsBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::camps::CampsBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::Circuit
 pub prism_q::Circuit::instructions: alloc::vec::Vec<prism_q::circuit::Instruction>
 pub prism_q::Circuit::num_classical_bits: usize

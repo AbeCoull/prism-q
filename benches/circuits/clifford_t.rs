@@ -816,9 +816,37 @@ fn bench_pauli_folding(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_camps_clifford_t(c: &mut Criterion) {
+    let mut group = c.benchmark_group("camps/clifford_t");
+    configure_group(&mut group);
+
+    for &(n, t) in &[(20usize, 20usize), (20, 25)] {
+        let circuit = scrambled_clifford_t_circuit(n, t, SEED);
+        let observables: Vec<Vec<PauliTerm>> = (0..n)
+            .map(|q| vec![PauliTerm::z(q)])
+            .chain((0..n - 1).map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+            .collect();
+        let id = format!("{n}q_t{t}");
+        group.bench_with_input(BenchmarkId::new("camps_256", &id), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::Camps { max_bond_dim: 256 })
+                        .seed(SEED)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_pauli_path_noisy_expectation(c);
     bench_clifford_t(c);
+    bench_camps_clifford_t(c);
     bench_stabilizer_rank(c);
     bench_auto_clifford_t_shots(c);
     bench_auto_clifford_t_expectation(c);

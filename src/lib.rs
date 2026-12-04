@@ -35,6 +35,7 @@
 //! - [`StabilizerBackend`]: Clifford-only O(n^2) simulation
 //! - [`SparseBackend`]: sparse state-vector O(k) simulation
 //! - [`MpsBackend`]: Matrix Product State O(n * chi^2) simulation
+//! - [`CampsBackend`]: Clifford-Augmented MPS with OFD and 20-coset disentangling
 //! - [`ProductStateBackend`]: per-qubit O(n) simulation for non-entangling circuits
 //! - [`TensorNetworkBackend`]: deferred contraction for low-treewidth circuits
 //! - [`TensorNetworkBpBackend`]: graph-native tensor-network belief propagation for sparse and heavy-hex graphs
@@ -73,6 +74,7 @@ mod test_support;
 #[cfg(feature = "parallel")]
 pub mod threading;
 
+pub use backend::camps::CampsBackend;
 pub use backend::density_matrix::DensityMatrixBackend;
 #[cfg(feature = "distributed")]
 pub use backend::distributed_statevector::DistributedStatevectorBackend;

@@ -92,6 +92,7 @@ const RUST_TO_PYTHON_REPLACEMENTS: &[(&str, &str)] = &[
     ("BackendKind::Sparse", "BackendKind.sparse()"),
     ("BackendKind::Mps", "BackendKind.mps()"),
     ("BackendKind::Mpo", "BackendKind.mpo()"),
+    ("BackendKind::Camps", "BackendKind.camps()"),
     ("BackendKind::AutoGpu", "BackendKind.auto_gpu()"),
     ("BackendKind::Auto", "BackendKind.auto()"),
     (

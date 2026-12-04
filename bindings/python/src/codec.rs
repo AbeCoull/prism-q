@@ -1476,6 +1476,7 @@ const BACKENDS: &[ResolvedBackend] = &[
     ResolvedBackend::Sparse,
     ResolvedBackend::Mps,
     ResolvedBackend::Mpo,
+    ResolvedBackend::Camps,
     ResolvedBackend::Factored,
     ResolvedBackend::TensorNetwork,
     ResolvedBackend::TensorNetworkBp,

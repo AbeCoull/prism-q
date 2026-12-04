@@ -3,6 +3,7 @@
 //! Resolves a [`BackendKind`] against a circuit into a buildable plan,
 //! including the CPU-vs-GPU accel verdict and the temporal-Clifford split.
 
+use crate::backend::camps::CampsBackend;
 use crate::backend::density_matrix::DensityMatrixBackend;
 use crate::backend::mps::MpsBackend;
 use crate::backend::product::ProductStateBackend;
@@ -321,6 +322,16 @@ pub enum BackendKind {
     Mpo {
         max_bond_dim: usize,
     },
+    /// Clifford-Augmented Matrix Product State simulation with OFD and 20-coset
+    /// local-Clifford 2-Renyi disentangling.
+    ///
+    /// Explicit-dispatch only: [`BackendKind::Auto`] never selects it. Tracks
+    /// Clifford layers in an inverse tableau while bounding non-Clifford magic in
+    /// an MPS capped at `max_bond_dim`, targeting Clifford-heavy and moderate-magic
+    /// circuits where plain MPS saturates.
+    Camps {
+        max_bond_dim: usize,
+    },
     /// Per-qubit product state for circuits without entangling gates.
     ProductState,
     /// Deferred-contraction tensor network for low-treewidth circuits.
@@ -527,6 +538,7 @@ impl BackendKind {
             | BackendKind::Sparse
             | BackendKind::Mps { .. }
             | BackendKind::Mpo { .. }
+            | BackendKind::Camps { .. }
             | BackendKind::ProductState
             | BackendKind::Factored
             | BackendKind::TensorNetwork
@@ -606,6 +618,11 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
         BackendKind::TensorNetworkBp { max_bond_dim: 0 } => {
             return Err(PrismError::InvalidParameter {
                 message: "TN-BP max_bond_dim must be at least 1, got 0".into(),
+            });
+        }
+        BackendKind::Camps { max_bond_dim: 0 } => {
+            return Err(PrismError::InvalidParameter {
+                message: "CAMPS max_bond_dim must be at least 1, got 0".into(),
             });
         }
         BackendKind::DeterministicPauli { truncation } => {
@@ -1112,6 +1129,9 @@ pub(super) enum BackendPlan {
     Mpo {
         max_bond_dim: usize,
     },
+    Camps {
+        max_bond_dim: usize,
+    },
     Stabilizer {
         accel: Accel,
         lazy: bool,
@@ -1179,6 +1199,7 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
             },
         ) => x == y && ex == ey,
         (BackendPlan::Mpo { max_bond_dim: x }, BackendPlan::Mpo { max_bond_dim: y }) => x == y,
+        (BackendPlan::Camps { max_bond_dim: x }, BackendPlan::Camps { max_bond_dim: y }) => x == y,
         (
             BackendPlan::Stabilizer {
                 accel: ax,
@@ -1206,7 +1227,8 @@ impl BackendPlan {
             | Self::TensorNetworkBp { .. }
             | Self::Factored
             | Self::Mps { .. }
-            | Self::Mpo { .. } => true,
+            | Self::Mpo { .. }
+            | Self::Camps { .. } => true,
             #[cfg(feature = "distributed")]
             Self::Distributed(_) => true,
             _ => false,
@@ -1225,6 +1247,7 @@ impl BackendPlan {
             BackendPlan::FactoredStabilizer => ResolvedBackend::FactoredStabilizer,
             BackendPlan::Mps { .. } => ResolvedBackend::Mps,
             BackendPlan::Mpo { .. } => ResolvedBackend::Mpo,
+            BackendPlan::Camps { .. } => ResolvedBackend::Camps,
             BackendPlan::Stabilizer { .. } => ResolvedBackend::Stabilizer,
             BackendPlan::Statevector { .. } => ResolvedBackend::Statevector,
             BackendPlan::DensityMatrix { .. } => ResolvedBackend::DensityMatrix,
@@ -1264,6 +1287,9 @@ impl BackendPlan {
             BackendPlan::Mpo { max_bond_dim } => Box::new(
                 crate::backend::mpo::MpoBackend::with_limits(seed, *max_bond_dim, limits),
             ),
+            BackendPlan::Camps { max_bond_dim } => {
+                Box::new(CampsBackend::with_limits(seed, *max_bond_dim, limits))
+            }
             BackendPlan::Stabilizer { accel, lazy } => {
                 Box::new(build_stabilizer(accel, *lazy, seed, limits))
             }
@@ -1306,7 +1332,7 @@ impl BackendPlan {
             BackendPlan::TensorNetworkBp { .. } => Family::TensorNetwork,
             BackendPlan::Factored => Family::Factored,
             BackendPlan::FactoredStabilizer => Family::FactoredStabilizer,
-            BackendPlan::Mps { .. } => Family::Mps,
+            BackendPlan::Mps { .. } | BackendPlan::Camps { .. } => Family::Mps,
             BackendPlan::Mpo { .. } => Family::DensityMatrix,
             BackendPlan::Stabilizer { .. } => Family::Stabilizer,
             BackendPlan::Statevector { .. } => Family::Statevector,
@@ -1374,6 +1400,12 @@ pub(super) fn approximate_route_name(
                 return None;
             }
             return Some("Mpo");
+        }
+        BackendKind::Camps { .. } => {
+            if mps_is_exact || circuit.is_clifford_only() {
+                return None;
+            }
+            return Some("Camps");
         }
         BackendKind::TensorNetworkBounded { .. } => return Some("TensorNetworkBounded"),
         BackendKind::TensorNetworkBp { .. } => {
@@ -1494,6 +1526,14 @@ pub(super) fn resolve_with_probe(
         BackendKind::Mpo { max_bond_dim } => {
             return (
                 ExecutionPlan::Backend(BackendPlan::Mpo {
+                    max_bond_dim: *max_bond_dim,
+                }),
+                None,
+            );
+        }
+        BackendKind::Camps { max_bond_dim } => {
+            return (
+                ExecutionPlan::Backend(BackendPlan::Camps {
                     max_bond_dim: *max_bond_dim,
                 }),
                 None,

@@ -319,10 +319,8 @@ pub(crate) fn run_counts_with(
         } => {
             if deferred {
                 let packed = sampler.try_sample_bulk_packed(num_shots)?;
-                counts_of(
-                    packed_shots_to_classical_bits(&packed, &meas_map, bits),
-                    bits,
-                )
+                let cbits: Vec<usize> = meas_map.iter().map(|&(_, c)| c).collect();
+                shots::packed_shots_to_classical_counts(&packed, &cbits, bits, sampler.rank())
             } else {
                 record_counts_to_classical_bits(
                     sampler.try_sample_counts(num_shots)?,
@@ -373,7 +371,7 @@ pub(crate) fn run_counts_with(
             probs, meas_map, ..
         } => counts_of(sample_shots(&probs, &meas_map, bits, num_shots, seed), bits),
         ShotSource::Guarded(deferred) => {
-            noise::run_shots_noisy_guarded(&deferred, num_shots, seed)?.counts()
+            noise::run_counts_noisy_guarded(&deferred, num_shots, seed)?
         }
         ShotSource::StabilizerRank => {
             let result = stabilizer_rank::run_stabilizer_rank_shots_with_limits(

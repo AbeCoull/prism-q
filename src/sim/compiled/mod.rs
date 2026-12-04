@@ -38,7 +38,9 @@ pub use accumulator::{
     CorrelatorAccumulator, HistogramAccumulator, MarginalsAccumulator, NullAccumulator,
     PauliExpectationAccumulator, ShotAccumulator, default_chunk_size, optimal_chunk_size,
 };
-pub(crate) use accumulator::{counts_from_chunks, for_each_chunk, marginals_from_chunks};
+pub(crate) use accumulator::{
+    counts_from_chunks, for_each_chunk, marginals_from_chunks, transpose_64x64_dispatch,
+};
 #[cfg(feature = "gpu")]
 pub use device::DevicePackedShots;
 pub use forward::compile_forward;
@@ -46,7 +48,7 @@ use forward::compile_forward_unchecked;
 use packed::validate_parity_rows;
 pub use packed::{PackedShots, ShotLayout};
 pub(crate) use packed::{
-    clear_meas_major_shot_padding, count_vec_key, count_vec_key_masked,
+    clear_meas_major_shot_padding, count_vec_key, count_vec_key_masked, measurement_tail_mask,
     shot_major_padding_bits_set, shot_tail_mask, xor_mask_shot_major,
 };
 pub use parity::ParityStats;

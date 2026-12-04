@@ -1,6 +1,8 @@
 //! Noisy compiled sampling of a deferred circuit whose guarded entries land on the shots
 //! their guards hold.
 
+use std::collections::HashMap;
+
 use rand_chacha::ChaCha8Rng;
 
 use crate::circuit::{Circuit, Instruction};
@@ -10,11 +12,63 @@ use crate::sim::compiled::{
     DeferredCircuit, Guard, GuardedEvent, GuardedKind, PackedShots, batch_propagate_backward,
     shot_tail_mask, xor_words,
 };
+use crate::sim::shots::{packed_shots_to_classical_bits, packed_shots_to_classical_counts};
 
 use super::compiled::{
-    apply_readout_packed, compile_validated_noisy, for_each_event_shot, geometric_sample,
-    unpack_and_remap,
+    apply_readout_meas_major, apply_readout_packed, compile_validated_noisy, for_each_event_shot,
+    geometric_sample, unpack_and_remap,
 };
+
+fn sample_guarded_packed(
+    deferred: &DeferredCircuit,
+    num_shots: usize,
+    seed: u64,
+) -> Result<(PackedShots, usize)> {
+    let circuit = &deferred.circuit;
+    let mut sampler = compile_validated_noisy(circuit, &deferred.noise, seed)?;
+    let readout = std::mem::take(&mut sampler.readout);
+    let rank = sampler.noiseless.rank();
+    let (flips, num_measurements) = guarded_flips(circuit, &deferred.guarded);
+
+    if flips
+        .iter()
+        .any(|flip| matches!(flip.kind, GuardedKind::Gate(_)))
+    {
+        let mut rows = if sampler.has_no_gate_events() {
+            sampler
+                .noiseless
+                .try_sample_bulk_packed(num_shots)?
+                .into_meas_major_data()
+        } else {
+            let (accum, _m_words) = sampler.sample_bulk_words_shot_major_cpu(num_shots);
+            PackedShots::from_shot_major(accum, num_shots, num_measurements).into_meas_major_data()
+        };
+        let s_words = num_shots.div_ceil(64);
+        let mut fire = vec![0u64; s_words];
+        for flip in &flips {
+            flip.land_rows(&mut rows, num_shots, &mut fire, &mut sampler.rng);
+        }
+        apply_readout_meas_major(&mut rows, num_shots, s_words, &readout, &mut sampler.rng);
+        return Ok((
+            PackedShots::from_meas_major_clear_padding(rows, num_shots, num_measurements),
+            rank,
+        ));
+    }
+
+    let (mut accum, m_words) = sampler.sample_bulk_words_shot_major_cpu(num_shots);
+    let mut shot_rows = ShotRows {
+        words: &mut accum,
+        m_words,
+    };
+    for flip in &flips {
+        flip.land(&mut shot_rows, num_shots, &mut sampler.rng);
+    }
+    apply_readout_packed(&mut accum, num_shots, m_words, &readout, &mut sampler.rng);
+    Ok((
+        PackedShots::from_shot_major(accum, num_shots, num_measurements),
+        rank,
+    ))
+}
 
 /// Sample a deferred circuit with guarded entries. The compiled sampler draws every
 /// shot's records under the every-shot events, then each guarded entry, in execution
@@ -30,41 +84,21 @@ pub(crate) fn run_shots_noisy_guarded(
     seed: u64,
 ) -> Result<ShotsResult> {
     let circuit = &deferred.circuit;
-    let mut sampler = compile_validated_noisy(circuit, &deferred.noise, seed)?;
-    let readout = std::mem::take(&mut sampler.readout);
-    let (flips, num_measurements) = guarded_flips(circuit, &deferred.guarded);
-
-    let (mut accum, m_words) = sampler.sample_bulk_words_shot_major_cpu(num_shots);
-    if flips
-        .iter()
-        .any(|flip| matches!(flip.kind, GuardedKind::Gate(_)))
-    {
-        let mut rows =
-            PackedShots::from_shot_major(accum, num_shots, num_measurements).into_meas_major_data();
-        let mut fire = vec![0u64; num_shots.div_ceil(64)];
-        for flip in &flips {
-            flip.land_rows(&mut rows, num_shots, &mut fire, &mut sampler.rng);
-        }
-        accum =
-            PackedShots::from_meas_major(rows, num_shots, num_measurements).into_shot_major_data();
-    } else {
-        let mut shot_rows = ShotRows {
-            words: &mut accum,
-            m_words,
-        };
-        for flip in &flips {
-            flip.land(&mut shot_rows, num_shots, &mut sampler.rng);
-        }
-    }
-    apply_readout_packed(&mut accum, num_shots, m_words, &readout, &mut sampler.rng);
-
-    let shots = unpack_and_remap(
-        &accum,
-        m_words,
-        num_shots,
-        &circuit.classical_bit_order(),
-        circuit.num_classical_bits,
-    );
+    let (packed, _rank) = sample_guarded_packed(deferred, num_shots, seed)?;
+    let shots = match packed.layout() {
+        crate::sim::compiled::ShotLayout::ShotMajor => unpack_and_remap(
+            packed.raw_data(),
+            packed.m_words(),
+            num_shots,
+            &circuit.classical_bit_order(),
+            circuit.num_classical_bits,
+        ),
+        crate::sim::compiled::ShotLayout::MeasMajor => packed_shots_to_classical_bits(
+            &packed,
+            &circuit.measurement_map(),
+            circuit.num_classical_bits,
+        ),
+    };
     Ok(
         ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
             crate::sim::RunMetadata::exact(crate::sim::ResolvedBackend::CompiledStabilizer)
@@ -72,6 +106,22 @@ pub(crate) fn run_shots_noisy_guarded(
                 .with_reason(crate::sim::RouteRule::CompiledCliffordSampler),
         ),
     )
+}
+
+/// Sample a deferred circuit with guarded entries directly into classical-bit counts.
+pub(crate) fn run_counts_noisy_guarded(
+    deferred: &DeferredCircuit,
+    num_shots: usize,
+    seed: u64,
+) -> Result<HashMap<Vec<u64>, u64>> {
+    let circuit = &deferred.circuit;
+    let (packed, rank) = sample_guarded_packed(deferred, num_shots, seed)?;
+    Ok(packed_shots_to_classical_counts(
+        &packed,
+        &circuit.classical_bit_order(),
+        circuit.num_classical_bits,
+        rank,
+    ))
 }
 
 /// Packed records a guarded entry reads and flips one shot at a time.

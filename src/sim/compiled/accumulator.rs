@@ -459,7 +459,7 @@ unsafe fn transpose_64x64_neon(matrix: &mut [u64; 64]) {
 }
 
 #[inline]
-pub(super) fn transpose_64x64_dispatch(matrix: &mut [u64; 64]) {
+pub(crate) fn transpose_64x64_dispatch(matrix: &mut [u64; 64]) {
     #[cfg(target_arch = "x86_64")]
     match word_tier() {
         WordTier::Avx512 => {

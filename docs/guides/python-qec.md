@@ -189,12 +189,31 @@ Programs with `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` populate `res.heral
 `logical_error_rate_heralded`:
 
 ```python
-hdem = qp.heralded_detector_error_model()
+heralded_qp = prism_q.QecProgram.from_text(
+    """
+    R 0 1 2 3 4
+    HERALDED_ERASE(0.05) 0 2 4
+    X_ERROR(0.002) 0 2 4
+    CX 0 1 2 1 2 3 4 3
+    M 1 3
+    DETECTOR rec[-2]
+    DETECTOR rec[-1]
+    M 0 2 4
+    OBSERVABLE_INCLUDE(0) rec[-3] rec[-2] rec[-1]
+    """
+)
+heralded_qp.set_options(shots=512, seed=42)
+heralded_res = heralded_qp.run()
+hdem = heralded_qp.heralded_detector_error_model()
 dyn_bp = prism_q.BpOsdDecoder.from_heralded_model(hdem, localized_statistics=True)
 dyn_mwpm = prism_q.MatchingDecoder.from_heralded_model(hdem.decompose_graphlike())
-bp_rate = dyn_bp.logical_error_rate_heralded(res.detectors, res.heralds, res.observables)
+bp_rate = dyn_bp.logical_error_rate_heralded(
+    heralded_res.detectors, heralded_res.heralds, heralded_res.observables
+)
 mwpm_rate = dyn_mwpm.logical_error_rate_heralded(
-    res.packed_detectors(), res.packed_heralds(), res.packed_observables()
+    heralded_res.packed_detectors(),
+    heralded_res.packed_heralds(),
+    heralded_res.packed_observables(),
 )
 ```
 

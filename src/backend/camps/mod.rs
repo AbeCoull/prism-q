@@ -406,6 +406,22 @@ impl CampsBackend {
         }
         Ok(samples)
     }
+    fn statevector_with_dim(&self, dim: usize, operation: &str) -> Result<Vec<Complex64>> {
+        if self.num_qubits == 0 {
+            return Ok(vec![ONE]);
+        }
+        let mps_state = self.mps.export_statevector_with_dim(dim, operation)?;
+        if self.prefix.is_identity() {
+            return Ok(mps_state);
+        }
+        let mut sv = StatevectorBackend::with_limits(0, &self.limits);
+        sv.init_from_amplitudes(mps_state, 0)?;
+        let gates = self.prefix.synthesize_gates();
+        for (gate, targets) in gates {
+            sv.apply(&Instruction::Gate { gate, targets })?;
+        }
+        Ok(sv.into_state())
+    }
 }
 
 impl crate::backend::sealed::Sealed for CampsBackend {
@@ -643,22 +659,13 @@ impl Backend for CampsBackend {
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {
-        let n = self.num_qubits;
-        dense_statevector_len(self.name(), "statevector export", n, &self.limits)?;
-        if n == 0 {
-            return Ok(vec![ONE]);
-        }
-        let mps_state = self.mps.export_statevector()?;
-        if self.prefix.is_identity() {
-            return Ok(mps_state);
-        }
-        let mut sv = StatevectorBackend::with_limits(0, &self.limits);
-        sv.init_from_amplitudes(mps_state, 0)?;
-        let gates = self.prefix.synthesize_gates();
-        for (gate, targets) in gates {
-            sv.apply(&Instruction::Gate { gate, targets })?;
-        }
-        sv.export_statevector()
+        let dim = dense_statevector_len(
+            self.name(),
+            "statevector export",
+            self.num_qubits,
+            &self.limits,
+        )?;
+        self.statevector_with_dim(dim, "statevector export")
     }
 
     fn probabilities(&self) -> Result<Vec<f64>> {
@@ -667,7 +674,7 @@ impl Backend for CampsBackend {
         if self.prefix.is_identity() {
             return self.mps.probabilities();
         }
-        let state = self.export_statevector()?;
+        let state = self.statevector_with_dim(dim, "probabilities")?;
         let mut probs = Vec::new();
         reserve_dense_output(&mut probs, dim, self.name(), "probabilities")?;
         probs.extend(state.iter().map(Complex64::norm_sqr));

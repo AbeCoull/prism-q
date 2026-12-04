@@ -147,6 +147,12 @@ pub(super) fn channel_ptm(channel: &NoiseChannel) -> Result<ChannelPtm> {
         NoiseChannel::Kraus2q { kraus } => {
             Ok(ChannelPtm::TwoQ(Box::new(ptm_2q_from_kraus(kraus))))
         }
+        NoiseChannel::QuasiStatic { weights, .. } if weights.is_empty() => Ok(ChannelPtm::OneQ([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])),
         _ => Err(PrismError::IncompatibleBackend {
             backend: "Mpo".into(),
             reason: "MPO mixed-state evolution requires memoryless channels without leakage or quasi-static drift".into(),

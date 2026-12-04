@@ -337,6 +337,19 @@ fn check_probability_width(
     .map(drop)
 }
 
+fn check_marginal_probability_width(plan: &Plan, n: usize, limits: &ResolvedLimits) -> Result<()> {
+    check_probability_width(plan, n, limits, false)?;
+    if matches!(
+        plan.backend,
+        ResolvedBackend::Decomposed
+            | ResolvedBackend::Factored
+            | ResolvedBackend::FactoredStabilizer
+    ) {
+        return Ok(());
+    }
+    crate::backend::dense_probability_len(&format!("{:?}", plan.backend), n, limits).map(drop)
+}
+
 fn check_run_saves(
     circuit: &Circuit,
     plan: &Plan,
@@ -509,15 +522,21 @@ pub(super) fn inspect<S>(
             rule,
         ));
     }
-    if matches!(
-        query,
-        Query::Expectation(_)
-            | Query::Observable(_)
-            | Query::StateVector
-            | Query::ReducedDensityMatrix(_)
-            | Query::Entropy(_)
-            | Query::Gradient { .. }
-    ) {
+    let mpo_noisy_reset_expectation = matches!(kind, BackendKind::Mpo { .. })
+        && request.noise_model.is_some()
+        && matches!(query, Query::Expectation(_) | Query::Observable(_))
+        && super::has_only_unitary_or_resets(circuit);
+    if !mpo_noisy_reset_expectation
+        && matches!(
+            query,
+            Query::Expectation(_)
+                | Query::Observable(_)
+                | Query::StateVector
+                | Query::ReducedDensityMatrix(_)
+                | Query::Entropy(_)
+                | Query::Gradient { .. }
+        )
+    {
         require_unitary_circuit(kind, circuit, "the planned terminal requires")?;
     }
     if let BackendKind::PauliPath { epsilon, max_terms } = kind
@@ -750,7 +769,7 @@ pub(super) fn inspect<S>(
         return Ok(plan);
     }
     match query {
-        Query::Run => inspect_probability(kind, circuit, limits, true),
+        Query::Run => inspect_probability(kind, circuit, limits, true, false),
         Query::Shots(count) | Query::Counts(count) => {
             #[cfg(feature = "distributed")]
             if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
@@ -813,7 +832,7 @@ pub(super) fn inspect<S>(
                     RouteRule::NativeSampling,
                 )),
                 ShotRoute::TerminalProbabilities(terminal) => {
-                    let mut p = inspect_probability(kind, &terminal.circuit, limits, true)?;
+                    let mut p = inspect_probability(kind, &terminal.circuit, limits, true, false)?;
                     if p.would_fail.is_none() {
                         p.would_fail =
                             check_probability_width(&p, terminal.circuit.num_qubits, limits, false)
@@ -1131,7 +1150,7 @@ fn inspect_per_shot_plan(
         parity_rewrite(kind, circuit)
     };
     let target = rewritten.as_ref().unwrap_or(circuit);
-    let mut p = inspect_probability(kind, target, limits, false)?;
+    let mut p = inspect_probability(kind, target, limits, false, false)?;
     if !temporal
         && p.backend == ResolvedBackend::FactoredStabilizer
         && analyze_independence(target).0.is_some()
@@ -1147,6 +1166,7 @@ fn inspect_probability(
     circuit: &Circuit,
     limits: &ResolvedLimits,
     want_probabilities: bool,
+    require_probabilities: bool,
 ) -> Result<Plan> {
     validate_explicit_backend(kind, circuit, limits)?;
     #[cfg(feature = "distributed")]
@@ -1167,13 +1187,22 @@ fn inspect_probability(
             let mut plan = Plan::new(ResolvedBackend::Decomposed, RouteRule::IndependentBlocks);
             let mut all_device = true;
             for (block, _, _) in circuit.partition_subcircuits(&components) {
-                let mut child = inspect_probability(kind, &block, limits, want_probabilities)?;
+                let mut child = inspect_probability(
+                    kind,
+                    &block,
+                    limits,
+                    want_probabilities,
+                    require_probabilities,
+                )?;
                 if want_probabilities
                     && circuit.num_qubits < usize::BITS as usize
                     && child.would_fail.is_none()
                 {
-                    child.would_fail =
-                        check_probability_width(&child, block.num_qubits, limits, false).err();
+                    child.would_fail = if require_probabilities {
+                        check_marginal_probability_width(&child, block.num_qubits, limits).err()
+                    } else {
+                        check_probability_width(&child, block.num_qubits, limits, false).err()
+                    };
                 }
                 all_device &= child.placement == Placement::Device;
                 if child.exactness != PlannedExactness::Exact {
@@ -1497,9 +1526,10 @@ fn inspect_marginal(
             backend_rule(kind, circuit, &backend),
         )),
         MarginalRoute::Probabilities => {
-            let mut p = inspect_probability(kind, circuit, limits, true)?;
+            let mut p = inspect_probability(kind, circuit, limits, true, true)?;
             if p.would_fail.is_none() {
-                p.would_fail = check_probability_width(&p, circuit.num_qubits, limits, false).err();
+                p.would_fail =
+                    check_marginal_probability_width(&p, circuit.num_qubits, limits).err();
             }
             if p.would_fail.is_none()
                 && circuit.num_qubits >= usize::BITS as usize

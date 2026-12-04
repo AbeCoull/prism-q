@@ -592,6 +592,10 @@ impl StatevectorBackend {
 
     /// Overwrite this backend's host state with `source`'s, reusing the amplitude
     /// buffer when it already holds enough. The RNG stays this backend's own.
+    pub(crate) fn into_state(self) -> Vec<Complex64> {
+        self.state
+    }
+
     pub(crate) fn copy_state_from(&mut self, source: &Self) {
         self.num_qubits = source.num_qubits;
         self.pending_norm = source.pending_norm;

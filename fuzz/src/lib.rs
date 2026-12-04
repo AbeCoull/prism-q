@@ -8,7 +8,7 @@ pub mod qasm_gen;
 #[path = "qec.rs"]
 pub mod qec;
 
-pub use oracles::{check_gradient, check_wide_simulate};
+pub use oracles::{check_gradient, check_structured_engines, check_wide_simulate};
 pub use qasm_gen::{check_qasm_export_roundtrip, check_qasm_gate_inline, check_qasm_roundtrip};
 pub use qec::{check_qec_builder, check_qec_text, check_qec_tokens};
 
@@ -808,7 +808,7 @@ fn decode_backend_kind(kind_idx: usize, param: u8) -> BackendKind {
     } else {
         (1e-3, 16)
     };
-    match kind_idx % 17 {
+    match kind_idx % 19 {
         0 => BackendKind::Auto,
         1 => BackendKind::Statevector,
         2 => BackendKind::Stabilizer,
@@ -844,8 +844,14 @@ fn decode_backend_kind(kind_idx: usize, param: u8) -> BackendKind {
             #[cfg(not(feature = "distributed"))]
             BackendKind::Auto
         }
-        _ => BackendKind::Mpo {
+        16 => BackendKind::Mpo {
             max_bond_dim: [2, 4, 8, 16][p % 4],
+        },
+        17 => BackendKind::TensorNetworkBp {
+            max_bond_dim: [1, 2, 4, 8][p % 4],
+        },
+        _ => BackendKind::Camps {
+            max_bond_dim: [1, 2, 4, 16][p % 4],
         },
     }
 }
@@ -927,7 +933,7 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
     let (check_batch, require_exact) = ((flags & 0x20) != 0, (flags & 0x80) != 0);
     let mut has_noise = (flags & 0x40) != 0;
     let profile_tag = (flags >> 1) & 0x07;
-    let (kind_idx, kind_param) = (bytes.below(17), bytes.byte());
+    let (kind_idx, kind_param) = (bytes.below(19), bytes.byte());
     let kind = decode_backend_kind(kind_idx, kind_param);
     let raw_term = bytes.byte();
     let term_idx = if profile_tag == 0 {
@@ -978,16 +984,19 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
         None
     };
 
-    let width = if matches!(kind, BackendKind::DensityMatrix | BackendKind::Mpo { .. }) {
+    let width = if matches!(
+        kind,
+        BackendKind::DensityMatrix | BackendKind::Mpo { .. } | BackendKind::TensorNetworkBp { .. }
+    ) {
         2 + bytes.below(4)
     } else {
         2 + bytes.below(5)
     };
     let raw_idle = bytes.below(4);
     let idle = match &kind {
-        BackendKind::DensityMatrix | BackendKind::Mpo { .. } => {
-            raw_idle.min(6usize.saturating_sub(width))
-        }
+        BackendKind::DensityMatrix
+        | BackendKind::Mpo { .. }
+        | BackendKind::TensorNetworkBp { .. } => raw_idle.min(6usize.saturating_sub(width)),
         BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. } => {
             raw_idle.min(7usize.saturating_sub(width))
         }
@@ -995,10 +1004,12 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
     };
     let raw_cbits = 1 + bytes.below(4);
     let max_ops = match &kind {
+        BackendKind::TensorNetworkBp { .. } => 12,
         BackendKind::TensorNetwork
         | BackendKind::TensorNetworkBounded { .. }
         | BackendKind::DensityMatrix
-        | BackendKind::Mpo { .. } => 14,
+        | BackendKind::Mpo { .. }
+        | BackendKind::Camps { .. } => 14,
         BackendKind::StabilizerRank
         | BackendKind::PauliPath { .. }
         | BackendKind::DeterministicPauli { .. }
@@ -1010,6 +1021,8 @@ pub fn simulate_case_from_bytes(data: &[u8]) -> SimulateCase {
     } else {
         match &kind {
             BackendKind::StabilizerRank if profile_tag <= 5 => 1,
+            BackendKind::Camps { .. } if profile_tag <= 4 => 1,
+            BackendKind::TensorNetworkBp { .. } if profile_tag <= 4 => 2,
             BackendKind::DeterministicPauli { .. }
             | BackendKind::StochasticPauli { .. }
             | BackendKind::PauliPath { .. }
@@ -1253,10 +1266,10 @@ fn condition_from_bytes(b: &mut Bytes<'_>, bits: usize) -> ClassicalCondition {
 }
 
 /// What a run must report when every outcome in the circuit is certain.
-struct Reference {
-    classical_bits: Vec<bool>,
-    probabilities: Vec<f64>,
-    marginals: Vec<(f64, f64)>,
+pub(crate) struct Reference {
+    pub(crate) classical_bits: Vec<bool>,
+    pub(crate) probabilities: Vec<f64>,
+    pub(crate) marginals: Vec<(f64, f64)>,
 }
 
 fn marginals_from_probs(num_qubits: usize, probs: &[f64]) -> Vec<(f64, f64)> {
@@ -1355,7 +1368,7 @@ fn basis_reference(circuit: &Circuit) -> Reference {
 /// A plain `Backend::apply` loop, or `None` once a measurement or reset meets a qubit
 /// that is not in a basis state: its outcome is then a draw, and two routes need not
 /// draw alike.
-fn apply_reference(
+pub(crate) fn apply_reference(
     circuit: &Circuit,
     observables: Option<&[Vec<PauliTerm>]>,
 ) -> Option<(Reference, Option<Vec<f64>>)> {
@@ -1973,6 +1986,15 @@ fn check_simulate_run(
             assert_eq!(res.values.len(), obs.len());
             for &v in &res.values {
                 assert!(v.is_finite(), "{label}: non-finite expectation {v}");
+                if matches!(
+                    res.metadata.backend,
+                    ResolvedBackend::TensorNetworkBp | ResolvedBackend::Camps
+                ) {
+                    assert!(
+                        v.abs() <= 1.0 + 1e-6,
+                        "{label}: out-of-range expectation {v}\n{case:#?}"
+                    );
+                }
             }
             if let Some(model) = noise {
                 if circuit.num_qubits <= 5
@@ -2079,11 +2101,13 @@ fn check_batch_oracle(
 
 /// Decode and check one fuzzer input.
 ///
-/// Header bytes `0xF0..=0xF7` route to the wide cheap class (60 to 70 qubits) and
-/// `0xF8..=0xFF` route to the parametric gradient oracle; all earlier Stage 1 and Stage 2
-/// encodings are preserved unchanged.
+/// Header bytes `0xE8..=0xEF` route to the structured engine oracle (`TensorNetworkBp`,
+/// `Camps` Clifford+T, Pauli gadget folding, and `Auto` fingerprinting), `0xF0..=0xF7` route
+/// to the wide cheap class (60 to 70 qubits), and `0xF8..=0xFF` route to the parametric
+/// gradient oracle; all earlier Stage 1 and Stage 2 encodings are preserved unchanged.
 pub fn check_simulate(data: &[u8]) {
     match data.first().copied() {
+        Some(tag) if (tag & 0xF8) == 0xE8 => oracles::check_structured_engines(&data[1..]),
         Some(tag) if (tag & 0xF8) == 0xF0 => oracles::check_wide_simulate(&data[1..]),
         Some(tag) if (tag & 0xF8) == 0xF8 => oracles::check_gradient(&data[1..]),
         _ => check_simulate_case(&simulate_case_from_bytes(data)),

@@ -793,6 +793,127 @@ pub(super) fn validate_parity_rows(rows: &[Vec<usize>], num_measurements: usize)
     Ok(())
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn packed_shots_shot_major_index_bounds_and_disjointness() {
+        let num_shots: usize = kani::any();
+        let num_measurements: usize = kani::any();
+        kani::assume((1..=256).contains(&num_shots));
+        kani::assume((1..=256).contains(&num_measurements));
+
+        let m_words = num_measurements.div_ceil(64);
+        let total_words = num_shots * m_words;
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let m1: usize = kani::any();
+        let m2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(m1 < num_measurements && m2 < num_measurements);
+
+        let w1 = s1 * m_words + m1 / 64;
+        let b1 = m1 % 64;
+        let w2 = s2 * m_words + m2 / 64;
+        let b2 = m2 % 64;
+
+        assert!(w1 < total_words && w2 < total_words);
+        assert!(b1 < 64 && b2 < 64);
+        assert_eq!((w1, b1) == (w2, b2), (s1, m1) == (s2, m2));
+
+        let tail = measurement_tail_mask(num_measurements);
+        let bit: usize = kani::any();
+        kani::assume(bit < 64);
+        let in_range = (m_words - 1) * 64 + bit < num_measurements;
+        assert_eq!(((tail >> bit) & 1) == 1, in_range);
+    }
+
+    #[kani::proof]
+    fn packed_shots_meas_major_index_bounds_and_disjointness() {
+        let num_shots: usize = kani::any();
+        let num_measurements: usize = kani::any();
+        kani::assume((1..=256).contains(&num_shots));
+        kani::assume((1..=256).contains(&num_measurements));
+
+        let s_words = num_shots.div_ceil(64);
+        let total_words = num_measurements * s_words;
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let m1: usize = kani::any();
+        let m2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(m1 < num_measurements && m2 < num_measurements);
+
+        let w1 = m1 * s_words + s1 / 64;
+        let b1 = s1 % 64;
+        let w2 = m2 * s_words + s2 / 64;
+        let b2 = s2 % 64;
+
+        assert!(w1 < total_words && w2 < total_words);
+        assert!(b1 < 64 && b2 < 64);
+        assert_eq!((w1, b1) == (w2, b2), (s1, m1) == (s2, m2));
+
+        let tail = shot_tail_mask(num_shots);
+        let bit: usize = kani::any();
+        kani::assume(bit < 64);
+        let in_range = (s_words - 1) * 64 + bit < num_shots;
+        assert_eq!(((tail >> bit) & 1) == 1, in_range);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn packed_shots_shot_major_get_bit_roundtrip() {
+        let num_shots: usize = kani::any();
+        let num_measurements: usize = kani::any();
+        kani::assume((1..=2).contains(&num_shots));
+        kani::assume((1..=130).contains(&num_measurements));
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let m1: usize = kani::any();
+        let m2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(m1 < num_measurements && m2 < num_measurements);
+
+        let m_words = num_measurements.div_ceil(64);
+        let mut data = vec![0u64; num_shots * m_words];
+        data[s1 * m_words + m1 / 64] |= 1u64 << (m1 % 64);
+
+        let ps = PackedShots::try_from_shot_major(data, num_shots, num_measurements)
+            .expect("valid shot-major packed bit passes length and padding checks");
+        assert!(ps.get_bit(s1, m1));
+        assert_eq!(ps.get_bit(s2, m2), (s1, m1) == (s2, m2));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn packed_shots_meas_major_get_bit_roundtrip() {
+        let num_shots: usize = kani::any();
+        let num_measurements: usize = kani::any();
+        kani::assume((1..=130).contains(&num_shots));
+        kani::assume((1..=2).contains(&num_measurements));
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let m1: usize = kani::any();
+        let m2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(m1 < num_measurements && m2 < num_measurements);
+
+        let s_words = num_shots.div_ceil(64);
+        let mut data = vec![0u64; num_measurements * s_words];
+        data[m1 * s_words + s1 / 64] |= 1u64 << (s1 % 64);
+
+        let ps = PackedShots::try_from_meas_major(data, num_shots, num_measurements)
+            .expect("valid meas-major packed bit passes length and padding checks");
+        assert!(ps.get_bit(s1, m1));
+        assert_eq!(ps.get_bit(s2, m2), (s1, m1) == (s2, m2));
+    }
+}
+
 #[cfg(test)]
 #[path = "packed_tests.rs"]
 mod tests;

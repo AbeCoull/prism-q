@@ -638,6 +638,19 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
 pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
     for inst in &circuit.instructions {
         match inst {
+            Instruction::Conditional {
+                gate:
+                    crate::gates::Gate::PauliRot(_)
+                    | crate::gates::Gate::MultiPauliRot(_)
+                    | crate::gates::Gate::QftBlock { .. },
+                ..
+            }
+            | Instruction::Region(_) => {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: "Mpo".into(),
+                    reason: "guarded dynamic regions are not supported on the MPO mixture".into(),
+                });
+            }
             Instruction::Gate { gate, targets }
             | Instruction::Conditional { gate, targets, .. } => {
                 if let crate::gates::Gate::Unitary(data) = gate
@@ -654,12 +667,6 @@ pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
                         operation: format!("{}-qubit multi-controlled gate", targets.len()),
                     });
                 }
-            }
-            Instruction::Region(_) => {
-                return Err(PrismError::IncompatibleBackend {
-                    backend: "Mpo".into(),
-                    reason: "guarded dynamic regions are not supported on the MPO mixture".into(),
-                });
             }
             _ => {}
         }

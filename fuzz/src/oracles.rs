@@ -1,5 +1,6 @@
-//! Stage 3 simulation oracles: wide cheap circuits (60 to 70 qubits) and parametric
-//! gradient cross-checks (adjoint, parameter shift, and central finite differences).
+//! Stage 3 simulation oracles: wide cheap circuits (60 to 70 qubits), parametric
+//! gradient cross-checks, and structured engine oracles (`TensorNetworkBp`, `Camps`,
+//! Pauli gadget folding, `Auto` fingerprinting, and `FastNorm`).
 
 use std::f64::consts::{FRAC_PI_4, PI};
 
@@ -8,14 +9,14 @@ use prism_q::backend::statevector::StatevectorBackend;
 use prism_q::circuit::{Circuit, expand_pauli_rotations};
 use prism_q::gates::Gate;
 use prism_q::{
-    BackendKind, Exactness, Instruction, LimitKnob, Limits, ParamLink, Parameters, PauliObservable,
-    PauliTerm, Placement, Plan, PlannedExactness, PrismError, Probabilities, Query, RouteRule,
-    RunMetadata, simulate,
+    BackendKind, Exactness, Instruction, LimitKnob, Limits, ParamLink, Parameters, PauliAxis,
+    PauliObservable, PauliTerm, Placement, Plan, PlannedExactness, PrismError, Probabilities,
+    Query, ResolvedBackend, RouteRule, RunMetadata, simulate,
 };
 
 use super::{
-    Bytes, FuzzQuery, SIMULATE_EPS, add_1q_rot, one_qubit_named, pauli_terms_from_bytes,
-    push_unitary_op, u3,
+    Bytes, FuzzQuery, SIMULATE_EPS, add_1q_rot, apply_reference, one_qubit_named,
+    pauli_terms_from_bytes, push_unitary_op, u3,
 };
 
 const MIN_WIDE_QUBITS: usize = 60;
@@ -658,4 +659,684 @@ pub fn check_gradient_case(case: &GradientCase) {
 /// Decode and check one parametric gradient input.
 pub fn check_gradient(data: &[u8]) {
     check_gradient_case(&gradient_case_from_bytes(data));
+}
+
+/// Circuit family exercised by [`check_structured_engines`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuredEngineFamily {
+    TnBpTree,
+    TnBpLoopy,
+    CampsCliffordT,
+    PauliFoldingAndAuto,
+}
+
+/// Decoded structured engine test case targeting `TensorNetworkBp`, `Camps`, Pauli gadget
+/// folding, `Auto` fingerprinting, and `FastNorm`.
+#[derive(Debug)]
+pub struct StructuredEngineCase {
+    pub family: StructuredEngineFamily,
+    pub circuit: Circuit,
+    pub observables: Vec<Vec<PauliTerm>>,
+    pub bond_dim: usize,
+    pub auto_cap: usize,
+    pub sub_shape: usize,
+}
+
+fn push_tree_2q_gate(c: &mut Circuit, b: &mut Bytes<'_>, u: usize, v: usize) {
+    match b.below(5) {
+        0 => c.add_gate(Gate::Cx, &[u, v]),
+        1 => c.add_gate(Gate::Cz, &[u, v]),
+        2 => c.add_gate(Gate::Rzz(b.angle()), &[u, v]),
+        3 => c.add_gate(Gate::Swap, &[u, v]),
+        _ => c.add_gate(Gate::cphase(b.angle()), &[u, v]),
+    }
+}
+
+fn push_clifford_layer(c: &mut Circuit, b: &mut Bytes<'_>, count: usize) {
+    let n = c.num_qubits;
+    for _ in 0..count {
+        match b.below(8) {
+            0 => c.add_gate(Gate::H, &[b.below(n)]),
+            1 => c.add_gate(Gate::S, &[b.below(n)]),
+            2 => c.add_gate(Gate::Sdg, &[b.below(n)]),
+            3 => c.add_gate(Gate::X, &[b.below(n)]),
+            4 => c.add_gate(Gate::Z, &[b.below(n)]),
+            5 if n >= 2 => {
+                let t = b.distinct(n, 2);
+                c.add_gate(Gate::Cx, &t);
+            }
+            6 if n >= 2 => {
+                let t = b.distinct(n, 2);
+                c.add_gate(Gate::Cz, &t);
+            }
+            _ if n >= 2 => {
+                let t = b.distinct(n, 2);
+                c.add_gate(Gate::Swap, &t);
+            }
+            _ => c.add_gate(Gate::H, &[b.below(n)]),
+        }
+    }
+}
+
+/// Decode a structured-engine test case from `data`.
+pub fn structured_engine_case_from_bytes(data: &[u8]) -> StructuredEngineCase {
+    let mut b = Bytes::new(data);
+    let tag = b.byte();
+    let family = match tag & 3 {
+        0 => StructuredEngineFamily::TnBpTree,
+        1 => StructuredEngineFamily::TnBpLoopy,
+        2 => StructuredEngineFamily::CampsCliffordT,
+        _ => StructuredEngineFamily::PauliFoldingAndAuto,
+    };
+    let sub_shape = ((tag >> 2) & 3) as usize;
+    let extra = b.byte();
+
+    let (circuit, bond_dim) = match family {
+        StructuredEngineFamily::TnBpTree => {
+            let n = 3 + b.below(4);
+            let mut c = Circuit::new(n, 0);
+            let mut edges = Vec::with_capacity(n - 1);
+            match sub_shape % 3 {
+                0 => {
+                    for i in 0..(n - 1) {
+                        edges.push((i, i + 1));
+                    }
+                }
+                1 => {
+                    for i in 1..n {
+                        edges.push((0, i));
+                    }
+                }
+                _ => {
+                    for v in 1..n {
+                        let parent = b.below(v);
+                        edges.push((parent, v));
+                    }
+                }
+            }
+            let layers = 2 + (extra as usize % 2);
+            for _ in 0..layers {
+                for q in 0..n {
+                    let op = b.below(6);
+                    if op < 3 {
+                        add_1q_rot(&mut c, &mut b, op);
+                    } else {
+                        c.add_gate([Gate::H, Gate::S, Gate::T][op - 3].clone(), &[q]);
+                    }
+                }
+                for &(u, v) in &edges {
+                    if !b.byte().is_multiple_of(3) {
+                        push_tree_2q_gate(&mut c, &mut b, u, v);
+                    }
+                }
+            }
+            (c, 8)
+        }
+        StructuredEngineFamily::TnBpLoopy => {
+            let n = 4 + b.below(2);
+            let mut c = Circuit::new(n, 0);
+            let mut edges = vec![(0, 1), (1, 2), (2, 3), (3, 0)];
+            if n == 5 {
+                edges.push((3, 4));
+                edges.push((4, 0));
+            }
+            for _ in 0..2 {
+                for _ in 0..n {
+                    let kind = b.below(4);
+                    add_1q_rot(&mut c, &mut b, kind);
+                }
+                for &(u, v) in &edges {
+                    push_tree_2q_gate(&mut c, &mut b, u, v);
+                }
+            }
+            let chi = [2, 4][extra as usize % 2];
+            (c, chi)
+        }
+        StructuredEngineFamily::CampsCliffordT => {
+            let n = 3 + b.below(4);
+            let mut c = Circuit::new(n, 0);
+            let init_cliff = 2 + b.below(4);
+            push_clifford_layer(&mut c, &mut b, init_cliff);
+            let non_clifford = 1 + b.below(6);
+            for _ in 0..non_clifford {
+                match b.below(4) {
+                    0 => c.add_gate(Gate::T, &[b.below(n)]),
+                    1 => c.add_gate(Gate::Tdg, &[b.below(n)]),
+                    2 => c.add_gate(Gate::Rz(b.angle()), &[b.below(n)]),
+                    _ => {
+                        let w = (2 + b.below(2)).min(n);
+                        let factors = pauli_terms_from_bytes(&mut b, n, w, false);
+                        let theta = if b.byte().is_multiple_of(2) {
+                            FRAC_PI_4
+                        } else {
+                            -FRAC_PI_4
+                        };
+                        c.add_pauli_rotation(theta, &factors);
+                    }
+                }
+                let post_cliff = 1 + b.below(3);
+                push_clifford_layer(&mut c, &mut b, post_cliff);
+            }
+            let tight_chi = [1, 2][extra as usize % 2];
+            (c, tight_chi)
+        }
+        StructuredEngineFamily::PauliFoldingAndAuto => {
+            let n = 3 + b.below(4);
+            match sub_shape % 3 {
+                0 => {
+                    // Commuting Pauli-gadget folding + Clifford+T compression.
+                    let mut c = Circuit::new(n, 0);
+                    // Pure-Z rotations at the |0...0> boundary fold away as global phase.
+                    c.add_gate(Gate::T, &[0]);
+                    if n >= 2 {
+                        c.add_pauli_rotation(FRAC_PI_4, &[PauliTerm::z(0), PauliTerm::z(1)]);
+                    }
+                    let pre_cliff = 2 + b.below(3);
+                    push_clifford_layer(&mut c, &mut b, pre_cliff);
+                    // Emit commuting Z-basis gadgets in pairs (with an intervening commuting
+                    // gadget) so Pauli folding merges angles and absorbs pi/2 multiples.
+                    let pairs = 2 + b.below(3);
+                    let mut axes_list: Vec<Vec<PauliTerm>> = Vec::with_capacity(pairs);
+                    for _ in 0..pairs {
+                        let w = (1 + b.below(3)).min(n);
+                        let qs = b.distinct(n, w);
+                        axes_list.push(qs.into_iter().map(PauliTerm::z).collect());
+                    }
+                    for terms in &axes_list {
+                        c.add_pauli_rotation(FRAC_PI_4, terms);
+                    }
+                    for (idx, terms) in axes_list.iter().enumerate() {
+                        let angle = if (extra as usize + idx).is_multiple_of(2) {
+                            FRAC_PI_4
+                        } else {
+                            -FRAC_PI_4
+                        };
+                        c.add_pauli_rotation(angle, terms);
+                    }
+                    // Ensure at least one surviving T gate after Clifford conjugation.
+                    c.add_gate(Gate::H, &[0]);
+                    c.add_gate(Gate::T, &[0]);
+                    if n >= 2 {
+                        c.add_gate(Gate::Cx, &[0, 1]);
+                        c.add_gate(Gate::Tdg, &[1]);
+                    }
+                    let tail_cliff = 1 + b.below(3);
+                    push_clifford_layer(&mut c, &mut b, tail_cliff);
+                    (c, 16)
+                }
+                1 => {
+                    // Auto fingerprinting: low-branching sparse or 1D nearest-neighbor MPS.
+                    let mut c = Circuit::new(n, 0);
+                    if extra.is_multiple_of(2) {
+                        for q in 0..n.min(2) {
+                            c.add_gate(Gate::H, &[q]);
+                        }
+                        for _ in 0..(4 + b.below(5)) {
+                            match b.below(5) {
+                                0 => c.add_gate(Gate::X, &[b.below(n)]),
+                                1 => c.add_gate(Gate::T, &[b.below(n)]),
+                                2 => c.add_gate(Gate::Rz(b.angle()), &[b.below(n)]),
+                                3 => c.add_gate(Gate::Cx, &b.distinct(n, 2)),
+                                _ => c.add_gate(Gate::Cz, &b.distinct(n, 2)),
+                            }
+                        }
+                    } else {
+                        for _ in 0..2 {
+                            for _ in 0..n {
+                                let kind = b.below(3);
+                                add_1q_rot(&mut c, &mut b, kind);
+                            }
+                            for q in 0..(n - 1) {
+                                push_tree_2q_gate(&mut c, &mut b, q, q + 1);
+                            }
+                        }
+                    }
+                    (c, 16)
+                }
+                _ => {
+                    // Irreducible Clifford+T with terminal measurements (exercises
+                    // SplitSampler and, under lowered thresholds, FastNormSampler).
+                    let mut c = Circuit::new(n, n);
+                    for q in 0..n {
+                        c.add_gate(Gate::H, &[q]);
+                    }
+                    for q in 0..(n - 1) {
+                        c.add_gate(Gate::Cx, &[q, q + 1]);
+                    }
+                    for q in 0..n {
+                        let g = if b.byte().is_multiple_of(2) {
+                            Gate::T
+                        } else {
+                            Gate::Tdg
+                        };
+                        c.add_gate(g, &[q]);
+                    }
+                    for q in 0..n {
+                        c.add_gate(Gate::H, &[q]);
+                    }
+                    for q in 0..n {
+                        c.add_measure(q, q);
+                    }
+                    (c, 16)
+                }
+            }
+        }
+    };
+
+    let obs_count = 1 + b.below(3);
+    let observables = (0..obs_count)
+        .map(|_| {
+            let w = 1 + b.below(circuit.num_qubits.min(3));
+            let mut terms = pauli_terms_from_bytes(&mut b, circuit.num_qubits, w, true);
+            if terms.is_empty() {
+                terms.push(PauliTerm::new(0, PauliAxis::Z));
+            }
+            terms
+        })
+        .collect();
+    let auto_cap = 2 + b.below(circuit.num_qubits.saturating_sub(2).max(1));
+
+    StructuredEngineCase {
+        family,
+        circuit,
+        observables,
+        bond_dim,
+        auto_cap,
+        sub_shape,
+    }
+}
+
+fn check_structured_meta(label: &str, plan: &Plan, meta: &RunMetadata) {
+    let ok = (meta.backend == plan.backend
+        && meta.placement == plan.placement
+        && meta.reason == plan.rule)
+        || plan.fallbacks.iter().any(|fb| {
+            fb.would_fail.is_none()
+                && meta.backend == fb.backend
+                && meta.placement == fb.placement
+                && meta.reason == fb.rule
+        })
+        || (meta.reason == RouteRule::DeviceInitializationFallback
+            && meta.placement == Placement::Host
+            && meta.backend == plan.backend);
+    assert!(
+        ok,
+        "{label}: plan/metadata mismatch\nplan: {plan:#?}\nmeta: {meta:#?}"
+    );
+    let exact_ok = match plan.exactness {
+        PlannedExactness::Exact => meta.exactness == Exactness::Exact,
+        PlannedExactness::Approximate { .. } => {
+            matches!(
+                meta.exactness,
+                Exactness::Exact | Exactness::Approximate { .. }
+            )
+        }
+        PlannedExactness::Estimated { samples } => {
+            assert_eq!(meta.shots, Some(samples), "{label}: shot count mismatch");
+            meta.exactness
+                == Exactness::Approximate {
+                    fidelity_lower_bound: None,
+                }
+        }
+        _ => true,
+    };
+    assert!(
+        exact_ok,
+        "{label}: planned {:?}, got {:?}",
+        plan.exactness, meta.exactness
+    );
+}
+
+fn assert_vec_close(label: &str, got: &[f64], want: &[f64]) {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g - w).abs() <= SIMULATE_EPS,
+            "{label}[{i}]: got {g} vs reference {w}"
+        );
+    }
+}
+
+fn assert_probs_valid(label: &str, probs: &[f64], num_qubits: usize) {
+    assert_eq!(probs.len(), 1usize << num_qubits, "{label}: prob len");
+    let mut sum = 0.0;
+    for &p in probs {
+        assert!(
+            p.is_finite() && (-1e-9..=1.0 + 1e-9).contains(&p),
+            "{label}: invalid prob {p}"
+        );
+        sum += p;
+    }
+    assert!((sum - 1.0).abs() <= 1e-5, "{label}: prob sum {sum}");
+}
+
+fn assert_fidelity_bound(label: &str, bound: f64, got: Option<&Probabilities>, want: &[f64]) {
+    assert!(
+        bound.is_finite() && (0.0..=1.0).contains(&bound),
+        "{label}: bad fidelity bound {bound}"
+    );
+    let Some(got) = got else { return };
+    let bhat_sqrt: f64 = got
+        .to_vec()
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| (p.max(0.0) * want.get(i).copied().unwrap_or(0.0).max(0.0)).sqrt())
+        .sum();
+    let bhat = bhat_sqrt * bhat_sqrt;
+    assert!(bhat + 1e-6 >= bound, "{label}: {bhat} < {bound}");
+}
+
+fn check_unitary_backend_against_ref(
+    label: &str,
+    circuit: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    kind: BackendKind,
+    limits: Limits,
+    expect_exact: bool,
+    (ref_probs, ref_exps): (&[f64], &[f64]),
+) {
+    let exp_plan = simulate(circuit)
+        .backend(kind.clone())
+        .limits(limits)
+        .plan(Query::Expectation(observables));
+    let exp_res = simulate(circuit)
+        .backend(kind.clone())
+        .limits(limits)
+        .seed(42)
+        .expectation_values_reported(observables);
+    let exp_planned_fail = exp_plan.as_ref().map_or(true, |p| p.would_fail.is_some());
+    assert_eq!(
+        exp_planned_fail,
+        exp_res.is_err(),
+        "{label}: expectation plan parity mismatch: plan={:?} res={:?}",
+        exp_plan.as_ref().map(|p| &p.would_fail),
+        exp_res.as_ref().map(|_| ())
+    );
+    if !matches!(kind, BackendKind::StabilizerRank) {
+        assert!(
+            !exp_planned_fail,
+            "{label}: expectation plan unexpectedly refused: {:?}",
+            exp_plan
+        );
+    }
+    if let Ok(exp_res) = exp_res {
+        if let Ok(plan) = &exp_plan {
+            check_structured_meta(label, plan, &exp_res.metadata);
+        }
+        assert_eq!(exp_res.values.len(), observables.len());
+        for &v in &exp_res.values {
+            assert!(
+                v.is_finite() && v.abs() <= 1.0 + 1e-6,
+                "{label}: invalid expectation {v}"
+            );
+        }
+        if expect_exact {
+            assert_eq!(
+                exp_res.metadata.exactness,
+                Exactness::Exact,
+                "{label}: expected exact expectation"
+            );
+        }
+        if exp_res.metadata.exactness == Exactness::Exact {
+            assert_vec_close(label, &exp_res.values, ref_exps);
+        }
+    }
+
+    let run_plan = simulate(circuit)
+        .backend(kind.clone())
+        .limits(limits)
+        .plan(Query::Run)
+        .expect("run plan");
+    let run_res = simulate(circuit)
+        .backend(kind.clone())
+        .limits(limits)
+        .seed(42)
+        .run();
+    assert_eq!(
+        run_plan.would_fail.is_some(),
+        run_res.is_err(),
+        "{label}: run plan parity mismatch: plan={:?} res={:?}",
+        run_plan.would_fail,
+        run_res.as_ref().map(|_| ())
+    );
+    if let Ok(outcome) = run_res {
+        check_structured_meta(label, &run_plan, &outcome.metadata);
+        if expect_exact {
+            assert_eq!(
+                outcome.metadata.exactness,
+                Exactness::Exact,
+                "{label}: expected exact run"
+            );
+        }
+        if let Some(probs) = &outcome.probabilities {
+            let pvec = probs.to_vec();
+            assert_probs_valid(label, &pvec, circuit.num_qubits);
+            match outcome.metadata.exactness {
+                Exactness::Exact => assert_vec_close(label, &pvec, ref_probs),
+                Exactness::Approximate {
+                    fidelity_lower_bound: Some(bound),
+                } => assert_fidelity_bound(label, bound, Some(probs), ref_probs),
+                _ => {}
+            }
+        }
+    }
+
+    if matches!(kind, BackendKind::StabilizerRank) {
+        let marg_plan = simulate(circuit)
+            .backend(kind.clone())
+            .limits(limits)
+            .plan(Query::Marginals)
+            .expect("marginals plan");
+        let marg_res = simulate(circuit)
+            .backend(kind)
+            .limits(limits)
+            .seed(42)
+            .marginals()
+            .expect("stabilizer rank marginals");
+        assert!(marg_plan.would_fail.is_none());
+        check_structured_meta(label, &marg_plan, &marg_res.metadata);
+        assert_eq!(marg_res.metadata.exactness, Exactness::Exact);
+        for (q, &(p0, p1)) in marg_res.marginals.iter().enumerate() {
+            let want_p1: f64 = ref_probs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| (i >> q) & 1 != 0)
+                .map(|(_, &p)| p)
+                .sum();
+            assert!(
+                (p1 - want_p1).abs() <= SIMULATE_EPS
+                    && (p0 - (1.0 - want_p1)).abs() <= SIMULATE_EPS,
+                "{label}: marginal q{q} ({p0}, {p1}) vs ({}, {want_p1})",
+                1.0 - want_p1
+            );
+        }
+    }
+}
+
+/// Run one decoded [`StructuredEngineCase`], checking plan consistency, finiteness,
+/// bounds, and exact match against `StatevectorBackend` where applicable.
+pub fn check_structured_engines_case(case: &StructuredEngineCase) {
+    let has_measure = case
+        .circuit
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Measure { .. }));
+
+    match case.family {
+        StructuredEngineFamily::TnBpTree => {
+            let (reference, ref_exps) = apply_reference(&case.circuit, Some(&case.observables))
+                .expect("tree circuit is unitary");
+            let ref_exps = ref_exps.expect("observables computed");
+            let kind = BackendKind::TensorNetworkBp {
+                max_bond_dim: case.bond_dim,
+            };
+            let plan = simulate(&case.circuit)
+                .backend(kind.clone())
+                .plan(Query::Expectation(&case.observables))
+                .expect("tn_bp tree plan");
+            assert_eq!(plan.backend, ResolvedBackend::TensorNetworkBp);
+            assert_eq!(plan.placement, Placement::Host);
+            check_unitary_backend_against_ref(
+                "tn_bp_tree",
+                &case.circuit,
+                &case.observables,
+                kind,
+                Limits::new(),
+                true,
+                (&reference.probabilities, &ref_exps),
+            );
+        }
+        StructuredEngineFamily::TnBpLoopy => {
+            let (reference, ref_exps) = apply_reference(&case.circuit, Some(&case.observables))
+                .expect("loopy circuit is unitary");
+            let ref_exps = ref_exps.expect("observables computed");
+            let kind = BackendKind::TensorNetworkBp {
+                max_bond_dim: case.bond_dim,
+            };
+            let plan = simulate(&case.circuit)
+                .backend(kind.clone())
+                .plan(Query::Expectation(&case.observables))
+                .expect("tn_bp loopy plan");
+            assert_eq!(plan.backend, ResolvedBackend::TensorNetworkBp);
+            assert_eq!(plan.placement, Placement::Host);
+            check_unitary_backend_against_ref(
+                "tn_bp_loopy",
+                &case.circuit,
+                &case.observables,
+                kind,
+                Limits::new(),
+                false,
+                (&reference.probabilities, &ref_exps),
+            );
+        }
+        StructuredEngineFamily::CampsCliffordT => {
+            let (reference, ref_exps) = apply_reference(&case.circuit, Some(&case.observables))
+                .expect("camps circuit is unitary");
+            let ref_exps = ref_exps.expect("observables computed");
+            let exact_kind = BackendKind::Camps { max_bond_dim: 16 };
+            let plan = simulate(&case.circuit)
+                .backend(exact_kind.clone())
+                .plan(Query::Expectation(&case.observables))
+                .expect("camps exact plan");
+            assert_eq!(plan.backend, ResolvedBackend::Camps);
+            assert_eq!(plan.placement, Placement::Host);
+            check_unitary_backend_against_ref(
+                "camps_exact",
+                &case.circuit,
+                &case.observables,
+                exact_kind,
+                Limits::new(),
+                true,
+                (&reference.probabilities, &ref_exps),
+            );
+            check_unitary_backend_against_ref(
+                "camps_truncated",
+                &case.circuit,
+                &case.observables,
+                BackendKind::Camps {
+                    max_bond_dim: case.bond_dim,
+                },
+                Limits::new(),
+                false,
+                (&reference.probabilities, &ref_exps),
+            );
+        }
+        StructuredEngineFamily::PauliFoldingAndAuto => {
+            if !has_measure {
+                let (reference, ref_exps) = apply_reference(&case.circuit, Some(&case.observables))
+                    .expect("unitary folding/auto circuit");
+                let ref_exps = ref_exps.expect("observables computed");
+                let capped = Limits::new().max_statevector_qubits(case.auto_cap);
+                check_unitary_backend_against_ref(
+                    "auto_default",
+                    &case.circuit,
+                    &case.observables,
+                    BackendKind::Auto,
+                    Limits::new(),
+                    false,
+                    (&reference.probabilities, &ref_exps),
+                );
+                check_unitary_backend_against_ref(
+                    "auto_capped",
+                    &case.circuit,
+                    &case.observables,
+                    BackendKind::Auto,
+                    capped,
+                    false,
+                    (&reference.probabilities, &ref_exps),
+                );
+                if case.sub_shape.is_multiple_of(3) && case.circuit.has_t_gates() {
+                    check_unitary_backend_against_ref(
+                        "stabilizer_rank_folded",
+                        &case.circuit,
+                        &case.observables,
+                        BackendKind::StabilizerRank,
+                        Limits::new(),
+                        true,
+                        (&reference.probabilities, &ref_exps),
+                    );
+                }
+            } else {
+                // Terminal-measurement Clifford+T: exercise Auto (capped) and StabilizerRank
+                // shot sampling (SplitSampler and, under lowered thresholds, FastNormSampler).
+                let n = case.circuit.num_qubits;
+                let capped = Limits::new().max_statevector_qubits(case.auto_cap);
+                for (label, kind, limits) in [
+                    ("auto_capped_shots", BackendKind::Auto, capped),
+                    (
+                        "stabilizer_rank_shots",
+                        BackendKind::StabilizerRank,
+                        Limits::new(),
+                    ),
+                ] {
+                    let plan = simulate(&case.circuit)
+                        .backend(kind.clone())
+                        .limits(limits)
+                        .plan(Query::Shots(8))
+                        .expect("shots plan");
+                    let res = simulate(&case.circuit)
+                        .backend(kind)
+                        .limits(limits)
+                        .seed(42)
+                        .shots(8);
+                    assert_eq!(
+                        plan.would_fail.is_some(),
+                        res.is_err(),
+                        "{label}: shots plan parity mismatch"
+                    );
+                    if let Ok(shots) = res {
+                        check_structured_meta(label, &plan, &shots.metadata);
+                        assert_eq!(shots.shots.len(), 8);
+                        for row in &shots.shots {
+                            assert_eq!(row.len(), n);
+                        }
+                    }
+                }
+                // Also verify the unitary prefix on StabilizerRank against Statevector.
+                let mut prefix = Circuit::new(n, 0);
+                for inst in &case.circuit.instructions {
+                    if !matches!(inst, Instruction::Measure { .. }) {
+                        prefix.instructions.push(inst.clone());
+                    }
+                }
+                let (reference, ref_exps) = apply_reference(&prefix, Some(&case.observables))
+                    .expect("unitary prefix is deterministic");
+                let ref_exps = ref_exps.expect("observables computed");
+                check_unitary_backend_against_ref(
+                    "stabilizer_rank_prefix",
+                    &prefix,
+                    &case.observables,
+                    BackendKind::StabilizerRank,
+                    Limits::new(),
+                    true,
+                    (&reference.probabilities, &ref_exps),
+                );
+            }
+        }
+    }
+}
+
+/// Decode and check one structured-engine input.
+pub fn check_structured_engines(data: &[u8]) {
+    check_structured_engines_case(&structured_engine_case_from_bytes(data));
 }

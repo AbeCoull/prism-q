@@ -60,7 +60,7 @@ mod evolve;
 mod linalg;
 mod readout;
 
-use bp::{BpScratch, BpState, is_acyclic, run_bp_pass};
+use bp::{BpScratch, BpState, has_entangled_cycles, run_bp_pass};
 use linalg::{ONE, ZERO};
 use readout::{MAX_DENSE_CONTRACTION_QUBITS, find_plaquettes};
 
@@ -340,7 +340,7 @@ impl TensorNetworkBpBackend {
     }
 
     fn has_cycles(&self) -> bool {
-        !is_acyclic(&self.sites, &self.edges)
+        has_entangled_cycles(&self.sites, &self.edges)
     }
 }
 
@@ -571,7 +571,7 @@ impl Backend for TensorNetworkBpBackend {
         let dim = dense_probability_len(self.name(), self.num_qubits, &self.limits)?;
         let mut probs = Vec::new();
         reserve_dense_output(&mut probs, dim, self.name(), "probabilities")?;
-        let state = self.contract_dense_statevector()?;
+        let state = self.contract_dense_statevector_with_dim(dim)?;
         probs.extend(state.iter().map(Complex64::norm_sqr));
         let sum: f64 = probs.iter().sum();
         if sum > NORM_CLAMP_MIN {

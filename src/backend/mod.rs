@@ -1195,6 +1195,59 @@ mod insert_zero_bit_proofs {
     }
 }
 
+#[cfg(kani)]
+mod basis_samples_proofs {
+    use super::BasisSamples;
+
+    #[kani::proof]
+    fn basis_samples_bit_index_in_bounds_and_disjoint() {
+        let num_shots: usize = kani::any();
+        let num_qubits: usize = kani::any();
+        kani::assume((1..=256).contains(&num_shots));
+        kani::assume((1..=256).contains(&num_qubits));
+
+        let words_per_shot = num_qubits.div_ceil(64).max(1);
+        let total_words = num_shots * words_per_shot;
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let q1: usize = kani::any();
+        let q2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(q1 < num_qubits && q2 < num_qubits);
+
+        let w1 = s1 * words_per_shot + q1 / 64;
+        let b1 = q1 % 64;
+        let w2 = s2 * words_per_shot + q2 / 64;
+        let b2 = q2 % 64;
+
+        assert!(w1 < total_words && w2 < total_words);
+        assert!(b1 < 64 && b2 < 64);
+        assert_eq!((w1, b1) == (w2, b2), (s1, q1) == (s2, q2));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn basis_samples_set_bit_roundtrip() {
+        let num_shots: usize = kani::any();
+        let num_qubits: usize = kani::any();
+        kani::assume((1..=2).contains(&num_shots));
+        kani::assume((1..=130).contains(&num_qubits));
+
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let q1: usize = kani::any();
+        let q2: usize = kani::any();
+        kani::assume(s1 < num_shots && s2 < num_shots);
+        kani::assume(q1 < num_qubits && q2 < num_qubits);
+
+        let mut samples = BasisSamples::new(num_shots, num_qubits);
+        samples.set(s1, q1);
+        assert!(samples.bit(s1, q1));
+        assert_eq!(samples.bit(s2, q2), (s1, q1) == (s2, q2));
+    }
+}
+
 // Rust mirrors of the CUDA device index helpers in `src/gpu/kernels/dense.cu`
 // (`expand_2q`, `insert_zero_bits`, and `apply_multi_1q_tiled`'s pair map).
 // Lives outside `src/gpu/` so `cargo kani --no-default-features` proves it

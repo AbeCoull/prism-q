@@ -56,7 +56,7 @@ pub(crate) fn multi_2q_tile_bits() -> usize {
 
 /// Pure tile-width calculation for [`multi_2q_tile_bits_for`], parameterized so
 /// geometry tests can sweep every valid platform configuration.
-#[cfg_attr(not(any(feature = "parallel", test)), allow(dead_code))]
+#[cfg_attr(not(any(feature = "parallel", test, kani)), allow(dead_code))]
 #[inline]
 pub(crate) fn multi_2q_tile_bits_for_with(
     num_qubits: usize,
@@ -109,7 +109,7 @@ pub(crate) fn multi_2q_join(
 }
 
 /// Parameterized [`multi_2q_join`] with explicit `low_bits` and `budget`.
-#[cfg(test)]
+#[cfg(any(test, kani))]
 #[inline]
 pub(crate) fn multi_2q_join_with(
     high: &[usize],
@@ -154,4 +154,170 @@ pub(crate) fn pauli_rot_join_with(
         }
     }
     Some(joined)
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    const MAX_HIGH: usize = 4;
+
+    #[kani::proof]
+    fn multi_2q_tile_bits_for_with_stays_in_bounds() {
+        let num_qubits: usize = kani::any();
+        let base_tile_bits: usize = kani::any();
+        kani::assume((MULTI_2Q_MIN_TILE_BITS..=MULTI_2Q_MAX_TILE_BITS).contains(&base_tile_bits));
+        let min_parallel_tiles: usize = kani::any();
+        kani::assume(min_parallel_tiles.is_power_of_two());
+        let parallel_threshold: usize = kani::any();
+        let low_bits: usize = kani::any();
+        kani::assume((MULTI_2Q_MIN_LOW_BITS..MULTI_2Q_MIN_TILE_BITS).contains(&low_bits));
+
+        let bits = multi_2q_tile_bits_for_with(
+            num_qubits,
+            base_tile_bits,
+            min_parallel_tiles,
+            parallel_threshold,
+        );
+
+        assert!((MULTI_2Q_MIN_TILE_BITS..=MULTI_2Q_MAX_TILE_BITS).contains(&bits));
+        assert!(bits <= base_tile_bits);
+        assert!(bits > MULTI_2Q_MIN_LOW_BITS);
+        assert!(bits > low_bits);
+        let high_budget = bits - low_bits;
+        assert!((1..=MULTI_2Q_HIGH_BUDGET).contains(&high_budget));
+    }
+
+    fn assert_join_spec<const K: usize>(
+        high: &[usize],
+        qubits: [usize; K],
+        low_bits: usize,
+        budget: usize,
+        res: Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>>,
+    ) {
+        let mut expected = high.len();
+        for i in 0..K {
+            let q = qubits[i];
+            if q >= low_bits && !high.contains(&q) {
+                let mut seen_earlier = false;
+                for j in 0..i {
+                    if qubits[j] == q {
+                        seen_earlier = true;
+                    }
+                }
+                if !seen_earlier {
+                    expected += 1;
+                }
+            }
+        }
+
+        assert_eq!(res.is_none(), expected > budget);
+        if let Some(joined) = res {
+            assert_eq!(joined.len(), expected);
+            assert!(joined.len() <= budget);
+            for (i, &x) in joined.iter().enumerate() {
+                assert!(x >= low_bits);
+                assert!(high.contains(&x) || qubits.contains(&x));
+                for &y in &joined[(i + 1)..] {
+                    assert_ne!(x, y);
+                }
+            }
+            for &h in high {
+                assert!(joined.contains(&h));
+            }
+            for &q in &qubits {
+                if q >= low_bits {
+                    assert!(joined.contains(&q));
+                }
+            }
+        }
+    }
+
+    fn symbolic_high(low_bits: usize, budget: usize) -> ([usize; MAX_HIGH], usize) {
+        let high_len: usize = kani::any();
+        kani::assume(high_len <= budget);
+        let mut buf = [0usize; MAX_HIGH];
+        for i in 0..high_len {
+            let q: usize = kani::any();
+            kani::assume(q >= low_bits);
+            for j in 0..i {
+                kani::assume(buf[j] != q);
+            }
+            buf[i] = q;
+        }
+        (buf, high_len)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn multi_2q_join_with_preserves_budget_and_distinctness() {
+        let low_bits: usize = kani::any();
+        let budget: usize = kani::any();
+        kani::assume(budget <= MAX_HIGH);
+        let (buf, high_len) = symbolic_high(low_bits, budget);
+        let q0: usize = kani::any();
+        let q1: usize = kani::any();
+
+        let res = multi_2q_join_with(&buf[..high_len], q0, q1, low_bits, budget);
+        assert_join_spec(&buf[..high_len], [q0, q1], low_bits, budget, res);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn pauli_rot_join_with_preserves_budget_and_distinctness() {
+        let low_bits: usize = kani::any();
+        let budget: usize = kani::any();
+        kani::assume(budget <= MAX_HIGH);
+        let (buf, high_len) = symbolic_high(low_bits, budget);
+        let qubits: [usize; 3] = [kani::any(), kani::any(), kani::any()];
+
+        let res = pauli_rot_join_with(&buf[..high_len], qubits, low_bits, budget);
+        assert_join_spec(&buf[..high_len], qubits, low_bits, budget, res);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_2q_tile_bits_for_with_bounds_sweep() {
+        for base in MULTI_2Q_MIN_TILE_BITS..=MULTI_2Q_MAX_TILE_BITS {
+            for min_tiles_pow in 0..=8 {
+                let min_tiles = 1usize << min_tiles_pow;
+                for threshold in [0, 12, 16, 20, 26] {
+                    for num_qubits in 0..=30 {
+                        let bits =
+                            multi_2q_tile_bits_for_with(num_qubits, base, min_tiles, threshold);
+                        assert!((MULTI_2Q_MIN_TILE_BITS..=MULTI_2Q_MAX_TILE_BITS).contains(&bits));
+                        assert!(bits <= base);
+                        assert!(bits > MULTI_2Q_MIN_LOW_BITS);
+                        for low in MULTI_2Q_MIN_LOW_BITS..MULTI_2Q_MIN_TILE_BITS {
+                            assert!((1..=MULTI_2Q_HIGH_BUDGET).contains(&(bits - low)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn join_with_enforces_budget_and_distinctness() {
+        let low_bits = 6;
+        let budget = 2;
+        assert_eq!(
+            multi_2q_join_with(&[7], 3, 7, low_bits, budget).as_deref(),
+            Some(&[7][..])
+        );
+        assert_eq!(
+            multi_2q_join_with(&[7], 8, 8, low_bits, budget).as_deref(),
+            Some(&[7, 8][..])
+        );
+        assert!(multi_2q_join_with(&[7], 8, 9, low_bits, budget).is_none());
+        assert_eq!(
+            pauli_rot_join_with(&[7], [2, 8, 7], low_bits, budget).as_deref(),
+            Some(&[7, 8][..])
+        );
+        assert!(pauli_rot_join_with(&[7], [8, 9, 2], low_bits, budget).is_none());
+    }
 }

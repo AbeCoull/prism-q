@@ -594,6 +594,48 @@ fn bench_coalesce_baseline(c: &mut Criterion) {
     group.finish();
 }
 
+fn fastnorm_irreducible_circuit(n: usize, k: usize, excess: usize) -> Circuit {
+    let mut circuit = Circuit::new(n, n);
+    for q in 0..k {
+        circuit.add_gate(prism_q::Gate::H, &[q]);
+        circuit.add_gate(prism_q::Gate::T, &[q]);
+        circuit.add_gate(prism_q::Gate::H, &[q]);
+    }
+    for q in 1..k {
+        circuit.add_gate(prism_q::Gate::Cx, &[q, 0]);
+    }
+    for e in 0..excess {
+        let target = e % k;
+        circuit.add_gate(prism_q::Gate::T, &[target]);
+        circuit.add_gate(prism_q::Gate::H, &[target]);
+        circuit.add_gate(prism_q::Gate::Cx, &[target, (target + 1) % k]);
+        circuit.add_gate(prism_q::Gate::H, &[(target + 1) % k]);
+    }
+    for q in k..n {
+        circuit.add_gate(prism_q::Gate::H, &[q]);
+        circuit.add_gate(prism_q::Gate::Cx, &[q - 1, q]);
+    }
+    circuit.measure_all();
+    circuit
+}
+
+fn bench_fastnorm(c: &mut Criterion) {
+    let mut group = c.benchmark_group("clifford_t/fastnorm");
+    configure_group(&mut group);
+
+    let circuit = fastnorm_irreducible_circuit(40, 28, 2);
+    bench_shots(
+        &mut group,
+        BenchmarkId::from_parameter("40q_t30_k28_1shot"),
+        BackendKind::StabilizerRank,
+        &circuit,
+        1,
+        SEED,
+    );
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_pauli_path_noisy_expectation(c);
     bench_clifford_t(c);
@@ -601,6 +643,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_auto_clifford_t_shots(c);
     bench_auto_clifford_t_expectation(c);
     bench_auto_clifford_t_price(c);
+    bench_fastnorm(c);
     bench_spp(c);
     bench_coalesce_baseline(c);
 }

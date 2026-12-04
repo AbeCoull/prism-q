@@ -102,33 +102,40 @@ fn shots_with_t_bypass_statevector_qubit_cap_terminal() {
     assert_eq!(auto_result.shots.len(), 8);
 }
 
-// The split admits any register whose parts fit, so only an excess rotation that links 27
-// register qubits into one unit, past the widest table, declines it.
+// The split admits any register whose parts fit, so an excess rotation linking 27
+// register qubits into one unit declines the split register; past the Chained-Cat
+// FastNorm T cap (32 active T gates), `run_stabilizer_rank_shots` declines as well.
 #[test]
 fn shots_decline_a_register_unit_past_its_cap() {
-    let width = 27;
-    let mut c = Circuit::new(width + 1, width + 1);
-    for q in 0..width {
-        c.add_gate(Gate::H, &[q]);
-        c.add_gate(Gate::T, &[q]);
-    }
-    for q in 1..width {
-        c.add_gate(Gate::Cx, &[q, 0]);
-    }
-    c.add_gate(Gate::T, &[0]);
-    for q in 0..=width {
-        c.add_measure(q, q);
-    }
+    let build = |width: usize| {
+        let mut c = Circuit::new(width + 1, width + 1);
+        for q in 0..width {
+            c.add_gate(Gate::H, &[q]);
+            c.add_gate(Gate::T, &[q]);
+        }
+        for q in 1..width {
+            c.add_gate(Gate::Cx, &[q, 0]);
+        }
+        c.add_gate(Gate::T, &[0]);
+        for q in 0..=width {
+            c.add_measure(q, q);
+        }
+        c
+    };
 
-    assert!(terminal_split_work(&c).is_none());
-    let err = run_stabilizer_rank_shots(&c, 8, 42).unwrap_err();
+    let mut c27 = build(27);
+    assert!(terminal_split_work(&c27).is_none());
+    c27.instructions.truncate(c27.instructions.len() - 27 - 2);
+    c27.measure_all();
+    assert!(terminal_split_work(&c27).is_some());
+
+    let c33 = build(33);
+    assert!(terminal_split_work(&c33).is_none());
+    let err = run_stabilizer_rank_shots(&c33, 8, 42).unwrap_err();
     assert!(
         matches!(err, PrismError::BackendUnsupported { .. }),
         "got {err:?}"
     );
-    c.instructions.truncate(c.instructions.len() - width - 2);
-    c.measure_all();
-    assert!(terminal_split_work(&c).is_some());
 }
 
 #[test]

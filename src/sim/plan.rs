@@ -755,6 +755,13 @@ pub(super) fn inspect<S>(
                         p.would_fail = Some(err);
                     } else {
                         p.units_per_shot = stabilizer_rank::register_units_per_shot(circuit);
+                        if p.units_per_shot.is_none()
+                            && stabilizer_rank::would_use_fastnorm(circuit, limits)
+                        {
+                            p.exactness = PlannedExactness::Approximate {
+                                bound_reported: false,
+                            };
+                        }
                     }
                     Ok(p)
                 }

@@ -19,11 +19,11 @@ pub(super) const MAX_REGISTER_QUBITS: usize = 2;
 
 /// The state `C (|0> ⊗ φ)`: a Clifford `C` over `n` qubits, `|0>` on every qubit that no
 /// T rotation has reached, and dense amplitudes `φ` over the rest.
-struct CliffordRegister {
-    prefix: SignedCliffordPrefix,
+pub(super) struct CliffordRegister {
+    pub(super) prefix: SignedCliffordPrefix,
     /// Qubit `q`'s bit in `amps`, or `None` while it holds `|0>`.
-    slot: Vec<Option<usize>>,
-    width: usize,
+    pub(super) slot: Vec<Option<usize>>,
+    pub(super) width: usize,
     /// `2^width` amplitudes, or the starting amplitude alone when only the width is
     /// tracked.
     amps: Vec<Complex64>,
@@ -34,15 +34,15 @@ struct CliffordRegister {
 /// Pauli string on the register in the letter convention of [`SignedPauli`]: bit `b` of
 /// `x` and `z` gives the letter on register bit `b`, times `i^phase4`.
 #[derive(Clone, Copy)]
-struct RegisterPauli {
-    x: u64,
-    z: u64,
-    phase4: u8,
+pub(super) struct RegisterPauli {
+    pub(super) x: u64,
+    pub(super) z: u64,
+    pub(super) phase4: u8,
 }
 
 impl RegisterPauli {
     /// `self · other`; anticommuting Hermitian factors leave an odd `phase4`.
-    fn mul(self, other: RegisterPauli) -> RegisterPauli {
+    pub(super) fn mul(self, other: RegisterPauli) -> RegisterPauli {
         let phase = u32::from(self.phase4)
             + u32::from(other.phase4)
             + letter_phase(self.x, self.z, other.x, other.z);
@@ -80,7 +80,7 @@ fn mul_rows(dst: &mut SignedPauli, src: &SignedPauli) {
 }
 
 #[inline]
-fn bit(words: &[u64], q: usize) -> bool {
+pub(super) fn bit(words: &[u64], q: usize) -> bool {
     (words[q >> 6] >> (q & 63)) & 1 == 1
 }
 
@@ -172,7 +172,7 @@ impl CliffordRegister {
 
     /// Restrict a Pauli with no `X` on a `|0>` qubit to the register; its `Z` letters
     /// there act as `+1`.
-    fn restrict(&self, p: &SignedPauli) -> RegisterPauli {
+    pub(super) fn restrict(&self, p: &SignedPauli) -> RegisterPauli {
         let mut reg = RegisterPauli {
             x: 0,
             z: 0,
@@ -223,7 +223,7 @@ fn apply_rotation(amps: &mut [Complex64], p: RegisterPauli, theta: f64) {
     }
 }
 
-enum RegisterGate {
+pub(super) enum RegisterGate {
     H(usize),
     Sdg(usize),
     /// CX from every bit of `controls` onto `target`. The gates commute, so together
@@ -323,16 +323,13 @@ fn register_marginals(
     (fold_table(amps, &pivots, width), flips, passes)
 }
 
-/// Map the first `independent` of `rows`, independent and commuting, to single `Z` letters
-/// with a Clifford `W`, apply `W` to `amps`, and conjugate the rest of `rows` through it.
-/// Returns the letter each mapped row lands on, whether it lands on `-Z`, and the number of
-/// passes over `amps` that `W` took.
-fn diagonalize(
-    amps: &mut [Complex64],
+/// Plan the Clifford `W` mapping the first `independent` of `rows` to single `Z` letters,
+/// conjugating `rows` in place, and return `(gates, pivots, flips)`.
+pub(super) fn diagonalize_plan(
     rows: &mut [RegisterPauli],
     independent: usize,
     width: usize,
-) -> (Vec<usize>, Vec<bool>, usize) {
+) -> (Vec<RegisterGate>, Vec<usize>, Vec<bool>) {
     let mut gates = Vec::new();
     let mut pivots: Vec<usize> = Vec::with_capacity(independent);
     let mut flips = Vec::with_capacity(independent);
@@ -367,6 +364,20 @@ fn diagonalize(
         flips.push(rows[i].phase4 == 2);
         pivots.push(c);
     }
+    (gates, pivots, flips)
+}
+
+/// Map the first `independent` of `rows`, independent and commuting, to single `Z` letters
+/// with a Clifford `W`, apply `W` to `amps`, and conjugate the rest of `rows` through it.
+/// Returns the letter each mapped row lands on, whether it lands on `-Z`, and the number of
+/// passes over `amps` that `W` took.
+fn diagonalize(
+    amps: &mut [Complex64],
+    rows: &mut [RegisterPauli],
+    independent: usize,
+    width: usize,
+) -> (Vec<usize>, Vec<bool>, usize) {
+    let (gates, pivots, flips) = diagonalize_plan(rows, independent, width);
     for gate in &gates {
         apply_to_amps(amps, gate);
     }
@@ -860,18 +871,18 @@ pub(super) fn census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
 
 /// The `Z` images `C† Z_q C` of the measured qubits, in order of first measurement, with
 /// the rows that flip a qubit held in `|0>` split off as uniform bits.
-struct MeasuredRows {
-    row_of_qubit: Vec<usize>,
+pub(super) struct MeasuredRows {
+    pub(super) row_of_qubit: Vec<usize>,
     /// The rows after the reduction: a uniform row is the only one left flipping its
     /// qubit, and no other row flips a qubit held in `|0>`.
-    rows: Vec<SignedPauli>,
-    uniform: Vec<bool>,
+    pub(super) rows: Vec<SignedPauli>,
+    pub(super) uniform: Vec<bool>,
     /// Column `r` of the inverse of the row-combination matrix: the measured qubits' bits
     /// are the XOR of `inverse[r]` over rows `r` whose outcome is 1.
-    inverse: Vec<Vec<u64>>,
+    pub(super) inverse: Vec<Vec<u64>>,
 }
 
-fn measured_rows(
+pub(super) fn measured_rows(
     prefix: &SignedCliffordPrefix,
     slot: &[Option<usize>],
     measures: &[(usize, usize)],
@@ -1109,9 +1120,7 @@ impl TerminalSampler {
 mod parts;
 #[path = "clifford_split.rs"]
 mod split;
-#[cfg(feature = "bench-internal")]
-use parts::ProductGauge;
-pub(super) use parts::RegisterExpectations;
+pub(super) use parts::{ProductGauge, RegisterExpectations};
 pub(super) use split::{SplitPlan, SplitSampler};
 
 #[cfg(test)]

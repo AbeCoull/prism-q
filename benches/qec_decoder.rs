@@ -5,8 +5,9 @@
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use prism_q::{
-    BpOsdDecoder, DetectorErrorModel, MatchingDecoder, PackedShots, QecBasis, QecCircuitNoise,
-    QecOptions, QecProgram, UnionFindDecoder, run_qec_program,
+    BpOsdDecoder, BpOsdOptions, DetectorErrorModel, MatchingDecoder, PackedShots, QecBasis,
+    QecCircuitNoise, QecOptions, QecProgram, TesseractDecoder, TesseractFallback, TesseractOptions,
+    UnionFindDecoder, run_qec_program,
 };
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -139,10 +140,40 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
             &detectors,
             |b, input| b.iter(|| black_box(bposd.decode_packed(black_box(input)).unwrap())),
         );
+        let tesseract = TesseractDecoder::from_model(&model).unwrap();
+        group.bench_with_input(
+            BenchmarkId::new(format!("tesseract/color_d3_r3_{tag}"), COMPARE_SHOTS),
+            &detectors,
+            |b, input| b.iter(|| black_box(tesseract.decode_packed(black_box(input)).unwrap())),
+        );
     }
 
     // Circuit-level color code d=5 (90 detectors, ~2115 mechanisms) and multi-round
     // Bivariate Bicycle qLDPC codes where scalar flooding BP + global OSD bottleneck.
+    let mut color5_p1 =
+        QecProgram::color_memory(5, 5, QecBasis::Z, &QecCircuitNoise::uniform(0.001)).unwrap();
+    color5_p1.set_options(bench_options(1024));
+    let color5_p1_model = color5_p1.detector_error_model().unwrap();
+    let color5_p1_dets = run_qec_program(&color5_p1).unwrap().detectors;
+    let color5_p1_tess = TesseractDecoder::from_model(&color5_p1_model).unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("tesseract/color_d5_r5_p1e-3", 1024),
+        &color5_p1_dets,
+        |b, input| b.iter(|| black_box(color5_p1_tess.decode_packed(black_box(input)).unwrap())),
+    );
+
+    let mut surface5_p1 =
+        QecProgram::surface_memory(5, 5, QecBasis::Z, &QecCircuitNoise::uniform(0.001)).unwrap();
+    surface5_p1.set_options(bench_options(1024));
+    let surface5_p1_model = surface5_p1.detector_error_model().unwrap();
+    let surface5_p1_dets = run_qec_program(&surface5_p1).unwrap().detectors;
+    let surface5_p1_tess = TesseractDecoder::from_model(&surface5_p1_model).unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("tesseract/surface_d5_r5_p1e-3", 1024),
+        &surface5_p1_dets,
+        |b, input| b.iter(|| black_box(surface5_p1_tess.decode_packed(black_box(input)).unwrap())),
+    );
+
     let mut color5 =
         QecProgram::color_memory(5, 5, QecBasis::Z, &QecCircuitNoise::uniform(0.005)).unwrap();
     color5.set_options(bench_options(512));
@@ -153,6 +184,36 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
         BenchmarkId::new("bposd/color_d5_r5_p5e-3", 512),
         &color5_dets,
         |b, input| b.iter(|| black_box(color5_bposd.decode_packed(black_box(input)).unwrap())),
+    );
+    let color5_tess_hybrid = TesseractDecoder::with_options(
+        &color5_model,
+        TesseractOptions::default()
+            .with_pqlimit(Some(20_000))
+            .with_fallback(TesseractFallback::BpOsd(BpOsdOptions::default())),
+    )
+    .unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("tesseract_hybrid/color_d5_r5_p5e-3", 512),
+        &color5_dets,
+        |b, input| {
+            b.iter(|| black_box(color5_tess_hybrid.decode_packed(black_box(input)).unwrap()))
+        },
+    );
+
+    let (bb72_model, bb72_dets) = bb_qldpc_fixture(
+        6,
+        6,
+        [(3, 0), (0, 1), (0, 2)],
+        [(0, 3), (1, 0), (2, 0)],
+        6,
+        0.001,
+        512,
+    );
+    let bb72_tess = TesseractDecoder::from_model(&bb72_model).unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("tesseract/bb72_r6_p1e-3", 512),
+        &bb72_dets,
+        |b, input| b.iter(|| black_box(bb72_tess.decode_packed(black_box(input)).unwrap())),
     );
 
     let (bb144_model, bb144_dets) = bb_qldpc_fixture(

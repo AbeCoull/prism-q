@@ -2154,6 +2154,10 @@ pub prism_q::qec::QecTStrategy::Reference
 pub prism_q::qec::QecTStrategy::Spd
 impl prism_q::QecTStrategy
 pub fn prism_q::QecTStrategy::label(self) -> &'static str
+pub enum prism_q::qec::TesseractFallback
+pub prism_q::qec::TesseractFallback::BpLsd(prism_q::BpOsdOptions)
+pub prism_q::qec::TesseractFallback::BpOsd(prism_q::BpOsdOptions)
+pub prism_q::qec::TesseractFallback::None
 pub struct prism_q::qec::BpOsdDecoder
 impl prism_q::BpOsdDecoder
 pub fn prism_q::BpOsdDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -2362,6 +2366,39 @@ pub fn prism_q::SplittingOptions::with_thin(self, usize) -> Self
 pub fn prism_q::SplittingOptions::with_top_level_shots(self, usize) -> Self
 impl core::default::Default for prism_q::SplittingOptions
 pub fn prism_q::SplittingOptions::default() -> Self
+pub struct prism_q::qec::TesseractDecodeReport
+pub prism_q::qec::TesseractDecodeReport::fallback_count: usize
+pub prism_q::qec::TesseractDecodeReport::low_confidence_count: usize
+pub prism_q::qec::TesseractDecodeReport::predictions: prism_q::PackedShots
+pub prism_q::qec::TesseractDecodeReport::total_node_expansions: usize
+pub struct prism_q::qec::TesseractDecoder
+impl prism_q::TesseractDecoder
+pub fn prism_q::TesseractDecoder::decode_batch(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::TesseractDecoder::decode_batch_detailed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::TesseractDecodeReport>
+pub fn prism_q::TesseractDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::TesseractDecoder::decode_shot(&self, &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::TesseractDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
+pub fn prism_q::TesseractDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
+pub fn prism_q::TesseractDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::TesseractDecoder::num_detectors(&self) -> usize
+pub fn prism_q::TesseractDecoder::num_observables(&self) -> usize
+pub fn prism_q::TesseractDecoder::options(&self) -> prism_q::TesseractOptions
+pub fn prism_q::TesseractDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::TesseractOptions) -> prism_q::error::Result<Self>
+pub struct prism_q::qec::TesseractOptions
+pub prism_q::qec::TesseractOptions::det_beam: core::option::Option<usize>
+pub prism_q::qec::TesseractOptions::fallback: prism_q::TesseractFallback
+pub prism_q::qec::TesseractOptions::no_revisit_dets: bool
+pub prism_q::qec::TesseractOptions::num_det_orders: usize
+pub prism_q::qec::TesseractOptions::pqlimit: core::option::Option<usize>
+impl prism_q::TesseractOptions
+pub fn prism_q::TesseractOptions::exact() -> Self
+pub fn prism_q::TesseractOptions::with_det_beam(self, core::option::Option<usize>) -> Self
+pub fn prism_q::TesseractOptions::with_fallback(self, prism_q::TesseractFallback) -> Self
+pub fn prism_q::TesseractOptions::with_no_revisit_dets(self, bool) -> Self
+pub fn prism_q::TesseractOptions::with_num_det_orders(self, usize) -> Self
+pub fn prism_q::TesseractOptions::with_pqlimit(self, core::option::Option<usize>) -> Self
+impl core::default::Default for prism_q::TesseractOptions
+pub fn prism_q::TesseractOptions::default() -> Self
 pub struct prism_q::qec::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -3648,6 +3685,10 @@ pub prism_q::SpdTruncation::Budget::max_terms: usize
 pub prism_q::SpdTruncation::Threshold
 pub prism_q::SpdTruncation::Threshold::epsilon: f64
 pub prism_q::SpdTruncation::Threshold::max_terms: usize
+pub enum prism_q::TesseractFallback
+pub prism_q::TesseractFallback::BpLsd(prism_q::BpOsdOptions)
+pub prism_q::TesseractFallback::BpOsd(prism_q::BpOsdOptions)
+pub prism_q::TesseractFallback::None
 pub enum prism_q::TrotterOrder
 pub prism_q::TrotterOrder::First
 pub prism_q::TrotterOrder::Second
@@ -5215,6 +5256,39 @@ pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_expectati
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::supports_two_qubit_kraus(&self) -> bool
+pub struct prism_q::TesseractDecodeReport
+pub prism_q::TesseractDecodeReport::fallback_count: usize
+pub prism_q::TesseractDecodeReport::low_confidence_count: usize
+pub prism_q::TesseractDecodeReport::predictions: prism_q::PackedShots
+pub prism_q::TesseractDecodeReport::total_node_expansions: usize
+pub struct prism_q::TesseractDecoder
+impl prism_q::TesseractDecoder
+pub fn prism_q::TesseractDecoder::decode_batch(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::TesseractDecoder::decode_batch_detailed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::TesseractDecodeReport>
+pub fn prism_q::TesseractDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::TesseractDecoder::decode_shot(&self, &[bool]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::TesseractDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
+pub fn prism_q::TesseractDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
+pub fn prism_q::TesseractDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
+pub fn prism_q::TesseractDecoder::num_detectors(&self) -> usize
+pub fn prism_q::TesseractDecoder::num_observables(&self) -> usize
+pub fn prism_q::TesseractDecoder::options(&self) -> prism_q::TesseractOptions
+pub fn prism_q::TesseractDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::TesseractOptions) -> prism_q::error::Result<Self>
+pub struct prism_q::TesseractOptions
+pub prism_q::TesseractOptions::det_beam: core::option::Option<usize>
+pub prism_q::TesseractOptions::fallback: prism_q::TesseractFallback
+pub prism_q::TesseractOptions::no_revisit_dets: bool
+pub prism_q::TesseractOptions::num_det_orders: usize
+pub prism_q::TesseractOptions::pqlimit: core::option::Option<usize>
+impl prism_q::TesseractOptions
+pub fn prism_q::TesseractOptions::exact() -> Self
+pub fn prism_q::TesseractOptions::with_det_beam(self, core::option::Option<usize>) -> Self
+pub fn prism_q::TesseractOptions::with_fallback(self, prism_q::TesseractFallback) -> Self
+pub fn prism_q::TesseractOptions::with_no_revisit_dets(self, bool) -> Self
+pub fn prism_q::TesseractOptions::with_num_det_orders(self, usize) -> Self
+pub fn prism_q::TesseractOptions::with_pqlimit(self, core::option::Option<usize>) -> Self
+impl core::default::Default for prism_q::TesseractOptions
+pub fn prism_q::TesseractOptions::default() -> Self
 pub struct prism_q::TextOptions
 pub prism_q::TextOptions::fold_width: usize
 pub prism_q::TextOptions::max_moments: core::option::Option<usize>

@@ -156,20 +156,27 @@ predicted = decoder.decode(res.detectors)
 failures = (predicted[:, 0] != res.observables[:, 0]).sum()
 ```
 
-`MatchingDecoder` (exact minimum-weight perfect matching, graphlike models) and
-`BpOsdDecoder` (belief propagation with ordered statistics, any model) share that
+`MatchingDecoder` (exact minimum-weight perfect matching, graphlike models),
+`BpOsdDecoder` (belief propagation with ordered or localized statistics, any model), and
+`TesseractDecoder` (A* shortest-path hypergraph MLE search, any model) share that
 surface. Every decoder also has `logical_error_rate(detectors, observables)`, the
 fraction of shots with any observable mispredicted, on bool or packed arrays as long as
 both arguments match. `decode_packed` takes the `packed_detectors()` layout below and
 returns flips in that layout. `BpOsdDecoder` takes
 keyword options `max_iterations`, `bp_method` (`"min_sum"` or `"product_sum"`),
 `min_sum_scaling`, `osd_method` (`"osd0"`, `"cs"`, or `"exhaustive"`), and
-`osd_order`:
+`osd_order`. `TesseractDecoder` takes keyword options `det_beam`, `pqlimit`,
+`no_revisit_dets`, `num_det_orders`, and `fallback` (`"none"`, `"bposd"`, or `"bplsd"`),
+and adds `decode_detailed(detectors)` returning a `TesseractDecodeReport`:
 
 ```python
 matching = prism_q.MatchingDecoder(dem.decompose_graphlike())
 bposd = prism_q.BpOsdDecoder(dem, osd_method="cs", osd_order=10)
-rates = [d.logical_error_rate(res.detectors, res.observables) for d in (matching, bposd)]
+tesseract = prism_q.TesseractDecoder(dem, fallback="bposd")
+rates = [
+    d.logical_error_rate(res.detectors, res.observables)
+    for d in (matching, bposd, tesseract)
+]
 ```
 
 ## Feedforward

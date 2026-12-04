@@ -30,6 +30,7 @@ types = [
   "QecBasis", "QecPauli", "QecRecordRef", "QecNoise", "QecCircuitNoise", "QecTStrategy",
   "DetectorErrorModel", "ErrorMechanism", "UnionFindDecoder", "MatchingDecoder",
   "BpOsdDecoder", "BpOsdOptions", "BpMethod", "OsdMethod",
+  "TesseractDecoder", "TesseractOptions", "TesseractFallback", "TesseractDecodeReport",
   "SplittingOptions", "SplittingLevel", "SplittingEstimate",
   # Noise construction
   "NoiseModel", "NoiseBuilder", "NoiseChannel", "GateFilter", "GateTimes",
@@ -640,6 +641,35 @@ exclude = [
 "OsdMethod::CombinationSweep" = "BpOsdDecoder"
 "OsdMethod::Exhaustive" = "BpOsdDecoder"
 "OsdMethod::Zero" = "BpOsdDecoder"
+"TesseractDecoder::decode_batch" = "TesseractDecoder.decode_packed"
+"TesseractDecoder::decode_batch_detailed" = "TesseractDecoder.decode_detailed"
+"TesseractDecoder::decode_packed" = "TesseractDecoder.decode_packed"
+"TesseractDecoder::decode_shot" = "TesseractDecoder.decode"
+"TesseractDecoder::estimate_logical_error_rate_splitting" = "TesseractDecoder.estimate_logical_error_rate_splitting"
+"TesseractDecoder::from_model" = "TesseractDecoder"
+"TesseractDecoder::logical_error_rate" = "TesseractDecoder.logical_error_rate"
+"TesseractDecoder::num_detectors" = "TesseractDecoder.num_detectors"
+"TesseractDecoder::num_observables" = "TesseractDecoder.num_observables"
+"TesseractDecoder::options" = { rust_only = "options are read via individual properties on TesseractDecoder" }
+"TesseractDecoder::with_options" = "TesseractDecoder"
+"TesseractOptions::det_beam" = "TesseractDecoder.det_beam"
+"TesseractOptions::exact" = "TesseractDecoder"
+"TesseractOptions::fallback" = "TesseractDecoder"
+"TesseractOptions::no_revisit_dets" = "TesseractDecoder.no_revisit_dets"
+"TesseractOptions::num_det_orders" = "TesseractDecoder.num_det_orders"
+"TesseractOptions::pqlimit" = "TesseractDecoder.pqlimit"
+"TesseractOptions::with_det_beam" = "TesseractDecoder"
+"TesseractOptions::with_fallback" = "TesseractDecoder"
+"TesseractOptions::with_no_revisit_dets" = "TesseractDecoder"
+"TesseractOptions::with_num_det_orders" = "TesseractDecoder"
+"TesseractOptions::with_pqlimit" = "TesseractDecoder"
+"TesseractFallback::BpLsd" = "TesseractDecoder"
+"TesseractFallback::BpOsd" = "TesseractDecoder"
+"TesseractFallback::None" = "TesseractDecoder"
+"TesseractDecodeReport::fallback_count" = "TesseractDecodeReport.fallback_count"
+"TesseractDecodeReport::low_confidence_count" = "TesseractDecodeReport.low_confidence_count"
+"TesseractDecodeReport::predictions" = "TesseractDecodeReport.predictions"
+"TesseractDecodeReport::total_node_expansions" = "TesseractDecodeReport.total_node_expansions"
 "SplittingOptions::seed" = "SplittingOptions.seed"
 "SplittingOptions::top_level_shots" = "SplittingOptions.top_level_shots"
 "SplittingOptions::num_walkers" = "SplittingOptions.num_walkers"

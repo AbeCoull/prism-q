@@ -726,6 +726,14 @@ pub(crate) mod sealed {
         ) -> Option<crate::error::Result<()>> {
             None
         }
+
+        /// Whether host statevector batching and cache staging run after gate
+        /// fusion. Backends that unpack batched payloads into individual
+        /// operations disable this so their fused stream stays independent of
+        /// host cache geometry and core count.
+        fn uses_statevector_batching(&self) -> bool {
+            true
+        }
     }
 }
 

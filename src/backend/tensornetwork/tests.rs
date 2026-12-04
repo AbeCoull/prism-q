@@ -1794,3 +1794,161 @@ fn test_sample_sweep_preflight_respects_cap_slices_and_tolerance() {
     assert_eq!(bounded_probe, unsliced_limits.tn_peak_elements());
     bounded_tn.sample_native(2, 42).unwrap();
 }
+
+fn has_statevector_batch_gate(insts: &[Instruction]) -> bool {
+    insts.iter().any(|inst| match inst {
+        Instruction::Gate { gate, .. } => matches!(
+            gate,
+            Gate::MultiFused(_)
+                | Gate::Multi2q(_)
+                | Gate::MultiPauliRot(_)
+                | Gate::BatchRzz(_)
+                | Gate::BatchPhase(_)
+                | Gate::DiagonalBatch(_)
+        ),
+        Instruction::Region(region) => has_statevector_batch_gate(region.body()),
+        _ => false,
+    })
+}
+
+#[test]
+fn test_capped_hea_sampling_skips_host_tile_reordering() {
+    let raw = crate::circuits::hardware_efficient_ansatz(16, 4, 0xDEAD_BEEF);
+    let mut circuit = raw.clone();
+    circuit.measure_all();
+
+    let tn = TensorNetworkBackend::new(42);
+    let fused = crate::sim::fuse_for_backend(&tn, &raw);
+    assert!(
+        !has_statevector_batch_gate(&fused.instructions),
+        "TensorNetwork fusion must not emit host-tiled or diagonal batches"
+    );
+    let pairs: Vec<(usize, usize)> = fused
+        .instructions
+        .iter()
+        .filter_map(|inst| match inst {
+            Instruction::Gate { targets, .. } if targets.len() == 2 => {
+                Some((targets[0], targets[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    let expected_pairs: Vec<(usize, usize)> =
+        (0..4).flat_map(|_| (0..15).map(|q| (q, q + 1))).collect();
+    assert_eq!(pairs, expected_pairs);
+
+    // Unconditioned marginal peaks stay deterministic and <= 2^14 regardless of host tile size.
+    let loaded = loaded_backend(&fused);
+    let peaks: Vec<usize> = (0..16)
+        .map(|q| plan_with_restarts(&loaded.double_for_partial_trace(&[q])).peak)
+        .collect();
+    assert_eq!(
+        peaks,
+        vec![
+            64, 256, 256, 1024, 1024, 4096, 1024, 4096, 1024, 16384, 1024, 16384, 4096, 16384,
+            4096, 4096,
+        ]
+    );
+
+    // Exact capped sampling succeeds deterministically at cap 11 and matches statevector marginals.
+    let limits = crate::Limits::new()
+        .max_probability_qubits(8)
+        .max_tn_peak_qubits(11);
+    let shots = crate::sim::simulate(&circuit)
+        .backend(crate::BackendKind::TensorNetwork)
+        .limits(limits)
+        .seed(42)
+        .shots(8)
+        .unwrap();
+    assert_eq!(shots.shots.len(), 8);
+    assert_eq!(shots.metadata.exactness, crate::sim::Exactness::Exact);
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(16, 0).unwrap();
+    sv.apply_instructions(&raw.instructions).unwrap();
+    for q in [0, 8, 15] {
+        let tn_p1 = loaded.reduced_density_matrix_1q(q).unwrap()[1][1].re;
+        let sv_p1 = sv.reduced_density_matrix_1q(q).unwrap()[1][1].re;
+        assert!(
+            (tn_p1 - sv_p1).abs() < EPS,
+            "qubit {q} marginal mismatch: tn={tn_p1}, sv={sv_p1}"
+        );
+    }
+}
+
+#[test]
+fn test_tensor_network_fusion_skips_staging_and_region_batches() {
+    let n = 24;
+    let mut circuit = crate::circuits::hardware_efficient_ansatz(n, 2, 42);
+    circuit.num_classical_bits = 1;
+    let mut body = Vec::new();
+    for q in 0..n {
+        body.push(Instruction::Gate {
+            gate: Gate::Ry(0.3),
+            targets: smallvec::smallvec![q],
+        });
+        body.push(Instruction::Gate {
+            gate: Gate::Rz(0.4),
+            targets: smallvec::smallvec![q],
+        });
+    }
+    for q in 0..n - 1 {
+        body.push(Instruction::Gate {
+            gate: Gate::Cx,
+            targets: smallvec::smallvec![q, q + 1],
+        });
+    }
+    circuit.instructions.push(Instruction::Region(Box::new(
+        crate::circuit::GuardedRegion::new(crate::circuit::ClassicalCondition::BitIsOne(0), body),
+    )));
+    circuit.add_gate(Gate::Cu(Box::new(Gate::H.matrix_2x2())), &[0, 1]);
+
+    let tn = TensorNetworkBackend::new(42);
+    let fused = crate::sim::fuse_for_backend(&tn, &circuit);
+    assert!(!has_statevector_batch_gate(&fused.instructions));
+    assert!(fused.instructions.len() < circuit.instructions.len());
+}
+
+#[test]
+fn test_prepared_circuit_tensor_network_skips_statevector_batching() {
+    let template = crate::circuits::hardware_efficient_ansatz(16, 4, 0xDEAD_BEEF);
+    let params = crate::circuit::Parameters::all_rotations(&template);
+    let values: Vec<f64> = (0..params.num_slots())
+        .map(|i| 0.1 + 0.03 * (i as f64))
+        .collect();
+
+    let mut prepared = crate::PreparedCircuit::with_backend(
+        template.clone(),
+        params.clone(),
+        crate::BackendKind::TensorNetwork,
+    )
+    .unwrap();
+    assert!(prepared.reuses_fusion_plan());
+
+    let bound = params.bind(&template, &values).unwrap();
+    let direct_fused = crate::sim::fuse_for_backend(&TensorNetworkBackend::new(42), &bound);
+    let prepared_fused = prepared.bind_fused(&values).unwrap();
+    assert!(!has_statevector_batch_gate(&prepared_fused.instructions));
+    assert_eq!(
+        prepared_fused.instructions.len(),
+        direct_fused.instructions.len()
+    );
+
+    let obs = [
+        vec![crate::PauliTerm::z(0)],
+        vec![crate::PauliTerm::z(8)],
+        vec![crate::PauliTerm::z(15)],
+    ];
+    let tn_vals = prepared.expectation_values(&values, &obs, 42).unwrap();
+    let sv_vals = crate::sim::simulate(&bound)
+        .backend(crate::BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (q_idx, (&tn_v, &sv_v)) in tn_vals.iter().zip(&sv_vals).enumerate() {
+        assert!(
+            (tn_v - sv_v).abs() < EPS,
+            "observable {q_idx} mismatch: tn={tn_v}, sv={sv_v}"
+        );
+    }
+}

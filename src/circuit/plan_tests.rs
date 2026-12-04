@@ -263,7 +263,7 @@ fn parameter_dependent_named_and_identity_runs_recover_via_probe() {
         template.add_gate(Gate::P(angle), &[0]);
         let params = Parameters::all_rotations(&template);
         assert!(
-            FusionPlan::capture_once(&template, &params, 16, FusionProfile::Host)
+            FusionPlan::capture_once(&template, &params, 16, FusionProfile::Host, true)
                 .1
                 .is_none()
         );
@@ -284,7 +284,7 @@ fn parameter_dependent_named_and_identity_runs_recover_via_probe() {
     linked.link_affine(0, 0, 1.0, 0.0);
     linked.link_affine(1, 0, -1.0, 0.0);
     assert!(
-        FusionPlan::capture_with_params(&always_id, &linked, 16, FusionProfile::Host)
+        FusionPlan::capture_with_params(&always_id, &linked, 16, FusionProfile::Host, true)
             .1
             .is_none()
     );
@@ -324,12 +324,12 @@ fn link_aware_constant_sources_capture_partially_bound_templates() {
     // the template; probe retry recovers a plan that falls back on the template itself.
     let all = Parameters::all_rotations(&template);
     assert!(
-        FusionPlan::capture_once(&template, &all, 16, FusionProfile::Host)
+        FusionPlan::capture_once(&template, &all, 16, FusionProfile::Host, true)
             .1
             .is_none()
     );
     let (mut all_fused, all_plan) =
-        FusionPlan::capture_with_params(&template, &all, 16, FusionProfile::Host);
+        FusionPlan::capture_with_params(&template, &all, 16, FusionProfile::Host, true);
     let all_plan = all_plan.expect("probe retry captures full plan");
     assert!(!all_plan.replay(&template, &mut all_fused));
 
@@ -348,7 +348,7 @@ fn link_aware_constant_sources_capture_partially_bound_templates() {
     );
 
     let (mut fused, plan) =
-        FusionPlan::capture_with_params(&template, &partial, 16, FusionProfile::Host);
+        FusionPlan::capture_with_params(&template, &partial, 16, FusionProfile::Host, true);
     let plan = plan.expect("partially bound template captures a plan");
     assert!(plan.guards.is_empty());
 
@@ -378,7 +378,8 @@ fn constant_sites_and_guards_are_skipped() {
     template.add_pauli_rotation(1.1, &[PauliTerm::z(9), PauliTerm::z(10), PauliTerm::z(11)]);
 
     let empty = Parameters::new(0);
-    let (_, plan) = FusionPlan::capture_with_params(&template, &empty, 14, FusionProfile::Host);
+    let (_, plan) =
+        FusionPlan::capture_with_params(&template, &empty, 14, FusionProfile::Host, true);
     let plan = plan.expect("all-constant circuit captures an empty plan");
     assert!(plan.sites.is_empty());
     assert!(plan.guards.is_empty());
@@ -390,7 +391,7 @@ fn constant_sites_and_guards_are_skipped() {
     // Mixed constant/linked circuit records sites only for linked sources.
     let partial = Parameters::from_links(vec![crate::circuit::ParamLink::new(6, 0)], 1);
     let (mut fused, mixed_plan) =
-        FusionPlan::capture_with_params(&template, &partial, 14, FusionProfile::Host);
+        FusionPlan::capture_with_params(&template, &partial, 14, FusionProfile::Host, true);
     let mixed_plan = mixed_plan.expect("mixed circuit captures a plan");
     assert_eq!(mixed_plan.sites.len(), 1);
     assert!(mixed_plan.guards.is_empty());
@@ -458,7 +459,7 @@ fn diagonal_projection_and_absorbed_1q_share_slots_and_deduplicate_guards() {
     diag_1q.add_gate(Gate::P(0.37), &[0]);
     let diag_params = Parameters::all_rotations(&diag_1q);
     let (mut diag_fused, diag_plan) =
-        FusionPlan::capture_with_params(&diag_1q, &diag_params, 14, FusionProfile::Host);
+        FusionPlan::capture_with_params(&diag_1q, &diag_params, 14, FusionProfile::Host, true);
     let diag_plan = diag_plan.expect("absorbed diagonal 1q captures a plan");
     assert_eq!(diag_plan.guards.len(), 1);
     assert!(matches!(diag_plan.guards[0], Guard::Fuses1q(ref sr, true) if sr.slot == Some(0)));
@@ -493,7 +494,7 @@ fn subsumed_guards_are_dropped_while_site_bailouts_hold() {
     template.add_gate(Gate::P(0.5), &[6]);
     let params = Parameters::all_rotations(&template);
     let (mut fused, plan) =
-        FusionPlan::capture_with_params(&template, &params, 10, FusionProfile::Host);
+        FusionPlan::capture_with_params(&template, &params, 10, FusionProfile::Host, true);
     let plan = plan.expect("subsumed circuit captures a plan");
     assert!(plan.guards.is_empty());
     assert_eq!(plan.shared_2x2_count, 0);

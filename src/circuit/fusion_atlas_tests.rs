@@ -195,7 +195,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
         "fuse_region_bodies",
         true,
         None,
-        fuse_region_bodies(circuit, n, profile)
+        fuse_region_bodies(circuit, n, profile, true)
     );
     pass!(
         "cancel",

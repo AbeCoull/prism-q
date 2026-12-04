@@ -343,16 +343,17 @@ pub(crate) fn expand_for_backend<'c>(
 }
 
 /// Fuse `circuit` against what `backend` accepts and how wide a buffer it
-/// sweeps, the two backend facts the pass pipeline is gated on.
+/// sweeps, the backend facts the pass pipeline is gated on.
 pub(crate) fn fuse_for_backend<'a>(
     backend: &dyn Backend,
     circuit: &'a Circuit,
 ) -> std::borrow::Cow<'a, Circuit> {
-    crate::circuit::fusion::fuse_circuit_for_profile(
+    crate::circuit::fusion::fuse_circuit_for_backend(
         circuit,
         backend.supports_fused_gates(),
         backend.fusion_state_qubits(circuit.num_qubits),
         backend.fusion_profile(circuit.num_qubits),
+        backend.uses_statevector_batching(),
     )
 }
 

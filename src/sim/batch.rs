@@ -16,6 +16,7 @@ pub(crate) struct PreparedRoute {
     supports_fused: bool,
     fusion_state_qubits: usize,
     fusion_profile: crate::circuit::fusion::FusionProfile,
+    uses_statevector_batching: bool,
     /// Backend held across points. `init` reuses its state buffer when the
     /// width matches, so a sweep pays one `2^n` allocation rather than one per
     /// point. Rebuilt when the seed changes, since the seed feeds its RNG.
@@ -105,6 +106,10 @@ impl PreparedRoute {
 
     pub(crate) fn fusion_profile(&self) -> crate::circuit::fusion::FusionProfile {
         self.fusion_profile
+    }
+
+    pub(crate) fn uses_statevector_batching(&self) -> bool {
+        self.uses_statevector_batching
     }
 
     /// Apply `circuit` verbatim, with no further fusion.
@@ -269,6 +274,7 @@ pub(crate) fn prepared_route(
         supports_fused: probe.supports_fused_gates(),
         fusion_state_qubits: probe.fusion_state_qubits(template.num_qubits),
         fusion_profile: probe.fusion_profile(template.num_qubits),
+        uses_statevector_batching: probe.uses_statevector_batching(),
         plan,
         limits: *limits,
         held: None,

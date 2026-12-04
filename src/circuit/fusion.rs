@@ -587,14 +587,28 @@ fn has_multi_1q_run(circuit: &Circuit) -> bool {
 /// become pre-gates of the next, which captures most HEA-style patterns. A 1q gate
 /// with no later 2q gate to join folds back into the last `Fused2q` on its qubit,
 /// unless that would turn a diagonal block dense. Returns the input when nothing is absorbed.
+#[cfg(any(test, feature = "bench-internal"))]
 pub(crate) fn fuse_2q_gates<'a>(
     circuit: Cow<'a, Circuit>,
     t: &mut Tracer,
     state_qubits: usize,
 ) -> Cow<'a, Circuit> {
-    let controlled = state_qubits == circuit.num_qubits
-        && state_qubits <= u64::BITS as usize
-        && !stages_at(state_qubits, circuit.num_qubits);
+    fuse_2q_gates_for(circuit, t, state_qubits, true)
+}
+
+fn fuse_2q_gates_for<'a>(
+    circuit: Cow<'a, Circuit>,
+    t: &mut Tracer,
+    state_qubits: usize,
+    batching: bool,
+) -> Cow<'a, Circuit> {
+    let controlled = if batching {
+        state_qubits == circuit.num_qubits
+            && state_qubits <= u64::BITS as usize
+            && !stages_at(state_qubits, circuit.num_qubits)
+    } else {
+        true
+    };
     fuse_2q_gates_where(circuit, t, controlled, |_| true)
 }
 
@@ -1606,6 +1620,7 @@ fn fuse_region_bodies<'a>(
     circuit: &'a Circuit,
     n: usize,
     profile: FusionProfile,
+    batching: bool,
 ) -> Cow<'a, Circuit> {
     let insts = &circuit.instructions;
     let mut out: Option<Vec<Instruction>> = None;
@@ -1614,7 +1629,7 @@ fn fuse_region_bodies<'a>(
         let fused_region = match inst {
             Instruction::Region(region) => {
                 let body = circuit.with_instructions(region.body().to_vec());
-                match fuse_at_width(&body, n, profile, &mut Tracer::off()) {
+                match fuse_at_width(&body, n, profile, batching, &mut Tracer::off()) {
                     Cow::Owned(fused) => Some(Instruction::Region(Box::new(GuardedRegion::new(
                         region.condition().clone(),
                         fused.instructions,
@@ -1682,10 +1697,22 @@ pub fn fuse_circuit_for_profile<'a>(
     state_qubits: usize,
     profile: FusionProfile,
 ) -> Cow<'a, Circuit> {
+    fuse_circuit_for_backend(circuit, supports_fused, state_qubits, profile, true)
+}
+
+/// [`fuse_circuit_for_profile`], skipping statevector batching and cache staging when
+/// `batching` is `false`.
+pub(crate) fn fuse_circuit_for_backend<'a>(
+    circuit: &'a Circuit,
+    supports_fused: bool,
+    state_qubits: usize,
+    profile: FusionProfile,
+    batching: bool,
+) -> Cow<'a, Circuit> {
     if !supports_fused {
         return Cow::Borrowed(circuit);
     }
-    fuse_at_width(circuit, state_qubits, profile, &mut Tracer::off())
+    fuse_at_width(circuit, state_qubits, profile, batching, &mut Tracer::off())
 }
 
 /// The pass pipeline with every floor gated at `n` qubits, recording provenance into `t`.
@@ -1693,17 +1720,22 @@ pub(super) fn fuse_at_width<'a>(
     circuit: &'a Circuit,
     n: usize,
     profile: FusionProfile,
+    batching: bool,
     t: &mut Tracer,
 ) -> Cow<'a, Circuit> {
-    let pass0r = front_passes(circuit, n, profile, t);
+    let pass0r = front_passes(circuit, n, profile, batching, t);
     if profile == FusionProfile::Device
         && (n >= DEVICE_DIAGONAL_BATCH_CEILING || has_non_diagonal_2q(&pass0r))
     {
         return device_passes(pass0r, n, t);
     }
-    let pass0b = gated(pass0r, n, MIN_QUBITS_FOR_DIAG_BATCH, |c| {
-        apply_pass(c, t, fuse_batch_rzz)
-    });
+    let pass0b = if batching {
+        gated(pass0r, n, MIN_QUBITS_FOR_DIAG_BATCH, |c| {
+            apply_pass(c, t, fuse_batch_rzz)
+        })
+    } else {
+        pass0r
+    };
 
     if n < MIN_QUBITS_FOR_FUSION {
         return pass0b;
@@ -1712,11 +1744,14 @@ pub(super) fn fuse_at_width<'a>(
     let pass1f = single_qubit_passes(pass0b, t);
 
     let pass_2q = gated(pass1f, n, MIN_QUBITS_FOR_2Q_FUSION, |c| {
-        fuse_2q_gates(c, t, n)
+        fuse_2q_gates_for(c, t, n, batching)
     });
     let pass_2qb = gated(pass_2q, n, MIN_QUBITS_FOR_2Q_FUSION, |c| {
         fuse_same_pair_2q_blocks(c, t)
     });
+    if !batching {
+        return pass_2qb;
+    }
     if stages_at(n, circuit.num_qubits) {
         return plan_stages(pass_2qb, t);
     }
@@ -1730,10 +1765,13 @@ fn front_passes<'a>(
     circuit: &'a Circuit,
     n: usize,
     profile: FusionProfile,
+    batching: bool,
     t: &mut Tracer,
 ) -> Cow<'a, Circuit> {
     let pass_s = split_batch_phases(circuit, t);
-    let pass_r = apply_pass(pass_s, t, |c, _| fuse_region_bodies(c, n, profile));
+    let pass_r = apply_pass(pass_s, t, |c, _| {
+        fuse_region_bodies(c, n, profile, batching)
+    });
     let pass0 = apply_pass(pass_r, t, cancel_self_inverse_pairs);
     apply_pass(pass0, t, fuse_rzz)
 }
@@ -1854,7 +1892,7 @@ pub(crate) fn fuse_staged(
 #[cfg(any(test, feature = "bench-internal"))]
 pub(crate) fn fuse_before_batching(circuit: &Circuit, n: usize) -> Cow<'_, Circuit> {
     let t = &mut Tracer::off();
-    let pass0r = front_passes(circuit, n, FusionProfile::Host, t);
+    let pass0r = front_passes(circuit, n, FusionProfile::Host, true, t);
     let pass0b = gated(pass0r, n, MIN_QUBITS_FOR_DIAG_BATCH, |c| {
         apply_pass(c, t, fuse_batch_rzz)
     });

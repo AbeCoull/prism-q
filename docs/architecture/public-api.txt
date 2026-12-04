@@ -2159,10 +2159,12 @@ impl prism_q::BpOsdDecoder
 pub fn prism_q::BpOsdDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
 pub fn prism_q::BpOsdDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::BpOsdDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
+pub fn prism_q::BpOsdDecoder::localized_statistics(&self) -> bool
 pub fn prism_q::BpOsdDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
 pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
+pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::qec::BpOsdOptions
 pub prism_q::qec::BpOsdOptions::bp_method: prism_q::BpMethod
@@ -3660,10 +3662,12 @@ impl prism_q::BpOsdDecoder
 pub fn prism_q::BpOsdDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
 pub fn prism_q::BpOsdDecoder::estimate_logical_error_rate_splitting(&self, &prism_q::DetectorErrorModel, &prism_q::SplittingOptions) -> prism_q::error::Result<prism_q::SplittingEstimate>
 pub fn prism_q::BpOsdDecoder::from_model(&prism_q::DetectorErrorModel) -> prism_q::error::Result<Self>
+pub fn prism_q::BpOsdDecoder::localized_statistics(&self) -> bool
 pub fn prism_q::BpOsdDecoder::logical_error_rate(&self, &prism_q::PackedShots, &prism_q::PackedShots) -> prism_q::error::Result<f64>
 pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
 pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
+pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::BpOsdOptions
 pub prism_q::BpOsdOptions::bp_method: prism_q::BpMethod

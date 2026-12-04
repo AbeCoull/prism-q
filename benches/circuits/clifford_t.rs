@@ -12,7 +12,8 @@ use super::common::{
 use super::high_qubit_sizes;
 use criterion::{BenchmarkId, Criterion};
 use prism_q::circuit::Circuit;
-use prism_q::{BackendKind, PauliTerm, circuits, sim};
+use prism_q::{BackendKind, Gate, PauliTerm, circuits, sim};
+use std::collections::HashMap;
 use std::hint::black_box;
 
 // ---- Pauli path engine ----
@@ -636,6 +637,185 @@ fn bench_fastnorm(c: &mut Criterion) {
     group.finish();
 }
 
+fn add_ccx_ct(circuit: &mut Circuit, a: usize, b: usize, c: usize) {
+    circuit.add_gate(Gate::H, &[c]);
+    circuit.add_gate(Gate::Cx, &[b, c]);
+    circuit.add_gate(Gate::Tdg, &[c]);
+    circuit.add_gate(Gate::Cx, &[a, c]);
+    circuit.add_gate(Gate::T, &[c]);
+    circuit.add_gate(Gate::Cx, &[b, c]);
+    circuit.add_gate(Gate::Tdg, &[c]);
+    circuit.add_gate(Gate::Cx, &[a, c]);
+    circuit.add_gate(Gate::T, &[b]);
+    circuit.add_gate(Gate::T, &[c]);
+    circuit.add_gate(Gate::H, &[c]);
+    circuit.add_gate(Gate::Cx, &[a, b]);
+    circuit.add_gate(Gate::T, &[a]);
+    circuit.add_gate(Gate::Tdg, &[b]);
+    circuit.add_gate(Gate::Cx, &[a, b]);
+}
+
+fn toffoli_v_ladder(n: usize) -> Circuit {
+    let stages = (n - 2) / 2;
+    let mut c = Circuit::new(n, n);
+    for q in 0..n - 1 {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for i in 0..stages {
+        add_ccx_ct(&mut c, 2 * i, 2 * i + 1, 2 * i + 2);
+    }
+    c.add_gate(Gate::Cx, &[2 * stages, 2 * stages + 1]);
+    for i in (0..stages).rev() {
+        add_ccx_ct(&mut c, 2 * i, 2 * i + 1, 2 * i + 2);
+    }
+    c.measure_all();
+    c
+}
+
+fn cuccaro_adder_ct(bits: usize) -> Circuit {
+    let n = 2 * bits + 2;
+    let mut c = Circuit::new(n, n);
+    for i in 0..bits {
+        c.add_gate(Gate::H, &[1 + 2 * i]);
+        c.add_gate(Gate::H, &[2 + 2 * i]);
+    }
+    let maj = |c: &mut Circuit, x: usize, y: usize, z: usize| {
+        c.add_gate(Gate::Cx, &[z, y]);
+        c.add_gate(Gate::Cx, &[z, x]);
+        add_ccx_ct(c, x, y, z);
+    };
+    let uma = |c: &mut Circuit, x: usize, y: usize, z: usize| {
+        add_ccx_ct(c, x, y, z);
+        c.add_gate(Gate::Cx, &[z, x]);
+        c.add_gate(Gate::Cx, &[x, y]);
+    };
+    maj(&mut c, 0, 1, 2);
+    for i in 1..bits {
+        maj(&mut c, 2 * i, 2 * i + 1, 2 * i + 2);
+    }
+    c.add_gate(Gate::Cx, &[2 * bits, 2 * bits + 1]);
+    for i in (1..bits).rev() {
+        uma(&mut c, 2 * i, 2 * i + 1, 2 * i + 2);
+    }
+    uma(&mut c, 0, 1, 2);
+    c.measure_all();
+    c
+}
+
+fn qft_like_ct_circuit(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, n);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for i in 0..n {
+        c.add_gate(Gate::H, &[i]);
+        for j in (i + 1)..(i + 7).min(n) {
+            if (j - i) % 2 == 1 {
+                c.add_gate(Gate::T, &[i]);
+                c.add_gate(Gate::T, &[j]);
+                c.add_gate(Gate::Cx, &[i, j]);
+                c.add_gate(Gate::Tdg, &[j]);
+                c.add_gate(Gate::Cx, &[i, j]);
+            } else {
+                c.add_gate(Gate::Tdg, &[i]);
+                c.add_gate(Gate::Tdg, &[j]);
+                c.add_gate(Gate::Cx, &[i, j]);
+                c.add_gate(Gate::T, &[j]);
+                c.add_gate(Gate::Cx, &[i, j]);
+            }
+        }
+    }
+    c.measure_all();
+    c
+}
+
+fn color_code_t_circuit(distance: usize, rounds: usize) -> Circuit {
+    let bound = (9 * distance as i64 + 1) / 2;
+    let span = 3 * distance as i64;
+    let mut vertices = Vec::new();
+    for a in -span..=span {
+        for b in -span..=span {
+            let up = (
+                (3 * a + 1, 3 * b + 1),
+                [((a, b), 0), ((a + 1, b), 2), ((a, b + 1), 4)],
+            );
+            let down = (
+                (3 * a + 2, 3 * b + 2),
+                [((a + 1, b), 1), ((a + 1, b + 1), 3), ((a, b + 1), 5)],
+            );
+            for (sum, corners) in [up, down] {
+                let (sa, sb) = sum;
+                if sa >= sb && sa + 2 * sb >= 1 && 2 * sa + sb <= bound {
+                    vertices.push((sum, corners));
+                }
+            }
+        }
+    }
+    vertices.sort_by_key(|&((sa, sb), _)| (sb, sa));
+    let mut faces: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (qubit, (_, corners)) in vertices.iter().enumerate() {
+        for &(centre, _) in corners {
+            faces.entry(centre).or_default().push(qubit);
+        }
+    }
+    let mut faces: Vec<((i64, i64), Vec<usize>)> =
+        faces.into_iter().filter(|(_, qs)| qs.len() >= 4).collect();
+    faces.sort_by_key(|&((a, b), _)| (b, a));
+    let num_data = vertices.len();
+    let num_faces = faces.len();
+    let n = num_data + 2 * num_faces;
+    let mut c = Circuit::new(n, n);
+    for q in 0..num_data {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for _ in 0..rounds {
+        for (f, (_, data)) in faces.iter().enumerate() {
+            let x_anc = num_data + f;
+            c.add_gate(Gate::H, &[x_anc]);
+            for &d in data {
+                c.add_gate(Gate::Cx, &[x_anc, d]);
+            }
+            c.add_gate(Gate::H, &[x_anc]);
+        }
+        for (f, (_, data)) in faces.iter().enumerate() {
+            let z_anc = num_data + num_faces + f;
+            for &d in data {
+                c.add_gate(Gate::Cx, &[d, z_anc]);
+            }
+        }
+        for q in 0..num_data {
+            c.add_gate(Gate::T, &[q]);
+        }
+    }
+    c.measure_all();
+    c
+}
+
+fn bench_pauli_folding(c: &mut Criterion) {
+    let mut group = c.benchmark_group("clifford_t/pauli_folding");
+    configure_group(&mut group);
+
+    let rows: [(&str, Circuit); 5] = [
+        ("toffoli_ladder_16q", toffoli_v_ladder(16)),
+        ("cuccaro_adder_7b_16q", cuccaro_adder_ct(7)),
+        ("qft_like_ct_16q", qft_like_ct_circuit(16)),
+        ("ic_d3_t_13q", color_code_t_circuit(3, 5)),
+        ("ic_d5_t_37q", color_code_t_circuit(5, 5)),
+    ];
+    for (name, circuit) in rows {
+        bench_shots(
+            &mut group,
+            BenchmarkId::new("shots", name),
+            BackendKind::StabilizerRank,
+            &circuit,
+            1024,
+            SEED,
+        );
+    }
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_pauli_path_noisy_expectation(c);
     bench_clifford_t(c);
@@ -644,6 +824,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_auto_clifford_t_expectation(c);
     bench_auto_clifford_t_price(c);
     bench_fastnorm(c);
+    bench_pauli_folding(c);
     bench_spp(c);
     bench_coalesce_baseline(c);
 }

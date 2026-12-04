@@ -2,13 +2,16 @@
 //! tableau over a dense register that holds only the qubits the T rotations reach.
 
 use num_complex::Complex64;
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::backend::simd::norm_sqr_to_slice;
-use crate::circuit::{Circuit, Instruction};
-use crate::error::{PrismError, Result};
+use crate::circuit::Circuit;
+#[cfg(feature = "bench-internal")]
+use crate::circuit::Instruction;
+use crate::error::Result;
 use crate::gates::Gate;
 use crate::qec::camps_prefix::{SignedCliffordPrefix, SignedPauli};
+use crate::sim::pauli_folding::{FoldedCliffordFrame, PauliGadget};
 
 /// Widest register [`TerminalSampler::compile_every_qubit`] builds. Up to this width the
 /// split register holds every part whole.
@@ -85,9 +88,15 @@ pub(super) fn bit(words: &[u64], q: usize) -> bool {
 }
 
 impl CliffordRegister {
+    #[cfg(test)]
     fn new(num_qubits: usize) -> Self {
+        Self::from_prefix(SignedCliffordPrefix::identity(num_qubits))
+    }
+
+    fn from_prefix(prefix: SignedCliffordPrefix) -> Self {
+        let num_qubits = prefix.num_qubits();
         Self {
-            prefix: SignedCliffordPrefix::identity(num_qubits),
+            prefix,
             slot: vec![None; num_qubits],
             width: 0,
             amps: vec![Complex64::new(1.0, 0.0)],
@@ -95,44 +104,39 @@ impl CliffordRegister {
         }
     }
 
-    /// Return `P = C† Z_q C` with its support inside the register. When `P` flips a
-    /// qubit still in `|0>`, CX gates controlled on that qubit, which leave the state
-    /// alone, clear the flips from every other such qubit and fold into `C`, and the
-    /// qubit joins the register. Returns `None` past `max_width`.
-    fn admit_z(&mut self, q: usize, max_width: usize) -> Option<SignedPauli> {
-        let p = self.prefix.conjugate_z(q);
-        let Some(anchor) = (0..self.slot.len()).find(|&j| self.slot[j].is_none() && bit(&p.x, j))
-        else {
-            return Some(p);
+    /// Admit `gadgets[0]` into the register. When its Pauli flips a qubit still in `|0>`,
+    /// CX gates controlled on that anchor clear the flips from every other `|0>` qubit
+    /// and right-conjugate both `prefix` and `gadgets`, and the anchor joins the
+    /// register. Returns `None` past `max_width`, `Some(None)` when `gadgets[0]` already
+    /// lies inside the register, or `Some(Some(anchor))` when `anchor` was just admitted.
+    fn admit_gadget(
+        &mut self,
+        gadgets: &mut [PauliGadget],
+        max_width: usize,
+    ) -> Option<Option<usize>> {
+        let anchor = {
+            let p = &gadgets[0].pauli;
+            (0..self.slot.len()).find(|&j| self.slot[j].is_none() && bit(&p.x, j))
+        };
+        let Some(anchor) = anchor else {
+            return Some(None);
         };
         if self.width == max_width {
             return None;
         }
         for i in 0..self.slot.len() {
-            if i != anchor && self.slot[i].is_none() && bit(&p.x, i) {
+            if i != anchor && self.slot[i].is_none() && bit(&gadgets[0].pauli.x, i) {
                 self.prefix
                     .fold_right_state_gate(&Gate::Cx, &[anchor, i])
                     .expect("CX folds into the prefix");
+                for g in gadgets.iter_mut() {
+                    g.pauli.fold_right_cx(anchor, i);
+                }
             }
         }
         self.slot[anchor] = Some(self.width);
         self.width += 1;
-        Some(self.prefix.conjugate_z(q))
-    }
-
-    /// Apply `exp(-i θ Z_q)` after the Clifford: `exp(-i θ P)` on `|0> ⊗ φ` for
-    /// `P = C† Z_q C`. Returns `false` past `max_width`.
-    fn rotate_z(&mut self, q: usize, theta: f64, max_width: usize) -> bool {
-        let Some(p) = self.admit_z(q, max_width) else {
-            return false;
-        };
-        let len = self.amps.len();
-        if len < 1 << self.width {
-            self.amps.resize(2 * len, Complex64::new(0.0, 0.0));
-        }
-        let reg = self.restrict(&p);
-        apply_rotation(&mut self.amps, reg, theta);
-        true
+        Some(Some(anchor))
     }
 
     /// Zero all but the `budget` largest amplitudes, keeping every amplitude strictly
@@ -504,48 +508,27 @@ fn build_register(
     mut prune: Option<&mut Pruning>,
     measures: &mut Vec<(usize, usize)>,
 ) -> Result<Option<CliffordRegister>> {
-    let mut state = CliffordRegister::new(circuit.num_qubits);
-    for inst in &circuit.instructions {
-        match inst {
-            Instruction::Gate { gate, targets } => match gate {
-                Gate::T | Gate::Tdg => {
-                    let admitted = if !dense {
-                        state.admit_z(targets[0], max_width).is_some()
-                    } else if matches!(gate, Gate::T) {
-                        state.rotate_z(targets[0], FRAC_PI_8, max_width)
-                    } else {
-                        state.rotate_z(targets[0], -FRAC_PI_8, max_width)
-                    };
-                    if !admitted {
-                        return Ok(None);
-                    }
-                    if let Some(prune) = prune.as_deref_mut() {
-                        state.cut(prune);
-                    }
-                    let sweep = 1u64.checked_shl(state.width as u32).unwrap_or(u64::MAX);
-                    state.rotation_work = state.rotation_work.saturating_add(sweep);
-                }
-                _ => state.prefix.apply_state_gate(gate, targets).map_err(|_| {
-                    PrismError::BackendUnsupported {
-                        backend: "stabilizer_rank".into(),
-                        operation: format!("gate `{}` in the Clifford register", gate.name()),
-                    }
-                })?,
-            },
-            Instruction::Measure {
-                qubit,
-                classical_bit,
-            } => measures.push((*qubit, *classical_bit)),
-            Instruction::Barrier { .. } => {}
-            _ => {
-                return Err(PrismError::IncompatibleBackend {
-                    backend: "stabilizer_rank".into(),
-                    reason: "the Clifford register samples terminal measurements of a unitary \
-                         circuit"
-                        .into(),
-                });
+    let mut folded = FoldedCliffordFrame::fold_clifford_t(circuit)?;
+    measures.extend(folded.measures);
+    let mut state = CliffordRegister::from_prefix(folded.prefix);
+    for m in 0..folded.gadgets.len() {
+        let slice = &mut folded.gadgets[m..];
+        if state.admit_gadget(slice, max_width).is_none() {
+            return Ok(None);
+        }
+        if dense {
+            let len = state.amps.len();
+            if len < 1 << state.width {
+                state.amps.resize(2 * len, Complex64::new(0.0, 0.0));
+            }
+            let reg = state.restrict(&slice[0].pauli);
+            apply_rotation(&mut state.amps, reg, slice[0].half_angle());
+            if let Some(prune) = prune.as_deref_mut() {
+                state.cut(prune);
             }
         }
+        let sweep = 1u64.checked_shl(state.width as u32).unwrap_or(u64::MAX);
+        state.rotation_work = state.rotation_work.saturating_add(sweep);
     }
     Ok(Some(state))
 }
@@ -559,31 +542,42 @@ pub(super) fn register_price(circuit: &Circuit, max_width: usize) -> Result<Opti
     )
 }
 
-/// Fold the controlled register part of `p = A_anchor ⊗ R`, `A` an `X` or `Y` on `anchor`,
-/// into `prefix`. Controlled on a qubit in `|0>` it leaves the state alone, and it leaves
-/// the rotation about `p` acting on the anchor and on `Z` letters of qubits held in `|0>`,
-/// which act on the state as `+1`. Those letters stay unfolded: the choice sets the letters
-/// of later anchors, so seeded shots depend on it.
+/// Fold the controlled register part of `gadgets[0] = A_anchor ⊗ R`, `A` an `X` or `Y` on
+/// `anchor`, into `prefix` and `gadgets`. Controlled on a qubit in `|0>` it leaves the
+/// state alone, and it leaves the rotation about `gadgets[0]` acting on the anchor and on
+/// `Z` letters of qubits held in `|0>`, which act on the state as `+1`. Those letters
+/// stay unfolded: the choice sets the letters of later anchors, so seeded shots depend on
+/// it.
 fn fold_anchor_rest(
     prefix: &mut SignedCliffordPrefix,
+    gadgets: &mut [PauliGadget],
     slot: &[Option<usize>],
     anchor: usize,
-    p: &SignedPauli,
 ) {
-    let mut fold = |gate: Gate, targets: &[usize]| {
+    fn fold(
+        prefix: &mut SignedCliffordPrefix,
+        gadgets: &mut [PauliGadget],
+        gate: Gate,
+        targets: &[usize],
+    ) {
         prefix
             .fold_right_state_gate(&gate, targets)
             .expect("Clifford folds into the prefix");
-    };
+        for g in gadgets.iter_mut() {
+            g.pauli
+                .fold_right_state_gate(&gate, targets)
+                .expect("Clifford folds into the gadget");
+        }
+    }
     for j in (0..slot.len()).filter(|&j| j != anchor && slot[j].is_some()) {
-        match (bit(&p.x, j), bit(&p.z, j)) {
+        match (bit(&gadgets[0].pauli.x, j), bit(&gadgets[0].pauli.z, j)) {
             (false, false) => {}
-            (true, false) => fold(Gate::Cx, &[anchor, j]),
-            (false, true) => fold(Gate::Cz, &[anchor, j]),
+            (true, false) => fold(prefix, gadgets, Gate::Cx, &[anchor, j]),
+            (false, true) => fold(prefix, gadgets, Gate::Cz, &[anchor, j]),
             (true, true) => {
-                fold(Gate::S, &[j]);
-                fold(Gate::Cx, &[anchor, j]);
-                fold(Gate::Sdg, &[j]);
+                fold(prefix, gadgets, Gate::S, &[j]);
+                fold(prefix, gadgets, Gate::Cx, &[anchor, j]);
+                fold(prefix, gadgets, Gate::Sdg, &[j]);
             }
         }
     }

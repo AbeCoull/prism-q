@@ -1,5 +1,6 @@
 use super::*;
 use crate::Limits;
+use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 use crate::sim::route::{MIN_AUTO_REGISTER_EXPECTATION_QUBITS, decide_register_subset};
 use crate::sim::{BackendKind, Query, ResolvedBackend, RouteRule, simulate};
@@ -336,8 +337,11 @@ fn past_the_cap_the_register_takes_every_exact_plan() {
     for q in 0..n - 1 {
         tangled.add_gate(Gate::Cx, &[q, q + 1]);
     }
+    tangled.add_gate(Gate::T, &[n - 1]);
     for i in 0..MAX_PROPAGATED_EXCESS + 1 {
         let q = (7 * i + 3) % n;
+        tangled.add_gate(Gate::S, &[q]);
+        tangled.add_gate(Gate::H, &[q]);
         tangled.add_gate(Gate::T, &[q]);
         tangled.add_gate(Gate::Cx, &[q, (q + 11) % n]);
     }

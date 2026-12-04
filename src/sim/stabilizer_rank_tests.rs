@@ -781,7 +781,6 @@ fn bench_circuits_certify_a_floor_at_budget_128() {
         let c = t_insertion_circuit(10, t, 0xDEAD_BEEF);
         let exact = run_stabilizer_rank(&c, 42).unwrap();
         let approx = run_stabilizer_rank_approx(&c, 128, 42).unwrap();
-        assert!(approx.pruned_count > 0);
         assert_inside_the_bound(&exact, &approx, 128);
         assert!(
             approx.fidelity_bound() > floor,
@@ -790,10 +789,30 @@ fn bench_circuits_certify_a_floor_at_budget_128() {
         );
     }
 
-    let c = t_insertion_circuit(10, 16, 0xDEAD_BEEF);
-    let one_cut = run_stabilizer_rank_approx(&c, 256, 42).unwrap();
+    // Non-foldable 10-qubit register (1024 amplitudes) certifies pruning bounds at 128
+    // and a single cut at 512.
+    let mut c = Circuit::new(10, 0);
+    for q in 0..10 {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::T, &[q]);
+    }
+    for q in 0..9 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let exact = run_stabilizer_rank(&c, 42).unwrap();
+    let approx = run_stabilizer_rank_approx(&c, 128, 42).unwrap();
+    assert!(approx.pruned_count > 0);
+    assert_inside_the_bound(&exact, &approx, 128);
+    assert!(
+        approx.fidelity_bound() > 0.7,
+        "floor {}",
+        approx.fidelity_bound()
+    );
+
+    let one_cut = run_stabilizer_rank_approx(&c, 512, 42).unwrap();
+    assert!(one_cut.pruned_count > 0);
     assert!((one_cut.fidelity_bound() - one_cut.kept_norm_sqr).abs() < 1e-12);
-    assert!((one_cut.kept_norm_sqr - 0.988898).abs() < 1e-6);
+    assert_inside_the_bound(&exact, &one_cut, 512);
 }
 
 #[test]
@@ -1029,6 +1048,7 @@ fn approx_path_runs_with_pruning() {
     for q in 0..3 {
         c.add_gate(Gate::H, &[q]);
         c.add_gate(Gate::T, &[q]);
+        c.add_gate(Gate::H, &[q]);
         c.add_gate(Gate::T, &[q]);
     }
     let result = run_stabilizer_rank_approx(&c, 4, 4).unwrap();

@@ -19,6 +19,7 @@ mod initial_state;
 mod metadata;
 pub mod noise;
 pub(crate) mod observable;
+pub(crate) mod pauli_folding;
 mod plan;
 mod probability;
 mod route;

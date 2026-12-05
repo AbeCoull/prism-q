@@ -237,6 +237,22 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::support
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::supports_two_qubit_kraus(&self) -> bool
 pub mod prism_q::backend::mpo
+pub struct prism_q::backend::mpo::DaoeAutocorrelatorReport
+pub prism_q::backend::mpo::DaoeAutocorrelatorReport::echo_warning: bool
+pub prism_q::backend::mpo::DaoeAutocorrelatorReport::final_relative_diff: core::option::Option<f64>
+pub prism_q::backend::mpo::DaoeAutocorrelatorReport::max_bond_dim_reached: usize
+pub prism_q::backend::mpo::DaoeAutocorrelatorReport::reference_values: core::option::Option<alloc::vec::Vec<f64>>
+pub prism_q::backend::mpo::DaoeAutocorrelatorReport::values: alloc::vec::Vec<f64>
+pub struct prism_q::backend::mpo::DaoeOptions
+pub prism_q::backend::mpo::DaoeOptions::check_convergence: bool
+pub prism_q::backend::mpo::DaoeOptions::convergence_warn_threshold: f64
+pub prism_q::backend::mpo::DaoeOptions::damping_stride: usize
+pub prism_q::backend::mpo::DaoeOptions::gamma: f64
+pub prism_q::backend::mpo::DaoeOptions::l_star: usize
+pub prism_q::backend::mpo::DaoeOptions::max_bond_dim: usize
+pub prism_q::backend::mpo::DaoeOptions::svd_epsilon: f64
+impl core::default::Default for prism_q::DaoeOptions
+pub fn prism_q::DaoeOptions::default() -> Self
 pub struct prism_q::backend::mpo::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
@@ -248,6 +264,8 @@ pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::sim::unified_pauli::PauliTerm], &[prism_q::sim::unified_pauli::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
 impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
 impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
@@ -4179,6 +4197,22 @@ pub fn prism_q::sim::cubic_phase::CubicPhaseState::project_z(&mut self, usize, b
 pub fn prism_q::sim::cubic_phase::CubicPhaseState::rank(&self) -> usize
 pub fn prism_q::sim::cubic_phase::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::sim::cubic_phase::CubicPhaseState::zero_state(usize, prism_q::sim::cubic_phase::CubicPhaseOptions) -> Self
+pub struct prism_q::DaoeAutocorrelatorReport
+pub prism_q::DaoeAutocorrelatorReport::echo_warning: bool
+pub prism_q::DaoeAutocorrelatorReport::final_relative_diff: core::option::Option<f64>
+pub prism_q::DaoeAutocorrelatorReport::max_bond_dim_reached: usize
+pub prism_q::DaoeAutocorrelatorReport::reference_values: core::option::Option<alloc::vec::Vec<f64>>
+pub prism_q::DaoeAutocorrelatorReport::values: alloc::vec::Vec<f64>
+pub struct prism_q::DaoeOptions
+pub prism_q::DaoeOptions::check_convergence: bool
+pub prism_q::DaoeOptions::convergence_warn_threshold: f64
+pub prism_q::DaoeOptions::damping_stride: usize
+pub prism_q::DaoeOptions::gamma: f64
+pub prism_q::DaoeOptions::l_star: usize
+pub prism_q::DaoeOptions::max_bond_dim: usize
+pub prism_q::DaoeOptions::svd_epsilon: f64
+impl core::default::Default for prism_q::DaoeOptions
+pub fn prism_q::DaoeOptions::default() -> Self
 pub struct prism_q::DensityMatrixBackend
 impl prism_q::backend::density_matrix::DensityMatrixBackend
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]])
@@ -4601,6 +4635,8 @@ pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::sim::unified_pauli::PauliTerm], &[prism_q::sim::unified_pauli::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
 impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
 impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend

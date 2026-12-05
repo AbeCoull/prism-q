@@ -7,6 +7,7 @@ mod branching;
 pub mod calibration;
 mod clifford_register;
 pub mod compiled;
+pub mod cubic_phase;
 mod decomposed;
 mod diagnostic;
 mod dispatch;

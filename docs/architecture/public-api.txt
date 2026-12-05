@@ -3063,6 +3063,46 @@ pub prism_q::sim::noise::ReadoutError::p10: f64
 pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub mod prism_q::sim::spectral_dm
+pub struct prism_q::sim::spectral_dm::SpectralDmGradient
+pub prism_q::sim::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::sim::spectral_dm::SpectralDmGradient::report: prism_q::sim::spectral_dm::SpectralDmReport
+pub prism_q::sim::spectral_dm::SpectralDmGradient::value: f64
+pub struct prism_q::sim::spectral_dm::SpectralDmOptions
+pub prism_q::sim::spectral_dm::SpectralDmOptions::eigen_cutoff: f64
+pub prism_q::sim::spectral_dm::SpectralDmOptions::fuse_unitary_runs: bool
+pub prism_q::sim::spectral_dm::SpectralDmOptions::max_rank: usize
+impl core::default::Default for prism_q::sim::spectral_dm::SpectralDmOptions
+pub fn prism_q::sim::spectral_dm::SpectralDmOptions::default() -> Self
+pub struct prism_q::sim::spectral_dm::SpectralDmReport
+pub prism_q::sim::spectral_dm::SpectralDmReport::compression_steps: usize
+pub prism_q::sim::spectral_dm::SpectralDmReport::discarded_trace: f64
+pub prism_q::sim::spectral_dm::SpectralDmReport::max_rank_seen: usize
+pub prism_q::sim::spectral_dm::SpectralDmReport::purity: f64
+pub prism_q::sim::spectral_dm::SpectralDmReport::rank: usize
+pub prism_q::sim::spectral_dm::SpectralDmReport::trace: f64
+pub struct prism_q::sim::spectral_dm::SpectralDmState
+impl prism_q::sim::spectral_dm::SpectralDmState
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::sim::noise::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
+pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
+pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
+pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
+pub fn prism_q::sim::spectral_dm::SpectralDmState::report(&self) -> prism_q::sim::spectral_dm::SpectralDmReport
+pub fn prism_q::sim::spectral_dm::SpectralDmState::trace(&self) -> f64
+pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
 pub mod prism_q::sim::stabilizer_rank
 pub struct prism_q::sim::stabilizer_rank::StabRankResult
 pub prism_q::sim::stabilizer_rank::StabRankResult::discarded_weight: f64
@@ -5447,6 +5487,44 @@ pub prism_q::SpdResult::expectations: alloc::vec::Vec<f64>
 pub prism_q::SpdResult::max_terms: usize
 pub prism_q::SpdResult::t_count: usize
 pub prism_q::SpdResult::total_discarded: f64
+pub struct prism_q::SpectralDmGradient
+pub prism_q::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::SpectralDmGradient::report: prism_q::sim::spectral_dm::SpectralDmReport
+pub prism_q::SpectralDmGradient::value: f64
+pub struct prism_q::SpectralDmOptions
+pub prism_q::SpectralDmOptions::eigen_cutoff: f64
+pub prism_q::SpectralDmOptions::fuse_unitary_runs: bool
+pub prism_q::SpectralDmOptions::max_rank: usize
+impl core::default::Default for prism_q::sim::spectral_dm::SpectralDmOptions
+pub fn prism_q::sim::spectral_dm::SpectralDmOptions::default() -> Self
+pub struct prism_q::SpectralDmReport
+pub prism_q::SpectralDmReport::compression_steps: usize
+pub prism_q::SpectralDmReport::discarded_trace: f64
+pub prism_q::SpectralDmReport::max_rank_seen: usize
+pub prism_q::SpectralDmReport::purity: f64
+pub prism_q::SpectralDmReport::rank: usize
+pub prism_q::SpectralDmReport::trace: f64
+pub struct prism_q::SpectralDmState
+impl prism_q::sim::spectral_dm::SpectralDmState
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::sim::noise::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
+pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
+pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
+pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
+pub fn prism_q::sim::spectral_dm::SpectralDmState::report(&self) -> prism_q::sim::spectral_dm::SpectralDmReport
+pub fn prism_q::sim::spectral_dm::SpectralDmState::trace(&self) -> f64
 pub struct prism_q::SplittingEstimate
 pub prism_q::SplittingEstimate::levels: alloc::vec::Vec<prism_q::SplittingLevel>
 pub prism_q::SplittingEstimate::log10_error_rate: f64
@@ -5849,6 +5927,7 @@ pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::sim::u
 pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
+pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
 pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>

@@ -143,6 +143,10 @@ pub use sim::noise::{
     NoisyCompiledSampler, ReadoutError, compile_noisy, density_matrix_expectation_values,
     run_shots_noisy,
 };
+pub use sim::spectral_dm::{
+    SpectralDmGradient, SpectralDmOptions, SpectralDmReport, SpectralDmState,
+    run_spectral_dm_gradient,
+};
 #[cfg(feature = "bench-internal")]
 pub use sim::stabilizer_rank::{
     CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,

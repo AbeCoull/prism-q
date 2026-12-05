@@ -119,6 +119,7 @@ exclude = [
 "run_shots_compiled" = "Simulation.shots"
 "run_shots_compiled_with_gpu" = { rust_only = "Python selects BackendKind.stabilizer_gpu(context) for device shots" }
 "run_shots_noisy" = "Simulation.shots"
+"run_spectral_dm_gradient" = { rust_only = "low-rank spectral density-matrix adjoint gradient engine" }
 "run_spd" = "BackendKind.deterministic_pauli"
 "run_spd_observable" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli()" }
 "run_spd_observable_budgeted" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli_budget()" }

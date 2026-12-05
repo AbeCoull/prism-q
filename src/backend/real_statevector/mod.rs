@@ -1,0 +1,1167 @@
+//! Real IEEE-754 `f64` statevector simulation backend.
+//!
+//! Stores a contiguous `Vec<f64>` of length `2^n` (8 bytes per amplitude) for circuits
+//! whose gate matrices are strictly real (`H`, `X`, `Z`, `Ry`, `Cx`, `Cz`, `Swap`, odd Y
+//! Pauli rotations, and real fused, controlled, or dense unitaries).
+//!
+//! # Memory layout
+//!
+//! State is a contiguous `Vec<f64>` of length `2^n`, indexed with qubit 0 as the least
+//! significant bit. Footprint is half that of [`StatevectorBackend`],
+//! fitting one additional qubit in host RAM and packing 2^15 amplitudes into a 256 KiB
+//! L2 tile.
+//!
+//! # Gate support
+//!
+//! Supports all real gates natively, including `Fused`, `Fused2q`, `MultiFused`,
+//! `Multi2q`, `Cu`, `Mcu`, `Unitary`, `BatchPhase`, `DiagonalBatch`, and odd `Y`
+//! `PauliRot`. Gates with nonzero imaginary matrix entries return `BackendUnsupported`.
+//! Use [`circuit_is_real`] before running, or [`RealStatevectorBackend::promote_to_complex`]
+//! to hand off to [`StatevectorBackend`].
+//!
+//! # When to prefer this backend
+//!
+//! - Real amplitude variational ansatze (`RealAmplitudes`, `Ry + Cx`), Grover search,
+//!   and time reversal symmetric quantum chemistry circuits at 20 qubits and up.
+//! - Workloads near the memory limit that benefit from half the amplitude footprint.
+//!
+//! # When NOT to use this backend
+//!
+//! - Circuits containing complex gates (`S`, `T`, `Rx`, `Rz`, `Rzz`, `P`, `QftBlock`,
+//!   or general complex unitaries).
+
+mod kernels;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
+use std::f64::consts::FRAC_1_SQRT_2;
+
+use num_complex::Complex64;
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
+#[cfg(feature = "parallel")]
+use crate::backend::kernel_parallel_qubits;
+use crate::backend::statevector::StatevectorBackend;
+use crate::backend::{
+    Backend, NORM_CLAMP_MIN, check_state_allocation, dense_statevector_len, overlap,
+    reserve_dense_output, statevector_probability_len,
+};
+use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_profile};
+use crate::circuit::{Circuit, Instruction};
+use crate::error::{PrismError, Result};
+use crate::gates::{
+    BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Gate, McuData, Multi2qData,
+    MultiFusedData, MultiPauliRotData, PauliRotData,
+};
+use crate::limits::{LimitKnob, ResolvedLimits};
+use crate::sim::observable::pauli_masks;
+use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+
+/// Tolerance below which imaginary matrix entries are treated as real.
+const REAL_EPS: f64 = 1e-13;
+
+#[inline]
+fn c_to_real(z: Complex64) -> Option<f64> {
+    (z.im.abs() <= REAL_EPS).then_some(z.re)
+}
+
+fn mat2_to_real(m: &[[Complex64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+    Some([
+        [c_to_real(m[0][0])?, c_to_real(m[0][1])?],
+        [c_to_real(m[1][0])?, c_to_real(m[1][1])?],
+    ])
+}
+
+fn mat4_to_real(m: &[[Complex64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+    let mut out = [[0.0f64; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[r][c] = c_to_real(m[r][c])?;
+        }
+    }
+    Some(out)
+}
+
+/// Return true if `gate` has a real matrix in the computational basis (up to `1e-13`).
+pub fn gate_is_real(gate: &Gate) -> bool {
+    match gate {
+        Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Ry(_) | Gate::Cx | Gate::Cz | Gate::Swap => {
+            true
+        }
+        Gate::Y | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg | Gate::SX | Gate::SXdg => false,
+        Gate::Rx(theta) | Gate::Rz(theta) | Gate::Rzz(theta) => {
+            (theta / 2.0).sin().abs() <= REAL_EPS
+        }
+        Gate::P(theta) => theta.sin().abs() <= REAL_EPS,
+        Gate::QftBlock { .. } => false,
+        Gate::Cu(m) => mat2_to_real(m).is_some(),
+        Gate::Mcu(data) => mat2_to_real(&data.mat).is_some(),
+        Gate::Fused(m) => mat2_to_real(m).is_some(),
+        Gate::Fused2q(m) => mat4_to_real(m).is_some(),
+        Gate::MultiFused(data) => data.gates.iter().all(|(_, m)| mat2_to_real(m).is_some()),
+        Gate::Multi2q(data) => data
+            .gates()
+            .iter()
+            .all(|(_, _, m)| mat4_to_real(m).is_some()),
+        Gate::Unitary(data) => data.matrix().iter().all(|&z| z.im.abs() <= REAL_EPS),
+        Gate::BatchPhase(data) => data
+            .phases
+            .iter()
+            .all(|&(_, phase)| phase.im.abs() <= REAL_EPS),
+        Gate::BatchRzz(data) => data
+            .edges
+            .iter()
+            .all(|&(_, _, theta)| (theta / 2.0).sin().abs() <= REAL_EPS),
+        Gate::DiagonalBatch(data) => data.entries.iter().all(|e| match e {
+            DiagEntry::Phase1q { d0, d1, .. } => d0.im.abs() <= REAL_EPS && d1.im.abs() <= REAL_EPS,
+            DiagEntry::Phase2q { phase, .. } => phase.im.abs() <= REAL_EPS,
+            DiagEntry::Parity2q { same, diff, .. } => {
+                same.im.abs() <= REAL_EPS && diff.im.abs() <= REAL_EPS
+            }
+        }),
+        Gate::PauliRot(data) => {
+            count_y_axes(&data.axes) % 2 == 1 || (data.theta / 2.0).sin().abs() <= REAL_EPS
+        }
+        Gate::MultiPauliRot(data) => data.rotations.iter().all(|&(xm, zm, theta)| {
+            (xm & zm).count_ones() % 2 == 1 || (theta / 2.0).sin().abs() <= REAL_EPS
+        }),
+    }
+}
+
+/// Return true if every gate in `circuit` (including inside conditionals and regions) is
+/// strictly real in the computational basis.
+pub fn circuit_is_real(circuit: &Circuit) -> bool {
+    instructions_are_real(&circuit.instructions)
+}
+
+fn instructions_are_real(instructions: &[Instruction]) -> bool {
+    instructions.iter().all(|inst| match inst {
+        Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
+            gate_is_real(gate)
+        }
+        Instruction::Region(region) => instructions_are_real(region.body()),
+        Instruction::Measure { .. }
+        | Instruction::Reset { .. }
+        | Instruction::Barrier { .. }
+        | Instruction::Save { .. } => true,
+    })
+}
+
+#[inline]
+fn real_only(z: Complex64) -> Complex64 {
+    Complex64::new(z.re, 0.0)
+}
+
+#[inline]
+fn count_y_axes(axes: &[PauliAxis]) -> usize {
+    axes.iter().filter(|&&a| matches!(a, PauliAxis::Y)).count()
+}
+
+#[inline]
+fn snap_half_angle(theta: f64) -> f64 {
+    if (theta / 2.0).cos() < 0.0 {
+        std::f64::consts::TAU
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn parity_sign(bits: usize) -> f64 {
+    if bits.count_ones() & 1 == 1 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+fn zero_mat<const N: usize>(m: &[[Complex64; N]; N]) -> [[Complex64; N]; N] {
+    let mut out = [[Complex64::new(0.0, 0.0); N]; N];
+    for r in 0..N {
+        for c in 0..N {
+            out[r][c] = real_only(m[r][c]);
+        }
+    }
+    out
+}
+
+fn gate_needs_real_snap(gate: &Gate) -> bool {
+    match gate {
+        Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Ry(_) | Gate::Cx | Gate::Cz | Gate::Swap => {
+            false
+        }
+        Gate::Rx(_) | Gate::Rz(_) | Gate::Rzz(_) | Gate::P(_) => true,
+        Gate::Cu(m) | Gate::Fused(m) => m.iter().flatten().any(|z| z.im != 0.0),
+        Gate::Mcu(data) => data.mat.iter().flatten().any(|z| z.im != 0.0),
+        Gate::Fused2q(m) => m.iter().flatten().any(|z| z.im != 0.0),
+        Gate::MultiFused(data) => data
+            .gates
+            .iter()
+            .any(|(_, m)| m.iter().flatten().any(|z| z.im != 0.0)),
+        Gate::Multi2q(data) => data
+            .gates()
+            .iter()
+            .any(|(_, _, m)| m.iter().flatten().any(|z| z.im != 0.0)),
+        Gate::Unitary(data) => data.matrix().iter().any(|z| z.im != 0.0),
+        Gate::BatchPhase(data) => data.phases.iter().any(|(_, p)| p.im != 0.0),
+        Gate::BatchRzz(data) => !data.edges.is_empty(),
+        Gate::DiagonalBatch(data) => data.entries.iter().any(|e| match e {
+            DiagEntry::Phase1q { d0, d1, .. } => d0.im != 0.0 || d1.im != 0.0,
+            DiagEntry::Phase2q { phase, .. } => phase.im != 0.0,
+            DiagEntry::Parity2q { same, diff, .. } => same.im != 0.0 || diff.im != 0.0,
+        }),
+        Gate::PauliRot(data) => {
+            count_y_axes(&data.axes).is_multiple_of(2) && (data.theta / 2.0).sin() != 0.0
+        }
+        Gate::MultiPauliRot(data) => data.rotations.iter().any(|&(xm, zm, theta)| {
+            (xm & zm).count_ones().is_multiple_of(2) && (theta / 2.0).sin() != 0.0
+        }),
+        Gate::Y
+        | Gate::S
+        | Gate::Sdg
+        | Gate::T
+        | Gate::Tdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::QftBlock { .. } => false,
+    }
+}
+
+fn snap_real_gate(gate: &Gate) -> Gate {
+    match gate {
+        Gate::P(theta) => {
+            if theta.cos() < 0.0 {
+                Gate::Z
+            } else {
+                Gate::Id
+            }
+        }
+        Gate::Rx(theta) | Gate::Rz(theta) => {
+            if (theta / 2.0).cos() < 0.0 {
+                Gate::Fused(Box::new([
+                    [Complex64::new(-1.0, 0.0), Complex64::new(0.0, 0.0)],
+                    [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+                ]))
+            } else {
+                Gate::Id
+            }
+        }
+        Gate::Rzz(theta) => {
+            if (theta / 2.0).cos() < 0.0 {
+                let mut m = [[Complex64::new(0.0, 0.0); 4]; 4];
+                for (i, row) in m.iter_mut().enumerate() {
+                    row[i] = Complex64::new(-1.0, 0.0);
+                }
+                Gate::Fused2q(Box::new(m))
+            } else {
+                Gate::Id
+            }
+        }
+        Gate::Cu(m) => Gate::Cu(Box::new(zero_mat(m))),
+        Gate::Mcu(data) => Gate::Mcu(Box::new(McuData {
+            num_controls: data.num_controls,
+            mat: zero_mat(&data.mat),
+        })),
+        Gate::Fused(m) => Gate::Fused(Box::new(zero_mat(m))),
+        Gate::Fused2q(m) => Gate::Fused2q(Box::new(zero_mat(m))),
+        Gate::MultiFused(data) => Gate::MultiFused(Box::new(MultiFusedData {
+            gates: data
+                .gates
+                .iter()
+                .map(|&(q, ref m)| (q, zero_mat(m)))
+                .collect(),
+            all_diagonal: data.all_diagonal,
+        })),
+        Gate::Multi2q(data) => Gate::Multi2q(Box::new(Multi2qData::new(
+            data.gates()
+                .iter()
+                .map(|&(q0, q1, ref m)| (q0, q1, zero_mat(m)))
+                .collect(),
+        ))),
+        Gate::Unitary(data) => {
+            let real_mat: Vec<Complex64> = data.matrix().iter().map(|&z| real_only(z)).collect();
+            Gate::unitary(real_mat, data.num_qubits()).unwrap_or_else(|_| gate.clone())
+        }
+        Gate::BatchPhase(data) => Gate::BatchPhase(Box::new(BatchPhaseData {
+            phases: data
+                .phases
+                .iter()
+                .map(|&(q, p)| (q, real_only(p)))
+                .collect(),
+        })),
+        Gate::BatchRzz(data) => Gate::BatchRzz(Box::new(BatchRzzData {
+            edges: data
+                .edges
+                .iter()
+                .map(|&(q0, q1, theta)| (q0, q1, snap_half_angle(theta)))
+                .collect(),
+        })),
+        Gate::DiagonalBatch(data) => Gate::DiagonalBatch(Box::new(DiagonalBatchData {
+            entries: data
+                .entries
+                .iter()
+                .map(|e| match *e {
+                    DiagEntry::Phase1q { qubit, d0, d1 } => DiagEntry::Phase1q {
+                        qubit,
+                        d0: real_only(d0),
+                        d1: real_only(d1),
+                    },
+                    DiagEntry::Phase2q { q0, q1, phase } => DiagEntry::Phase2q {
+                        q0,
+                        q1,
+                        phase: real_only(phase),
+                    },
+                    DiagEntry::Parity2q { q0, q1, same, diff } => DiagEntry::Parity2q {
+                        q0,
+                        q1,
+                        same: real_only(same),
+                        diff: real_only(diff),
+                    },
+                })
+                .collect(),
+        })),
+        Gate::PauliRot(data) => {
+            if count_y_axes(&data.axes).is_multiple_of(2) {
+                Gate::PauliRot(Box::new(PauliRotData {
+                    axes: data.axes.clone(),
+                    theta: snap_half_angle(data.theta),
+                }))
+            } else {
+                gate.clone()
+            }
+        }
+        Gate::MultiPauliRot(data) => Gate::MultiPauliRot(Box::new(MultiPauliRotData {
+            rotations: data
+                .rotations
+                .iter()
+                .map(|&(xm, zm, theta)| {
+                    if (xm & zm).count_ones().is_multiple_of(2) {
+                        (xm, zm, snap_half_angle(theta))
+                    } else {
+                        (xm, zm, theta)
+                    }
+                })
+                .collect(),
+        })),
+        Gate::Id
+        | Gate::H
+        | Gate::X
+        | Gate::Y
+        | Gate::Z
+        | Gate::S
+        | Gate::Sdg
+        | Gate::T
+        | Gate::Tdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Ry(_)
+        | Gate::Cx
+        | Gate::Cz
+        | Gate::Swap
+        | Gate::QftBlock { .. } => gate.clone(),
+    }
+}
+
+/// Zero out sub-`REAL_EPS` imaginary parts before fusion so chained real gates
+/// cannot drift above `REAL_EPS` during matrix multiplication.
+fn snap_real_circuit(circuit: &Circuit) -> Cow<'_, Circuit> {
+    let needs_snap = circuit.instructions.iter().any(|inst| match inst {
+        Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
+            gate_needs_real_snap(gate)
+        }
+        _ => false,
+    });
+    if !needs_snap {
+        return Cow::Borrowed(circuit);
+    }
+    let mut out = circuit.clone();
+    for inst in &mut out.instructions {
+        match inst {
+            Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. }
+                if gate_needs_real_snap(gate) =>
+            {
+                *gate = snap_real_gate(gate);
+            }
+            _ => {}
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Real `f64` statevector backend.
+pub struct RealStatevectorBackend {
+    num_qubits: usize,
+    amps: Vec<f64>,
+    classical_bits: Vec<bool>,
+    rng: ChaCha8Rng,
+    limits: ResolvedLimits,
+}
+
+impl RealStatevectorBackend {
+    /// Backend under the process default [`Limits`](crate::Limits).
+    pub fn new(seed: u64) -> Self {
+        Self::with_limits(seed, &ResolvedLimits::process_default())
+    }
+
+    pub(crate) fn with_limits(seed: u64, limits: &ResolvedLimits) -> Self {
+        Self {
+            num_qubits: 0,
+            amps: Vec::new(),
+            classical_bits: Vec::new(),
+            rng: ChaCha8Rng::seed_from_u64(seed),
+            limits: *limits,
+        }
+    }
+
+    /// Borrow the underlying real amplitude slice of length `2^n`.
+    pub fn real_state_vector(&self) -> &[f64] {
+        &self.amps
+    }
+
+    /// Execute `circuit` on this backend, fusing unitary gates through the host fusion pass.
+    pub fn run_circuit(&mut self, circuit: &Circuit) -> Result<()> {
+        if !circuit_is_real(circuit) {
+            return Err(PrismError::BackendUnsupported {
+                backend: self.name().into(),
+                operation: "circuit contains complex gates".into(),
+            });
+        }
+        self.init(circuit.num_qubits, circuit.num_classical_bits)?;
+        let snapped = snap_real_circuit(circuit);
+        let fused: Cow<'_, Circuit> =
+            fuse_circuit_for_profile(&snapped, true, circuit.num_qubits, FusionProfile::Host);
+        for inst in &fused.instructions {
+            self.apply(inst)?;
+        }
+        Ok(())
+    }
+
+    /// Promote the current real state into a complex [`StatevectorBackend`] with zero
+    /// precision loss.
+    pub fn promote_to_complex(&self) -> Result<StatevectorBackend> {
+        let len = self.amps.len();
+        let mut complex = Vec::new();
+        reserve_dense_output(&mut complex, len, self.name(), "promote_to_complex")?;
+        complex.resize(len, Complex64::new(0.0, 0.0));
+
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= kernel_parallel_qubits() {
+            use rayon::prelude::*;
+            complex
+                .par_iter_mut()
+                .zip(self.amps.par_iter())
+                .for_each(|(dst, &re)| *dst = Complex64::new(re, 0.0));
+        } else {
+            for (dst, &re) in complex.iter_mut().zip(self.amps.iter()) {
+                *dst = Complex64::new(re, 0.0);
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        for (dst, &re) in complex.iter_mut().zip(self.amps.iter()) {
+            *dst = Complex64::new(re, 0.0);
+        }
+
+        let mut sv = StatevectorBackend::with_limits(0, &self.limits);
+        sv.num_qubits = self.num_qubits;
+        sv.state = complex;
+        sv.classical_bits = self.classical_bits.clone();
+        sv.rng = self.rng.clone();
+        Ok(sv)
+    }
+
+    fn reject_complex(&self, gate_name: &str) -> PrismError {
+        PrismError::BackendUnsupported {
+            backend: self.name().into(),
+            operation: format!(
+                "gate `{gate_name}` has complex matrix entries (real statevector supports real gates only)"
+            ),
+        }
+    }
+
+    #[inline]
+    fn apply_1q_mat(&mut self, target: usize, rm: &[[f64; 2]; 2]) {
+        assert!(
+            target < self.num_qubits,
+            "real_statevector 1q gate target {target} out of bounds for {} qubits",
+            self.num_qubits
+        );
+        #[cfg(feature = "parallel")]
+        let use_low = target <= 1 && self.num_qubits < kernel_parallel_qubits();
+        #[cfg(not(feature = "parallel"))]
+        let use_low = target <= 1;
+        if use_low {
+            kernels::apply_1q_low_avx2(&mut self.amps, target, rm);
+        } else {
+            kernels::apply_1q_real(&mut self.amps, self.num_qubits, target, rm);
+        }
+    }
+
+    fn apply_1q_checked(
+        &mut self,
+        target: usize,
+        m: &[[Complex64; 2]; 2],
+        name: &str,
+    ) -> Result<()> {
+        let rm = mat2_to_real(m).ok_or_else(|| self.reject_complex(name))?;
+        self.apply_1q_mat(target, &rm);
+        Ok(())
+    }
+
+    fn apply_2q_checked(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        m: &[[Complex64; 4]; 4],
+        name: &str,
+    ) -> Result<()> {
+        let rm = mat4_to_real(m).ok_or_else(|| self.reject_complex(name))?;
+        kernels::apply_2q_real(&mut self.amps, self.num_qubits, q0, q1, &rm);
+        Ok(())
+    }
+
+    fn apply_mcu_real(&mut self, targets: &[usize], m: &[[f64; 2]; 2]) {
+        let (&target, controls) = targets.split_last().expect("mcu has target");
+        assert!(
+            target < self.num_qubits,
+            "real_statevector mcu target {target} out of bounds for {} qubits",
+            self.num_qubits
+        );
+        let mut ctrl_mask = 0usize;
+        for &c in controls {
+            assert!(
+                c < self.num_qubits && c != target && (ctrl_mask & (1usize << c)) == 0,
+                "real_statevector mcu control {c} invalid for target {target} and {} qubits",
+                self.num_qubits
+            );
+            ctrl_mask |= 1usize << c;
+        }
+        let t_bit = 1usize << target;
+        let len = self.amps.len();
+        let m00 = m[0][0];
+        let m01 = m[0][1];
+        let m10 = m[1][0];
+        let m11 = m[1][1];
+        for i in 0..len {
+            if (i & ctrl_mask) == ctrl_mask && (i & t_bit) == 0 {
+                let a = self.amps[i];
+                let b = self.amps[i | t_bit];
+                self.amps[i] = m00 * a + m01 * b;
+                self.amps[i | t_bit] = m10 * a + m11 * b;
+            }
+        }
+    }
+
+    fn apply_dense_unitary_real(&mut self, targets: &[usize], mat: &[f64]) {
+        let k = targets.len();
+        let sub_dim = 1usize << k;
+        let len = self.amps.len();
+        let mut target_mask = 0usize;
+        for &q in targets {
+            assert!(
+                q < self.num_qubits && (target_mask & (1usize << q)) == 0,
+                "real_statevector unitary target {q} invalid for {} qubits",
+                self.num_qubits
+            );
+            target_mask |= 1usize << q;
+        }
+        let mut buf = vec![0.0f64; sub_dim];
+        let mut out = vec![0.0f64; sub_dim];
+        let mut idx_map = vec![0usize; sub_dim];
+        for i in 0..len {
+            if (i & target_mask) != 0 {
+                continue;
+            }
+            for s in 0..sub_dim {
+                let mut idx = i;
+                for (bit, &q) in targets.iter().enumerate() {
+                    if ((s >> (k - 1 - bit)) & 1) != 0 {
+                        idx |= 1usize << q;
+                    }
+                }
+                idx_map[s] = idx;
+                buf[s] = self.amps[idx];
+            }
+            for r in 0..sub_dim {
+                let row = &mat[r * sub_dim..(r + 1) * sub_dim];
+                let mut acc = 0.0;
+                for c in 0..sub_dim {
+                    acc += row[c] * buf[c];
+                }
+                out[r] = acc;
+            }
+            for s in 0..sub_dim {
+                self.amps[idx_map[s]] = out[s];
+            }
+        }
+    }
+
+    fn apply_pauli_rot_masks(&mut self, xmask: usize, zmask: usize, angle: f64) -> Result<()> {
+        if !angle.is_finite() {
+            return Err(self.reject_complex("pauli_rot"));
+        }
+        let num_y = (xmask & zmask).count_ones() as usize;
+        let cos = (angle / 2.0).cos();
+        let sin = (angle / 2.0).sin();
+        if num_y.is_multiple_of(2) {
+            if sin.abs() > REAL_EPS {
+                return Err(self.reject_complex("pauli_rot"));
+            }
+            if cos < 0.0 {
+                for a in &mut self.amps {
+                    *a = -*a;
+                }
+            }
+            return Ok(());
+        }
+
+        // Odd number of Y factors: (-i) * i^{num_y} = (-1)^{(num_y - 1)/2} is real.
+        let coeff = if ((num_y - 1) / 2).is_multiple_of(2) {
+            sin
+        } else {
+            -sin
+        };
+        let len = self.amps.len();
+        assert!(
+            xmask < len && zmask < len,
+            "real_statevector pauli_rot masks ({xmask:#x}, {zmask:#x}) out of bounds for len {len}"
+        );
+        for i in 0..len {
+            let j = i ^ xmask;
+            if i < j {
+                let s_ij = parity_sign(j & zmask);
+                let a = self.amps[i];
+                let b = self.amps[j];
+                let k_val = coeff * s_ij;
+                self.amps[i] = cos * a + k_val * b;
+                self.amps[j] = cos * b - k_val * a;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_pauli_rot_real(
+        &mut self,
+        targets: &[usize],
+        axes: &[PauliAxis],
+        angle: f64,
+    ) -> Result<()> {
+        let mut xmask = 0usize;
+        let mut zmask = 0usize;
+        for (&q, &axis) in targets.iter().zip(axes.iter()) {
+            assert!(
+                q < self.num_qubits,
+                "real_statevector pauli_rot target {q} out of bounds for {} qubits",
+                self.num_qubits
+            );
+            let bit = 1usize << q;
+            match axis {
+                PauliAxis::X => xmask |= bit,
+                PauliAxis::Z => zmask |= bit,
+                PauliAxis::Y => {
+                    xmask |= bit;
+                    zmask |= bit;
+                }
+            }
+        }
+        self.apply_pauli_rot_masks(xmask, zmask, angle)
+    }
+
+    fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        match gate {
+            Gate::Id => Ok(()),
+            Gate::H => {
+                let m = [
+                    [FRAC_1_SQRT_2, FRAC_1_SQRT_2],
+                    [FRAC_1_SQRT_2, -FRAC_1_SQRT_2],
+                ];
+                self.apply_1q_mat(targets[0], &m);
+                Ok(())
+            }
+            Gate::X => {
+                kernels::apply_x_real(&mut self.amps, self.num_qubits, targets[0]);
+                Ok(())
+            }
+            Gate::Z => {
+                kernels::apply_z_real(&mut self.amps, self.num_qubits, targets[0]);
+                Ok(())
+            }
+            Gate::Ry(theta) => {
+                let c = (theta / 2.0).cos();
+                let s = (theta / 2.0).sin();
+                let m = [[c, -s], [s, c]];
+                self.apply_1q_mat(targets[0], &m);
+                Ok(())
+            }
+            Gate::Cx => {
+                kernels::apply_cx_real(&mut self.amps, self.num_qubits, targets[0], targets[1]);
+                Ok(())
+            }
+            Gate::Cz => {
+                kernels::apply_cz_real(&mut self.amps, self.num_qubits, targets[0], targets[1]);
+                Ok(())
+            }
+            Gate::Swap => {
+                kernels::apply_swap_real(&mut self.amps, self.num_qubits, targets[0], targets[1]);
+                Ok(())
+            }
+            Gate::Y | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg | Gate::SX | Gate::SXdg => {
+                Err(self.reject_complex(gate.name()))
+            }
+            Gate::Rx(_) | Gate::Rz(_) | Gate::P(_) => {
+                let m = gate.matrix_2x2();
+                self.apply_1q_checked(targets[0], &m, gate.name())
+            }
+            Gate::Rzz(_) => {
+                let m = gate.matrix_4x4();
+                self.apply_2q_checked(targets[0], targets[1], &m, gate.name())
+            }
+            Gate::Cu(m) => {
+                let rm = mat2_to_real(m).ok_or_else(|| self.reject_complex("cu"))?;
+                self.apply_mcu_real(targets, &rm);
+                Ok(())
+            }
+            Gate::Mcu(data) => {
+                let rm = mat2_to_real(&data.mat).ok_or_else(|| self.reject_complex("mcu"))?;
+                self.apply_mcu_real(targets, &rm);
+                Ok(())
+            }
+            Gate::Fused(m) => self.apply_1q_checked(targets[0], m, "fused"),
+            Gate::Fused2q(m) => self.apply_2q_checked(targets[0], targets[1], m, "fused_2q"),
+            Gate::MultiFused(data) => {
+                let mut real_gates = Vec::with_capacity(data.gates.len());
+                for &(q, ref m) in &data.gates {
+                    let rm = mat2_to_real(m).ok_or_else(|| self.reject_complex("multi_fused"))?;
+                    real_gates.push((q, rm));
+                }
+                for (q, rm) in real_gates {
+                    self.apply_1q_mat(q, &rm);
+                }
+                Ok(())
+            }
+            Gate::Multi2q(data) => {
+                let mut real_gates = Vec::with_capacity(data.gates().len());
+                for &(q0, q1, ref m) in data.gates() {
+                    let rm = mat4_to_real(m).ok_or_else(|| self.reject_complex("multi_2q"))?;
+                    real_gates.push((q0, q1, rm));
+                }
+                kernels::apply_multi_2q_real(&mut self.amps, self.num_qubits, &real_gates);
+                Ok(())
+            }
+            Gate::Unitary(data) => {
+                let mut rmat = Vec::with_capacity(data.matrix().len());
+                for &z in data.matrix() {
+                    rmat.push(c_to_real(z).ok_or_else(|| self.reject_complex("unitary"))?);
+                }
+                self.apply_dense_unitary_real(targets, &rmat);
+                Ok(())
+            }
+            Gate::BatchPhase(data) => {
+                let ctrl = targets[0];
+                let mut pairs = Vec::with_capacity(data.phases.len());
+                for &(q, phase) in &data.phases {
+                    let r = c_to_real(phase).ok_or_else(|| self.reject_complex("batch_phase"))?;
+                    pairs.push((q, r));
+                }
+                for (q, r) in pairs {
+                    if (r + 1.0).abs() <= REAL_EPS {
+                        kernels::apply_cz_real(&mut self.amps, self.num_qubits, ctrl, q);
+                    } else if (r - 1.0).abs() > REAL_EPS {
+                        let m = [
+                            [1.0, 0.0, 0.0, 0.0],
+                            [0.0, 1.0, 0.0, 0.0],
+                            [0.0, 0.0, 1.0, 0.0],
+                            [0.0, 0.0, 0.0, r],
+                        ];
+                        kernels::apply_2q_real(&mut self.amps, self.num_qubits, ctrl, q, &m);
+                    }
+                }
+                Ok(())
+            }
+            Gate::BatchRzz(data) => {
+                let mut real_edges = Vec::with_capacity(data.edges.len());
+                for &(q0, q1, theta) in &data.edges {
+                    let m = Gate::Rzz(theta).matrix_4x4();
+                    let rm = mat4_to_real(&m).ok_or_else(|| self.reject_complex("batch_rzz"))?;
+                    real_edges.push((q0, q1, rm));
+                }
+                for (q0, q1, rm) in real_edges {
+                    kernels::apply_2q_real(&mut self.amps, self.num_qubits, q0, q1, &rm);
+                }
+                Ok(())
+            }
+            Gate::DiagonalBatch(data) => {
+                enum RealDiag {
+                    Phase1q(usize, f64, f64),
+                    Phase2q(usize, usize, f64),
+                    Parity2q(usize, usize, f64, f64),
+                }
+                let mut entries = Vec::with_capacity(data.entries.len());
+                for entry in &data.entries {
+                    match *entry {
+                        DiagEntry::Phase1q { qubit, d0, d1 } => {
+                            let r0 = c_to_real(d0)
+                                .ok_or_else(|| self.reject_complex("diagonal_batch"))?;
+                            let r1 = c_to_real(d1)
+                                .ok_or_else(|| self.reject_complex("diagonal_batch"))?;
+                            entries.push(RealDiag::Phase1q(qubit, r0, r1));
+                        }
+                        DiagEntry::Phase2q { q0, q1, phase } => {
+                            let rp = c_to_real(phase)
+                                .ok_or_else(|| self.reject_complex("diagonal_batch"))?;
+                            entries.push(RealDiag::Phase2q(q0, q1, rp));
+                        }
+                        DiagEntry::Parity2q { q0, q1, same, diff } => {
+                            let rs = c_to_real(same)
+                                .ok_or_else(|| self.reject_complex("diagonal_batch"))?;
+                            let rd = c_to_real(diff)
+                                .ok_or_else(|| self.reject_complex("diagonal_batch"))?;
+                            entries.push(RealDiag::Parity2q(q0, q1, rs, rd));
+                        }
+                    }
+                }
+                for entry in entries {
+                    match entry {
+                        RealDiag::Phase1q(qubit, r0, r1) => {
+                            let m = [[r0, 0.0], [0.0, r1]];
+                            self.apply_1q_mat(qubit, &m);
+                        }
+                        RealDiag::Phase2q(q0, q1, rp) => {
+                            if (rp + 1.0).abs() <= REAL_EPS {
+                                kernels::apply_cz_real(&mut self.amps, self.num_qubits, q0, q1);
+                            } else {
+                                let m = [
+                                    [1.0, 0.0, 0.0, 0.0],
+                                    [0.0, 1.0, 0.0, 0.0],
+                                    [0.0, 0.0, 1.0, 0.0],
+                                    [0.0, 0.0, 0.0, rp],
+                                ];
+                                kernels::apply_2q_real(&mut self.amps, self.num_qubits, q0, q1, &m);
+                            }
+                        }
+                        RealDiag::Parity2q(q0, q1, rs, rd) => {
+                            let m = [
+                                [rs, 0.0, 0.0, 0.0],
+                                [0.0, rd, 0.0, 0.0],
+                                [0.0, 0.0, rd, 0.0],
+                                [0.0, 0.0, 0.0, rs],
+                            ];
+                            kernels::apply_2q_real(&mut self.amps, self.num_qubits, q0, q1, &m);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Gate::PauliRot(data) => self.apply_pauli_rot_real(targets, &data.axes, data.theta),
+            Gate::MultiPauliRot(data) => {
+                for &(xm, zm, theta) in &data.rotations {
+                    let num_y = (xm & zm).count_ones() as usize;
+                    if !theta.is_finite()
+                        || (num_y.is_multiple_of(2) && (theta / 2.0).sin().abs() > REAL_EPS)
+                    {
+                        return Err(self.reject_complex("multi_pauli_rot"));
+                    }
+                }
+                for &(xm, zm, theta) in &data.rotations {
+                    self.apply_pauli_rot_masks(xm, zm, theta)?;
+                }
+                Ok(())
+            }
+            Gate::QftBlock { .. } => Err(self.reject_complex("qft_block")),
+        }
+    }
+
+    fn measure_qubit(&mut self, qubit: usize) -> bool {
+        assert!(
+            qubit < self.num_qubits,
+            "real_statevector measure target {qubit} out of bounds for {} qubits",
+            self.num_qubits
+        );
+        let bit = 1usize << qubit;
+        let mut p1 = 0.0f64;
+        for (i, &a) in self.amps.iter().enumerate() {
+            if (i & bit) != 0 {
+                p1 += a * a;
+            }
+        }
+        let outcome = self.rng.random::<f64>() < p1.clamp(0.0, 1.0);
+        let norm = if outcome { p1 } else { 1.0 - p1 }
+            .clamp(NORM_CLAMP_MIN, 1.0)
+            .sqrt();
+        let inv = 1.0 / norm;
+        for (i, a) in self.amps.iter_mut().enumerate() {
+            if ((i & bit) != 0) == outcome {
+                *a *= inv;
+            } else {
+                *a = 0.0;
+            }
+        }
+        outcome
+    }
+}
+
+impl crate::backend::sealed::Sealed for RealStatevectorBackend {
+    fn limits(&self) -> ResolvedLimits {
+        self.limits
+    }
+}
+
+impl Backend for RealStatevectorBackend {
+    fn name(&self) -> &'static str {
+        "real_statevector"
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+
+        let mut cap = self.limits.statevector_qubits;
+        cap.value = cap.value.saturating_add(1);
+        check_state_allocation(self.name(), num_qubits, cap, LimitKnob::StatevectorQubits)?;
+
+        let name = self.name();
+        kernels::init_zero_state(&mut self.amps, num_qubits, name)?;
+        self.num_qubits = num_qubits;
+        crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+        Ok(())
+    }
+
+    fn supports_initial_state(&self) -> bool {
+        true
+    }
+
+    fn supports_pauli_rotation(&self) -> bool {
+        true
+    }
+
+    fn init_from_amplitudes(
+        &mut self,
+        amplitudes: Vec<Complex64>,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+
+        crate::backend::validate_initial_amplitudes(&amplitudes)?;
+        let n = amplitudes.len().trailing_zeros() as usize;
+        let mut cap = self.limits.statevector_qubits;
+        cap.value = cap.value.saturating_add(1);
+        check_state_allocation(self.name(), n, cap, LimitKnob::StatevectorQubits)?;
+
+        let mut real = Vec::new();
+        reserve_dense_output(
+            &mut real,
+            amplitudes.len(),
+            self.name(),
+            "init_from_amplitudes",
+        )?;
+        for z in amplitudes {
+            real.push(c_to_real(z).ok_or_else(|| PrismError::BackendUnsupported {
+                backend: self.name().into(),
+                operation: "initial state has nonzero imaginary amplitudes".into(),
+            })?);
+        }
+        self.num_qubits = n;
+        self.amps = real;
+        crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+        Ok(())
+    }
+
+    fn apply(&mut self, instruction: &Instruction) -> Result<()> {
+        match instruction {
+            Instruction::Gate { gate, targets } => self.dispatch_gate(gate, targets)?,
+            Instruction::Measure {
+                qubit,
+                classical_bit,
+            } => {
+                let outcome = self.measure_qubit(*qubit);
+                self.classical_bits[*classical_bit] = outcome;
+            }
+            Instruction::Reset { qubit } => {
+                if self.measure_qubit(*qubit) {
+                    kernels::apply_x_real(&mut self.amps, self.num_qubits, *qubit);
+                }
+            }
+            Instruction::Barrier { .. } => {}
+            Instruction::Save { label, .. } => {
+                return Err(crate::backend::save_not_applied("RealStatevector", label));
+            }
+            Instruction::Conditional {
+                condition,
+                gate,
+                targets,
+            } => {
+                if condition.evaluate(&self.classical_bits) {
+                    self.dispatch_gate(gate, targets)?;
+                }
+            }
+            Instruction::Region(region) => self.apply_region(region)?,
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self, qubit: usize) -> Result<()> {
+        if self.measure_qubit(qubit) {
+            kernels::apply_x_real(&mut self.amps, self.num_qubits, qubit);
+        }
+        Ok(())
+    }
+
+    fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
+        self.apply_1q_checked(qubit, matrix, "apply_1q_matrix")
+    }
+
+    fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
+        assert!(
+            qubit < self.num_qubits,
+            "real_statevector reduced_density_matrix_1q target {qubit} out of bounds for {} qubits",
+            self.num_qubits
+        );
+        let step = 1usize << qubit;
+        let block = step << 1;
+        let mut p0 = 0.0f64;
+        let mut p1 = 0.0f64;
+        let mut r = 0.0f64;
+        for blk in self.amps.chunks_exact(block) {
+            let (lo, hi) = blk.split_at(step);
+            for (&a, &b) in lo.iter().zip(hi.iter()) {
+                p0 += a * a;
+                p1 += b * b;
+                r += b * a;
+            }
+        }
+        Ok([
+            [Complex64::new(p0, 0.0), Complex64::new(r, 0.0)],
+            [Complex64::new(r, 0.0), Complex64::new(p1, 0.0)],
+        ])
+    }
+
+    fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
+        if let Some(rhs) = other
+            .as_any()
+            .and_then(|any| any.downcast_ref::<RealStatevectorBackend>())
+            && rhs.num_qubits == self.num_qubits
+        {
+            let mut inner = 0.0f64;
+            let mut nl = 0.0f64;
+            let mut nr = 0.0f64;
+            for (&a, &b) in self.amps.iter().zip(rhs.amps.iter()) {
+                inner += a * b;
+                nl += a * a;
+                nr += b * b;
+            }
+            return Ok(overlap::normalized(inner * inner, nl, nr));
+        }
+        overlap::export_overlap_sq(
+            self.name(),
+            self.num_qubits(),
+            || self.export_statevector(),
+            other,
+            &self.limits,
+        )
+    }
+
+    fn classical_results(&self) -> &[bool] {
+        &self.classical_bits
+    }
+
+    fn set_classical_bit(&mut self, bit: usize, value: bool) -> Result<()> {
+        self.classical_bits[bit] = value;
+        Ok(())
+    }
+
+    fn probabilities(&self) -> Result<Vec<f64>> {
+        let dim = statevector_probability_len(self.name(), self.num_qubits, &self.limits)?;
+        let mut probs = Vec::new();
+        reserve_dense_output(&mut probs, dim, self.name(), "probabilities")?;
+        probs.resize(dim, 0.0);
+
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= kernel_parallel_qubits() {
+            use rayon::prelude::*;
+            probs
+                .par_iter_mut()
+                .zip(self.amps.par_iter())
+                .for_each(|(p, &a)| *p = a * a);
+            return Ok(probs);
+        }
+
+        for (p, &a) in probs.iter_mut().zip(self.amps.iter()) {
+            *p = a * a;
+        }
+        Ok(probs)
+    }
+
+    fn num_qubits(&self) -> usize {
+        self.num_qubits
+    }
+
+    fn supports_pauli_expectation(&self) -> bool {
+        true
+    }
+
+    fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+        let parsed: Vec<(usize, usize, u32)> = observables
+            .iter()
+            .map(|obs| pauli_masks(obs, self.num_qubits))
+            .collect::<Result<Vec<_>>>()?;
+        let mut norm_sq = 0.0f64;
+        for &a in &self.amps {
+            norm_sq += a * a;
+        }
+        if norm_sq == 0.0 {
+            return Ok(vec![0.0; parsed.len()]);
+        }
+        let inv_norm = 1.0 / norm_sq;
+        Ok(parsed
+            .into_iter()
+            .map(|(xmask, zmask, num_y)| {
+                // Odd number of Y factors yields a purely imaginary skew Hermitian
+                // contribution on a real statevector, so <psi|P|psi> = 0 identically.
+                if num_y % 2 == 1 {
+                    return 0.0;
+                }
+                let phase = if (num_y / 2).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let acc: f64 = if xmask == 0 {
+                    self.amps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| parity_sign(i & zmask) * a * a)
+                        .sum()
+                } else {
+                    self.amps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| parity_sign(i & zmask) * self.amps[i ^ xmask] * a)
+                        .sum()
+                };
+                phase * acc * inv_norm
+            })
+            .collect())
+    }
+
+    fn export_statevector(&self) -> Result<Vec<Complex64>> {
+        let dim = dense_statevector_len(
+            self.name(),
+            "statevector export",
+            self.num_qubits,
+            &self.limits,
+        )?;
+        let mut out = Vec::new();
+        reserve_dense_output(&mut out, dim, self.name(), "statevector export")?;
+        out.resize(dim, Complex64::new(0.0, 0.0));
+        for (dst, &re) in out.iter_mut().zip(self.amps.iter()) {
+            *dst = Complex64::new(re, 0.0);
+        }
+        Ok(out)
+    }
+}

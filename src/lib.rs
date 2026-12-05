@@ -32,6 +32,7 @@
 //! # Backends
 //!
 //! - [`StatevectorBackend`]: full state-vector simulation
+//! - [`RealStatevectorBackend`]: real `f64` statevector simulation at half memory footprint
 //! - [`StabilizerBackend`]: Clifford-only O(n^2) simulation
 //! - [`SparseBackend`]: sparse state-vector O(k) simulation
 //! - [`MpsBackend`]: Matrix Product State O(n * chi^2) simulation
@@ -83,6 +84,7 @@ pub use backend::factored_stabilizer::FactoredStabilizerBackend;
 pub use backend::mpo::{DaoeAutocorrelatorReport, DaoeOptions, MpoBackend};
 pub use backend::mps::MpsBackend;
 pub use backend::product::ProductStateBackend;
+pub use backend::real_statevector::{RealStatevectorBackend, circuit_is_real, gate_is_real};
 pub use backend::sparse::SparseBackend;
 pub use backend::stabilizer::StabilizerBackend;
 pub use backend::statevector::StatevectorBackend;

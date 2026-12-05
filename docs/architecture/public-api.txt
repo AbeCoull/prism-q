@@ -405,6 +405,54 @@ pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_expectatio
 pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_two_qubit_kraus(&self) -> bool
+pub mod prism_q::backend::real_statevector
+pub struct prism_q::backend::real_statevector::RealStatevectorBackend
+impl prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> Self
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+impl prism_q::backend::Backend for prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_two_qubit_kraus(&self) -> bool
+pub fn prism_q::backend::real_statevector::circuit_is_real(&prism_q::circuit::Circuit) -> bool
+pub fn prism_q::backend::real_statevector::gate_is_real(&prism_q::gates::Gate) -> bool
 pub mod prism_q::backend::sparse
 pub struct prism_q::backend::sparse::SparseBackend
 impl prism_q::backend::sparse::SparseBackend
@@ -1004,6 +1052,45 @@ pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_expectatio
 pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_two_qubit_kraus(&self) -> bool
+impl prism_q::backend::Backend for prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_two_qubit_kraus(&self) -> bool
 impl prism_q::backend::Backend for prism_q::backend::sparse::SparseBackend
 pub fn prism_q::backend::sparse::SparseBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::sparse::SparseBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -5156,6 +5243,51 @@ pub prism_q::QubitCalibration::t2: f64
 pub struct prism_q::ReadoutError
 pub prism_q::ReadoutError::p01: f64
 pub prism_q::ReadoutError::p10: f64
+pub struct prism_q::RealStatevectorBackend
+impl prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> Self
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+impl prism_q::backend::Backend for prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_instructions(&mut self, &[prism_q::circuit::Instruction]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_region(&mut self, &prism_q::circuit::GuardedRegion) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::block_probabilities(&self) -> core::option::Option<prism_q::Probabilities>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::bond_report(&self) -> core::option::Option<prism_q::BondReport>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::classical_results(&self) -> &[bool]
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::entanglement_entropy(&mut self, &[usize]) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::exactness(&self) -> prism_q::Exactness
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::fusion_state_qubits(&self, usize) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_amplitudes(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_density_matrix(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_1q(&self, usize) -> prism_q::error::Result<[[num_complex::Complex64; 2]; 2]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reduced_density_matrix_2q(&mut self, usize, usize) -> prism_q::error::Result<[[num_complex::Complex64; 4]; 4]>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::resolved(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::sample_basis_states(&mut self, usize, u64) -> prism_q::error::Result<prism_q::backend::BasisSamples>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::schmidt_values(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::set_classical_bit(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_fused_gates(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_density_matrix(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_initial_state(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_native_sampling(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_expectation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_rotation(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_qft_block(&self) -> bool
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::ReducedDensityMatrix
 pub prism_q::ReducedDensityMatrix::data: alloc::vec::Vec<num_complex::Complex64>
 pub prism_q::ReducedDensityMatrix::metadata: prism_q::RunMetadata
@@ -5687,6 +5819,7 @@ pub fn prism_q::NullAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 impl prism_q::ShotAccumulator for prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 pub fn prism_q::bitstring(&[u64], usize) -> alloc::string::String
+pub fn prism_q::circuit_is_real(&prism_q::circuit::Circuit) -> bool
 pub fn prism_q::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledDetectorSampler>
 pub fn prism_q::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
 pub fn prism_q::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
@@ -5694,6 +5827,7 @@ pub fn prism_q::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::
 pub fn prism_q::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::default_limits() -> prism_q::Limits
 pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::gate_is_real(&prism_q::gates::Gate) -> bool
 pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> alloc::vec::Vec<bool>
 pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>

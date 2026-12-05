@@ -124,6 +124,18 @@ per task. BMI2 `_pext_u64` speeds BatchPhase, BatchRzz and DiagonalBatch LUT ind
 Normalization is deferred: `pending_norm` accumulates the factors a measurement collapse
 or a no-jump damping branch would rescale by, instead of sweeping the state each time.
 
+## Real Statevector
+
+Real `Vec<f64>` statevector holding 2^n amplitudes at 8 bytes per amplitude, half the
+footprint of `StatevectorBackend`. Fits one extra qubit under the memory cap and packs
+2^15 amplitudes into a 256 KiB L2 tile for subcube gather and scatter.
+
+Supports circuits whose gate matrices are strictly real in the computational basis (`H`,
+`X`, `Z`, `Ry`, `Cx`, `Cz`, `Swap`, odd `Y` `PauliRot`, and real fused, controlled, or
+dense unitaries). Use `circuit_is_real` to screen a circuit before execution, and
+`RealStatevectorBackend::promote_to_complex` to hand off a real state to
+`StatevectorBackend` with zero precision loss.
+
 ## Stabilizer
 
 Aaronson-Gottesman bit-packed tableau for Clifford circuits, O(n²) time and space,

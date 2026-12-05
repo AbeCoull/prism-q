@@ -3,7 +3,7 @@
 
 use super::{
     DeferredGate, QecDeferredChannel, QecDeferredFeedforward, QecDeferredNoiseEvent,
-    QecDeferredProgram, QecProductTable,
+    QecDeferredProgram, QecHeraldSite, QecProductTable,
 };
 use crate::circuit::{Circuit, GateSink, SmallVec};
 use crate::error::{PrismError, Result};
@@ -369,6 +369,7 @@ pub(super) fn lower_qec_program_to_deferred_circuit_inner(
                     push_qec_deferred_product_event(
                         &lowered,
                         gates.len(),
+                        None,
                         &mut noise_events,
                         &mut product_tables,
                         &mut last_use,
@@ -397,9 +398,15 @@ pub(super) fn lower_qec_program_to_deferred_circuit_inner(
                             (probability / 4.0, letters)
                         })
                         .collect();
+                    let herald_meta = Some(QecHeraldSite {
+                        record: next_record,
+                        cond_probs: [0.25, 0.25, 0.25, 0.25],
+                        branch_letters: [0, 1, 2, 3],
+                    });
                     push_qec_deferred_product_event(
                         &lowered,
                         gates.len(),
+                        herald_meta,
                         &mut noise_events,
                         &mut product_tables,
                         &mut last_use,
@@ -422,26 +429,37 @@ pub(super) fn lower_qec_program_to_deferred_circuit_inner(
                     &mut next_qubit,
                     scratch_qubit,
                 );
-                if probabilities.iter().copied().sum::<f64>() > 0.0 {
+                let total: f64 = probabilities.iter().copied().sum();
+                if total > 0.0 {
                     let target = qec_deferred_noise_target(*qubit, &aliases, &measured_aliases)?;
                     let herald = (scratch_alias, 1u8);
-                    let lowered: Vec<(f64, Vec<(usize, u8)>)> = probabilities
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter(|&(_, rate)| rate > 0.0)
-                        .map(|(letter, rate)| {
+                    let mut branch_letters = [0u8; 4];
+                    let mut lowered: Vec<(f64, Vec<(usize, u8)>)> = Vec::with_capacity(4);
+                    for (letter, &rate) in probabilities.iter().enumerate() {
+                        if rate > 0.0 {
+                            branch_letters[lowered.len()] = letter as u8;
                             let mut letters = vec![herald];
                             if let (Some(alias), 1..=3) = (target, letter as u8) {
                                 letters.push((alias, letter as u8));
                             }
-                            (rate, letters)
-                        })
-                        .collect();
+                            lowered.push((rate, letters));
+                        }
+                    }
                     if !lowered.is_empty() {
+                        let herald_meta = Some(QecHeraldSite {
+                            record: next_record,
+                            cond_probs: [
+                                probabilities[0] / total,
+                                probabilities[1] / total,
+                                probabilities[2] / total,
+                                probabilities[3] / total,
+                            ],
+                            branch_letters,
+                        });
                         push_qec_deferred_product_event(
                             &lowered,
                             gates.len(),
+                            herald_meta,
                             &mut noise_events,
                             &mut product_tables,
                             &mut last_use,
@@ -482,6 +500,7 @@ pub(super) fn lower_qec_program_to_deferred_circuit_inner(
                         channel: QecDeferredChannel::Single([*probability, 0.0, 0.0]),
                         targets: smallvec![alias],
                         position,
+                        herald: None,
                     });
                     last_use[alias] = Some(position);
                 }
@@ -596,6 +615,7 @@ fn qec_scratch_alias(
 fn push_qec_deferred_product_event(
     branches: &[(f64, Vec<(usize, u8)>)],
     position: usize,
+    herald: Option<QecHeraldSite>,
     noise_events: &mut Vec<QecDeferredNoiseEvent>,
     product_tables: &mut Vec<QecProductTable>,
     last_use: &mut [Option<usize>],
@@ -639,6 +659,7 @@ fn push_qec_deferred_product_event(
         },
         targets: SmallVec::from_vec(targets),
         position,
+        herald,
     });
 }
 
@@ -761,6 +782,7 @@ fn push_qec_deferred_noise_events(
                 channel: QecDeferredChannel::Single([px, py, pz]),
                 targets: SmallVec::from_vec(live_targets),
                 position,
+                herald: None,
             });
         }
         return Ok(());
@@ -786,6 +808,7 @@ fn push_qec_deferred_noise_events(
                     channel: pair_channel,
                     targets: smallvec![q0, q1],
                     position,
+                    herald: None,
                 });
                 continue;
             }
@@ -797,6 +820,7 @@ fn push_qec_deferred_noise_events(
             channel: QecDeferredChannel::Single(pair_marginal(channel, side)),
             targets: smallvec![alias],
             position,
+            herald: None,
         });
     }
     Ok(())

@@ -411,3 +411,49 @@ assert_eq!(report.low_confidence_count, 0);
 
 [QEC decoding](../architecture/qec-decoding.md#decoders) covers each algorithm, its
 complexity, and its validation against brute force and the exact ML rate.
+
+### Heralded erasure decoding
+
+When a program contains `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` operations,
+`run_qec_program` and `QecCompiledSampler` populate `QecSampleResult::heralds` with one
+column per heralded op in program order even when `keep_measurements` is `false`.
+`QecProgram::heralded_detector_error_model` derives a `HeraldedDem` that keeps the static
+marginal model alongside each mechanism's background probability and conditional fault
+table for each herald.
+
+`BpOsdDecoder`, `MatchingDecoder`, and `UnionFindDecoder` compile directly from a
+`HeraldedDem` (`from_heralded_model`, plus `BpOsdDecoder::with_heralded_options`) and
+decode on each shot with `decode_packed_heralded`, `decode_shot_heralded`, or
+`logical_error_rate_heralded`. Only mechanisms touched by fired heralds are patched on
+each shot, leaving the check matrix and matching graph intact across shots.
+
+```rust
+use prism_q::{BpOsdDecoder, MatchingDecoder, QecOptions, QecProgram, run_qec_program};
+
+let mut program = QecProgram::from_text(
+    "R 0 1 2 3 4
+     HERALDED_ERASE(0.05) 0 2 4
+     X_ERROR(0.002) 0 2 4
+     CX 0 1 2 1 2 3 4 3
+     MR 1 3
+     DETECTOR rec[-2]
+     DETECTOR rec[-1]
+     M 0 2 4
+     OBSERVABLE_INCLUDE(0) rec[-3] rec[-2] rec[-1]",
+)?;
+program.set_options(QecOptions {
+    shots: 256,
+    seed: 42,
+    keep_measurements: false,
+    ..QecOptions::default()
+});
+let dem = program.heralded_detector_error_model()?;
+let result = run_qec_program(&program)?;
+let heralds = result.heralds.as_ref().unwrap();
+
+let bposd = BpOsdDecoder::from_heralded_model(&dem)?;
+let mwpm = MatchingDecoder::from_heralded_model(&dem.decompose_graphlike()?)?;
+let _bp_rate = bposd.logical_error_rate_heralded(&result.detectors, heralds, &result.observables)?;
+let _mwpm_rate = mwpm.logical_error_rate_heralded(&result.detectors, heralds, &result.observables)?;
+# Ok::<(), prism_q::PrismError>(())
+```

@@ -28,7 +28,7 @@ types = [
   # QEC
   "QecProgram", "QecCompiledSampler", "QecSampleResult", "QecObservableEstimate", "QecOptions",
   "QecBasis", "QecPauli", "QecRecordRef", "QecNoise", "QecCircuitNoise", "QecTStrategy",
-  "DetectorErrorModel", "ErrorMechanism", "UnionFindDecoder", "MatchingDecoder",
+  "DetectorErrorModel", "HeraldedDem", "ErrorMechanism", "UnionFindDecoder", "MatchingDecoder",
   "BpOsdDecoder", "BpOsdOptions", "BpMethod", "OsdMethod",
   "TesseractDecoder", "TesseractOptions", "TesseractFallback", "TesseractDecodeReport",
   "SplittingOptions", "SplittingLevel", "SplittingEstimate",
@@ -503,6 +503,7 @@ exclude = [
 "QecProgram::from_stim" = "QecProgram.from_stim"
 "QecProgram::from_text" = "QecProgram.from_text"
 "QecProgram::has_leakage" = { rust_only = "router predicate" }
+"QecProgram::heralded_detector_error_model" = "QecProgram.heralded_detector_error_model"
 "QecProgram::measure" = "QecProgram.measure"
 "QecProgram::measure_pauli_product" = "QecProgram.measure_pauli_product"
 "QecProgram::measure_x" = "QecProgram.measure_x"
@@ -611,26 +612,54 @@ exclude = [
 "ErrorMechanism::observables" = "DetectorErrorModel.observable_matrix"
 "ErrorMechanism::probability" = "DetectorErrorModel.probabilities"
 "ErrorMechanism::suggested_decomposition" = "DetectorErrorModel.suggested_decompositions"
+"HeraldedDem::background_probabilities" = "HeraldedDem.background_probabilities"
+"HeraldedDem::decompose_graphlike" = "HeraldedDem.decompose_graphlike"
+"HeraldedDem::extract_heralds" = "HeraldedDem.extract_heralds"
+"HeraldedDem::from_parts" = { rust_only = "low-level CSR constructor; Python derives via QecProgram.heralded_detector_error_model" }
+"HeraldedDem::herald_offsets" = "HeraldedDem.herald_offsets"
+"HeraldedDem::herald_records" = "HeraldedDem.herald_records"
+"HeraldedDem::herald_targets" = "HeraldedDem.herald_targets"
+"HeraldedDem::num_detectors" = "HeraldedDem.num_detectors"
+"HeraldedDem::num_heralds" = "HeraldedDem.num_heralds"
+"HeraldedDem::num_mechanisms" = "HeraldedDem.num_mechanisms"
+"HeraldedDem::num_observables" = "HeraldedDem.num_observables"
+"HeraldedDem::static_model" = "HeraldedDem.static_model"
 "UnionFindDecoder::decode_packed" = "UnionFindDecoder.decode_packed"
+"UnionFindDecoder::decode_packed_heralded" = "UnionFindDecoder.decode_packed_heralded"
+"UnionFindDecoder::decode_shot_heralded" = { rust_only = "Python passes 2-D batch arrays to decode_heralded" }
 "UnionFindDecoder::estimate_logical_error_rate_splitting" = "UnionFindDecoder.estimate_logical_error_rate_splitting"
+"UnionFindDecoder::from_heralded_model" = "UnionFindDecoder.from_heralded_model"
 "UnionFindDecoder::from_model" = "UnionFindDecoder"
 "UnionFindDecoder::logical_error_rate" = "UnionFindDecoder.logical_error_rate"
+"UnionFindDecoder::logical_error_rate_heralded" = "UnionFindDecoder.logical_error_rate_heralded"
 "UnionFindDecoder::num_detectors" = "UnionFindDecoder.num_detectors"
+"UnionFindDecoder::num_heralds" = "UnionFindDecoder.num_heralds"
 "UnionFindDecoder::num_observables" = "UnionFindDecoder.num_observables"
 "MatchingDecoder::decode_packed" = "MatchingDecoder.decode_packed"
+"MatchingDecoder::decode_packed_heralded" = "MatchingDecoder.decode_packed_heralded"
+"MatchingDecoder::decode_shot_heralded" = { rust_only = "Python passes 2-D batch arrays to decode_heralded" }
 "MatchingDecoder::estimate_logical_error_rate_splitting" = "MatchingDecoder.estimate_logical_error_rate_splitting"
+"MatchingDecoder::from_heralded_model" = "MatchingDecoder.from_heralded_model"
 "MatchingDecoder::from_model" = "MatchingDecoder"
 "MatchingDecoder::logical_error_rate" = "MatchingDecoder.logical_error_rate"
+"MatchingDecoder::logical_error_rate_heralded" = "MatchingDecoder.logical_error_rate_heralded"
 "MatchingDecoder::num_detectors" = "MatchingDecoder.num_detectors"
+"MatchingDecoder::num_heralds" = "MatchingDecoder.num_heralds"
 "MatchingDecoder::num_observables" = "MatchingDecoder.num_observables"
 "BpOsdDecoder::decode_packed" = "BpOsdDecoder.decode_packed"
+"BpOsdDecoder::decode_packed_heralded" = "BpOsdDecoder.decode_packed_heralded"
+"BpOsdDecoder::decode_shot_heralded" = { rust_only = "Python passes 2-D batch arrays to decode_heralded" }
 "BpOsdDecoder::estimate_logical_error_rate_splitting" = "BpOsdDecoder.estimate_logical_error_rate_splitting"
+"BpOsdDecoder::from_heralded_model" = "BpOsdDecoder.from_heralded_model"
 "BpOsdDecoder::from_model" = "BpOsdDecoder"
 "BpOsdDecoder::localized_statistics" = "BpOsdDecoder.localized_statistics"
 "BpOsdDecoder::logical_error_rate" = "BpOsdDecoder.logical_error_rate"
+"BpOsdDecoder::logical_error_rate_heralded" = "BpOsdDecoder.logical_error_rate_heralded"
 "BpOsdDecoder::num_detectors" = "BpOsdDecoder.num_detectors"
+"BpOsdDecoder::num_heralds" = "BpOsdDecoder.num_heralds"
 "BpOsdDecoder::num_observables" = "BpOsdDecoder.num_observables"
 "BpOsdDecoder::options" = { rust_only = "options are fixed at construction and not read back" }
+"BpOsdDecoder::with_heralded_options" = "BpOsdDecoder.from_heralded_model"
 "BpOsdDecoder::with_localized_statistics" = "BpOsdDecoder"
 "BpOsdDecoder::with_options" = "BpOsdDecoder"
 "BpOsdOptions::bp_method" = "BpOsdDecoder"

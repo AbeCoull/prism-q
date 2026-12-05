@@ -70,6 +70,7 @@ mod qec_detector_reference;
 mod qec_e2e_d3;
 mod qec_exp_val;
 mod qec_feedforward;
+mod qec_heralded_dem;
 mod qec_ir;
 mod qec_leakage;
 mod qec_memory_generators;

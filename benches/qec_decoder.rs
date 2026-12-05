@@ -6,8 +6,8 @@
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use prism_q::{
     BpOsdDecoder, BpOsdOptions, DetectorErrorModel, MatchingDecoder, PackedShots, QecBasis,
-    QecCircuitNoise, QecOptions, QecProgram, TesseractDecoder, TesseractFallback, TesseractOptions,
-    UnionFindDecoder, run_qec_program,
+    QecCircuitNoise, QecOp, QecOptions, QecProgram, QecRecordRef, TesseractDecoder,
+    TesseractFallback, TesseractOptions, UnionFindDecoder, run_qec_program,
 };
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -258,6 +258,126 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
         BenchmarkId::new("bplsd/bb288_r12_p2e-2", 128),
         &bb288_dets,
         |b, input| b.iter(|| black_box(bb288_lsd.decode_packed(black_box(input)).unwrap())),
+    );
+
+    // Herald-aware dynamic erasure decoding on rotated surface code d=5 (p_pauli=1e-3, p_cx=5e-3).
+    let base_surface =
+        QecProgram::surface_memory(5, 5, QecBasis::Z, &QecCircuitNoise::uniform(0.001)).unwrap();
+    let mut old_to_new = Vec::with_capacity(base_surface.num_measurements());
+    let mut old_meas = 0usize;
+    let mut new_meas = 0usize;
+    let mut heralded_ops = Vec::with_capacity(base_surface.ops().len() * 2);
+    for op in base_surface.ops() {
+        match op {
+            QecOp::Gate { gate, targets } => {
+                heralded_ops.push(op.clone());
+                if matches!(gate, prism_q::Gate::Cx) {
+                    for &q in targets {
+                        heralded_ops.push(QecOp::HeraldedErase {
+                            probability: 0.005,
+                            qubit: q,
+                        });
+                        new_meas += 1;
+                    }
+                }
+            }
+            QecOp::Measure { .. }
+            | QecOp::MeasurePauliProduct { .. }
+            | QecOp::HeraldedErase { .. }
+            | QecOp::HeraldedPauliChannel1 { .. }
+            | QecOp::Pad { .. } => {
+                old_to_new.push(new_meas);
+                old_meas += 1;
+                new_meas += 1;
+                heralded_ops.push(op.clone());
+            }
+            QecOp::Detector { records, coords } => {
+                let remapped = records
+                    .iter()
+                    .map(|&r| {
+                        let old = match r {
+                            QecRecordRef::Absolute(i) => i,
+                            QecRecordRef::Lookback(k) => old_meas - k,
+                            _ => unreachable!(),
+                        };
+                        QecRecordRef::Absolute(old_to_new[old])
+                    })
+                    .collect();
+                heralded_ops.push(QecOp::Detector {
+                    records: remapped,
+                    coords: coords.clone(),
+                });
+            }
+            QecOp::ObservableInclude {
+                observable,
+                records,
+            } => {
+                let remapped = records
+                    .iter()
+                    .map(|&r| {
+                        let old = match r {
+                            QecRecordRef::Absolute(i) => i,
+                            QecRecordRef::Lookback(k) => old_meas - k,
+                            _ => unreachable!(),
+                        };
+                        QecRecordRef::Absolute(old_to_new[old])
+                    })
+                    .collect();
+                heralded_ops.push(QecOp::ObservableInclude {
+                    observable: *observable,
+                    records: remapped,
+                });
+            }
+            other => heralded_ops.push(other.clone()),
+        }
+    }
+    let heralded_surface =
+        QecProgram::from_ops(base_surface.num_qubits(), bench_options(512), heralded_ops).unwrap();
+    let hdem = heralded_surface.heralded_detector_error_model().unwrap();
+    let hsample = run_qec_program(&heralded_surface).unwrap();
+    let hbits = hsample.heralds.as_ref().unwrap();
+    let h_mwpm =
+        MatchingDecoder::from_heralded_model(&hdem.decompose_graphlike().unwrap()).unwrap();
+    let h_bposd = BpOsdDecoder::from_heralded_model(&hdem).unwrap();
+    let h_bplsd = h_bposd.clone().with_localized_statistics(true);
+    group.bench_with_input(
+        BenchmarkId::new("heralded/mwpm/surface_d5_r5", 512),
+        &(&hsample.detectors, hbits),
+        |b, &(dets, hers)| {
+            b.iter(|| {
+                black_box(
+                    h_mwpm
+                        .decode_packed_heralded(black_box(dets), black_box(hers))
+                        .unwrap(),
+                )
+            })
+        },
+    );
+    group.bench_with_input(
+        BenchmarkId::new("heralded/bposd/surface_d5_r5", 512),
+        &(&hsample.detectors, hbits),
+        |b, &(dets, hers)| {
+            b.iter(|| {
+                black_box(
+                    h_bposd
+                        .decode_packed_heralded(black_box(dets), black_box(hers))
+                        .unwrap(),
+                )
+            })
+        },
+    );
+    group.bench_with_input(
+        BenchmarkId::new("heralded/bplsd/surface_d5_r5", 512),
+        &(&hsample.detectors, hbits),
+        |b, &(dets, hers)| {
+            b.iter(|| {
+                black_box(
+                    h_bplsd
+                        .decode_packed_heralded(black_box(dets), black_box(hers))
+                        .unwrap(),
+                )
+            })
+        },
     );
     group.finish();
 }

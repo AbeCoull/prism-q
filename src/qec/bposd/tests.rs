@@ -190,7 +190,7 @@ fn converges(decoder: &BpOsdDecoder, scratch: &mut BpOsdScratch, syndrome: u64) 
     for (d, bit) in scratch.syndrome.iter_mut().enumerate() {
         *bit = (syndrome >> d) as u8 & 1;
     }
-    decoder.belief_propagation(scratch)
+    decoder.belief_propagation(&decoder.prior, &decoder.prior_f32, scratch)
 }
 
 #[test]

@@ -416,6 +416,7 @@ impl QecProfiledSampler {
                 detector_rows: &self.detector_rows,
                 observable_rows: &self.observable_rows,
                 postselection_rows: &self.postselection_rows,
+                herald_records: &[],
                 reference: None,
             },
             measurements.num_shots(),
@@ -433,6 +434,11 @@ pub(super) fn qec_result_from_measurements(
     let detector_rows = program.detector_rows()?;
     let observable_rows = program.observable_rows()?;
     let postselection_rows = program.postselection_rows()?;
+    let herald_records = if program.has_leakage() {
+        Vec::new()
+    } else {
+        program.herald_records()
+    };
     let reference = super::reference::program_reference(program)?;
     qec_result_from_measurement_rows(
         QecResultShape {
@@ -441,6 +447,7 @@ pub(super) fn qec_result_from_measurements(
             detector_rows: &detector_rows,
             observable_rows: &observable_rows,
             postselection_rows: &postselection_rows,
+            herald_records: &herald_records,
             reference: reference.as_ref(),
         },
         program.options().shots,
@@ -456,6 +463,7 @@ pub(super) struct QecResultShape<'a> {
     pub(super) detector_rows: &'a [Vec<usize>],
     pub(super) observable_rows: &'a [Vec<usize>],
     pub(super) postselection_rows: &'a [(Vec<usize>, bool)],
+    pub(super) herald_records: &'a [usize],
     /// XORed into detectors and observables before logical errors are counted.
     pub(super) reference: Option<&'a QecReference>,
 }
@@ -471,6 +479,7 @@ pub(super) fn qec_result_from_measurement_rows(
         detector_rows,
         observable_rows,
         postselection_rows,
+        herald_records,
         reference,
     } = shape;
     validate_qec_measurement_shape(
@@ -490,13 +499,21 @@ pub(super) fn qec_result_from_measurement_rows(
         &all_measurements,
         &observables,
     )?;
+    let heralds = if herald_records.is_empty() {
+        None
+    } else {
+        Some(super::herald_dem::extract_record_columns(
+            herald_records,
+            &all_measurements,
+        )?)
+    };
     let measurements = if keep_measurements {
         all_measurements
     } else {
         PackedShots::from_meas_major(Vec::new(), 0, num_measurements)
     };
 
-    QecSampleResult::new_with_total_shots(
+    let result = QecSampleResult::new_with_total_shots(
         shots,
         measurements,
         detectors,
@@ -504,7 +521,11 @@ pub(super) fn qec_result_from_measurement_rows(
         counts.accepted_shots,
         counts.discarded_shots,
         counts.logical_errors,
-    )
+    )?;
+    match heralds {
+        Some(heralds) => Ok(result.with_heralds(heralds)),
+        None => Ok(result),
+    }
 }
 
 fn validate_qec_measurement_shape(
@@ -581,6 +602,7 @@ where
         detector_rows,
         observable_rows,
         postselection_rows,
+        herald_records,
         reference,
     } = shape;
     let postselection_only: Vec<Vec<usize>> = postselection_rows
@@ -597,6 +619,11 @@ where
         Vec::with_capacity(shots.saturating_mul(detector_rows.len().div_ceil(64)));
     let mut observable_data =
         Vec::with_capacity(shots.saturating_mul(observable_rows.len().div_ceil(64)));
+    let mut herald_data = if !herald_records.is_empty() {
+        Vec::with_capacity(shots.saturating_mul(herald_records.len().div_ceil(64)))
+    } else {
+        Vec::new()
+    };
     let mut accepted_shots = 0usize;
     let mut logical_errors = vec![0u64; observable_rows.len()];
     let mut sampled_shots = 0usize;
@@ -632,6 +659,11 @@ where
             add_qec_logical_error_counts(&observables, Some(&accepted), &mut logical_errors);
         }
 
+        if !herald_records.is_empty() {
+            let chunk_heralds =
+                super::herald_dem::extract_record_columns(herald_records, &measurements)?;
+            chunk_heralds.append_shot_major_to(&mut herald_data);
+        }
         if keep_measurements {
             measurements.append_shot_major_to(&mut measurement_data);
         }
@@ -649,7 +681,7 @@ where
     let observables = PackedShots::from_shot_major(observable_data, shots, observable_rows.len());
     let discarded_shots = shots - accepted_shots;
 
-    QecSampleResult::new_with_total_shots(
+    let result = QecSampleResult::new_with_total_shots(
         shots,
         measurements,
         detectors,
@@ -657,7 +689,16 @@ where
         accepted_shots,
         discarded_shots,
         logical_errors,
-    )
+    )?;
+    if herald_records.is_empty() {
+        Ok(result)
+    } else {
+        Ok(result.with_heralds(PackedShots::from_shot_major(
+            herald_data,
+            shots,
+            herald_records.len(),
+        )))
+    }
 }
 
 /// Whether no returned field or postselection reads the measurement records.
@@ -669,13 +710,16 @@ pub(super) fn qec_records_unobserved(program: &QecProgram) -> bool {
             .any(|op| matches!(op, QecOp::Postselect { .. }))
 }
 
-/// Detector and observable rows as one parity space: detector `i` is output `i` and
-/// observable `j` output `num_detectors + j`. Held as the outputs each measurement
-/// record feeds, so projecting a record vector visits only its set bits.
+/// Detector, herald, and observable rows as one parity space: detector `i` is output
+/// `i`, herald `h` is output `num_detectors + h` (recycled locally during the backward
+/// walk just like detectors), and observable `j` is output `num_detectors + num_heralds + j`.
+/// Held as the outputs each measurement record feeds, so projecting a record vector visits
+/// only its set bits.
 pub(super) struct QecParityProjection {
     record_offsets: Vec<usize>,
     record_outputs: Vec<usize>,
     num_detectors: usize,
+    num_heralds: usize,
     num_observables: usize,
     pub(super) words: usize,
 }
@@ -686,11 +730,30 @@ impl QecParityProjection {
         detector_rows: &[Vec<usize>],
         observable_rows: &[Vec<usize>],
     ) -> Self {
+        Self::with_heralds(num_measurements, detector_rows, observable_rows, &[])
+    }
+
+    pub(super) fn with_heralds(
+        num_measurements: usize,
+        detector_rows: &[Vec<usize>],
+        observable_rows: &[Vec<usize>],
+        herald_records: &[usize],
+    ) -> Self {
         let num_detectors = detector_rows.len();
-        let outputs = detector_rows.iter().chain(observable_rows).enumerate();
+        let num_heralds = herald_records.len();
+        let num_observables = observable_rows.len();
+        let num_outputs = num_detectors + num_heralds + num_observables;
 
         let mut record_offsets = vec![0usize; num_measurements + 1];
-        for (_, row) in outputs.clone() {
+        for row in detector_rows {
+            for &record in row {
+                record_offsets[record + 1] += 1;
+            }
+        }
+        for &record in herald_records {
+            record_offsets[record + 1] += 1;
+        }
+        for row in observable_rows {
             for &record in row {
                 record_offsets[record + 1] += 1;
             }
@@ -700,7 +763,18 @@ impl QecParityProjection {
         }
         let mut fill = record_offsets.clone();
         let mut record_outputs = vec![0usize; record_offsets[num_measurements]];
-        for (output, row) in outputs {
+        for (output, row) in detector_rows.iter().enumerate() {
+            for &record in row {
+                record_outputs[fill[record]] = output;
+                fill[record] += 1;
+            }
+        }
+        for (h, &record) in herald_records.iter().enumerate() {
+            record_outputs[fill[record]] = num_detectors + h;
+            fill[record] += 1;
+        }
+        for (o, row) in observable_rows.iter().enumerate() {
+            let output = num_detectors + num_heralds + o;
             for &record in row {
                 record_outputs[fill[record]] = output;
                 fill[record] += 1;
@@ -711,17 +785,27 @@ impl QecParityProjection {
             record_offsets,
             record_outputs,
             num_detectors,
-            num_observables: observable_rows.len(),
-            words: (num_detectors + observable_rows.len()).div_ceil(64),
+            num_heralds,
+            num_observables,
+            words: num_outputs.div_ceil(64),
         }
     }
 
     pub(super) fn num_outputs(&self) -> usize {
-        self.num_detectors + self.num_observables
+        self.num_detectors + self.num_heralds + self.num_observables
     }
 
     pub(super) fn num_detectors(&self) -> usize {
         self.num_detectors
+    }
+
+    pub(super) fn num_heralds(&self) -> usize {
+        self.num_heralds
+    }
+
+    /// Outputs owned locally by a walk window and recycled when settled: detectors and heralds.
+    pub(super) fn num_local_outputs(&self) -> usize {
+        self.num_detectors + self.num_heralds
     }
 
     /// Outputs that `record` feeds.
@@ -734,11 +818,11 @@ impl QecParityProjection {
 #[cfg(feature = "parallel")]
 const QEC_PARALLEL_INVERT_WORDS: usize = 1 << 18;
 
-/// Sample measurement-major detector and observable bits without measurement records,
-/// from projected noise plus, for raw parity, the projected noiseless `pattern`. Noise
-/// lands on zeroed rows and the rows whose noiseless parity is one are inverted after,
-/// so rows that neither a fault nor a set parity reaches are never written. The pattern
-/// is the reference run's parity of every output, so a referenced result skips it.
+/// Sample measurement-major detector, herald, and observable bits without measurement
+/// records, from projected noise plus, for raw parity, the projected noiseless `pattern`.
+/// Noise lands on zeroed rows and the rows whose noiseless parity is one are inverted
+/// after, so rows that neither a fault nor a set parity reaches are never written. The
+/// pattern is the reference run's parity of every output, so a referenced result skips it.
 pub(super) fn qec_result_from_parity_projection(
     shots: usize,
     num_measurements: usize,
@@ -747,6 +831,7 @@ pub(super) fn qec_result_from_parity_projection(
     noise: Option<&QecParityNoise>,
 ) -> Result<QecSampleResult> {
     let num_detectors = projection.num_detectors;
+    let num_heralds = projection.num_heralds();
     let num_observables = projection.num_observables;
     let row_words = shots.div_ceil(64);
     let tail_mask = match shots % 64 {
@@ -754,7 +839,7 @@ pub(super) fn qec_result_from_parity_projection(
         bits => (1u64 << bits) - 1,
     };
 
-    let num_rows = num_detectors + num_observables;
+    let num_rows = num_detectors + num_heralds + num_observables;
     let mut rows = match noise {
         Some(noise) => noise.sample_rows(num_rows, row_words, shots),
         None => vec![0u64; num_rows * row_words],
@@ -790,13 +875,14 @@ pub(super) fn qec_result_from_parity_projection(
             .for_each(invert_row);
     }
 
-    let observable_data = rows.split_off(num_detectors * row_words);
+    let observable_data = rows.split_off((num_detectors + num_heralds) * row_words);
+    let herald_data = (num_heralds > 0).then(|| rows.split_off(num_detectors * row_words));
     let detectors = PackedShots::from_meas_major_clear_padding(rows, shots, num_detectors);
     let observables =
         PackedShots::from_meas_major_clear_padding(observable_data, shots, num_observables);
     let mut logical_errors = vec![0u64; num_observables];
     add_qec_logical_error_counts(&observables, None, &mut logical_errors);
-    QecSampleResult::new_with_total_shots(
+    let result = QecSampleResult::new_with_total_shots(
         shots,
         PackedShots::from_meas_major(Vec::new(), 0, num_measurements),
         detectors,
@@ -804,7 +890,17 @@ pub(super) fn qec_result_from_parity_projection(
         shots,
         0,
         logical_errors,
-    )
+    )?;
+    match herald_data {
+        Some(data) => Ok(
+            result.with_heralds(PackedShots::from_meas_major_clear_padding(
+                data,
+                shots,
+                num_heralds,
+            )),
+        ),
+        None => Ok(result),
+    }
 }
 
 /// Run two independent steps of the parity route side by side when a pool is available.

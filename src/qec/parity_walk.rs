@@ -4,9 +4,9 @@
 //! only the observable columns and the record fingerprint.
 
 use super::noise::{
-    QecDeferredChannel, QecDeferredNoiseEvent, QecDeferredProgram, QecNoiseDraw, QecParityNoise,
-    QecParityNoiseEvent, QecProductTable, QecRecordEvent, append_qec_pauli_noise_effect,
-    qec_pair_branch_flips, qec_single_noise_rates,
+    QecDeferredChannel, QecDeferredNoiseEvent, QecDeferredProgram, QecHeraldSite, QecNoiseDraw,
+    QecParityNoise, QecParityNoiseEvent, QecProductTable, QecRecordEvent,
+    append_qec_pauli_noise_effect, qec_pair_branch_flips, qec_single_noise_rates,
 };
 use super::runner::QecParityProjection;
 use crate::error::{PrismError, Result};
@@ -93,10 +93,15 @@ pub(super) fn compile_fault_sites(
         });
     }
     let mut position_of_candidate = vec![0u32; plan.candidates as usize];
+    let mut herald_of_candidate: Vec<Option<QecHeraldSite>> = vec![None; plan.candidates as usize];
     for (slot, &index) in plan.events_by_position.iter().enumerate() {
         let event = &deferred.noise_events[index as usize];
         let base = plan.candidate_base[slot] as usize;
-        position_of_candidate[base..base + candidate_count(event)].fill(event.position as u32);
+        let count = candidate_count(event);
+        position_of_candidate[base..base + count].fill(event.position as u32);
+        if event.herald.is_some() {
+            herald_of_candidate[base..base + count].fill(event.herald);
+        }
     }
     let position_of = |at: usize| position_of_candidate[walk.events[at].kept.candidate as usize];
     let mut order = Vec::with_capacity(walk.events.len());
@@ -109,9 +114,14 @@ pub(super) fn compile_fault_sites(
         order.extend((start..end).map(|at| at as u32));
         end = start;
     }
+    let site_heralds: Vec<Option<QecHeraldSite>> = order
+        .iter()
+        .map(|&at| herald_of_candidate[walk.events[at as usize].kept.candidate as usize])
+        .collect();
     Ok(FaultSites {
         walk,
         order,
+        site_heralds,
         pair_tables: deferred.pair_tables.clone(),
         product_tables: deferred.product_tables.clone(),
     })
@@ -181,6 +191,8 @@ pub(super) struct FaultSites {
     walk: ParityWalk,
     /// Indices into `walk.events` in program order.
     order: Vec<u32>,
+    /// Herald metadata aligned with `order`.
+    site_heralds: Vec<Option<QecHeraldSite>>,
     pair_tables: Vec<[f64; 15]>,
     product_tables: Vec<QecProductTable>,
 }
@@ -195,6 +207,31 @@ impl FaultSites {
                 &self.product_tables,
             )
         })
+    }
+
+    /// Every site paired with its herald metadata and firing branches as
+    /// `(branch_index, probability, outputs ascending)`.
+    pub(super) fn sites_with_heralds(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            Option<QecHeraldSite>,
+            impl Iterator<Item = (usize, f64, &[u32])>,
+        ),
+    > {
+        self.order
+            .iter()
+            .zip(&self.site_heralds)
+            .map(move |(&at, &herald)| {
+                (
+                    herald,
+                    self.walk.indexed_branches(
+                        &self.walk.events[at as usize],
+                        &self.pair_tables,
+                        &self.product_tables,
+                    ),
+                )
+            })
     }
 }
 
@@ -232,6 +269,17 @@ impl ParityWalk {
         pair_tables: &'a [[f64; 15]],
         product_tables: &'a [QecProductTable],
     ) -> impl Iterator<Item = (f64, &'a [u32])> {
+        self.indexed_branches(event, pair_tables, product_tables)
+            .map(|(_, probability, outputs)| (probability, outputs))
+    }
+
+    /// `(branch_index, probability, outputs ascending)` of each branch with a nonzero rate.
+    fn indexed_branches<'a>(
+        &'a self,
+        event: &WalkEvent,
+        pair_tables: &'a [[f64; 15]],
+        product_tables: &'a [QecProductTable],
+    ) -> impl Iterator<Item = (usize, f64, &'a [u32])> {
         let draw = event.kept.draw;
         let count = branch_count(draw, product_tables);
         let rates = event.kept.rates;
@@ -247,7 +295,7 @@ impl ParityWalk {
             };
             let range = self.branch_offsets[first + branch] as usize
                 ..self.branch_offsets[first + branch + 1] as usize;
-            (probability != 0.0).then(|| (probability, &self.outputs[range]))
+            (probability != 0.0).then(|| (branch, probability, &self.outputs[range]))
         })
     }
 }
@@ -457,7 +505,7 @@ impl<'a> WalkPlan<'a> {
                 continue;
             }
             for &output in projection.outputs(record) {
-                if output < projection.num_detectors() {
+                if output < projection.num_local_outputs() {
                     owned_seeds[owner_of_output[output] as usize] += 1;
                 }
             }
@@ -539,12 +587,12 @@ struct WindowRows<'a> {
 impl<'a> WindowRows<'a> {
     fn new(plan: &'a WalkPlan<'a>, window: u32, checks_observables: bool) -> Self {
         let projection = plan.projection;
-        let num_detectors = projection.num_detectors();
-        let num_observables = projection.num_outputs() - num_detectors;
+        let num_local = projection.num_local_outputs();
+        let num_observables = projection.num_outputs() - num_local;
         let obs_words = num_observables.div_ceil(64);
         let mut output_of_column = vec![u32::MAX; obs_words * 64];
         for (observable, output) in output_of_column[..num_observables].iter_mut().enumerate() {
-            *output = (num_detectors + observable) as u32;
+            *output = (num_local + observable) as u32;
         }
         let pending_seeds = plan.owned_seeds.get(window as usize).copied().unwrap_or(0);
         Self {
@@ -558,7 +606,7 @@ impl<'a> WindowRows<'a> {
             sign: vec![0; obs_words + 1],
             slot_of_alias: vec![u32::MAX; plan.deferred.num_aliases],
             free_slots: Vec::new(),
-            column_of_output: vec![u32::MAX; num_detectors],
+            column_of_output: vec![u32::MAX; num_local],
             output_of_column,
             free_columns: Vec::new(),
             used: Vec::new(),
@@ -638,10 +686,10 @@ impl<'a> WindowRows<'a> {
 
     fn seed_record(&mut self, slot: usize, record: usize) {
         let plan = self.plan;
-        let num_detectors = plan.projection.num_detectors();
+        let num_local = plan.projection.num_local_outputs();
         for &output in plan.projection.outputs(record) {
-            let column = if output >= num_detectors {
-                self.det_words * 64 + (output - num_detectors)
+            let column = if output >= num_local {
+                self.det_words * 64 + (output - num_local)
             } else if plan.owner_of_output[output] == self.window {
                 self.pending_seeds -= 1;
                 self.detector_column(output)

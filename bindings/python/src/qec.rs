@@ -5,12 +5,12 @@ use std::sync::Mutex;
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::{
-    BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, MatchingDecoder, OsdMethod,
-    PackedShots, PrismError, QecBasis, QecCircuitNoise, QecCompiledSampler, QecDetectorReference,
-    QecNoise, QecObservableEstimate, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    QecSampleResult, QecTStrategy, ShotLayout, SplittingEstimate, SplittingLevel, SplittingOptions,
-    TesseractDecodeReport, TesseractDecoder, TesseractFallback, TesseractOptions, UnionFindDecoder,
-    run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
+    BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, HeraldedDem, MatchingDecoder,
+    OsdMethod, PackedShots, PrismError, QecBasis, QecCircuitNoise, QecCompiledSampler,
+    QecDetectorReference, QecNoise, QecObservableEstimate, QecOptions, QecPauli, QecProgram,
+    QecRecordRef, QecSampleResult, QecTStrategy, ShotLayout, SplittingEstimate, SplittingLevel,
+    SplittingOptions, TesseractDecodeReport, TesseractDecoder, TesseractFallback, TesseractOptions,
+    UnionFindDecoder, run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -585,6 +585,14 @@ impl PyQecProgram {
         })
     }
 
+    /// Derive a herald-aware detector error model linking `HERALDED_ERASE` and
+    /// `HERALDED_PAULI_CHANNEL_1` sites to their per-shot herald columns.
+    fn heralded_detector_error_model(&self) -> PyPrismResult<PyHeraldedDem> {
+        Ok(PyHeraldedDem {
+            inner: self.inner.heralded_detector_error_model()?,
+        })
+    }
+
     #[staticmethod]
     fn _from_pickle(data: &[u8]) -> PyPrismResult<Self> {
         Ok(Self {
@@ -820,6 +828,88 @@ impl PyDetectorErrorModel {
     }
 }
 
+/// Detector error model augmented with per-herald conditional fault tables.
+#[pyclass(name = "HeraldedDem", module = "prism_q", frozen)]
+pub struct PyHeraldedDem {
+    inner: HeraldedDem,
+}
+
+#[pymethods]
+impl PyHeraldedDem {
+    #[getter]
+    fn num_detectors(&self) -> usize {
+        self.inner.num_detectors()
+    }
+    #[getter]
+    fn num_observables(&self) -> usize {
+        self.inner.num_observables()
+    }
+    #[getter]
+    fn num_mechanisms(&self) -> usize {
+        self.inner.num_mechanisms()
+    }
+    #[getter]
+    fn num_heralds(&self) -> usize {
+        self.inner.num_heralds()
+    }
+
+    /// Underlying static marginal detector error model.
+    fn static_model(&self) -> PyDetectorErrorModel {
+        PyDetectorErrorModel {
+            inner: self.inner.static_model().clone(),
+        }
+    }
+
+    /// Per-mechanism probability when all targeting heralds are 0.
+    fn background_probabilities<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        f64_array(py, self.inner.background_probabilities().to_vec())
+    }
+
+    /// Measurement record index in `QecSampleResult.measurements` for each herald.
+    fn herald_records(&self) -> Vec<usize> {
+        self.inner.herald_records().to_vec()
+    }
+
+    /// CSR offsets into `herald_targets()`, length `num_heralds + 1`.
+    fn herald_offsets(&self) -> Vec<u32> {
+        self.inner.herald_offsets().to_vec()
+    }
+
+    /// `(mechanism_index, conditional_probability)` pairs affected when a herald fires.
+    fn herald_targets(&self) -> Vec<(u32, f64)> {
+        self.inner.herald_targets().to_vec()
+    }
+
+    /// Extract the `(shots, num_heralds)` bool herald matrix from raw measurements.
+    fn extract_heralds<'py>(
+        &self,
+        py: Python<'py>,
+        measurements: PyReadonlyArray2<'py, bool>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        let packed = pack_bool_rows(&measurements)?;
+        let extracted = py.detach(|| self.inner.extract_heralds(&packed))?;
+        packed_to_2d(py, &extracted)
+    }
+
+    /// Decompose hypergraph mechanisms into graphlike components while preserving
+    /// background probabilities and per-herald conditional targets.
+    fn decompose_graphlike(&self) -> PyPrismResult<Self> {
+        Ok(Self {
+            inner: self.inner.decompose_graphlike()?,
+        })
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "HeraldedDem(mechanisms={}, detectors={}, observables={}, heralds={})",
+            self.inner.num_mechanisms(),
+            self.inner.num_detectors(),
+            self.inner.num_observables(),
+            self.inner.num_heralds()
+        )
+    }
+}
+
 /// Union-find decoder over a graphlike detector error model: predicts
 /// observable flips from detector samples.
 #[pyclass(name = "UnionFindDecoder", module = "prism_q", frozen)]
@@ -838,6 +928,14 @@ impl PyUnionFindDecoder {
         })
     }
 
+    /// Compile a herald-aware union-find decoder from a graphlike `HeraldedDem`.
+    #[staticmethod]
+    fn from_heralded_model(dem: &PyHeraldedDem) -> PyPrismResult<Self> {
+        Ok(Self {
+            inner: UnionFindDecoder::from_heralded_model(&dem.inner)?,
+        })
+    }
+
     #[getter]
     fn num_detectors(&self) -> usize {
         self.inner.num_detectors()
@@ -845,6 +943,10 @@ impl PyUnionFindDecoder {
     #[getter]
     fn num_observables(&self) -> usize {
         self.inner.num_observables()
+    }
+    #[getter]
+    fn num_heralds(&self) -> usize {
+        self.inner.num_heralds()
     }
 
     /// Decode a `(shots, num_detectors)` bool array of detector samples into
@@ -871,6 +973,33 @@ impl PyUnionFindDecoder {
         packed_to_bytes(py, &decoded)
     }
 
+    /// Decode `(shots, num_detectors)` bool detector samples using per-shot
+    /// `(shots, num_heralds)` bool heralds.
+    fn decode_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: PyReadonlyArray2<'py, bool>,
+        heralds: PyReadonlyArray2<'py, bool>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        let dets = pack_bool_rows(&detectors)?;
+        let hers = pack_bool_rows(&heralds)?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_2d(py, &decoded)
+    }
+
+    /// Decode packed detector and herald rows into packed predicted observable flips.
+    fn decode_packed_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_bytes(py, &decoded)
+    }
+
     /// Fraction of shots whose predicted flips differ from `observables` in any
     /// observable. Both arrays are bool rows, or both are packed in the
     /// `packed_detectors()` layout.
@@ -883,6 +1012,20 @@ impl PyUnionFindDecoder {
         let detectors = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
         let observables = pack_rows(observables, self.inner.num_observables(), "observables")?;
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
+    }
+
+    /// Fraction of shots whose herald-aware predicted flips differ from `observables`.
+    fn logical_error_rate_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+        observables: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<f64> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let obs = pack_rows(observables, self.inner.num_observables(), "observables")?;
+        Ok(py.detach(|| self.inner.logical_error_rate_heralded(&dets, &hers, &obs))?)
     }
 
     /// Estimate the logical error rate under `model` via Bravyi-Vargo
@@ -929,6 +1072,14 @@ impl PyMatchingDecoder {
         })
     }
 
+    /// Compile a herald-aware MWPM decoder from a graphlike `HeraldedDem`.
+    #[staticmethod]
+    fn from_heralded_model(dem: &PyHeraldedDem) -> PyPrismResult<Self> {
+        Ok(Self {
+            inner: MatchingDecoder::from_heralded_model(&dem.inner)?,
+        })
+    }
+
     #[getter]
     fn num_detectors(&self) -> usize {
         self.inner.num_detectors()
@@ -936,6 +1087,10 @@ impl PyMatchingDecoder {
     #[getter]
     fn num_observables(&self) -> usize {
         self.inner.num_observables()
+    }
+    #[getter]
+    fn num_heralds(&self) -> usize {
+        self.inner.num_heralds()
     }
 
     /// Decode a `(shots, num_detectors)` bool array of detector samples into
@@ -962,6 +1117,33 @@ impl PyMatchingDecoder {
         packed_to_bytes(py, &decoded)
     }
 
+    /// Decode `(shots, num_detectors)` bool detector samples using per-shot
+    /// `(shots, num_heralds)` bool heralds.
+    fn decode_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: PyReadonlyArray2<'py, bool>,
+        heralds: PyReadonlyArray2<'py, bool>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        let dets = pack_bool_rows(&detectors)?;
+        let hers = pack_bool_rows(&heralds)?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_2d(py, &decoded)
+    }
+
+    /// Decode packed detector and herald rows into packed predicted observable flips.
+    fn decode_packed_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_bytes(py, &decoded)
+    }
+
     /// Fraction of shots whose predicted flips differ from `observables` in any
     /// observable. Both arrays are bool rows, or both are packed in the
     /// `packed_detectors()` layout.
@@ -974,6 +1156,20 @@ impl PyMatchingDecoder {
         let detectors = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
         let observables = pack_rows(observables, self.inner.num_observables(), "observables")?;
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
+    }
+
+    /// Fraction of shots whose herald-aware predicted flips differ from `observables`.
+    fn logical_error_rate_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+        observables: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<f64> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let obs = pack_rows(observables, self.inner.num_observables(), "observables")?;
+        Ok(py.detach(|| self.inner.logical_error_rate_heralded(&dets, &hers, &obs))?)
     }
 
     /// Estimate the logical error rate under `model` via Bravyi-Vargo
@@ -1000,6 +1196,47 @@ impl PyMatchingDecoder {
             self.inner.num_observables()
         )
     }
+}
+
+fn parse_bp_osd_options(
+    max_iterations: usize,
+    bp_method: &str,
+    min_sum_scaling: f64,
+    osd_method: &str,
+    osd_order: usize,
+) -> PyPrismResult<BpOsdOptions> {
+    let bp_method = match bp_method {
+        "min_sum" => BpMethod::MinSum {
+            scaling: min_sum_scaling,
+        },
+        "product_sum" => BpMethod::ProductSum,
+        other => {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "unknown bp_method `{other}`; expected `min_sum` or `product_sum`"
+                ),
+            }
+            .into());
+        }
+    };
+    let osd_method = match osd_method {
+        "osd0" => OsdMethod::Zero,
+        "cs" => OsdMethod::CombinationSweep { order: osd_order },
+        "exhaustive" => OsdMethod::Exhaustive { order: osd_order },
+        other => {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "unknown osd_method `{other}`; expected `osd0`, `cs`, or `exhaustive`"
+                ),
+            }
+            .into());
+        }
+    };
+    Ok(BpOsdOptions {
+        max_iterations,
+        bp_method,
+        osd_method,
+    })
 }
 
 /// Belief propagation with ordered-statistics post-processing over any
@@ -1036,40 +1273,50 @@ impl PyBpOsdDecoder {
         osd_order: usize,
         localized_statistics: bool,
     ) -> PyPrismResult<Self> {
-        let bp_method = match bp_method {
-            "min_sum" => BpMethod::MinSum {
-                scaling: min_sum_scaling,
-            },
-            "product_sum" => BpMethod::ProductSum,
-            other => {
-                return Err(PrismError::InvalidParameter {
-                    message: format!(
-                        "unknown bp_method `{other}`; expected `min_sum` or `product_sum`"
-                    ),
-                }
-                .into());
-            }
-        };
-        let osd_method = match osd_method {
-            "osd0" => OsdMethod::Zero,
-            "cs" => OsdMethod::CombinationSweep { order: osd_order },
-            "exhaustive" => OsdMethod::Exhaustive { order: osd_order },
-            other => {
-                return Err(PrismError::InvalidParameter {
-                    message: format!(
-                        "unknown osd_method `{other}`; expected `osd0`, `cs`, or `exhaustive`"
-                    ),
-                }
-                .into());
-            }
-        };
-        let options = BpOsdOptions {
+        let options = parse_bp_osd_options(
             max_iterations,
             bp_method,
+            min_sum_scaling,
             osd_method,
-        };
+            osd_order,
+        )?;
         Ok(Self {
             inner: BpOsdDecoder::with_options(&model.inner, options)?
+                .with_localized_statistics(localized_statistics),
+        })
+    }
+
+    /// Compile a herald-aware BP+OSD (or BP+LSD) decoder from a `HeraldedDem`.
+    #[staticmethod]
+    #[pyo3(signature = (
+        dem,
+        *,
+        max_iterations = 30,
+        bp_method = "min_sum",
+        min_sum_scaling = 0.625,
+        osd_method = "cs",
+        osd_order = 7,
+        localized_statistics = false,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn from_heralded_model(
+        dem: &PyHeraldedDem,
+        max_iterations: usize,
+        bp_method: &str,
+        min_sum_scaling: f64,
+        osd_method: &str,
+        osd_order: usize,
+        localized_statistics: bool,
+    ) -> PyPrismResult<Self> {
+        let options = parse_bp_osd_options(
+            max_iterations,
+            bp_method,
+            min_sum_scaling,
+            osd_method,
+            osd_order,
+        )?;
+        Ok(Self {
+            inner: BpOsdDecoder::with_heralded_options(&dem.inner, options)?
                 .with_localized_statistics(localized_statistics),
         })
     }
@@ -1081,6 +1328,10 @@ impl PyBpOsdDecoder {
     #[getter]
     fn num_observables(&self) -> usize {
         self.inner.num_observables()
+    }
+    #[getter]
+    fn num_heralds(&self) -> usize {
+        self.inner.num_heralds()
     }
     #[getter]
     fn localized_statistics(&self) -> bool {
@@ -1111,6 +1362,33 @@ impl PyBpOsdDecoder {
         packed_to_bytes(py, &decoded)
     }
 
+    /// Decode `(shots, num_detectors)` bool detector samples using per-shot
+    /// `(shots, num_heralds)` bool heralds.
+    fn decode_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: PyReadonlyArray2<'py, bool>,
+        heralds: PyReadonlyArray2<'py, bool>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        let dets = pack_bool_rows(&detectors)?;
+        let hers = pack_bool_rows(&heralds)?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_2d(py, &decoded)
+    }
+
+    /// Decode packed detector and herald rows into packed predicted observable flips.
+    fn decode_packed_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let decoded = py.detach(|| self.inner.decode_packed_heralded(&dets, &hers))?;
+        packed_to_bytes(py, &decoded)
+    }
+
     /// Fraction of shots whose predicted flips differ from `observables` in any
     /// observable. Both arrays are bool rows, or both are packed in the
     /// `packed_detectors()` layout.
@@ -1123,6 +1401,20 @@ impl PyBpOsdDecoder {
         let detectors = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
         let observables = pack_rows(observables, self.inner.num_observables(), "observables")?;
         Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
+    }
+
+    /// Fraction of shots whose herald-aware predicted flips differ from `observables`.
+    fn logical_error_rate_heralded<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        heralds: &Bound<'py, PyAny>,
+        observables: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<f64> {
+        let dets = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let hers = pack_rows(heralds, self.inner.num_heralds(), "heralds")?;
+        let obs = pack_rows(observables, self.inner.num_observables(), "observables")?;
+        Ok(py.detach(|| self.inner.logical_error_rate_heralded(&dets, &hers, &obs))?)
     }
 
     /// Estimate the logical error rate under `model` via Bravyi-Vargo
@@ -1784,14 +2076,27 @@ impl PyQecSampleResult {
         packed_to_bytes(py, &self.inner.measurements)
     }
 
-    /// Erasure heralds as a `(shots, num_leak_targets)` bool array, one column per
-    /// `LEAK` target in program order; `None` for a program without leakage.
+    /// Erasure heralds as a `(shots, num_heralds)` bool array, one column per `LEAK`
+    /// target or per `HERALDED_ERASE` / `HERALDED_PAULI_CHANNEL_1` op in program order;
+    /// `None` for programs with neither leakage nor heralded channels.
     #[getter]
     fn heralds<'py>(&self, py: Python<'py>) -> PyPrismResult<Option<Bound<'py, PyArray2<bool>>>> {
         self.inner
             .heralds
             .as_ref()
             .map(|heralds| packed_to_2d(py, heralds))
+            .transpose()
+    }
+
+    /// Erasure heralds in the `packed_detectors` layout, or `None` when absent.
+    fn packed_heralds<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyPrismResult<Option<Bound<'py, PyArray2<u8>>>> {
+        self.inner
+            .heralds
+            .as_ref()
+            .map(|heralds| packed_to_bytes(py, heralds))
             .transpose()
     }
 

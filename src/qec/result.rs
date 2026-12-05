@@ -46,9 +46,11 @@ pub struct QecSampleResult {
     /// yield `{mean: 0.0, variance: 0.0, num_shots: 0}`.
     pub expectation_values: Option<Vec<QecObservableEstimate>>,
     /// Erasure heralds: one column per target of each
-    /// [`QecNoise::Leak`](super::QecNoise::Leak) in program order, set on the shots
-    /// where that qubit is leaked just after the annotation. Every shot is present,
-    /// postselected or not. `None` for a program without leakage.
+    /// [`QecNoise::Leak`](super::QecNoise::Leak) in program order for leakage programs, or
+    /// one column per `HERALDED_ERASE` / `HERALDED_PAULI_CHANNEL_1` op in program order
+    /// for heralded erasure programs (aligned with [`super::HeraldedDem`]). Every shot is
+    /// present, postselected or not. `None` for programs with neither leakage nor heralded
+    /// channels.
     pub heralds: Option<PackedShots>,
 }
 

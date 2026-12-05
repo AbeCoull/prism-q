@@ -92,6 +92,25 @@ impl QecProgram {
             .any(|op| matches!(op, QecOp::Noise { channel, .. } if channel.is_leakage()))
     }
 
+    /// Absolute measurement record indices of every `HERALDED_ERASE` and
+    /// `HERALDED_PAULI_CHANNEL_1` op, in program order.
+    pub(super) fn herald_records(&self) -> Vec<usize> {
+        let mut records = Vec::new();
+        let mut next_record = 0usize;
+        for op in &self.ops {
+            if matches!(
+                op,
+                QecOp::HeraldedErase { .. } | QecOp::HeraldedPauliChannel1 { .. }
+            ) {
+                records.push(next_record);
+            }
+            if op.produces_record() {
+                next_record += 1;
+            }
+        }
+        records
+    }
+
     /// Number of `EXP_VAL` ops.
     pub fn num_expectation_values(&self) -> usize {
         self.ops

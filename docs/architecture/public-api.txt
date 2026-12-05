@@ -3119,6 +3119,10 @@ pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_shots(&prism_q::circui
 pub fn prism_q::sim::stabilizer_rank::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64
 pub mod prism_q::sim::unified_pauli
+#[non_exhaustive] pub enum prism_q::sim::unified_pauli::MitmScheduleMode
+pub prism_q::sim::unified_pauli::MitmScheduleMode::FixedFraction(f64)
+pub prism_q::sim::unified_pauli::MitmScheduleMode::FixedLayer(usize)
+pub prism_q::sim::unified_pauli::MitmScheduleMode::OnlinePingPong
 pub enum prism_q::sim::unified_pauli::PauliAxis
 pub prism_q::sim::unified_pauli::PauliAxis::X
 pub prism_q::sim::unified_pauli::PauliAxis::Y
@@ -3134,6 +3138,31 @@ pub prism_q::sim::unified_pauli::SpdTruncation::Budget::max_terms: usize
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::epsilon: f64
 pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::max_terms: usize
+pub struct prism_q::sim::unified_pauli::MitmOptions
+pub prism_q::sim::unified_pauli::MitmOptions::enable_light_cone: bool
+pub prism_q::sim::unified_pauli::MitmOptions::mps_max_bond_dim: usize
+pub prism_q::sim::unified_pauli::MitmOptions::mps_svd_epsilon: f64
+pub prism_q::sim::unified_pauli::MitmOptions::schedule: prism_q::MitmScheduleMode
+pub prism_q::sim::unified_pauli::MitmOptions::seed: u64
+pub prism_q::sim::unified_pauli::MitmOptions::spd_truncation: prism_q::SpdTruncation
+pub prism_q::sim::unified_pauli::MitmOptions::staircase_support_fraction: f64
+pub prism_q::sim::unified_pauli::MitmOptions::target_error: f64
+impl core::default::Default for prism_q::MitmOptions
+pub fn prism_q::MitmOptions::default() -> Self
+pub struct prism_q::sim::unified_pauli::MitmResult
+pub prism_q::sim::unified_pauli::MitmResult::backward_layers: usize
+pub prism_q::sim::unified_pauli::MitmResult::backward_support_qubits: usize
+pub prism_q::sim::unified_pauli::MitmResult::certified_error_bound: f64
+pub prism_q::sim::unified_pauli::MitmResult::forward_layers: usize
+pub prism_q::sim::unified_pauli::MitmResult::mps_error_term: f64
+pub prism_q::sim::unified_pauli::MitmResult::mps_peak_bond_dim: usize
+pub prism_q::sim::unified_pauli::MitmResult::mps_truncation_angle: f64
+pub prism_q::sim::unified_pauli::MitmResult::spd_discarded_l1: f64
+pub prism_q::sim::unified_pauli::MitmResult::spd_discarded_l2: f64
+pub prism_q::sim::unified_pauli::MitmResult::spd_meeting_terms: usize
+pub prism_q::sim::unified_pauli::MitmResult::spd_peak_terms: usize
+pub prism_q::sim::unified_pauli::MitmResult::total_layers: usize
+pub prism_q::sim::unified_pauli::MitmResult::value: f64
 pub struct prism_q::sim::unified_pauli::PauliDagAd
 impl prism_q::PauliDagAd
 pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
@@ -3196,6 +3225,9 @@ pub prism_q::sim::unified_pauli::SppResult::num_samples: usize
 pub prism_q::sim::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
 pub prism_q::sim::unified_pauli::SppResult::t_count: usize
 pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> alloc::vec::Vec<bool>
+pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
@@ -3732,6 +3764,10 @@ pub prism_q::LimitSource::Request
 pub prism_q::MemoryEstimateKind::Exact
 pub prism_q::MemoryEstimateKind::Unknown
 pub prism_q::MemoryEstimateKind::UpperBound
+#[non_exhaustive] pub enum prism_q::MitmScheduleMode
+pub prism_q::MitmScheduleMode::FixedFraction(f64)
+pub prism_q::MitmScheduleMode::FixedLayer(usize)
+pub prism_q::MitmScheduleMode::OnlinePingPong
 #[non_exhaustive] pub enum prism_q::NoiseChannel
 pub prism_q::NoiseChannel::AmplitudeDamping
 pub prism_q::NoiseChannel::AmplitudeDamping::gamma: f64
@@ -4751,6 +4787,31 @@ pub fn prism_q::gates::McuData::num_controls(&self) -> u8
 pub struct prism_q::MemoryEstimate
 pub prism_q::MemoryEstimate::bytes: core::option::Option<u128>
 pub prism_q::MemoryEstimate::kind: prism_q::MemoryEstimateKind
+pub struct prism_q::MitmOptions
+pub prism_q::MitmOptions::enable_light_cone: bool
+pub prism_q::MitmOptions::mps_max_bond_dim: usize
+pub prism_q::MitmOptions::mps_svd_epsilon: f64
+pub prism_q::MitmOptions::schedule: prism_q::MitmScheduleMode
+pub prism_q::MitmOptions::seed: u64
+pub prism_q::MitmOptions::spd_truncation: prism_q::SpdTruncation
+pub prism_q::MitmOptions::staircase_support_fraction: f64
+pub prism_q::MitmOptions::target_error: f64
+impl core::default::Default for prism_q::MitmOptions
+pub fn prism_q::MitmOptions::default() -> Self
+pub struct prism_q::MitmResult
+pub prism_q::MitmResult::backward_layers: usize
+pub prism_q::MitmResult::backward_support_qubits: usize
+pub prism_q::MitmResult::certified_error_bound: f64
+pub prism_q::MitmResult::forward_layers: usize
+pub prism_q::MitmResult::mps_error_term: f64
+pub prism_q::MitmResult::mps_peak_bond_dim: usize
+pub prism_q::MitmResult::mps_truncation_angle: f64
+pub prism_q::MitmResult::spd_discarded_l1: f64
+pub prism_q::MitmResult::spd_discarded_l2: f64
+pub prism_q::MitmResult::spd_meeting_terms: usize
+pub prism_q::MitmResult::spd_peak_terms: usize
+pub prism_q::MitmResult::total_layers: usize
+pub prism_q::MitmResult::value: f64
 pub struct prism_q::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
@@ -5910,6 +5971,9 @@ pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::u
 pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
+pub fn prism_q::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>

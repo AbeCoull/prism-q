@@ -107,6 +107,9 @@ exclude = [
 "noisy_marginals_analytical" = "noisy_marginals_analytical"
 "parse_qec_program" = "QecProgram.from_text"
 "parse_stim_circuit" = "QecProgram.from_stim"
+"run_mitm_hamiltonian_parallel" = { rust_only = "Meet-in-the-Middle MPS x SPD parallel Hamiltonian expectation engine" }
+"run_mitm_observable" = { rust_only = "Meet-in-the-Middle MPS x SPD expectation engine" }
+"run_mitm_weighted_observable" = { rust_only = "Meet-in-the-Middle MPS x SPD weighted observable expectation engine" }
 "run_noisy_expectation_gradient" = "run_noisy_expectation_gradient"
 "run_on" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_on_state" = { rust_only = "runs on a caller-held Backend trait object" }

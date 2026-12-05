@@ -483,6 +483,7 @@ def test_decoders_take_packed_rows():
         prism_q.UnionFindDecoder(dem),
         prism_q.MatchingDecoder(dem),
         prism_q.BpOsdDecoder(dem),
+        prism_q.TesseractDecoder(dem),
     ):
         packed = decoder.decode_packed(res.packed_detectors())
         assert packed.dtype == np.uint8
@@ -726,3 +727,62 @@ def test_multilevel_splitting_decoders():
         matcher.estimate_logical_error_rate_splitting(
             dem, prism_q.SplittingOptions(num_walkers=0)
         )
+
+
+def test_tesseract_decoder_and_report():
+    noise = prism_q.QecCircuitNoise.uniform(0.005)
+    prog = QecProgram.color_memory(3, 3, QecBasis.Z, noise)
+    prog.set_options(shots=256, seed=42)
+    dem = prog.detector_error_model()
+    res = prog.run()
+
+    dec = prism_q.TesseractDecoder(dem)
+    assert dec.num_detectors == dem.num_detectors
+    assert dec.num_observables == dem.num_observables
+    assert dec.det_beam == 10
+    assert dec.pqlimit == 50_000
+    assert dec.no_revisit_dets is True
+    assert dec.num_det_orders == 1
+    assert "TesseractDecoder" in repr(dec)
+
+    pred_bool = dec.decode(res.detectors)
+    pred_packed = dec.decode_packed(res.packed_detectors())
+    unpacked = np.unpackbits(pred_packed, axis=1, bitorder="little")[
+        :, : dem.num_observables
+    ].astype(bool)
+    assert np.array_equal(pred_bool, unpacked)
+
+    report = dec.decode_detailed(res.detectors)
+    assert np.array_equal(report.predictions, pred_bool)
+    assert np.array_equal(report.packed_predictions(), pred_packed)
+    assert report.low_confidence_count == 0
+    assert report.fallback_count == 0
+    assert report.total_node_expansions >= 0
+    assert "TesseractDecodeReport" in repr(report)
+
+    ler = dec.logical_error_rate(res.detectors, res.observables)
+    assert ler == dec.logical_error_rate(res.packed_detectors(), res.packed_observables())
+    assert ler < 0.08
+
+    fb_dec = prism_q.TesseractDecoder(dem, pqlimit=2, fallback="bposd")
+    fb_report = fb_dec.decode_detailed(res.packed_detectors())
+    assert fb_report.low_confidence_count == 0
+
+    lsd_dec = prism_q.TesseractDecoder(dem, pqlimit=2, fallback="bplsd")
+    lsd_report = lsd_dec.decode_detailed(res.packed_detectors())
+    assert lsd_report.low_confidence_count == 0
+
+    opts = prism_q.SplittingOptions(
+        seed=42, top_level_shots=500, num_walkers=2, burn_steps=100, sample_steps=200, thin=10
+    )
+    est = prism_q.TesseractDecoder(dem, det_beam=5, pqlimit=5000, fallback="bposd").estimate_logical_error_rate_splitting(
+        dem, opts
+    )
+    assert est.logical_error_rate > 0.0
+
+    with pytest.raises(prism_q.PrismError, match="fallback"):
+        prism_q.TesseractDecoder(dem, fallback="invalid")
+    with pytest.raises(prism_q.PrismError, match="num_det_orders"):
+        prism_q.TesseractDecoder(dem, num_det_orders=0)
+    with pytest.raises(prism_q.PrismError, match="pqlimit"):
+        prism_q.TesseractDecoder(dem, pqlimit=0)

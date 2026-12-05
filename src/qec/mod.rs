@@ -13,7 +13,8 @@
 //! - [`QecProgram::detector_error_model`] derives the [`DetectorErrorModel`] for export
 //!   to matching and belief-propagation decoders.
 //! - [`UnionFindDecoder`] and the exact [`MatchingDecoder`] decode packed detector
-//!   samples against a graphlike model; [`BpOsdDecoder`] decodes any model.
+//!   samples against a graphlike model; [`BpOsdDecoder`] and [`TesseractDecoder`]
+//!   decode any model, hypergraph mechanisms included.
 //! - [`QecProgram::surface_memory`] and its repetition and color code siblings generate
 //!   memory experiments with circuit-level noise.
 
@@ -42,6 +43,7 @@ mod rows;
 mod runner;
 mod splitting;
 mod t_sampler;
+mod tesseract;
 mod text;
 
 pub use bposd::{BpMethod, BpOsdDecoder, BpOsdOptions, OsdMethod};
@@ -61,6 +63,7 @@ pub use splitting::{SplittingEstimate, SplittingLevel, SplittingOptions};
 pub use t_sampler::{
     QecObservableReroute, QecTStrategy, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
 };
+pub use tesseract::{TesseractDecodeReport, TesseractDecoder, TesseractFallback, TesseractOptions};
 
 use crate::circuit::{
     GateSink, append_axis_to_z_rotation, append_parity_rotations, append_z_to_axis_rotation,

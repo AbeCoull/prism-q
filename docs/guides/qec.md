@@ -353,7 +353,7 @@ achievable logical error rate. Construction rejects hypergraph models and points
 `decompose_graphlike`. Decoding is deterministic and allocates nothing per shot, and large
 batches decode in parallel.
 
-Two more decoders take the same model and expose the same `decode_packed` and
+Three more decoders take the same model and expose the same `decode_packed` and
 `logical_error_rate` calls. `MatchingDecoder` is exact minimum-weight perfect matching
 over the same graphlike model: it finds the least-weight correction for every shot, so it
 fails no more often than union-find on hard noise, at a higher per-shot cost.
@@ -363,8 +363,21 @@ matrix and accepts hypergraph models directly, which color codes and qLDPC codes
 `BpOsdOptions` picks the BP rule (`MinSum { scaling }` or `ProductSum`), the iteration
 cap, and the OSD search (`Zero`, `CombinationSweep { order }`, or `Exhaustive { order }`).
 
+`TesseractDecoder` runs A* shortest-path search over the error hypergraph directly, with
+no graphlike decomposition. It achieves lower logical error rates than BP+OSD on color
+codes, bivariate bicycle qLDPC codes, and correlated surface codes, and is faster at
+sub-threshold error rates. `TesseractOptions` configures the detector beam (`det_beam`),
+node limit (`pqlimit`), visited-syndrome pruning (`no_revisit_dets`), detector orderings
+(`num_det_orders`), and an optional `TesseractFallback::BpOsd` or
+`TesseractFallback::BpLsd` fallback when a shot exhausts its node budget.
+`decode_batch_detailed` returns a `TesseractDecodeReport` carrying predictions alongside
+low-confidence, fallback, and node-expansion counts.
+
 ```rust
-use prism_q::{BpOsdDecoder, BpOsdOptions, MatchingDecoder, OsdMethod, run_qec_program};
+use prism_q::{
+    BpOsdDecoder, BpOsdOptions, MatchingDecoder, OsdMethod, TesseractDecoder,
+    TesseractFallback, TesseractOptions, run_qec_program,
+};
 
 # let program = prism_q::parse_qec_program(
 #     "R 0 1 2 3 4
@@ -387,6 +400,12 @@ let options = BpOsdOptions {
 };
 let bposd = BpOsdDecoder::with_options(&model, options)?;
 let bposd_rate = bposd.logical_error_rate(&result.detectors, &result.observables)?;
+
+let tesseract_opts = TesseractOptions::default()
+    .with_fallback(TesseractFallback::BpOsd(BpOsdOptions::default()));
+let tesseract = TesseractDecoder::with_options(&model, tesseract_opts)?;
+let report = tesseract.decode_batch_detailed(&result.detectors)?;
+assert_eq!(report.low_confidence_count, 0);
 # Ok::<(), prism_q::PrismError>(())
 ```
 

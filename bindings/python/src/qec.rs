@@ -9,7 +9,8 @@ use prism_q::{
     PackedShots, PrismError, QecBasis, QecCircuitNoise, QecCompiledSampler, QecDetectorReference,
     QecNoise, QecObservableEstimate, QecOptions, QecPauli, QecProgram, QecRecordRef,
     QecSampleResult, QecTStrategy, ShotLayout, SplittingEstimate, SplittingLevel, SplittingOptions,
-    UnionFindDecoder, run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
+    TesseractDecodeReport, TesseractDecoder, TesseractFallback, TesseractOptions, UnionFindDecoder,
+    run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -1144,6 +1145,207 @@ impl PyBpOsdDecoder {
     fn __repr__(&self) -> String {
         format!(
             "BpOsdDecoder(detectors={}, observables={})",
+            self.inner.num_detectors(),
+            self.inner.num_observables()
+        )
+    }
+}
+
+/// Batch decode output and search diagnostics returned by
+/// `TesseractDecoder.decode_detailed`.
+#[pyclass(name = "TesseractDecodeReport", module = "prism_q", frozen)]
+pub struct PyTesseractDecodeReport {
+    inner: TesseractDecodeReport,
+}
+
+#[pymethods]
+impl PyTesseractDecodeReport {
+    /// Predicted observable flips as a `(shots, num_observables)` bool array.
+    #[getter]
+    fn predictions<'py>(&self, py: Python<'py>) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        packed_to_2d(py, &self.inner.predictions)
+    }
+
+    /// Predicted observable flips in the `QecSampleResult.packed_observables()` layout.
+    fn packed_predictions<'py>(&self, py: Python<'py>) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
+        packed_to_bytes(py, &self.inner.predictions)
+    }
+
+    #[getter]
+    fn low_confidence_count(&self) -> usize {
+        self.inner.low_confidence_count
+    }
+
+    #[getter]
+    fn fallback_count(&self) -> usize {
+        self.inner.fallback_count
+    }
+
+    #[getter]
+    fn total_node_expansions(&self) -> usize {
+        self.inner.total_node_expansions
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "TesseractDecodeReport(shots={}, low_confidence_count={}, fallback_count={}, \
+             total_node_expansions={})",
+            self.inner.predictions.num_shots(),
+            self.inner.low_confidence_count,
+            self.inner.fallback_count,
+            self.inner.total_node_expansions
+        )
+    }
+}
+
+/// A* shortest-path maximum-likelihood hypergraph decoder (Tesseract) over any
+/// detector error model, hypergraph mechanisms included.
+#[pyclass(name = "TesseractDecoder", module = "prism_q", frozen)]
+pub struct PyTesseractDecoder {
+    inner: TesseractDecoder,
+}
+
+#[pymethods]
+impl PyTesseractDecoder {
+    /// Compile a Tesseract decoder. `fallback` is `"none"`, `"bposd"`, or `"bplsd"`.
+    #[new]
+    #[pyo3(signature = (
+        model,
+        *,
+        det_beam = Some(10),
+        pqlimit = Some(50_000),
+        no_revisit_dets = true,
+        num_det_orders = 1,
+        fallback = "none",
+    ))]
+    fn new(
+        model: &PyDetectorErrorModel,
+        det_beam: Option<usize>,
+        pqlimit: Option<usize>,
+        no_revisit_dets: bool,
+        num_det_orders: usize,
+        fallback: &str,
+    ) -> PyPrismResult<Self> {
+        let fallback = match fallback {
+            "none" => TesseractFallback::None,
+            "bposd" => TesseractFallback::BpOsd(BpOsdOptions::default()),
+            "bplsd" => TesseractFallback::BpLsd(BpOsdOptions::default()),
+            other => {
+                return Err(PrismError::InvalidParameter {
+                    message: format!(
+                        "unknown fallback `{other}`; expected `none`, `bposd`, or `bplsd`"
+                    ),
+                }
+                .into());
+            }
+        };
+        let options = TesseractOptions {
+            det_beam,
+            pqlimit,
+            no_revisit_dets,
+            num_det_orders,
+            fallback,
+        };
+        Ok(Self {
+            inner: TesseractDecoder::with_options(&model.inner, options)?,
+        })
+    }
+
+    #[getter]
+    fn num_detectors(&self) -> usize {
+        self.inner.num_detectors()
+    }
+    #[getter]
+    fn num_observables(&self) -> usize {
+        self.inner.num_observables()
+    }
+    #[getter]
+    fn det_beam(&self) -> Option<usize> {
+        self.inner.options().det_beam
+    }
+    #[getter]
+    fn pqlimit(&self) -> Option<usize> {
+        self.inner.options().pqlimit
+    }
+    #[getter]
+    fn no_revisit_dets(&self) -> bool {
+        self.inner.options().no_revisit_dets
+    }
+    #[getter]
+    fn num_det_orders(&self) -> usize {
+        self.inner.options().num_det_orders
+    }
+
+    /// Decode a `(shots, num_detectors)` bool array of detector samples into
+    /// a `(shots, num_observables)` bool array of predicted observable flips.
+    fn decode<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: PyReadonlyArray2<'py, bool>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
+        let packed = pack_bool_rows(&detectors)?;
+        let decoded = py.detach(|| self.inner.decode_packed(&packed))?;
+        packed_to_2d(py, &decoded)
+    }
+
+    /// Decode detector rows in the `QecSampleResult.packed_detectors()` layout
+    /// into predicted observable flips in the same layout.
+    fn decode_packed<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
+        let packed = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let decoded = py.detach(|| self.inner.decode_packed(&packed))?;
+        packed_to_bytes(py, &decoded)
+    }
+
+    /// Decode bool or packed detector rows and return a `TesseractDecodeReport`
+    /// with predictions and search diagnostics.
+    fn decode_detailed<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<PyTesseractDecodeReport> {
+        let packed = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let report = py.detach(|| self.inner.decode_batch_detailed(&packed))?;
+        Ok(PyTesseractDecodeReport { inner: report })
+    }
+
+    /// Fraction of shots whose predicted flips differ from `observables` in any
+    /// observable. Both arrays are bool rows, or both are packed in the
+    /// `packed_detectors()` layout.
+    fn logical_error_rate<'py>(
+        &self,
+        py: Python<'py>,
+        detectors: &Bound<'py, PyAny>,
+        observables: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<f64> {
+        let detectors = pack_rows(detectors, self.inner.num_detectors(), "detectors")?;
+        let observables = pack_rows(observables, self.inner.num_observables(), "observables")?;
+        Ok(py.detach(|| self.inner.logical_error_rate(&detectors, &observables))?)
+    }
+
+    /// Estimate the logical error rate under `model` via Bravyi-Vargo
+    /// multilevel splitting.
+    #[pyo3(signature = (model, options = None))]
+    fn estimate_logical_error_rate_splitting(
+        &self,
+        py: Python<'_>,
+        model: &PyDetectorErrorModel,
+        options: Option<PySplittingOptions>,
+    ) -> PyPrismResult<PySplittingEstimate> {
+        let options = options.map_or_else(SplittingOptions::default, |o| o.0);
+        let estimate = py.detach(|| {
+            self.inner
+                .estimate_logical_error_rate_splitting(&model.inner, &options)
+        })?;
+        Ok(PySplittingEstimate { inner: estimate })
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "TesseractDecoder(detectors={}, observables={})",
             self.inner.num_detectors(),
             self.inner.num_observables()
         )

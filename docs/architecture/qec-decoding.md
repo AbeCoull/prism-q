@@ -111,16 +111,17 @@ one. The matrix triple feeds check-matrix decoder constructors directly.
 
 ## Decoders
 
-Three decoders in the crate take a run from samples to a logical error rate with no
+Four decoders in the crate take a run from samples to a logical error rate with no
 external tool:
 
 | Decoder | Model | Correction |
 | --- | --- | --- |
 | `UnionFindDecoder` | graphlike | union-find with peeling, almost-linear cost |
 | `MatchingDecoder` | graphlike | exact minimum-weight perfect matching |
-| `BpOsdDecoder` | any, hypergraph included | belief propagation, then ordered statistics |
+| `BpOsdDecoder` | any, hypergraph included | belief propagation, then ordered or localized statistics |
+| `TesseractDecoder` | any, hypergraph included | A* shortest-path hypergraph MLE search with optional BP+OSD/BP+LSD fallback |
 
-All three compile from a `DetectorErrorModel` and share one batch driver.
+All four compile from a `DetectorErrorModel` and share one batch driver.
 `decode_packed` takes a `PackedShots` of detector samples in either layout and returns
 shot-major predicted observable flips. `logical_error_rate` decodes and counts shots
 whose prediction differs from the sampled observables in any observable. Scratch is
@@ -214,8 +215,34 @@ splits, and that is where BP+OSD gains: on the distance-3 surface memory at p = 
 under two-qubit depolarizing noise (20k shots, seed 42), union-find fails 603 times and
 exact matching 654 times over the decomposed model, BP+OSD 436 times over the full one.
 
-Python exposes `UnionFindDecoder(model)`, `MatchingDecoder(model)` and
-`BpOsdDecoder(model, ...)`, each with `decode(detectors) -> (shots, num_observables)`
-over numpy bool arrays, `decode_packed(detectors)` over the packed `uint8` rows of
-`packed_detectors()`, and `logical_error_rate(detectors, observables)` over either
-form.
+### Tesseract
+
+`TesseractDecoder` implements A* shortest-path search over the error hypergraph
+(Beni, Higgott, and Shutty, <https://arxiv.org/abs/2503.10988>). Compilation deduplicates
+mechanisms by detector set keeping the highest probability, assigns weights
+`ln((1-p)/p)` clamped at zero, sorts each detector's incident errors by weight and by
+unit weight `w_e / |e|`, and partitions disconnected detector components.
+
+Per shot, each active component searches from the initial lit detectors toward the empty
+syndrome. Branching picks the lit detector with the fewest unblocked incident errors and
+records prefix blocks along the parent chain, so no error subset is visited twice and no
+per-node blocked set is copied. Children enter the priority queue with the cheap
+admissible fractional lower bound and upgrade on first pop to a single-pass bitset-masked
+dual-ascent bound, re-pushing only when the tighter bound exceeds the next queue entry.
+With `TesseractOptions::exact()` (`det_beam = None`, `pqlimit = None`,
+`no_revisit_dets = false`), the search is exact maximum-likelihood decoding.
+
+Under default options (`det_beam = Some(10)`, `pqlimit = Some(50_000)`,
+`no_revisit_dets = true`, `num_det_orders = 1`), shots that exhaust `pqlimit` or empty
+the beam are reported as low confidence or routed to an optional
+`TesseractFallback::BpOsd` or `TesseractFallback::BpLsd` decoder (Hillmann et al.,
+<https://arxiv.org/abs/2406.18655>) whose scratch allocates lazily only when fallback
+triggers. Under the `parallel` feature, batches of at least 64 shots decode in parallel
+over 4-shot chunks for work stealing across heavy-tailed shots.
+
+Python exposes `UnionFindDecoder(model)`, `MatchingDecoder(model)`,
+`BpOsdDecoder(model, ...)`, and `TesseractDecoder(model, ...)`, each with
+`decode(detectors) -> (shots, num_observables)` over numpy bool arrays,
+`decode_packed(detectors)` over the packed `uint8` rows of `packed_detectors()`, and
+`logical_error_rate(detectors, observables)` over either form. `TesseractDecoder` also
+exposes `decode_detailed(detectors)` returning a `TesseractDecodeReport`.

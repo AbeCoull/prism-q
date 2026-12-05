@@ -402,7 +402,7 @@ impl Footprint {
 }
 
 /// Pauli masks `(xmask, zmask, num_y)` of a rotation's generator.
-fn generator_masks(kind: GeneratorKind<'_>, targets: &[usize]) -> (usize, usize, u32) {
+pub(super) fn generator_masks(kind: GeneratorKind<'_>, targets: &[usize]) -> (usize, usize, u32) {
     match kind {
         GeneratorKind::RotX => (1usize << targets[0], 0, 0),
         GeneratorKind::RotY => {
@@ -682,7 +682,7 @@ fn gather_lambda_chunk(
 /// # Panics
 ///
 /// If `phi`'s length is not a power of two or a term's X mask indexes past it.
-fn build_lambda_and_value(
+pub(super) fn build_lambda_and_value(
     phi: &[Complex64],
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<(f64, Vec<Complex64>)> {

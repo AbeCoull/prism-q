@@ -33,6 +33,7 @@ use route::*;
 mod shot_routes;
 pub(crate) mod shots;
 mod simulate;
+pub mod spectral_dm;
 pub mod stabilizer_rank;
 mod terminal_sampling;
 pub(crate) mod trajectory;

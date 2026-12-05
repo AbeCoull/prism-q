@@ -109,14 +109,17 @@ pub use error::{PrismError, ResourceKind, ResourceLimit, Result};
 pub use gates::{Gate, GeneratorKind, McuData, UnitaryData};
 pub use limits::{LimitKnob, LimitSource, Limits, default_limits, set_default_limits};
 pub use qec::{
-    BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, ErrorMechanism, HeraldedDem,
-    MatchingDecoder, OsdMethod, QecBasis, QecCircuitNoise, QecCompiledRows, QecCompiledSampler,
-    QecCorrelatedBranch, QecDetectorReference, QecMeasurementRow, QecNoise, QecObservableEstimate,
-    QecObservableReroute, QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef, QecSampleResult,
-    QecTStrategy, SplittingEstimate, SplittingLevel, SplittingOptions, TesseractDecodeReport,
-    TesseractDecoder, TesseractFallback, TesseractOptions, UnionFindDecoder,
-    compile_qec_program_rows, parse_qec_program, parse_stim_circuit, run_qec_program,
-    run_qec_program_reference, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
+    BpMethod, BpOsdDecoder, BpOsdOptions, CoherentBmpsOptions, CoherentLogicalChannel,
+    CoherentMultiRoundReport, CoherentSurfaceCode, CoherentSurfaceNoise, CoherentSurfaceSimulator,
+    CoherentSyndromeSamples, DetectorErrorModel, ErrorMechanism, HeraldedDem,
+    MAX_COHERENT_SURFACE_DISTANCE, MatchingDecoder, OsdMethod, QecBasis, QecCircuitNoise,
+    QecCompiledRows, QecCompiledSampler, QecCorrelatedBranch, QecDetectorReference,
+    QecMeasurementRow, QecNoise, QecObservableEstimate, QecObservableReroute, QecOp, QecOptions,
+    QecPauli, QecProgram, QecRecordRef, QecSampleResult, QecTStrategy, SplittingEstimate,
+    SplittingLevel, SplittingOptions, TesseractDecodeReport, TesseractDecoder, TesseractFallback,
+    TesseractOptions, UnionFindDecoder, compile_qec_program_rows, parse_qec_program,
+    parse_stim_circuit, run_qec_program, run_qec_program_reference, run_qec_program_spd_rerouted,
+    run_qec_program_with_strategy,
 };
 #[cfg(feature = "bench-internal")]
 pub use qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};

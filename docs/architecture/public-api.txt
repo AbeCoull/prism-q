@@ -2048,6 +2048,54 @@ pub fn prism_q::gpu::min_qubits() -> usize
 pub fn prism_q::gpu::nvrtc_available() -> bool
 pub fn prism_q::gpu::stabilizer_min_qubits() -> usize
 pub mod prism_q::qec
+pub mod prism_q::qec::coherent_bmps
+pub enum prism_q::qec::coherent_bmps::CoherentSurfaceNoise
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::AmplitudeDampingRz
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::AmplitudeDampingRz::gamma: f64
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::AmplitudeDampingRz::rz: f64
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::Unitary
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::Unitary::rx: f64
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::Unitary::ry: f64
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::Unitary::rz: f64
+pub prism_q::qec::coherent_bmps::CoherentSurfaceNoise::UnitaryMatrix([[num_complex::Complex64; 2]; 2])
+pub struct prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub prism_q::qec::coherent_bmps::CoherentBmpsOptions::max_bond_dim: usize
+pub prism_q::qec::coherent_bmps::CoherentBmpsOptions::mh_burn_in: usize
+pub prism_q::qec::coherent_bmps::CoherentBmpsOptions::seed: u64
+pub prism_q::qec::coherent_bmps::CoherentBmpsOptions::svd_cutoff: f64
+impl core::default::Default for prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentBmpsOptions::default() -> Self
+pub struct prism_q::qec::coherent_bmps::CoherentLogicalChannel
+pub prism_q::qec::coherent_bmps::CoherentLogicalChannel::kraus: core::option::Option<[[num_complex::Complex64; 2]; 2]>
+pub prism_q::qec::coherent_bmps::CoherentLogicalChannel::logical_density: [[num_complex::Complex64; 2]; 2]
+pub prism_q::qec::coherent_bmps::CoherentLogicalChannel::syndrome_probability: f64
+pub struct prism_q::qec::coherent_bmps::CoherentMultiRoundReport
+pub prism_q::qec::coherent_bmps::CoherentMultiRoundReport::coherent_infidelity_by_round: alloc::vec::Vec<f64>
+pub prism_q::qec::coherent_bmps::CoherentMultiRoundReport::effective_sample_size: f64
+pub prism_q::qec::coherent_bmps::CoherentMultiRoundReport::rounds: usize
+pub prism_q::qec::coherent_bmps::CoherentMultiRoundReport::shots: usize
+pub prism_q::qec::coherent_bmps::CoherentMultiRoundReport::twirled_infidelity_by_round: alloc::vec::Vec<f64>
+pub struct prism_q::qec::coherent_bmps::CoherentSurfaceCode
+impl prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::build_matching_decoder(&self, bool, f64) -> prism_q::error::Result<prism_q::MatchingDecoder>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::distance(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_qubits(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_x_stabilizers(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_z_stabilizers(&self) -> usize
+pub struct prism_q::qec::coherent_bmps::CoherentSurfaceSimulator
+impl prism_q::qec::coherent_bmps::CoherentSurfaceSimulator
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::code(&self) -> &prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::logical_channel(&self, &[bool], &[bool], &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentLogicalChannel>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::new(prism_q::qec::coherent_bmps::CoherentSurfaceCode, prism_q::qec::coherent_bmps::CoherentSurfaceNoise, prism_q::qec::coherent_bmps::CoherentBmpsOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::options(&self) -> prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::pauli_twirl_syndrome_probability(&self, &[bool], &[bool]) -> prism_q::error::Result<f64>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::sample_syndromes_mh(&self, &[[num_complex::Complex64; 2]; 2], usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentSyndromeSamples>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::simulate_memory_rounds(&self, &[[num_complex::Complex64; 2]; 2], [f64; 3], usize, usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentMultiRoundReport>
+pub struct prism_q::qec::coherent_bmps::CoherentSyndromeSamples
+pub prism_q::qec::coherent_bmps::CoherentSyndromeSamples::acceptance_rate: f64
+pub prism_q::qec::coherent_bmps::CoherentSyndromeSamples::syndromes: alloc::vec::Vec<(alloc::vec::Vec<bool>, alloc::vec::Vec<bool>)>
+pub const prism_q::qec::coherent_bmps::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub mod prism_q::qec::observable_reroute
 pub struct prism_q::qec::observable_reroute::ConeTelemetry
 pub prism_q::qec::observable_reroute::ConeTelemetry::gates_in_cone: usize
@@ -2067,6 +2115,15 @@ pub enum prism_q::qec::BpMethod
 pub prism_q::qec::BpMethod::MinSum
 pub prism_q::qec::BpMethod::MinSum::scaling: f64
 pub prism_q::qec::BpMethod::ProductSum
+pub enum prism_q::qec::CoherentSurfaceNoise
+pub prism_q::qec::CoherentSurfaceNoise::AmplitudeDampingRz
+pub prism_q::qec::CoherentSurfaceNoise::AmplitudeDampingRz::gamma: f64
+pub prism_q::qec::CoherentSurfaceNoise::AmplitudeDampingRz::rz: f64
+pub prism_q::qec::CoherentSurfaceNoise::Unitary
+pub prism_q::qec::CoherentSurfaceNoise::Unitary::rx: f64
+pub prism_q::qec::CoherentSurfaceNoise::Unitary::ry: f64
+pub prism_q::qec::CoherentSurfaceNoise::Unitary::rz: f64
+pub prism_q::qec::CoherentSurfaceNoise::UnitaryMatrix([[num_complex::Complex64; 2]; 2])
 pub enum prism_q::qec::OsdMethod
 pub prism_q::qec::OsdMethod::CombinationSweep
 pub prism_q::qec::OsdMethod::CombinationSweep::order: usize
@@ -2183,6 +2240,43 @@ pub prism_q::qec::BpOsdOptions::max_iterations: usize
 pub prism_q::qec::BpOsdOptions::osd_method: prism_q::OsdMethod
 impl core::default::Default for prism_q::BpOsdOptions
 pub fn prism_q::BpOsdOptions::default() -> Self
+pub struct prism_q::qec::CoherentBmpsOptions
+pub prism_q::qec::CoherentBmpsOptions::max_bond_dim: usize
+pub prism_q::qec::CoherentBmpsOptions::mh_burn_in: usize
+pub prism_q::qec::CoherentBmpsOptions::seed: u64
+pub prism_q::qec::CoherentBmpsOptions::svd_cutoff: f64
+impl core::default::Default for prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentBmpsOptions::default() -> Self
+pub struct prism_q::qec::CoherentLogicalChannel
+pub prism_q::qec::CoherentLogicalChannel::kraus: core::option::Option<[[num_complex::Complex64; 2]; 2]>
+pub prism_q::qec::CoherentLogicalChannel::logical_density: [[num_complex::Complex64; 2]; 2]
+pub prism_q::qec::CoherentLogicalChannel::syndrome_probability: f64
+pub struct prism_q::qec::CoherentMultiRoundReport
+pub prism_q::qec::CoherentMultiRoundReport::coherent_infidelity_by_round: alloc::vec::Vec<f64>
+pub prism_q::qec::CoherentMultiRoundReport::effective_sample_size: f64
+pub prism_q::qec::CoherentMultiRoundReport::rounds: usize
+pub prism_q::qec::CoherentMultiRoundReport::shots: usize
+pub prism_q::qec::CoherentMultiRoundReport::twirled_infidelity_by_round: alloc::vec::Vec<f64>
+pub struct prism_q::qec::CoherentSurfaceCode
+impl prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::build_matching_decoder(&self, bool, f64) -> prism_q::error::Result<prism_q::MatchingDecoder>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::distance(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_qubits(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_x_stabilizers(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_z_stabilizers(&self) -> usize
+pub struct prism_q::qec::CoherentSurfaceSimulator
+impl prism_q::qec::coherent_bmps::CoherentSurfaceSimulator
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::code(&self) -> &prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::logical_channel(&self, &[bool], &[bool], &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentLogicalChannel>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::new(prism_q::qec::coherent_bmps::CoherentSurfaceCode, prism_q::qec::coherent_bmps::CoherentSurfaceNoise, prism_q::qec::coherent_bmps::CoherentBmpsOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::options(&self) -> prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::pauli_twirl_syndrome_probability(&self, &[bool], &[bool]) -> prism_q::error::Result<f64>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::sample_syndromes_mh(&self, &[[num_complex::Complex64; 2]; 2], usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentSyndromeSamples>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::simulate_memory_rounds(&self, &[[num_complex::Complex64; 2]; 2], [f64; 3], usize, usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentMultiRoundReport>
+pub struct prism_q::qec::CoherentSyndromeSamples
+pub prism_q::qec::CoherentSyndromeSamples::acceptance_rate: f64
+pub prism_q::qec::CoherentSyndromeSamples::syndromes: alloc::vec::Vec<(alloc::vec::Vec<bool>, alloc::vec::Vec<bool>)>
 pub struct prism_q::qec::DetectorErrorModel
 impl prism_q::DetectorErrorModel
 pub fn prism_q::DetectorErrorModel::decompose_graphlike(&self) -> prism_q::error::Result<prism_q::DetectorErrorModel>
@@ -2441,6 +2535,7 @@ pub fn prism_q::UnionFindDecoder::logical_error_rate_heralded(&self, &prism_q::P
 pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_heralds(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_observables(&self) -> usize
+pub const prism_q::qec::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub fn prism_q::qec::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::qec::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::qec::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
@@ -3371,6 +3466,15 @@ impl prism_q::ClassicalCondition
 pub fn prism_q::ClassicalCondition::evaluate(&self, &[bool]) -> bool
 pub fn prism_q::ClassicalCondition::negate(&self) -> prism_q::ClassicalCondition
 pub fn prism_q::ClassicalCondition::validate_bits(&self, usize) -> prism_q::error::Result<()>
+pub enum prism_q::CoherentSurfaceNoise
+pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz
+pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz::gamma: f64
+pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz::rz: f64
+pub prism_q::CoherentSurfaceNoise::Unitary
+pub prism_q::CoherentSurfaceNoise::Unitary::rx: f64
+pub prism_q::CoherentSurfaceNoise::Unitary::ry: f64
+pub prism_q::CoherentSurfaceNoise::Unitary::rz: f64
+pub prism_q::CoherentSurfaceNoise::UnitaryMatrix([[num_complex::Complex64; 2]; 2])
 #[non_exhaustive] pub enum prism_q::Engine
 pub prism_q::Engine::CompiledSampler
 pub prism_q::Engine::FrameSampler
@@ -3954,6 +4058,43 @@ pub fn prism_q::circuit::builder::CircuitBuilder::u(&mut self, f64, f64, f64, us
 pub fn prism_q::circuit::builder::CircuitBuilder::x(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::y(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::z(&mut self, usize) -> &mut Self
+pub struct prism_q::CoherentBmpsOptions
+pub prism_q::CoherentBmpsOptions::max_bond_dim: usize
+pub prism_q::CoherentBmpsOptions::mh_burn_in: usize
+pub prism_q::CoherentBmpsOptions::seed: u64
+pub prism_q::CoherentBmpsOptions::svd_cutoff: f64
+impl core::default::Default for prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentBmpsOptions::default() -> Self
+pub struct prism_q::CoherentLogicalChannel
+pub prism_q::CoherentLogicalChannel::kraus: core::option::Option<[[num_complex::Complex64; 2]; 2]>
+pub prism_q::CoherentLogicalChannel::logical_density: [[num_complex::Complex64; 2]; 2]
+pub prism_q::CoherentLogicalChannel::syndrome_probability: f64
+pub struct prism_q::CoherentMultiRoundReport
+pub prism_q::CoherentMultiRoundReport::coherent_infidelity_by_round: alloc::vec::Vec<f64>
+pub prism_q::CoherentMultiRoundReport::effective_sample_size: f64
+pub prism_q::CoherentMultiRoundReport::rounds: usize
+pub prism_q::CoherentMultiRoundReport::shots: usize
+pub prism_q::CoherentMultiRoundReport::twirled_infidelity_by_round: alloc::vec::Vec<f64>
+pub struct prism_q::CoherentSurfaceCode
+impl prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::build_matching_decoder(&self, bool, f64) -> prism_q::error::Result<prism_q::MatchingDecoder>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::distance(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_qubits(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_x_stabilizers(&self) -> usize
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_z_stabilizers(&self) -> usize
+pub struct prism_q::CoherentSurfaceSimulator
+impl prism_q::qec::coherent_bmps::CoherentSurfaceSimulator
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::code(&self) -> &prism_q::qec::coherent_bmps::CoherentSurfaceCode
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::logical_channel(&self, &[bool], &[bool], &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentLogicalChannel>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::new(prism_q::qec::coherent_bmps::CoherentSurfaceCode, prism_q::qec::coherent_bmps::CoherentSurfaceNoise, prism_q::qec::coherent_bmps::CoherentBmpsOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::options(&self) -> prism_q::qec::coherent_bmps::CoherentBmpsOptions
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::pauli_twirl_syndrome_probability(&self, &[bool], &[bool]) -> prism_q::error::Result<f64>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::sample_syndromes_mh(&self, &[[num_complex::Complex64; 2]; 2], usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentSyndromeSamples>
+pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::simulate_memory_rounds(&self, &[[num_complex::Complex64; 2]; 2], [f64; 3], usize, usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentMultiRoundReport>
+pub struct prism_q::CoherentSyndromeSamples
+pub prism_q::CoherentSyndromeSamples::acceptance_rate: f64
+pub prism_q::CoherentSyndromeSamples::syndromes: alloc::vec::Vec<(alloc::vec::Vec<bool>, alloc::vec::Vec<bool>)>
 pub struct prism_q::CompiledDetectorSampler
 impl prism_q::sim::compiled::CompiledDetectorSampler
 pub fn prism_q::sim::compiled::CompiledDetectorSampler::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
@@ -5476,6 +5617,7 @@ impl prism_q::gates::UnitaryData
 pub fn prism_q::gates::UnitaryData::matrix(&self) -> &[num_complex::Complex64]
 pub fn prism_q::gates::UnitaryData::num_qubits(&self) -> usize
 pub struct prism_q::Unseeded
+pub const prism_q::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub trait prism_q::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn prism_q::RankComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::RankComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>

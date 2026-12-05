@@ -4518,6 +4518,125 @@ fn mixed_tiles_preserve_separated_diagonal_runs() {
 }
 
 #[test]
+fn mixed_tiles_specialized_1q_forms_and_cardinal_ops_match_cpu() {
+    let mul2 = |a: &[[Complex64; 2]; 2], b: &[[Complex64; 2]; 2]| {
+        [
+            [
+                a[0][0] * b[0][0] + a[0][1] * b[1][0],
+                a[0][0] * b[0][1] + a[0][1] * b[1][1],
+            ],
+            [
+                a[1][0] * b[0][0] + a[1][1] * b[1][0],
+                a[1][0] * b[0][1] + a[1][1] * b[1][1],
+            ],
+        ]
+    };
+
+    let Some(f) = Fixture::try_new() else { return };
+    let n = 18;
+    let h = Gate::H.matrix_2x2();
+    let s = Gate::S.matrix_2x2();
+    let x = Gate::X.matrix_2x2();
+    let y = Gate::Y.matrix_2x2();
+    let z = Gate::Z.matrix_2x2();
+    let t = Gate::T.matrix_2x2();
+    let ry = Gate::Ry(0.73).matrix_2x2();
+    let rz = Gate::Rz(1.41).matrix_2x2();
+    let rx = Gate::Rx(0.55).matrix_2x2();
+    let i_unit = Complex64::new(0.0, 1.0);
+    let zero = Complex64::new(0.0, 0.0);
+    let one = Complex64::new(1.0, 0.0);
+
+    let mut circuit = prism_q::Circuit::new(n, 0);
+    // Prepare a skewed entangled state across low and high qubits.
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.31 + 0.13 * q as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+
+    // All eight specialized MIX_MAT1 forms plus general complex Mat1.
+    let forms = [
+        h,
+        rx,
+        mul2(&h, &s),
+        mul2(&s, &h),
+        mul2(&mul2(&x, &s), &h),
+        mul2(&h, &mul2(&s, &x)),
+        mul2(&y, &h),
+        rx.map(|row| row.map(|v| i_unit * v)),
+        mul2(&mul2(&rz, &ry), &Gate::Rz(0.9).matrix_2x2()),
+    ];
+    for (q, mat) in forms.into_iter().enumerate() {
+        circuit.add_gate(Gate::Fused(Box::new(mat)), &[q]);
+    }
+
+    // Factorized D * R and R * D matrices.
+    circuit.add_gate(Gate::Fused(Box::new(mul2(&rz, &ry))), &[9]);
+    circuit.add_gate(Gate::Fused(Box::new(mul2(&ry, &rz))), &[10]);
+    circuit.add_gate(Gate::Fused(Box::new(mul2(&t, &h))), &[11]);
+    circuit.add_gate(Gate::Fused(Box::new(mul2(&h, &t))), &[12]);
+
+    // Cardinal and general Anti1 ops (X, Y, X*S, Z*X, Y*S, X*T).
+    for (q, mat) in [x, y, mul2(&x, &s), mul2(&z, &x), mul2(&y, &s), mul2(&x, &t)]
+        .into_iter()
+        .enumerate()
+    {
+        circuit.add_gate(Gate::Fused(Box::new(mat)), &[q]);
+    }
+
+    // Standalone cardinal Diag1 ops (c0 == 0 and c0 != 0) separated by CX gates.
+    let diag = |d0: Complex64, d1: Complex64| Gate::Fused(Box::new([[d0, zero], [zero, d1]]));
+    circuit.add_gate(diag(one, -one), &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(diag(one, i_unit), &[1]);
+    circuit.add_gate(Gate::Cx, &[1, 2]);
+    circuit.add_gate(diag(one, -i_unit), &[2]);
+    circuit.add_gate(Gate::Cx, &[2, 3]);
+    circuit.add_gate(diag(-one, i_unit), &[3]);
+    circuit.add_gate(Gate::Cx, &[3, 4]);
+    circuit.add_gate(diag(i_unit, -i_unit), &[4]);
+    circuit.add_gate(Gate::Cx, &[4, 5]);
+    circuit.add_gate(diag(one, one), &[5]);
+
+    // Cardinal diagonal run with a single general diagonal (bypasses MIX_DIAG_TABLE).
+    circuit.add_gate(Gate::Z, &[0]);
+    circuit.add_gate(Gate::S, &[1]);
+    circuit.add_gate(Gate::Sdg, &[2]);
+    circuit.add_gate(diag(-one, one), &[3]);
+    circuit.add_gate(Gate::T, &[4]);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::H, &[1]);
+
+    // Diagonal run with several general phases that folds into MIX_DIAG_TABLE.
+    for q in 0..6 {
+        circuit.add_gate(Gate::Rz(0.37 * (q + 1) as f64), &[q]);
+    }
+    circuit.add_gate(Gate::H, &[n - 1]);
+    circuit.add_gate(Gate::Cx, &[n - 1, 0]);
+
+    let mut cpu = StatevectorBackend::new(42);
+    cpu.init(n, 0).unwrap();
+    for inst in &circuit.instructions {
+        cpu.apply(inst).unwrap();
+    }
+    let mut gpu = StatevectorBackend::new(42).with_gpu(f.ctx.clone());
+    gpu.init(n, 0).unwrap();
+    #[cfg(feature = "bench-internal")]
+    let before = f.ctx.pass_census();
+    gpu.apply_instructions(&circuit.instructions).unwrap();
+    #[cfg(feature = "bench-internal")]
+    assert!((f.ctx.pass_census() - before).tiles > 0);
+
+    let want = cpu.export_statevector().unwrap();
+    let got = gpu.export_statevector().unwrap();
+    for (i, (c, g)) in want.iter().zip(&got).enumerate() {
+        assert!((c - g).norm() < EPS, "amplitude {i}: cpu={c:?}, gpu={g:?}");
+    }
+}
+
+#[test]
 fn mixed_tiles_pack_dense_qv_pairs_and_match_cpu() {
     let Some(f) = Fixture::try_new() else { return };
     let n = 18;

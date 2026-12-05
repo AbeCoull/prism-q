@@ -16,6 +16,14 @@ use crate::sim::compiled::{
 use super::gpu_cache::GpuNoiseCache;
 use super::{NoiseEvent, NoiseModel};
 
+/// Fixed shot unit for scalar and pair noise passes so seeded draws do not
+/// depend on Rayon pool width or the `parallel` feature.
+const NOISE_SHOT_UNIT: usize = 512;
+
+/// Minimum total shots before fanning fixed noise units across Rayon workers.
+#[cfg(feature = "parallel")]
+const NOISE_PAR_MIN_SHOTS: usize = 2048;
+
 /// Rows a two-qubit event stores: the propagated X and Z components of each
 /// of its two targets, in the order `x0, z0, x1, z1`. The 15 branches are
 /// drawn jointly at sample time and read these four rows, rather than being
@@ -26,11 +34,13 @@ pub(super) struct FlatNoiseSensitivity {
     pub(super) x_data: Vec<u64>,
     pub(super) z_data: Vec<u64>,
     pub(super) probs: Vec<[f64; 3]>,
+    splits: Vec<Option<(PauliSplit, f64)>>,
     /// [`PAIR_ROWS`] rows of `m_words` per two-qubit event. Kept apart from
     /// the single-qubit rows, which the LUT build, the device CSR transpose
     /// and the threshold table all index positionally.
     pair_data: Vec<u64>,
     pair_probs: Vec<f64>,
+    pair_ln_1mp: Vec<f64>,
     pub(super) m_words: usize,
 }
 
@@ -40,8 +50,10 @@ impl FlatNoiseSensitivity {
             x_data: Vec::with_capacity(capacity * m_words),
             z_data: Vec::with_capacity(capacity * m_words),
             probs: Vec::with_capacity(capacity),
+            splits: Vec::with_capacity(capacity),
             pair_data: Vec::new(),
             pair_probs: Vec::new(),
+            pair_ln_1mp: Vec::new(),
             m_words,
         }
     }
@@ -50,6 +62,8 @@ impl FlatNoiseSensitivity {
         self.x_data.extend_from_slice(x_flip);
         self.z_data.extend_from_slice(z_flip);
         self.probs.push([px, py, pz]);
+        let pre = PauliSplit::new(px, py, pz).map(|s| (s, (-s.p_event()).ln_1p()));
+        self.splits.push(pre);
     }
 
     fn push_pair(&mut self, x0: &[u64], z0: &[u64], x1: &[u64], z1: &[u64], p: f64) {
@@ -57,6 +71,7 @@ impl FlatNoiseSensitivity {
             self.pair_data.extend_from_slice(row);
         }
         self.pair_probs.push(p);
+        self.pair_ln_1mp.push((-p).ln_1p());
     }
 
     /// The device noise kernel derives each thread's bit from
@@ -207,6 +222,27 @@ pub(super) fn for_each_event_shot<S: ?Sized>(
     }
 
     let ln_1mp = (-p).ln_1p();
+    for_each_event_shot_ln(rng, p, ln_1mp, start, end, state, hit);
+}
+
+#[inline(always)]
+fn for_each_event_shot_ln<S: ?Sized>(
+    rng: &mut impl EventRng,
+    p: f64,
+    ln_1mp: f64,
+    start: usize,
+    end: usize,
+    state: &mut S,
+    hit: impl Fn(&mut S, usize, f64, bool),
+) {
+    if p >= 0.5 || end - start < 32 {
+        for shot in start..end {
+            let r = rng.uniform();
+            hit(state, shot, r, true);
+        }
+        return;
+    }
+
     let mut shot = start + rng.geom(ln_1mp);
     while shot < end {
         let r = rng.uniform();
@@ -1158,59 +1194,66 @@ impl NoisyCompiledSampler {
     }
 
     fn apply_noise_bulk_scalar(&mut self, accum: &mut [u64], num_shots: usize, m_words: usize) {
-        #[cfg(feature = "parallel")]
-        if num_shots >= 4096 {
-            self.apply_range_par(accum, num_shots, m_words, Self::apply_noise_range);
-            return;
-        }
-
-        self.apply_noise_bulk_scalar_seq(accum, num_shots, m_words);
-    }
-
-    fn apply_noise_bulk_scalar_seq(&mut self, accum: &mut [u64], num_shots: usize, m_words: usize) {
-        Self::apply_noise_range(&self.events, accum, 0, num_shots, m_words, &mut self.rng);
+        self.apply_range_units(
+            accum,
+            num_shots,
+            m_words,
+            NOISE_SHOT_UNIT,
+            Self::apply_noise_range,
+        );
     }
 
     fn apply_pair_noise_bulk(&mut self, accum: &mut [u64], num_shots: usize, m_words: usize) {
-        #[cfg(feature = "parallel")]
-        if num_shots >= 4096 {
-            self.apply_range_par(accum, num_shots, m_words, Self::apply_pair_noise_range);
-            return;
-        }
-
-        Self::apply_pair_noise_range(&self.events, accum, 0, num_shots, m_words, &mut self.rng);
+        self.apply_range_units(
+            accum,
+            num_shots,
+            m_words,
+            NOISE_SHOT_UNIT,
+            Self::apply_pair_noise_range,
+        );
     }
 
-    #[cfg(feature = "parallel")]
-    fn apply_range_par(
+    fn apply_range_units(
         &mut self,
         accum: &mut [u64],
         num_shots: usize,
         m_words: usize,
+        unit_shots: usize,
         apply: fn(&FlatNoiseSensitivity, &mut [u64], usize, usize, usize, &mut ChaCha8Rng),
     ) {
-        use rayon::prelude::*;
-
-        let num_threads = rayon::current_num_threads().max(1);
-        let shots_per_thread = (num_shots.div_ceil(num_threads) + 63) & !63;
-
-        let seeds: Vec<u64> = (0..num_threads)
+        if num_shots == 0 || m_words == 0 {
+            return;
+        }
+        let num_units = num_shots.div_ceil(unit_shots);
+        if num_units == 1 {
+            apply(&self.events, accum, 0, num_shots, m_words, &mut self.rng);
+            return;
+        }
+        let seeds: Vec<u64> = (0..num_units)
             .map(|_| rand::RngExt::random(&mut self.rng))
             .collect();
-
         let events = &self.events;
+        let chunk_words = unit_shots * m_words;
 
-        accum
-            .par_chunks_mut(shots_per_thread * m_words)
-            .enumerate()
-            .for_each(|(tid, chunk)| {
-                let chunk_shots = chunk.len() / m_words;
-                if chunk_shots == 0 {
-                    return;
-                }
-                let mut rng = ChaCha8Rng::seed_from_u64(seeds[tid]);
-                apply(events, chunk, 0, chunk_shots, m_words, &mut rng);
-            });
+        #[cfg(feature = "parallel")]
+        if num_units >= 2 && num_shots >= NOISE_PAR_MIN_SHOTS {
+            use rayon::prelude::*;
+            accum
+                .par_chunks_mut(chunk_words)
+                .enumerate()
+                .for_each(|(uid, chunk)| {
+                    let chunk_shots = chunk.len() / m_words;
+                    let mut rng = ChaCha8Rng::seed_from_u64(seeds[uid]);
+                    apply(events, chunk, 0, chunk_shots, m_words, &mut rng);
+                });
+            return;
+        }
+
+        for (uid, chunk) in accum.chunks_mut(chunk_words).enumerate() {
+            let chunk_shots = chunk.len() / m_words;
+            let mut rng = ChaCha8Rng::seed_from_u64(seeds[uid]);
+            apply(events, chunk, 0, chunk_shots, m_words, &mut rng);
+        }
     }
 
     fn apply_noise_range(
@@ -1222,14 +1265,14 @@ impl NoisyCompiledSampler {
         rng: &mut ChaCha8Rng,
     ) {
         for i in 0..events.len() {
-            let [px, py, pz] = events.probs[i];
-            let Some(split) = PauliSplit::new(px, py, pz) else {
+            let Some((split, ln_1mp)) = events.splits[i] else {
                 continue;
             };
             let (x_row, z_row) = (events.x_flip(i), events.z_flip(i));
-            for_each_event_shot(
+            for_each_event_shot_ln(
                 rng,
                 split.p_event(),
+                ln_1mp,
                 start,
                 end,
                 accum,
@@ -1260,14 +1303,23 @@ impl NoisyCompiledSampler {
             if p == 0.0 {
                 continue;
             }
-            for_each_event_shot(rng, p, start, end, accum, |accum, shot, r, dense| {
-                if dense && r >= p {
-                    return;
-                }
-                let u = if dense { r / p } else { r };
-                let b = shot * m_words;
-                xor_pair_branch(events, i, u, &mut accum[b..b + m_words]);
-            });
+            let ln_1mp = events.pair_ln_1mp[i];
+            for_each_event_shot_ln(
+                rng,
+                p,
+                ln_1mp,
+                start,
+                end,
+                accum,
+                |accum, shot, r, dense| {
+                    if dense && r >= p {
+                        return;
+                    }
+                    let u = if dense { r / p } else { r };
+                    let b = shot * m_words;
+                    xor_pair_branch(events, i, u, &mut accum[b..b + m_words]);
+                },
+            );
         }
     }
 

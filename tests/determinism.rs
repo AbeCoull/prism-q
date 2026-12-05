@@ -1367,3 +1367,38 @@ fn compiled_bts_direct_scatter_identical_across_thread_counts() {
     let wide = shots(THREADS_HI);
     assert_eq!(single.shots, wide.shots);
 }
+
+// Deterministic noiseless Clifford circuit (rank == 0) with 1q and 2q depolarizing noise:
+// scalar and pair noise passes draw in fixed 512-shot units, so shots match across pool
+// widths even past the parallel floor and with a partial tail unit.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn noisy_compiled_fixed_units_identical_across_thread_counts() {
+    let mut circuit = Circuit::new(12, 0);
+    for q in 0..12 {
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    for _ in 0..4 {
+        for q in 0..11 {
+            circuit.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    circuit.measure_all();
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+
+    let run = |threads: usize| {
+        in_pool(threads, || {
+            let mut sampler = prism_q::compile_noisy(&circuit, &noise, SEED).expect("compile");
+            sampler.sample_bulk_packed(5000).into_data()
+        })
+    };
+
+    let single = run(1);
+    for threads in [3, THREADS_HI] {
+        assert_eq!(
+            single,
+            run(threads),
+            "noisy compiled shots differed at {threads} threads"
+        );
+    }
+}

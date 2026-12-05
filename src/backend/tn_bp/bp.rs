@@ -221,6 +221,42 @@ pub(super) fn is_acyclic(sites: &[SiteTensor], edges: &[BondEdge]) -> bool {
     edges.len() + components == n
 }
 
+/// Return `true` when the subgraph of nontrivial (`dim > 1`) bond edges contains a cycle.
+/// Trivial `dim == 1` edges carry constant scalar messages and cannot introduce BP loop
+/// error, so a product or basis-only state stays exact regardless of its 2q gate graph.
+pub(super) fn has_entangled_cycles(sites: &[SiteTensor], edges: &[BondEdge]) -> bool {
+    let n = sites.len();
+    let entangled_edges = edges.iter().filter(|e| e.dim > 1).count();
+    if entangled_edges == 0 {
+        return false;
+    }
+    let mut visited = vec![false; n];
+    let mut stack = Vec::with_capacity(n);
+    let mut components = 0usize;
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        components += 1;
+        visited[start] = true;
+        stack.push(start);
+        while let Some(u) = stack.pop() {
+            for leg in &sites[u].neighbors {
+                let edge = edges[leg.edge];
+                if edge.dim <= 1 {
+                    continue;
+                }
+                let v = edge.endpoints[1 - leg.side];
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    entangled_edges + components != n
+}
+
 /// Converge belief-propagation messages across the whole graph.
 ///
 /// Forests use an exact two-pass (leaves-to-root, root-to-leaves) schedule in one

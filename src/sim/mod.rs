@@ -490,17 +490,17 @@ fn require_unitary_expectation_circuit(kind: &BackendKind, circuit: &Circuit) ->
 /// Whether the expectation terminals evolve `circuit` on the density matrix with
 /// its resets as channels: a density-matrix `kind`, a reset, and no measurement,
 /// conditional, or region, each of which the unitary check still rejects.
+fn has_only_unitary_or_resets(circuit: &Circuit) -> bool {
+    !circuit.instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Measure { .. } | Instruction::Conditional { .. } | Instruction::Region(_)
+        )
+    })
+}
+
 fn evolves_resets_as_channels(kind: &BackendKind, circuit: &Circuit) -> bool {
-    kind.is_density_matrix()
-        && circuit.has_resets()
-        && !circuit.instructions.iter().any(|inst| {
-            matches!(
-                inst,
-                Instruction::Measure { .. }
-                    | Instruction::Conditional { .. }
-                    | Instruction::Region(_)
-            )
-        })
+    kind.is_density_matrix() && circuit.has_resets() && has_only_unitary_or_resets(circuit)
 }
 
 /// Provenance of a result read off the exact mixture: the density matrix,

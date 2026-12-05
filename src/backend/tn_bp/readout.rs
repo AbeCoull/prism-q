@@ -898,6 +898,19 @@ impl TensorNetworkBpBackend {
         }
         let dim =
             crate::backend::dense_statevector_len("tn_bp", "statevector export", n, &self.limits)?;
+        self.contract_dense_statevector_with_dim(dim)
+    }
+
+    pub(super) fn contract_dense_statevector_with_dim(&self, dim: usize) -> Result<Vec<Complex64>> {
+        let n = self.num_qubits;
+        if n > MAX_DENSE_CONTRACTION_QUBITS {
+            return Err(PrismError::BackendUnsupported {
+                backend: "tn_bp".into(),
+                operation: format!(
+                    "dense statevector contraction for {n} qubits (supported up to {MAX_DENSE_CONTRACTION_QUBITS} qubits)"
+                ),
+            });
+        }
         if n == 0 {
             return Ok(vec![ONE]);
         }

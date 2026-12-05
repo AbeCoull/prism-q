@@ -1193,8 +1193,18 @@ impl Backend for MpsBackend {
             self.num_qubits,
             &self.limits,
         )?;
+        self.export_statevector_with_dim(dim, "statevector export")
+    }
+}
+
+impl MpsBackend {
+    pub(crate) fn export_statevector_with_dim(
+        &self,
+        dim: usize,
+        operation: &str,
+    ) -> Result<Vec<Complex64>> {
         let mut state = Vec::new();
-        reserve_dense_output(&mut state, dim, self.name(), "statevector export")?;
+        reserve_dense_output(&mut state, dim, self.name(), operation)?;
         state.resize(dim, ZERO);
         self.expand_dense(&mut state, |amp| amp);
         Ok(state)

@@ -469,6 +469,9 @@ impl<'c> Simulate<'c, Seeded> {
         if let BackendKind::Mpo { max_bond_dim } = self.kind
             && self.noise_model.is_some()
         {
+            if !has_only_unitary_or_resets(self.circuit) {
+                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
+            }
             if self.require_exact {
                 reject_approximate_route(&self.kind, self.circuit, limits)?;
             }
@@ -748,6 +751,9 @@ impl<'c> Simulate<'c, Seeded> {
         if let BackendKind::Mpo { max_bond_dim } = self.kind
             && self.noise_model.is_some()
         {
+            if !has_only_unitary_or_resets(self.circuit) {
+                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
+            }
             if self.require_exact {
                 reject_approximate_route(&self.kind, self.circuit, limits)?;
             }

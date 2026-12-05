@@ -9,8 +9,8 @@ use std::path::Path;
 use fuzz_checks::{
     FuzzQuery, check_fusion, check_gradient, check_parse, check_parse_bytes, check_parse_tokens,
     check_qasm_export_roundtrip, check_qasm_gate_inline, check_qasm_roundtrip, check_qec_builder,
-    check_qec_text, check_qec_tokens, check_simulate, check_simulate_case, check_wide_simulate,
-    simulate_case_from_bytes,
+    check_qec_text, check_qec_tokens, check_simulate, check_simulate_case,
+    check_structured_engines, check_wide_simulate, simulate_case_from_bytes,
 };
 use prism_q::simulate;
 
@@ -121,7 +121,7 @@ fn seeded_fusion_circuits_match_unfused() {
 #[test]
 fn seeded_simulate_cases_match_the_reference() {
     let corpus = seeds("simulate");
-    assert!(corpus.len() >= 27, "expected promoted simulate seeds");
+    assert!(corpus.len() >= 30, "expected promoted simulate seeds");
     for seed in corpus {
         check_simulate(&seed);
     }
@@ -130,6 +130,35 @@ fn seeded_simulate_cases_match_the_reference() {
         let len = 12 + rng.below(120);
         let case = simulate_case_from_bytes(&rng.bytes(len));
         check_simulate_case(&case);
+    }
+}
+
+#[test]
+fn seeded_structured_engines_match_the_reference() {
+    for name in [
+        "tn_bp_tree_expectation",
+        "camps_clifford_t_expectation",
+        "pauli_folding_auto_expectation",
+    ] {
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fuzz/seeds/simulate")
+                .join(name),
+        )
+        .unwrap_or_else(|e| panic!("missing simulate seed {name}: {e}"));
+        check_simulate(&bytes);
+    }
+    let mut rng = SplitMix(0x57A0_C7E0);
+    for _ in 0..160 {
+        let len = 16 + rng.below(80);
+        check_structured_engines(&rng.bytes(len));
+    }
+    // Exercise routing through the simulate target header too.
+    for _ in 0..32 {
+        let len = 16 + rng.below(80);
+        let mut bytes = rng.bytes(len);
+        bytes[0] = 0xE8 | (bytes[0] & 0x07);
+        check_simulate(&bytes);
     }
 }
 
@@ -186,7 +215,7 @@ fn distributed_serial_simulate_cases_match_the_reference() {
 fn seeded_qec_text_and_builder_never_panic() {
     let corpus = seeds("qec_text");
     assert!(
-        corpus.len() >= 5,
+        corpus.len() >= 6,
         "qec_text seed corpus holds {} files",
         corpus.len()
     );

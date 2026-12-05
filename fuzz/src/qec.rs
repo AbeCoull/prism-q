@@ -1,11 +1,14 @@
 //! QEC text, Stim circuit, and builder fuzzing: parsing, compilation, and bounded
 //! execution must return `Ok` or `PrismError` without panicking.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
 use prism_q::{
-    DetectorErrorModel, Gate, QecBasis, QecCorrelatedBranch, QecDetectorReference, QecNoise, QecOp,
-    QecOptions, QecPauli, QecProgram, QecRecordRef, QecTStrategy, compile_qec_program_rows,
-    parse_qec_program, parse_stim_circuit, run_qec_program, run_qec_program_reference,
-    run_qec_program_with_strategy,
+    BpOsdDecoder, DetectorErrorModel, Gate, PackedShots, QecBasis, QecCorrelatedBranch,
+    QecDetectorReference, QecNoise, QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef,
+    QecTStrategy, compile_qec_program_rows, parse_qec_program, parse_stim_circuit, run_qec_program,
+    run_qec_program_reference, run_qec_program_with_strategy,
 };
 
 use super::Bytes;
@@ -85,6 +88,7 @@ pub const QEC_TOKENS: &[&str] = &[
     "CORRELATED_ERROR(0.05)",
     "ELSE_CORRELATED_ERROR(0.05)",
     "HERALDED_ERASE(0.05)",
+    "HERALDED_PAULI_CHANNEL_1(0.01, 0.01, 0.01, 0.01)",
     "RECORD_FLIP(0.05)",
     "LEAK(0.05)",
     "SEEP(0.2)",
@@ -166,6 +170,151 @@ fn check_sample_invariants(program: &QecProgram, res: &prism_q::QecSampleResult)
     }
 }
 
+const MAX_BPOSD_DETECTORS: usize = 32;
+const MAX_BPOSD_MECHANISMS: usize = 64;
+
+fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&PackedShots>) {
+    let num_det = dem.num_detectors();
+    if num_det == 0 || num_det > MAX_BPOSD_DETECTORS || dem.num_mechanisms() > MAX_BPOSD_MECHANISMS
+    {
+        return;
+    }
+    let Ok(osd) = BpOsdDecoder::from_model(dem) else {
+        return;
+    };
+    let lsd = osd.clone().with_localized_statistics(true);
+
+    // Deduplicate active columns by detector mask identically to BpOsdDecoder so synthetic
+    // syndromes are guaranteed to lie in the check matrix column space.
+    let mut mask_to_idx: HashMap<u64, usize> = HashMap::new();
+    let mut columns: Vec<(u64, f64)> = Vec::new();
+    for mech in dem.mechanisms() {
+        let p = mech.probability();
+        if !(p > 0.0 && p < 1.0) {
+            continue;
+        }
+        let mut mask = 0u64;
+        for &d in mech.detectors() {
+            if d < num_det {
+                mask ^= 1u64 << d;
+            }
+        }
+        if mask == 0 {
+            continue;
+        }
+        if let Some(&idx) = mask_to_idx.get(&mask) {
+            if p > columns[idx].1 {
+                columns[idx].1 = p;
+            }
+        } else {
+            let idx = columns.len();
+            mask_to_idx.insert(mask, idx);
+            columns.push((mask, p));
+        }
+    }
+
+    let mut syn_masks = vec![0u64];
+    for &(mask, _) in columns.iter().take(5) {
+        syn_masks.push(mask);
+    }
+    if columns.len() >= 2 {
+        syn_masks.push(columns[0].0 ^ columns[1].0);
+    }
+    if columns.len() >= 3 {
+        syn_masks.push(columns[1].0 ^ columns[2].0);
+    }
+    let num_shots = syn_masks.len();
+    let syn_sm = PackedShots::from_shot_major(syn_masks.clone(), num_shots, num_det);
+    let syn_mm = syn_sm.to_meas_major();
+
+    for (decoder, tag) in [(&osd, "bposd"), (&lsd, "bplsd")] {
+        let pred_sm = decoder
+            .decode_packed(&syn_sm)
+            .unwrap_or_else(|e| panic!("{tag}: in-column-space decode failed: {e}"));
+        let pred_mm = decoder
+            .decode_packed(&syn_mm)
+            .unwrap_or_else(|e| panic!("{tag}: MeasMajor decode failed: {e}"));
+        assert_eq!(pred_sm.num_shots(), num_shots, "{tag}: shot count mismatch");
+        assert_eq!(
+            pred_sm.num_measurements(),
+            dem.num_observables(),
+            "{tag}: observable count mismatch"
+        );
+        assert_eq!(
+            pred_sm.raw_data(),
+            pred_mm.raw_data(),
+            "{tag}: ShotMajor vs MeasMajor mismatch"
+        );
+    }
+
+    if let Some(dets) = sampled_detectors
+        && dets.num_shots() > 0
+        && dets.num_measurements() == num_det
+    {
+        let dets_sm = dets.to_shot_major();
+        let dets_mm = dets.to_meas_major();
+        for (decoder, tag) in [(&osd, "bposd-sampled"), (&lsd, "bplsd-sampled")] {
+            if let Ok(pred_sm) = decoder.decode_packed(&dets_sm) {
+                assert_eq!(pred_sm.num_shots(), dets.num_shots(), "{tag}: shot count");
+                assert_eq!(
+                    pred_sm.num_measurements(),
+                    dem.num_observables(),
+                    "{tag}: observable count"
+                );
+                let pred_mm = decoder
+                    .decode_packed(&dets_mm)
+                    .unwrap_or_else(|e| panic!("{tag}: MeasMajor failed after ShotMajor ok: {e}"));
+                assert_eq!(
+                    pred_sm.raw_data(),
+                    pred_mm.raw_data(),
+                    "{tag}: ShotMajor vs MeasMajor mismatch on sampled detectors"
+                );
+            }
+        }
+    }
+
+    // Build an identity-observable mirror DEM where column `k` flips observable `L{k}` so
+    // the decoded observable vector is the error vector `e`, allowing direct parity checks
+    // `H * e == syndrome` on both BP+OSD and BP+LSD through the public API.
+    if !columns.is_empty() {
+        let mut text = String::new();
+        for (col_idx, &(mask, p)) in columns.iter().enumerate() {
+            let _ = write!(text, "error({p:.17e})");
+            for d in 0..num_det {
+                if (mask >> d) & 1 != 0 {
+                    let _ = write!(text, " D{d}");
+                }
+            }
+            let _ = writeln!(text, " L{col_idx}");
+        }
+        let _ = writeln!(text, "detector D{}", num_det - 1);
+        if let Ok(mirror_dem) = DetectorErrorModel::from_text(&text)
+            && let Ok(mirror_osd) = BpOsdDecoder::from_model(&mirror_dem)
+        {
+            let mirror_lsd = mirror_osd.clone().with_localized_statistics(true);
+            for (decoder, tag) in [(&mirror_osd, "bposd-parity"), (&mirror_lsd, "bplsd-parity")] {
+                let sol = decoder
+                    .decode_packed(&syn_sm)
+                    .unwrap_or_else(|e| panic!("{tag}: mirror decode failed: {e}"));
+                assert_eq!(sol.num_shots(), num_shots, "{tag}: shot count");
+                assert_eq!(sol.num_measurements(), columns.len(), "{tag}: column count");
+                for (shot, &want_syn) in syn_masks.iter().enumerate() {
+                    let mut got_syn = 0u64;
+                    for (col_idx, &(col_mask, _)) in columns.iter().enumerate() {
+                        if sol.get_bit(shot, col_idx) {
+                            got_syn ^= col_mask;
+                        }
+                    }
+                    assert_eq!(
+                        got_syn, want_syn,
+                        "{tag}: shot {shot} parity mismatch (got {got_syn:#x}, want {want_syn:#x})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Exercise compilation, DEM extraction, text export, and bounded execution on a valid
 /// [`QecProgram`]. Errors are expected for unsupported combinations; only panics fail.
 pub fn exercise_qec_program(mut program: QecProgram) {
@@ -193,14 +342,18 @@ pub fn exercise_qec_program(mut program: QecProgram) {
 
     let _ = compile_qec_program_rows(&program);
     let _ = program.compile_sampler();
+
+    let mut sampled_detectors: Option<PackedShots> = None;
+    if let Ok(res) = run_qec_program(&program) {
+        check_sample_invariants(&program, &res);
+        sampled_detectors = Some(res.detectors);
+    }
+
     if let Ok(dem) = program.detector_error_model() {
         let rendered = dem.to_text();
         let _ = DetectorErrorModel::from_text(&rendered);
         let _ = dem.decompose_graphlike();
-    }
-
-    if let Ok(res) = run_qec_program(&program) {
-        check_sample_invariants(&program, &res);
+        exercise_bposd_on_dem(&dem, sampled_detectors.as_ref());
     }
 
     if program.num_qubits() <= MAX_REF_QUBITS && program.num_measurements() <= MAX_REF_MEASUREMENTS
@@ -227,7 +380,9 @@ pub fn check_qec_raw_text(text: &str) {
     if let Ok(program) = parse_stim_circuit(text) {
         exercise_qec_program(program);
     }
-    let _ = DetectorErrorModel::from_text(text);
+    if let Ok(dem) = DetectorErrorModel::from_text(text) {
+        exercise_bposd_on_dem(&dem, None);
+    }
 }
 
 /// Assemble a token stream from `data` and run [`check_qec_raw_text`].
@@ -436,7 +591,7 @@ pub fn check_qec_builder(data: &[u8]) {
                 let _ = program.feedforward(&refs, expected, body);
             }
             16 => {
-                let op = match b.below(4) {
+                let op = match b.below(5) {
                     0 => QecOp::CorrelatedError {
                         branches: vec![
                             QecCorrelatedBranch {
@@ -456,8 +611,17 @@ pub fn check_qec_builder(data: &[u8]) {
                     2 => QecOp::Pad {
                         value: b.byte().is_multiple_of(2),
                     },
-                    _ => QecOp::RecordFlip {
+                    3 => QecOp::RecordFlip {
                         probability: prob_from_byte(b.byte()),
+                    },
+                    _ => QecOp::HeraldedPauliChannel1 {
+                        probabilities: [
+                            prob_from_byte(b.byte()) * 0.2,
+                            prob_from_byte(b.byte()) * 0.2,
+                            prob_from_byte(b.byte()) * 0.2,
+                            prob_from_byte(b.byte()) * 0.2,
+                        ],
+                        qubit: b.below(n),
                     },
                 };
                 let _ = program.push_op(op);

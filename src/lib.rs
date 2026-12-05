@@ -127,6 +127,7 @@ pub use sim::compiled::{
     PauliExpectationAccumulator, ShotAccumulator, ShotLayout, compile_detector_sampler,
     compile_forward, compile_measurements, run_shots_compiled,
 };
+pub use sim::cubic_phase::{CubicPhaseOptions, CubicPhaseState, HypergraphC3};
 pub use sim::gradient::{
     ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions,
     run_noisy_expectation_gradient,

@@ -2632,6 +2632,53 @@ pub fn prism_q::sim::compiled::default_chunk_size(usize) -> usize
 pub fn prism_q::sim::compiled::optimal_chunk_size(usize, usize) -> usize
 pub fn prism_q::sim::compiled::run_shots_compiled(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::compiled::run_shots_compiled_with_gpu(&prism_q::circuit::Circuit, usize, u64, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::ShotsResult>
+pub mod prism_q::sim::cubic_phase
+pub struct prism_q::sim::cubic_phase::CubicPhaseOptions
+pub prism_q::sim::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize
+pub prism_q::sim::cubic_phase::CubicPhaseOptions::max_rank: usize
+impl core::default::Default for prism_q::sim::cubic_phase::CubicPhaseOptions
+pub fn prism_q::sim::cubic_phase::CubicPhaseOptions::default() -> Self
+pub struct prism_q::sim::cubic_phase::CubicPhaseState
+impl prism_q::sim::cubic_phase::CubicPhaseState
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ccx(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ccz(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ch_xy(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cs(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cs_pow(&mut self, usize, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_csdg(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cx(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cz(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_h(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_s(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_swap(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sx(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sxdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_t(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_t_pow(&mut self, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_tdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_x(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_y(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_z(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::compact(&mut self)
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::from_circuit(&prism_q::circuit::Circuit, prism_q::sim::cubic_phase::CubicPhaseOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::max_cubic_terms(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::max_rank(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::num_qubits(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::rank(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::zero_state(usize, prism_q::sim::cubic_phase::CubicPhaseOptions) -> Self
+pub struct prism_q::sim::cubic_phase::HypergraphC3
+impl prism_q::sim::cubic_phase::HypergraphC3
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_ccz(&mut self, usize, usize, usize)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_cz(&mut self, usize, usize)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_phase_s(&mut self, usize, u8)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::new(usize) -> Self
+pub fn prism_q::sim::cubic_phase::HypergraphC3::num_qubits(&self) -> usize
 pub mod prism_q::sim::gradient
 pub struct prism_q::sim::gradient::ExpectationGradient
 pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
@@ -3955,6 +4002,42 @@ pub prism_q::CountsResult::metadata: prism_q::RunMetadata
 pub prism_q::CountsResult::num_classical_bits: usize
 impl prism_q::sim::CountsResult
 pub fn prism_q::sim::CountsResult::into_counts(self) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub struct prism_q::CubicPhaseOptions
+pub prism_q::CubicPhaseOptions::max_cubic_terms: usize
+pub prism_q::CubicPhaseOptions::max_rank: usize
+impl core::default::Default for prism_q::sim::cubic_phase::CubicPhaseOptions
+pub fn prism_q::sim::cubic_phase::CubicPhaseOptions::default() -> Self
+pub struct prism_q::CubicPhaseState
+impl prism_q::sim::cubic_phase::CubicPhaseState
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ccx(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ccz(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_ch_xy(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cs(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cs_pow(&mut self, usize, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_csdg(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cx(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_cz(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_h(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_s(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_swap(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sx(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_sxdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_t(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_t_pow(&mut self, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_tdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_x(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_y(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::apply_z(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::compact(&mut self)
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::from_circuit(&prism_q::circuit::Circuit, prism_q::sim::cubic_phase::CubicPhaseOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::max_cubic_terms(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::max_rank(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::num_qubits(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::rank(&self) -> usize
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::cubic_phase::CubicPhaseState::zero_state(usize, prism_q::sim::cubic_phase::CubicPhaseOptions) -> Self
 pub struct prism_q::DensityMatrixBackend
 impl prism_q::backend::density_matrix::DensityMatrixBackend
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]])
@@ -4291,6 +4374,16 @@ impl core::default::Default for prism_q::HistogramAccumulator
 pub fn prism_q::HistogramAccumulator::default() -> Self
 impl prism_q::ShotAccumulator for prism_q::HistogramAccumulator
 pub fn prism_q::HistogramAccumulator::accumulate(&mut self, &prism_q::PackedShots)
+pub struct prism_q::HypergraphC3
+impl prism_q::sim::cubic_phase::HypergraphC3
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_ccz(&mut self, usize, usize, usize)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_cz(&mut self, usize, usize)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::add_phase_s(&mut self, usize, u8)
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::new(usize) -> Self
+pub fn prism_q::sim::cubic_phase::HypergraphC3::num_qubits(&self) -> usize
 #[non_exhaustive] pub struct prism_q::Limits
 pub prism_q::Limits::auto_mps_bond_dim: core::option::Option<usize>
 pub prism_q::Limits::max_density_matrix_qubits: core::option::Option<usize>

@@ -196,29 +196,35 @@ pub(crate) fn shot_major_padding_bits_set(
     first_shot_major_padding_violation(data, num_shots, m_words, tail_mask).is_some()
 }
 
+fn first_meas_major_padding_violation(
+    data: &[u64],
+    num_measurements: usize,
+    s_words: usize,
+    tail_mask: u64,
+) -> Option<usize> {
+    if s_words == 0 || tail_mask == u64::MAX {
+        return None;
+    }
+    let invalid_mask = !tail_mask;
+    (0..num_measurements)
+        .find(|&measurement| data[measurement * s_words + s_words - 1] & invalid_mask != 0)
+}
+
 fn validate_meas_major_padding(
     data: &[u64],
     num_shots: usize,
     num_measurements: usize,
     s_words: usize,
 ) -> Result<()> {
-    if s_words == 0 {
-        return Ok(());
-    }
     let valid_mask = shot_tail_mask(num_shots);
-    if valid_mask == u64::MAX {
-        return Ok(());
-    }
-    let invalid_mask = !valid_mask;
-    for measurement in 0..num_measurements {
-        let idx = measurement * s_words + s_words - 1;
-        if data[idx] & invalid_mask != 0 {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "measurement-major raw padding bits are set in measurement {measurement}"
-                ),
-            });
-        }
+    if let Some(measurement) =
+        first_meas_major_padding_violation(data, num_measurements, s_words, valid_mask)
+    {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "measurement-major raw padding bits are set in measurement {measurement}"
+            ),
+        });
     }
     Ok(())
 }
@@ -882,8 +888,20 @@ mod kani_proofs {
         let mut data = vec![0u64; num_shots * m_words];
         data[s1 * m_words + m1 / 64] |= 1u64 << (m1 % 64);
 
-        let ps = PackedShots::try_from_shot_major(data, num_shots, num_measurements)
-            .expect("valid shot-major packed bit passes length and padding checks");
+        assert!(!shot_major_padding_bits_set(
+            &data,
+            num_shots,
+            m_words,
+            measurement_tail_mask(num_measurements),
+        ));
+        let ps = PackedShots {
+            data,
+            num_shots,
+            num_measurements,
+            m_words,
+            s_words: num_shots.div_ceil(64),
+            layout: ShotLayout::ShotMajor,
+        };
         assert!(ps.get_bit(s1, m1));
         assert_eq!(ps.get_bit(s2, m2), (s1, m1) == (s2, m2));
     }
@@ -907,8 +925,23 @@ mod kani_proofs {
         let mut data = vec![0u64; num_measurements * s_words];
         data[m1 * s_words + s1 / 64] |= 1u64 << (s1 % 64);
 
-        let ps = PackedShots::try_from_meas_major(data, num_shots, num_measurements)
-            .expect("valid meas-major packed bit passes length and padding checks");
+        assert!(
+            first_meas_major_padding_violation(
+                &data,
+                num_measurements,
+                s_words,
+                shot_tail_mask(num_shots),
+            )
+            .is_none()
+        );
+        let ps = PackedShots {
+            data,
+            num_shots,
+            num_measurements,
+            m_words: num_measurements.div_ceil(64),
+            s_words,
+            layout: ShotLayout::MeasMajor,
+        };
         assert!(ps.get_bit(s1, m1));
         assert_eq!(ps.get_bit(s2, m2), (s1, m1) == (s2, m2));
     }

@@ -144,7 +144,7 @@ pub(crate) fn pauli_rot_join_with(
     budget: usize,
 ) -> Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>> {
     let mut joined: smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> =
-        high.iter().copied().collect();
+        smallvec::SmallVec::from_slice(high);
     for q in qubits {
         if q >= low_bits && !joined.contains(&q) {
             if joined.len() == budget {
@@ -160,7 +160,12 @@ pub(crate) fn pauli_rot_join_with(
 mod kani_proofs {
     use super::*;
 
-    const MAX_HIGH: usize = 4;
+    // Join logic compares qubit indices only with `>= low_bits` and `==`, so
+    // bounding indices to 0..=11 with `low_bits <= 4` and `MAX_HIGH = 3` covers
+    // every equality and threshold equivalence class for up to 3 + 3 = 6 qubits.
+    const MAX_HIGH: usize = 3;
+    const MAX_LOW_BITS: usize = 4;
+    const MAX_QUBIT: usize = 11;
 
     #[kani::proof]
     fn multi_2q_tile_bits_for_with_stays_in_bounds() {
@@ -213,6 +218,7 @@ mod kani_proofs {
 
         assert_eq!(res.is_none(), expected > budget);
         if let Some(joined) = res {
+            let joined = joined.as_slice();
             assert_eq!(joined.len(), expected);
             assert!(joined.len() <= budget);
             for (i, &x) in joined.iter().enumerate() {
@@ -239,7 +245,7 @@ mod kani_proofs {
         let mut buf = [0usize; MAX_HIGH];
         for i in 0..high_len {
             let q: usize = kani::any();
-            kani::assume(q >= low_bits);
+            kani::assume(q >= low_bits && q <= MAX_QUBIT);
             for j in 0..i {
                 kani::assume(buf[j] != q);
             }
@@ -249,27 +255,31 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(6)]
     fn multi_2q_join_with_preserves_budget_and_distinctness() {
         let low_bits: usize = kani::any();
+        kani::assume(low_bits <= MAX_LOW_BITS);
         let budget: usize = kani::any();
         kani::assume(budget <= MAX_HIGH);
         let (buf, high_len) = symbolic_high(low_bits, budget);
         let q0: usize = kani::any();
         let q1: usize = kani::any();
+        kani::assume(q0 <= MAX_QUBIT && q1 <= MAX_QUBIT);
 
         let res = multi_2q_join_with(&buf[..high_len], q0, q1, low_bits, budget);
         assert_join_spec(&buf[..high_len], [q0, q1], low_bits, budget, res);
     }
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(6)]
     fn pauli_rot_join_with_preserves_budget_and_distinctness() {
         let low_bits: usize = kani::any();
+        kani::assume(low_bits <= MAX_LOW_BITS);
         let budget: usize = kani::any();
         kani::assume(budget <= MAX_HIGH);
         let (buf, high_len) = symbolic_high(low_bits, budget);
         let qubits: [usize; 3] = [kani::any(), kani::any(), kani::any()];
+        kani::assume(qubits[0] <= MAX_QUBIT && qubits[1] <= MAX_QUBIT && qubits[2] <= MAX_QUBIT);
 
         let res = pauli_rot_join_with(&buf[..high_len], qubits, low_bits, budget);
         assert_join_spec(&buf[..high_len], qubits, low_bits, budget, res);

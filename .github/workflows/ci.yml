@@ -58,7 +58,9 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       backend_or_sim: ${{ steps.filter.outputs.backend_or_sim }}
-      kani: ${{ steps.filter.outputs.kani }}
+      kani_simd: ${{ steps.filter.outputs.kani_simd }}
+      kani_index: ${{ steps.filter.outputs.kani_index }}
+      kani_neon: ${{ steps.filter.outputs.kani_neon }}
       distributed: ${{ steps.filter.outputs.distributed }}
       gpu: ${{ steps.filter.outputs.gpu }}
       pulse: ${{ steps.filter.outputs.pulse }}
@@ -71,7 +73,7 @@ jobs:
         id: filter
         run: |
           all_true() {
-            for k in rust backend_or_sim kani distributed gpu pulse public_api; do
+            for k in rust backend_or_sim kani_simd kani_index kani_neon distributed gpu pulse public_api; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -101,7 +103,9 @@ jobs:
 
           emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
           emit backend_or_sim '(^src/(backend|sim|gates|circuit|distributed|gpu|lib\.rs)|^tests/(determinism|backend_equivalence)\.rs$)'
-          emit kani '(^src/(backend|sim/compiled|gpu|gates)/)'
+          emit kani_simd '(^src/backend/(avx2_model\.rs|word_ops|simd/|stabilizer/kernels/)|^src/sim/compiled/propagation)'
+          emit kani_index '(^src/backend/(mod\.rs|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/sim/(compiled/(packed|propagation)|probability\.rs$))'
+          emit kani_neon '(^src/backend/(neon_model\.rs|word_ops|simd/|stabilizer/kernels/|statevector/kernels/qft/radix4\.rs)|^src/sim/compiled/propagation)'
           emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)\.rs$|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$)'
           emit gpu '(^src/(gpu|gates|qec)/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
           emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$))'
@@ -515,7 +519,7 @@ jobs:
   kani:
     name: Kani (${{ matrix.group.name }})
     needs: changes
-    if: needs.changes.outputs.kani == 'true'
+    if: needs.changes.outputs.kani_simd == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -526,6 +530,49 @@ jobs:
           - { name: words-chunk, harnesses: 'rowmul_words_avx2_nw5', jobs: 1 }
           - { name: words-nt, harnesses: 'rowmul_words_avx2_nt_nw4', jobs: 1 }
           - { name: xor-and-propagate, harnesses: 'xor_words_avx2_ batch_propagate_avx2_', jobs: 1 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: 'false'
+      - name: Cache Kani toolchain
+        id: kani-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani-driver
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}
+      - name: Install Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+      - name: Prove the kernel harnesses
+        run: |
+          (while sleep 30; do
+            echo "mem: $(free -m | awk 'NR==2 {print $3 "/" $2 " MB"}')" \
+              "cbmc: $(ps -C cbmc -o rss= | awk '{s += $1} END {print int(s / 1024) " MB"}')"
+          done) &
+          harnesses=()
+          for h in ${{ matrix.group.harnesses }}; do harnesses+=(--harness "$h"); done
+          cargo kani --no-default-features -Z stubbing -Z unstable-options \
+            "${harnesses[@]}" --harness-timeout 8m \
+            --jobs ${{ matrix.group.jobs }} --output-format terse
+
+  # Index, tile, packed shot, unitary, and GPU index proofs separated from the AVX2
+  # word kernel matrix so diffs limited to index proofs skip the SIMD and NEON runners.
+  kani-index:
+    name: Kani (${{ matrix.group.name }})
+    needs: changes
+    if: needs.changes.outputs.kani_index == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
           - { name: index, harnesses: 'insert_zero_bit_clears_the_bit_and_removes_back insert_zero_bit_is_strictly_monotone pair_mut_returns_disjoint_rows_in_bounds pair_rows_mut_returns_disjoint_rows_in_bounds factored_len_does_not_overflow factored_iter_len_does_not_overflow qft_textbook_finest_phase_has_no_shift_overflow subcube_base_is_injective_and_in_bounds subcube_base_and_run_offset_are_disjoint_and_in_bounds bit_reverse_tile_pair_indices_are_disjoint_and_in_bounds multi_2q_tile_bits_for_with_stays_in_bounds multi_2q_join_with_preserves_budget_and_distinctness pauli_rot_join_with_preserves_budget_and_distinctness packed_shots_ basis_samples_', jobs: 1 }
           - { name: unitary-and-gpu-index, harnesses: 'unitary_offsets_k unitary_base_plus_offsets_k gpu_expand_2q_matches_chained_insert_zero_bit gpu_insert_zero_bits_k gpu_tiled_1q_pair_partitions_tile', jobs: 1 }
     steps:
@@ -568,7 +615,7 @@ jobs:
   kani-neon:
     name: Kani NEON (${{ matrix.group.name }})
     needs: changes
-    if: needs.changes.outputs.kani == 'true'
+    if: needs.changes.outputs.kani_neon == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     strategy:
@@ -1296,6 +1343,7 @@ jobs:
       - miri
       - miri-avx2
       - kani
+      - kani-index
       - kani-neon
       - tsan
       - msrv

@@ -445,6 +445,42 @@ pub(super) fn shots_split_across_workers(
             .all(|&(family, width)| state_splits_across_workers(family, width))
 }
 
+/// Width from which a small shot count prefers inner row parallelism over leaving most
+/// workers idle behind [`crate::backend::with_serial_kernels`].
+#[cfg(feature = "parallel")]
+const STABILIZER_SMALL_SHOT_SERIAL_QUBITS: usize = 2048;
+
+/// Whether host stabilizer shots should split across Rayon workers under
+/// [`crate::backend::with_serial_kernels`], keeping tableau memory per worker within
+/// `limits`.
+#[cfg(feature = "parallel")]
+pub(super) fn stabilizer_shots_split_across_workers(
+    num_qubits: usize,
+    num_shots: usize,
+    limits: &ResolvedLimits,
+) -> bool {
+    if num_shots <= 1 {
+        return false;
+    }
+    if num_qubits < crate::backend::MIN_QUBITS_FOR_PAR_GATES {
+        return true;
+    }
+    let threads = rayon::current_num_threads().max(1);
+    if num_qubits >= STABILIZER_SMALL_SHOT_SERIAL_QUBITS && num_shots < threads {
+        return false;
+    }
+    let workers = threads.min(num_shots) as u128;
+    let words = num_qubits.div_ceil(64) as u128;
+    // Tableau `xz` + `phase` plus matching headroom for `ColumnScratch` on batched paths.
+    let per_worker_bytes = (2 * num_qubits as u128 + 1) * (4 * words * 8 + 1);
+    let budget_bytes = if limits.statevector_qubits.value >= 124 {
+        u128::MAX
+    } else {
+        16u128 << limits.statevector_qubits.value
+    };
+    workers.saturating_mul(per_worker_bytes) <= budget_bytes
+}
+
 /// Whether separate runs each holding one `width`-qubit state of `family` should
 /// split across Rayon workers: only below the width where that family's own
 /// kernels go parallel, since each worker holds a state and a shot task nested

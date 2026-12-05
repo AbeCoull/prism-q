@@ -166,10 +166,22 @@ impl Clone for StabilizerBackend {
     }
 }
 
+/// Minimum qubit count for the sparse generator index. Below this width, `sgi_enabled`
+/// is always false, so `qubit_active` is left unpopulated.
+pub(super) const SGI_MIN_QUBITS: usize = 256;
+
 impl StabilizerBackend {
     /// Backend under the process default [`Limits`](crate::Limits).
     pub fn new(seed: u64) -> Self {
         Self::with_limits(seed, &ResolvedLimits::process_default())
+    }
+
+    /// Reseed RNG and set lazy destabilizer mode ahead of the next [`Backend::init`] call.
+    pub(crate) fn prepare_for_shot(&mut self, seed: u64, lazy: bool) {
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        self.forced_outcome = None;
+        self.sgi_uncapped = false;
+        self.lazy_destab = lazy;
     }
 
     pub(crate) fn with_limits(seed: u64, limits: &ResolvedLimits) -> Self {
@@ -214,8 +226,10 @@ impl StabilizerBackend {
         let total_rows = 2 * n + 1;
         let stride = 2 * nw;
 
-        self.xz = vec![0u64; total_rows * stride];
-        self.phase = vec![false; total_rows];
+        self.xz.clear();
+        self.xz.resize(total_rows * stride, 0u64);
+        self.phase.clear();
+        self.phase.resize(total_rows, false);
 
         for i in 0..n {
             let word = i / 64;
@@ -224,12 +238,26 @@ impl StabilizerBackend {
             self.xz[(i + n) * stride + nw + word] |= 1u64 << bit;
         }
 
-        self.qubit_active = (0..n).map(|q| vec![q as u32, (n + q) as u32]).collect();
-        self.total_weight = 2 * n;
-        self.sgi_max_active = 2;
-        self.sgi_stale = false;
-
         let want_lazy = self.lazy_destab;
+        if n >= SGI_MIN_QUBITS && !want_lazy {
+            if self.qubit_active.len() != n {
+                self.qubit_active.resize_with(n, Vec::new);
+            }
+            for (q, list) in self.qubit_active.iter_mut().enumerate() {
+                list.clear();
+                list.push(q as u32);
+                list.push((n + q) as u32);
+            }
+            self.total_weight = 2 * n;
+            self.sgi_max_active = 2;
+            self.sgi_stale = false;
+        } else if n < SGI_MIN_QUBITS {
+            self.qubit_active.clear();
+            self.total_weight = 0;
+            self.sgi_max_active = 0;
+            self.sgi_stale = true;
+        }
+
         self.lazy_destab = false;
         self.gate_row_start = 0;
         self.finish_host_init(num_classical_bits);
@@ -293,8 +321,15 @@ impl StabilizerBackend {
         self.xz = words;
         self.phase = phases;
         self.gate_row_start = if self.lazy_destab { n } else { 0 };
-        self.qubit_active = vec![Vec::new(); n];
-        self.rebuild_qubit_active();
+        if n >= SGI_MIN_QUBITS {
+            self.qubit_active.resize_with(n, Vec::new);
+            self.rebuild_qubit_active();
+        } else {
+            self.qubit_active.clear();
+            self.total_weight = 0;
+            self.sgi_max_active = 0;
+            self.sgi_stale = true;
+        }
         self.finish_host_init(num_classical_bits);
         Ok(())
     }
@@ -389,10 +424,23 @@ impl StabilizerBackend {
         self.lazy_destab = true;
         self.gate_row_start = self.n;
         let n = self.n;
-        self.qubit_active = (0..n).map(|q| vec![(n + q) as u32]).collect();
-        self.total_weight = n;
-        self.sgi_max_active = 1;
-        self.sgi_stale = false;
+        if n >= SGI_MIN_QUBITS {
+            if self.qubit_active.len() != n {
+                self.qubit_active.resize_with(n, Vec::new);
+            }
+            for (q, list) in self.qubit_active.iter_mut().enumerate() {
+                list.clear();
+                list.push((n + q) as u32);
+            }
+            self.total_weight = n;
+            self.sgi_max_active = 1;
+            self.sgi_stale = false;
+        } else {
+            self.qubit_active.clear();
+            self.total_weight = 0;
+            self.sgi_max_active = 0;
+            self.sgi_stale = true;
+        }
     }
 
     pub(super) fn ensure_destabilizers(&mut self) {

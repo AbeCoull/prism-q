@@ -1321,6 +1321,16 @@ impl BackendPlan {
         matches!(self, BackendPlan::Statevector { accel: Accel::Cpu })
     }
 
+    pub(super) fn host_stabilizer_lazy(&self) -> Option<bool> {
+        match self {
+            BackendPlan::Stabilizer {
+                accel: Accel::Cpu,
+                lazy,
+            } => Some(*lazy),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_gpu(&self) -> bool {
         match self {
             BackendPlan::Stabilizer { accel, .. }

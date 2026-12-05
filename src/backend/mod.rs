@@ -98,21 +98,28 @@ std::thread_local! {
     static SERIAL_KERNELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether this thread is inside [`with_serial_kernels`].
+#[cfg(feature = "parallel")]
+#[inline(always)]
+pub(crate) fn serial_kernels() -> bool {
+    SERIAL_KERNELS.with(std::cell::Cell::get)
+}
+
 /// Qubit count from which statevector kernels split across workers on this thread:
 /// [`PARALLEL_THRESHOLD_QUBITS`], or never inside [`with_serial_kernels`].
 #[cfg(feature = "parallel")]
 #[inline(always)]
 pub(crate) fn kernel_parallel_qubits() -> usize {
-    if SERIAL_KERNELS.with(std::cell::Cell::get) {
+    if serial_kernels() {
         usize::BITS as usize - 1
     } else {
         PARALLEL_THRESHOLD_QUBITS
     }
 }
 
-/// Run `f` with this thread's statevector kernels serial, for a task that already holds
-/// one worker of a split run: a kernel join inside it could otherwise steal another task
-/// onto this worker's stack.
+/// Run `f` with this thread's statevector and stabilizer kernels serial, for a task
+/// that already holds one worker of a split run: a kernel join inside it could
+/// otherwise steal another task onto this worker's stack.
 #[cfg(feature = "parallel")]
 pub(crate) fn with_serial_kernels<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);

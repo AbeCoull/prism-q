@@ -18,10 +18,10 @@ use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use rand::RngExt;
 
-use super::StabilizerBackend;
+use super::{SGI_MIN_QUBITS, StabilizerBackend};
 
 #[cfg(feature = "parallel")]
-pub(super) use crate::backend::MIN_QUBITS_FOR_PAR_GATES;
+use crate::backend::MIN_QUBITS_FOR_PAR_GATES;
 
 #[cfg(feature = "parallel")]
 use crate::backend::{MIN_ANTI_ROWS_FOR_PAR, SendMutPtr};
@@ -30,7 +30,7 @@ use crate::backend::{MIN_ANTI_ROWS_FOR_PAR, SendMutPtr};
 #[cfg(feature = "parallel")]
 #[inline(always)]
 pub(crate) fn par_rows(n: usize) -> bool {
-    n >= MIN_QUBITS_FOR_PAR_GATES
+    !crate::backend::serial_kernels() && n >= MIN_QUBITS_FOR_PAR_GATES
 }
 
 #[cfg(not(feature = "parallel"))]
@@ -75,7 +75,7 @@ impl StabilizerBackend {
 
     pub(super) fn sgi_enabled(&self) -> bool {
         let n = self.n;
-        if n < 256 {
+        if n < SGI_MIN_QUBITS {
             return false;
         }
         let total_rows = 2 * n;
@@ -573,7 +573,7 @@ impl StabilizerBackend {
             .collect();
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES && anti_rows.len() >= MIN_ANTI_ROWS_FOR_PAR {
+        if par_rows(self.n) && anti_rows.len() >= MIN_ANTI_ROWS_FOR_PAR {
             use rayon::prelude::*;
 
             let xz_ptr = SendMutPtr(self.xz.as_mut_ptr());

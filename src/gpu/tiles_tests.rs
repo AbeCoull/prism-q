@@ -569,3 +569,68 @@ fn plan_with_ozaki_preserves_qv_semantics_and_emits_5q_clusters() {
     run_plan(&mut actual, &ops, &schedule);
     assert_close(&actual, &expected);
 }
+
+#[test]
+fn push_1q_factors_diag_real_and_classifies_axis_forms() {
+    use crate::gates::mat_mul_2x2;
+
+    let h = Gate::H.matrix_2x2();
+    let s = Gate::S.matrix_2x2();
+    let x = Gate::X.matrix_2x2();
+    let y = Gate::Y.matrix_2x2();
+    let t = Gate::T.matrix_2x2();
+    let ry = Gate::Ry(0.73).matrix_2x2();
+    let rz = Gate::Rz(1.41).matrix_2x2();
+    let rx = Gate::Rx(0.55).matrix_2x2();
+
+    assert_eq!(mat1_form(&h), MIX_FORM_REAL);
+    assert_eq!(mat1_form(&rx), MIX_FORM_RX);
+    assert_eq!(mat1_form(&mat_mul_2x2(&h, &s)), MIX_FORM_COL_IMAG);
+    assert_eq!(mat1_form(&mat_mul_2x2(&s, &h)), MIX_FORM_ROW_IMAG);
+    assert_eq!(
+        mat1_form(&mat_mul_2x2(&mat_mul_2x2(&x, &s), &h)),
+        MIX_FORM_ROW0_IMAG
+    );
+    assert_eq!(
+        mat1_form(&mat_mul_2x2(&h, &mat_mul_2x2(&s, &x))),
+        MIX_FORM_COL0_IMAG
+    );
+    assert_eq!(mat1_form(&mat_mul_2x2(&y, &h)), MIX_FORM_IMAG);
+    let i_rx = rx.map(|row| row.map(|v| Complex64::new(0.0, 1.0) * v));
+    assert_eq!(mat1_form(&i_rx), MIX_FORM_ANTI_RX);
+
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let init = random_state(3, &mut rng);
+    for m in [
+        mat_mul_2x2(&rz, &ry),
+        mat_mul_2x2(&ry, &rz),
+        mat_mul_2x2(&t, &h),
+        mat_mul_2x2(&h, &t),
+        mat_mul_2x2(&mat_mul_2x2(&rz, &ry), &Gate::Rz(0.9).matrix_2x2()),
+    ] {
+        let mut ops = Vec::new();
+        push_1q(&mut ops, 1, m);
+        let mut got = init.clone();
+        for op in &ops {
+            apply_op(&mut got, op);
+        }
+        let mut want = init.clone();
+        apply_1q(&mut want, 1, m);
+        assert_close(&got, &want);
+    }
+
+    let mut hea_ops = Vec::new();
+    push_1q(&mut hea_ops, 0, mat_mul_2x2(&rz, &ry));
+    assert_eq!(hea_ops.len(), 2);
+    assert!(matches!(hea_ops[0], TileOp::Mat1 { m, .. } if mat1_form(&m) == MIX_FORM_REAL));
+    assert!(matches!(hea_ops[1], TileOp::Diag1 { .. }));
+
+    // Non-finite entries and small residual phases above AXIS_TOL must not factor.
+    assert!(
+        extract_real_pair(Complex64::new(f64::INFINITY, 0.0), Complex64::new(0.0, 1.0)).is_none()
+    );
+    assert!(extract_real_pair(Complex64::new(f64::NAN, 1.0), ONE).is_none());
+    let perturbed = mat_mul_2x2(&mat_mul_2x2(&rz, &ry), &Gate::Rz(1e-11).matrix_2x2());
+    assert!(factor_diag_real(&perturbed).is_none());
+    assert!(factor_real_diag(&perturbed).is_none());
+}

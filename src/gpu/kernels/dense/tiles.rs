@@ -4,7 +4,11 @@ use cudarc::driver::{LaunchConfig, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::{PrismError, Result};
-use crate::gpu::tiles::{Geometry, TileOp};
+use crate::gpu::tiles::{
+    Geometry, MIX_FORM_ANTI_RX, MIX_FORM_COL_IMAG, MIX_FORM_COL0_IMAG, MIX_FORM_IMAG,
+    MIX_FORM_REAL, MIX_FORM_ROW_IMAG, MIX_FORM_ROW0_IMAG, MIX_FORM_RX, TileOp, mat1_form,
+    unit_axis_pair,
+};
 use crate::gpu::{GpuContext, GpuState};
 
 use super::super::{
@@ -294,8 +298,6 @@ const MIX_SWAP: u32 = 4;
 const MIX_DIAG2: u32 = 5;
 const MIX_DENSE2Q: u32 = 6;
 const MIX_DIAG_TABLE: u32 = 7;
-const MIX_FORM_REAL: u32 = 1;
-const MIX_FORM_RX: u32 = 2;
 /// Shortest consecutive diagonal run folded into a phase table for one tile.
 const MIX_DIAG_TABLE_MIN_RUN: usize = 3;
 
@@ -405,12 +407,32 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
                 end += 1;
             }
             if end - idx >= MIX_DIAG_TABLE_MIN_RUN {
-                let table_idx = diag_runs.len() as u32;
-                diag_runs.push(idx..end);
-                arg.op[arg.num_ops as usize] = MIX_DIAG_TABLE | (table_idx << 12);
-                arg.num_ops += 1;
-                idx = end;
-                continue;
+                let (mut non_identity, mut non_unit) = (0usize, 0usize);
+                for &&op in &ops_vec[idx..end] {
+                    match op {
+                        TileOp::Diag1 { d, .. } => match unit_axis_pair(d) {
+                            Some((0, 0)) => {}
+                            Some(_) => non_identity += 1,
+                            None => {
+                                non_identity += 1;
+                                non_unit += 1;
+                            }
+                        },
+                        TileOp::Diag2 { .. } => {
+                            non_identity += 1;
+                            non_unit += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if non_identity >= MIX_DIAG_TABLE_MIN_RUN && non_unit >= 2 {
+                    let table_idx = diag_runs.len() as u32;
+                    diag_runs.push(idx..end);
+                    arg.op[arg.num_ops as usize] = MIX_DIAG_TABLE | (table_idx << 12);
+                    arg.num_ops += 1;
+                    idx = end;
+                    continue;
+                }
             }
         }
         let op = ops_vec[idx];
@@ -423,25 +445,48 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
         };
         let (kind, a, b, flag) = match *op {
             TileOp::Mat1 { q, m } => {
-                m.iter().flatten().copied().for_each(&mut put);
-                let form = if m.iter().flatten().all(|v| v.im == 0.0) {
-                    MIX_FORM_REAL
-                } else if [m[0][0], m[1][1]].iter().all(|v| v.im == 0.0)
-                    && [m[0][1], m[1][0]].iter().all(|v| v.re == 0.0)
-                {
-                    MIX_FORM_RX
-                } else {
-                    0
+                let form = mat1_form(&m);
+                let packed = match form {
+                    MIX_FORM_REAL => Some([m[0][0].re, m[0][1].re, m[1][0].re, m[1][1].re]),
+                    MIX_FORM_RX => Some([m[0][0].re, m[0][1].im, m[1][0].im, m[1][1].re]),
+                    MIX_FORM_COL_IMAG => Some([m[0][0].re, m[0][1].im, m[1][0].re, m[1][1].im]),
+                    MIX_FORM_ROW_IMAG => Some([m[0][0].re, m[0][1].re, m[1][0].im, m[1][1].im]),
+                    MIX_FORM_ROW0_IMAG => Some([m[0][0].im, m[0][1].im, m[1][0].re, m[1][1].re]),
+                    MIX_FORM_COL0_IMAG => Some([m[0][0].im, m[0][1].re, m[1][0].im, m[1][1].re]),
+                    MIX_FORM_IMAG => Some([m[0][0].im, m[0][1].im, m[1][0].im, m[1][1].im]),
+                    MIX_FORM_ANTI_RX => Some([m[0][0].im, m[0][1].re, m[1][0].re, m[1][1].im]),
+                    _ => None,
                 };
+                if let Some([a0, a1, a2, a3]) = packed {
+                    put(Complex64::new(a0, a1));
+                    put(Complex64::new(a2, a3));
+                } else {
+                    m.iter().flatten().copied().for_each(&mut put);
+                }
                 (MIX_MAT1, position[q], form, false)
             }
             TileOp::Diag1 { q, d } => {
-                d.iter().copied().for_each(&mut put);
-                (MIX_DIAG1, position[q], 0, d[0] == one)
+                if let Some((c0, c1)) = unit_axis_pair(d) {
+                    if c0 == 0 && c1 == 0 {
+                        continue;
+                    }
+                    if c0 == 0 {
+                        (MIX_DIAG1, position[q], c1, true)
+                    } else {
+                        (MIX_DIAG1, position[q], c0 | (c1 << 2), false)
+                    }
+                } else {
+                    d.iter().copied().for_each(&mut put);
+                    (MIX_DIAG1, position[q], 0, d[0] == one)
+                }
             }
             TileOp::Anti1 { q, d } => {
-                d.iter().copied().for_each(&mut put);
-                (MIX_ANTI1, position[q], 0, d[0] == one && d[1] == one)
+                if let Some((c0, c1)) = unit_axis_pair(d) {
+                    (MIX_ANTI1, position[q], c0 | (c1 << 2), true)
+                } else {
+                    d.iter().copied().for_each(&mut put);
+                    (MIX_ANTI1, position[q], 0, false)
+                }
             }
             TileOp::Cx { control, target } => (MIX_CX, position[control], position[target], false),
             TileOp::Swap { a, b } => (MIX_SWAP, position[a], position[b], false),
@@ -468,6 +513,9 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
         arg.op[arg.num_ops as usize] =
             kind | a << 3 | b << 7 | u32::from(flag) << 11 | (at as u32) << 12;
         arg.num_ops += 1;
+    }
+    if arg.num_ops == 0 {
+        return Ok(());
     }
     let mut scratch_guard = if diag_runs.is_empty() {
         None

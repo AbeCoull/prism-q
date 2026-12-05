@@ -1752,10 +1752,12 @@ extern "C" __global__ void apply_multi_fused_diagonal(
 // (ascending, every other bit fixed per block) and applies the op list to them. Op word:
 // kind in bits 0..3, tile positions a and b in bits 3..7 and 7..11, a flag in bit 11,
 // and the offset of its doubles in ops.c (or table index in diag_tables for
-// MIX_DIAG_TABLE) from bit 12. A 1q matrix carries its form in place of b: real, or real
-// diagonal with imaginary off-diagonal as Rx has, each a half of the general multiply.
-// Thread t owns tile entries t + m * MIX_BLOCK for the gather, the scatter, elementwise
-// diagonal ops, and folded phase tables, so consecutive elementwise ops skip barriers.
+// MIX_DIAG_TABLE) from bit 12. For MIX_MAT1, b selects one of eight real/imaginary entry
+// forms (4 packed doubles, half of a general multiply). For MIX_DIAG1 and MIX_ANTI1, a
+// nonzero b (or flag on MIX_ANTI1) packs cardinal Clifford phase codes {+1,-1,+i,-i}
+// applied without FP64 arithmetic. Thread t owns tile entries t + m * MIX_BLOCK for the
+// gather, scatter, elementwise diagonal ops, and folded phase tables, so consecutive
+// elementwise ops skip barriers.
 
 #define MIX_TILE        (1 << MIX_TILE_Q)
 #define MIX_BLOCK       (1 << MIX_BLOCK_LOG)
@@ -1768,12 +1770,44 @@ extern "C" __global__ void apply_multi_fused_diagonal(
 #define MIX_DIAG2      5
 #define MIX_DENSE2Q    6
 #define MIX_DIAG_TABLE 7
-#define MIX_FORM_REAL 1
-#define MIX_FORM_RX   2
+#define MIX_FORM_REAL      1
+#define MIX_FORM_RX        2
+#define MIX_FORM_COL_IMAG  3
+#define MIX_FORM_ROW_IMAG  4
+#define MIX_FORM_ROW0_IMAG 5
+#define MIX_FORM_COL0_IMAG 6
+#define MIX_FORM_IMAG      7
+#define MIX_FORM_ANTI_RX   8
+
+__device__ __forceinline__ double2 mul_unit_axis(double2 v, int code)
+{
+    if (code == 0) return v;
+    if (code == 1) return make_double2(-v.x, -v.y);
+    if (code == 2) return make_double2(-v.y, v.x);
+    return make_double2(v.y, -v.x);
+}
 
 __device__ __forceinline__ int insert_zero_bit(int k, int bit)
 {
     return ((k >> bit) << (bit + 1)) | (k & ((1 << bit) - 1));
+}
+
+template <bool I00, bool I01, bool I10, bool I11>
+__device__ __forceinline__ void apply_mat1_form(
+    double2 *tile, int tid, int a, double a0, double a1, double a2, double a3)
+{
+    #pragma unroll
+    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+        int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
+        int i1 = i0 | (1 << a);
+        double2 x = tile[i0], y = tile[i1];
+        double r0 = (I00 ? -a0 * x.y : a0 * x.x) + (I01 ? -a1 * y.y : a1 * y.x);
+        double i0v = (I00 ? a0 * x.x : a0 * x.y) + (I01 ? a1 * y.x : a1 * y.y);
+        double r1 = (I10 ? -a2 * x.y : a2 * x.x) + (I11 ? -a3 * y.y : a3 * y.x);
+        double i1v = (I10 ? a2 * x.x : a2 * x.y) + (I11 ? a3 * y.x : a3 * y.y);
+        tile[i0] = make_double2(r0, i0v);
+        tile[i1] = make_double2(r1, i1v);
+    }
 }
 
 __device__ __forceinline__ void swap_entries(double2 *tile, int i, int j)
@@ -1839,12 +1873,21 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
                     const bool df = (dw >> 11) & 1;
                     const double *dc = ops.c + (dw >> 12);
                     if (dk == MIX_DIAG1) {
-                        const double2 d1 = make_double2(dc[2], dc[3]);
-                        if (df) {
-                            if ((e >> da) & 1) value = cmul(value, d1);
+                        if (db != 0) {
+                            if (df) {
+                                if ((e >> da) & 1) value = mul_unit_axis(value, db);
+                            } else {
+                                int code = ((e >> da) & 1) ? (db >> 2) : (db & 3);
+                                value = mul_unit_axis(value, code);
+                            }
                         } else {
-                            const double2 d0 = make_double2(dc[0], dc[1]);
-                            value = cmul(value, ((e >> da) & 1) ? d1 : d0);
+                            const double2 d1 = make_double2(dc[2], dc[3]);
+                            if (df) {
+                                if ((e >> da) & 1) value = cmul(value, d1);
+                            } else {
+                                const double2 d0 = make_double2(dc[0], dc[1]);
+                                value = cmul(value, ((e >> da) & 1) ? d1 : d0);
+                            }
                         }
                     } else {
                         const double2 d3 = make_double2(dc[6], dc[7]);
@@ -1867,27 +1910,33 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
         }
 
         if (kind == MIX_MAT1) {
-            if (b == MIX_FORM_REAL) {
-                const double m00r = c[0], m01r = c[2], m10r = c[4], m11r = c[6];
-                #pragma unroll
-                for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
-                    int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
-                    int i1 = i0 | (1 << a);
-                    double2 x = tile[i0];
-                    double2 y = tile[i1];
-                    tile[i0] = make_double2(m00r * x.x + m01r * y.x, m00r * x.y + m01r * y.y);
-                    tile[i1] = make_double2(m10r * x.x + m11r * y.x, m10r * x.y + m11r * y.y);
-                }
-            } else if (b == MIX_FORM_RX) {
-                const double m00r = c[0], m01i = c[3], m10i = c[5], m11r = c[6];
-                #pragma unroll
-                for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
-                    int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
-                    int i1 = i0 | (1 << a);
-                    double2 x = tile[i0];
-                    double2 y = tile[i1];
-                    tile[i0] = make_double2(m00r * x.x - m01i * y.y, m00r * x.y + m01i * y.x);
-                    tile[i1] = make_double2(m11r * y.x - m10i * x.y, m11r * y.y + m10i * x.x);
+            if (b != 0) {
+                const double a0 = c[0], a1 = c[1], a2 = c[2], a3 = c[3];
+                switch (b) {
+                case MIX_FORM_REAL:
+                    apply_mat1_form<false, false, false, false>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_RX:
+                    apply_mat1_form<false, true, true, false>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_COL_IMAG:
+                    apply_mat1_form<false, true, false, true>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_ROW_IMAG:
+                    apply_mat1_form<false, false, true, true>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_ROW0_IMAG:
+                    apply_mat1_form<true, true, false, false>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_COL0_IMAG:
+                    apply_mat1_form<true, false, true, false>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                case MIX_FORM_IMAG:
+                    apply_mat1_form<true, true, true, true>(tile, tid, a, a0, a1, a2, a3);
+                    break;
+                default:
+                    apply_mat1_form<true, false, false, true>(tile, tid, a, a0, a1, a2, a3);
+                    break;
                 }
             } else {
                 const double m00r = c[0], m00i = c[1], m01r = c[2], m01i = c[3];
@@ -1907,32 +1956,65 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
                 }
             }
         } else if (kind == MIX_DIAG1) {
-            const double2 d1 = make_double2(c[2], c[3]);
-            if (flag) {
-                #pragma unroll
-                for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
-                    int e = insert_zero_bit(tid + m * MIX_BLOCK, a) | (1 << a);
-                    tile[e] = cmul(tile[e], d1);
+            if (b != 0) {
+                if (flag) {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                        int e = insert_zero_bit(tid + m * MIX_BLOCK, a) | (1 << a);
+                        tile[e] = mul_unit_axis(tile[e], b);
+                    }
+                } else {
+                    const int c0 = b & 3, c1 = b >> 2;
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD; ++m) {
+                        int e = tid + m * MIX_BLOCK;
+                        tile[e] = mul_unit_axis(tile[e], ((e >> a) & 1) ? c1 : c0);
+                    }
                 }
             } else {
-                const double2 d0 = make_double2(c[0], c[1]);
-                #pragma unroll
-                for (int m = 0; m < MIX_PER_THREAD; ++m) {
-                    int e = tid + m * MIX_BLOCK;
-                    double2 d = ((e >> a) & 1) ? d1 : d0;
-                    tile[e] = cmul(tile[e], d);
+                const double2 d1 = make_double2(c[2], c[3]);
+                if (flag) {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                        int e = insert_zero_bit(tid + m * MIX_BLOCK, a) | (1 << a);
+                        tile[e] = cmul(tile[e], d1);
+                    }
+                } else {
+                    const double2 d0 = make_double2(c[0], c[1]);
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD; ++m) {
+                        int e = tid + m * MIX_BLOCK;
+                        double2 d = ((e >> a) & 1) ? d1 : d0;
+                        tile[e] = cmul(tile[e], d);
+                    }
                 }
             }
         } else if (kind == MIX_ANTI1) {
-            const double2 d0 = make_double2(c[0], c[1]);
-            const double2 d1 = make_double2(c[2], c[3]);
-            #pragma unroll
-            for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
-                int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
-                int i1 = i0 | (1 << a);
-                if (flag) {
-                    swap_entries(tile, i0, i1);
+            if (flag) {
+                if (b == 0) {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                        int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
+                        swap_entries(tile, i0, i0 | (1 << a));
+                    }
                 } else {
+                    const int c0 = b & 3, c1 = b >> 2;
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                        int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
+                        int i1 = i0 | (1 << a);
+                        double2 x = tile[i0], y = tile[i1];
+                        tile[i0] = mul_unit_axis(y, c0);
+                        tile[i1] = mul_unit_axis(x, c1);
+                    }
+                }
+            } else {
+                const double2 d0 = make_double2(c[0], c[1]);
+                const double2 d1 = make_double2(c[2], c[3]);
+                #pragma unroll
+                for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                    int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
+                    int i1 = i0 | (1 << a);
                     double2 x = tile[i0];
                     tile[i0] = cmul(d0, tile[i1]);
                     tile[i1] = cmul(d1, x);

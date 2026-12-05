@@ -99,6 +99,122 @@ pub(crate) enum TileOp<'a> {
 }
 
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
+const AXIS_TOL: f64 = 1e-14;
+
+pub(crate) const MIX_FORM_REAL: u32 = 1;
+pub(crate) const MIX_FORM_RX: u32 = 2;
+pub(crate) const MIX_FORM_COL_IMAG: u32 = 3;
+pub(crate) const MIX_FORM_ROW_IMAG: u32 = 4;
+pub(crate) const MIX_FORM_ROW0_IMAG: u32 = 5;
+pub(crate) const MIX_FORM_COL0_IMAG: u32 = 6;
+pub(crate) const MIX_FORM_IMAG: u32 = 7;
+pub(crate) const MIX_FORM_ANTI_RX: u32 = 8;
+
+/// Classify a 2x2 matrix into one of the eight forms whose entries are each purely real
+/// or purely imaginary, returning `0` when general complex multiplication is needed.
+pub(crate) fn mat1_form(m: &[[Complex64; 2]; 2]) -> u32 {
+    let r00 = m[0][0].im.abs() <= AXIS_TOL;
+    let r01 = m[0][1].im.abs() <= AXIS_TOL;
+    let r10 = m[1][0].im.abs() <= AXIS_TOL;
+    let r11 = m[1][1].im.abs() <= AXIS_TOL;
+    let i00 = m[0][0].re.abs() <= AXIS_TOL;
+    let i01 = m[0][1].re.abs() <= AXIS_TOL;
+    let i10 = m[1][0].re.abs() <= AXIS_TOL;
+    let i11 = m[1][1].re.abs() <= AXIS_TOL;
+    if r00 && r01 && r10 && r11 {
+        MIX_FORM_REAL
+    } else if r00 && i01 && i10 && r11 {
+        MIX_FORM_RX
+    } else if r00 && i01 && r10 && i11 {
+        MIX_FORM_COL_IMAG
+    } else if r00 && r01 && i10 && i11 {
+        MIX_FORM_ROW_IMAG
+    } else if i00 && i01 && r10 && r11 {
+        MIX_FORM_ROW0_IMAG
+    } else if i00 && r01 && i10 && r11 {
+        MIX_FORM_COL0_IMAG
+    } else if i00 && i01 && i10 && i11 {
+        MIX_FORM_IMAG
+    } else if i00 && r01 && r10 && i11 {
+        MIX_FORM_ANTI_RX
+    } else {
+        0
+    }
+}
+
+fn unit_axis_code(v: Complex64) -> Option<u32> {
+    if (v.re - 1.0).abs() <= AXIS_TOL && v.im.abs() <= AXIS_TOL {
+        Some(0)
+    } else if (v.re + 1.0).abs() <= AXIS_TOL && v.im.abs() <= AXIS_TOL {
+        Some(1)
+    } else if v.re.abs() <= AXIS_TOL && (v.im - 1.0).abs() <= AXIS_TOL {
+        Some(2)
+    } else if v.re.abs() <= AXIS_TOL && (v.im + 1.0).abs() <= AXIS_TOL {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// Encode `[d[0], d[1]]` as `(0=+1, 1=-1, 2=+i, 3=-i)` when both are cardinal Clifford
+/// phases, `None` otherwise.
+pub(crate) fn unit_axis_pair(d: [Complex64; 2]) -> Option<(u32, u32)> {
+    Some((unit_axis_code(d[0])?, unit_axis_code(d[1])?))
+}
+
+fn extract_real_pair(a: Complex64, b: Complex64) -> Option<(Complex64, f64, f64)> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let n_a = a.norm_sqr();
+    let n_b = b.norm_sqr();
+    let scale = n_a.max(n_b);
+    if scale == 0.0 {
+        return Some((ONE, 0.0, 0.0));
+    }
+    let cross = a.re * b.im - a.im * b.re;
+    let cross_limit = AXIS_TOL * scale;
+    if !cross.is_finite() || !cross_limit.is_finite() || cross.abs() > cross_limit {
+        return None;
+    }
+    let p = if a.im.abs() <= AXIS_TOL && b.im.abs() <= AXIS_TOL {
+        ONE
+    } else {
+        let pick = if n_a >= n_b { a } else { b };
+        pick / pick.norm()
+    };
+    let ra = (a * p.conj()).re;
+    let rb = (b * p.conj()).re;
+    let err_tol = AXIS_TOL * AXIS_TOL * scale;
+    let e0 = (p * ra - a).norm_sqr();
+    let e1 = (p * rb - b).norm_sqr();
+    if !e0.is_finite() || !e1.is_finite() || e0 > err_tol || e1 > err_tol {
+        return None;
+    }
+    Some((p, ra, rb))
+}
+
+/// Factor `m = diag(d[0], d[1]) * r` with `r` purely real (`Rz * Ry`, `T * H`, ...).
+fn factor_diag_real(m: &[[Complex64; 2]; 2]) -> Option<([Complex64; 2], [[Complex64; 2]; 2])> {
+    let (p0, r00, r01) = extract_real_pair(m[0][0], m[0][1])?;
+    let (p1, r10, r11) = extract_real_pair(m[1][0], m[1][1])?;
+    let r = [
+        [Complex64::new(r00, 0.0), Complex64::new(r01, 0.0)],
+        [Complex64::new(r10, 0.0), Complex64::new(r11, 0.0)],
+    ];
+    Some(([p0, p1], r))
+}
+
+/// Factor `m = r * diag(d[0], d[1])` with `r` purely real (`Ry * Rz`, `H * T`, ...).
+fn factor_real_diag(m: &[[Complex64; 2]; 2]) -> Option<([[Complex64; 2]; 2], [Complex64; 2])> {
+    let (p0, r00, r10) = extract_real_pair(m[0][0], m[1][0])?;
+    let (p1, r01, r11) = extract_real_pair(m[0][1], m[1][1])?;
+    let r = [
+        [Complex64::new(r00, 0.0), Complex64::new(r01, 0.0)],
+        [Complex64::new(r10, 0.0), Complex64::new(r11, 0.0)],
+    ];
+    Some((r, [p0, p1]))
+}
 
 impl TileOp<'_> {
     /// Qubits the op reads or writes, and the subset it moves between basis states.
@@ -139,8 +255,11 @@ impl TileOp<'_> {
     /// Kernel parameter doubles the op takes in a tile, `None` when no tile carries it.
     fn coefs(&self) -> Option<usize> {
         match self {
-            TileOp::Mat1 { .. } | TileOp::Diag2 { .. } => Some(8),
-            TileOp::Diag1 { .. } | TileOp::Anti1 { .. } => Some(4),
+            TileOp::Mat1 { m, .. } => Some(if mat1_form(m) != 0 { 4 } else { 8 }),
+            TileOp::Diag2 { .. } => Some(8),
+            TileOp::Diag1 { d, .. } | TileOp::Anti1 { d, .. } => {
+                Some(if unit_axis_pair(*d).is_some() { 0 } else { 4 })
+            }
             TileOp::Cx { .. } | TileOp::Swap { .. } => Some(0),
             TileOp::Dense2q { .. } => Some(48),
             TileOp::Gate { .. } => None,
@@ -149,19 +268,27 @@ impl TileOp<'_> {
 }
 
 fn push_1q<'a>(ops: &mut Vec<TileOp<'a>>, q: usize, m: [[Complex64; 2]; 2]) {
-    ops.push(if is_diagonal_2x2(&m) {
-        TileOp::Diag1 {
+    if is_diagonal_2x2(&m) {
+        ops.push(TileOp::Diag1 {
             q,
             d: [m[0][0], m[1][1]],
-        }
+        });
     } else if is_antidiagonal_2x2(&m) {
-        TileOp::Anti1 {
+        ops.push(TileOp::Anti1 {
             q,
             d: [m[0][1], m[1][0]],
-        }
+        });
+    } else if mat1_form(&m) != 0 {
+        ops.push(TileOp::Mat1 { q, m });
+    } else if let Some((d, r)) = factor_diag_real(&m) {
+        ops.push(TileOp::Mat1 { q, m: r });
+        ops.push(TileOp::Diag1 { q, d });
+    } else if let Some((r, d)) = factor_real_diag(&m) {
+        ops.push(TileOp::Diag1 { q, d });
+        ops.push(TileOp::Mat1 { q, m: r });
     } else {
-        TileOp::Mat1 { q, m }
-    });
+        ops.push(TileOp::Mat1 { q, m });
+    }
 }
 
 fn push_4x4<'a>(ops: &mut Vec<TileOp<'a>>, hi: usize, lo: usize, m: &'a [[Complex64; 4]; 4]) {

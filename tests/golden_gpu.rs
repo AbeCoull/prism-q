@@ -5492,3 +5492,68 @@ fn statevector_gpu_pauli_grouped_and_damping_noisy_shots_match_cpu() {
     }
     let _ = (cpu_damp, gpu_damp);
 }
+
+#[test]
+fn ozaki_5q_qv_20q_and_wide_dynamic_range_match_cpu() {
+    use prism_q::{Circuit, sim};
+    let Some(f) = Fixture::try_new() else { return };
+    let n = 20;
+    let qv = prism_q::circuits::quantum_volume_circuit(n, 10, 0xDEAD_BEEF);
+    let mut cpu = StatevectorBackend::new(42);
+    let mut gpu = StatevectorBackend::new(42).with_gpu(f.ctx.clone());
+    sim::run_on(&mut cpu, &qv).unwrap();
+    sim::run_on(&mut gpu, &qv).unwrap();
+    let cpu_sv = cpu.export_statevector().unwrap();
+    let gpu_sv = gpu.export_statevector().unwrap();
+    let max_abs = cpu_sv
+        .iter()
+        .zip(&gpu_sv)
+        .map(|(a, b)| (a - b).norm())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_abs < 1e-11,
+        "20q QV GPU Ozaki-II mismatch vs CPU: max_abs={max_abs:.3e}"
+    );
+
+    // Wide dynamic range (1.0 down to 1e-17) exercising per-column FP64 fallback guard.
+    let mut init = vec![Complex64::new(0.0, 0.0); 1usize << n];
+    init[0] = Complex64::new(1.0, 0.0);
+    init[1 << 0] = Complex64::new(1e-10, 0.0);
+    init[1 << 5] = Complex64::new(1e-15, 0.0);
+    init[1 << 10] = Complex64::new(1e-17, 0.0);
+    let mut norm2 = 0.0;
+    for a in &init {
+        norm2 += a.norm_sqr();
+    }
+    let inv = 1.0 / norm2.sqrt();
+    for a in &mut init {
+        *a *= inv;
+    }
+
+    let mut dense5 = Circuit::new(n, 0);
+    let targets = [0, 5, 10, 15, 19];
+    for &(a, b) in &[(0, 1), (2, 3), (1, 2), (3, 4), (0, 4), (1, 3)] {
+        dense5.add_gate(Gate::Ry(1e-6), &[targets[a]]);
+        dense5.add_gate(Gate::Rz(0.13), &[targets[b]]);
+        dense5.add_gate(Gate::Cx, &[targets[a], targets[b]]);
+        dense5.add_gate(Gate::Ry(-0.7e-6), &[targets[b]]);
+        dense5.add_gate(Gate::Cx, &[targets[b], targets[a]]);
+    }
+
+    let mut cpu_w = StatevectorBackend::new(42);
+    let mut gpu_w = StatevectorBackend::new(42).with_gpu(f.ctx.clone());
+    sim::run_on_state(&mut cpu_w, &dense5, &init).unwrap();
+    sim::run_on_state(&mut gpu_w, &dense5, &init).unwrap();
+    let cpu_wsv = cpu_w.export_statevector().unwrap();
+    let gpu_wsv = gpu_w.export_statevector().unwrap();
+    for &idx in &[0usize, 1 << 0, 1 << 5, 1 << 10, 1 << 15] {
+        let denom = cpu_wsv[idx].norm().max(1e-30);
+        let rel = (cpu_wsv[idx] - gpu_wsv[idx]).norm() / denom;
+        assert!(
+            rel < 1e-10,
+            "wide dynamic-range idx={idx}: cpu={:?}, gpu={:?}, rel={rel:.3e}",
+            cpu_wsv[idx],
+            gpu_wsv[idx]
+        );
+    }
+}

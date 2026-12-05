@@ -43,6 +43,7 @@ enum DeviceInner {
     Real {
         context: Arc<CudaContext>,
         stream: Arc<CudaStream>,
+        capability: (i32, i32),
         _module: Arc<CudaModule>,
         functions: HashMap<&'static str, CudaFunction>,
         #[cfg(feature = "parallel")]
@@ -223,6 +224,7 @@ impl GpuDevice {
             inner: DeviceInner::Real {
                 context,
                 stream,
+                capability,
                 _module: module,
                 functions,
                 #[cfg(feature = "parallel")]
@@ -357,6 +359,17 @@ impl GpuDevice {
         match &self.inner {
             DeviceInner::Real { stream, .. } => Ok(stream),
             DeviceInner::Stub => Err(Self::stub_unsupported("stream access")),
+        }
+    }
+
+    /// True on low-FP64 `sm_80+` GPUs where INT8 Ozaki-II outpaces native FP64.
+    pub(crate) fn supports_ozaki_5q(&self) -> bool {
+        match self.inner {
+            DeviceInner::Real {
+                capability: (major, minor),
+                ..
+            } => major >= 8 && !matches!((major, minor), (8, 0) | (9, 0) | (10, 0) | (10, 3)),
+            DeviceInner::Stub => false,
         }
     }
 

@@ -1400,6 +1400,71 @@ mod gpu_index_proofs {
 
     #[cfg(kani)]
     #[kani::proof]
+    #[kani::unwind(7)]
+    fn gpu_insert_zero_bits_k5() {
+        prove_gpu_insert_zero_bits::<5>();
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn gpu_insert_zero_bits_k5_ozaki_pad_and_offset() {
+        let n: u32 = kani::any();
+        kani::assume((5..=60).contains(&n));
+        let mut mask: u64 = 0;
+        for _ in 0..5 {
+            let bit: u32 = kani::any();
+            kani::assume(bit < n);
+            mask |= 1u64 << bit;
+        }
+        let orig = mask;
+        let mut padded = mask;
+        for q in 0..5 {
+            if padded.count_ones() == 5 {
+                break;
+            }
+            padded |= 1u64 << q;
+        }
+        assert_eq!(padded.count_ones(), 5);
+        assert_eq!(padded & orig, orig);
+
+        let mut qs = [0u32; 5];
+        let mut m = padded;
+        for slot in &mut qs {
+            let q = m.trailing_zeros();
+            assert!(q < n);
+            *slot = q;
+            m &= m - 1;
+        }
+        for i in 1..5 {
+            assert!(qs[i - 1] < qs[i]);
+        }
+
+        let groups = 1u64 << (n - 5);
+        let g: u64 = kani::any();
+        let k1: u32 = kani::any();
+        let k2: u32 = kani::any();
+        kani::assume(g < groups && k1 < 32 && k2 < 32);
+
+        let base = gpu_insert_zero_bits(g, &qs);
+        let mut off1 = 0u64;
+        let mut off2 = 0u64;
+        for i in 0..5 {
+            if ((k1 >> i) & 1) != 0 {
+                off1 |= 1u64 << qs[i];
+            }
+            if ((k2 >> i) & 1) != 0 {
+                off2 |= 1u64 << qs[i];
+            }
+        }
+        let idx1 = base | off1;
+        let idx2 = base | off2;
+        assert!(idx1 < (1u64 << n) && idx2 < (1u64 << n));
+        assert_eq!(idx1 == idx2, k1 == k2);
+    }
+
+    #[cfg(kani)]
+    #[kani::proof]
     fn gpu_tiled_1q_pair_partitions_tile() {
         let tile_bits: u32 = kani::any();
         kani::assume((1..=12).contains(&tile_bits));
@@ -1468,10 +1533,10 @@ mod gpu_index_proofs {
         }
 
         #[test]
-        fn gpu_insert_zero_bits_matches_chained_up_to_4_bits() {
+        fn gpu_insert_zero_bits_matches_chained_up_to_5_bits() {
             for n in 1u32..=6 {
                 for mask in 1u32..(1u32 << n) {
-                    if mask.count_ones() > 4 {
+                    if mask.count_ones() > 5 {
                         continue;
                     }
                     let sorted: Vec<u32> = (0..n).filter(|&b| (mask >> b) & 1 == 1).collect();

@@ -58,6 +58,7 @@ pub mod mps;
 pub(crate) mod neon_model;
 pub(crate) mod overlap;
 pub mod product;
+pub mod real_statevector;
 pub(crate) mod reduced_density;
 pub(crate) mod schmidt;
 pub(crate) mod simd;

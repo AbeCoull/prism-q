@@ -20,6 +20,7 @@
 
 mod bposd;
 pub(crate) mod camps_prefix;
+pub mod coherent_bmps;
 mod compiled;
 /// Treewidth-aware cut-selection heuristics, benchmark-only: the dispatcher follows a
 /// fixed SPD -> CAMPS -> tensor-network ladder and does not use them.
@@ -48,6 +49,11 @@ mod tesseract;
 mod text;
 
 pub use bposd::{BpMethod, BpOsdDecoder, BpOsdOptions, OsdMethod};
+pub use coherent_bmps::{
+    CoherentBmpsOptions, CoherentLogicalChannel, CoherentMultiRoundReport, CoherentSurfaceCode,
+    CoherentSurfaceNoise, CoherentSurfaceSimulator, CoherentSyndromeSamples,
+    MAX_COHERENT_SURFACE_DISTANCE,
+};
 pub use compiled::QecCompiledSampler;
 pub use decoder::UnionFindDecoder;
 pub use dem::{DetectorErrorModel, ErrorMechanism};

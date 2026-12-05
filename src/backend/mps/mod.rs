@@ -70,6 +70,7 @@ mod env;
 mod gates;
 mod linalg;
 mod measure;
+mod mitm_contract;
 mod nsite;
 mod sample;
 mod svd;
@@ -78,6 +79,9 @@ pub(crate) use env::MpsPauliAxis;
 use env::mps_pauli_factors;
 use gates::pair_entries;
 use measure::require_weight;
+#[cfg(any(test, feature = "bench-internal"))]
+pub use mitm_contract::MitmContractKernel;
+pub(crate) use mitm_contract::{PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
 
 // Benchmark-only surface: benches link the crate externally and cannot see
 // pub(crate), so the SVD entry points are pub; doc(hidden) keeps them out of

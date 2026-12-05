@@ -479,6 +479,41 @@ fn bench_mpo_vs_dm(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_mitm_mps_spd(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mitm/mps_spd");
+    configure_group(&mut group);
+
+    let n = 30usize;
+    let mut ising = Circuit::new(n, 0);
+    ising.add_trotter(&ising_hamiltonian(n), 0.35, 8, TrotterOrder::First);
+    let obs = [PauliTerm::z(n / 2)];
+    let opts = prism_q::MitmOptions {
+        mps_max_bond_dim: 128,
+        spd_truncation: prism_q::SpdTruncation::Budget { max_terms: 16_384 },
+        ..Default::default()
+    };
+
+    group.bench_function(BenchmarkId::new("tfim_30q_s8", "mitm_online"), |b| {
+        b.iter(|| {
+            let res =
+                prism_q::run_mitm_observable(black_box(&ising), black_box(&obs), opts).unwrap();
+            black_box(res.value)
+        });
+    });
+
+    group.bench_function(BenchmarkId::new("tfim_30q_s8", "mps_b256"), |b| {
+        b.iter(|| {
+            let mut mps = MpsBackend::new(SEED, 256);
+            mps.init(n, 0).unwrap();
+            mps.apply_instructions(&ising.instructions).unwrap();
+            let list = [obs.to_vec()];
+            black_box(mps.pauli_expectations(&list).unwrap()[0])
+        });
+    });
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_mps_scaling(c);
     bench_mps_noisy_trajectory(c);
@@ -492,4 +527,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mpo_brickwork(c);
     bench_mpo_tfim_damping(c);
     bench_mpo_vs_dm(c);
+    bench_mitm_mps_spd(c);
 }

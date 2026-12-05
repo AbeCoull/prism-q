@@ -156,6 +156,10 @@ pub(crate) struct LauncherScratch {
     pub(crate) sample_out: Option<GpuBuffer<u32>>,
     /// One upload per gate for what does not fit parameter space; see [`stage_blob`].
     pub(crate) blob: BlobScratch,
+    /// Packed 3M INT8 residue tables for `ozaki_apply_5q_3m`.
+    pub(crate) ozaki_a: Option<GpuBuffer<u32>>,
+    /// Per-row biased exponents for `ozaki_apply_5q_3m`.
+    pub(crate) ozaki_exp: Option<GpuBuffer<i32>>,
 }
 
 const BLOB_ALIGN: usize = 16;
@@ -336,6 +340,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(&bts::kernel_source());
     src.push('\n');
     src.push_str(density::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(include_str!("ozaki.cu"));
     src
 }
 
@@ -430,6 +436,9 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "dm_outer_product",
     "dm_pauli_expect",
     "dm_pauli_expect_finalize",
+    // Guarded 3M Ozaki-II 5-qubit kernels.
+    "ozaki_pack_5q_3m",
+    "ozaki_apply_5q_3m",
 ];
 
 #[cfg(test)]

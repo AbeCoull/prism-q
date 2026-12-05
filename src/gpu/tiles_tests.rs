@@ -131,7 +131,7 @@ fn assert_close(got: &[Complex64], want: &[Complex64]) {
 fn run_plan(state: &mut [Complex64], ops: &[TileOp<'_>], plan: &Plan) {
     for step in &plan.steps {
         match step {
-            Step::Tile { ops: range, .. } => {
+            Step::Tile { ops: range, .. } | Step::Ozaki5q { ops: range, .. } => {
                 for &i in &plan.order[range.clone()] {
                     apply_op(state, &ops[i as usize]);
                 }
@@ -162,6 +162,15 @@ fn check_plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, plan: &Plan) {
                 coefs += op.coefs().expect("only tileable ops ride in a tile");
             }
             assert!(coefs <= geometry.max_coefs);
+        }
+        if let Step::Ozaki5q { qubits, ops: range } = step {
+            assert!(qubits.windows(2).all(|w| w[0] < w[1]));
+            let mask = qubits.iter().fold(0u64, |m, &q| m | (1u64 << q));
+            assert_eq!(mask & !all, 0);
+            for &i in &plan.order[range.clone()] {
+                let op = &ops[i as usize];
+                assert_eq!(op.masks().0 & !mask, 0, "{op:?} outside ozaki5q {mask:b}");
+            }
         }
     }
 }
@@ -498,4 +507,65 @@ fn plan_coalesces_interleaved_qaoa_diagonal_runs() {
         }
     }
     assert!(runs <= 12 && longest >= 8, "runs={runs} longest={longest}");
+}
+
+#[test]
+fn compose_5q_unitary_matches_sequential_ops() {
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let dense = crate::gates::mat_mul_4x4(
+        &Gate::Cx.matrix_4x4(),
+        &crate::gates::kron_2x2(&random_1q(&mut rng), &Gate::H.matrix_2x2()),
+    );
+    let ops = random_ops(5, 24, &dense, &mut rng);
+    let u = k::compose_5q_unitary([0, 1, 2, 3, 4], ops.iter());
+
+    let mut expected = random_state(5, &mut rng);
+    let initial = expected.clone();
+    for op in &ops {
+        apply_op(&mut expected, op);
+    }
+    let mut got = vec![Complex64::new(0.0, 0.0); 32];
+    for (r, slot) in got.iter_mut().enumerate() {
+        *slot = (0..32).map(|c| u[r * 32 + c] * initial[c]).sum();
+    }
+    assert_close(&got, &expected);
+}
+
+#[test]
+fn plan_with_ozaki_preserves_qv_semantics_and_emits_5q_clusters() {
+    let n = 14;
+    let circuit = crate::circuits::quantum_volume_circuit(n, 10, 0xDEAD_BEEF);
+    let fused = crate::circuit::fusion::fuse_circuit_for_profile(
+        &circuit,
+        true,
+        n,
+        crate::circuit::fusion::FusionProfile::Device,
+    );
+    let mut ops = Vec::new();
+    for inst in &fused.instructions {
+        if let Instruction::Gate { gate, targets } = inst {
+            lower(&mut ops, gate, targets);
+        }
+    }
+    let mut schedule = Plan::default();
+    plan_with_ozaki(&ops, n, &k::MIXED_TILE_GEOMETRY, true, &mut schedule);
+    check_plan(&ops, n, &k::MIXED_TILE_GEOMETRY, &schedule);
+    let ozaki_steps = schedule
+        .steps
+        .iter()
+        .filter(|s| matches!(s, Step::Ozaki5q { .. }))
+        .count();
+    assert!(
+        ozaki_steps >= 4,
+        "expected >= 4 Ozaki5q steps, got {ozaki_steps}"
+    );
+
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+    let mut expected = random_state(n, &mut rng);
+    let mut actual = expected.clone();
+    for op in &ops {
+        apply_op(&mut expected, op);
+    }
+    run_plan(&mut actual, &ops, &schedule);
+    assert_close(&actual, &expected);
 }

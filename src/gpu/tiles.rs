@@ -294,6 +294,11 @@ pub(crate) struct Geometry {
 pub(crate) enum Step {
     /// One tile pass over `qubits` (anchor included, filler not) applying the ops in order.
     Tile { qubits: u64, ops: Range<usize> },
+    /// One 5-qubit fused cluster executed via guarded 3M Ozaki-II.
+    Ozaki5q {
+        qubits: [usize; 5],
+        ops: Range<usize>,
+    },
     /// One op on its own kernel.
     Single(u32),
 }
@@ -327,7 +332,38 @@ const MAX_CANDIDATES: usize = 16;
 /// when every qubit they share is moved by neither, so an op may run ahead of an earlier
 /// one it commutes with. A tile that takes fewer than [`MIN_TILE_OPS`] ops yields the
 /// first remaining op as a single launch instead.
+#[cfg(test)]
 pub(crate) fn plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, out: &mut Plan) {
+    plan_with_ozaki(ops, n, geometry, false, out);
+}
+
+fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
+    for q in 0..n {
+        if mask.count_ones() == 5 {
+            break;
+        }
+        mask |= 1u64 << q;
+    }
+    let mut qubits = [0usize; 5];
+    let mut idx = 0usize;
+    let mut m = mask;
+    while m != 0 {
+        let q = m.trailing_zeros() as usize;
+        qubits[idx] = q;
+        idx += 1;
+        m &= m - 1;
+    }
+    debug_assert_eq!(idx, 5);
+    qubits
+}
+
+pub(crate) fn plan_with_ozaki(
+    ops: &[TileOp<'_>],
+    n: usize,
+    geometry: &Geometry,
+    use_ozaki_5q: bool,
+    out: &mut Plan,
+) {
     let shapes: Vec<Shape> = ops
         .iter()
         .map(|op| {
@@ -339,6 +375,19 @@ pub(crate) fn plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, out: &mut 
             }
         })
         .collect();
+    let ozaki_geom = Geometry {
+        anchor: 0,
+        budget: 5,
+        max_ops: 256,
+        max_coefs: usize::MAX,
+    };
+    let mut dense2q_rem: usize = if use_ozaki_5q && n >= 5 {
+        ops.iter()
+            .filter(|op| matches!(op, TileOp::Dense2q { .. }))
+            .count()
+    } else {
+        0
+    };
     let mut planner = Planner {
         shapes: &shapes,
         geometry,
@@ -351,22 +400,59 @@ pub(crate) fn plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, out: &mut 
     out.order.clear();
     out.steps.clear();
     while !planner.rem.is_empty() {
-        let high = planner.grow();
-        let mut taken = std::mem::take(&mut planner.taken);
-        planner.scan(geometry.anchor | high, &mut taken, false);
-        if taken.len() >= MIN_TILE_OPS {
-            let start = out.order.len();
-            out.order.extend_from_slice(&taken);
-            coalesce_tile_diagonals(&mut out.order[start..], &shapes);
-            out.steps.push(Step::Tile {
-                qubits: geometry.anchor | high,
-                ops: start..out.order.len(),
-            });
+        let mut emitted_ozaki = false;
+        let mut taken;
+        if dense2q_rem >= k::OZAKI_5Q_MIN_DENSE2Q {
+            planner.geometry = &ozaki_geom;
+            let qmask = planner.grow();
+            taken = std::mem::take(&mut planner.taken);
+            planner.scan(qmask, &mut taken, false);
+            planner.geometry = geometry;
+            let d2q = taken
+                .iter()
+                .filter(|&&i| matches!(ops[i as usize], TileOp::Dense2q { .. }))
+                .count();
+            if d2q >= k::OZAKI_5Q_MIN_DENSE2Q && qmask.count_ones() <= 5 {
+                let start = out.order.len();
+                out.order.extend_from_slice(&taken);
+                out.steps.push(Step::Ozaki5q {
+                    qubits: pad_mask_to_5(qmask, n),
+                    ops: start..out.order.len(),
+                });
+                dense2q_rem -= d2q;
+                emitted_ozaki = true;
+            } else {
+                planner.taken = taken;
+                taken = Vec::new();
+            }
         } else {
-            taken.clear();
-            taken.push(planner.rem[0]);
-            out.order.push(planner.rem[0]);
-            out.steps.push(Step::Single(planner.rem[0]));
+            taken = Vec::new();
+        }
+        if !emitted_ozaki {
+            let high = planner.grow();
+            taken = std::mem::take(&mut planner.taken);
+            planner.scan(geometry.anchor | high, &mut taken, false);
+            if taken.len() >= MIN_TILE_OPS {
+                let start = out.order.len();
+                out.order.extend_from_slice(&taken);
+                coalesce_tile_diagonals(&mut out.order[start..], &shapes);
+                out.steps.push(Step::Tile {
+                    qubits: geometry.anchor | high,
+                    ops: start..out.order.len(),
+                });
+            } else {
+                taken.clear();
+                taken.push(planner.rem[0]);
+                out.order.push(planner.rem[0]);
+                out.steps.push(Step::Single(planner.rem[0]));
+            }
+            if dense2q_rem > 0 {
+                let d2q = taken
+                    .iter()
+                    .filter(|&&i| matches!(ops[i as usize], TileOp::Dense2q { .. }))
+                    .count();
+                dense2q_rem -= d2q;
+            }
         }
         let mut next = taken.iter().peekable();
         planner.rem.retain(|k| {
@@ -539,10 +625,13 @@ impl<'a> Window<'a> {
             return Ok(());
         }
         let ctx = state.context().clone();
-        plan(
+        let use_ozaki =
+            state.num_qubits() >= k::OZAKI_5Q_MIN_QUBITS && ctx.device().supports_ozaki_5q();
+        plan_with_ozaki(
             &self.ops,
             state.num_qubits(),
             &k::MIXED_TILE_GEOMETRY,
+            use_ozaki,
             &mut self.plan,
         );
         for step in &self.plan.steps {
@@ -552,6 +641,12 @@ impl<'a> Window<'a> {
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
                     k::launch_apply_mixed_tile(&ctx, state, *qubits, tile_ops)?;
+                }
+                Step::Ozaki5q { qubits, ops } => {
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_ozaki_5q(&ctx, state, *qubits, tile_ops)?;
                 }
                 Step::Single(i) => match self.ops[*i as usize] {
                     TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,

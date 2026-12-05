@@ -13,6 +13,7 @@ mod expect;
 mod gates;
 mod measure;
 mod noise;
+mod ozaki;
 mod sample;
 mod tiles;
 
@@ -36,6 +37,9 @@ pub(crate) use measure::{
     measure_prob_one, read_measure_log, reduced_density_matrix_1q, reduced_density_matrix_2q,
 };
 pub(crate) use noise::{noise_damping, noise_kraus, noise_thermal};
+#[cfg(test)]
+pub(crate) use ozaki::compose_5q_unitary;
+pub(crate) use ozaki::{OZAKI_5Q_MIN_DENSE2Q, OZAKI_5Q_MIN_QUBITS, launch_apply_ozaki_5q};
 pub(crate) use sample::{sample_sorted, walk_moves_fewer_bytes};
 pub(crate) use tiles::{
     MIXED_TILE_GEOMETRY, launch_apply_mixed_tile, launch_apply_multi_fused_nondiag,

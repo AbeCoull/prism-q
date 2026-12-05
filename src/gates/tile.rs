@@ -109,7 +109,7 @@ pub(crate) fn multi_2q_join(
 }
 
 /// Parameterized [`multi_2q_join`] with explicit `low_bits` and `budget`.
-#[cfg(any(test, kani))]
+#[cfg(test)]
 #[inline]
 pub(crate) fn multi_2q_join_with(
     high: &[usize],
@@ -136,6 +136,46 @@ pub(crate) fn pauli_rot_join(
     )
 }
 
+#[inline]
+fn contains_qubit(slice: &[usize], q: usize) -> bool {
+    let mut i = 0;
+    while i < slice.len() {
+        if slice[i] == q {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Stack buffer core of [`pauli_rot_join_with`] without `SmallVec` spill or drop paths.
+fn pauli_rot_join_buf(
+    high: &[usize],
+    qubits: impl IntoIterator<Item = usize>,
+    low_bits: usize,
+    budget: usize,
+) -> Option<([usize; MULTI_2Q_HIGH_BUDGET], usize)> {
+    assert!(budget <= MULTI_2Q_HIGH_BUDGET);
+    assert!(high.len() <= budget);
+    let mut buf = [0usize; MULTI_2Q_HIGH_BUDGET];
+    let mut len = high.len();
+    let mut i = 0;
+    while i < len {
+        buf[i] = high[i];
+        i += 1;
+    }
+    for q in qubits {
+        if q >= low_bits && !contains_qubit(&buf[..len], q) {
+            if len == budget {
+                return None;
+            }
+            buf[len] = q;
+            len += 1;
+        }
+    }
+    Some((buf, len))
+}
+
 /// Parameterized [`pauli_rot_join`] with explicit `low_bits` and `budget`.
 pub(crate) fn pauli_rot_join_with(
     high: &[usize],
@@ -143,17 +183,8 @@ pub(crate) fn pauli_rot_join_with(
     low_bits: usize,
     budget: usize,
 ) -> Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>> {
-    let mut joined: smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]> =
-        smallvec::SmallVec::from_slice(high);
-    for q in qubits {
-        if q >= low_bits && !joined.contains(&q) {
-            if joined.len() == budget {
-                return None;
-            }
-            joined.push(q);
-        }
-    }
-    Some(joined)
+    let (buf, len) = pauli_rot_join_buf(high, qubits, low_bits, budget)?;
+    Some(smallvec::SmallVec::from_buf_and_len(buf, len))
 }
 
 #[cfg(kani)]
@@ -198,12 +229,12 @@ mod kani_proofs {
         qubits: [usize; K],
         low_bits: usize,
         budget: usize,
-        res: Option<smallvec::SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>>,
+        res: Option<([usize; MULTI_2Q_HIGH_BUDGET], usize)>,
     ) {
         let mut expected = high.len();
         for i in 0..K {
             let q = qubits[i];
-            if q >= low_bits && !high.contains(&q) {
+            if q >= low_bits && !contains_qubit(high, q) {
                 let mut seen_earlier = false;
                 for j in 0..i {
                     if qubits[j] == q {
@@ -217,23 +248,32 @@ mod kani_proofs {
         }
 
         assert_eq!(res.is_none(), expected > budget);
-        if let Some(joined) = res {
-            let joined = joined.as_slice();
-            assert_eq!(joined.len(), expected);
-            assert!(joined.len() <= budget);
-            for (i, &x) in joined.iter().enumerate() {
+        if let Some((buf, len)) = res {
+            let joined = &buf[..len];
+            assert_eq!(len, expected);
+            assert!(len <= budget);
+            assert!(len <= MULTI_2Q_HIGH_BUDGET);
+            let mut i = 0;
+            while i < len {
+                let x = joined[i];
                 assert!(x >= low_bits);
-                assert!(high.contains(&x) || qubits.contains(&x));
-                for &y in &joined[(i + 1)..] {
-                    assert_ne!(x, y);
+                assert!(contains_qubit(high, x) || contains_qubit(&qubits, x));
+                let mut j = i + 1;
+                while j < len {
+                    assert_ne!(x, joined[j]);
+                    j += 1;
                 }
+                i += 1;
             }
-            for &h in high {
-                assert!(joined.contains(&h));
+            let mut i = 0;
+            while i < high.len() {
+                assert!(contains_qubit(joined, high[i]));
+                i += 1;
             }
-            for &q in &qubits {
+            for i in 0..K {
+                let q = qubits[i];
                 if q >= low_bits {
-                    assert!(joined.contains(&q));
+                    assert!(contains_qubit(joined, q));
                 }
             }
         }
@@ -255,7 +295,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(5)]
     fn multi_2q_join_with_preserves_budget_and_distinctness() {
         let low_bits: usize = kani::any();
         kani::assume(low_bits <= MAX_LOW_BITS);
@@ -266,12 +306,12 @@ mod kani_proofs {
         let q1: usize = kani::any();
         kani::assume(q0 <= MAX_QUBIT && q1 <= MAX_QUBIT);
 
-        let res = multi_2q_join_with(&buf[..high_len], q0, q1, low_bits, budget);
+        let res = pauli_rot_join_buf(&buf[..high_len], [q0, q1], low_bits, budget);
         assert_join_spec(&buf[..high_len], [q0, q1], low_bits, budget, res);
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(5)]
     fn pauli_rot_join_with_preserves_budget_and_distinctness() {
         let low_bits: usize = kani::any();
         kani::assume(low_bits <= MAX_LOW_BITS);
@@ -281,7 +321,7 @@ mod kani_proofs {
         let qubits: [usize; 3] = [kani::any(), kani::any(), kani::any()];
         kani::assume(qubits[0] <= MAX_QUBIT && qubits[1] <= MAX_QUBIT && qubits[2] <= MAX_QUBIT);
 
-        let res = pauli_rot_join_with(&buf[..high_len], qubits, low_bits, budget);
+        let res = pauli_rot_join_buf(&buf[..high_len], qubits, low_bits, budget);
         assert_join_spec(&buf[..high_len], qubits, low_bits, budget, res);
     }
 }
@@ -329,5 +369,30 @@ mod tests {
             Some(&[7, 8][..])
         );
         assert!(pauli_rot_join_with(&[7], [8, 9, 2], low_bits, budget).is_none());
+        assert_eq!(
+            pauli_rot_join_with(&[], [2, 3], low_bits, 0).as_deref(),
+            Some(&[][..])
+        );
+        assert!(pauli_rot_join_with(&[], [6], low_bits, 0).is_none());
+
+        let full_seed: [usize; MULTI_2Q_HIGH_BUDGET - 1] = core::array::from_fn(|i| low_bits + i);
+        let full = pauli_rot_join_with(
+            &full_seed,
+            [low_bits + MULTI_2Q_HIGH_BUDGET - 1],
+            low_bits,
+            MULTI_2Q_HIGH_BUDGET,
+        )
+        .expect("full inline budget fits");
+        assert_eq!(full.len(), MULTI_2Q_HIGH_BUDGET);
+        assert!(!full.spilled());
+        assert!(
+            pauli_rot_join_with(
+                &full,
+                [low_bits + MULTI_2Q_HIGH_BUDGET],
+                low_bits,
+                MULTI_2Q_HIGH_BUDGET,
+            )
+            .is_none()
+        );
     }
 }

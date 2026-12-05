@@ -742,15 +742,16 @@ impl FusionPlan {
         params: &Parameters,
         state_qubits: usize,
         profile: super::fusion::FusionProfile,
+        batching: bool,
     ) -> (Circuit, Option<FusionPlan>) {
-        let (fused, plan) = Self::capture_once(template, params, state_qubits, profile);
+        let (fused, plan) = Self::capture_once(template, params, state_qubits, profile, batching);
         if plan.is_some() || params.is_empty() {
             return (fused, plan);
         }
         let probe_values = probe_binding_values(params.num_slots());
         if let Ok(probed) = params.bind(template, &probe_values) {
             let (probe_fused, probe_plan) =
-                Self::capture_once(&probed, params, state_qubits, profile);
+                Self::capture_once(&probed, params, state_qubits, profile, batching);
             if probe_plan.is_some() {
                 return (probe_fused, probe_plan);
             }
@@ -763,10 +764,12 @@ impl FusionPlan {
         params: &Parameters,
         state_qubits: usize,
         profile: super::fusion::FusionProfile,
+        batching: bool,
     ) -> (Circuit, Option<FusionPlan>) {
         let mut tracer = Tracer::tracking(template, params);
         let fused =
-            super::fusion::fuse_at_width(template, state_qubits, profile, &mut tracer).into_owned();
+            super::fusion::fuse_at_width(template, state_qubits, profile, batching, &mut tracer)
+                .into_owned();
         if tracer.bailed || tracer.input.len() != fused.instructions.len() {
             return (fused, None);
         }
@@ -802,7 +805,7 @@ impl FusionPlan {
         profile: super::fusion::FusionProfile,
     ) -> (Circuit, Option<FusionPlan>) {
         let params = Parameters::all_rotations(template);
-        Self::capture_with_params(template, &params, state_qubits, profile)
+        Self::capture_with_params(template, &params, state_qubits, profile, true)
     }
 
     /// Rebuild every payload of `skeleton` from `bound`.

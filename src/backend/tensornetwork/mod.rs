@@ -838,6 +838,10 @@ impl crate::backend::sealed::Sealed for TensorNetworkBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn uses_statevector_batching(&self) -> bool {
+        false
+    }
 }
 
 impl Backend for TensorNetworkBackend {

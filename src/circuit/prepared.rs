@@ -2,7 +2,7 @@
 //! structure implies.
 
 use super::Circuit;
-use super::fusion::{FusionProfile, fuse_circuit_for_profile};
+use super::fusion::{FusionProfile, fuse_circuit_for_backend};
 use super::parameter::{Parameters, angle_mut};
 use super::plan::FusionPlan;
 use crate::error::Result;
@@ -113,6 +113,7 @@ impl PreparedCircuit {
             &params,
             fusion_state_qubits(route.as_ref(), &template),
             fusion_profile(route.as_ref()),
+            uses_statevector_batching(route.as_ref()),
         );
         Ok(Self::assemble(
             template, params, kind, limits, None, route, plan, skeleton,
@@ -213,7 +214,9 @@ impl PreparedCircuit {
         }
         let width = fusion_state_qubits(self.route.as_ref(), &self.template);
         let profile = fusion_profile(self.route.as_ref());
-        self.fused = fuse_circuit_for_profile(&self.bound, true, width, profile).into_owned();
+        let batching = uses_statevector_batching(self.route.as_ref());
+        self.fused =
+            fuse_circuit_for_backend(&self.bound, true, width, profile, batching).into_owned();
     }
 
     /// Bind `values` and execute, reusing the settled backend choice and, where
@@ -506,7 +509,8 @@ impl PreparedCircuit {
         }
         let reuse = fusion_state_qubits(self.route.as_ref(), &self.template)
             == self.template.num_qubits
-            && fusion_profile(self.route.as_ref()) == FusionProfile::Host;
+            && fusion_profile(self.route.as_ref()) == FusionProfile::Host
+            && uses_statevector_batching(self.route.as_ref());
         if reuse {
             self.bind_fused(values)?;
         } else {
@@ -751,6 +755,10 @@ fn fusion_state_qubits(route: Option<&PreparedRoute>, template: &Circuit) -> usi
 
 fn fusion_profile(route: Option<&PreparedRoute>) -> FusionProfile {
     route.map_or(FusionProfile::Host, PreparedRoute::fusion_profile)
+}
+
+fn uses_statevector_batching(route: Option<&PreparedRoute>) -> bool {
+    route.is_none_or(PreparedRoute::uses_statevector_batching)
 }
 
 /// The `Simulate` request a binding falls back to when no route was settled.

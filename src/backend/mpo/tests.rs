@@ -594,3 +594,263 @@ fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
         );
     }
 }
+
+fn kicked_ising_layer(n: usize, j: f64, gx: f64, hz: f64, inverse: bool) -> Circuit {
+    let mut cb = crate::circuit::builder::CircuitBuilder::new(n);
+    if !inverse {
+        for q in 0..n {
+            cb.rx(2.0 * gx, q).rz(2.0 * hz, q);
+        }
+        for q in (0..(n - 1)).step_by(2) {
+            cb.rzz(2.0 * j, q, q + 1);
+        }
+        for q in (1..(n - 1)).step_by(2) {
+            cb.rzz(2.0 * j, q, q + 1);
+        }
+    } else {
+        for q in (1..(n - 1)).step_by(2) {
+            cb.rzz(-2.0 * j, q, q + 1);
+        }
+        for q in (0..(n - 1)).step_by(2) {
+            cb.rzz(-2.0 * j, q, q + 1);
+        }
+        for q in 0..n {
+            cb.rz(-2.0 * hz, q).rx(-2.0 * gx, q);
+        }
+    }
+    cb.build()
+}
+
+fn decode_pauli_terms(n: usize, mut code: usize) -> Vec<PauliTerm> {
+    let mut terms = Vec::new();
+    for q in 0..n {
+        match code & 3 {
+            1 => terms.push(PauliTerm::x(q)),
+            2 => terms.push(PauliTerm::y(q)),
+            3 => terms.push(PauliTerm::z(q)),
+            _ => {}
+        }
+        code >>= 2;
+    }
+    terms
+}
+
+fn exact_inf_temp_czz_small(n: usize, layers: &[Circuit], probe: usize) -> Vec<f64> {
+    let dim = 1usize << n;
+    let mask = 1usize << probe;
+    let mut totals = vec![0.0_f64; layers.len() + 1];
+    for basis in 0..dim {
+        let z0 = if (basis & mask) != 0 { -1.0 } else { 1.0 };
+        let mut init = vec![Complex64::new(0.0, 0.0); dim];
+        init[basis] = Complex64::new(1.0, 0.0);
+        let mut sv = crate::backend::statevector::StatevectorBackend::new(42);
+        sv.init_from_amplitudes(init, 0).unwrap();
+        totals[0] += z0 * z0;
+        for (t, layer) in layers.iter().enumerate() {
+            for inst in &layer.instructions {
+                sv.apply(inst).unwrap();
+            }
+            let amps = sv.export_statevector().unwrap();
+            let zt: f64 = amps
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    if (i & mask) != 0 {
+                        -a.norm_sqr()
+                    } else {
+                        a.norm_sqr()
+                    }
+                })
+                .sum();
+            totals[t + 1] += zt * z0;
+        }
+    }
+    let scale = 1.0 / (dim as f64);
+    totals.into_iter().map(|v| v * scale).collect()
+}
+
+#[test]
+fn daoe_zipup_automaton_is_exact_across_all_4096_6q_paulis() {
+    let n = 6;
+    let layer = kicked_ising_layer(n, 0.45, 0.55, 0.30, false);
+    let mut base = MpoBackend::new(0, 64);
+    base.init_pauli_operator(n, &[PauliTerm::z(2)]);
+    for _ in 0..3 {
+        for inst in &layer.instructions {
+            if let Instruction::Gate { gate, targets } = inst {
+                base.dispatch_gate(gate, targets).unwrap();
+            }
+        }
+    }
+
+    let before: Vec<(Vec<PauliTerm>, f64)> = (0..4096usize)
+        .map(|code| {
+            let terms = decode_pauli_terms(n, code);
+            let coeff = base.pauli_operator_coeff(&terms);
+            (terms, coeff)
+        })
+        .collect();
+
+    let gamma = 0.25;
+    for l_star in [1usize, 2, 3, 4] {
+        let mut damped = base.clone();
+        damped.apply_daoe_zipup(l_star, gamma);
+        let mut max_err = 0.0_f64;
+        for (terms, orig) in &before {
+            let got = damped.pauli_operator_coeff(terms);
+            let excess = terms.len().saturating_sub(l_star) as f64;
+            let want = orig * (-gamma * excess).exp();
+            max_err = max_err.max((got - want).abs());
+        }
+        assert!(
+            max_err < 1e-13,
+            "zip-up automaton mismatch at l*={l_star}: max_err={max_err:.3e}"
+        );
+    }
+}
+
+#[test]
+fn daoe_undamped_and_damped_match_exact_6q_infinite_temp_trace() {
+    let n = 6;
+    let probe = 2;
+    let layer = kicked_ising_layer(n, 0.45, 0.55, 0.30, false);
+    let layers = vec![layer; 8];
+    let exact = exact_inf_temp_czz_small(n, &layers, probe);
+
+    let undamped = MpoBackend::infinite_temp_autocorrelator_daoe(
+        &layers,
+        &[PauliTerm::z(probe)],
+        &[PauliTerm::z(probe)],
+        DaoeOptions {
+            max_bond_dim: 64,
+            gamma: 0.0,
+            check_convergence: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let max_err = undamped
+        .values
+        .iter()
+        .zip(&exact)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(max_err < 1e-11, "undamped exactness max_err={max_err:.3e}");
+
+    let mut errs = Vec::new();
+    for l_star in [2usize, 3, 4] {
+        let rep = MpoBackend::infinite_temp_autocorrelator_daoe(
+            &layers,
+            &[PauliTerm::z(probe)],
+            &[PauliTerm::z(probe)],
+            DaoeOptions {
+                max_bond_dim: 64,
+                l_star,
+                gamma: 0.05,
+                damping_stride: 2,
+                check_convergence: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        errs.push((rep.values[8] - exact[8]).abs());
+    }
+    assert!(
+        errs[2] < errs[1] && errs[1] < errs[0],
+        "expected monotonic convergence in l*: errs={errs:?}"
+    );
+}
+
+#[test]
+fn daoe_convergence_guard_flags_loschmidt_echo_and_passes_chaotic_evolution() {
+    let n = 10;
+    let probe = 4;
+    let fwd = kicked_ising_layer(n, 0.45, 0.55, 0.30, false);
+    let rev = kicked_ising_layer(n, 0.45, 0.55, 0.30, true);
+
+    let mut echo_layers = vec![fwd.clone(); 10];
+    echo_layers.extend(vec![rev; 10]);
+    let chaotic_layers = vec![fwd; 20];
+
+    let opts = DaoeOptions {
+        max_bond_dim: 32,
+        l_star: 3,
+        gamma: 0.15,
+        damping_stride: 1,
+        check_convergence: true,
+        convergence_warn_threshold: 0.10,
+        ..Default::default()
+    };
+
+    let echo_rep = MpoBackend::infinite_temp_autocorrelator_daoe(
+        &echo_layers,
+        &[PauliTerm::z(probe)],
+        &[PauliTerm::z(probe)],
+        opts,
+    )
+    .unwrap();
+    let chaotic_rep = MpoBackend::infinite_temp_autocorrelator_daoe(
+        &chaotic_layers,
+        &[PauliTerm::z(probe)],
+        &[PauliTerm::z(probe)],
+        opts,
+    )
+    .unwrap();
+
+    let echo_diff = echo_rep.final_relative_diff.unwrap();
+    let chaotic_diff = chaotic_rep.final_relative_diff.unwrap();
+    assert!(
+        echo_rep.echo_warning,
+        "expected echo warning: echo_diff={echo_diff:.4}"
+    );
+    assert!(
+        !chaotic_rep.echo_warning && echo_diff > 3.0 * chaotic_diff,
+        "expected clean echo vs chaotic separation: echo={echo_diff:.4}, chaotic={chaotic_diff:.4}"
+    );
+}
+
+#[test]
+fn daoe_non_adjacent_gates_and_validation_work_cleanly() {
+    let mut cb = crate::circuit::builder::CircuitBuilder::new(5);
+    cb.rx(0.4, 0).rz(0.3, 4).rzz(0.7, 0, 4).cx(1, 3);
+    let layer = cb.build();
+    let layers = vec![layer; 4];
+    let exact = exact_inf_temp_czz_small(5, &layers, 0);
+    let got = MpoBackend::infinite_temp_autocorrelator_daoe(
+        &layers,
+        &[PauliTerm::z(0)],
+        &[PauliTerm::z(0)],
+        DaoeOptions {
+            max_bond_dim: 64,
+            gamma: 0.0,
+            check_convergence: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (t, (&g, &e)) in got.values.iter().zip(&exact).enumerate() {
+        assert!((g - e).abs() < 1e-11, "t={t}: got={g}, exact={e}");
+    }
+
+    assert!(
+        MpoBackend::infinite_temp_autocorrelator_daoe(
+            &[],
+            &[PauliTerm::z(0)],
+            &[PauliTerm::z(0)],
+            DaoeOptions::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        MpoBackend::infinite_temp_autocorrelator_daoe(
+            &layers,
+            &[PauliTerm::z(0)],
+            &[PauliTerm::z(0)],
+            DaoeOptions {
+                damping_stride: 0,
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+}

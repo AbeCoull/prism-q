@@ -61,8 +61,11 @@ use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
 use crate::sim::{BondReport, Exactness, ResolvedBackend};
 
+mod daoe;
 mod linalg;
 mod ptm;
+
+pub use daoe::{DaoeAutocorrelatorReport, DaoeOptions};
 
 use linalg::{RealSvdWorkspace, RealThinQr, svd_real_into};
 #[cfg(feature = "parallel")]

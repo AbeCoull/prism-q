@@ -811,6 +811,42 @@ pub(super) fn run_shots_per_shot(
                 rows == ShotRows::Exchangeable,
             );
         }
+        if let Some(lazy) = plan.host_stabilizer_lazy() {
+            use crate::backend::stabilizer::StabilizerBackend;
+            let run_one = |backend: &mut Option<StabilizerBackend>, shot_seed: u64| {
+                let backend = backend
+                    .get_or_insert_with(|| StabilizerBackend::with_limits(shot_seed, limits));
+                backend.prepare_for_shot(shot_seed, lazy);
+                let outcome = execute_circuit(backend, &fused, &opts)?;
+                Ok((outcome.classical_bits, outcome.metadata))
+            };
+            #[cfg(feature = "parallel")]
+            if super::batch::stabilizer_shots_split_across_workers(
+                circuit.num_qubits,
+                num_shots,
+                limits,
+            ) {
+                use rayon::prelude::*;
+                let runs: Vec<Result<(Vec<bool>, RunMetadata)>> = (0..num_shots)
+                    .into_par_iter()
+                    .map_init(
+                        || None,
+                        |backend, i| {
+                            crate::backend::with_serial_kernels(|| {
+                                run_one(backend, mix_seed(seed, i))
+                            })
+                        },
+                    )
+                    .collect();
+                return fold_shots(circuit, route, runs);
+            }
+            let mut backend = None;
+            return fold_shots(
+                circuit,
+                route,
+                (0..num_shots).map(|i| run_one(&mut backend, mix_seed(seed, i))),
+            );
+        }
         collect_shots(
             circuit,
             num_shots,

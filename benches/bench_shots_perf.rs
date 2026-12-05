@@ -1467,6 +1467,44 @@ fn bench_qec_postselection(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_dynamic_program_shots(c: &mut Criterion) {
+    use prism_q::circuit::dynamic::{ClassicalExpr, DynamicProgramBuilder};
+
+    let mut group = c.benchmark_group("dynamic_program_shots");
+    configure_qec_group(&mut group);
+
+    for &n in &[64usize, 128, 256] {
+        let mut b = DynamicProgramBuilder::new(n, 2);
+        for q in (0..n).step_by(2) {
+            b.add_gate(Gate::H, &[q]).add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        for q in (1..n - 1).step_by(2) {
+            b.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        b.add_measure(0, 0);
+        b.begin_if(ClassicalExpr::Bit(0));
+        b.add_gate(Gate::S, &[1]).add_gate(Gate::H, &[1]);
+        b.end().unwrap();
+        b.add_measure(1, 1);
+        let program = b.build().unwrap();
+
+        let shots = 200usize;
+        group.bench_with_input(BenchmarkId::new("cond_s_h", n), &program, |b, prog| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate_program(prog)
+                        .backend(BackendKind::Stabilizer)
+                        .seed(SEED)
+                        .shots(shots)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1492,6 +1530,7 @@ criterion_group! {
         bench_qec_erasure_runner,
         bench_qec_feedforward_runner,
         bench_noisy_dynamic_shots,
+        bench_dynamic_program_shots,
         bench_qec_chunked_noise,
         bench_qec_sample_one_shot,
         bench_qec_postselection,

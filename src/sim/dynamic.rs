@@ -13,6 +13,7 @@ use super::{
     run_shots_with, run_shots_with_noise, validate_explicit_backend,
 };
 use crate::backend::Backend;
+use crate::backend::stabilizer::StabilizerBackend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::dynamic::{
     Action, BasicBlock, ClassicalValue, DynamicProgram, RotationKind, Terminator,
@@ -432,14 +433,23 @@ impl<'p> Prepared<'p> {
     }
 
     fn run_per_shot(&self, kind: &BackendKind, num_shots: usize, seed: u64) -> Result<ShotsResult> {
-        let reuse = self.plan.is_host_statevector();
+        let reuse_sv = self.plan.is_host_statevector();
+        let stab_lazy = self.plan.host_stabilizer_lazy();
         let shot = |state: &mut ShotState, i: usize| -> Result<ShotRun> {
             let shot_seed = mix_seed(seed, i);
-            if reuse {
+            if reuse_sv {
                 let backend = state.statevector.get_or_insert_with(|| {
                     StatevectorBackend::with_limits(shot_seed, &self.limits)
                 });
                 backend.rng = ChaCha8Rng::seed_from_u64(shot_seed);
+                let (bits, leaked) = self.run_shot(backend, &mut state.vars, shot_seed)?;
+                return Ok((bits, leaked, backend_metadata(backend)));
+            }
+            if let Some(lazy) = stab_lazy {
+                let backend = state
+                    .stabilizer
+                    .get_or_insert_with(|| StabilizerBackend::with_limits(shot_seed, &self.limits));
+                backend.prepare_for_shot(shot_seed, lazy);
                 let (bits, leaked) = self.run_shot(backend, &mut state.vars, shot_seed)?;
                 return Ok((bits, leaked, backend_metadata(backend)));
             }
@@ -450,15 +460,24 @@ impl<'p> Prepared<'p> {
 
         #[cfg(feature = "parallel")]
         if num_shots > 1
-            && super::shots_split_across_workers(
-                kind,
-                &[(self.plan.resolved(), self.program.num_qubits())],
-            )
+            && ((stab_lazy.is_some()
+                && super::batch::stabilizer_shots_split_across_workers(
+                    self.program.num_qubits(),
+                    num_shots,
+                    &self.limits,
+                ))
+                || (stab_lazy.is_none()
+                    && super::shots_split_across_workers(
+                        kind,
+                        &[(self.plan.resolved(), self.program.num_qubits())],
+                    )))
         {
             use rayon::prelude::*;
             let runs: Vec<Result<ShotRun>> = (0..num_shots)
                 .into_par_iter()
-                .map_init(ShotState::default, |state, i| shot(state, i))
+                .map_init(ShotState::default, |state, i| {
+                    crate::backend::with_serial_kernels(|| shot(state, i))
+                })
                 .collect();
             return self.fold(runs);
         }
@@ -701,6 +720,7 @@ type ShotRun = (Vec<bool>, Vec<bool>, RunMetadata);
 #[derive(Default)]
 struct ShotState {
     statevector: Option<StatevectorBackend>,
+    stabilizer: Option<StabilizerBackend>,
     vars: Vec<ClassicalValue>,
 }
 

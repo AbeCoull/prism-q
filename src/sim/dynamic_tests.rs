@@ -151,3 +151,163 @@ fn sparse_quasi_static_source_ids_compact_across_blocks_and_actions() {
         .unwrap();
     assert_eq!(sparse_shots.shots, dense_shots.shots);
 }
+
+#[test]
+fn a_reused_stabilizer_matches_a_fresh_one_per_shot() {
+    use crate::circuit::ClassicalCondition;
+    use crate::sim::simulate;
+
+    for n in [128usize, 256, 260] {
+        let mut b = DynamicProgramBuilder::new(n, 4);
+        for q in (0..n).step_by(2) {
+            b.add_gate(Gate::H, &[q]).add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        b.add_measure(0, 0);
+        b.begin_if(ClassicalExpr::Bit(0));
+        b.add_gate(Gate::S, &[1]).add_gate(Gate::H, &[1]);
+        b.end().unwrap();
+        b.add_measure(1, 1);
+        b.begin_while("retry", ClassicalExpr::Bit(1));
+        b.add_reset(1).add_gate(Gate::H, &[1]).add_measure(1, 1);
+        b.end().unwrap();
+        b.add_measure(n - 2, 2).add_measure(n - 1, 3);
+        let program = b.build().unwrap();
+
+        let prepared = Prepared::new(
+            &program,
+            &BackendKind::Stabilizer,
+            7,
+            100,
+            &ResolvedLimits::process_default(),
+            None,
+        )
+        .unwrap();
+        let reused = prepared
+            .run_per_shot(&BackendKind::Stabilizer, 64, 7)
+            .unwrap();
+        let fresh: Vec<Vec<bool>> = (0..64)
+            .map(|i| {
+                let shot_seed = mix_seed(7, i);
+                let mut backend = StabilizerBackend::new(shot_seed);
+                prepared
+                    .run_shot(&mut backend, &mut Vec::new(), shot_seed)
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        assert_eq!(reused.shots, fresh);
+    }
+
+    // Static conditional Clifford route (`shot_routes.rs`) at 128q and 256q.
+    for n in [128usize, 256] {
+        let mut c = Circuit::new(n, 2);
+        for q in 0..n - 1 {
+            c.add_gate(Gate::H, &[q]);
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        c.add_measure(0, 0);
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::BitIsOne(0),
+            gate: Gate::S,
+            targets: crate::circuit::smallvec![1],
+        });
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::BitIsOne(0),
+            gate: Gate::H,
+            targets: crate::circuit::smallvec![1],
+        });
+        c.add_measure(1, 1);
+
+        let parallel = simulate(&c)
+            .backend(BackendKind::Stabilizer)
+            .seed(11)
+            .shots(32)
+            .unwrap();
+        let fresh: Vec<Vec<bool>> = (0..32)
+            .map(|i| {
+                let mut b = StabilizerBackend::new(mix_seed(11, i));
+                b.init(n, 2).unwrap();
+                b.apply_instructions(&c.instructions).unwrap();
+                b.classical_results().to_vec()
+            })
+            .collect();
+        assert_eq!(parallel.shots, fresh);
+    }
+
+    // Lazy reuse across shots after destabilizer materialization and width changes.
+    let mut reusable = StabilizerBackend::new(1);
+    for &(n, lazy) in &[
+        (260, true),
+        (256, true),
+        (128, true),
+        (256, false),
+        (0, true),
+    ] {
+        reusable.prepare_for_shot(19, lazy);
+        reusable.init(n, usize::from(n > 0)).unwrap();
+        if n >= 2 {
+            reusable
+                .apply(&Instruction::Gate {
+                    gate: Gate::H,
+                    targets: crate::circuit::smallvec![0],
+                })
+                .unwrap();
+            reusable
+                .apply(&Instruction::Gate {
+                    gate: Gate::Cx,
+                    targets: crate::circuit::smallvec![0, 1],
+                })
+                .unwrap();
+            reusable
+                .apply(&Instruction::Measure {
+                    qubit: 0,
+                    classical_bit: 0,
+                })
+                .unwrap();
+            let mut fresh = StabilizerBackend::new(19);
+            fresh.init(n, 1).unwrap();
+            fresh
+                .apply(&Instruction::Gate {
+                    gate: Gate::H,
+                    targets: crate::circuit::smallvec![0],
+                })
+                .unwrap();
+            fresh
+                .apply(&Instruction::Gate {
+                    gate: Gate::Cx,
+                    targets: crate::circuit::smallvec![0, 1],
+                })
+                .unwrap();
+            fresh
+                .apply(&Instruction::Measure {
+                    qubit: 0,
+                    classical_bit: 0,
+                })
+                .unwrap();
+            assert_eq!(reusable.classical_results(), fresh.classical_results());
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    {
+        use crate::backend::stabilizer::kernels::par_rows;
+        use crate::backend::{MIN_QUBITS_FOR_PAR_GATES, with_serial_kernels};
+
+        assert!(par_rows(MIN_QUBITS_FOR_PAR_GATES));
+        with_serial_kernels(|| {
+            assert!(!par_rows(MIN_QUBITS_FOR_PAR_GATES));
+        });
+        assert!(par_rows(MIN_QUBITS_FOR_PAR_GATES));
+
+        let tight = ResolvedLimits::resolve(Some(&Limits {
+            memory_budget_bytes: Some(1 << 20),
+            ..Limits::default()
+        }));
+        assert!(super::super::batch::stabilizer_shots_split_across_workers(
+            128, 32, &tight
+        ));
+        assert!(!super::super::batch::stabilizer_shots_split_across_workers(
+            2048, 32, &tight
+        ));
+    }
+}

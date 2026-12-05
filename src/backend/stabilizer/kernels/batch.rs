@@ -6,8 +6,6 @@ use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
 
-#[cfg(feature = "parallel")]
-use super::MIN_QUBITS_FOR_PAR_GATES;
 use super::StabilizerBackend;
 use super::colmajor::{self, ColumnScratch};
 
@@ -529,7 +527,7 @@ impl GateRows<'_> {
         };
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES {
+        if super::par_rows(self.n) {
             use rayon::prelude::*;
             self.xz[gs * stride..]
                 .par_chunks_mut(stride)
@@ -568,7 +566,7 @@ impl GateRows<'_> {
         };
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES {
+        if super::par_rows(self.n) {
             use rayon::prelude::*;
             self.xz[gs * stride..]
                 .par_chunks_mut(stride)
@@ -621,7 +619,7 @@ impl GateRows<'_> {
             .collect();
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES {
+        if super::par_rows(self.n) {
             use rayon::prelude::*;
             self.xz[gs * stride..]
                 .par_chunks_mut(stride)
@@ -723,7 +721,7 @@ impl GateRows<'_> {
         let phase_active = &mut self.phase[gs..];
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES {
+        if super::par_rows(self.n) {
             use rayon::prelude::*;
             xz_active
                 .par_chunks_mut(64 * stride)
@@ -867,7 +865,7 @@ impl GateRows<'_> {
         };
 
         #[cfg(feature = "parallel")]
-        if self.n >= MIN_QUBITS_FOR_PAR_GATES {
+        if super::par_rows(self.n) {
             use rayon::prelude::*;
             self.xz[gs * stride..]
                 .par_chunks_mut(stride)

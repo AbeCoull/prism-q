@@ -12,8 +12,8 @@
 //! use a high-rank Clifford circuit.
 //!
 //! ```text
-//! cargo run --release --features parallel --example profile_chunked_memory
-//! cargo run --release --features parallel --example profile_chunked_memory -- 1000000000
+//! cargo run -p prism-q-tools --release --features parallel --bin profile_chunked_memory
+//! cargo run -p prism-q-tools --release --features parallel --bin profile_chunked_memory -- 1000000000
 //! ```
 
 use std::alloc::{GlobalAlloc, Layout, System};

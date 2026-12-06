@@ -29,8 +29,8 @@
 //! `--backend dm-gpu` run on CUDA device 0.
 //!
 //! ```text
-//! cargo run --release --features parallel --example compare_runner -- export qft 16 > qft16.txt
-//! cargo run --release --features parallel --example compare_runner -- \
+//! cargo run -p prism-q-tools --release --features parallel --bin compare_runner -- export qft 16 > qft16.txt
+//! cargo run -p prism-q-tools --release --features parallel --bin compare_runner -- \
 //!     exec --mode counts --shots 1000 --iterations 5 --out counts.txt --backend auto < circuit.txt
 //! ```
 

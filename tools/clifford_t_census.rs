@@ -9,7 +9,7 @@
 //! rotations link, and median log2 work at 1024 shots with a dense part at 40 passes.
 //!
 //! ```text
-//! cargo run --release --features "parallel bench-internal" --example clifford_t_census -- [price|seeds]
+//! cargo run -p prism-q-tools --release --features "parallel bench-internal" --bin clifford_t_census -- [price|seeds]
 //! ```
 
 use prism_q::circuit::Circuit;

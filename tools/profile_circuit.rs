@@ -5,8 +5,8 @@
 //! understanding gate kernel performance.
 //!
 //! ```text
-//! cargo run --release --features parallel --example profile_circuit -- qft 16
-//! cargo run --release --features parallel --example profile_circuit -- hea 20 10
+//! cargo run -p prism-q-tools --release --features parallel --bin profile_circuit -- qft 16
+//! cargo run -p prism-q-tools --release --features parallel --bin profile_circuit -- hea 20 10
 //! ```
 
 use prism_q::backend::Backend;

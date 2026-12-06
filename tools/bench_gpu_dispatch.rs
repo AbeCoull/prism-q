@@ -5,7 +5,7 @@
 //! The "GPU direct" path bypasses fusion + decomposition + crossover; the "GPU
 //! dispatched" path goes through them.
 //!
-//! Build + run (`cargo run --release --features "parallel gpu" --example bench_gpu_dispatch`).
+//! Build + run (`cargo run -p prism-q-tools --release --features "parallel gpu" --bin bench_gpu_dispatch`).
 
 use std::time::Instant;
 

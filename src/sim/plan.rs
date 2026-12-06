@@ -29,37 +29,7 @@ pub enum Query<'a> {
     },
 }
 
-/// Decision that selected a route, or a fallback actually taken during execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RouteRule {
-    ExplicitBackend,
-    NoEntanglingGates,
-    CliffordOnly,
-    LargeCliffordBlocks,
-    IndependentBlocks,
-    PartialIndependence,
-    OverStatevectorCapSparse,
-    OverStatevectorCapMps,
-    TemporalCliffordPrefix,
-    CompiledCliffordSampler,
-    CliffordRegister,
-    TerminalStatevector,
-    NativeSampling,
-    PerShot,
-    SpdExact,
-    TensorExpectation,
-    TensorOverMps,
-    NoisyPauliPath,
-    StartState,
-    ExactMixture,
-    DiagnosticReroute,
-    SpdBudgetFallback,
-    DeviceInitializationFallback,
-    ParameterShift,
-    PreparedBackend,
-    Default,
-}
+pub use crate::metadata::RouteRule;
 
 /// Whether an estimate is a bound or leaves the allocation size unresolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

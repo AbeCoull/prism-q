@@ -5,7 +5,7 @@
 //! SVG renderer or the circuits below, then commit the result:
 //!
 //! ```bash
-//! cargo run --example gen_doc_diagrams
+//! cargo run -p prism-q-tools --bin gen_doc_diagrams
 //! ```
 //!
 //! `auto_theme` emits self-contained SVGs that adapt to the reader's color scheme.

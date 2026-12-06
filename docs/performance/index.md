@@ -774,7 +774,7 @@ comparison/.venv/Scripts/python comparison/matrix.py report comparison/results/m
 Rerun the PRISM-Q suite (rewrites `suite.json` beside this page):
 
 ```bash
-cargo run --release --features parallel --example bench_suite
+cargo run -p prism-q-tools --release --features parallel --bin bench_suite
 ```
 
 <script src="data.js"></script>

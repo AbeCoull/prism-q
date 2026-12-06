@@ -6,12 +6,12 @@
 //!
 //! ```text
 //! . scripts\mpi-env.ps1
-//! cargo build --example dist_mpi_check --features distributed-mpi
-//! mpiexec -n 4 target\debug\examples\dist_mpi_check.exe
+//! cargo build -p prism-q-tools --bin dist_mpi_check --features distributed-mpi
+//! mpiexec -n 4 target\debug\dist_mpi_check.exe
 //! ```
 //!
 //! Requires the `distributed-mpi` feature. Without it the binary prints a note
-//! and exits 0 so a plain `cargo build --examples` stays green.
+//! and exits 0 so a plain `cargo build -p prism-q-tools --bins` stays green.
 //!
 //! The worker thread uses a larger stack because debug SIMD kernels can exceed
 //! the default MSVC main thread stack.

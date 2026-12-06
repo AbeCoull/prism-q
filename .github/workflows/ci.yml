@@ -161,6 +161,9 @@ jobs:
       - name: Clippy Python bindings
         run: cargo clippy -p prism-q-py --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
+      - name: Clippy dev tools
+        run: cargo clippy -p prism-q-tools --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+
       # The tile budget is pinned to the development host's so the fused circuits
       # under test match a local run; the macOS and Windows jobs leave it detected.
       - name: Tests
@@ -413,6 +416,9 @@ jobs:
 
       - name: Compile and lint against Open MPI
         run: cargo clippy --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
+
+      - name: Compile and lint dev tools against Open MPI
+        run: cargo clippy -p prism-q-tools --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Compile and lint the Python bindings against Open MPI
         run: cargo clippy -p prism-q-py --all-targets --features distributed-mpi -- -D warnings -D clippy::undocumented_unsafe_blocks
@@ -1080,6 +1086,9 @@ jobs:
       # step below still checks the arms that build without it.
       - name: Compile-check GPU dispatch + golden_gpu coverage
         run: cargo check --all-targets --features "parallel gpu bench-internal"
+
+      - name: Compile-check dev tools GPU and census binaries
+        run: cargo check -p prism-q-tools --all-targets --features "parallel gpu bench-internal"
       # The only build where all feature-gated dispatch arms and bench_distributed compile together.
       - name: Compile-check the combined feature matrix
         run: cargo check --all-targets --features "parallel gpu distributed bench-internal"

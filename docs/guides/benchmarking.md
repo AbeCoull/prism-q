@@ -14,7 +14,7 @@
 
 ## The published suite
 
-`cargo run --release --features parallel --example bench_suite` builds four circuit
+`cargo run -p prism-q-tools --release --features parallel --bin bench_suite` builds four circuit
 families from `prism_q::circuits`, times each size under `BackendKind::Auto`, and
 rewrites `docs/performance/suite.json` with host, thread, compiler and version metadata.
 

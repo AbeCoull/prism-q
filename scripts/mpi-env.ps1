@@ -7,7 +7,7 @@
 #
 # Dot-source this script before cargo:  . scripts\mpi-env.ps1
 # Then:  cargo test --features distributed-mpi
-# And to launch ranks:  mpiexec -n 4 target\debug\examples\dist_mpi_check.exe
+# And to launch ranks:  mpiexec -n 4 target\debug\dist_mpi_check.exe
 
 $ErrorActionPreference = 'Stop'
 

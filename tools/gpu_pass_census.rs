@@ -4,7 +4,7 @@
 //! the device backend, applies it once to a resident state, and prints the counter
 //! difference. A width that does not fit free VRAM prints as skipped.
 //!
-//! Build + run (`cargo run --release --features "parallel gpu bench-internal" --example gpu_pass_census`).
+//! Build + run (`cargo run -p prism-q-tools --release --features "parallel gpu bench-internal" --bin gpu_pass_census`).
 
 use std::borrow::Cow;
 

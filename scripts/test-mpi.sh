@@ -76,8 +76,8 @@ run() {
 features="parallel distributed-mpi"
 if [ "$timed" = 1 ]; then
     echo; echo "== Building check binary (release) =="
-    cargo build --release --example dist_mpi_check --features "$features"
-    cmd=(target/release/examples/dist_mpi_check)
+    cargo build -p prism-q-tools --release --bin dist_mpi_check --features "$features"
+    cmd=(target/release/dist_mpi_check)
     chunk_env=()
     if [ "$chunk" != "0" ]; then
         chunk_env+=("PRISM_DIST_EXCHANGE_CHUNK=$chunk")
@@ -96,11 +96,11 @@ fi
 
 echo; echo "== Building check binary ($profile) =="
 if [ "$profile" = release ]; then
-    cargo build --release --example dist_mpi_check --features "$features"
-    cmd=(target/release/examples/dist_mpi_check)
+    cargo build -p prism-q-tools --release --bin dist_mpi_check --features "$features"
+    cmd=(target/release/dist_mpi_check)
 else
-    cargo build --example dist_mpi_check --features "$features"
-    cmd=(target/debug/examples/dist_mpi_check)
+    cargo build -p prism-q-tools --bin dist_mpi_check --features "$features"
+    cmd=(target/debug/dist_mpi_check)
 fi
 
 declare -A meas shots

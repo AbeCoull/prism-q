@@ -1,6 +1,38 @@
 //! Provenance carried by every simulation result: which engine ran, whether the
 //! answer is exact, and where the state lived.
 
+/// Decision that selected a route, or a fallback actually taken during execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RouteRule {
+    ExplicitBackend,
+    NoEntanglingGates,
+    CliffordOnly,
+    LargeCliffordBlocks,
+    IndependentBlocks,
+    PartialIndependence,
+    OverStatevectorCapSparse,
+    OverStatevectorCapMps,
+    TemporalCliffordPrefix,
+    CompiledCliffordSampler,
+    CliffordRegister,
+    TerminalStatevector,
+    NativeSampling,
+    PerShot,
+    SpdExact,
+    TensorExpectation,
+    TensorOverMps,
+    NoisyPauliPath,
+    StartState,
+    ExactMixture,
+    DiagnosticReroute,
+    SpdBudgetFallback,
+    DeviceInitializationFallback,
+    ParameterShift,
+    PreparedBackend,
+    Default,
+}
+
 /// Expectation values with the uncertainty of the estimate that produced them.
 ///
 /// Returned by [`Simulate::expectation_values_reported`]; the plain
@@ -137,7 +169,7 @@ impl BondReport {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunMetadata {
-    pub reason: super::RouteRule,
+    pub reason: RouteRule,
     pub backend: ResolvedBackend,
     /// Which sampler ran, when `backend` is a label several share. `None`
     /// when the backend is the whole answer, which is every backend other than
@@ -162,12 +194,10 @@ pub struct RunMetadata {
 impl RunMetadata {
     /// Metadata with the [`RouteRule::Default`] rule and no engine, shots, bond or
     /// blocks; set the public fields for the rest.
-    ///
-    /// [`RouteRule::Default`]: crate::sim::RouteRule::Default
     pub fn new(backend: ResolvedBackend, exactness: Exactness, placement: Placement) -> Self {
         Self {
             backend,
-            reason: super::RouteRule::Default,
+            reason: RouteRule::Default,
             engine: None,
             exactness,
             placement,
@@ -191,7 +221,7 @@ impl RunMetadata {
         )
     }
 
-    pub(crate) fn with_reason(mut self, reason: super::RouteRule) -> Self {
+    pub(crate) fn with_reason(mut self, reason: RouteRule) -> Self {
         self.reason = reason;
         self
     }

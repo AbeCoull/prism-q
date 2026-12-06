@@ -1233,6 +1233,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-q-tools"
+version = "0.0.0"
+dependencies = [
+ "num-complex",
+ "prism-q",
+ "rand",
+ "rand_chacha",
+ "rayon",
+]
+
+[[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -39,6 +39,7 @@ mod golden_small_circuits;
 mod growth_budget_caps;
 mod guarded_regions;
 mod initial_state;
+mod layer_dag;
 mod leakage_and_drift;
 mod measurement_matrix;
 mod mid_circuit_saves;

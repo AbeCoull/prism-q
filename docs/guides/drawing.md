@@ -209,7 +209,7 @@ assert!(svg.starts_with("<svg"));
 regenerates the circuit images on this site with fixed seeds:
 
 ```bash
-cargo run --features parallel --example gen_doc_diagrams
+cargo run -p prism-q-tools --features parallel --bin gen_doc_diagrams
 ```
 
 ### Examples

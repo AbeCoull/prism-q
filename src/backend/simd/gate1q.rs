@@ -598,8 +598,8 @@ unsafe fn apply_pair_fma(a_ptr: *mut f64, b_ptr: *mut f64, mat: &MatBroadcast) {
     }
 }
 
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[inline(always)]
-#[allow(dead_code)]
 pub(super) fn apply_slices_scalar(
     lo: &mut [Complex64],
     hi: &mut [Complex64],

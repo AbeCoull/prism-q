@@ -914,7 +914,6 @@ unsafe fn xor_reduce_avx512_tiled(
 const BTS_PAIR_TILE: usize = 8;
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn sample_bts_meas_major_neon(
     sparse: &SparseParity,
     num_shots: usize,

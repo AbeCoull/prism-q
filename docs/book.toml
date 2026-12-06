@@ -1,6 +1,6 @@
 [book]
 title = "PRISM-Q documentation"
-description = "Performance-first Rust quantum circuit simulator. OpenQASM 3.0 input, nine CPU backends, SIMD kernels, optional CUDA and MPI paths, Python bindings."
+description = "Performance-first Rust quantum circuit simulator. OpenQASM 3.0 input, multiple CPU backends, SIMD kernels, optional CUDA and MPI paths, Python bindings."
 authors = ["A. Coull"]
 language = "en"
 src = "."

@@ -1,7 +1,7 @@
 # PRISM-Q
 
 > Open-source quantum circuit simulator written in Rust, with Python bindings.
-> Nine CPU backends and four Clifford+T and Pauli-propagation engines behind one
+> CPU backends alongside Clifford+T and Pauli-propagation engines behind one
 > dispatcher, a multi-pass gate fusion pipeline, AVX2, FMA and BMI2 kernels
 > (NEON on ARM64), an optional CUDA path and an optional MPI-distributed
 > statevector. Input is OpenQASM 3.0 with backward-compatible 2.0 syntax, and

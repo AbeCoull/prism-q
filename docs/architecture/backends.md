@@ -1,9 +1,9 @@
 # Backends
 
-PRISM-Q ships twelve CPU backends: statevector, stabilizer, factored stabilizer, sparse,
-MPS, CAMPS, product state, tensor network, tensor-network belief propagation (TN-BP),
-factored, density matrix and MPO. The statevector, stabilizer and density matrix also run
-on CUDA (with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
+PRISM-Q ships CPU backends for statevector, real statevector, stabilizer, factored
+stabilizer, sparse, MPS, CAMPS, product state, tensor network, tensor-network belief
+propagation (TN-BP), factored, density matrix and MPO. The statevector, stabilizer and
+density matrix also run on CUDA (with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
 statevector sharded across MPI ranks. Four Clifford+T engines (stabilizer rank, SPP, SPD
 and the Pauli path) hold no state and sit beside the backends. The
 [simulation engine](./engine.md) picks a backend unless the caller names one, and never

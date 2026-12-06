@@ -13,13 +13,21 @@ homepage = "https://abecoull.github.io/prism-q/"
 keywords = ["quantum", "quantum-computing", "simulator", "openqasm", "qec"]
 categories = ["science", "science::quantum-computing", "simulation", "mathematics"]
 exclude = [
+    ".github",
+    "cliff.toml",
+    "comparison",
+    "deny.toml",
     "docs/*.*",
     "docs/architecture",
     "docs/atlas",
+    "docs/book",
     "docs/diagrams",
     "docs/getting-started",
+    "docs/performance",
     "docs/reference",
     "docs/theme",
+    "fuzz",
+    "scripts",
 ]
 
 [workspace]
@@ -163,6 +171,22 @@ name = "bench_pulse"
 harness = false
 required-features = ["unstable-pulse"]
 
+[[bench]]
+name = "qec_t_strategies"
+harness = false
+
+[[bench]]
+name = "qec_decoder"
+harness = false
+
+[[bench]]
+name = "iai"
+harness = false
+
+[[bench]]
+name = "iai_twins"
+harness = false
+
 # Development tools: built as examples so `cargo run --example <name>` works, kept out of
 # examples/ so that directory holds only usage examples.
 [[example]]
@@ -225,19 +249,3 @@ path = "tools/profile_circuit.rs"
 name = "sweep_census"
 path = "tools/sweep_census.rs"
 required-features = ["bench-internal"]
-
-[[bench]]
-name = "qec_t_strategies"
-harness = false
-
-[[bench]]
-name = "qec_decoder"
-harness = false
-
-[[bench]]
-name = "iai"
-harness = false
-
-[[bench]]
-name = "iai_twins"
-harness = false

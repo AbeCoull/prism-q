@@ -49,19 +49,7 @@ pub(crate) struct SitePauliTerm {
     pub(crate) weight: f64,
 }
 
-/// Diagnostic counts from a MitM Pauli-sum contraction.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MitmContractStats {
-    pub(crate) num_terms: usize,
-    pub(crate) unique_left_halves: usize,
-    pub(crate) unique_right_halves: usize,
-    pub(crate) split_site: usize,
-    pub(crate) gemm_steps: usize,
-    pub(crate) dot_closes: usize,
-}
-
-type BoundaryMatsBatch = (Vec<(u32, Vec<Complex64>)>, usize);
+type BoundaryMatsBatch = Vec<(u32, Vec<Complex64>)>;
 
 /// Pure chunk range helper for bounded memory `K2` batching.
 #[inline]
@@ -449,8 +437,6 @@ struct TrieScratch {
     bra_half: Vec<Vec<Complex64>>,
     folded: Vec<Vec<Complex64>>,
     envs: Vec<Vec<Complex64>>,
-    gemm_steps: usize,
-    dot_closes: usize,
 }
 
 impl TrieScratch {
@@ -459,8 +445,6 @@ impl TrieScratch {
             bra_half: vec![Vec::new(); max_depth + 2],
             folded: vec![Vec::new(); max_depth + 2],
             envs: vec![Vec::new(); max_depth + 2],
-            gemm_steps: 0,
-            dot_closes: 0,
         }
     }
 }
@@ -558,12 +542,9 @@ impl MpsBackend {
 
     /// Evaluate `sum_k weight_k <psi|P_k|psi> / <psi|psi>` using chunked `K2` split-midpoint
     /// Pauli-trie contraction.
-    pub(crate) fn contract_pauli_sum_default(
-        &self,
-        terms: &[SitePauliTerm],
-    ) -> (f64, MitmContractStats) {
+    pub(crate) fn contract_pauli_sum_default(&self, terms: &[SitePauliTerm]) -> f64 {
         if terms.is_empty() {
-            return (0.0, MitmContractStats::default());
+            return 0.0;
         }
         self.contract_pauli_sum_k2(terms)
     }
@@ -574,9 +555,9 @@ impl MpsBackend {
         &self,
         terms: &[SitePauliTerm],
         kernel: MitmContractKernel,
-    ) -> (f64, MitmContractStats) {
+    ) -> f64 {
         if terms.is_empty() {
-            return (0.0, MitmContractStats::default());
+            return 0.0;
         }
         match kernel {
             MitmContractKernel::K0Windowed => self.contract_pauli_sum_k0(terms),
@@ -586,7 +567,7 @@ impl MpsBackend {
     }
 
     #[cfg(any(test, feature = "bench-internal"))]
-    fn contract_pauli_sum_k0(&self, terms: &[SitePauliTerm]) -> (f64, MitmContractStats) {
+    fn contract_pauli_sum_k0(&self, terms: &[SitePauliTerm]) -> f64 {
         use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
         let mut obs_list: Vec<Vec<PauliTerm>> = Vec::with_capacity(terms.len());
         for t in terms {
@@ -609,26 +590,18 @@ impl MpsBackend {
         let vals = self
             .windowed_pauli_expectations(&obs_list)
             .expect("site-indexed terms are valid");
-        let total: f64 = vals
-            .iter()
+        vals.iter()
             .zip(terms.iter())
             .map(|(&v, t)| v * t.weight)
-            .sum();
-        (
-            total,
-            MitmContractStats {
-                num_terms: terms.len(),
-                ..Default::default()
-            },
-        )
+            .sum()
     }
 
     /// Left Pauli-trie used directly for tiny spans (`<= 2` sites) and `K1` ablations.
-    fn contract_pauli_sum_k1(&self, terms: &[SitePauliTerm]) -> (f64, MitmContractStats) {
+    fn contract_pauli_sum_k1(&self, terms: &[SitePauliTerm]) -> f64 {
         let n = self.num_qubits;
         let (left_id, right_id, norm) = self.precompute_identity_envs();
         if norm == 0.0 {
-            return (0.0, MitmContractStats::default());
+            return 0.0;
         }
 
         let mut id_sum = 0.0;
@@ -710,7 +683,7 @@ impl MpsBackend {
             }
         }
 
-        let eval_subtask = |sub: &K1Subtask<'_>| -> (f64, usize, usize) {
+        let eval_subtask = |sub: &K1Subtask<'_>| -> f64 {
             let mut scratch = TrieScratch::new(sub.task.max_depth);
             let s0 = sub.first;
             self.left_step_seq(
@@ -721,7 +694,6 @@ impl MpsBackend {
                 &mut scratch.folded[0],
                 &mut scratch.envs[0],
             );
-            scratch.gemm_steps += 2;
 
             let mut acc = 0.0;
             self.dfs_k1(
@@ -734,37 +706,19 @@ impl MpsBackend {
                 &mut scratch,
                 &mut acc,
             );
-            (acc, scratch.gemm_steps, scratch.dot_closes)
+            acc
         };
 
         #[cfg(feature = "parallel")]
-        let (acc_sum, gemm_steps, dot_closes) = if subtasks.len() >= 2 {
-            subtasks
-                .par_iter()
-                .map(eval_subtask)
-                .reduce(|| (0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+        let acc_sum: f64 = if subtasks.len() >= 2 {
+            subtasks.par_iter().map(eval_subtask).sum()
         } else {
-            subtasks
-                .iter()
-                .map(eval_subtask)
-                .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+            subtasks.iter().map(eval_subtask).sum()
         };
         #[cfg(not(feature = "parallel"))]
-        let (acc_sum, gemm_steps, dot_closes) = subtasks
-            .iter()
-            .map(eval_subtask)
-            .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        let acc_sum: f64 = subtasks.iter().map(eval_subtask).sum();
 
-        let total = id_sum + acc_sum / norm;
-        (
-            total,
-            MitmContractStats {
-                num_terms: terms.len(),
-                gemm_steps,
-                dot_closes,
-                ..Default::default()
-            },
-        )
+        id_sum + acc_sum / norm
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -784,7 +738,6 @@ impl MpsBackend {
             let d = self.sites[next_site - 1].bond_right;
             let val = trace_lr_re(&scratch.envs[depth], &right_id[next_site], d);
             *acc += leaf_weights[lid as usize] * val;
-            scratch.dot_closes += 1;
         }
         let children = trie.nodes[node].children;
         if children.iter().all(|&c| c == u32::MAX) {
@@ -797,7 +750,6 @@ impl MpsBackend {
             let bra_buf = &mut scratch.bra_half[depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
             gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
-            scratch.gemm_steps += 1;
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
@@ -814,7 +766,6 @@ impl MpsBackend {
             let out_env = &mut scratch.envs[depth + 1];
             out_env.resize(br * br, ZERO);
             gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
-            scratch.gemm_steps += 1;
 
             self.dfs_k1(
                 child as usize,
@@ -834,14 +785,14 @@ impl MpsBackend {
     /// Materializes at most `MAX_K2_CACHE_BYTES` of the smaller side's unique boundary
     /// matrices per chunk (never falling back to `K1`), then streams only the paired
     /// opposite-side trie keys for each chunk and closes in `O(chi_m^2)` flat dot products.
-    fn contract_pauli_sum_k2(&self, terms: &[SitePauliTerm]) -> (f64, MitmContractStats) {
+    fn contract_pauli_sum_k2(&self, terms: &[SitePauliTerm]) -> f64 {
         let n = self.num_qubits;
         if n <= 2 {
             return self.contract_pauli_sum_k1(terms);
         }
         let (left_id, right_id, norm) = self.precompute_identity_envs();
         if norm == 0.0 {
-            return (0.0, MitmContractStats::default());
+            return 0.0;
         }
 
         let mut s_min = n;
@@ -857,14 +808,7 @@ impl MpsBackend {
             }
         }
         if non_id == 0 {
-            let id_sum: f64 = terms.iter().map(|t| t.weight).sum();
-            return (
-                id_sum,
-                MitmContractStats {
-                    num_terms: terms.len(),
-                    ..Default::default()
-                },
-            );
+            return terms.iter().map(|t| t.weight).sum();
         }
         if s_max <= s_min + 1 {
             return self.contract_pauli_sum_k1(terms);
@@ -924,8 +868,6 @@ impl MpsBackend {
         let chunk_cap = (MAX_K2_CACHE_BYTES / mat_bytes).max(1);
 
         let mut acc_sum = 0.0;
-        let mut gemm_steps = 0usize;
-        let mut dot_closes = 0usize;
 
         if u_l <= u_r {
             let num_chunks = u_l.div_ceil(chunk_cap);
@@ -933,9 +875,7 @@ impl MpsBackend {
             for chunk_idx in 0..num_chunks {
                 let (c_start, c_end) = k2_chunk_range(chunk_idx, chunk_cap, u_l);
                 let chunk_keys = &left_keys[c_start..c_end];
-                let (left_mats_t, g_l) =
-                    self.materialize_left_halves(m, chunk_keys, &left_id, mat_elems);
-                gemm_steps += g_l;
+                let left_mats_t = self.materialize_left_halves(m, chunk_keys, &left_id, mat_elems);
 
                 for v in &mut by_right {
                     v.clear();
@@ -946,7 +886,7 @@ impl MpsBackend {
                         by_right[rid as usize].push(((li - c_start) as u32, w));
                     }
                 }
-                let (sum, g_r, dots) = self.stream_right_halves_and_close(
+                acc_sum += self.stream_right_halves_and_close(
                     m,
                     &right_keys,
                     &right_id,
@@ -954,9 +894,6 @@ impl MpsBackend {
                     &by_right,
                     mat_elems,
                 );
-                acc_sum += sum;
-                gemm_steps += g_r;
-                dot_closes += dots;
             }
         } else {
             let num_chunks = u_r.div_ceil(chunk_cap);
@@ -964,9 +901,8 @@ impl MpsBackend {
             for chunk_idx in 0..num_chunks {
                 let (c_start, c_end) = k2_chunk_range(chunk_idx, chunk_cap, u_r);
                 let chunk_keys = &right_keys[c_start..c_end];
-                let (right_mats_t, g_r) =
+                let right_mats_t =
                     self.materialize_right_halves(m, chunk_keys, &right_id, mat_elems);
-                gemm_steps += g_r;
 
                 for v in &mut by_left {
                     v.clear();
@@ -977,7 +913,7 @@ impl MpsBackend {
                         by_left[lid as usize].push(((ri - c_start) as u32, w));
                     }
                 }
-                let (sum, g_l, dots) = self.stream_left_halves_and_close(
+                acc_sum += self.stream_left_halves_and_close(
                     m,
                     &left_keys,
                     &left_id,
@@ -985,24 +921,10 @@ impl MpsBackend {
                     &by_left,
                     mat_elems,
                 );
-                acc_sum += sum;
-                gemm_steps += g_l;
-                dot_closes += dots;
             }
         }
 
-        let total = id_sum + acc_sum / norm;
-        (
-            total,
-            MitmContractStats {
-                num_terms: terms.len(),
-                unique_left_halves: u_l,
-                unique_right_halves: u_r,
-                split_site: m,
-                gemm_steps,
-                dot_closes,
-            },
-        )
+        id_sum + acc_sum / norm
     }
 
     fn materialize_left_halves(
@@ -1011,7 +933,7 @@ impl MpsBackend {
         left_keys: &[&[u8]],
         left_id: &[Vec<Complex64>],
         mat_elems: usize,
-    ) -> (Vec<Complex64>, usize) {
+    ) -> Vec<Complex64> {
         let chi_m = self.sites[m].bond_left;
         let u_l = left_keys.len();
         let mut out_mats = vec![ZERO; u_l * mat_elems];
@@ -1042,7 +964,7 @@ impl MpsBackend {
 
         let subs = build_trie_subtasks(&groups, |first| first + 1 < m);
 
-        let eval_sub = |sub: &TrieSubtask<'_>| -> (Vec<(u32, Vec<Complex64>)>, usize) {
+        let eval_sub = |sub: &TrieSubtask<'_>| -> BoundaryMatsBatch {
             let max_depth = m - sub.start_site;
             let mut scratch = TrieScratch::new(max_depth);
             let s0 = sub.start_site;
@@ -1054,7 +976,6 @@ impl MpsBackend {
                 &mut scratch.folded[0],
                 &mut scratch.envs[0],
             );
-            scratch.gemm_steps += 2;
             let (next_site, depth) = if let Some(l1) = sub.letter1 {
                 let (e0, e1) = scratch.envs.split_at_mut(1);
                 self.left_step_seq(
@@ -1065,7 +986,6 @@ impl MpsBackend {
                     &mut scratch.folded[1],
                     &mut e1[0],
                 );
-                scratch.gemm_steps += 2;
                 (s0 + 2, 1)
             } else {
                 (s0 + 1, 0)
@@ -1081,7 +1001,7 @@ impl MpsBackend {
                 &mut scratch,
                 &mut results,
             );
-            (results, scratch.gemm_steps)
+            results
         };
 
         #[cfg(feature = "parallel")]
@@ -1093,17 +1013,15 @@ impl MpsBackend {
         #[cfg(not(feature = "parallel"))]
         let collected: Vec<BoundaryMatsBatch> = subs.iter().map(eval_sub).collect();
 
-        let mut gemm_steps = 0usize;
         let mut tmp_t = Vec::with_capacity(mat_elems);
-        for (vec, g) in collected {
-            gemm_steps += g;
+        for vec in collected {
             for (lid, mat) in vec {
                 transpose_sq(&mat, &mut tmp_t, chi_m);
                 let base = lid as usize * mat_elems;
                 out_mats[base..base + mat_elems].copy_from_slice(&tmp_t);
             }
         }
-        (out_mats, gemm_steps)
+        out_mats
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1132,7 +1050,6 @@ impl MpsBackend {
             let bra_buf = &mut scratch.bra_half[depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
             gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
-            scratch.gemm_steps += 1;
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
@@ -1149,7 +1066,6 @@ impl MpsBackend {
             let out_env = &mut scratch.envs[depth + 1];
             out_env.resize(br * br, ZERO);
             gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
-            scratch.gemm_steps += 1;
             self.dfs_left_collect(
                 child as usize,
                 next_site + 1,
@@ -1170,10 +1086,9 @@ impl MpsBackend {
         left_mats_t: &[Complex64],
         by_right: &[Vec<(u32, f64)>],
         mat_elems: usize,
-    ) -> (f64, usize, usize) {
+    ) -> f64 {
         let n = self.num_qubits;
         let mut acc_empty = 0.0;
-        let mut dots_empty = 0usize;
 
         let mut by_last: Vec<Vec<u32>> = vec![Vec::new(); n];
         for (rid, key) in right_keys.iter().enumerate() {
@@ -1185,7 +1100,6 @@ impl MpsBackend {
                     let base = lid as usize * mat_elems;
                     acc_empty +=
                         w * dot_flat_re(&left_mats_t[base..base + mat_elems], &right_id[m]);
-                    dots_empty += 1;
                 }
             } else {
                 let last = m + key.len() - 1;
@@ -1210,7 +1124,7 @@ impl MpsBackend {
 
         let subs = build_trie_subtasks(&groups, |last| last > m);
 
-        let eval_sub = |sub: &TrieSubtask<'_>| -> (f64, usize, usize) {
+        let eval_sub = |sub: &TrieSubtask<'_>| -> f64 {
             let max_depth = sub.start_site - m + 1;
             let mut scratch = TrieScratch::new(max_depth);
             let s0 = sub.start_site;
@@ -1222,7 +1136,6 @@ impl MpsBackend {
                 &mut scratch.folded[0],
                 &mut scratch.envs[0],
             );
-            scratch.gemm_steps += 2;
             let (cur_site, depth) = if let Some(l1) = sub.letter1 {
                 let (e0, e1) = scratch.envs.split_at_mut(1);
                 self.right_step_seq(
@@ -1233,7 +1146,6 @@ impl MpsBackend {
                     &mut scratch.folded[1],
                     &mut e1[0],
                 );
-                scratch.gemm_steps += 2;
                 (s0 - 1, 1)
             } else {
                 (s0, 0)
@@ -1252,26 +1164,19 @@ impl MpsBackend {
                 &mut scratch,
                 &mut acc,
             );
-            (acc, scratch.gemm_steps, scratch.dot_closes)
+            acc
         };
 
         #[cfg(feature = "parallel")]
-        let (acc_sub, g_sub, d_sub) = if subs.len() >= 2 {
-            subs.par_iter()
-                .map(eval_sub)
-                .reduce(|| (0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+        let acc_sub: f64 = if subs.len() >= 2 {
+            subs.par_iter().map(eval_sub).sum()
         } else {
-            subs.iter()
-                .map(eval_sub)
-                .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+            subs.iter().map(eval_sub).sum()
         };
         #[cfg(not(feature = "parallel"))]
-        let (acc_sub, g_sub, d_sub) = subs
-            .iter()
-            .map(eval_sub)
-            .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        let acc_sub: f64 = subs.iter().map(eval_sub).sum();
 
-        (acc_empty + acc_sub, g_sub, dots_empty + d_sub)
+        acc_empty + acc_sub
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1295,7 +1200,6 @@ impl MpsBackend {
                 for &(lid, w) in &by_right[rid as usize] {
                     let base = lid as usize * mat_elems;
                     *acc += w * dot_flat_re(&left_mats_t[base..base + mat_elems], r_mat);
-                    scratch.dot_closes += 1;
                 }
             }
             return;
@@ -1309,7 +1213,6 @@ impl MpsBackend {
             let ket_buf = &mut scratch.bra_half[depth + 1];
             ket_buf.resize(bl * 2 * br, ZERO);
             gemm_nn_seq(ket_buf, &a.data, &scratch.envs[depth], 2 * bl, br, br);
-            scratch.gemm_steps += 1;
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
@@ -1326,7 +1229,6 @@ impl MpsBackend {
             let out_env = &mut scratch.envs[depth + 1];
             out_env.resize(bl * bl, ZERO);
             gemm_nh_seq(out_env, &scratch.folded[depth + 1], &a.data, bl, 2 * br, bl);
-            scratch.gemm_steps += 1;
             self.dfs_right_close(
                 child as usize,
                 next_site,
@@ -1348,7 +1250,7 @@ impl MpsBackend {
         right_keys: &[&[u8]],
         right_id: &[Vec<Complex64>],
         mat_elems: usize,
-    ) -> (Vec<Complex64>, usize) {
+    ) -> Vec<Complex64> {
         let n = self.num_qubits;
         let chi_m = self.sites[m].bond_left;
         let u_r = right_keys.len();
@@ -1383,7 +1285,7 @@ impl MpsBackend {
 
         let subs = build_trie_subtasks(&groups, |last| last > m);
 
-        let eval_sub = |sub: &TrieSubtask<'_>| -> (Vec<(u32, Vec<Complex64>)>, usize) {
+        let eval_sub = |sub: &TrieSubtask<'_>| -> BoundaryMatsBatch {
             let max_depth = sub.start_site - m + 1;
             let mut scratch = TrieScratch::new(max_depth);
             let s0 = sub.start_site;
@@ -1395,7 +1297,6 @@ impl MpsBackend {
                 &mut scratch.folded[0],
                 &mut scratch.envs[0],
             );
-            scratch.gemm_steps += 2;
             let (cur_site, depth) = if let Some(l1) = sub.letter1 {
                 let (e0, e1) = scratch.envs.split_at_mut(1);
                 self.right_step_seq(
@@ -1406,7 +1307,6 @@ impl MpsBackend {
                     &mut scratch.folded[1],
                     &mut e1[0],
                 );
-                scratch.gemm_steps += 2;
                 (s0 - 1, 1)
             } else {
                 (s0, 0)
@@ -1422,7 +1322,7 @@ impl MpsBackend {
                 &mut scratch,
                 &mut results,
             );
-            (results, scratch.gemm_steps)
+            results
         };
 
         #[cfg(feature = "parallel")]
@@ -1434,17 +1334,15 @@ impl MpsBackend {
         #[cfg(not(feature = "parallel"))]
         let collected: Vec<BoundaryMatsBatch> = subs.iter().map(eval_sub).collect();
 
-        let mut gemm_steps = 0usize;
         let mut tmp_t = Vec::with_capacity(mat_elems);
-        for (vec, g) in collected {
-            gemm_steps += g;
+        for vec in collected {
             for (rid, mat) in vec {
                 transpose_sq(&mat, &mut tmp_t, chi_m);
                 let base = rid as usize * mat_elems;
                 out_mats[base..base + mat_elems].copy_from_slice(&tmp_t);
             }
         }
-        (out_mats, gemm_steps)
+        out_mats
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1474,7 +1372,6 @@ impl MpsBackend {
             let ket_buf = &mut scratch.bra_half[depth + 1];
             ket_buf.resize(bl * 2 * br, ZERO);
             gemm_nn_seq(ket_buf, &a.data, &scratch.envs[depth], 2 * bl, br, br);
-            scratch.gemm_steps += 1;
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
@@ -1491,7 +1388,6 @@ impl MpsBackend {
             let out_env = &mut scratch.envs[depth + 1];
             out_env.resize(bl * bl, ZERO);
             gemm_nh_seq(out_env, &scratch.folded[depth + 1], &a.data, bl, 2 * br, bl);
-            scratch.gemm_steps += 1;
             self.dfs_right_collect(
                 child as usize,
                 next_site,
@@ -1512,9 +1408,8 @@ impl MpsBackend {
         right_mats_t: &[Complex64],
         by_left: &[Vec<(u32, f64)>],
         mat_elems: usize,
-    ) -> (f64, usize, usize) {
+    ) -> f64 {
         let mut acc_empty = 0.0;
-        let mut dots_empty = 0usize;
 
         let mut by_first: Vec<Vec<u32>> = vec![Vec::new(); m];
         for (lid, key) in left_keys.iter().enumerate() {
@@ -1526,7 +1421,6 @@ impl MpsBackend {
                     let base = rid as usize * mat_elems;
                     acc_empty +=
                         w * dot_flat_re(&left_id[m], &right_mats_t[base..base + mat_elems]);
-                    dots_empty += 1;
                 }
             } else {
                 let first = m - key.len();
@@ -1548,7 +1442,7 @@ impl MpsBackend {
 
         let subs = build_trie_subtasks(&groups, |first| first + 1 < m);
 
-        let eval_sub = |sub: &TrieSubtask<'_>| -> (f64, usize, usize) {
+        let eval_sub = |sub: &TrieSubtask<'_>| -> f64 {
             let max_depth = m - sub.start_site;
             let mut scratch = TrieScratch::new(max_depth);
             let s0 = sub.start_site;
@@ -1560,7 +1454,6 @@ impl MpsBackend {
                 &mut scratch.folded[0],
                 &mut scratch.envs[0],
             );
-            scratch.gemm_steps += 2;
             let (next_site, depth) = if let Some(l1) = sub.letter1 {
                 let (e0, e1) = scratch.envs.split_at_mut(1);
                 self.left_step_seq(
@@ -1571,7 +1464,6 @@ impl MpsBackend {
                     &mut scratch.folded[1],
                     &mut e1[0],
                 );
-                scratch.gemm_steps += 2;
                 (s0 + 2, 1)
             } else {
                 (s0 + 1, 0)
@@ -1590,26 +1482,19 @@ impl MpsBackend {
                 &mut scratch,
                 &mut acc,
             );
-            (acc, scratch.gemm_steps, scratch.dot_closes)
+            acc
         };
 
         #[cfg(feature = "parallel")]
-        let (acc_sub, g_sub, d_sub) = if subs.len() >= 2 {
-            subs.par_iter()
-                .map(eval_sub)
-                .reduce(|| (0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+        let acc_sub: f64 = if subs.len() >= 2 {
+            subs.par_iter().map(eval_sub).sum()
         } else {
-            subs.iter()
-                .map(eval_sub)
-                .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+            subs.iter().map(eval_sub).sum()
         };
         #[cfg(not(feature = "parallel"))]
-        let (acc_sub, g_sub, d_sub) = subs
-            .iter()
-            .map(eval_sub)
-            .fold((0.0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        let acc_sub: f64 = subs.iter().map(eval_sub).sum();
 
-        (acc_empty + acc_sub, g_sub, dots_empty + d_sub)
+        acc_empty + acc_sub
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1633,7 +1518,6 @@ impl MpsBackend {
                 for &(rid, w) in &by_left[lid as usize] {
                     let base = rid as usize * mat_elems;
                     *acc += w * dot_flat_re(l_mat, &right_mats_t[base..base + mat_elems]);
-                    scratch.dot_closes += 1;
                 }
             }
             return;
@@ -1646,7 +1530,6 @@ impl MpsBackend {
             let bra_buf = &mut scratch.bra_half[depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
             gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
-            scratch.gemm_steps += 1;
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
@@ -1663,7 +1546,6 @@ impl MpsBackend {
             let out_env = &mut scratch.envs[depth + 1];
             out_env.resize(br * br, ZERO);
             gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
-            scratch.gemm_steps += 1;
             self.dfs_left_close(
                 child as usize,
                 next_site + 1,

@@ -474,7 +474,7 @@ fn run_hamiltonian_parallel_typed<K: SpdKey + Send>(
         (merged.diagonal_expectation(), non_id)
     } else {
         let (site_terms, non_id) = to_site_pauli_terms(&merged, mps, n);
-        let (val, _) = mps.contract_pauli_sum_default(&site_terms);
+        let val = mps.contract_pauli_sum_default(&site_terms);
         (val, non_id)
     };
 
@@ -748,14 +748,14 @@ fn run_mitm_typed<K: SpdKey>(
             #[cfg(any(test, feature = "bench-internal"))]
             {
                 match kernel_override {
-                    Some(k) => mps.contract_pauli_sum(&site_terms, k).0,
-                    None => mps.contract_pauli_sum_default(&site_terms).0,
+                    Some(k) => mps.contract_pauli_sum(&site_terms, k),
+                    None => mps.contract_pauli_sum_default(&site_terms),
                 }
             }
             #[cfg(not(any(test, feature = "bench-internal")))]
             {
                 let _ = kernel_override;
-                mps.contract_pauli_sum_default(&site_terms).0
+                mps.contract_pauli_sum_default(&site_terms)
             }
         };
         (val, non_id)

@@ -137,12 +137,6 @@ pub(crate) fn has_avx2() -> bool {
     *CACHED.get_or_init(|| is_x86_feature_detected!("avx2"))
 }
 
-#[cfg(not(target_arch = "x86_64"))]
-#[allow(dead_code)]
-pub(crate) fn has_avx2() -> bool {
-    false
-}
-
 /// Whether this CPU can run the AVX-512 word kernels: `avx512f` with
 /// `avx512vpopcntdq`, which leaves Skylake-SP and Cascade Lake on AVX2.
 #[cfg(target_arch = "x86_64")]

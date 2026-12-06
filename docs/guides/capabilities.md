@@ -17,8 +17,8 @@ and a scalar path runs otherwise.
 
 ## Backend support by architecture
 
-The ten CPU backends implement the `Backend` trait, and the feature-gated distributed
-statevector is an eleventh, covered by the Distributed column. `Roadmap` here marks a ROCm
+The CPU backends implement the `Backend` trait, and the feature-gated distributed
+statevector adds a sharded implementation covered by the Distributed column. `Roadmap` here marks a ROCm
 port of the existing CUDA kernels. A backend without a CUDA kernel has nothing to port,
 so its ROCm cell is `No`. The roadmap carries no distributed execution for any backend
 but the statevector; multi-GPU and distributed GPU work is under

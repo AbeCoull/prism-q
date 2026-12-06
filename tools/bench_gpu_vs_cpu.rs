@@ -7,8 +7,8 @@
 //! Build + run:
 //!
 //! ```text
-//! CUDA_PATH=... LIB=... cargo run --release \
-//!     --features "parallel gpu" --example bench_gpu_vs_cpu
+//! CUDA_PATH=... LIB=... cargo run -p prism-q-tools --release \
+//!     --features "parallel gpu" --bin bench_gpu_vs_cpu
 //! ```
 
 use std::time::Instant;

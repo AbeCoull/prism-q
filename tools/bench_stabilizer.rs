@@ -4,8 +4,8 @@
 //! extraction across a range of qubit counts to verify O(n^2) per-gate scaling.
 //!
 //! ```text
-//! cargo run --release --example bench_stabilizer
-//! cargo run --release --example bench_stabilizer -- --qubits 50,100,500,1000 --iters 3
+//! cargo run -p prism-q-tools --release --bin bench_stabilizer
+//! cargo run -p prism-q-tools --release --bin bench_stabilizer -- --qubits 50,100,500,1000 --iters 3
 //! ```
 
 use prism_q::Circuit;

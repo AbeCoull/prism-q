@@ -34,9 +34,9 @@ if (-not (Test-Path $mpiexec)) { $mpiexec = "mpiexec" }
 
 if ($Timed) {
     Write-Host "`n== Building mpiexec check binary (release) =="
-    cargo build --release --example dist_mpi_check --features "parallel distributed-mpi"
-    if ($LASTEXITCODE -ne 0) { throw "example build failed" }
-    $exe = Join-Path $scriptDir '..\target\release\examples\dist_mpi_check.exe'
+    cargo build -p prism-q-tools --release --bin dist_mpi_check --features "parallel distributed-mpi"
+    if ($LASTEXITCODE -ne 0) { throw "dist_mpi_check build failed" }
+    $exe = Join-Path $scriptDir '..\target\release\dist_mpi_check.exe'
     foreach ($n in @(2, 4)) {
         Write-Host "`n== mpiexec -n $n dist_mpi_check [timed, chunk $TimedChunk, reps $TimedReps] =="
         $out = & $mpiexec -n $n -env PRISM_DIST_TIMED_REPS $TimedReps -env PRISM_DIST_EXCHANGE_CHUNK $TimedChunk $exe
@@ -55,10 +55,10 @@ cargo test --features "parallel distributed-mpi" --lib distributed
 if ($LASTEXITCODE -ne 0) { throw "lib tests failed" }
 
 Write-Host "`n== Building mpiexec check binary =="
-cargo build --example dist_mpi_check --features "parallel distributed-mpi"
-if ($LASTEXITCODE -ne 0) { throw "example build failed" }
+cargo build -p prism-q-tools --bin dist_mpi_check --features "parallel distributed-mpi"
+if ($LASTEXITCODE -ne 0) { throw "dist_mpi_check build failed" }
 
-$exe = Join-Path $scriptDir '..\target\debug\examples\dist_mpi_check.exe'
+$exe = Join-Path $scriptDir '..\target\debug\dist_mpi_check.exe'
 
 # Each configuration is run at every rank count. Results must not depend on
 # either axis: tiling only splits a transfer into more messages, and relabeling

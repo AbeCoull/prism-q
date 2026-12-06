@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 verifyAuditedImplementation();
 const result = spawnSync(
   "cargo",
-  ["run", "--quiet", "--features", "parallel", "--example", "atlas_trace"],
+  ["run", "--quiet", "-p", "prism-q-tools", "--features", "parallel", "--bin", "atlas_trace"],
   { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
 );
 if (result.status !== 0) {

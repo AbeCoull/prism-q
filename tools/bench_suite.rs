@@ -22,7 +22,7 @@
 //! `MIN_SAMPLES` have run; a row whose warmup took longer than
 //! `SLOW_ROW_MS / MIN_SAMPLES` takes fewer, down to one.
 //!
-//! Usage: cargo run --release --features parallel --example bench_suite
+//! Usage: cargo run -p prism-q-tools --release --features parallel --bin bench_suite
 
 use std::fmt::Write as _;
 use std::fs;
@@ -262,7 +262,10 @@ fn render(rows: &[Row], skipped: &[Skipped], threads: usize) -> String {
 }
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf();
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);

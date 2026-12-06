@@ -28,6 +28,7 @@
 #                      a `pub` item line under src/, or a line inside a `pub` enum,
 #                      struct, trait or union; parity also on public-api.txt or
 #                      parity.toml, clippy-py also on bindings/
+#   clippy-tools       a change under tools/ or a public item change under src/
 #   clippy-no-default  a .rs file
 #   clippy-<target>    a target_os, target_arch, target_feature or similar cfg line;
 #                      the Linux and macOS targets the host has installed
@@ -198,20 +199,25 @@ first_hit_in_context() {
 }
 
 # Manifest targets with required features, as `path<TAB>feature feature ...`.
-MANIFEST_TARGETS="$(tr -d '\r' < Cargo.toml | LC_ALL=C awk '
-    function flush() {
-        if (kind != "" && req != "") print (path != "" ? path : dir[kind] "/" name ".rs") "\t" req
-        kind = ""; name = ""; path = ""; req = ""
-    }
-    BEGIN { dir["bench"] = "benches"; dir["example"] = "examples"; dir["test"] = "tests"; dir["bin"] = "src/bin" }
-    /^\[\[(bench|example|test|bin)\]\]/ { flush(); kind = $0; gsub(/[][]/, "", kind); next }
-    /^\[/ { flush(); next }
-    kind != "" && /^(name|path|required-features)[[:space:]]*=/ {
-        key = $0; sub(/[[:space:]]*=.*/, "", key)
-        value = $0; sub(/^[^=]*=[[:space:]]*/, "", value); gsub(/[]["]/, "", value); gsub(/,[[:space:]]*/, " ", value)
-        if (key == "name") name = value; else if (key == "path") path = value; else req = value
-    }
-    END { flush() }')"
+parse_manifest_targets() {
+    local manifest="$1" prefix="$2"
+    [[ -f "$manifest" ]] || return 0
+    tr -d '\r' < "$manifest" | LC_ALL=C awk -v prefix="$prefix" '
+        function flush() {
+            if (kind != "" && req != "") print prefix (path != "" ? path : dir[kind] "/" name ".rs") "\t" req
+            kind = ""; name = ""; path = ""; req = ""
+        }
+        BEGIN { dir["bench"] = "benches"; dir["example"] = "examples"; dir["test"] = "tests"; dir["bin"] = "src/bin" }
+        /^\[\[(bench|example|test|bin)\]\]/ { flush(); kind = $0; gsub(/[][]/, "", kind); next }
+        /^\[/ { flush(); next }
+        kind != "" && /^(name|path|required-features)[[:space:]]*=/ {
+            key = $0; sub(/[[:space:]]*=.*/, "", key)
+            value = $0; sub(/^[^=]*=[[:space:]]*/, "", value); gsub(/[]["]/, "", value); gsub(/,[[:space:]]*/, " ", value)
+            if (key == "name") name = value; else if (key == "path") path = value; else req = value
+        }
+        END { flush() }'
+}
+MANIFEST_TARGETS="$(parse_manifest_targets Cargo.toml ""; parse_manifest_targets tools/Cargo.toml "tools/")"
 
 # The first changed file gated on feature $1: a .rs file that carries
 # `feature = "$1"`, or a manifest target that requires it. Prints the file and why.
@@ -404,9 +410,16 @@ check_clippy()       { cargo clippy --all-targets --features parallel "${LINT[@]
 check_nextest()      { cargo nextest run --features parallel; }
 check_doctest()      { cargo test --doc --features parallel; }
 check_no_default()   { cargo clippy --all-targets --no-default-features "${LINT[@]}"; }
-check_gpu_dist()     { cargo check --all-targets --features "parallel gpu distributed"; }
-check_bench_internal() { cargo check --all-targets --features "parallel gpu distributed bench-internal"; }
+check_gpu_dist() {
+    cargo check --all-targets --features "parallel gpu distributed" || return 1
+    [[ -z "$TOOLS_HIT" ]] || cargo check -p prism-q-tools --all-targets --features "parallel gpu distributed"
+}
+check_bench_internal() {
+    cargo check --all-targets --features "parallel gpu distributed bench-internal" || return 1
+    [[ -z "$TOOLS_HIT" ]] || cargo check -p prism-q-tools --all-targets --features "parallel gpu distributed bench-internal"
+}
 check_clippy_py()    { cargo clippy -p prism-q-py --all-targets "${LINT[@]}"; }
+check_clippy_tools() { cargo clippy -p prism-q-tools --all-targets --features parallel "${LINT[@]}"; }
 check_nextest_dist() { cargo nextest run --features "parallel distributed" -E 'test(distributed)'; }
 check_clippy_pulse() { cargo clippy --all-targets --features "parallel unstable-pulse" "${LINT[@]}"; }
 check_nextest_pulse() {
@@ -557,13 +570,13 @@ GPU_PATHS+='|^src/backend/statevector/kernels/batch_tables/mod\.rs$'
 DIST_PATHS='^src/(distributed|backend/distributed_statevector)/'
 GPU_DIST_HIT="$(first_file '^src/sim/dispatch\.rs$')"
 GPU_DIST_HIT="${GPU_DIST_HIT:-$(first_hit '^[+-]$' '\.rs$' 'cfg(_attr)?!?\(.*feature')}"
-GPU_DIST_HIT="${GPU_DIST_HIT:-$(first_file "^Cargo\.toml$|$GPU_PATHS|$DIST_PATHS")}"
+GPU_DIST_HIT="${GPU_DIST_HIT:-$(first_file "^(tools/)?Cargo\.toml$|$GPU_PATHS|$DIST_PATHS")}"
 GPU_DIST_HIT="${GPU_DIST_HIT:-$(gated_file gpu)}"
 GPU_DIST_HIT="${GPU_DIST_HIT:-$(gated_file distributed)}"
 run_if check-gpu-dist "$GPU_DIST_HIT" "no dispatch, cfg(feature), GPU or distributed change" \
     check_gpu_dist
 
-BENCH_INTERNAL_HIT="$(first_file '^Cargo\.toml$')"
+BENCH_INTERNAL_HIT="$(first_file '^(tools/)?Cargo\.toml$')"
 BENCH_INTERNAL_HIT="${BENCH_INTERNAL_HIT:-$(gated_file bench-internal)}"
 run_if check-bench-internal "$BENCH_INTERNAL_HIT" "no bench-internal change" check_bench_internal
 
@@ -602,6 +615,9 @@ fi
 
 PY_BINDINGS_HIT="${PUB_HIT:-$(first_file '^bindings/')}"
 run_if clippy-py "$PY_BINDINGS_HIT" "no public item or bindings/ change" check_clippy_py
+
+TOOLS_HIT="${PUB_HIT:-$(first_file '^tools/')}"
+run_if clippy-tools "$TOOLS_HIT" "no public item or tools/ change" check_clippy_tools
 
 run_if nextest-dist "$(first_file "$DIST_PATHS")" \
     "no distributed change" check_nextest_dist

@@ -1,0 +1,86 @@
+[package]
+name = "prism-q-tools"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89.0"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.release]
+release = false
+
+[dependencies]
+prism-q = { path = "..", default-features = false }
+num-complex = "0.4"
+rand = "0.10"
+rand_chacha = "0.10"
+rayon = { version = "1.12", optional = true }
+
+[features]
+default = ["parallel"]
+parallel = ["prism-q/parallel", "dep:rayon"]
+gpu = ["prism-q/gpu"]
+distributed = ["prism-q/distributed"]
+distributed-mpi = ["distributed", "prism-q/distributed-mpi"]
+bench-internal = ["prism-q/bench-internal"]
+
+[[bin]]
+name = "atlas_trace"
+path = "atlas_trace.rs"
+
+[[bin]]
+name = "bench_gpu_dispatch"
+path = "bench_gpu_dispatch.rs"
+required-features = ["gpu"]
+
+[[bin]]
+name = "bench_gpu_vs_cpu"
+path = "bench_gpu_vs_cpu.rs"
+
+[[bin]]
+name = "bench_sparse_det"
+path = "bench_sparse_det.rs"
+
+[[bin]]
+name = "bench_stabilizer"
+path = "bench_stabilizer.rs"
+
+[[bin]]
+name = "bench_suite"
+path = "bench_suite.rs"
+
+[[bin]]
+name = "clifford_t_census"
+path = "clifford_t_census.rs"
+required-features = ["bench-internal"]
+
+[[bin]]
+name = "compare_runner"
+path = "compare_runner.rs"
+
+[[bin]]
+name = "dist_mpi_check"
+path = "dist_mpi_check.rs"
+required-features = ["distributed-mpi"]
+
+[[bin]]
+name = "gen_doc_diagrams"
+path = "gen_doc_diagrams.rs"
+
+[[bin]]
+name = "gpu_pass_census"
+path = "gpu_pass_census.rs"
+required-features = ["gpu", "bench-internal"]
+
+[[bin]]
+name = "profile_chunked_memory"
+path = "profile_chunked_memory.rs"
+
+[[bin]]
+name = "profile_circuit"
+path = "profile_circuit.rs"
+
+[[bin]]
+name = "sweep_census"
+path = "sweep_census.rs"
+required-features = ["bench-internal"]

@@ -7,7 +7,7 @@
 //! state vector here fits.
 //!
 //! ```text
-//! cargo run --release --features bench-internal --example sweep_census
+//! cargo run -p prism-q-tools --release --features bench-internal --bin sweep_census
 //! ```
 
 use prism_q::circuit::Circuit;

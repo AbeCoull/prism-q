@@ -97,7 +97,7 @@ cd docs/atlas
 npm run evidence
 ```
 
-This runs `cargo run --quiet --features parallel --example atlas_trace` with seed
+This runs `cargo run --quiet -p prism-q-tools --features parallel --bin atlas_trace` with seed
 42, records environment metadata, and saves amplitude snapshots. It runs no
 benchmark. The gate exporter uses the public backend API. The compiler exporter is
 an ignored unit test that calls the internal passes and reads the test-only kernel

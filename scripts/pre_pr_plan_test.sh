@@ -89,7 +89,9 @@ check script scripts/x.sh \
 check bench-internal-source src/sim/clifford_register.rs \
     "check-bench-internal=run check-gpu-dist=skip owed-gpu=-"
 check bench-internal-target tools/sweep_census.rs \
-    "check-bench-internal=run check-gpu-dist=skip"
+    "clippy-tools=run check-bench-internal=run check-gpu-dist=skip"
+check tools-script tools/bench_suite.rs \
+    "clippy-tools=run check-bench-internal=skip check-gpu-dist=skip"
 check bench-distributed benches/bench_distributed.rs \
     "check-bench-internal=run check-gpu-dist=run nextest-dist=skip"
 check manifest Cargo.toml \

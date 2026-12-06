@@ -34,8 +34,10 @@ runs:
   steps:
     - id: pin
       shell: bash
-      run: echo "toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' '${{ inputs.root }}/rust-toolchain.toml')" >> "$GITHUB_OUTPUT"
-    - uses: dtolnay/rust-toolchain@master
+      env:
+        TOOLCHAIN_ROOT: ${{ inputs.root }}
+      run: echo "toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$TOOLCHAIN_ROOT/rust-toolchain.toml")" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
       with:
         toolchain: ${{ steps.pin.outputs.toolchain }}
         components: ${{ inputs.components }}
@@ -43,7 +45,7 @@ runs:
     # A pull request can restore main's caches but not another pull request's, so a cache
     # saved from one only crowds main's out of the repository quota.
     - if: inputs.cache == 'true'
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         cache-bin: false
         key: ${{ inputs.cache-key }}
@@ -51,4 +53,6 @@ runs:
         workspaces: ${{ inputs.cache-workspaces }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
     - if: inputs.nextest == 'true'
-      uses: taiki-e/install-action@cargo-nextest
+      uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      with:
+        tool: cargo-nextest@0.9.152

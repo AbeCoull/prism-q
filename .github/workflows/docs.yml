@@ -23,15 +23,16 @@ jobs:
       group: docs-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: taiki-e/install-action@v2
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: mdbook@0.4.52
       - name: Cache mdBook preprocessors
         id: mdbook-preprocessors
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/bin/mdbook-admonish
@@ -43,7 +44,7 @@ jobs:
         run: cargo install --locked mdbook-admonish@1.20.0 mdbook-mermaid@0.14.0 mdbook-katex@0.9.4
       - name: Build book
         run: mdbook build docs
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -51,7 +52,8 @@ jobs:
       - name: Validate and build interactive atlas
         working-directory: docs/atlas
         run: |
-          npm ci
+          npm ci --ignore-scripts
+          npm audit --audit-level=high
           npm run evidence
           npm test
           npm run build
@@ -91,7 +93,7 @@ jobs:
             done
             echo '</urlset>'
           } > docs/book/sitemap.xml
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: docs/book
 
@@ -110,4 +112,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

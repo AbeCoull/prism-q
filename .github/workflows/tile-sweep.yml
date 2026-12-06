@@ -40,20 +40,27 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
       - name: Sweep
+        env:
+          SWEEP_FILTER: ${{ inputs.filter }}
+          SWEEP_VAR: ${{ inputs.var }}
+          SWEEP_VALUES: ${{ inputs.values }}
+          SWEEP_RUNS: ${{ inputs.runs }}
         run: |
           bash scripts/tile_sweep.sh \
-            --filter '${{ inputs.filter }}' \
-            --var '${{ inputs.var }}' \
-            --values '${{ inputs.values }}' \
-            --runs '${{ inputs.runs }}' \
+            --filter "$SWEEP_FILTER" \
+            --var "$SWEEP_VAR" \
+            --values "$SWEEP_VALUES" \
+            --runs "$SWEEP_RUNS" \
             --out bench_results/tile-sweep.md
           cat bench_results/tile-sweep.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tile-sweep-${{ matrix.os }}
           if-no-files-found: ignore

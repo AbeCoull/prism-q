@@ -217,8 +217,7 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
         let decision = decide_run(req)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         match decision {
             RunDecision::NoisyMpo { max_bond_dim } => {
                 let noise_model = self.noise_model.expect("NoisyMpo requires noise");
@@ -295,8 +294,7 @@ impl<'c> Simulate<'c, Seeded> {
         let require_exact = self.require_exact;
         let req = self.route_request(limits);
         let decision = decide_shots_request(req, num_shots, "shot sampling")?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
             ShotDecision::NoisyMpo { max_bond_dim } => mpo_shots_noisy(
                 self.circuit,
@@ -377,8 +375,7 @@ impl<'c> Simulate<'c, Seeded> {
         let require_exact = self.require_exact;
         let req = self.route_request(limits);
         let decision = decide_shots_request(req, num_shots, "count sampling")?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
         let (counts, metadata) = match decision {
             ShotDecision::NoisyMpo { max_bond_dim } => {
                 let shots = mpo_shots_noisy(
@@ -472,8 +469,7 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
         let decision = decide_marginals_request(req)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
             MarginalDecision::NoisyMpo { max_bond_dim } => {
                 let noise_model = self.noise_model.expect("NoisyMpo requires noise");
@@ -560,8 +556,7 @@ impl<'c> Simulate<'c, Seeded> {
             false,
             "expectation values",
         )?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
             ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_expectations(
                 self.circuit,
@@ -779,8 +774,7 @@ impl<'c> Simulate<'c, Seeded> {
             true,
             "observable expectation",
         )?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
             ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_observable(
                 self.circuit,
@@ -989,8 +983,7 @@ impl<'c> Simulate<'c, Seeded> {
         let diagnostic = Diagnostic::StateVector;
         let req = self.route_request(limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let DiagnosticDecision::Backend(plan, rule) = decision else {
             unreachable!("StateVector rejects noise in decide_diagnostic_request");
         };
@@ -1028,8 +1021,7 @@ impl<'c> Simulate<'c, Seeded> {
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
         let req = self.route_request(limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         match decision {
             DiagnosticDecision::NoisyMpo { max_bond_dim } => {
                 let noise_model = self.noise_model.expect("NoisyMpo requires noise");
@@ -1103,8 +1095,7 @@ impl<'c> Simulate<'c, Seeded> {
         crate::backend::schmidt::validate_subsystem(subsystem, self.circuit.num_qubits)?;
         let req = self.route_request(limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let DiagnosticDecision::Backend(plan, rule) = decision else {
             unreachable!("Entropy rejects noise in decide_diagnostic_request");
         };
@@ -1183,8 +1174,7 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
-        let (backend, exactness) = decision.exactness(req);
-        reject_if_inexact(self.require_exact, exactness, &self.kind, backend)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let DiagnosticDecision::Backend(plan, rule) = decision else {
             unreachable!("Overlap rejects noise in decide_diagnostic_request");
         };

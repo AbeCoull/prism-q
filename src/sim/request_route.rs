@@ -154,11 +154,14 @@ pub(super) fn probability_route_exactness(
 
 pub(super) fn reject_if_inexact(
     require_exact: bool,
-    exactness: PlannedExactness,
     kind: &BackendKind,
-    backend: ResolvedBackend,
+    exactness: impl FnOnce() -> (ResolvedBackend, PlannedExactness),
 ) -> Result<()> {
-    if !require_exact || exactness == PlannedExactness::Exact {
+    if !require_exact {
+        return Ok(());
+    }
+    let (backend, exactness) = exactness();
+    if exactness == PlannedExactness::Exact {
         return Ok(());
     }
     let name = approximation_name(kind, backend);
@@ -171,8 +174,9 @@ pub(super) fn require_exact_expectation(
     circuit: &Circuit,
     limits: &ResolvedLimits,
 ) -> Result<()> {
-    let (backend, exactness) = expectation_route_exactness(route, kind, circuit, limits);
-    reject_if_inexact(true, exactness, kind, backend)
+    reject_if_inexact(true, kind, || {
+        expectation_route_exactness(route, kind, circuit, limits)
+    })
 }
 
 pub(super) fn require_exact_marginal(
@@ -181,8 +185,9 @@ pub(super) fn require_exact_marginal(
     circuit: &Circuit,
     limits: &ResolvedLimits,
 ) -> Result<()> {
-    let (backend, exactness) = marginal_route_exactness(route, kind, circuit, limits);
-    reject_if_inexact(true, exactness, kind, backend)
+    reject_if_inexact(true, kind, || {
+        marginal_route_exactness(route, kind, circuit, limits)
+    })
 }
 
 fn expectation_route_exactness(
@@ -623,14 +628,16 @@ pub(super) fn decide_expectation_request<'a>(
     grouped_ok: bool,
     terminal: &str,
 ) -> Result<ExpectationDecision> {
+    if let BackendKind::PauliPath { epsilon, max_terms } = *req.kind {
+        if let Some(model) = req.noise_model {
+            reject_readout_at(req.circuit, model, terminal)?;
+        }
+        reject_pauli_path_initial_state(req.initial_state)?;
+        return Ok(ExpectationDecision::PauliPath { epsilon, max_terms });
+    }
     if let Some(model) = req.noise_model {
         model.validate_for(req.circuit)?;
         reject_readout_at(req.circuit, model, terminal)?;
-    }
-    if let BackendKind::PauliPath { epsilon, max_terms } = *req.kind {
-        require_unitary_expectation_circuit(req.kind, req.circuit)?;
-        reject_pauli_path_initial_state(req.initial_state)?;
-        return Ok(ExpectationDecision::PauliPath { epsilon, max_terms });
     }
     if let BackendKind::Mpo { max_bond_dim } = *req.kind
         && let Some(model) = req.noise_model

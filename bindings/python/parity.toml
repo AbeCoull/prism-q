@@ -327,6 +327,7 @@ exclude = [
 "Parameters::with_names" = "Parameters.with_names"
 "PreparedCircuit::bind" = "PreparedCircuit.bind"
 "PreparedCircuit::bind_fused" = { rust_only = "returns the fused circuit the engine replays" }
+"PreparedCircuit::compile_surrogate" = { rust_only = "trigonometric TCI surrogate compiler for Rust variational loops" }
 "PreparedCircuit::expectation_gradient" = "PreparedCircuit.expectation_gradient"
 "PreparedCircuit::expectation_gradient_many" = "PreparedCircuit.expectation_gradient_many"
 "PreparedCircuit::expectation_gradient_shift" = "PreparedCircuit.expectation_gradient_shift"

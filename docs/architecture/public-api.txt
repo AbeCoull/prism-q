@@ -1619,6 +1619,7 @@ pub struct prism_q::circuit::prepared::PreparedCircuit
 impl prism_q::circuit::prepared::PreparedCircuit
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
@@ -1783,6 +1784,7 @@ pub struct prism_q::circuit::PreparedCircuit
 impl prism_q::circuit::prepared::PreparedCircuit
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
@@ -3118,6 +3120,42 @@ pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_approx(&prism_q::circu
 pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_shots(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64
+pub mod prism_q::sim::surrogate
+pub struct prism_q::sim::surrogate::SurrogateOptions
+pub prism_q::sim::surrogate::SurrogateOptions::allow_unconverged: bool
+pub prism_q::sim::surrogate::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>
+pub prism_q::sim::surrogate::SurrogateOptions::max_bond_dim: usize
+pub prism_q::sim::surrogate::SurrogateOptions::max_degree_per_param: usize
+pub prism_q::sim::surrogate::SurrogateOptions::max_oracle_calls: usize
+pub prism_q::sim::surrogate::SurrogateOptions::max_sweeps: usize
+pub prism_q::sim::surrogate::SurrogateOptions::tolerance: f64
+impl prism_q::sim::surrogate::SurrogateOptions
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_allow_unconverged(self, bool) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_degrees(self, alloc::vec::Vec<usize>) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_degree_per_param(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_oracle_calls(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_sweeps(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_tolerance(self, f64) -> Self
+impl core::default::Default for prism_q::sim::surrogate::SurrogateOptions
+pub fn prism_q::sim::surrogate::SurrogateOptions::default() -> Self
+pub struct prism_q::sim::surrogate::SurrogateReport
+pub prism_q::sim::surrogate::SurrogateReport::converged: bool
+pub prism_q::sim::surrogate::SurrogateReport::grid_dims: alloc::vec::Vec<usize>
+pub prism_q::sim::surrogate::SurrogateReport::max_bond_dim: usize
+pub prism_q::sim::surrogate::SurrogateReport::num_params: usize
+pub prism_q::sim::surrogate::SurrogateReport::oracle_calls: usize
+pub prism_q::sim::surrogate::SurrogateReport::param_order: alloc::vec::Vec<usize>
+pub prism_q::sim::surrogate::SurrogateReport::residual: f64
+pub prism_q::sim::surrogate::SurrogateReport::sweeps: usize
+pub struct prism_q::sim::surrogate::TrigonometricSurrogate
+impl prism_q::sim::surrogate::TrigonometricSurrogate
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval(&self, &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_and_grad_into(&self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_many<V: core::convert::AsRef<[f64]>>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::num_params(&self) -> usize
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::report(&self) -> &prism_q::sim::surrogate::SurrogateReport
 pub mod prism_q::sim::unified_pauli
 #[non_exhaustive] pub enum prism_q::sim::unified_pauli::MitmScheduleMode
 pub prism_q::sim::unified_pauli::MitmScheduleMode::FixedFraction(f64)
@@ -5132,6 +5170,7 @@ pub struct prism_q::PreparedCircuit
 impl prism_q::circuit::prepared::PreparedCircuit
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
@@ -5736,6 +5775,33 @@ pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_expecta
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_two_qubit_kraus(&self) -> bool
+pub struct prism_q::SurrogateOptions
+pub prism_q::SurrogateOptions::allow_unconverged: bool
+pub prism_q::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>
+pub prism_q::SurrogateOptions::max_bond_dim: usize
+pub prism_q::SurrogateOptions::max_degree_per_param: usize
+pub prism_q::SurrogateOptions::max_oracle_calls: usize
+pub prism_q::SurrogateOptions::max_sweeps: usize
+pub prism_q::SurrogateOptions::tolerance: f64
+impl prism_q::sim::surrogate::SurrogateOptions
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_allow_unconverged(self, bool) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_degrees(self, alloc::vec::Vec<usize>) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_degree_per_param(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_oracle_calls(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_max_sweeps(self, usize) -> Self
+pub fn prism_q::sim::surrogate::SurrogateOptions::with_tolerance(self, f64) -> Self
+impl core::default::Default for prism_q::sim::surrogate::SurrogateOptions
+pub fn prism_q::sim::surrogate::SurrogateOptions::default() -> Self
+pub struct prism_q::SurrogateReport
+pub prism_q::SurrogateReport::converged: bool
+pub prism_q::SurrogateReport::grid_dims: alloc::vec::Vec<usize>
+pub prism_q::SurrogateReport::max_bond_dim: usize
+pub prism_q::SurrogateReport::num_params: usize
+pub prism_q::SurrogateReport::oracle_calls: usize
+pub prism_q::SurrogateReport::param_order: alloc::vec::Vec<usize>
+pub prism_q::SurrogateReport::residual: f64
+pub prism_q::SurrogateReport::sweeps: usize
 pub struct prism_q::SvgOptions
 pub prism_q::SvgOptions::animate: bool
 pub prism_q::SvgOptions::auto_theme: bool
@@ -5906,6 +5972,14 @@ impl prism_q::threading::ThreadPool
 pub fn prism_q::threading::ThreadPool::install<T: core::marker::Send>(&self, impl core::ops::function::FnOnce() -> T + core::marker::Send) -> T
 pub fn prism_q::threading::ThreadPool::num_threads(&self) -> usize
 pub fn prism_q::threading::ThreadPool::with_threads(usize) -> prism_q::error::Result<Self>
+pub struct prism_q::TrigonometricSurrogate
+impl prism_q::sim::surrogate::TrigonometricSurrogate
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval(&self, &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_and_grad_into(&self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::eval_many<V: core::convert::AsRef<[f64]>>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::num_params(&self) -> usize
+pub fn prism_q::sim::surrogate::TrigonometricSurrogate::report(&self) -> &prism_q::sim::surrogate::SurrogateReport
 pub struct prism_q::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>

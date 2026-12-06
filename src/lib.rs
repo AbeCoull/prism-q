@@ -155,6 +155,7 @@ pub use sim::stabilizer_rank::{
     StabRankResult, run_stabilizer_rank, run_stabilizer_rank_approx, stabilizer_inner_product,
     stabilizer_overlap_sq,
 };
+pub use sim::surrogate::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
 #[cfg(feature = "bench-internal")]
 #[doc(hidden)]
 pub use sim::trajectory::{apply_noise_sites, run_noisy_shot};

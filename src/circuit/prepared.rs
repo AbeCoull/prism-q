@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::limits::{Limits, ResolvedLimits};
 use crate::sim::gradient::{self, ExpectationGradient};
 use crate::sim::noise::NoiseModel;
+use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, ObservableExpectation, PauliObservable,
@@ -542,6 +543,66 @@ impl PreparedCircuit {
     ) -> Result<ExpectationGradient> {
         let split = self.splits_runs();
         self.shift_gradient(values, observable, seed, split)
+    }
+
+    /// Compile a trigonometric tensor cross interpolation surrogate for `observable`
+    /// over this circuit's parameter space.
+    ///
+    /// Evaluates `observable` on batched periodic grids using this circuit's held backend
+    /// and noise model, automatically ordering parameters spatially and inferring causal
+    /// cone harmonic degrees. Returns a [`TrigonometricSurrogate`] whose evaluation and
+    /// analytic gradient cost microseconds without rerunning the simulator.
+    ///
+    /// # Errors
+    /// Rejects invalid observables, stochastic backends, fractional parameter scales,
+    /// inferred harmonic degrees past `options.max_degree_per_param`, or circuits that
+    /// exceed `options.max_oracle_calls` or fail to reach `options.tolerance` unless
+    /// `options.allow_unconverged` is set.
+    ///
+    /// # Examples
+    /// ```
+    /// use prism_q::{
+    ///     CircuitBuilder, PauliObservable, PauliTerm, PreparedCircuit, SurrogateOptions,
+    /// };
+    ///
+    /// let mut b = CircuitBuilder::new(2);
+    /// b.ry(0.0, 0).param(0).ry(0.0, 1).param(1).cx(0, 1);
+    /// let (circuit, params) = b.build_parametric();
+    /// let mut prepared = PreparedCircuit::new(circuit, params).unwrap();
+    /// let obs = PauliObservable::from_terms(vec![(1.0, vec![PauliTerm::z(1)])]).unwrap();
+    ///
+    /// let surr = prepared
+    ///     .compile_surrogate(&obs, &SurrogateOptions::default(), 42)
+    ///     .unwrap();
+    /// let (val, grad) = surr.eval_and_grad(&[0.5, 0.7]).unwrap();
+    /// assert!(val.is_finite() && grad.len() == 2);
+    /// ```
+    pub fn compile_surrogate(
+        &mut self,
+        observable: &PauliObservable,
+        options: &SurrogateOptions,
+        seed: u64,
+    ) -> Result<TrigonometricSurrogate> {
+        if matches!(self.kind, BackendKind::StochasticPauli { .. }) {
+            return Err(crate::error::PrismError::IncompatibleBackend {
+                backend: "StochasticPauli".to_string(),
+                reason: "trigonometric surrogate compilation requires a deterministic \
+                         expectation oracle"
+                    .to_string(),
+            });
+        }
+        let template = self.template.clone();
+        let params = self.params.clone();
+        let noise = self.noise.clone();
+        compile_prepared_surrogate(
+            self,
+            &template,
+            &params,
+            noise.as_ref(),
+            observable,
+            options,
+            seed,
+        )
     }
 
     /// [`expectation_gradient`](Self::expectation_gradient) on each binding in order,

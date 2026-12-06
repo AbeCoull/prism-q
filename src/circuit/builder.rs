@@ -493,28 +493,6 @@ impl CircuitBuilder {
     pub fn parameters(&self) -> &Parameters {
         &self.params
     }
-
-    /// Execute with automatic backend selection.
-    pub fn run(&self, seed: u64) -> crate::Result<crate::sim::RunOutcome> {
-        crate::sim::simulate(&self.circuit).seed(seed).run()
-    }
-
-    pub fn run_with(
-        &self,
-        kind: crate::sim::BackendKind,
-        seed: u64,
-    ) -> crate::Result<crate::sim::RunOutcome> {
-        crate::sim::simulate(&self.circuit)
-            .backend(kind)
-            .seed(seed)
-            .run()
-    }
-
-    pub fn run_shots(&self, num_shots: usize, seed: u64) -> crate::Result<crate::sim::ShotsResult> {
-        crate::sim::simulate(&self.circuit)
-            .seed(seed)
-            .shots(num_shots)
-    }
 }
 
 #[cfg(test)]

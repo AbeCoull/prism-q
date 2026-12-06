@@ -70,11 +70,13 @@ mod limits;
 mod linalg;
 mod metadata;
 mod observable;
+mod parity;
 mod pauli;
 mod platform;
 #[cfg(feature = "unstable-pulse")]
 pub mod pulse;
 pub mod qec;
+mod rng;
 pub mod sim;
 #[cfg(test)]
 mod test_support;

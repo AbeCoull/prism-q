@@ -1365,9 +1365,6 @@ pub fn prism_q::circuit::builder::CircuitBuilder::param(&mut self, usize) -> &mu
 pub fn prism_q::circuit::builder::CircuitBuilder::parameters(&self) -> &prism_q::circuit::parameter::Parameters
 pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::PauliTerm]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::reset(&mut self, usize) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::circuit::builder::CircuitBuilder::run_with(&self, prism_q::BackendKind, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::circuit::builder::CircuitBuilder::rx(&mut self, f64, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::rxx(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::ry(&mut self, f64, usize) -> &mut Self
@@ -1386,6 +1383,10 @@ pub fn prism_q::circuit::builder::CircuitBuilder::u(&mut self, f64, f64, f64, us
 pub fn prism_q::circuit::builder::CircuitBuilder::x(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::y(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::z(&mut self, usize) -> &mut Self
+impl prism_q::circuit::builder::CircuitBuilder
+pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::circuit::builder::CircuitBuilder::run_with(&self, prism_q::BackendKind, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub mod prism_q::circuit::dynamic
 #[non_exhaustive] pub enum prism_q::circuit::dynamic::Action
 pub prism_q::circuit::dynamic::Action::Assign
@@ -1616,35 +1617,35 @@ pub fn prism_q::circuit::parameter::Parameters::values(&self, &prism_q::circuit:
 pub fn prism_q::circuit::parameter::Parameters::with_names<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
 pub mod prism_q::circuit::prepared
 pub struct prism_q::circuit::prepared::PreparedCircuit
-impl prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::circuit::prepared::PreparedCircuit::reuses_fusion_plan(&self) -> bool
-pub fn prism_q::circuit::prepared::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::circuit::prepared::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
-impl core::clone::Clone for prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::clone(&self) -> Self
+impl prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
+pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
+pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
+pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
+pub fn prism_q::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
+pub fn prism_q::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
+pub fn prism_q::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
+pub fn prism_q::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
+pub fn prism_q::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
+impl core::clone::Clone for prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::clone(&self) -> Self
 pub mod prism_q::circuit::qasm_export
 pub fn prism_q::circuit::qasm_export::to_qasm3(&prism_q::circuit::Circuit) -> prism_q::error::Result<alloc::string::String>
 #[non_exhaustive] pub enum prism_q::circuit::ClassicalCondition
@@ -1782,35 +1783,35 @@ pub fn prism_q::circuit::parameter::Parameters::validate(&self, &prism_q::circui
 pub fn prism_q::circuit::parameter::Parameters::values(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::circuit::parameter::Parameters::with_names<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
 pub struct prism_q::circuit::PreparedCircuit
-impl prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::circuit::prepared::PreparedCircuit::reuses_fusion_plan(&self) -> bool
-pub fn prism_q::circuit::prepared::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::circuit::prepared::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
-impl core::clone::Clone for prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::clone(&self) -> Self
+impl prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
+pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
+pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
+pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
+pub fn prism_q::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
+pub fn prism_q::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
+pub fn prism_q::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
+pub fn prism_q::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
+pub fn prism_q::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
+impl core::clone::Clone for prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::clone(&self) -> Self
 pub struct prism_q::circuit::SaveRecord
 pub prism_q::circuit::SaveRecord::label: alloc::string::String
 pub prism_q::circuit::SaveRecord::value: prism_q::circuit::SavedValue
@@ -4322,9 +4323,6 @@ pub fn prism_q::circuit::builder::CircuitBuilder::param(&mut self, usize) -> &mu
 pub fn prism_q::circuit::builder::CircuitBuilder::parameters(&self) -> &prism_q::circuit::parameter::Parameters
 pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::PauliTerm]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::reset(&mut self, usize) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::circuit::builder::CircuitBuilder::run_with(&self, prism_q::BackendKind, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::circuit::builder::CircuitBuilder::rx(&mut self, f64, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::rxx(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::ry(&mut self, f64, usize) -> &mut Self
@@ -4343,6 +4341,10 @@ pub fn prism_q::circuit::builder::CircuitBuilder::u(&mut self, f64, f64, f64, us
 pub fn prism_q::circuit::builder::CircuitBuilder::x(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::y(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::z(&mut self, usize) -> &mut Self
+impl prism_q::circuit::builder::CircuitBuilder
+pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::circuit::builder::CircuitBuilder::run_with(&self, prism_q::BackendKind, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub struct prism_q::CoherentBmpsOptions
 pub prism_q::CoherentBmpsOptions::max_bond_dim: usize
 pub prism_q::CoherentBmpsOptions::mh_burn_in: usize
@@ -5257,35 +5259,35 @@ pub prism_q::PlanFallback::placement: prism_q::Placement
 pub prism_q::PlanFallback::rule: prism_q::RouteRule
 pub prism_q::PlanFallback::would_fail: core::option::Option<prism_q::error::PrismError>
 pub struct prism_q::PreparedCircuit
-impl prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::circuit::prepared::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
-pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::circuit::prepared::PreparedCircuit::reuses_fusion_plan(&self) -> bool
-pub fn prism_q::circuit::prepared::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::circuit::prepared::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
-impl core::clone::Clone for prism_q::circuit::prepared::PreparedCircuit
-pub fn prism_q::circuit::prepared::PreparedCircuit::clone(&self) -> Self
+impl prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::sim::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::sim::surrogate::TrigonometricSurrogate>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
+pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
+pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
+pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
+pub fn prism_q::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
+pub fn prism_q::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
+pub fn prism_q::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
+pub fn prism_q::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
+pub fn prism_q::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
+pub fn prism_q::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
+impl core::clone::Clone for prism_q::PreparedCircuit
+pub fn prism_q::PreparedCircuit::clone(&self) -> Self
 pub struct prism_q::ProductStateBackend
 impl prism_q::backend::product::ProductStateBackend
 pub fn prism_q::backend::product::ProductStateBackend::new(u64) -> Self

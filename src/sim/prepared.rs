@@ -1,19 +1,22 @@
 //! A circuit held across many parameter bindings, reusing the fusion plan its
 //! structure implies.
 
-use super::Circuit;
-use super::fusion::{FusionProfile, fuse_circuit_for_backend};
-use super::parameter::{Parameters, angle_mut};
-use super::plan::FusionPlan;
+use crate::circuit::Circuit;
+use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
+use crate::circuit::noise::NoiseModel;
+use crate::circuit::parameter::{Parameters, angle_mut};
+use crate::circuit::plan::FusionPlan;
 use crate::error::Result;
 use crate::limits::{Limits, ResolvedLimits};
+use crate::observable::{
+    ObservableExpectation, PauliObservable, validate_observables, validate_weighted_observable,
+};
 use crate::pauli::PauliTerm;
 use crate::sim::gradient::{self, ExpectationGradient};
-use crate::sim::noise::NoiseModel;
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
-    BackendKind, CountsResult, ExpectationResult, ObservableExpectation, PauliObservable,
-    PreparedRoute, RunOutcome, ShotsResult, Simulate, Unseeded, prepared_route, simulate,
+    BackendKind, CountsResult, ExpectationResult, PreparedRoute, RunOutcome, ShotsResult, Simulate,
+    Unseeded, prepared_route, simulate,
 };
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -292,7 +295,7 @@ impl PreparedCircuit {
         trajectories: usize,
         seed: u64,
     ) -> Result<ExpectationResult> {
-        crate::sim::validate_observables(observables, self.template.num_qubits)?;
+        validate_observables(observables, self.template.num_qubits)?;
         self.bind(values)?;
         request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
             .seed(seed)
@@ -324,7 +327,7 @@ impl PreparedCircuit {
         seed: u64,
         require_exact: bool,
     ) -> Result<Vec<f64>> {
-        crate::sim::validate_observables(observables, self.template.num_qubits)?;
+        validate_observables(observables, self.template.num_qubits)?;
         let fused = self.bind_shifted_for_route(values, shift)?;
         let Self {
             kind,
@@ -361,7 +364,7 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ObservableExpectation> {
-        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         let fused = self.bind_for_route(values)?;
         let Self {
             kind,
@@ -446,7 +449,7 @@ impl PreparedCircuit {
         trajectories: usize,
         seed: u64,
     ) -> Result<Vec<ExpectationResult>> {
-        crate::sim::validate_observables(observables, self.template.num_qubits)?;
+        validate_observables(observables, self.template.num_qubits)?;
         self.map_split(bindings, |prepared, values| {
             prepared.expectation_values_sampled(values.as_ref(), observables, trajectories, seed)
         })
@@ -498,7 +501,7 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ExpectationGradient> {
-        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         if self.noise.is_some()
             || self.template.save_count() != 0
             || !(self.kind.is_auto() || matches!(self.kind, BackendKind::Statevector))
@@ -653,7 +656,7 @@ impl PreparedCircuit {
         seed: u64,
         split: bool,
     ) -> Result<ExpectationGradient> {
-        crate::sim::validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         if self.noise.is_some() || self.template.save_count() != 0 {
             self.bind(values)?;
             return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())

@@ -49,7 +49,7 @@ the cap is the widest register whose `2^n` `Complex64` amplitudes fit, so 29 qub
 an unparseable value warns and leaves detection in charge rather than disabling the cap.
 When detection itself fails every cap is disabled, with a warning on stderr, since a
 guessed budget is worse than an unknown one: a register too wide for the machine then
-aborts on allocation rather than routing to another backend. `src/backend/memory.rs`
+aborts on allocation rather than routing to another backend. `src/limits/memory.rs`
 holds the derivation and the other dense caps that share it.
 
 | Cap | `Limits` field and variable | Default |

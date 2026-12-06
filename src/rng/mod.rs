@@ -228,11 +228,11 @@ fn binomial_btpe(rng: &mut Xoshiro256PlusPlus, n: usize, p: f64, nf: f64, np: f6
 /// generator, lane `j` from draws `4j..4j + 4`. The AVX2 and NEON generators lay the
 /// same streams across their vector lanes, so every sampler path draws the word for
 /// shot word `w` from lane `w % 4` and the stream is the same on every ISA.
-pub(super) struct Xoshiro256PlusPlusLanes([Xoshiro256PlusPlus; 4]);
+pub(crate) struct Xoshiro256PlusPlusLanes([Xoshiro256PlusPlus; 4]);
 
 impl Xoshiro256PlusPlusLanes {
     #[inline(always)]
-    pub(super) fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
+    pub(crate) fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
         Self(std::array::from_fn(|_| Xoshiro256PlusPlus {
             s: [
                 rng.next_u64(),
@@ -244,13 +244,13 @@ impl Xoshiro256PlusPlusLanes {
     }
 
     #[inline(always)]
-    pub(super) fn next_u64(&mut self, lane: usize) -> u64 {
+    pub(crate) fn next_u64(&mut self, lane: usize) -> u64 {
         self.0[lane].next_u64()
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-pub(super) struct Xoshiro256PlusPlusX4 {
+pub(crate) struct Xoshiro256PlusPlusX4 {
     s0: std::arch::x86_64::__m256i,
     s1: std::arch::x86_64::__m256i,
     s2: std::arch::x86_64::__m256i,
@@ -262,7 +262,7 @@ impl Xoshiro256PlusPlusX4 {
     #[inline]
     #[target_feature(enable = "avx2")]
     // SAFETY: caller must ensure AVX2 is available (checked via is_x86_feature_detected)
-    pub(super) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
+    pub(crate) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
         use std::arch::x86_64::*;
         let mut seeds = [0u64; 16];
         for s in &mut seeds {
@@ -299,7 +299,7 @@ impl Xoshiro256PlusPlusX4 {
     #[inline]
     #[target_feature(enable = "avx2")]
     // SAFETY: caller must ensure AVX2 is available (checked via is_x86_feature_detected)
-    pub(super) unsafe fn next_m256i(&mut self) -> std::arch::x86_64::__m256i {
+    pub(crate) unsafe fn next_m256i(&mut self) -> std::arch::x86_64::__m256i {
         use std::arch::x86_64::*;
 
         macro_rules! rotl64_avx2 {
@@ -328,7 +328,7 @@ impl Xoshiro256PlusPlusX4 {
 /// step ahead of lanes `0..4` and every lane steps twice per draw, so each 512-bit draw
 /// is two consecutive AVX2 draws side by side and the word stream is unchanged.
 #[cfg(target_arch = "x86_64")]
-pub(super) struct Xoshiro256PlusPlusX8 {
+pub(crate) struct Xoshiro256PlusPlusX8 {
     s0: std::arch::x86_64::__m512i,
     s1: std::arch::x86_64::__m512i,
     s2: std::arch::x86_64::__m512i,
@@ -340,7 +340,7 @@ impl Xoshiro256PlusPlusX8 {
     #[inline]
     #[target_feature(enable = "avx512f")]
     // SAFETY: caller must ensure AVX-512F is available
-    pub(super) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
+    pub(crate) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
         use std::arch::x86_64::*;
         let mut lanes = Xoshiro256PlusPlusLanes::from_scalar(rng).0;
         let mut words = [[0u64; 8]; 4];
@@ -367,7 +367,7 @@ impl Xoshiro256PlusPlusX8 {
     #[inline]
     #[target_feature(enable = "avx512f")]
     // SAFETY: caller must ensure AVX-512F is available
-    pub(super) unsafe fn next_m512i(&mut self) -> std::arch::x86_64::__m512i {
+    pub(crate) unsafe fn next_m512i(&mut self) -> std::arch::x86_64::__m512i {
         use std::arch::x86_64::*;
 
         let result = _mm512_add_epi64(
@@ -388,7 +388,7 @@ impl Xoshiro256PlusPlusX8 {
 }
 
 #[cfg(target_arch = "aarch64")]
-pub(super) struct Xoshiro256PlusPlusX2 {
+pub(crate) struct Xoshiro256PlusPlusX2 {
     s0: std::arch::aarch64::uint64x2_t,
     s1: std::arch::aarch64::uint64x2_t,
     s2: std::arch::aarch64::uint64x2_t,
@@ -399,7 +399,7 @@ pub(super) struct Xoshiro256PlusPlusX2 {
 impl Xoshiro256PlusPlusX2 {
     #[inline]
     // SAFETY: NEON is baseline on aarch64; caller provides valid scalar RNG
-    pub(super) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
+    pub(crate) unsafe fn from_scalar(rng: &mut Xoshiro256PlusPlus) -> Self {
         // SAFETY: same contract as the enclosing unsafe fn.
         unsafe {
             use std::arch::aarch64::*;
@@ -418,7 +418,7 @@ impl Xoshiro256PlusPlusX2 {
 
     #[inline]
     // SAFETY: NEON is baseline on aarch64
-    pub(super) unsafe fn next_uint64x2(&mut self) -> std::arch::aarch64::uint64x2_t {
+    pub(crate) unsafe fn next_uint64x2(&mut self) -> std::arch::aarch64::uint64x2_t {
         // SAFETY: same contract as the enclosing unsafe fn.
         unsafe {
             use std::arch::aarch64::*;
@@ -447,5 +447,4 @@ impl Xoshiro256PlusPlusX2 {
 }
 
 #[cfg(test)]
-#[path = "rng_tests.rs"]
 mod tests;

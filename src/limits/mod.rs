@@ -7,8 +7,10 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 
 use num_complex::Complex64;
 
-use crate::backend::memory;
+pub(crate) mod memory;
+
 use crate::error::{PrismError, ResourceKind};
+pub use crate::metadata::{LimitKnob, LimitSource};
 
 /// Memory budget and per-cap overrides for a simulation.
 ///
@@ -172,72 +174,6 @@ impl Limits {
         );
         self.min_fidelity_estimate = Some(floor);
         self
-    }
-}
-
-/// Layer a resolved cap came from, lowest precedence first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum LimitSource {
-    /// Derived from detected physical memory, or the built-in default of a count that
-    /// is not a memory cap.
-    Detected,
-    /// A `PRISM_MAX_*` environment variable.
-    Env,
-    /// [`set_default_limits`].
-    ProcessDefault,
-    /// The request's own [`Simulate::limits`](crate::Simulate::limits).
-    Request,
-}
-
-/// Cap a [`ResourceLimit`](crate::ResourceLimit) error ran into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum LimitKnob {
-    StatevectorQubits,
-    DensityMatrixQubits,
-    ProbabilityQubits,
-    ExportQubits,
-    SparseQubits,
-    FactoredMergeQubits,
-    StabilizerClusterQubits,
-    MpsWorkspaceQubits,
-    TnPeakQubits,
-    QecReferenceQubits,
-}
-
-impl LimitKnob {
-    /// Name of the [`Limits`] field and setter that moves this cap.
-    pub fn name(self) -> &'static str {
-        match self {
-            LimitKnob::StatevectorQubits => "max_statevector_qubits",
-            LimitKnob::DensityMatrixQubits => "max_density_matrix_qubits",
-            LimitKnob::ProbabilityQubits => "max_probability_qubits",
-            LimitKnob::ExportQubits => "max_export_qubits",
-            LimitKnob::SparseQubits => "max_sparse_qubits",
-            LimitKnob::FactoredMergeQubits => "max_factored_merge_qubits",
-            LimitKnob::StabilizerClusterQubits => "max_stabilizer_cluster_qubits",
-            LimitKnob::MpsWorkspaceQubits => "max_mps_workspace_qubits",
-            LimitKnob::TnPeakQubits => "max_tn_peak_qubits",
-            LimitKnob::QecReferenceQubits => "max_qec_reference_qubits",
-        }
-    }
-
-    /// Environment advice for the cap. Both density-matrix variables bind, since that
-    /// cap is held to half the statevector cap.
-    pub(crate) fn env_var(self) -> &'static str {
-        match self {
-            LimitKnob::StatevectorQubits => "PRISM_MAX_SV_QUBITS",
-            LimitKnob::DensityMatrixQubits => "PRISM_MAX_DM_QUBITS and PRISM_MAX_SV_QUBITS",
-            LimitKnob::ProbabilityQubits => "PRISM_MAX_PROB_QUBITS",
-            LimitKnob::ExportQubits => "PRISM_MAX_EXPORT_QUBITS",
-            LimitKnob::SparseQubits => "PRISM_MAX_SPARSE_QUBITS",
-            LimitKnob::FactoredMergeQubits => "PRISM_MAX_FACTORED_MERGE_QUBITS",
-            LimitKnob::StabilizerClusterQubits => "PRISM_MAX_STABILIZER_CLUSTER_QUBITS",
-            LimitKnob::MpsWorkspaceQubits => "PRISM_MAX_MPS_WORKSPACE_QUBITS",
-            LimitKnob::TnPeakQubits => "PRISM_MAX_TN_PEAK_QUBITS",
-            LimitKnob::QecReferenceQubits => "PRISM_MAX_QEC_REFERENCE_QUBITS",
-        }
     }
 }
 
@@ -589,5 +525,4 @@ fn stabilizer_cluster_qubits_for_budget(budget_bytes: u64) -> usize {
 }
 
 #[cfg(test)]
-#[path = "limits_tests.rs"]
 mod tests;

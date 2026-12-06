@@ -23,7 +23,10 @@ pub mod parameter;
 pub(crate) mod parity_ancilla;
 mod pauli_lowering;
 pub(crate) mod plan;
-pub mod prepared;
+/// Prepared parameterized circuits, re-exported for path compatibility.
+pub mod prepared {
+    pub use crate::sim::prepared::PreparedCircuit;
+}
 pub(crate) mod qasm;
 pub mod qasm_export;
 mod qft_recognition;

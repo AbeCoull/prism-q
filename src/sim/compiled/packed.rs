@@ -115,25 +115,7 @@ fn transpose_meas_major_blocks<T: Send>(
         .for_each(transpose_block);
 }
 
-#[inline]
-pub(crate) fn measurement_tail_mask(num_measurements: usize) -> u64 {
-    let tail = num_measurements % 64;
-    if tail == 0 {
-        u64::MAX
-    } else {
-        (1u64 << tail) - 1
-    }
-}
-
-#[inline]
-pub(crate) fn shot_tail_mask(num_shots: usize) -> u64 {
-    let tail = num_shots % 64;
-    if tail == 0 {
-        u64::MAX
-    } else {
-        (1u64 << tail) - 1
-    }
-}
+pub(crate) use crate::parity::{measurement_tail_mask, shot_tail_mask};
 
 fn checked_packed_len(label: &str, rows: usize, words_per_row: usize) -> Result<usize> {
     rows.checked_mul(words_per_row)

@@ -10,9 +10,9 @@ mod device;
 mod forward;
 mod live_forward;
 mod packed;
-pub(crate) mod parity;
+pub(crate) use crate::parity;
 mod propagation;
-pub(crate) mod rng;
+pub(crate) use crate::rng;
 #[cfg(test)]
 mod sign_truth_table_tests;
 #[cfg(test)]
@@ -449,8 +449,8 @@ pub struct CompiledSampler {
     lut: OnceLock<Option<FlipLut>>,
     /// Shot-major shots drawn so far, toward [`MIN_SHOTS_FOR_FLIP_LUT`].
     shot_major_shots: usize,
-    sparse: Option<SparseParity>,
-    parity_blocks: Option<ParityBlocks>,
+    pub(crate) sparse: Option<SparseParity>,
+    pub(crate) parity_blocks: Option<ParityBlocks>,
     #[cfg(feature = "gpu")]
     gpu_context: Option<std::sync::Arc<crate::gpu::GpuContext>>,
     #[cfg(feature = "gpu")]

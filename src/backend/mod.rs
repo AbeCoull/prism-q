@@ -50,7 +50,7 @@ pub mod factored_stabilizer;
 mod gemm;
 #[cfg(feature = "parallel")]
 pub(crate) mod hybrid;
-pub(crate) mod memory;
+pub(crate) use crate::limits::memory;
 pub mod mpo;
 pub mod mps;
 #[cfg(all(target_arch = "aarch64", any(kani, test)))]

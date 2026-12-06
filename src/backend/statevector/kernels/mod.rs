@@ -36,10 +36,11 @@ use crate::backend::{MCU_QUBIT_BUF, is_phase_one, measurement_inv_norm, sorted_m
 #[cfg(feature = "parallel")]
 use crate::backend::{MIN_PAR_ELEMS, SendPtr};
 use crate::circuit::{QftTextbookStep, qft_textbook_steps};
+#[cfg(target_arch = "x86_64")]
+use crate::gates::BatchRzzData;
 use crate::gates::{
-    BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Gate, MAX_UNITARY_QUBITS,
-    MULTI_2Q_HIGH_BUDGET, diag_entries_phase, multi_2q_high_budget_for, multi_2q_low_bits,
-    multi_2q_tile_bits_for, pauli_rot_masks,
+    DiagEntry, Gate, MAX_UNITARY_QUBITS, MULTI_2Q_HIGH_BUDGET, diag_entries_phase,
+    multi_2q_high_budget_for, multi_2q_low_bits, multi_2q_tile_bits_for, pauli_rot_masks,
 };
 use crate::pauli::PauliAxis;
 #[cfg(feature = "parallel")]

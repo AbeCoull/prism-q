@@ -6,7 +6,7 @@ use smallvec::smallvec;
 
 use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::error::Result;
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 /// A noise channel on one qubit, or on two for `TwoQubitDepolarizing` and
 /// `Kraus2q`.

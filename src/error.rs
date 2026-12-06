@@ -5,7 +5,7 @@
 
 use thiserror::Error;
 
-use crate::limits::{LimitKnob, LimitSource};
+use crate::metadata::{LimitKnob, LimitSource};
 
 /// Top-level error type for PRISM-Q operations.
 #[derive(Debug, Error, Clone, PartialEq)]

@@ -66,7 +66,7 @@ impl SparseParity {
     }
 
     #[cfg(test)]
-    pub(super) fn from_flip_rows_by_probe(flip_rows: &[Vec<u64>], num_measurements: usize) -> Self {
+    pub(crate) fn from_flip_rows_by_probe(flip_rows: &[Vec<u64>], num_measurements: usize) -> Self {
         let num_rows = num_measurements;
         let rank = flip_rows.len();
         let mut row_offsets = Vec::with_capacity(num_rows + 1);
@@ -165,7 +165,7 @@ impl SparseParity {
     }
 
     #[cfg(test)]
-    pub(super) fn find_blocks_by_column_lists(&self, rank: usize) -> Option<Vec<Vec<usize>>> {
+    pub(crate) fn find_blocks_by_column_lists(&self, rank: usize) -> Option<Vec<Vec<usize>>> {
         if self.num_rows <= 1 || rank == 0 {
             return None;
         }
@@ -316,7 +316,7 @@ pub struct ParityBlocks {
 }
 
 impl ParityBlocks {
-    pub(super) fn build(
+    pub(crate) fn build(
         global_sparse: &SparseParity,
         block_meas: Vec<Vec<usize>>,
         rank: usize,
@@ -383,7 +383,7 @@ impl ParityBlocks {
         }
     }
 
-    pub(super) fn from_blocks_if_useful(blocks: Vec<ParityBlock>) -> Option<Self> {
+    pub(crate) fn from_blocks_if_useful(blocks: Vec<ParityBlock>) -> Option<Self> {
         if blocks.len() < MIN_BLOCKS_FOR_PARALLEL {
             return None;
         }
@@ -400,14 +400,14 @@ impl ParityBlocks {
     }
 }
 
-pub(super) fn row_weight(row: &[u64]) -> u32 {
+pub(crate) fn row_weight(row: &[u64]) -> u32 {
     row.iter().map(|w| w.count_ones()).sum()
 }
 
 const MIN_BLOCKS_FOR_PARALLEL: usize = 2;
 const MIN_BLOCK_MEASUREMENTS: usize = 2;
 
-pub(super) fn build_parity_blocks_if_useful(
+pub(crate) fn build_parity_blocks_if_useful(
     sparse: &SparseParity,
     rank: usize,
     ref_bits: &[u64],
@@ -434,7 +434,7 @@ const MAX_WEIGHT_MIN_ROUNDS: usize = 5;
 /// Greedy basis change: XOR one flip row into another when that lowers its
 /// weight. Elementary row operations preserve the sampled distribution.
 /// Returns total weight (before, after).
-pub(super) fn minimize_flip_row_weight(flip_rows: &mut [Vec<u64>]) -> (usize, usize) {
+pub(crate) fn minimize_flip_row_weight(flip_rows: &mut [Vec<u64>]) -> (usize, usize) {
     let rank = flip_rows.len();
     let total: usize = flip_rows.iter().map(|r| row_weight(r) as usize).sum();
     if rank <= 1 || rank > MAX_RANK_FOR_WEIGHT_MIN {
@@ -567,8 +567,8 @@ fn minimize_flat_dyn(flat: &mut [u64], rank: usize, words: usize) -> usize {
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static COLUMN_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(super) static NARROWED_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COLUMN_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static NARROWED_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// For each column, the set of rows holding a bit in it. A row sharing no column with
@@ -665,6 +665,25 @@ fn for_each_set_bit(words: &[u64], mut f: impl FnMut(usize)) {
     }
 }
 
+#[inline]
+pub(crate) fn measurement_tail_mask(num_measurements: usize) -> u64 {
+    let tail = num_measurements % 64;
+    if tail == 0 {
+        u64::MAX
+    } else {
+        (1u64 << tail) - 1
+    }
+}
+
+#[inline]
+pub(crate) fn shot_tail_mask(num_shots: usize) -> u64 {
+    let tail = num_shots % 64;
+    if tail == 0 {
+        u64::MAX
+    } else {
+        (1u64 << tail) - 1
+    }
+}
+
 #[cfg(test)]
-#[path = "parity_tests.rs"]
 mod tests;

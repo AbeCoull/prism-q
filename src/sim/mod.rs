@@ -24,6 +24,7 @@ pub(crate) mod observable;
 pub mod orbit;
 pub(crate) mod pauli_folding;
 mod plan;
+pub(crate) mod prepared;
 pub(crate) use crate::backend::probability;
 mod route;
 pub use plan::{

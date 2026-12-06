@@ -1369,3 +1369,18 @@ pub fn simulate(circuit: &Circuit) -> Simulate<'_, Unseeded> {
         limits: None,
     }
 }
+
+impl crate::circuit::builder::CircuitBuilder {
+    /// Execute with automatic backend selection.
+    pub fn run(&self, seed: u64) -> Result<RunOutcome> {
+        simulate(self.circuit()).seed(seed).run()
+    }
+
+    pub fn run_with(&self, kind: BackendKind, seed: u64) -> Result<RunOutcome> {
+        simulate(self.circuit()).backend(kind).seed(seed).run()
+    }
+
+    pub fn run_shots(&self, num_shots: usize, seed: u64) -> Result<ShotsResult> {
+        simulate(self.circuit()).seed(seed).shots(num_shots)
+    }
+}

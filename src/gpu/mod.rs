@@ -557,18 +557,22 @@ fn interleaved_into_complex(raw: Vec<f64>) -> Vec<Complex64> {
 /// Multiply every amplitude by the real `factor`, in parallel above the statevector
 /// threshold so a 27 qubit export does not serialize a 2 GiB pass.
 fn scale_in_place(amps: &mut [Complex64], factor: f64, num_qubits: usize) {
-    use crate::backend::simd;
-    let factor = Complex64::new(factor, 0.0);
+    let scale_chunk = |chunk: &mut [Complex64]| {
+        for a in chunk {
+            a.re *= factor;
+            a.im *= factor;
+        }
+    };
     #[cfg(feature = "parallel")]
     if num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
         use rayon::prelude::*;
         amps.par_chunks_mut(crate::platform::MIN_PAR_ELEMS)
-            .for_each(|chunk| simd::scale_complex_slice(chunk, factor));
+            .for_each(scale_chunk);
         return;
     }
     #[cfg(not(feature = "parallel"))]
     let _ = num_qubits;
-    simd::scale_complex_slice(amps, factor);
+    scale_chunk(amps);
 }
 
 fn driver_err(op: &str, err: impl std::fmt::Display) -> crate::error::PrismError {

@@ -35,6 +35,7 @@ pub(crate) mod shots;
 mod simulate;
 pub mod spectral_dm;
 pub mod stabilizer_rank;
+pub mod surrogate;
 mod terminal_sampling;
 pub(crate) mod trajectory;
 pub mod unified_pauli;

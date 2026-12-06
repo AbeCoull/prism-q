@@ -24,11 +24,13 @@ pub use crate::engines::orbit;
 mod plan;
 pub(crate) mod prepared;
 pub(crate) use crate::backend::probability;
+mod request_route;
 pub(crate) mod route;
 pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
     RouteRule,
 };
+use request_route::*;
 use route::*;
 mod shot_routes;
 pub(crate) use crate::engines::shots;
@@ -55,7 +57,7 @@ pub use dispatch::BackendKind;
 pub(crate) use dispatch::auto_spd_work_budget;
 use dispatch::{
     BackendPlan, ExecutionPlan, Family, MAX_AUTO_MID_CIRCUIT_BRANCH_T, MIN_BLOCK_FOR_FACTORED_STAB,
-    MIN_FACTORED_STABILIZER_QUBITS, MIN_QUBITS_FOR_SPD_AUTO, accel_for, approximate_route_name,
+    MIN_FACTORED_STABILIZER_QUBITS, MIN_QUBITS_FOR_SPD_AUTO, accel_for,
     auto_selects_cpu_statevector, build_statevector, has_temporal_clifford_opportunity,
     initial_state_plan, mps_apply_cost, plan_for_family, plan_temporal_clifford, resolve,
     resolve_backend, run_temporal_clifford, statevector_work, validate_explicit_backend,
@@ -373,10 +375,10 @@ fn apply_fused_circuit(backend: &mut dyn Backend, circuit: &Circuit) -> Result<V
 
 /// Reject a result that turned out approximate, for a caller that opted out.
 ///
-/// The backstop behind [`reject_approximate_route`], which decides from the
-/// circuit alone. Sparse Pauli dynamics truncates on coefficient magnitudes it
-/// only learns while propagating, so whether it stayed exact is not knowable
-/// before the run.
+/// The backstop behind [`reject_if_inexact`], which decides from the
+/// route before execution. Sparse Pauli dynamics truncates on coefficient
+/// magnitudes it only learns while propagating, so whether it stayed exact is
+/// not knowable before the run.
 fn ensure_exact_result(require_exact: bool, metadata: &RunMetadata) -> Result<()> {
     if require_exact && !metadata.is_exact() {
         return Err(PrismError::IncompatibleBackend {
@@ -387,15 +389,6 @@ fn ensure_exact_result(require_exact: bool, metadata: &RunMetadata) -> Result<()
         });
     }
     Ok(())
-}
-
-/// Reject an approximate route for a caller that opted out of one.
-fn reject_approximate_route(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> Result<()> {
-    reject_predicted_route(approximate_route_name(kind, circuit, limits))
 }
 
 /// The engine is named in the error, since a caller who asked for exactness

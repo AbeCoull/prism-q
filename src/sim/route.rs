@@ -564,15 +564,6 @@ pub(super) fn decide_native_with_probe(
     }
 }
 
-pub(super) fn decide_shots(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    num_shots: usize,
-    limits: &ResolvedLimits,
-) -> Result<ShotRoute> {
-    decide_shots_with_probe(kind, circuit, num_shots, limits).map(|(route, _)| route)
-}
-
 pub(super) fn decide_shots_with_probe(
     kind: &BackendKind,
     circuit: &Circuit,

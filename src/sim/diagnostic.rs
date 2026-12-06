@@ -159,36 +159,24 @@ fn decline_unsupported_diagnostic(
 /// the circuit fits its cap, since the route was the dispatcher's choice and
 /// not the caller's; an explicit kind keeps its backend and declines before
 /// allocating or running the circuit.
-pub(super) fn diagnostic_backend(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    initial_state: Option<StartState<'_>>,
+pub(super) fn diagnostic_backend_for_plan(
+    plan: BackendPlan,
+    rule: RouteRule,
+    req: RouteRequest<'_>,
     seed: u64,
     diagnostic: Diagnostic,
     subsystem_len: usize,
-    limits: &ResolvedLimits,
 ) -> Result<(Box<dyn Backend>, RouteRule)> {
-    if let Some(state) = initial_state {
-        let plan = start_state_plan(kind, circuit, state, limits)?;
-        match state {
-            StartState::Amplitudes(a) => crate::backend::validate_initial_amplitudes(a)?,
-            StartState::DensityMatrix(rho) => {
-                crate::backend::validate_initial_density_matrix(rho)?;
-            }
-        }
-        let mut backend = plan.build(seed, limits);
-        check_diagnostic_width(backend.name(), diagnostic, subsystem_len, limits)?;
-        decline_unsupported_diagnostic(&plan, backend.name(), diagnostic)?;
-        state.load(&mut *backend, circuit.num_classical_bits)?;
+    let mut backend: Box<dyn Backend> = plan.build(seed, req.limits);
+    check_diagnostic_width(backend.name(), diagnostic, subsystem_len, req.limits)?;
+    decline_unsupported_diagnostic(&plan, backend.name(), diagnostic)?;
+    if let Some(state) = req.initial_state {
+        state.load(&mut *backend, req.circuit.num_classical_bits)?;
         let reason = route_metadata(&*backend, plan.is_gpu(), RouteRule::StartState).reason;
-        apply_fused_without_saves(&mut *backend, circuit, "state diagnostics")?;
+        apply_fused_without_saves(&mut *backend, req.circuit, "state diagnostics")?;
         return Ok((backend, reason));
     }
-    let (plan, rule) = decide_diagnostic(kind, circuit, None, diagnostic, limits)?;
-    let mut backend: Box<dyn Backend> = plan.build(seed, limits);
-    check_diagnostic_width(backend.name(), diagnostic, subsystem_len, limits)?;
-    decline_unsupported_diagnostic(&plan, backend.name(), diagnostic)?;
-    execute(&mut *backend, circuit, &SimOptions::classical_only())?;
+    execute(&mut *backend, req.circuit, &SimOptions::classical_only())?;
     let reason = route_metadata(&*backend, plan.is_gpu(), rule).reason;
     Ok((backend, reason))
 }

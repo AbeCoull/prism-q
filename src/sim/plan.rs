@@ -453,329 +453,228 @@ pub(super) fn inspect<S>(
     query: Query<'_>,
     limits: &ResolvedLimits,
 ) -> Result<Plan> {
-    let kind = &request.kind;
-    let circuit = request.circuit;
-    let n = circuit.num_qubits;
-    if let Query::GradientShift {
-        hamiltonian,
-        parameters,
-    } = query
-    {
-        return inspect_shift(request, hamiltonian.terms(), parameters, limits);
-    }
-    if let Query::ExpectationSampled {
-        observables,
-        trajectories,
-    } = query
-    {
-        return inspect_expectation_sampled(request, observables, trajectories, limits);
-    }
-    if matches!(query, Query::Expectation(_) | Query::Observable(_))
-        && evolves_resets_as_channels(kind, circuit)
-    {
-        if let Some(model) = request.noise_model {
-            reject_readout_at(circuit, model, "the planned terminal")?;
-        }
-        noise::validate_mixture_inputs(circuit, request.noise_model, request.initial_state)?;
-        let rule = if request.noise_model.is_some() {
-            RouteRule::ExactMixture
-        } else if request.initial_state.is_some() {
-            RouteRule::StartState
-        } else {
-            RouteRule::ExplicitBackend
-        };
-        return Ok(backend_plan(
-            &plan_for_family(kind, Family::DensityMatrix, n, limits),
-            kind,
-            circuit,
-            limits,
-            rule,
-        ));
-    }
-    let mpo_noisy_reset_expectation = matches!(kind, BackendKind::Mpo { .. })
-        && request.noise_model.is_some()
-        && matches!(query, Query::Expectation(_) | Query::Observable(_))
-        && super::has_only_unitary_or_resets(circuit);
-    if !mpo_noisy_reset_expectation
-        && matches!(
-            query,
-            Query::Expectation(_)
-                | Query::Observable(_)
-                | Query::StateVector
-                | Query::ReducedDensityMatrix(_)
-                | Query::Entropy(_)
-                | Query::Gradient { .. }
-        )
-    {
-        require_unitary_circuit(kind, circuit, "the planned terminal requires")?;
-    }
-    if let BackendKind::PauliPath { epsilon, max_terms } = kind
-        && matches!(query, Query::Expectation(_) | Query::Observable(_))
-    {
-        reject_pauli_path_initial_state(request.initial_state)?;
-        if let Some(model) = request.noise_model {
-            reject_readout_at(circuit, model, "expectation values")?;
-        }
-        let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::ExplicitBackend);
-        if (SpdTruncation::Threshold {
-            epsilon: *epsilon,
-            max_terms: *max_terms,
-        })
-        .can_discard()
-        {
-            plan.exactness = PlannedExactness::Approximate {
-                bound_reported: false,
-            };
-        }
-        if let Err(err) = unified_pauli::validate_pauli_circuit(circuit, "PauliPath", true) {
-            plan.would_fail = Some(err);
-        } else if let Some(model) = request.noise_model
-            && let Err(err) = unified_pauli::validate_pauli_path_noise(model, "PauliPath")
-        {
-            plan.would_fail = Some(err);
-        }
-        return Ok(plan);
-    }
-    if let Some(model) = request.noise_model {
-        if let BackendKind::Mpo { max_bond_dim } = kind {
-            if matches!(query, Query::StateVector | Query::Gradient { .. }) {
-                return Err(PrismError::IncompatibleBackend {
-                    backend: format!("{kind:?}"),
-                    reason: "this terminal requires a pure state without noise".into(),
-                });
-            }
-            if matches!(query, Query::Shots(_) | Query::Counts(_)) {
-                if request.initial_state.is_some() {
-                    return Err(reject_initial_state(
-                        kind,
-                        "shot sampling",
-                        "noise trajectories start from the zero state",
-                    ));
-                }
-            } else {
-                reject_mpo_initial_state(request.initial_state)?;
-                let terminal = if matches!(query, Query::Entropy(_)) {
-                    "entanglement entropy"
-                } else {
-                    "the planned terminal"
-                };
-                reject_readout_at(circuit, model, terminal)?;
-            }
-            if matches!(query, Query::Entropy(_)) {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "mpo".into(),
-                    operation: "Schmidt values of a mixed state".into(),
-                });
-            }
-            model.validate_for(circuit)?;
-            model.ensure_memoryless("mpo")?;
-            let backend = BackendPlan::Mpo {
-                max_bond_dim: *max_bond_dim,
-            };
-            let mut p = backend_plan(&backend, kind, circuit, limits, RouteRule::ExplicitBackend);
-            if !circuit.has_terminal_measurements_under_reset_channel() {
-                p.would_fail = Some(PrismError::IncompatibleBackend {
-                    backend: "Mpo".into(),
-                    reason: "MPO mixed-state evolution holds every branch at once; move \
-                             measurements to the end of the circuit without classical conditionals"
-                        .into(),
-                });
-            } else if let Err(err) = dispatch::validate_mpo_circuit(circuit) {
-                p.would_fail = Some(err);
-            } else if let Query::ReducedDensityMatrix(qubits) = query {
-                p.would_fail = check_diagnostic_width(
-                    "mpo",
-                    Diagnostic::ReducedDensityMatrix,
-                    qubits.len(),
-                    limits,
-                )
-                .err();
-            } else if matches!(query, Query::Run) {
-                p.would_fail = crate::backend::dense_probability_len("mpo", n, limits).err();
-            }
-            return Ok(p);
-        }
-        if matches!(query, Query::Shots(_) | Query::Counts(_)) {
-            if request.initial_state.is_some() {
-                return Err(reject_initial_state(
-                    kind,
-                    "shot sampling",
-                    "noise trajectories start from the zero state",
-                ));
-            }
-            return Ok(match decide_noisy(kind, circuit, model, limits)? {
-                NoisyRoute::Mixture => {
-                    let mut p = backend_plan(
-                        &plan_for_family(kind, Family::DensityMatrix, n, limits),
-                        kind,
-                        circuit,
-                        limits,
-                        RouteRule::ExactMixture,
-                    );
-                    if p.would_fail.is_none() {
-                        p.would_fail = crate::backend::statevector_probability_len(
-                            "density_matrix",
-                            n,
-                            limits,
-                        )
-                        .err();
-                    }
-                    p
-                }
-                NoisyRoute::Compiled(deferred) => {
-                    let mut p = Plan::new(
-                        ResolvedBackend::CompiledStabilizer,
-                        RouteRule::CompiledCliffordSampler,
-                    );
-                    let frame = match deferred.as_deref() {
-                        Some(deferred) => {
-                            deferred.guarded.is_empty()
-                                && noise::use_frame_sampler(&deferred.circuit)
-                        }
-                        None => noise::use_frame_sampler(circuit),
-                    };
-                    p.engine = Some(if frame {
-                        Engine::FrameSampler
-                    } else {
-                        Engine::NoisyCompiledSampler
-                    });
-                    p
-                }
-                NoisyRoute::Trajectory(backend) => {
-                    backend_plan(&backend, kind, circuit, limits, RouteRule::PerShot)
-                }
-            });
-        }
-        if matches!(query, Query::StateVector | Query::Gradient { .. }) {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{kind:?}"),
-                reason: "this terminal requires a pure state without noise".into(),
-            });
-        }
-        let terminal = if matches!(query, Query::Entropy(_)) {
-            "entanglement entropy"
-        } else {
-            "the planned terminal"
-        };
-        if matches!(query, Query::Run | Query::Marginals) {
-            require_exact_mixture(kind, terminal)?;
-            reject_readout_at(circuit, model, terminal)?;
-        } else {
-            reject_readout_at(circuit, model, terminal)?;
-            let auto_pauli_obs = match query {
-                Query::Expectation(observables) => Some(observables.len()),
-                Query::Observable(observable) => Some(observable.terms().len()),
-                _ => None,
-            };
-            if let Some(num_obs) = auto_pauli_obs
-                && kind.is_auto()
-                && request.initial_state.is_none()
-                && fingerprint::should_auto_pauli_path(circuit, model, num_obs)
-            {
-                let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
-                plan.exactness = PlannedExactness::Approximate {
-                    bound_reported: false,
-                };
-                return Ok(plan);
-            }
-            require_exact_mixture(kind, terminal)?;
-        }
-        if matches!(query, Query::Entropy(_)) {
-            return Err(PrismError::BackendUnsupported {
-                backend: "density_matrix".into(),
-                operation: "Schmidt values of a mixed state".into(),
-            });
-        }
-        noise::validate_mixture_inputs(circuit, Some(model), request.initial_state)?;
-        let backend = plan_for_family(kind, Family::DensityMatrix, n, limits);
-        if let Query::ReducedDensityMatrix(qubits) = query {
-            check_diagnostic_width(
-                "density_matrix",
-                Diagnostic::ReducedDensityMatrix,
-                qubits.len(),
-                limits,
-            )?;
-        }
-        let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::ExactMixture);
-        check_diagnostic_plan_caps(&mut plan, &backend, query, n, limits);
-        if matches!(query, Query::Marginals) && plan.would_fail.is_none() {
-            plan.would_fail =
-                crate::backend::statevector_probability_len("density_matrix", n, limits).err();
-        }
-        return Ok(plan);
-    }
-    if let Some(state) = request.initial_state {
-        if matches!(query, Query::Gradient { .. }) {
-            return Err(reject_initial_state(
-                kind,
-                "the adjoint gradient",
-                "the backward pass reconstructs the zero state",
-            ));
-        }
-        if matches!(query, Query::Shots(_) | Query::Counts(_))
-            && circuit.has_terminal_measurements_only()
-            && !circuit.has_resets()
-        {
-            validate_explicit_backend(kind, &circuit.without_measurements(), limits)?;
-        } else {
-            validate_explicit_backend(kind, circuit, limits)?;
-        }
-        check_initial_state_len(state, n)?;
-        match state {
-            StartState::Amplitudes(a) => crate::backend::validate_initial_amplitudes(a)?,
-            StartState::DensityMatrix(rho) => {
-                crate::backend::validate_initial_density_matrix(rho)?;
-            }
-        }
-        let backend = initial_state_plan(kind, n, state, limits)?;
-        let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::StartState);
-        match query {
-            Query::StateVector | Query::ReducedDensityMatrix(_) | Query::Entropy(_) => {
-                require_unitary_circuit(kind, circuit, "state diagnostics require")?;
-                let (diagnostic, width) = match query {
-                    Query::StateVector => (Diagnostic::StateVector, n),
-                    Query::ReducedDensityMatrix(q) => (Diagnostic::ReducedDensityMatrix, q.len()),
-                    Query::Entropy(q) => (Diagnostic::Entropy, q.len()),
-                    _ => unreachable!(),
-                };
-                check_diagnostic_width("plan", diagnostic, width, limits)?;
-                if !plan_answers(&backend, diagnostic) {
-                    plan.would_fail = Some(PrismError::BackendUnsupported {
-                        backend: format!("{:?}", plan.backend),
-                        operation: diagnostic.terminal().into(),
-                    });
-                }
-                check_diagnostic_plan_caps(&mut plan, &backend, query, n, limits);
-            }
-            Query::Shots(_) | Query::Counts(_)
-                if circuit.has_terminal_measurements_only()
-                    && !circuit.has_resets()
-                    && plan.would_fail.is_none()
-                    && backend.resolved() == ResolvedBackend::DensityMatrix =>
-            {
-                plan.would_fail =
-                    crate::backend::statevector_probability_len("density_matrix", n, limits).err();
-            }
-            _ => {}
-        }
-        return Ok(plan);
-    }
+    let req = request.route_request(limits);
     match query {
-        Query::Run => inspect_probability(kind, circuit, limits, true, false),
-        Query::Shots(count) | Query::Counts(count) => {
-            #[cfg(feature = "distributed")]
-            if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
-                return Ok(backend_plan(
-                    &resolve_backend(kind, circuit, false, limits),
-                    kind,
-                    circuit,
+        Query::Run => project_run(decide_run(req)?, req),
+        Query::Shots(count) | Query::Counts(count) => project_shots(
+            decide_shots_request(req, count, "shot sampling")?,
+            query,
+            req,
+        ),
+        Query::Marginals => project_marginals(decide_marginals_request(req)?, req),
+        Query::Expectation(observables) => project_expectation(
+            decide_expectation_request(
+                req,
+                || std::borrow::Cow::Borrowed(observables),
+                observables.len(),
+                false,
+                "expectation values",
+            )?,
+            query,
+            req,
+        ),
+        Query::Observable(observable) => project_expectation(
+            decide_expectation_request(
+                req,
+                || std::borrow::Cow::Owned(observable_vecs(observable)),
+                observable.terms().len(),
+                true,
+                "observable expectation",
+            )?,
+            query,
+            req,
+        ),
+        Query::ExpectationSampled {
+            observables,
+            trajectories,
+        } => project_expectation_sampled(
+            decide_sampled_expectation_request(req, observables.len(), trajectories)?,
+            req,
+        ),
+        Query::StateVector | Query::ReducedDensityMatrix(_) | Query::Entropy(_) => {
+            let diagnostic = match query {
+                Query::StateVector => Diagnostic::StateVector,
+                Query::ReducedDensityMatrix(_) => Diagnostic::ReducedDensityMatrix,
+                Query::Entropy(_) => Diagnostic::Entropy,
+                _ => unreachable!(),
+            };
+            project_diagnostic(
+                decide_diagnostic_request(req, diagnostic)?,
+                query,
+                diagnostic,
+                req,
+            )
+        }
+        Query::Gradient { .. } => {
+            validate_adjoint_gradient_request(req)?;
+            Ok(backend_plan(
+                &plan_for_family(
+                    &BackendKind::Statevector,
+                    Family::Statevector,
+                    req.circuit.num_qubits,
                     limits,
-                    RouteRule::ExplicitBackend,
-                ));
+                ),
+                req.kind,
+                req.circuit,
+                limits,
+                if req.kind.is_auto() {
+                    RouteRule::Default
+                } else {
+                    RouteRule::ExplicitBackend
+                },
+            ))
+        }
+        Query::GradientShift {
+            hamiltonian,
+            parameters,
+        } => inspect_shift(request, hamiltonian.terms(), parameters, limits),
+    }
+}
+
+fn mpo_noisy_plan(max_bond_dim: usize, query: Query<'_>, req: RouteRequest<'_>) -> Plan {
+    let backend = BackendPlan::Mpo { max_bond_dim };
+    let mut p = backend_plan(
+        &backend,
+        req.kind,
+        req.circuit,
+        req.limits,
+        RouteRule::ExplicitBackend,
+    );
+    if !req.circuit.has_terminal_measurements_under_reset_channel() {
+        p.would_fail = Some(PrismError::IncompatibleBackend {
+            backend: "Mpo".into(),
+            reason: "MPO mixed-state evolution holds every branch at once; move \
+                     measurements to the end of the circuit without classical conditionals"
+                .into(),
+        });
+    } else if let Err(err) = dispatch::validate_mpo_circuit(req.circuit) {
+        p.would_fail = Some(err);
+    } else if let Query::ReducedDensityMatrix(qubits) = query {
+        p.would_fail = check_diagnostic_width(
+            "mpo",
+            Diagnostic::ReducedDensityMatrix,
+            qubits.len(),
+            req.limits,
+        )
+        .err();
+    } else if matches!(query, Query::Run) {
+        p.would_fail =
+            crate::backend::dense_probability_len("mpo", req.circuit.num_qubits, req.limits).err();
+    }
+    p
+}
+
+fn project_run(decision: RunDecision, req: RouteRequest<'_>) -> Result<Plan> {
+    let n = req.circuit.num_qubits;
+    match decision {
+        RunDecision::NoisyMpo { max_bond_dim } => Ok(mpo_noisy_plan(max_bond_dim, Query::Run, req)),
+        RunDecision::ExactMixture => Ok(backend_plan(
+            &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::ExactMixture,
+        )),
+        RunDecision::InitialState(backend) => Ok(backend_plan(
+            &backend,
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::StartState,
+        )),
+        RunDecision::Standard => {
+            inspect_probability(req.kind, req.circuit, req.limits, true, false)
+        }
+    }
+}
+
+fn project_noisy_route(route: NoisyRoute, req: RouteRequest<'_>) -> Plan {
+    let n = req.circuit.num_qubits;
+    match route {
+        NoisyRoute::Mixture => {
+            let mut p = backend_plan(
+                &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
+                req.kind,
+                req.circuit,
+                req.limits,
+                RouteRule::ExactMixture,
+            );
+            if p.would_fail.is_none() {
+                p.would_fail =
+                    crate::backend::statevector_probability_len("density_matrix", n, req.limits)
+                        .err();
             }
-            let folded = circuit.fold_static_guards();
-            let circuit = folded.as_ref();
-            match decide_shots(kind, circuit, count, limits)? {
+            p
+        }
+        NoisyRoute::Compiled(deferred) => {
+            let mut p = Plan::new(
+                ResolvedBackend::CompiledStabilizer,
+                RouteRule::CompiledCliffordSampler,
+            );
+            let frame = match deferred.as_deref() {
+                Some(deferred) => {
+                    deferred.guarded.is_empty() && noise::use_frame_sampler(&deferred.circuit)
+                }
+                None => noise::use_frame_sampler(req.circuit),
+            };
+            p.engine = Some(if frame {
+                Engine::FrameSampler
+            } else {
+                Engine::NoisyCompiledSampler
+            });
+            p
+        }
+        NoisyRoute::Trajectory(backend) => backend_plan(
+            &backend,
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::PerShot,
+        ),
+    }
+}
+
+fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>) -> Result<Plan> {
+    let n = req.circuit.num_qubits;
+    match decision {
+        ShotDecision::NoisyMpo { max_bond_dim } => Ok(mpo_noisy_plan(max_bond_dim, query, req)),
+        #[cfg(feature = "distributed")]
+        ShotDecision::NoisyDistributed => {
+            let model = req.noise_model.expect("NoisyDistributed requires noise");
+            let route = decide_noisy(req.kind, req.circuit, model, req.limits)?;
+            Ok(project_noisy_route(route, req))
+        }
+        ShotDecision::Noisy(route) => Ok(project_noisy_route(route, req)),
+        ShotDecision::InitialState(backend) => {
+            let mut p = backend_plan(
+                &backend,
+                req.kind,
+                req.circuit,
+                req.limits,
+                RouteRule::StartState,
+            );
+            if req.circuit.has_terminal_measurements_only()
+                && !req.circuit.has_resets()
+                && p.would_fail.is_none()
+                && backend.resolved() == ResolvedBackend::DensityMatrix
+            {
+                p.would_fail =
+                    crate::backend::statevector_probability_len("density_matrix", n, req.limits)
+                        .err();
+            }
+            Ok(p)
+        }
+        #[cfg(feature = "distributed")]
+        ShotDecision::Distributed(backend) => Ok(backend_plan(
+            &backend,
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::ExplicitBackend,
+        )),
+        ShotDecision::Standard { folded, route, .. } => {
+            let circuit = folded.as_ref().unwrap_or(req.circuit);
+            match route {
                 ShotRoute::Compiled(_) => {
                     let mut p = Plan::new(
                         ResolvedBackend::CompiledStabilizer,
@@ -800,7 +699,7 @@ pub(super) fn inspect<S>(
                     } else {
                         p.units_per_shot = stabilizer_rank::register_units_per_shot(circuit);
                         if p.units_per_shot.is_none()
-                            && stabilizer_rank::would_use_fastnorm(circuit, limits)
+                            && stabilizer_rank::would_use_fastnorm(circuit, req.limits)
                         {
                             p.exactness = PlannedExactness::Approximate {
                                 bound_reported: false,
@@ -810,27 +709,32 @@ pub(super) fn inspect<S>(
                     Ok(p)
                 }
                 ShotRoute::TerminalStatevector(_) => Ok(backend_plan(
-                    &plan_for_family(kind, Family::Statevector, n, limits),
-                    kind,
+                    &plan_for_family(req.kind, Family::Statevector, n, req.limits),
+                    req.kind,
                     circuit,
-                    limits,
+                    req.limits,
                     RouteRule::TerminalStatevector,
                 )),
                 ShotRoute::Native(backend, _) => Ok(backend_plan(
                     &backend,
-                    kind,
+                    req.kind,
                     circuit,
-                    limits,
+                    req.limits,
                     RouteRule::NativeSampling,
                 )),
                 ShotRoute::TerminalProbabilities(terminal) => {
-                    let mut p = inspect_probability(kind, &terminal.circuit, limits, true, false)?;
+                    let mut p =
+                        inspect_probability(req.kind, &terminal.circuit, req.limits, true, false)?;
                     if p.would_fail.is_none() {
-                        p.would_fail =
-                            check_probability_width(&p, terminal.circuit.num_qubits, limits, false)
-                                .err();
+                        p.would_fail = check_probability_width(
+                            &p,
+                            terminal.circuit.num_qubits,
+                            req.limits,
+                            false,
+                        )
+                        .err();
                     }
-                    let fallback = inspect_per_shot_plan(kind, circuit, limits)?;
+                    let fallback = inspect_per_shot_plan(req.kind, circuit, req.limits)?;
                     p.fallbacks.push(PlanFallback {
                         backend: fallback.backend,
                         rule: RouteRule::PerShot,
@@ -840,199 +744,233 @@ pub(super) fn inspect<S>(
                     });
                     Ok(p)
                 }
-                ShotRoute::PerShot => inspect_per_shot_plan(kind, circuit, limits),
+                ShotRoute::PerShot => inspect_per_shot_plan(req.kind, circuit, req.limits),
             }
-        }
-        Query::Marginals => inspect_marginal(
-            decide_marginals(kind, circuit, limits)?,
-            kind,
-            circuit,
-            limits,
-        ),
-        Query::Expectation(observables) => inspect_expectation(
-            decide_expectations(kind, circuit, observables, limits)?,
-            kind,
-            circuit,
-            limits,
-        ),
-        Query::Observable(observable) => {
-            if grouped_statevector(kind, circuit, limits) {
-                require_unitary_expectation_circuit(kind, circuit)?;
-                Ok(backend_plan(
-                    &plan_for_family(kind, Family::Statevector, n, limits),
-                    kind,
-                    circuit,
-                    limits,
-                    if kind.is_auto() {
-                        RouteRule::Default
-                    } else {
-                        RouteRule::ExplicitBackend
-                    },
-                ))
-            } else {
-                inspect_expectation(
-                    decide_expectations(kind, circuit, &observable_vecs(observable), limits)?,
-                    kind,
-                    circuit,
-                    limits,
-                )
-            }
-        }
-        Query::StateVector | Query::ReducedDensityMatrix(_) | Query::Entropy(_) => {
-            require_unitary_circuit(kind, circuit, "state diagnostics require")?;
-            let diagnostic = match query {
-                Query::StateVector => Diagnostic::StateVector,
-                Query::ReducedDensityMatrix(_) => Diagnostic::ReducedDensityMatrix,
-                _ => Diagnostic::Entropy,
-            };
-            let (backend, rule) = decide_diagnostic(kind, circuit, None, diagnostic, limits)?;
-            let mut p = backend_plan(&backend, kind, circuit, limits, rule);
-            if !plan_answers(&backend, diagnostic) {
-                p.would_fail = Some(PrismError::BackendUnsupported {
-                    backend: format!("{:?}", p.backend),
-                    operation: diagnostic.terminal().into(),
-                });
-            }
-            check_diagnostic_plan_caps(&mut p, &backend, query, n, limits);
-            Ok(p)
-        }
-        Query::Gradient { .. } => {
-            require_unitary_circuit(kind, circuit, "adjoint gradients require")?;
-            if !(kind.is_auto() || matches!(kind, BackendKind::Statevector)) {
-                return Err(PrismError::IncompatibleBackend { backend: format!("{kind:?}"), reason: "adjoint gradients run on the statevector backend; select Auto or Statevector".into() });
-            }
-            if circuit.instructions.iter().any(|inst| {
-                matches!(
-                    inst,
-                    Instruction::Gate {
-                        gate: crate::gates::Gate::QftBlock { .. },
-                        ..
-                    }
-                )
-            }) {
-                return Err(PrismError::IncompatibleBackend { backend: "Statevector".into(), reason: "adjoint gradients do not support QftBlock; expand it to primitive gates first".into() });
-            }
-            Ok(backend_plan(
-                &plan_for_family(&BackendKind::Statevector, Family::Statevector, n, limits),
-                kind,
-                circuit,
-                limits,
-                if kind.is_auto() {
-                    RouteRule::Default
-                } else {
-                    RouteRule::ExplicitBackend
-                },
-            ))
-        }
-        Query::GradientShift { .. } | Query::ExpectationSampled { .. } => {
-            unreachable!("handled above")
         }
     }
 }
 
-fn inspect_expectation_sampled<S>(
-    request: &Simulate<'_, S>,
-    observables: &[Vec<PauliTerm>],
-    trajectories: usize,
-    limits: &ResolvedLimits,
+fn project_marginals(decision: MarginalDecision, req: RouteRequest<'_>) -> Result<Plan> {
+    let n = req.circuit.num_qubits;
+    match decision {
+        MarginalDecision::NoisyMpo { max_bond_dim } => {
+            Ok(mpo_noisy_plan(max_bond_dim, Query::Marginals, req))
+        }
+        MarginalDecision::ExactMixture => {
+            let mut p = backend_plan(
+                &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
+                req.kind,
+                req.circuit,
+                req.limits,
+                RouteRule::ExactMixture,
+            );
+            if p.would_fail.is_none() {
+                p.would_fail =
+                    crate::backend::statevector_probability_len("density_matrix", n, req.limits)
+                        .err();
+            }
+            Ok(p)
+        }
+        MarginalDecision::InitialState(backend) => Ok(backend_plan(
+            &backend,
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::StartState,
+        )),
+        MarginalDecision::Standard(route) => {
+            inspect_marginal(route, req.kind, req.circuit, req.limits)
+        }
+    }
+}
+
+fn project_expectation(
+    decision: ExpectationDecision,
+    query: Query<'_>,
+    req: RouteRequest<'_>,
 ) -> Result<Plan> {
-    let kind = &request.kind;
-    let circuit = request.circuit;
-    if kind.is_density_matrix() {
-        return Err(PrismError::IncompatibleBackend {
-            backend: format!("{kind:?}"),
-            reason: "density matrix evaluates the exact mixture directly; use \
-                     expectation_values_reported() instead of expectation_values_sampled()"
-                .into(),
-        });
-    }
-    if circuit.instructions.iter().any(|inst| {
-        matches!(
-            inst,
-            Instruction::Measure { .. } | Instruction::Conditional { .. } | Instruction::Region(_)
-        )
-    }) {
-        return Err(PrismError::IncompatibleBackend {
-            backend: format!("{kind:?}"),
-            reason: "sampled expectation values require a circuit without measurements or \
-                     conditionals"
-                .into(),
-        });
-    }
-    let initial_amps = match request.initial_state {
-        None => None,
-        Some(start @ StartState::Amplitudes(amps)) => {
-            check_initial_state_len(start, circuit.num_qubits)?;
-            crate::backend::validate_initial_amplitudes(amps)?;
-            Some(amps)
+    let n = req.circuit.num_qubits;
+    match decision {
+        ExpectationDecision::PauliPath { epsilon, max_terms } => {
+            let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::ExplicitBackend);
+            if (SpdTruncation::Threshold { epsilon, max_terms }).can_discard() {
+                plan.exactness = PlannedExactness::Approximate {
+                    bound_reported: false,
+                };
+            }
+            if let Err(err) = unified_pauli::validate_pauli_circuit(req.circuit, "PauliPath", true)
+            {
+                plan.would_fail = Some(err);
+            } else if let Some(model) = req.noise_model
+                && let Err(err) = unified_pauli::validate_pauli_path_noise(model, "PauliPath")
+            {
+                plan.would_fail = Some(err);
+            }
+            Ok(plan)
         }
-        Some(StartState::DensityMatrix(_)) => {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{kind:?}"),
-                reason: "sampled expectation values evolve pure-state trajectories and \
-                         cannot start from a density matrix"
-                    .into(),
-            });
+        ExpectationDecision::NoisyMpo { max_bond_dim } => {
+            Ok(mpo_noisy_plan(max_bond_dim, query, req))
         }
-    };
-    let empty_noise;
-    let noise_model = match request.noise_model {
-        Some(model) => {
-            reject_readout_at(circuit, model, "sampled expectation values")?;
-            if model.has_leakage() {
-                return Err(PrismError::IncompatibleBackend {
-                    backend: format!("{kind:?}"),
-                    reason: "sampled expectation values do not support leakage channels; \
-                             a Pauli observable is only defined on the computational subspace"
-                        .into(),
+        ExpectationDecision::ResetChannelMixture => {
+            let rule = if req.noise_model.is_some() {
+                RouteRule::ExactMixture
+            } else if req.initial_state.is_some() {
+                RouteRule::StartState
+            } else {
+                RouteRule::ExplicitBackend
+            };
+            Ok(backend_plan(
+                &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
+                req.kind,
+                req.circuit,
+                req.limits,
+                rule,
+            ))
+        }
+        ExpectationDecision::AutoNoisyPauliPath => {
+            let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
+            plan.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
+            };
+            Ok(plan)
+        }
+        ExpectationDecision::ExactMixture => Ok(backend_plan(
+            &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::ExactMixture,
+        )),
+        ExpectationDecision::InitialState(backend) => Ok(backend_plan(
+            &backend,
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::StartState,
+        )),
+        ExpectationDecision::GroupedStatevector => Ok(backend_plan(
+            &plan_for_family(req.kind, Family::Statevector, n, req.limits),
+            req.kind,
+            req.circuit,
+            req.limits,
+            if req.kind.is_auto() {
+                RouteRule::Default
+            } else {
+                RouteRule::ExplicitBackend
+            },
+        )),
+        ExpectationDecision::Standard(route) => {
+            inspect_expectation(route, req.kind, req.circuit, req.limits)
+        }
+    }
+}
+
+fn project_expectation_sampled(
+    decision: SampledExpectationDecision<'_>,
+    req: RouteRequest<'_>,
+) -> Result<Plan> {
+    match decision {
+        SampledExpectationDecision::AutoPauliPath {
+            noise_model,
+            trajectories,
+        } => {
+            let mut pauli_plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
+            pauli_plan.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
+            };
+            if let Ok(backend) =
+                decide_noisy_program(req.kind, req.circuit, noise_model, req.limits)
+            {
+                let fallback = backend_plan(
+                    &backend,
+                    req.kind,
+                    req.circuit,
+                    req.limits,
+                    RouteRule::PerShot,
+                );
+                pauli_plan.fallbacks.push(PlanFallback {
+                    backend: fallback.backend,
+                    rule: RouteRule::PerShot,
+                    exactness: PlannedExactness::Estimated {
+                        samples: trajectories,
+                    },
+                    placement: fallback.placement,
+                    would_fail: fallback.would_fail,
                 });
             }
-            model
+            Ok(pauli_plan)
         }
-        None => {
-            empty_noise = NoiseModel::noiseless_for(circuit);
-            &empty_noise
+        SampledExpectationDecision::Trajectory {
+            plan: backend,
+            trajectories,
+            ..
+        } => {
+            let mut plan = backend_plan(
+                &backend,
+                req.kind,
+                req.circuit,
+                req.limits,
+                RouteRule::PerShot,
+            );
+            plan.exactness = PlannedExactness::Estimated {
+                samples: trajectories,
+            };
+            Ok(plan)
         }
-    };
-    let build_trajectory = || -> Result<Plan> {
-        let backend = match initial_amps {
-            Some(amps) => decide_noisy_initial_state(
-                kind,
-                circuit,
-                noise_model,
-                StartState::Amplitudes(amps),
-                limits,
-            )?,
-            None => decide_noisy_program(kind, circuit, noise_model, limits)?,
-        };
-        let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::PerShot);
-        plan.exactness = PlannedExactness::Estimated {
-            samples: trajectories,
-        };
-        Ok(plan)
-    };
-    if kind.is_auto()
-        && initial_amps.is_none()
-        && !circuit.has_resets()
-        && let Some(model) = request.noise_model
-        && fingerprint::should_auto_pauli_path(circuit, model, observables.len())
-    {
-        let mut pauli_plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
-        pauli_plan.exactness = PlannedExactness::Approximate {
-            bound_reported: false,
-        };
-        if let Ok(fallback) = build_trajectory() {
-            pauli_plan.fallbacks.push(PlanFallback {
-                backend: fallback.backend,
-                rule: RouteRule::PerShot,
-                exactness: fallback.exactness,
-                placement: fallback.placement,
-                would_fail: fallback.would_fail,
-            });
-        }
-        return Ok(pauli_plan);
     }
-    build_trajectory()
+}
+
+fn project_diagnostic(
+    decision: DiagnosticDecision,
+    query: Query<'_>,
+    diagnostic: Diagnostic,
+    req: RouteRequest<'_>,
+) -> Result<Plan> {
+    let n = req.circuit.num_qubits;
+    match decision {
+        DiagnosticDecision::NoisyMpo { max_bond_dim } => {
+            Ok(mpo_noisy_plan(max_bond_dim, query, req))
+        }
+        DiagnosticDecision::ExactMixture => {
+            let backend = plan_for_family(req.kind, Family::DensityMatrix, n, req.limits);
+            if let Query::ReducedDensityMatrix(qubits) = query {
+                check_diagnostic_width(
+                    "density_matrix",
+                    Diagnostic::ReducedDensityMatrix,
+                    qubits.len(),
+                    req.limits,
+                )?;
+            }
+            let mut plan = backend_plan(
+                &backend,
+                req.kind,
+                req.circuit,
+                req.limits,
+                RouteRule::ExactMixture,
+            );
+            check_diagnostic_plan_caps(&mut plan, &backend, query, n, req.limits);
+            Ok(plan)
+        }
+        DiagnosticDecision::Backend(backend, rule) => {
+            if req.initial_state.is_some() {
+                let width = match query {
+                    Query::StateVector => n,
+                    Query::ReducedDensityMatrix(q) | Query::Entropy(q) => q.len(),
+                    _ => unreachable!(),
+                };
+                check_diagnostic_width("plan", diagnostic, width, req.limits)?;
+            }
+            let mut plan = backend_plan(&backend, req.kind, req.circuit, req.limits, rule);
+            if !plan_answers(&backend, diagnostic) {
+                plan.would_fail = Some(PrismError::BackendUnsupported {
+                    backend: format!("{:?}", plan.backend),
+                    operation: diagnostic.terminal().into(),
+                });
+            }
+            check_diagnostic_plan_caps(&mut plan, &backend, query, n, req.limits);
+            Ok(plan)
+        }
+    }
 }
 
 fn check_diagnostic_plan_caps(
@@ -1303,45 +1241,7 @@ fn backend_plan(
     if backend.is_gpu() {
         p.placement = Placement::Device;
     }
-    match backend {
-        BackendPlan::Mps {
-            max_bond_dim,
-            exact,
-        } if !exact && !circuit.is_sparse_friendly() => {
-            let exact_auto = kind.is_auto()
-                && circuit.num_qubits <= limits.statevector_qubits.value
-                && dispatch::exact_mps_bond_bound(circuit, *max_bond_dim)
-                    .is_some_and(|b| b <= *max_bond_dim);
-            if !exact_auto {
-                p.exactness = PlannedExactness::Approximate {
-                    bound_reported: true,
-                };
-            }
-        }
-        BackendPlan::Mpo { .. } if !circuit.is_sparse_friendly() => {
-            p.exactness = PlannedExactness::Approximate {
-                bound_reported: false,
-            }
-        }
-        BackendPlan::Camps { .. }
-            if !(circuit.is_clifford_only() || circuit.is_sparse_friendly()) =>
-        {
-            p.exactness = PlannedExactness::Approximate {
-                bound_reported: true,
-            }
-        }
-        BackendPlan::TensorNetwork { tolerance: Some(_) } => {
-            p.exactness = PlannedExactness::Approximate {
-                bound_reported: true,
-            }
-        }
-        BackendPlan::TensorNetworkBp { .. } if !circuit.is_sparse_friendly() => {
-            p.exactness = PlannedExactness::Approximate {
-                bound_reported: false,
-            }
-        }
-        _ => {}
-    }
+    p.exactness = backend_planned_exactness(backend, kind, circuit, limits);
     use crate::limits::LimitKnob;
     let allocation = match backend {
         BackendPlan::Statevector { .. } if !backend.is_gpu() => {
@@ -1548,59 +1448,6 @@ fn inspect_marginal(
     }
 }
 
-pub(super) fn require_exact_expectation(
-    route: &ExpectationRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> Result<()> {
-    let approximate = match route {
-        ExpectationRoute::Stochastic(_) => true,
-        ExpectationRoute::Deterministic(t) => t.can_discard(),
-        ExpectationRoute::Native(b) => {
-            backend_plan(b, kind, circuit, limits, RouteRule::Default).exactness
-                != PlannedExactness::Exact
-        }
-        _ => false,
-    };
-    let backend = match route {
-        ExpectationRoute::Stochastic(_) => "StochasticPauli".into(),
-        ExpectationRoute::Deterministic(_) => "DeterministicPauli".into(),
-        ExpectationRoute::Native(b) => approximation_name(kind, b.resolved()),
-        _ => String::new(),
-    };
-    reject_predicted_route(approximate.then_some(backend.as_str()))
-}
-
-pub(super) fn require_exact_marginal(
-    route: &MarginalRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> Result<()> {
-    let approximate = match route {
-        MarginalRoute::Stochastic(_) => true,
-        MarginalRoute::Deterministic(t) => t.can_discard(),
-        MarginalRoute::Native(b) => {
-            backend_plan(b, kind, circuit, limits, RouteRule::Default).exactness
-                != PlannedExactness::Exact
-        }
-        MarginalRoute::Probabilities => approximate_route_name(kind, circuit, limits).is_some(),
-
-        _ => false,
-    };
-    let backend = match route {
-        MarginalRoute::Stochastic(_) => "StochasticPauli".into(),
-        MarginalRoute::Deterministic(_) => "DeterministicPauli".into(),
-        MarginalRoute::Native(b) => approximation_name(kind, b.resolved()),
-        MarginalRoute::Probabilities => approximate_route_name(kind, circuit, limits)
-            .unwrap_or_default()
-            .into(),
-        _ => String::new(),
-    };
-    reject_predicted_route(approximate.then_some(backend.as_str()))
-}
-
 fn inspect_shift<S>(
     request: &Simulate<'_, S>,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
@@ -1695,16 +1542,6 @@ fn inspect_shift<S>(
         }
     }
     Ok(plan)
-}
-
-pub(super) fn approximation_name(kind: &BackendKind, backend: ResolvedBackend) -> String {
-    if backend == ResolvedBackend::TensorNetwork
-        && matches!(kind, BackendKind::TensorNetworkBounded { .. })
-    {
-        "TensorNetworkBounded".into()
-    } else {
-        format!("{backend:?}")
-    }
 }
 
 #[cfg(test)]

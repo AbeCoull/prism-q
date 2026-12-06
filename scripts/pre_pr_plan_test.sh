@@ -86,7 +86,7 @@ check docs-page docs/x.md \
     "fmt=skip clippy=skip nextest=skip check-gpu-dist=skip check-bench-internal=skip sh-syntax=skip owed-gpu=-"
 check script scripts/x.sh \
     "sh-syntax=run clippy=skip check-gpu-dist=skip test:x=-"
-check bench-internal-source src/sim/clifford_register.rs \
+check bench-internal-source src/engines/clifford_register/mod.rs \
     "check-bench-internal=run check-gpu-dist=skip owed-gpu=-"
 check bench-internal-target tools/sweep_census.rs \
     "clippy-tools=run check-bench-internal=run check-gpu-dist=skip"

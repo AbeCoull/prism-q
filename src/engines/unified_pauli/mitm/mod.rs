@@ -19,10 +19,10 @@ use crate::backend::Backend;
 use crate::backend::mps::MitmContractKernel;
 use crate::backend::mps::{MpsBackend, PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::compiled::{PauliVec, get_bit};
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
-use crate::sim::compiled::{PauliVec, get_bit};
-use crate::sim::observable::{PauliObservable, validate_observable};
+use crate::observable::{PauliObservable, validate_observable};
 
 /// Splitting strategy between forward MPS evolution and backward SPD propagation.
 #[non_exhaustive]

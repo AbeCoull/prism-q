@@ -27,8 +27,9 @@ const LAYERS: &[(&str, usize)] = &[
     ("distributed", 5),
     ("gpu", 5),
     ("backend", 6),
-    ("sim", 7),
-    ("qec", 8),
+    ("engines", 7),
+    ("sim", 8),
+    ("qec", 9),
 ];
 
 /// Pinned upward edges retained for public path compatibility: `(rel_path, target_module)`.

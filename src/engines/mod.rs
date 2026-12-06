@@ -1,0 +1,16 @@
+//! Standalone simulation engines and solvers decoupled from request routing.
+//!
+//! Each module here implements a self-contained representation or solver on top
+//! of `gates`, `circuit`, `gpu`, and `backend`. Public paths remain re-exported
+//! through `crate::sim` and the crate root.
+
+pub(crate) mod clifford_register;
+pub mod compiled;
+pub mod cubic_phase;
+pub(crate) mod fastnorm;
+pub mod homological;
+pub mod orbit;
+pub(crate) mod pauli_folding;
+pub(crate) mod shots;
+pub mod surrogate;
+pub mod unified_pauli;

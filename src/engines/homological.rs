@@ -1,10 +1,10 @@
 //! Error chain complex of a noisy Clifford circuit and the exact analytic noisy
 //! marginals read off it.
 
+use crate::circuit::noise::NoiseModel;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::compiled::{batch_propagate_backward, compile_measurements};
 use crate::error::Result;
-use crate::sim::compiled::batch_propagate_backward;
-use crate::sim::noise::NoiseModel;
 
 /// Dense binary matrix over GF(2) stored as packed u64 words per row.
 /// Row-major: row i is stored in words[i * row_words .. (i+1) * row_words].
@@ -506,7 +506,7 @@ pub fn noisy_marginals_analytical(
     seed: u64,
 ) -> Result<Vec<f64>> {
     let ecc = ErrorChainComplex::build(circuit, noise, seed)?;
-    let compiled = crate::sim::compiled::compile_measurements(circuit, seed)?;
+    let compiled = compile_measurements(circuit, seed)?;
     let noiseless = compiled.marginal_probabilities();
     let noisy = ecc.noisy_marginals(&noiseless);
 

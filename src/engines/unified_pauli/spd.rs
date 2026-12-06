@@ -15,10 +15,10 @@ use super::{
     zz_rotation_angle,
 };
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
+use crate::engines::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::hash::{FxBuildHasher, FxHashMap};
-use crate::sim::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
 
 /// Result of running SPD on a joint Pauli observable.
 #[derive(Debug, Clone)]
@@ -841,7 +841,7 @@ pub(super) fn pauli_rotation_words(
 /// register, where `X`, `Y` and `Z` letters are Hermitian: `P` is the string `(x, z)` and `U`
 /// the product of `exp(-i θ i^phase4 R)` over `rotations` given as `(R.x, R.z, phase4, θ)`,
 /// the first applied first.
-pub(in crate::sim) fn propagate_register_rotations(
+pub(crate) fn propagate_register_rotations(
     x: u64,
     z: u64,
     rotations: impl DoubleEndedIterator<Item = (u64, u64, u8, f64)>,
@@ -868,7 +868,12 @@ pub(in crate::sim) fn propagate_register_rotations(
             |source, c| {
                 let quarter = 1
                     + u32::from(phase4)
-                    + crate::sim::clifford_register::letter_phase(rx, rz, source.x[0], source.z[0]);
+                    + crate::engines::clifford_register::letter_phase(
+                        rx,
+                        rz,
+                        source.x[0],
+                        source.z[0],
+                    );
                 c * sin * I_POW[(quarter & 3) as usize]
             },
         );

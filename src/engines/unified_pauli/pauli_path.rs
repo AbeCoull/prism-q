@@ -11,13 +11,13 @@ use super::spd::{
 };
 use super::{PauliTerm, SPD_MAX_TERMS_CEILING, is_spd_native, spd_term_ceiling_error};
 use crate::circuit::clifford_t::lower_to_pauli_forms;
-use crate::circuit::{Circuit, Instruction, SmallVec};
-use crate::error::{PrismError, Result};
-use crate::gates::Gate;
-use crate::sim::compiled::{PauliVec, flip_bit, get_bit};
-use crate::sim::noise::{
+use crate::circuit::noise::{
     AnalyticalPauliChannel, NoiseChannel, NoiseModel, analytical_pauli_channel,
 };
+use crate::circuit::{Circuit, Instruction, SmallVec};
+use crate::engines::compiled::{PauliVec, flip_bit, get_bit};
+use crate::error::{PrismError, Result};
+use crate::gates::Gate;
 
 const PTM_EPS_SQ: f64 = 1e-30;
 

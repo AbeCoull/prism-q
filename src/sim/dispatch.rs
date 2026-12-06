@@ -264,7 +264,7 @@ pub(super) fn statevector_work(instructions: usize, width: usize) -> usize {
 /// statevector: the dense run's [`statevector_work`], priced at
 /// [`AUTO_SPD_AMPLITUDES_PER_TERM`] each.
 #[inline]
-pub(super) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
+pub(crate) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
     statevector_work(circuit.instructions.len(), circuit.num_qubits) / AUTO_SPD_AMPLITUDES_PER_TERM
 }
 

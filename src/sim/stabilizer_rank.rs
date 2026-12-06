@@ -1314,7 +1314,7 @@ pub(super) fn deferred_register_circuit(circuit: &Circuit) -> Option<Circuit> {
 /// Register amplitude updates [`run_stabilizer_rank_shots`] spends on the tables it draws
 /// terminal shots of `circuit` from, planned on the tableau alone. `None` when the split
 /// declines or the circuit does not lower to Clifford+T.
-pub(super) fn terminal_split_work(circuit: &Circuit) -> Option<f64> {
+pub(crate) fn terminal_split_work(circuit: &Circuit) -> Option<f64> {
     split_work(&*lower_clifford_t_circuit(circuit).ok()?)
 }
 

@@ -1,10 +1,10 @@
 //! Rewrite of a dynamic circuit's resets, reused measurements and classically guarded
 //! Paulis into an equivalent circuit with terminal measurements, for compiled sampling.
 
+use crate::circuit::noise::{NoiseEvent, NoiseModel};
 use crate::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::noise::{NoiseEvent, NoiseModel};
 
 use super::incompatible;
 

@@ -10,11 +10,11 @@ use super::parts::{ProductGauge, compress};
 use super::{
     MeasuredRows, RegisterPauli, bit, diagonalize, find, fold_table, groups, join, measured_rows,
 };
+use crate::backend::sampling::{draws_split_across_workers, sample_in_shot_blocks};
 use crate::backend::simd::walsh_hadamard;
 use crate::circuit::Circuit;
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
-use crate::sim::shots::{draws_split_across_workers, sample_in_shot_blocks};
 
 /// Admission limits of the split register. Each one decides which circuits the register
 /// takes and how their shots are drawn, so changing one moves seeded shots.
@@ -309,7 +309,7 @@ struct Part {
 
 /// The register of a terminal Clifford+T circuit split into parts and tiered, from the
 /// tableau alone.
-pub(in crate::sim) struct SplitPlan {
+pub(crate) struct SplitPlan {
     gauge: ProductGauge,
     measures: Vec<(usize, usize)>,
     num_classical_bits: usize,
@@ -325,7 +325,7 @@ impl SplitPlan {
     /// The plan of the lowered `circuit`, or `None` when the split declines it: past
     /// 64 register qubits, a unit wider than 24, a part neither held whole nor cut, or
     /// more than `2^25` amplitudes in all.
-    pub(in crate::sim) fn new(circuit: &Circuit) -> Result<Option<Self>> {
+    pub(crate) fn new(circuit: &Circuit) -> Result<Option<Self>> {
         Self::with_limits(circuit, SPLIT_LIMITS)
     }
 
@@ -425,7 +425,7 @@ impl SplitPlan {
     /// Register amplitude updates to build every table: the cheaper readout of each whole
     /// part, and for each side of a cut one pass for the anchors, one per excess rotation
     /// and about `3 (k + 1)` to diagonalize its rows, plus the pass that phases it.
-    pub(in crate::sim) fn work(&self) -> f64 {
+    pub(crate) fn work(&self) -> f64 {
         let pass = |width: usize| 2f64.powi(width as i32);
         self.parts
             .iter()
@@ -465,7 +465,7 @@ impl SplitPlan {
     }
 
     /// Amplitude units each shot pays past its table draws: `(E + 3) 2^E` per cut.
-    pub(in crate::sim) fn units_per_shot(&self) -> u64 {
+    pub(crate) fn units_per_shot(&self) -> u64 {
         self.parts
             .iter()
             .filter_map(|part| part.cut)
@@ -474,7 +474,7 @@ impl SplitPlan {
     }
 
     /// Build every table and the classical key of every drawn bit.
-    pub(in crate::sim) fn sampler(self) -> SplitSampler {
+    pub(crate) fn sampler(self) -> SplitSampler {
         let words = self.num_classical_bits.div_ceil(64).max(1);
         let mut writer = vec![usize::MAX; self.num_classical_bits];
         for &(q, cb) in &self.measures {
@@ -1366,7 +1366,7 @@ impl CutDraw {
 /// one per 64 uniform rows, then one per table and three per cut in order of lowest
 /// register bit. Shot `s` takes its words from stream `s / 256 + 2` of the ChaCha8
 /// generator seeded with the run seed, after those of the earlier shots in its block.
-pub(in crate::sim) struct SplitSampler {
+pub(crate) struct SplitSampler {
     /// Keys of the uniform rows, 64 to a coin word.
     coin_keys: Vec<KeyTable>,
     draws: Vec<Draw>,
@@ -1378,7 +1378,7 @@ pub(in crate::sim) struct SplitSampler {
 
 impl SplitSampler {
     /// Compile `circuit`, lowered to Clifford+T, or return `None` when the split declines.
-    pub(in crate::sim) fn compile(circuit: &Circuit) -> Result<Option<Self>> {
+    pub(crate) fn compile(circuit: &Circuit) -> Result<Option<Self>> {
         Ok(SplitPlan::new(circuit)?.map(SplitPlan::sampler))
     }
 
@@ -1394,7 +1394,7 @@ impl SplitSampler {
                 .sum::<usize>()
     }
 
-    pub(in crate::sim) fn sample(&self, num_shots: usize, seed: u64) -> Vec<Vec<bool>> {
+    pub(crate) fn sample(&self, num_shots: usize, seed: u64) -> Vec<Vec<bool>> {
         let mut shots = vec![Vec::new(); num_shots];
         let parallel = draws_split_across_workers(num_shots, self.words_per_shot().max(1));
         sample_in_shot_blocks(&mut shots, 1, seed, parallel, |rng, block| {
@@ -1441,7 +1441,7 @@ impl SplitSampler {
 #[cfg(test)]
 impl SplitSampler {
     /// The exact distribution the draws induce, indexed with classical bit `i` at bit `i`.
-    pub(in crate::sim) fn distribution(&self) -> Vec<f64> {
+    pub(crate) fn distribution(&self) -> Vec<f64> {
         let bits = self.num_classical_bits;
         assert!(bits <= 20, "dense over 2^{bits} outcomes");
         let size = 1usize << bits;
@@ -1527,5 +1527,5 @@ fn walsh(v: &mut [f64]) {
 }
 
 #[cfg(test)]
-#[path = "clifford_split_tests.rs"]
+#[path = "split_tests.rs"]
 mod tests;

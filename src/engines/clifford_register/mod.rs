@@ -9,24 +9,24 @@ use crate::backend::simd::norm_sqr_to_slice;
 use crate::circuit::Circuit;
 #[cfg(feature = "bench-internal")]
 use crate::circuit::Instruction;
+use crate::engines::pauli_folding::{FoldedCliffordFrame, PauliGadget};
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::pauli_folding::{FoldedCliffordFrame, PauliGadget};
 
 /// Widest register [`TerminalSampler::compile_every_qubit`] builds. Up to this width the
 /// split register holds every part whole.
 #[cfg(not(prism_lowered_thresholds))]
-pub(super) const MAX_REGISTER_QUBITS: usize = 20;
+pub(crate) const MAX_REGISTER_QUBITS: usize = 20;
 #[cfg(prism_lowered_thresholds)]
-pub(super) const MAX_REGISTER_QUBITS: usize = 2;
+pub(crate) const MAX_REGISTER_QUBITS: usize = 2;
 
 /// The state `C (|0> ⊗ φ)`: a Clifford `C` over `n` qubits, `|0>` on every qubit that no
 /// T rotation has reached, and dense amplitudes `φ` over the rest.
-pub(super) struct CliffordRegister {
-    pub(super) prefix: SignedCliffordPrefix,
+pub(crate) struct CliffordRegister {
+    pub(crate) prefix: SignedCliffordPrefix,
     /// Qubit `q`'s bit in `amps`, or `None` while it holds `|0>`.
-    pub(super) slot: Vec<Option<usize>>,
-    pub(super) width: usize,
+    pub(crate) slot: Vec<Option<usize>>,
+    pub(crate) width: usize,
     /// `2^width` amplitudes, or the starting amplitude alone when only the width is
     /// tracked.
     amps: Vec<Complex64>,
@@ -37,15 +37,15 @@ pub(super) struct CliffordRegister {
 /// Pauli string on the register in the letter convention of [`SignedPauli`]: bit `b` of
 /// `x` and `z` gives the letter on register bit `b`, times `i^phase4`.
 #[derive(Clone, Copy)]
-pub(super) struct RegisterPauli {
-    pub(super) x: u64,
-    pub(super) z: u64,
-    pub(super) phase4: u8,
+pub(crate) struct RegisterPauli {
+    pub(crate) x: u64,
+    pub(crate) z: u64,
+    pub(crate) phase4: u8,
 }
 
 impl RegisterPauli {
     /// `self · other`; anticommuting Hermitian factors leave an odd `phase4`.
-    pub(super) fn mul(self, other: RegisterPauli) -> RegisterPauli {
+    pub(crate) fn mul(self, other: RegisterPauli) -> RegisterPauli {
         let phase = u32::from(self.phase4)
             + u32::from(other.phase4)
             + letter_phase(self.x, self.z, other.x, other.z);
@@ -59,7 +59,7 @@ impl RegisterPauli {
 
 /// Sum of the `i^k` factors from multiplying letters position by position, packed.
 #[inline]
-pub(super) fn letter_phase(ax: u64, az: u64, bx: u64, bz: u64) -> u32 {
+pub(crate) fn letter_phase(ax: u64, az: u64, bx: u64, bz: u64) -> u32 {
     let a_x = ax & !az;
     let a_y = ax & az;
     let a_z = !ax & az;
@@ -83,7 +83,7 @@ fn mul_rows(dst: &mut SignedPauli, src: &SignedPauli) {
 }
 
 #[inline]
-pub(super) fn bit(words: &[u64], q: usize) -> bool {
+pub(crate) fn bit(words: &[u64], q: usize) -> bool {
     (words[q >> 6] >> (q & 63)) & 1 == 1
 }
 
@@ -176,7 +176,7 @@ impl CliffordRegister {
 
     /// Restrict a Pauli with no `X` on a `|0>` qubit to the register; its `Z` letters
     /// there act as `+1`.
-    pub(super) fn restrict(&self, p: &SignedPauli) -> RegisterPauli {
+    pub(crate) fn restrict(&self, p: &SignedPauli) -> RegisterPauli {
         let mut reg = RegisterPauli {
             x: 0,
             z: 0,
@@ -227,7 +227,7 @@ fn apply_rotation(amps: &mut [Complex64], p: RegisterPauli, theta: f64) {
     }
 }
 
-pub(super) enum RegisterGate {
+pub(crate) enum RegisterGate {
     H(usize),
     Sdg(usize),
     /// CX from every bit of `controls` onto `target`. The gates commute, so together
@@ -329,7 +329,7 @@ fn register_marginals(
 
 /// Plan the Clifford `W` mapping the first `independent` of `rows` to single `Z` letters,
 /// conjugating `rows` in place, and return `(gates, pivots, flips)`.
-pub(super) fn diagonalize_plan(
+pub(crate) fn diagonalize_plan(
     rows: &mut [RegisterPauli],
     independent: usize,
     width: usize,
@@ -451,7 +451,7 @@ enum RowOutcome {
 /// takes a uniform bit independent of the rest, and the remaining rows act on the
 /// register alone, where a Clifford maps the independent ones to single `Z` letters so
 /// one table of `|φ|^2` marginals holds them all.
-pub(super) struct TerminalSampler {
+pub(crate) struct TerminalSampler {
     outcome: Vec<RowOutcome>,
     /// Column `r` of the inverse of the row-combination matrix: the measured qubits'
     /// bits are the XOR of `inverse[r]` over rows `r` whose outcome is 1.
@@ -470,23 +470,23 @@ pub(super) struct TerminalSampler {
 
 /// Amplitude budget of the register on the approximate probability route, with what its
 /// cuts dropped.
-pub(super) struct Pruning {
+pub(crate) struct Pruning {
     budget: usize,
     /// Nonzero amplitudes zeroed, summed over the cuts.
-    pub(super) pruned: usize,
+    pub(crate) pruned: usize,
     /// Sum over the cuts of the 2-norm of the amplitudes each one zeroed.
-    pub(super) discarded: f64,
+    pub(crate) discarded: f64,
     /// `sum |φ|^2` once the circuit has run, before any renormalization; exactly 1.0 when
     /// no cut dropped anything.
-    pub(super) kept_norm_sqr: f64,
+    pub(crate) kept_norm_sqr: f64,
     /// Nonzero amplitudes held once the circuit has run.
-    pub(super) held: usize,
+    pub(crate) held: usize,
     scratch: Vec<f64>,
 }
 
 impl Pruning {
     /// `budget` must be at least 1.
-    pub(super) fn new(budget: usize) -> Self {
+    pub(crate) fn new(budget: usize) -> Self {
         Self {
             budget,
             pruned: 0,
@@ -535,7 +535,7 @@ fn build_register(
 
 /// Width and rotation work of the register of `circuit`, read off the tableau without
 /// amplitudes; `None` exactly when [`TerminalSampler::compile_every_qubit`] returns `None`.
-pub(super) fn register_price(circuit: &Circuit, max_width: usize) -> Result<Option<(usize, u64)>> {
+pub(crate) fn register_price(circuit: &Circuit, max_width: usize) -> Result<Option<(usize, u64)>> {
     Ok(
         build_register(circuit, max_width, false, None, &mut Vec::new())?
             .map(|state| (state.width, state.rotation_work)),
@@ -823,7 +823,7 @@ fn register_parts(circuit: &Circuit) -> Option<RegisterSplit> {
 }
 
 #[cfg(feature = "bench-internal")]
-pub(super) fn census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
+pub(crate) fn census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
     let mut measures = Vec::new();
     let state = build_register(circuit, circuit.num_qubits, false, None, &mut measures)?
         .expect("an uncapped register always fits");
@@ -865,18 +865,18 @@ pub(super) fn census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
 
 /// The `Z` images `C† Z_q C` of the measured qubits, in order of first measurement, with
 /// the rows that flip a qubit held in `|0>` split off as uniform bits.
-pub(super) struct MeasuredRows {
-    pub(super) row_of_qubit: Vec<usize>,
+pub(crate) struct MeasuredRows {
+    pub(crate) row_of_qubit: Vec<usize>,
     /// The rows after the reduction: a uniform row is the only one left flipping its
     /// qubit, and no other row flips a qubit held in `|0>`.
-    pub(super) rows: Vec<SignedPauli>,
-    pub(super) uniform: Vec<bool>,
+    pub(crate) rows: Vec<SignedPauli>,
+    pub(crate) uniform: Vec<bool>,
     /// Column `r` of the inverse of the row-combination matrix: the measured qubits' bits
     /// are the XOR of `inverse[r]` over rows `r` whose outcome is 1.
-    pub(super) inverse: Vec<Vec<u64>>,
+    pub(crate) inverse: Vec<Vec<u64>>,
 }
 
-pub(super) fn measured_rows(
+pub(crate) fn measured_rows(
     prefix: &SignedCliffordPrefix,
     slot: &[Option<usize>],
     measures: &[(usize, usize)],
@@ -935,7 +935,7 @@ impl TerminalSampler {
     /// Reduce `circuit` with qubit `q` measured into classical bit `q` in place of the
     /// circuit's own measurements, or return `None` when its register would pass
     /// `max_width` qubits.
-    pub(super) fn compile_every_qubit(circuit: &Circuit, max_width: usize) -> Result<Option<Self>> {
+    pub(crate) fn compile_every_qubit(circuit: &Circuit, max_width: usize) -> Result<Option<Self>> {
         let n = circuit.num_qubits;
         let Some(state) = build_register(circuit, max_width, true, None, &mut Vec::new())? else {
             return Ok(None);
@@ -949,7 +949,7 @@ impl TerminalSampler {
 
     /// Like [`Self::compile_every_qubit`], with the register cut back to `prune`'s budget
     /// after every rotation. [`Self::distribution`] then sums to `prune.kept_norm_sqr`.
-    pub(super) fn compile_every_qubit_pruned(
+    pub(crate) fn compile_every_qubit_pruned(
         circuit: &Circuit,
         max_width: usize,
         prune: &mut Pruning,
@@ -970,7 +970,7 @@ impl TerminalSampler {
         )))
     }
 
-    pub(super) fn register_width(&self) -> usize {
+    pub(crate) fn register_width(&self) -> usize {
         self.register_width
     }
 
@@ -1053,7 +1053,7 @@ impl TerminalSampler {
 
     /// Exact probability of every classical outcome, indexed with classical bit `i` at
     /// bit `i`. Dense over `2^num_classical_bits` entries.
-    pub(super) fn distribution(&self) -> Vec<f64> {
+    pub(crate) fn distribution(&self) -> Vec<f64> {
         let mut writer = vec![usize::MAX; self.num_classical_bits];
         for &(q, cb) in &self.measures {
             writer[cb] = self.row_of_qubit[q];
@@ -1110,13 +1110,10 @@ impl TerminalSampler {
     }
 }
 
-#[path = "clifford_parts.rs"]
+pub(crate) use parts::{ProductGauge, RegisterExpectations};
+pub(crate) use split::{SplitPlan, SplitSampler};
 mod parts;
-#[path = "clifford_split.rs"]
 mod split;
-pub(super) use parts::{ProductGauge, RegisterExpectations};
-pub(super) use split::{SplitPlan, SplitSampler};
 
 #[cfg(test)]
-#[path = "clifford_register_tests.rs"]
 mod tests;

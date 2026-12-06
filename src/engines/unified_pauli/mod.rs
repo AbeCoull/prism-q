@@ -17,9 +17,9 @@ use std::borrow::Cow;
 
 use crate::circuit::clifford_t::{is_pauli_native, lower_to_pauli_forms};
 use crate::circuit::{Circuit, Instruction, SmallVec};
+use crate::engines::compiled::PauliVec;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::compiled::PauliVec;
 
 mod astar;
 mod dag_ad;

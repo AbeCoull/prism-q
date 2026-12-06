@@ -5,42 +5,41 @@ mod batch;
 pub mod braket;
 mod branching;
 pub mod calibration;
-mod clifford_register;
-pub mod compiled;
-pub mod cubic_phase;
+pub(crate) use crate::engines::clifford_register;
+pub use crate::engines::compiled;
+pub use crate::engines::cubic_phase;
 mod decomposed;
 mod diagnostic;
 mod dispatch;
 mod dynamic;
 mod expectation;
-mod fastnorm;
+pub(crate) use crate::engines::fastnorm;
 mod fingerprint;
 pub mod gradient;
-pub mod homological;
+pub use crate::engines::homological;
 mod initial_state;
 pub(crate) use crate::metadata;
 pub mod noise;
 pub(crate) mod observable;
-pub mod orbit;
-pub(crate) mod pauli_folding;
+pub use crate::engines::orbit;
 mod plan;
 pub(crate) mod prepared;
 pub(crate) use crate::backend::probability;
-mod route;
+pub(crate) mod route;
 pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
     RouteRule,
 };
 use route::*;
 mod shot_routes;
-pub(crate) mod shots;
+pub(crate) use crate::engines::shots;
 mod simulate;
 pub mod spectral_dm;
 pub mod stabilizer_rank;
-pub mod surrogate;
+pub use crate::engines::surrogate;
 mod terminal_sampling;
 pub(crate) mod trajectory;
-pub mod unified_pauli;
+pub use crate::engines::unified_pauli;
 
 pub use batch::run_batch;
 use batch::*;
@@ -54,15 +53,18 @@ use decomposed::{
 };
 use diagnostic::*;
 pub use dispatch::BackendKind;
+pub(crate) use dispatch::auto_spd_work_budget;
 use dispatch::{
     BackendPlan, ExecutionPlan, Family, MAX_AUTO_MID_CIRCUIT_BRANCH_T, MIN_BLOCK_FOR_FACTORED_STAB,
     MIN_FACTORED_STABILIZER_QUBITS, MIN_QUBITS_FOR_SPD_AUTO, accel_for, approximate_route_name,
-    auto_selects_cpu_statevector, auto_spd_work_budget, build_statevector,
-    has_temporal_clifford_opportunity, initial_state_plan, mps_apply_cost, plan_for_family,
-    plan_temporal_clifford, resolve, resolve_backend, run_temporal_clifford, statevector_work,
-    validate_explicit_backend, validate_kind_parameters,
+    auto_selects_cpu_statevector, build_statevector, has_temporal_clifford_opportunity,
+    initial_state_plan, mps_apply_cost, plan_for_family, plan_temporal_clifford, resolve,
+    resolve_backend, run_temporal_clifford, statevector_work, validate_explicit_backend,
+    validate_kind_parameters,
 };
 pub use dynamic::{SimulateProgram, simulate_program};
+#[cfg(test)]
+pub(crate) use expectation::expectations_to_marginals;
 #[cfg(all(test, feature = "gpu"))]
 pub(crate) use expectation::host_group_moments;
 use expectation::*;
@@ -537,15 +539,7 @@ fn probs_only_result(
     }
 }
 
-fn decline_saves(circuit: &Circuit, backend: impl std::fmt::Display, terminal: &str) -> Result<()> {
-    if let Some((_, label)) = circuit.save_points().next() {
-        return Err(PrismError::IncompatibleBackend {
-            backend: backend.to_string(),
-            reason: format!("{terminal} cannot return save point `{label}`"),
-        });
-    }
-    Ok(())
-}
+use crate::circuit::decline_saves;
 
 fn try_backend_probabilities(backend: &dyn Backend) -> Result<Option<Probabilities>> {
     if let Some(factored) = backend.block_probabilities() {
@@ -963,19 +957,7 @@ pub(super) fn has_nonunitary_or_classical_ops(circuit: &Circuit) -> bool {
 /// Bracketed by `expectation/pauli_sum_grouped` (`grouped/16`, `grouped/20`).
 const MAX_PAIR_MASKS_PER_GROUP: usize = 20;
 
-pub(crate) const fn splitmix64(mut z: u64) -> u64 {
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Seed for item `index` (a shot, trajectory, block, qubit or observable) of a run
-/// seeded `seed`. Both inputs pass through SplitMix64, so runs on nearby seeds draw
-/// unrelated streams rather than shifted copies of one another.
-pub(crate) const fn mix_seed(seed: u64, index: usize) -> u64 {
-    splitmix64(splitmix64(seed) ^ index as u64)
-}
+pub(crate) use crate::rng::{mix_seed, splitmix64};
 
 #[cfg(test)]
 mod tests;

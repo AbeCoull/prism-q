@@ -6,11 +6,11 @@
 
 use num_complex::Complex64;
 
+use super::pauli_path::{ChannelAction, PathOp};
+use super::spd::SpdKey;
+use super::{PauliAxis, snapped_sin_cos, z_rotation_angle, zz_rotation_angle};
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::gates::Gate;
-use crate::sim::unified_pauli::pauli_path::{ChannelAction, PathOp};
-use crate::sim::unified_pauli::spd::SpdKey;
-use crate::sim::unified_pauli::{PauliAxis, snapped_sin_cos, z_rotation_angle, zz_rotation_angle};
 
 /// Minimum weighted sum size before building a pruning plan lazily.
 pub(super) const ASTAR_TRIGGER_TERMS: usize = 128;

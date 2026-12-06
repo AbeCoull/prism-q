@@ -13,8 +13,8 @@ use num_complex::Complex64;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::observable::{PauliObservable, validate_observable};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::observable::{PauliObservable, validate_observable};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 #[cfg(test)]
 mod tests;

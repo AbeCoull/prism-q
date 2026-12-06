@@ -8,9 +8,12 @@ use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-use super::Probabilities;
+use crate::backend::probability::Probabilities;
+use crate::circuit::Circuit;
+use crate::error::Result;
+use crate::metadata::{ResolvedBackend, RunMetadata};
+
 use super::compiled;
-use super::metadata::{ResolvedBackend, RunMetadata};
 
 /// Marker on a result no route has stamped yet; `every_terminal_stamps_metadata`
 /// asserts none reaches a caller.
@@ -224,7 +227,7 @@ pub(crate) fn shots_from_basis_samples(
 /// Re-key counts drawn in measurement-record order onto the classical
 /// register, merging records that land on the same classical outcome. A later
 /// measurement of a classical bit overwrites an earlier one.
-pub(super) fn record_counts_to_classical_bits(
+pub(crate) fn record_counts_to_classical_bits(
     counts: HashMap<Vec<u64>, u64>,
     meas_map: &[(usize, usize)],
     num_classical_bits: usize,
@@ -600,6 +603,22 @@ fn project_packed_rows(
             }
         }
     }
+}
+
+pub(crate) fn fold_shots(
+    circuit: &Circuit,
+    route: ResolvedBackend,
+    runs: impl IntoIterator<Item = Result<(Vec<bool>, RunMetadata)>>,
+) -> Result<ShotsResult> {
+    let runs = runs.into_iter();
+    let mut shots = Vec::with_capacity(runs.size_hint().0);
+    let mut metadata = RunMetadata::exact(route);
+    for (i, run) in runs.enumerate() {
+        let (bits, shot_metadata) = run?;
+        metadata.fold(i, shot_metadata);
+        shots.push(bits);
+    }
+    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
 }
 
 #[cfg(test)]

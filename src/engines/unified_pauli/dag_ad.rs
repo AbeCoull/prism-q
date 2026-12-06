@@ -11,16 +11,16 @@ use super::{
     snapped_sin_cos,
 };
 use crate::circuit::clifford_t::lower_to_pauli_forms;
+use crate::circuit::noise::{
+    AnalyticalPauliChannel, NoiseChannel, NoiseModel, analytical_pauli_channel,
+};
 use crate::circuit::parameter::{ParamLink, Parameters, angle_of};
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
+use crate::engines::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, GeneratorKind};
 use crate::hash::{FxBuildHasher, FxHashMap};
-use crate::sim::PauliObservable;
-use crate::sim::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
-use crate::sim::noise::{
-    AnalyticalPauliChannel, NoiseChannel, NoiseModel, analytical_pauli_channel,
-};
+use crate::observable::PauliObservable;
 
 const CONST_SLOT: u32 = 0;
 const PTM_EPS_SQ: f64 = 1e-30;

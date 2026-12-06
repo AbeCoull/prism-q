@@ -9,11 +9,12 @@ use super::*;
 use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::SmallVec;
+use crate::pauli::PauliTerm;
 use crate::sim::clifford_register::{
     MAX_REGISTER_QUBITS, RegisterExpectations, SplitSampler, TerminalSampler, register_price,
 };
 use crate::sim::stabilizer_rank::{run_stabilizer_rank, run_stabilizer_rank_shots};
-use crate::sim::{BackendKind, PauliTerm, ResolvedBackend, simulate};
+use crate::sim::{BackendKind, ResolvedBackend, simulate};
 use crate::test_support::assert_close;
 
 /// Synthesize a Clifford gate sequence equal to `prefix` (up to global phase) by

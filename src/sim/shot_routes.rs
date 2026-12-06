@@ -3,29 +3,8 @@
 
 use super::*;
 
-/// True when `circuit` is Clifford and measures, only at the end, with no resets or
-/// classical conditionals.
-pub(crate) fn supports_compiled_measurement_sampling(circuit: &Circuit) -> bool {
-    let mut measured = false;
-    for inst in &circuit.instructions {
-        match inst {
-            Instruction::Gate { gate, .. } => {
-                if measured || !gate.is_clifford() {
-                    return false;
-                }
-            }
-            Instruction::Measure { .. } => measured = true,
-            Instruction::Reset { .. }
-            | Instruction::Save { .. }
-            | Instruction::Conditional { .. }
-            | Instruction::Region(_) => {
-                return false;
-            }
-            Instruction::Barrier { .. } => {}
-        }
-    }
-    measured
-}
+pub(crate) use crate::engines::compiled::supports_compiled_measurement_sampling;
+pub(super) use crate::engines::shots::fold_shots;
 
 pub(super) fn supports_deferred_measurement_sampling(circuit: &Circuit) -> bool {
     circuit.is_clifford_only()
@@ -897,22 +876,6 @@ pub(super) fn collect_shots(
         route,
         (0..num_shots).map(|i| shot(mix_seed(seed, i))),
     )
-}
-
-pub(super) fn fold_shots(
-    circuit: &Circuit,
-    route: ResolvedBackend,
-    runs: impl IntoIterator<Item = Result<(Vec<bool>, RunMetadata)>>,
-) -> Result<ShotsResult> {
-    let runs = runs.into_iter();
-    let mut shots = Vec::with_capacity(runs.size_hint().0);
-    let mut metadata = RunMetadata::exact(route);
-    for (i, run) in runs.enumerate() {
-        let (bits, shot_metadata) = run?;
-        metadata.fold(i, shot_metadata);
-        shots.push(bits);
-    }
-    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
 }
 
 /// Family choice for auto-routed non-Pauli noise trajectories. Restricted to

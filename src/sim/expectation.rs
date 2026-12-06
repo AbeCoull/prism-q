@@ -401,7 +401,7 @@ pub(super) fn execute_marginals(
             }
             let fallback = decide_marginals_after_spd(kind, circuit, limits)?;
             if require_exact {
-                plan::require_exact_marginal(&fallback, kind, circuit, limits)?;
+                require_exact_marginal(&fallback, kind, circuit, limits)?;
             }
             let mut result =
                 execute_marginals(fallback, kind, circuit, seed, limits, require_exact)?;

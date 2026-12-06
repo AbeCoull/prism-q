@@ -178,6 +178,7 @@ thread_local! {
 /// Preparation is real work: compiling a sampler, building and running a
 /// backend, or executing the stripped circuit once. Call once per entry point
 /// and match on the result rather than re-deriving the choice.
+#[cfg(test)]
 pub(super) fn prepare_shot_source(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -185,7 +186,26 @@ pub(super) fn prepare_shot_source(
     seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ShotSource> {
-    match decide_shots_with_probe(kind, circuit, num_shots, limits)? {
+    let (route, sparse_probe) = decide_shots_with_probe(kind, circuit, num_shots, limits)?;
+    prepare_shot_source_for_route(
+        kind,
+        circuit,
+        route,
+        sparse_probe.map(Box::new),
+        seed,
+        limits,
+    )
+}
+
+pub(super) fn prepare_shot_source_for_route(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    route: ShotRoute,
+    sparse_probe: Option<Box<crate::backend::sparse::SparseBackend>>,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotSource> {
+    match (route, sparse_probe) {
         (ShotRoute::Compiled(deferred), _) => {
             let source = deferred.as_ref().unwrap_or(circuit);
             Ok(ShotSource::Compiled {
@@ -207,7 +227,7 @@ pub(super) fn prepare_shot_source(
         }
         (ShotRoute::Native(plan, terminal), sparse_probe) => {
             let backend: Box<dyn Backend> = match sparse_probe {
-                Some(sparse) => Box::new(sparse),
+                Some(sparse) => sparse,
                 None => {
                     #[cfg(test)]
                     NATIVE_SHOT_SOURCE_EXECUTIONS.with(|c| c.set(c.get() + 1));
@@ -273,9 +293,29 @@ pub(crate) fn run_counts_with(
 
     let folded = circuit.fold_static_guards();
     let circuit = folded.as_ref();
+    let (route, probe) = decide_shots_with_probe(&kind, circuit, num_shots, limits)?;
+    run_counts_for_route(
+        kind,
+        circuit,
+        route,
+        probe.map(Box::new),
+        num_shots,
+        seed,
+        limits,
+    )
+}
 
+pub(super) fn run_counts_for_route(
+    kind: BackendKind,
+    circuit: &Circuit,
+    route: ShotRoute,
+    probe: Option<Box<crate::backend::sparse::SparseBackend>>,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<(HashMap<Vec<u64>, u64>, RunMetadata)> {
     let bits = circuit.num_classical_bits;
-    let source = prepare_shot_source(&kind, circuit, num_shots, seed, limits)?;
+    let source = prepare_shot_source_for_route(&kind, circuit, route, probe, seed, limits)?;
     let Some(mut metadata) = source.metadata() else {
         let shots = run_shots_per_shot(
             kind,
@@ -510,9 +550,29 @@ pub(crate) fn run_shots_with(
     // circuit that actually runs. A circuit with no guard borrows through.
     let folded = circuit.fold_static_guards();
     let circuit = folded.as_ref();
+    let (route, probe) = decide_shots_with_probe(&kind, circuit, num_shots, limits)?;
+    run_shots_for_route(
+        kind,
+        circuit,
+        route,
+        probe.map(Box::new),
+        num_shots,
+        seed,
+        limits,
+    )
+}
 
+pub(super) fn run_shots_for_route(
+    kind: BackendKind,
+    circuit: &Circuit,
+    route: ShotRoute,
+    probe: Option<Box<crate::backend::sparse::SparseBackend>>,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotsResult> {
     let bits = circuit.num_classical_bits;
-    let source = prepare_shot_source(&kind, circuit, num_shots, seed, limits)?;
+    let source = prepare_shot_source_for_route(&kind, circuit, route, probe, seed, limits)?;
     let Some(mut metadata) = source.metadata() else {
         return run_shots_per_shot(
             kind,
@@ -949,7 +1009,20 @@ pub(crate) fn run_shots_with_noise(
         validate_kind_parameters(&kind)?;
         return mpo_shots_noisy(circuit, noise_model, max_bond_dim, num_shots, seed, limits);
     }
-    let plan = match decide_noisy(&kind, circuit, noise_model, limits)? {
+    let route = decide_noisy(&kind, circuit, noise_model, limits)?;
+    execute_noisy_shots(kind, circuit, noise_model, route, num_shots, seed, limits)
+}
+
+pub(super) fn execute_noisy_shots(
+    kind: BackendKind,
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    route: NoisyRoute,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotsResult> {
+    let plan = match route {
         NoisyRoute::Mixture => {
             let probs = exact_noisy_probabilities(&kind, circuit, noise_model, None, seed, limits)?;
             return Ok(ShotsResult::from_shots(

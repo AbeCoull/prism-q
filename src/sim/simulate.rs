@@ -165,6 +165,16 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
         limits.validate()?;
         Ok(limits)
     }
+
+    pub(super) fn route_request<'a>(&'a self, limits: &'a ResolvedLimits) -> RouteRequest<'a> {
+        RouteRequest {
+            circuit: self.circuit,
+            kind: &self.kind,
+            noise_model: self.noise_model,
+            initial_state: self.initial_state,
+            limits,
+        }
+    }
 }
 
 impl<'c> Simulate<'c, Unseeded> {
@@ -189,20 +199,6 @@ impl<'c> Simulate<'c, Seeded> {
         self.seed.seed
     }
 
-    /// Trajectory replay reinitializes a pure state per shot and the compiled
-    /// noisy samplers are tableau based, so neither carries a start state.
-    fn require_no_initial_state_under_noise(&self, terminal: &str) -> Result<()> {
-        if self.initial_state.is_some() {
-            return Err(reject_initial_state(
-                &self.kind,
-                terminal,
-                "noisy trajectory replay starts every shot from |0...0>; read the exact mixture \
-                 with `run`, `marginals`, or `expectation_values` on the density-matrix backend",
-            ));
-        }
-        Ok(())
-    }
-
     /// Execute the circuit once.
     ///
     /// With a noise model attached the probabilities are the exact noisy
@@ -214,62 +210,71 @@ impl<'c> Simulate<'c, Seeded> {
     #[inline]
     pub fn run(self) -> Result<RunOutcome> {
         validate_kind_parameters(&self.kind)?;
+        if self.noise_model.is_some() {
+            self.reject_saves("a noisy run")?;
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if self.require_exact {
-            self.reject_planned_approximation(Query::Run)?;
-        }
-        if let Some(noise_model) = self.noise_model {
-            self.reject_saves("a noisy run")?;
-            if let BackendKind::Mpo { max_bond_dim } = self.kind {
-                reject_mpo_initial_state(self.initial_state)?;
-                reject_readout_at(self.circuit, noise_model, "a single run")?;
+        let req = self.route_request(limits);
+        let decision = decide_run(req)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        match decision {
+            RunDecision::NoisyMpo { max_bond_dim } => {
+                let noise_model = self.noise_model.expect("NoisyMpo requires noise");
                 let mpo = evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
                 let probabilities = Probabilities::Dense(mpo.probabilities()?);
                 let classical_bits =
                     sample_exact_noisy_shots(&probabilities, self.circuit, noise_model, 1, seed)
                         .swap_remove(0);
-                return Ok(RunOutcome {
+                let metadata = mpo_metadata(&mpo);
+                ensure_exact_result(self.require_exact, &metadata)?;
+                Ok(RunOutcome {
                     classical_bits,
                     probabilities: Some(probabilities),
-                    metadata: mpo_metadata(&mpo),
+                    metadata,
                     saves: Vec::new(),
-                });
+                })
             }
-            require_exact_mixture(&self.kind, "a single run")?;
-            reject_readout_at(self.circuit, noise_model, "a single run")?;
-            let probabilities = exact_noisy_probabilities(
+            RunDecision::ExactMixture => {
+                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let probabilities = exact_noisy_probabilities(
+                    &self.kind,
+                    self.circuit,
+                    noise_model,
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                let classical_bits =
+                    sample_exact_noisy_shots(&probabilities, self.circuit, noise_model, 1, seed)
+                        .swap_remove(0);
+                Ok(RunOutcome {
+                    classical_bits,
+                    probabilities: Some(probabilities),
+                    metadata: exact_mixture_metadata(&self.kind),
+                    saves: Vec::new(),
+                })
+            }
+            RunDecision::InitialState(_) => run_from_initial_state(
                 &self.kind,
                 self.circuit,
-                noise_model,
-                self.initial_state,
-                seed,
-                limits,
-            )?;
-            let classical_bits =
-                sample_exact_noisy_shots(&probabilities, self.circuit, noise_model, 1, seed)
-                    .swap_remove(0);
-            return Ok(RunOutcome {
-                classical_bits,
-                probabilities: Some(probabilities),
-                metadata: exact_mixture_metadata(&self.kind),
-                saves: Vec::new(),
-            });
-        }
-        if let Some(state) = self.initial_state {
-            return run_from_initial_state(
-                &self.kind,
-                self.circuit,
-                state,
+                self.initial_state.expect("InitialState requires state"),
                 seed,
                 &SimOptions::default(),
                 limits,
-            );
+            ),
+            RunDecision::Standard => {
+                let outcome = run_with_internal(
+                    self.kind,
+                    self.circuit,
+                    seed,
+                    SimOptions::default(),
+                    limits,
+                )?;
+                ensure_exact_result(self.require_exact, &outcome.metadata)?;
+                Ok(outcome)
+            }
         }
-        let outcome =
-            run_with_internal(self.kind, self.circuit, seed, SimOptions::default(), limits)?;
-        ensure_exact_result(self.require_exact, &outcome.metadata)?;
-        Ok(outcome)
     }
 
     /// Refuse a circuit carrying save points on a terminal that cannot return
@@ -277,14 +282,6 @@ impl<'c> Simulate<'c, Seeded> {
     fn reject_saves(&self, terminal: &str) -> Result<()> {
         validate_kind_parameters(&self.kind)?;
         decline_saves(self.circuit, format_args!("{:?}", self.kind), terminal)
-    }
-
-    fn reject_planned_approximation(&self, query: Query<'_>) -> Result<()> {
-        let plan = plan::inspect(self, query, &self.resolved_limits()?)?;
-        let backend = plan::approximation_name(&self.kind, plan.backend);
-        reject_predicted_route(
-            (plan.exactness != PlannedExactness::Exact).then_some(backend.as_str()),
-        )
     }
 
     /// Execute `num_shots` times, collecting per-shot classical bits. Accepts
@@ -295,23 +292,70 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let require_exact = self.require_exact;
-        if require_exact {
-            self.reject_planned_approximation(Query::Shots(num_shots))?;
-        }
-        let result = if let Some(noise_model) = self.noise_model {
-            self.require_no_initial_state_under_noise("shot sampling")?;
-            run_shots_with_noise(
-                self.kind,
+        let req = self.route_request(limits);
+        let decision = decide_shots_request(req, num_shots, "shot sampling")?;
+        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
+        let result = match decision {
+            ShotDecision::NoisyMpo { max_bond_dim } => mpo_shots_noisy(
                 self.circuit,
-                noise_model,
+                self.noise_model.expect("NoisyMpo requires noise"),
+                max_bond_dim,
                 num_shots,
                 seed,
                 limits,
-            )?
-        } else if let Some(state) = self.initial_state {
-            shots_from_initial_state(&self.kind, self.circuit, state, num_shots, seed, limits)?
-        } else {
-            run_shots_with(self.kind, self.circuit, num_shots, seed, limits)?
+            )?,
+            #[cfg(feature = "distributed")]
+            ShotDecision::NoisyDistributed => {
+                let BackendKind::StatevectorDistributed { context } = &self.kind else {
+                    unreachable!("NoisyDistributed requires StatevectorDistributed");
+                };
+                run_noisy_shots_distributed(
+                    &self.kind,
+                    context.clone(),
+                    self.circuit,
+                    self.noise_model.expect("NoisyDistributed requires noise"),
+                    num_shots,
+                    seed,
+                    limits,
+                )?
+            }
+            ShotDecision::Noisy(route) => execute_noisy_shots(
+                self.kind,
+                self.circuit,
+                self.noise_model.expect("Noisy requires noise"),
+                route,
+                num_shots,
+                seed,
+                limits,
+            )?,
+            ShotDecision::InitialState(_) => shots_from_initial_state(
+                &self.kind,
+                self.circuit,
+                self.initial_state.expect("InitialState requires state"),
+                num_shots,
+                seed,
+                limits,
+            )?,
+            #[cfg(feature = "distributed")]
+            ShotDecision::Distributed(_) => {
+                let BackendKind::StatevectorDistributed { context } = &self.kind else {
+                    unreachable!("Distributed requires StatevectorDistributed");
+                };
+                run_shots_distributed(context.clone(), self.circuit, num_shots, seed, limits).map(
+                    |mut result| {
+                        result.metadata.reason = RouteRule::ExplicitBackend;
+                        result
+                    },
+                )?
+            }
+            ShotDecision::Standard {
+                folded,
+                route,
+                probe,
+            } => {
+                let target = folded.as_ref().unwrap_or(self.circuit);
+                run_shots_for_route(self.kind, target, route, probe, num_shots, seed, limits)?
+            }
         };
         ensure_exact_result(require_exact, &result.metadata)?;
         Ok(result)
@@ -328,28 +372,84 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("sample_counts")?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if self.require_exact {
-            self.reject_planned_approximation(Query::Counts(num_shots))?;
-        }
-        let (counts, metadata) = if let Some(noise_model) = self.noise_model {
-            self.require_no_initial_state_under_noise("count sampling")?;
-            let shots = run_shots_with_noise(
-                self.kind,
-                self.circuit,
-                noise_model,
-                num_shots,
-                seed,
-                limits,
-            )?;
-            (shots.counts(), shots.metadata)
-        } else if let Some(state) = self.initial_state {
-            let shots =
-                shots_from_initial_state(&self.kind, self.circuit, state, num_shots, seed, limits)?;
-            (shots.counts(), shots.metadata)
-        } else {
-            run_counts_with(self.kind, self.circuit, num_shots, seed, limits)?
+        let require_exact = self.require_exact;
+        let req = self.route_request(limits);
+        let decision = decide_shots_request(req, num_shots, "count sampling")?;
+        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
+        let (counts, metadata) = match decision {
+            ShotDecision::NoisyMpo { max_bond_dim } => {
+                let shots = mpo_shots_noisy(
+                    self.circuit,
+                    self.noise_model.expect("NoisyMpo requires noise"),
+                    max_bond_dim,
+                    num_shots,
+                    seed,
+                    limits,
+                )?;
+                (shots.counts(), shots.metadata)
+            }
+            #[cfg(feature = "distributed")]
+            ShotDecision::NoisyDistributed => {
+                let BackendKind::StatevectorDistributed { context } = &self.kind else {
+                    unreachable!("NoisyDistributed requires StatevectorDistributed");
+                };
+                let shots = run_noisy_shots_distributed(
+                    &self.kind,
+                    context.clone(),
+                    self.circuit,
+                    self.noise_model.expect("NoisyDistributed requires noise"),
+                    num_shots,
+                    seed,
+                    limits,
+                )?;
+                (shots.counts(), shots.metadata)
+            }
+            ShotDecision::Noisy(route) => {
+                let shots = execute_noisy_shots(
+                    self.kind,
+                    self.circuit,
+                    self.noise_model.expect("Noisy requires noise"),
+                    route,
+                    num_shots,
+                    seed,
+                    limits,
+                )?;
+                (shots.counts(), shots.metadata)
+            }
+            ShotDecision::InitialState(_) => {
+                let shots = shots_from_initial_state(
+                    &self.kind,
+                    self.circuit,
+                    self.initial_state.expect("InitialState requires state"),
+                    num_shots,
+                    seed,
+                    limits,
+                )?;
+                (shots.counts(), shots.metadata)
+            }
+            #[cfg(feature = "distributed")]
+            ShotDecision::Distributed(_) => {
+                let BackendKind::StatevectorDistributed { context } = &self.kind else {
+                    unreachable!("Distributed requires StatevectorDistributed");
+                };
+                let shots =
+                    run_shots_distributed(context.clone(), self.circuit, num_shots, seed, limits)
+                        .map(|mut result| {
+                        result.metadata.reason = RouteRule::ExplicitBackend;
+                        result
+                    })?;
+                (shots.counts(), shots.metadata)
+            }
+            ShotDecision::Standard {
+                folded,
+                route,
+                probe,
+            } => {
+                let target = folded.as_ref().unwrap_or(self.circuit);
+                run_counts_for_route(self.kind, target, route, probe, num_shots, seed, limits)?
+            }
         };
-        ensure_exact_result(self.require_exact, &metadata)?;
+        ensure_exact_result(require_exact, &metadata)?;
         Ok(CountsResult {
             counts,
             num_classical_bits: self.circuit.num_classical_bits,
@@ -367,51 +467,49 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("marginals")?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if let Some(noise_model) = self.noise_model {
-            if let BackendKind::Mpo { max_bond_dim } = self.kind {
-                if self.require_exact {
-                    self.reject_planned_approximation(Query::Marginals)?;
-                }
-                reject_mpo_initial_state(self.initial_state)?;
-                reject_readout_at(self.circuit, noise_model, "marginals")?;
+        let req = self.route_request(limits);
+        let decision = decide_marginals_request(req)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let result = match decision {
+            MarginalDecision::NoisyMpo { max_bond_dim } => {
+                let noise_model = self.noise_model.expect("NoisyMpo requires noise");
                 let mpo = evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
                 let metadata = mpo_metadata(&mpo);
-                ensure_exact_result(self.require_exact, &metadata)?;
-                return Ok(MarginalsResult {
+                MarginalsResult {
                     marginals: mpo.marginals(),
                     metadata,
-                });
+                }
             }
-            require_exact_mixture(&self.kind, "marginals")?;
-            reject_readout_at(self.circuit, noise_model, "marginals")?;
-            let probs = exact_noisy_probabilities(
+            MarginalDecision::ExactMixture => {
+                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let probs = exact_noisy_probabilities(
+                    &self.kind,
+                    self.circuit,
+                    noise_model,
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                MarginalsResult {
+                    marginals: probs.marginals(),
+                    metadata: exact_mixture_metadata(&self.kind),
+                }
+            }
+            MarginalDecision::InitialState(_) => marginals_from_initial_state(
                 &self.kind,
                 self.circuit,
-                noise_model,
-                self.initial_state,
+                self.initial_state.expect("InitialState requires state"),
                 seed,
                 limits,
-            )?;
-            return Ok(MarginalsResult {
-                marginals: probs.marginals(),
-                metadata: exact_mixture_metadata(&self.kind),
-            });
-        }
-        let result = if let Some(state) = self.initial_state {
-            marginals_from_initial_state(&self.kind, self.circuit, state, seed, limits)?
-        } else {
-            let route = decide_marginals(&self.kind, self.circuit, limits)?;
-            if self.require_exact {
-                plan::require_exact_marginal(&route, &self.kind, self.circuit, limits)?;
-            }
-            execute_marginals(
+            )?,
+            MarginalDecision::Standard(route) => execute_marginals(
                 route,
                 &self.kind,
                 self.circuit,
                 seed,
                 limits,
                 self.require_exact,
-            )?
+            )?,
         };
         ensure_exact_result(self.require_exact, &result.metadata)?;
         Ok(result)
@@ -450,45 +548,32 @@ impl<'c> Simulate<'c, Seeded> {
         validate_observables(observables, self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if let Some(noise_model) = self.noise_model {
-            reject_readout_at(self.circuit, noise_model, "expectation values")?;
-        }
-        if let BackendKind::PauliPath { epsilon, max_terms } = self.kind {
-            if self.require_exact {
-                reject_approximate_route(&self.kind, self.circuit, limits)?;
-            }
-            reject_pauli_path_initial_state(self.initial_state)?;
-            return pauli_path_expectations(
+        let req = self.route_request(limits);
+        let decision = decide_expectation_request(
+            req,
+            || std::borrow::Cow::Borrowed(observables),
+            observables.len(),
+            false,
+            "expectation values",
+        )?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let result = match decision {
+            ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_expectations(
                 self.circuit,
                 self.noise_model,
                 observables,
                 epsilon,
                 max_terms,
-            );
-        }
-        if let BackendKind::Mpo { max_bond_dim } = self.kind
-            && self.noise_model.is_some()
-        {
-            if !has_only_unitary_or_resets(self.circuit) {
-                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            }
-            if self.require_exact {
-                reject_approximate_route(&self.kind, self.circuit, limits)?;
-            }
-            reject_mpo_initial_state(self.initial_state)?;
-            let result = mpo_expectations(
+            )?,
+            ExpectationDecision::NoisyMpo { max_bond_dim } => mpo_expectations(
                 self.circuit,
                 self.noise_model,
                 observables,
                 max_bond_dim,
                 seed,
                 limits,
-            )?;
-            ensure_exact_result(self.require_exact, &result.metadata)?;
-            return Ok(result);
-        }
-        if evolves_resets_as_channels(&self.kind, self.circuit) {
-            let result = reset_channel_expectations(
+            )?,
+            ExpectationDecision::ResetChannelMixture => reset_channel_expectations(
                 &self.kind,
                 self.circuit,
                 observables,
@@ -496,19 +581,9 @@ impl<'c> Simulate<'c, Seeded> {
                 self.initial_state,
                 seed,
                 limits,
-            )?;
-            ensure_exact_result(self.require_exact, &result.metadata)?;
-            return Ok(result);
-        }
-        if let Some(noise_model) = self.noise_model {
-            if self.kind.is_auto()
-                && self.initial_state.is_none()
-                && fingerprint::should_auto_pauli_path(self.circuit, noise_model, observables.len())
-            {
-                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-                if self.require_exact {
-                    reject_predicted_route(Some("PauliPath"))?;
-                }
+            )?,
+            ExpectationDecision::AutoNoisyPauliPath => {
+                let noise_model = self.noise_model.expect("AutoNoisyPauliPath requires noise");
                 if let Some(result) = try_auto_pauli_path_expectations(
                     self.circuit,
                     noise_model,
@@ -518,40 +593,46 @@ impl<'c> Simulate<'c, Seeded> {
                 )? {
                     return Ok(result);
                 }
+                require_exact_mixture(&self.kind, "expectation values")?;
+                let values = noise::dm_expectation_values(
+                    &self.kind,
+                    self.circuit,
+                    observables,
+                    Some(noise_model),
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                analytic_expectations(values, exact_mixture_metadata(&self.kind))
             }
-            require_exact_mixture(&self.kind, "expectation values")?;
-            require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            let values = noise::dm_expectation_values(
+            ExpectationDecision::ExactMixture => {
+                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let values = noise::dm_expectation_values(
+                    &self.kind,
+                    self.circuit,
+                    observables,
+                    Some(noise_model),
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                analytic_expectations(values, exact_mixture_metadata(&self.kind))
+            }
+            ExpectationDecision::InitialState(_) => expectation_values_from_initial_state(
                 &self.kind,
                 self.circuit,
-                observables,
-                Some(noise_model),
-                self.initial_state,
-                seed,
-                limits,
-            )?;
-            return Ok(analytic_expectations(
-                values,
-                exact_mixture_metadata(&self.kind),
-            ));
-        }
-        if let Some(state) = self.initial_state {
-            require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            return expectation_values_from_initial_state(
-                &self.kind,
-                self.circuit,
-                state,
+                self.initial_state.expect("InitialState requires state"),
                 observables,
                 seed,
                 limits,
-            );
-        }
-        let route = decide_expectations(&self.kind, self.circuit, observables, limits)?;
-        if self.require_exact {
-            plan::require_exact_expectation(&route, &self.kind, self.circuit, limits)?;
-        }
-        let result =
-            execute_expectations(route, &self.kind, self.circuit, observables, seed, limits)?;
+            )?,
+            ExpectationDecision::GroupedStatevector => {
+                unreachable!("grouped_ok is false for expectation_values_reported")
+            }
+            ExpectationDecision::Standard(route) => {
+                execute_expectations(route, &self.kind, self.circuit, observables, seed, limits)?
+            }
+        };
         ensure_exact_result(self.require_exact, &result.metadata)?;
         Ok(result)
     }
@@ -590,94 +671,42 @@ impl<'c> Simulate<'c, Seeded> {
             });
         }
         validate_observables(observables, self.circuit.num_qubits)?;
-        if self.kind.is_density_matrix() {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: "density matrix evaluates the exact mixture directly; use \
-                         expectation_values_reported() instead of expectation_values_sampled()"
-                    .into(),
-            });
-        }
-        if self.circuit.instructions.iter().any(|inst| {
-            matches!(
-                inst,
-                Instruction::Measure { .. }
-                    | Instruction::Conditional { .. }
-                    | Instruction::Region(_)
-            )
-        }) {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: "sampled expectation values require a circuit without measurements or \
-                         conditionals"
-                    .into(),
-            });
-        }
-        let initial_amps = match self.initial_state {
-            None => None,
-            Some(start @ StartState::Amplitudes(amps)) => {
-                check_initial_state_len(start, self.circuit.num_qubits)?;
-                crate::backend::validate_initial_amplitudes(amps)?;
-                Some(amps)
-            }
-            Some(StartState::DensityMatrix(_)) => {
-                return Err(PrismError::IncompatibleBackend {
-                    backend: format!("{:?}", self.kind),
-                    reason: "sampled expectation values evolve pure-state trajectories and \
-                             cannot start from a density matrix"
-                        .into(),
-                });
-            }
-        };
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        let empty_noise;
-        let noise_model = match self.noise_model {
-            Some(model) => {
-                model.validate_for(self.circuit)?;
-                reject_readout_at(self.circuit, model, "sampled expectation values")?;
-                if model.has_leakage() {
-                    return Err(PrismError::IncompatibleBackend {
-                        backend: format!("{:?}", self.kind),
-                        reason: "sampled expectation values do not support leakage channels; \
-                                 a Pauli observable is only defined on the computational subspace"
-                            .into(),
-                    });
+        let req = self.route_request(limits);
+        let (plan, initial_amps, empty_noise) =
+            match decide_sampled_expectation_request(req, observables.len(), trajectories)? {
+                SampledExpectationDecision::AutoPauliPath {
+                    noise_model,
+                    trajectories,
+                } => {
+                    let l1_tol = fingerprint::auto_pauli_path_sampled_l1_tol(trajectories);
+                    if let Some(result) = try_auto_pauli_path_expectations(
+                        self.circuit,
+                        noise_model,
+                        observables,
+                        fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
+                        l1_tol,
+                    )? {
+                        return Ok(result);
+                    }
+                    let plan = decide_noisy_program(&self.kind, self.circuit, noise_model, limits)?;
+                    (plan, None, None)
                 }
-                model
-            }
-            None => {
-                empty_noise = NoiseModel::noiseless_for(self.circuit);
-                &empty_noise
-            }
-        };
-        if self.kind.is_auto()
-            && initial_amps.is_none()
-            && !self.circuit.has_resets()
-            && let Some(model) = self.noise_model
-            && fingerprint::should_auto_pauli_path(self.circuit, model, observables.len())
-        {
-            let l1_tol = fingerprint::auto_pauli_path_sampled_l1_tol(trajectories);
-            if let Some(result) = try_auto_pauli_path_expectations(
-                self.circuit,
-                model,
-                observables,
-                fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
-                l1_tol,
-            )? {
-                return Ok(result);
-            }
-        }
-        let plan = match initial_amps {
-            Some(amps) => decide_noisy_initial_state(
-                &self.kind,
-                self.circuit,
-                noise_model,
-                StartState::Amplitudes(amps),
-                limits,
-            )?,
-            None => decide_noisy_program(&self.kind, self.circuit, noise_model, limits)?,
-        };
+                SampledExpectationDecision::Trajectory {
+                    plan, initial_amps, ..
+                } => {
+                    let empty_noise = self
+                        .noise_model
+                        .is_none()
+                        .then(|| NoiseModel::noiseless_for(self.circuit));
+                    (plan, initial_amps, empty_noise)
+                }
+            };
+        let noise_model = self
+            .noise_model
+            .or(empty_noise.as_ref())
+            .expect("empty_noise constructed when noise_model is None");
         #[cfg(feature = "distributed")]
         let is_distributed = matches!(plan, BackendPlan::Distributed(_));
         #[cfg(not(feature = "distributed"))]
@@ -732,74 +761,50 @@ impl<'c> Simulate<'c, Seeded> {
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if let Some(noise_model) = self.noise_model {
-            reject_readout_at(self.circuit, noise_model, "observable expectation")?;
-        }
-        if let BackendKind::PauliPath { epsilon, max_terms } = self.kind {
-            if self.require_exact {
-                reject_approximate_route(&self.kind, self.circuit, limits)?;
-            }
-            reject_pauli_path_initial_state(self.initial_state)?;
-            return pauli_path_observable(
+        let req = self.route_request(limits);
+        let mut materialized: Option<Vec<Vec<PauliTerm>>> = None;
+        let decision = decide_expectation_request(
+            req,
+            || {
+                let vecs = observable_vecs(observable);
+                materialized = Some(vecs.clone());
+                std::borrow::Cow::Owned(vecs)
+            },
+            observable.terms().len(),
+            true,
+            "observable expectation",
+        )?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let result = match decision {
+            ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_observable(
                 self.circuit,
                 self.noise_model,
                 observable,
                 epsilon,
                 max_terms,
-            );
-        }
-        if let BackendKind::Mpo { max_bond_dim } = self.kind
-            && self.noise_model.is_some()
-        {
-            if !has_only_unitary_or_resets(self.circuit) {
-                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            }
-            if self.require_exact {
-                reject_approximate_route(&self.kind, self.circuit, limits)?;
-            }
-            reject_mpo_initial_state(self.initial_state)?;
-            let result = mpo_observable(
+            )?,
+            ExpectationDecision::NoisyMpo { max_bond_dim } => mpo_observable(
                 self.circuit,
                 self.noise_model,
                 observable,
                 max_bond_dim,
                 seed,
                 limits,
-            )?;
-            ensure_exact_result(self.require_exact, &result.metadata)?;
-            return Ok(result);
-        }
-        if evolves_resets_as_channels(&self.kind, self.circuit) {
-            let result = reset_channel_expectations(
-                &self.kind,
-                self.circuit,
-                &observable_vecs(observable),
-                self.noise_model,
-                self.initial_state,
-                seed,
-                limits,
-            )?;
-            ensure_exact_result(self.require_exact, &result.metadata)?;
-            return Ok(weighted_observable_result(
-                observable,
-                &result.values,
-                None,
-                result.metadata,
-            ));
-        }
-        if let Some(noise_model) = self.noise_model {
-            if self.kind.is_auto()
-                && self.initial_state.is_none()
-                && fingerprint::should_auto_pauli_path(
+            )?,
+            ExpectationDecision::ResetChannelMixture => {
+                let result = reset_channel_expectations(
+                    &self.kind,
                     self.circuit,
-                    noise_model,
-                    observable.terms().len(),
-                )
-            {
-                require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-                if self.require_exact {
-                    reject_predicted_route(Some("PauliPath"))?;
-                }
+                    &observable_vecs(observable),
+                    self.noise_model,
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(observable, &result.values, None, result.metadata)
+            }
+            ExpectationDecision::AutoNoisyPauliPath => {
+                let noise_model = self.noise_model.expect("AutoNoisyPauliPath requires noise");
                 if let Some(result) = try_auto_pauli_path_observable(
                     self.circuit,
                     noise_model,
@@ -809,59 +814,72 @@ impl<'c> Simulate<'c, Seeded> {
                 )? {
                     return Ok(result);
                 }
+                require_exact_mixture(&self.kind, "expectation values")?;
+                let values = noise::dm_expectation_values(
+                    &self.kind,
+                    self.circuit,
+                    &observable_vecs(observable),
+                    Some(noise_model),
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(
+                    observable,
+                    &values,
+                    None,
+                    exact_mixture_metadata(&self.kind),
+                )
             }
-            require_exact_mixture(&self.kind, "expectation values")?;
-            require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            let values = noise::dm_expectation_values(
-                &self.kind,
-                self.circuit,
-                &observable_vecs(observable),
-                Some(noise_model),
-                self.initial_state,
-                seed,
-                limits,
-            )?;
-            return Ok(weighted_observable_result(
-                observable,
-                &values,
-                None,
-                exact_mixture_metadata(&self.kind),
-            ));
-        }
-        if let Some(state) = self.initial_state {
-            require_unitary_expectation_circuit(&self.kind, self.circuit)?;
-            let result = expectation_values_from_initial_state(
-                &self.kind,
-                self.circuit,
-                state,
-                &observable_vecs(observable),
-                seed,
-                limits,
-            )?;
-            return Ok(weighted_observable_result(
-                observable,
-                &result.values,
-                result.std_errors.as_deref(),
-                result.metadata,
-            ));
-        }
-        let result = if grouped_statevector(&self.kind, self.circuit, limits) {
-            grouped_expectation_statevector(&self.kind, self.circuit, observable, seed, limits)?
-        } else {
-            let observables = observable_vecs(observable);
-            let route = decide_expectations(&self.kind, self.circuit, &observables, limits)?;
-            if self.require_exact {
-                plan::require_exact_expectation(&route, &self.kind, self.circuit, limits)?;
+            ExpectationDecision::ExactMixture => {
+                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let values = noise::dm_expectation_values(
+                    &self.kind,
+                    self.circuit,
+                    &observable_vecs(observable),
+                    Some(noise_model),
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(
+                    observable,
+                    &values,
+                    None,
+                    exact_mixture_metadata(&self.kind),
+                )
             }
-            execute_observable(
-                route,
-                &self.kind,
-                self.circuit,
-                observable,
-                &observables,
-                seed,
-                limits,
-            )?
+            ExpectationDecision::InitialState(_) => {
+                let result = expectation_values_from_initial_state(
+                    &self.kind,
+                    self.circuit,
+                    self.initial_state.expect("InitialState requires state"),
+                    &observable_vecs(observable),
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(
+                    observable,
+                    &result.values,
+                    result.std_errors.as_deref(),
+                    result.metadata,
+                )
+            }
+            ExpectationDecision::GroupedStatevector => {
+                grouped_expectation_statevector(&self.kind, self.circuit, observable, seed, limits)?
+            }
+            ExpectationDecision::Standard(route) => {
+                let observables = materialized.unwrap_or_else(|| observable_vecs(observable));
+                execute_observable(
+                    route,
+                    &self.kind,
+                    self.circuit,
+                    observable,
+                    &observables,
+                    seed,
+                    limits,
+                )?
+            }
         };
         ensure_exact_result(self.require_exact, &result.metadata)?;
         Ok(result)
@@ -963,28 +981,19 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let diagnostic = Diagnostic::StateVector;
-        require_unitary_circuit(&self.kind, self.circuit, "a statevector requires")?;
-        if self.require_exact {
-            self.reject_planned_approximation(Query::StateVector)?;
-        }
-        if self.noise_model.is_some() {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: format!(
-                    "{} is a pure state; a noise model evolves a mixture, which \
-                     `reduced_density_matrix` over the whole register reports",
-                    diagnostic.terminal()
-                ),
-            });
-        }
-        let (backend, _) = diagnostic_backend(
-            &self.kind,
-            self.circuit,
-            self.initial_state,
+        let req = self.route_request(limits);
+        let decision = decide_diagnostic_request(req, diagnostic)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let DiagnosticDecision::Backend(plan, rule) = decision else {
+            unreachable!("StateVector rejects noise in decide_diagnostic_request");
+        };
+        let (backend, _) = diagnostic_backend_for_plan(
+            plan,
+            rule,
+            req,
             seed,
             diagnostic,
             self.circuit.num_qubits,
-            limits,
         )?;
         ensure_exact_result(self.require_exact, &backend_metadata(&*backend))?;
         backend.export_statevector()
@@ -1009,68 +1018,57 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let diagnostic = Diagnostic::ReducedDensityMatrix;
-        let terminal = diagnostic.terminal();
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
-        require_unitary_circuit(
-            &self.kind,
-            self.circuit,
-            "a reduced density matrix requires",
-        )?;
-        if self.require_exact {
-            self.reject_planned_approximation(Query::ReducedDensityMatrix(qubits))?;
-        }
-        if let Some(noise_model) = self.noise_model {
-            noise_model.validate_for(self.circuit)?;
-            reject_readout_at(self.circuit, noise_model, terminal)?;
-            if let BackendKind::Mpo { max_bond_dim } = self.kind {
-                reject_mpo_initial_state(self.initial_state)?;
+        let req = self.route_request(limits);
+        let decision = decide_diagnostic_request(req, diagnostic)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        match decision {
+            DiagnosticDecision::NoisyMpo { max_bond_dim } => {
+                let noise_model = self.noise_model.expect("NoisyMpo requires noise");
                 let mut mpo =
                     evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
                 let data = mpo.reduced_density_matrix(qubits)?;
                 let metadata = mpo_metadata(&mpo);
                 ensure_exact_result(self.require_exact, &metadata)?;
-                return Ok(ReducedDensityMatrix {
+                Ok(ReducedDensityMatrix {
                     qubits: qubits.to_vec(),
                     data,
                     metadata,
-                });
+                })
             }
-            require_exact_mixture(&self.kind, terminal)?;
-            let mut mixture = noise::evolve_density_matrix(
-                &self.kind,
-                self.circuit,
-                Some(noise_model),
-                self.initial_state,
-                seed,
-                limits,
-            )?;
-            return Ok(ReducedDensityMatrix {
-                qubits: qubits.to_vec(),
-                data: mixture.reduced_density_matrix(qubits)?,
-                metadata: exact_mixture_metadata(&self.kind),
-            });
+            DiagnosticDecision::ExactMixture => {
+                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let mut mixture = noise::evolve_density_matrix(
+                    &self.kind,
+                    self.circuit,
+                    Some(noise_model),
+                    self.initial_state,
+                    seed,
+                    limits,
+                )?;
+                Ok(ReducedDensityMatrix {
+                    qubits: qubits.to_vec(),
+                    data: mixture.reduced_density_matrix(qubits)?,
+                    metadata: exact_mixture_metadata(&self.kind),
+                })
+            }
+            DiagnosticDecision::Backend(plan, rule) => {
+                let (mut backend, reason) =
+                    diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, qubits.len())?;
+                ensure_exact_result(
+                    self.require_exact,
+                    &backend_metadata(&*backend).with_reason(reason),
+                )?;
+                let data = backend.reduced_density_matrix(qubits)?;
+                // A tensor network truncates while contracting the query itself, so the
+                // bound is read after it.
+                Ok(ReducedDensityMatrix {
+                    qubits: qubits.to_vec(),
+                    data,
+                    metadata: backend_metadata(&*backend).with_reason(reason),
+                })
+            }
         }
-        let (mut backend, reason) = diagnostic_backend(
-            &self.kind,
-            self.circuit,
-            self.initial_state,
-            seed,
-            diagnostic,
-            qubits.len(),
-            limits,
-        )?;
-        ensure_exact_result(
-            self.require_exact,
-            &backend_metadata(&*backend).with_reason(reason),
-        )?;
-        let data = backend.reduced_density_matrix(qubits)?;
-        // A tensor network truncates while contracting the query itself, so the
-        // bound is read after it.
-        Ok(ReducedDensityMatrix {
-            qubits: qubits.to_vec(),
-            data,
-            metadata: backend_metadata(&*backend).with_reason(reason),
-        })
     }
 
     /// Entanglement entropy of `subsystem` across its cut with the rest of the
@@ -1094,36 +1092,15 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let diagnostic = Diagnostic::Entropy;
-        let terminal = diagnostic.terminal();
         crate::backend::schmidt::validate_subsystem(subsystem, self.circuit.num_qubits)?;
-        require_unitary_circuit(&self.kind, self.circuit, "entanglement entropy requires")?;
-        if self.require_exact {
-            self.reject_planned_approximation(Query::Entropy(subsystem))?;
-        }
-        if let Some(noise_model) = self.noise_model {
-            noise_model.validate_for(self.circuit)?;
-            reject_readout_at(self.circuit, noise_model, terminal)?;
-            if matches!(self.kind, BackendKind::Mpo { .. }) {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "mpo".into(),
-                    operation: "Schmidt values of a mixed state".into(),
-                });
-            }
-            require_exact_mixture(&self.kind, terminal)?;
-            return Err(PrismError::BackendUnsupported {
-                backend: "density_matrix".into(),
-                operation: "Schmidt values of a mixed state".into(),
-            });
-        }
-        let (mut backend, reason) = diagnostic_backend(
-            &self.kind,
-            self.circuit,
-            self.initial_state,
-            seed,
-            diagnostic,
-            subsystem.len(),
-            limits,
-        )?;
+        let req = self.route_request(limits);
+        let decision = decide_diagnostic_request(req, diagnostic)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let DiagnosticDecision::Backend(plan, rule) = decision else {
+            unreachable!("Entropy rejects noise in decide_diagnostic_request");
+        };
+        let (mut backend, reason) =
+            diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, subsystem.len())?;
         let metadata = backend_metadata(&*backend).with_reason(reason);
         ensure_exact_result(self.require_exact, &metadata)?;
         // A tableau past the export cap holds the entropy as a rank while its
@@ -1195,30 +1172,13 @@ impl<'c> Simulate<'c, Seeded> {
     fn overlap_side(self, diagnostic: Diagnostic) -> Result<(Box<dyn Backend>, RouteRule)> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        let terminal = diagnostic.terminal();
-        require_unitary_circuit(&self.kind, self.circuit, "a state overlap requires")?;
-        if self.require_exact {
-            reject_approximate_route(&self.kind, self.circuit, limits)?;
-        }
-        if self.noise_model.is_some() {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: format!(
-                    "{terminal} is an inner product of two pure states, and a noise model \
-                     evolves a mixture, whose fidelity is a different computation; drop \
-                     the model, or compare the mixtures through `reduced_density_matrix`"
-                ),
-            });
-        }
-        let (backend, reason) = diagnostic_backend(
-            &self.kind,
-            self.circuit,
-            self.initial_state,
-            seed,
-            diagnostic,
-            0,
-            limits,
-        )?;
+        let req = self.route_request(limits);
+        let decision = decide_diagnostic_request(req, diagnostic)?;
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let DiagnosticDecision::Backend(plan, rule) = decision else {
+            unreachable!("Overlap rejects noise in decide_diagnostic_request");
+        };
+        let (backend, reason) = diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, 0)?;
         ensure_exact_result(
             self.require_exact,
             &backend_metadata(&*backend).with_reason(reason),
@@ -1243,31 +1203,7 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
-        if self.noise_model.is_some() {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: "the adjoint method backpropagates through a pure state, so no backend \
-                         has a noisy adjoint path; drop the noise model, or take \
-                         `expectation_gradient_shift` on the density-matrix backend"
-                    .into(),
-            });
-        }
-        if self.initial_state.is_some() {
-            return Err(reject_initial_state(
-                &self.kind,
-                "the adjoint gradient",
-                "the backward pass reconstructs the input register by inverting the circuit from \
-                 |0...0>, so a start state would have to be inverted with it",
-            ));
-        }
-        if !(self.kind.is_auto() || matches!(self.kind, BackendKind::Statevector)) {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason:
-                    "adjoint gradients run on the statevector backend; select Auto or Statevector"
-                        .into(),
-            });
-        }
+        validate_adjoint_gradient_request(self.route_request(limits))?;
         gradient::expectation_gradient_within(
             self.circuit,
             hamiltonian.terms(),

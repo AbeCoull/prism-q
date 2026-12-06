@@ -157,7 +157,7 @@ impl PreparedRoute {
         if require_exact {
             let route = ExpectationRoute::Native(self.plan.clone());
             if let Err(error) =
-                plan::require_exact_expectation(&route, &BackendKind::Auto, bound, &self.limits)
+                require_exact_expectation(&route, &BackendKind::Auto, bound, &self.limits)
             {
                 return Some(Err(error));
             }

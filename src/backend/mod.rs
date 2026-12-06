@@ -56,9 +56,12 @@ pub mod mps;
 #[cfg(all(target_arch = "aarch64", any(kani, test)))]
 pub(crate) mod neon_model;
 pub(crate) mod overlap;
+pub(crate) mod pauli_eval;
+pub(crate) mod probability;
 pub mod product;
 pub mod real_statevector;
 pub(crate) mod reduced_density;
+pub(crate) mod sampling;
 pub(crate) mod schmidt;
 pub(crate) mod simd;
 pub mod sparse;
@@ -658,7 +661,7 @@ pub(crate) mod sealed {
         fn thermal_on_device(
             &mut self,
             _qubit: usize,
-            _branches: &crate::sim::trajectory::ThermalBranches,
+            _branches: &crate::circuit::noise::ThermalBranches,
             _r: f64,
         ) -> Option<crate::error::Result<()>> {
             None
@@ -669,7 +672,7 @@ pub(crate) mod sealed {
         fn kraus_on_device(
             &mut self,
             _qubit: usize,
-            _kraus: &[crate::sim::trajectory::Kraus1q],
+            _kraus: &[crate::circuit::noise::Kraus1q],
             _rng: &mut rand_chacha::ChaCha8Rng,
         ) -> Option<crate::error::Result<()>> {
             None
@@ -857,8 +860,8 @@ pub trait Backend: sealed::Sealed {
     /// `None` means the caller takes [`Backend::probabilities`] instead, which
     /// is the right answer for a single block or a monolithic state. Each
     /// block's `probs` is indexed by its own qubits in ascending global order,
-    /// matching the `mask` convention of [`crate::sim::FactoredBlock`].
-    fn block_probabilities(&self) -> Option<crate::sim::Probabilities> {
+    /// matching the `mask` convention of [`crate::backend::probability::FactoredBlock`].
+    fn block_probabilities(&self) -> Option<crate::backend::probability::Probabilities> {
         None
     }
 
@@ -964,7 +967,7 @@ pub trait Backend: sealed::Sealed {
         })
     }
 
-    /// Whether this backend can run a [`NoiseChannel::Kraus2q`](crate::sim::noise::NoiseChannel)
+    /// Whether this backend can run a [`NoiseChannel::Kraus2q`](crate::circuit::noise::NoiseChannel)
     /// branch, which needs both [`Backend::reduced_density_matrix_2q`] and a
     /// `Gate::Fused2q` kernel for the branch operator, a general operator on the
     /// pair. The missing kernel is what holds the two tableau backends and the

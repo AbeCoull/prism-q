@@ -21,8 +21,8 @@ use super::{
     append_parity_rotations, guarded,
 };
 use crate::gates::Gate;
+use crate::observable::PauliObservable;
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::PauliObservable;
 
 /// Fluent builder for quantum circuits.
 ///

@@ -344,78 +344,7 @@ impl Damping {
     }
 }
 
-/// The state-independent factors of [`super::channels::apply_thermal_relaxation`]'s five
-/// branch weights and operators.
-pub struct ThermalBranches {
-    pub(crate) relax: f64,
-    pub(crate) dephase: f64,
-    pub(crate) excite: f64,
-    pub(crate) excited: f64,
-    pub(crate) decay_keep: f64,
-    pub(crate) dephase_keep: f64,
-    pub(crate) hot: [f64; 2],
-    pub(crate) cold_scale: f64,
-    pub(crate) cold_keep: f64,
-}
-
-impl ThermalBranches {
-    pub(super) fn new(gad: f64, gpd: f64, excited: f64) -> Self {
-        let cold = 1.0 - excited;
-        Self {
-            relax: cold * gad,
-            dephase: ((cold * (1.0 - gad)) + excited) * gpd,
-            excite: excited * gad,
-            excited,
-            decay_keep: 1.0 - gad,
-            dephase_keep: 1.0 - gpd,
-            hot: [(1.0 - gad).sqrt(), (1.0 - gpd).sqrt()],
-            cold_scale: cold.sqrt(),
-            cold_keep: ((1.0 - gad) * (1.0 - gpd)).sqrt(),
-        }
-    }
-}
-
-/// A one-qubit Kraus operator with its effect `Kdagger K`.
-pub struct Kraus1q {
-    pub(crate) op: [[Complex64; 2]; 2],
-    pub(crate) effect: [[Complex64; 2]; 2],
-    /// Whether [`super::channels::apply_custom_kraus`]'s normalized branch `K / sqrt(p_k)`
-    /// meets the backend's diagonal test (both off-diagonal norms below `1e-14`) for every
-    /// branch weight `p_k`: `Some(true)` when both off-diagonals are zero, `Some(false)`
-    /// when one is at least `1e-12` of the Frobenius norm, `None` when `p_k` decides.
-    #[cfg(feature = "gpu")]
-    pub(crate) diagonal: Option<bool>,
-}
-
-impl Kraus1q {
-    pub(super) fn new(op: &[[Complex64; 2]; 2]) -> Self {
-        Self {
-            op: *op,
-            effect: kdagger_k(op),
-            #[cfg(feature = "gpu")]
-            diagonal: branch_is_diagonal(op),
-        }
-    }
-}
-
-/// [`Kraus1q::diagonal`] for `op`.
-#[cfg(feature = "gpu")]
-fn branch_is_diagonal(op: &[[Complex64; 2]; 2]) -> Option<bool> {
-    let zero = Complex64::new(0.0, 0.0);
-    if op[0][1] == zero && op[1][0] == zero {
-        return Some(true);
-    }
-    // p_k = Tr(E rho) <= Tr(E) = |K|_F^2 on a unit trace, so an off-diagonal at
-    // 1e-12 |K|_F leaves the normalized one near 1e-12, far above the cut.
-    let off = op[0][1].norm().max(op[1][0].norm());
-    let frobenius = op
-        .iter()
-        .flatten()
-        .map(|z| z.norm_sqr())
-        .sum::<f64>()
-        .sqrt();
-    (off >= 1e-12 * frobenius).then_some(false)
-}
+pub(crate) use crate::circuit::noise::{Kraus1q, ThermalBranches, kdagger_k};
 
 /// A two-qubit Kraus operator, indexed as [`NoiseChannel::Kraus2q`] is, with its
 /// effect `Kdagger K`.
@@ -465,20 +394,6 @@ pub(super) fn apply_pauli_op<B: Backend + ?Sized>(
         gate,
         targets: smallvec![qubit],
     })
-}
-
-/// `Kdagger K`, entry `[i][j] = sum_r conj(K[r][i]) K[r][j]`.
-#[inline]
-fn kdagger_k<const D: usize>(k: &[[Complex64; D]; D]) -> [[Complex64; D]; D] {
-    let mut effect = [[Complex64::new(0.0, 0.0); D]; D];
-    for (i, effect_row) in effect.iter_mut().enumerate() {
-        for (j, entry) in effect_row.iter_mut().enumerate() {
-            for row in k.iter() {
-                *entry += row[i].conj() * row[j];
-            }
-        }
-    }
-    effect
 }
 
 /// What a model asks of each shot beyond its event stream: leak flags when it

@@ -17,7 +17,7 @@ enum NoiseDecide<'a> {
         r: f64,
     },
     Thermal {
-        branches: &'a crate::sim::trajectory::ThermalBranches,
+        branches: &'a crate::circuit::noise::ThermalBranches,
         r: f64,
     },
     Kraus {
@@ -56,7 +56,7 @@ pub(crate) fn noise_thermal(
     ctx: &GpuContext,
     state: &mut GpuState,
     qubit: usize,
-    branches: &crate::sim::trajectory::ThermalBranches,
+    branches: &crate::circuit::noise::ThermalBranches,
     r: f64,
 ) -> Result<()> {
     noise_site(ctx, state, qubit, NoiseDecide::Thermal { branches, r })
@@ -68,7 +68,7 @@ pub(crate) fn noise_kraus(
     ctx: &GpuContext,
     state: &mut GpuState,
     qubit: usize,
-    kraus: &[crate::sim::trajectory::Kraus1q],
+    kraus: &[crate::circuit::noise::Kraus1q],
     r_unit: f64,
 ) -> Result<()> {
     assert!(kraus.len() <= NOISE_MAX_KRAUS, "too many Kraus operators");
@@ -140,7 +140,7 @@ fn noise_site(
         _ => 0,
     };
     let norm = state.pending_norm;
-    let eps = crate::sim::trajectory::JUMP_EPSILON;
+    let eps = crate::circuit::noise::JUMP_EPSILON;
     let qubit_i = qubit as i32;
     {
         let name = match decide {

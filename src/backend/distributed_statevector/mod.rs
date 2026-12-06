@@ -1380,7 +1380,7 @@ impl DistributedStatevectorBackend {
             } else {
                 r - rank_cdf[owner - 1]
             };
-            let local_idx = crate::sim::shots::sample_from_cdf(&local_cdf, residual);
+            let local_idx = crate::backend::sampling::sample_from_cdf(&local_cdf, residual);
             owned.push(((rank as u64) << local_qubits) | local_idx as u64);
         }
 
@@ -1771,7 +1771,7 @@ impl Backend for DistributedStatevectorBackend {
 
         let mut masks = Vec::with_capacity(observables.len());
         for observable in observables {
-            masks.push(crate::sim::pauli_masks(observable, self.num_qubits)?);
+            masks.push(crate::observable::pauli_masks(observable, self.num_qubits)?);
         }
 
         let stride = 1 + observables.len();
@@ -1783,7 +1783,7 @@ impl Backend for DistributedStatevectorBackend {
             let (xlocal, zlocal) = (xphys & local_mask, zphys & local_mask);
             let partner_bits = xphys >> local_qubits;
             let sandwich = if partner_bits == 0 {
-                crate::sim::pauli_sandwich(state, state, xlocal, zlocal, num_y)
+                crate::backend::pauli_eval::pauli_sandwich(state, state, xlocal, zlocal, num_y)
             } else {
                 // The tile at `base` pairs with the partner tile at `base ^ xhigh`,
                 // XORed within by `xlow`; the Z sign splits the same way, so each
@@ -1796,7 +1796,7 @@ impl Backend for DistributedStatevectorBackend {
                 for base in (0..state.len()).step_by(tile) {
                     let src = base ^ xhigh;
                     comm.sendrecv_c64(partner, &state[src..src + tile], &mut recv);
-                    let part = crate::sim::pauli_sandwich(
+                    let part = crate::backend::pauli_eval::pauli_sandwich(
                         &recv,
                         &state[base..base + tile],
                         xlow,

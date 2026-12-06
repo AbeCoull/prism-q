@@ -25,9 +25,9 @@ use crate::sim::noise::NoiseChannel;
 use crate::sim::noise::NoiseModel;
 
 use channels::FrameEvents;
+pub(crate) use channels::ShotMemory;
 #[cfg(test)]
 pub(crate) use channels::standard_normals;
-pub(crate) use channels::{JUMP_EPSILON, ShotMemory};
 #[cfg(feature = "bench-internal")]
 use channels::{
     NoiseEvents, apply_noise_event, damping_host_decided, kraus_host_decided, thermal_host_decided,
@@ -40,7 +40,8 @@ use evolve::{evolve_noisy_eager, run_shot};
 pub(crate) use grouped::run_gpu_statevector_groups;
 pub(crate) use grouped::{GroupBackendFactory, PauliGroups, run_pauli_groups, run_replayed_groups};
 pub(crate) use prefix::run_shared_prefix;
-pub use prepared::{Kraus1q, ThermalBranches};
+#[cfg(test)]
+pub(crate) use prepared::{Kraus1q, ThermalBranches};
 pub(crate) use prepared::{
     MemorySpec, PreparedNoise, ShotReadout, apply_readout_errors, flippable_readout, noise_rng,
     written_readout,

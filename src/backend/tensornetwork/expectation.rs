@@ -76,7 +76,7 @@ pub(super) fn pauli_tensor(axis: Option<PauliAxis>, bra_leg: LegId, ket_leg: Leg
 
 /// Reset `axes`, one slot per qubit, and fill it from a joint Pauli observable.
 ///
-/// The checks match [`crate::sim::validate_observable`]; `owner` leads the
+/// The checks match [`crate::observable::validate_observable`]; `owner` leads the
 /// duplicate-factor message.
 pub(super) fn observable_axes(
     terms: &[PauliTerm],

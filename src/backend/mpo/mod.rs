@@ -53,13 +53,13 @@ use crate::backend::{
     Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, reduced_density,
     reserve_dense_output, schmidt,
 };
+use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use crate::circuit::{Circuit, Instruction, pauli_rotation_lowering};
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, adjoint_2x2, cu_matrix_4x4};
 use crate::limits::ResolvedLimits;
 use crate::metadata::{BondReport, Exactness, ResolvedBackend};
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 
 mod daoe;
 mod linalg;
@@ -1306,7 +1306,7 @@ impl Backend for MpoBackend {
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         for obs in observables {
-            crate::sim::validate_observable(obs, self.num_qubits)?;
+            crate::observable::validate_observable(obs, self.num_qubits)?;
         }
         if self.num_qubits == 0 {
             return Ok(vec![1.0; observables.len()]);

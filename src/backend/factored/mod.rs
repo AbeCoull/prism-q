@@ -946,10 +946,13 @@ impl Backend for FactoredBackend {
             })
             .collect();
 
-        Ok(crate::sim::merge_probabilities(&blocks, self.num_qubits))
+        Ok(crate::backend::probability::merge_probabilities(
+            &blocks,
+            self.num_qubits,
+        ))
     }
 
-    fn block_probabilities(&self) -> Option<crate::sim::Probabilities> {
+    fn block_probabilities(&self) -> Option<crate::backend::probability::Probabilities> {
         // `FactoredBlock::mask` is a u64 and `Probabilities::len` is
         // `1 << total_qubits`, so a wider register has no representable lazy
         // form either; the dense terminal declines it.
@@ -973,11 +976,11 @@ impl Backend for FactoredBackend {
                 let mut probs = vec![0.0_f64; sub.state.len()];
                 simd::norm_sqr_to_slice(&sub.state, &mut probs);
                 let mask = sub.qubits.iter().fold(0u64, |m, &q| m | 1 << q);
-                crate::sim::FactoredBlock { probs, mask }
+                crate::backend::probability::FactoredBlock { probs, mask }
             })
             .collect();
 
-        Some(crate::sim::Probabilities::Factored {
+        Some(crate::backend::probability::Probabilities::Factored {
             blocks,
             total_qubits: self.num_qubits,
         })
@@ -1025,11 +1028,14 @@ impl Backend for FactoredBackend {
             .map(|sub| {
                 let mut probs = vec![0.0_f64; sub.state.len()];
                 simd::norm_sqr_to_slice(&sub.state, &mut probs);
-                (crate::sim::shots::build_cdf(&probs), sub.qubits.as_slice())
+                (
+                    crate::backend::sampling::build_cdf(&probs),
+                    sub.qubits.as_slice(),
+                )
             })
             .collect();
 
-        use crate::sim::shots::{
+        use crate::backend::sampling::{
             draws_split_across_workers, sample_from_cdf, sample_in_shot_blocks,
         };
 
@@ -1085,7 +1091,8 @@ impl Backend for FactoredBackend {
             let sub = self.substates[ss].as_ref().unwrap();
             masks.clear();
             masks.extend(group.iter().map(|&(_, entry)| entry));
-            let (values, _) = crate::sim::pauli_expectations_from_masks(&sub.state, &masks);
+            let (values, _) =
+                crate::backend::pauli_eval::pauli_expectations_from_masks(&sub.state, &masks);
             for (&(index, _), value) in group.iter().zip(values) {
                 products[index] *= value;
             }

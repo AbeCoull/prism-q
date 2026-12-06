@@ -540,7 +540,7 @@ impl Backend for TensorNetworkBpBackend {
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         for obs in observables {
-            crate::sim::validate_observable(obs, self.num_qubits)?;
+            crate::observable::validate_observable(obs, self.num_qubits)?;
         }
         if self.num_qubits == 0 {
             return Ok(vec![1.0; observables.len()]);

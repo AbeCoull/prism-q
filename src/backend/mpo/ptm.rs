@@ -7,9 +7,9 @@
 
 use num_complex::Complex64;
 
+use crate::circuit::noise::{AnalyticalPauliChannel, NoiseChannel, analytical_pauli_channel};
 use crate::error::{PrismError, Result};
 use crate::gates::{adjoint_2x2, adjoint_4x4, kron_2x2, mat_mul_2x2, mat_mul_4x4};
-use crate::sim::noise::{AnalyticalPauliChannel, NoiseChannel, analytical_pauli_channel};
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);

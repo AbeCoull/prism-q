@@ -19,7 +19,7 @@ use super::prepared::{
 /// Minimum p_jump for applying the jump branch instead of the no-jump
 /// branch. Below this, the jump is numerically indistinguishable from zero and
 /// dividing by sqrt(p_jump) produces NaN/inf.
-pub(crate) const JUMP_EPSILON: f64 = 1e-12;
+pub(crate) use crate::circuit::noise::JUMP_EPSILON;
 
 /// Apply a single-qubit diagonal Kraus channel with 2 operators of the form:
 ///   K_0 = diag(1, c), no-jump

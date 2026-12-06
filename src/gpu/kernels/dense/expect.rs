@@ -272,7 +272,7 @@ fn launch_group_moments(
 pub(crate) fn operator_moments(
     ctx: &GpuContext,
     state: &GpuState,
-    table: &crate::sim::observable::OperatorTable,
+    table: &crate::observable::OperatorTable,
 ) -> Result<(f64, f64)> {
     let device = ctx.device();
     let stream = device.stream()?;

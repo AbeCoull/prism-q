@@ -6,11 +6,11 @@ use num_complex::Complex64;
 
 use crate::PauliObservable;
 use crate::circuit::Instruction;
+use crate::circuit::noise::NoiseChannel;
 use crate::circuit::openqasm::unsupported;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::noise::NoiseChannel;
 
 /// Qubits a pragma names.
 #[derive(Debug, Clone, PartialEq, Eq)]

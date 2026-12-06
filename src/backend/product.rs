@@ -365,7 +365,7 @@ impl Backend for ProductStateBackend {
             })
             .collect();
 
-        use crate::sim::shots::{draws_split_across_workers, sample_in_shot_blocks};
+        use crate::backend::sampling::{draws_split_across_workers, sample_in_shot_blocks};
 
         let mut samples = BasisSamples::new(num_shots, self.num_qubits);
         let words_per_shot = samples.words_per_shot();
@@ -403,7 +403,7 @@ impl Backend for ProductStateBackend {
         observables
             .iter()
             .map(|observable| {
-                crate::sim::validate_observable(observable, self.num_qubits)?;
+                crate::observable::validate_observable(observable, self.num_qubits)?;
                 let mut product = 1.0f64;
                 for term in observable {
                     let [alpha, beta] = self.qubits[term.qubit];

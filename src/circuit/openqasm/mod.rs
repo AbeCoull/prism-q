@@ -156,6 +156,7 @@ use crate::circuit::dynamic::{
     Callback, ClassicalType as RuntimeType, ClassicalValue, ExternFunction,
 };
 use crate::circuit::gate_library::{self, ig};
+use crate::circuit::noise::{NoiseEvent, NoiseModel};
 use crate::circuit::parameter::{angle_mut, angle_of};
 use crate::circuit::qasm::ast::{self, DefParam};
 use crate::circuit::qasm::expr::{self as syntax_expr, Timed};
@@ -168,7 +169,6 @@ use crate::circuit::{
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, spectral};
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::noise::{NoiseEvent, NoiseModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;

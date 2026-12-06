@@ -2,15 +2,17 @@
 
 use super::*;
 
+#[cfg(test)]
+pub(crate) use crate::gates::batch_tables::build_diagonal_batch_tables;
 pub(crate) use crate::gates::batch_tables::{
     BATCH_PHASE_GROUP_SIZE, BatchPhaseGroup, BatchRzzGroup, DIAG_BATCH_MAX_QUBITS_PER_GROUP,
     DIAG_BATCH_TABLE_SIZE, DiagBatchTables, MAX_BATCH_PHASE_GROUPS, MAX_BATCH_RZZ_GROUPS,
     MAX_DIAG_BATCH_GROUPS, build_batch_phase_tables, build_batch_rzz_tables,
     fill_diagonal_batch_tables,
 };
-#[cfg(test)]
-pub(crate) use crate::gates::batch_tables::{
-    BATCH_PHASE_TABLE_SIZE, BATCH_RZZ_GROUP_SIZE, BATCH_RZZ_TABLE_SIZE, build_diagonal_batch_tables,
+#[cfg(all(test, target_arch = "x86_64"))]
+use crate::gates::batch_tables::{
+    BATCH_PHASE_TABLE_SIZE, BATCH_RZZ_GROUP_SIZE, BATCH_RZZ_TABLE_SIZE,
 };
 
 #[cfg(target_arch = "x86_64")]

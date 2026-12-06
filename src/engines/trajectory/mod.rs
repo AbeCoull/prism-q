@@ -430,7 +430,7 @@ fn with_leak_record(
 #[cfg(not(miri))]
 pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
 #[cfg(miri)]
-pub(super) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
+pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
 
 /// Whether trajectory runs of `width` qubits on `route` split across workers: below
 /// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, on MPS trajectories (whose

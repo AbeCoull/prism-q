@@ -28,7 +28,7 @@ const THRESHOLDS: &[(&str, &str)] = &[
     ("src/sim/mod.rs", "RUN_SPLIT_QUBITS"),
     ("src/sim/mod.rs", "MIN_AUTO_CLIFFORD_REGISTER_QUBITS"),
     ("src/sim/mod.rs", "MAX_PAIR_MASKS_PER_GROUP"),
-    ("src/backend/mod.rs", "PARALLEL_THRESHOLD_QUBITS"),
+    ("src/platform/mod.rs", "PARALLEL_THRESHOLD_QUBITS"),
 ];
 
 fn manifest_path(relative: &str) -> PathBuf {

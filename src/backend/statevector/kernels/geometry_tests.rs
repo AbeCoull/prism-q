@@ -3,11 +3,11 @@
 use super::tiling::{
     SubcubePlan, multi_2q_ordered_prefix_with, qubit_subcube_plan_with, tiers_keep_order_pairs,
 };
-use crate::backend::PARALLEL_THRESHOLD_QUBITS;
 use crate::gates::{
     MULTI_2Q_HIGH_BUDGET, MULTI_2Q_MAX_TILE_BITS, MULTI_2Q_MIN_LOW_BITS, MULTI_2Q_MIN_TILE_BITS,
     multi_2q_join_with, multi_2q_tile_bits_for_with,
 };
+use crate::platform::PARALLEL_THRESHOLD_QUBITS;
 
 /// Recursive execution-order model of `StatevectorBackend::apply_multi_2q`: returns
 /// the sequence of gate indices in the exact order they execute on a state of width

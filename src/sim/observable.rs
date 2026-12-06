@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use num_complex::Complex64;
 
 use crate::error::{PrismError, Result};
-use crate::sim::RunMetadata;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::metadata::RunMetadata;
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Weighted sum of joint Pauli observables, `H = sum_k c_k P_k`.
 ///
@@ -403,9 +403,9 @@ pub(crate) fn weighted_group_moments(
     };
 
     #[cfg(feature = "parallel")]
-    if state.len() >= crate::backend::MIN_PAR_REDUCE_ELEMS {
+    if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
         use rayon::prelude::*;
-        let chunk = crate::backend::MIN_PAR_ELEMS.max(MOMENT_BLOCK);
+        let chunk = crate::platform::MIN_PAR_ELEMS.max(MOMENT_BLOCK);
         let (m1, m2) = state
             .par_chunks(chunk)
             .enumerate()
@@ -463,7 +463,7 @@ pub(crate) fn rotate_to_z_basis(
     };
 
     #[cfg(feature = "parallel")]
-    if state.len() >= 1 << crate::backend::PARALLEL_THRESHOLD_QUBITS {
+    if state.len() >= 1 << crate::platform::PARALLEL_THRESHOLD_QUBITS {
         use rayon::prelude::*;
         out.par_chunks_mut(block)
             .zip(state.par_chunks(block))
@@ -587,12 +587,12 @@ fn rotate4<const Y1: bool, const Y2: bool>(amps: &mut [Complex64], q1: usize, q2
 }
 
 /// [`rotate_levels`] on one or two levels at or above `log2(`[`ROTATION_BLOCK`]`)`,
-/// split into runs of [`MIN_PAR_ELEMS`](crate::backend::MIN_PAR_ELEMS) across
+/// split into runs of [`MIN_PAR_ELEMS`](crate::platform::MIN_PAR_ELEMS) across
 /// the pool.
 #[cfg(feature = "parallel")]
 fn rotate_pair_par(amps: &mut [Complex64], levels: &[(usize, bool)]) {
     use rayon::prelude::*;
-    let run = crate::backend::MIN_PAR_ELEMS;
+    let run = crate::platform::MIN_PAR_ELEMS;
     match *levels {
         [(q, y)] => amps.par_chunks_mut(2 << q).for_each(|pair| {
             let (lo, hi) = pair.split_at_mut(1 << q);
@@ -865,7 +865,7 @@ pub(crate) fn pauli_sandwiches_from_masks(
     #[cfg(feature = "parallel")]
     if phi.len() >= (1 << SANDWICH_MIN_PAR_QUBITS) {
         use rayon::prelude::*;
-        let chunk = crate::backend::MIN_PAR_ELEMS;
+        let chunk = crate::platform::MIN_PAR_ELEMS;
         let (z, g) = phi
             .par_chunks(chunk)
             .enumerate()
@@ -1023,9 +1023,9 @@ pub(crate) fn operator_moments(state: &[Complex64], table: &OperatorTable) -> (f
     };
 
     #[cfg(feature = "parallel")]
-    let (s0, s1, s2) = if state.len() >= crate::backend::MIN_PAR_REDUCE_ELEMS {
+    let (s0, s1, s2) = if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
         use rayon::prelude::*;
-        let chunk = crate::backend::MIN_PAR_ELEMS;
+        let chunk = crate::platform::MIN_PAR_ELEMS;
         state
             .par_chunks(chunk)
             .enumerate()
@@ -1106,9 +1106,9 @@ fn expectation_sums(
     };
 
     #[cfg(feature = "parallel")]
-    if state.len() >= crate::backend::MIN_PAR_REDUCE_ELEMS {
+    if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
         use rayon::prelude::*;
-        let chunk = crate::backend::MIN_PAR_ELEMS;
+        let chunk = crate::platform::MIN_PAR_ELEMS;
         return state
             .par_chunks(chunk)
             .enumerate()

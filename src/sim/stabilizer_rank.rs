@@ -75,7 +75,7 @@ impl BasisAction {
 /// convention, not the global phase).
 ///
 /// This shares its letter and `phase4` convention with
-/// [`crate::qec::camps_prefix`]'s `SignedPauli`, but the two are kept
+/// [`crate::backend::camps::prefix`]'s `SignedPauli`, but the two are kept
 /// separate on purpose: this type tracks a single observable string with
 /// dense `Vec<bool>` storage and forward `G·P·G†` conjugation, while the
 /// CAMPS variant maintains a full inverse Clifford tableau with packed

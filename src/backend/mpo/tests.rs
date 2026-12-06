@@ -4,8 +4,8 @@ use super::*;
 use crate::backend::density_matrix::DensityMatrixBackend;
 use crate::circuit::Circuit;
 use crate::gates::Gate;
+use crate::pauli::PauliTerm;
 use crate::sim::noise::{GateFilter, NoiseBuilder, NoiseChannel};
-use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{BackendKind, PauliObservable, ResolvedBackend, simulate};
 
 fn tfim_brickwork(n: usize, depth: usize) -> Circuit {

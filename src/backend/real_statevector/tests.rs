@@ -7,7 +7,7 @@ use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::Circuit;
 use crate::gates::{Gate, PauliRotData};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::{BackendKind, simulate};
 
 fn build_real_amplitudes(n: usize, layers: usize, seed: u64) -> Circuit {

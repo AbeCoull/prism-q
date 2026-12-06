@@ -44,7 +44,7 @@ use crate::circuit::Instruction;
 use crate::error::{PrismError, Result};
 use crate::gates::{DiagEntry, Gate};
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Per-qubit O(n) backend for non-entangling circuits.
 pub struct ProductStateBackend {
@@ -145,8 +145,8 @@ impl Backend for ProductStateBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::ProductState
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::ProductState
     }
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
@@ -299,7 +299,7 @@ impl Backend for ProductStateBackend {
         let dim = dense_probability_len(self.name(), self.num_qubits, &self.limits)?;
 
         #[cfg(feature = "parallel")]
-        if self.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use rayon::prelude::*;
             let n = self.num_qubits;
             let qubit_probs: Vec<[f64; 2]> = self
@@ -433,7 +433,7 @@ impl Backend for ProductStateBackend {
         )?;
 
         #[cfg(feature = "parallel")]
-        if self.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use rayon::prelude::*;
             let n = self.num_qubits;
             let qubits = &self.qubits;

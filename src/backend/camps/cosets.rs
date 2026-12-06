@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 
 use num_complex::Complex64;
 
+use super::prefix::SignedCliffordPrefix;
 use crate::backend::gemm::{gemm_nh, gemm_tn};
 use crate::gates::{Gate, kron_2x2};
-use crate::qec::camps_prefix::SignedCliffordPrefix;
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);

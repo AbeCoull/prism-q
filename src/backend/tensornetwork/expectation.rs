@@ -12,7 +12,7 @@ use crate::gates::{Gate, mcu_matrix};
 #[cfg(feature = "bench-internal")]
 use crate::limits::LimitSource;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
 use super::plan::{ContractionPlan, TensorMeta, plan_pairs, plan_with_restarts};

@@ -8,7 +8,7 @@ use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::Circuit;
 use crate::error::PrismError;
 use crate::gates::Gate;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::{BackendKind, Exactness, ResolvedBackend, simulate};
 
 const SEED: u64 = 42;

@@ -121,7 +121,7 @@ const TRANSPOSE_TILE: usize = 8;
 /// 512 KiB on the x86 cores measured, past a private L2.
 #[inline(always)]
 fn transpose_tile_min() -> usize {
-    2 * crate::backend::cache::tile_budget_bytes() / size_of::<Complex64>()
+    2 * crate::platform::cache::tile_budget_bytes() / size_of::<Complex64>()
 }
 
 /// Output axes of `perm` over a tensor of `shape`, with neighbours that stay

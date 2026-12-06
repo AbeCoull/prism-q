@@ -175,8 +175,7 @@ impl TensorNetworkBpBackend {
             }
             Gate::MultiPauliRot(data) => {
                 let mut rot_targets = smallvec::SmallVec::<[usize; 8]>::new();
-                let mut rot_axes =
-                    smallvec::SmallVec::<[crate::sim::unified_pauli::PauliAxis; 8]>::new();
+                let mut rot_axes = smallvec::SmallVec::<[crate::pauli::PauliAxis; 8]>::new();
                 for &(xmask, zmask, theta) in data.rotations() {
                     rot_targets.clear();
                     rot_axes.clear();
@@ -186,9 +185,9 @@ impl TensorNetworkBpBackend {
                         rest &= rest - 1;
                         rot_targets.push(q);
                         rot_axes.push(match ((xmask >> q) & 1, (zmask >> q) & 1) {
-                            (1, 1) => crate::sim::unified_pauli::PauliAxis::Y,
-                            (1, _) => crate::sim::unified_pauli::PauliAxis::X,
-                            _ => crate::sim::unified_pauli::PauliAxis::Z,
+                            (1, 1) => crate::pauli::PauliAxis::Y,
+                            (1, _) => crate::pauli::PauliAxis::X,
+                            _ => crate::pauli::PauliAxis::Z,
                         });
                     }
                     let mut status = Ok(());

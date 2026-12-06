@@ -568,7 +568,7 @@ impl MpsBackend {
 
     #[cfg(any(test, feature = "bench-internal"))]
     fn contract_pauli_sum_k0(&self, terms: &[SitePauliTerm]) -> f64 {
-        use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+        use crate::pauli::{PauliAxis, PauliTerm};
         let mut obs_list: Vec<Vec<PauliTerm>> = Vec::with_capacity(terms.len());
         for t in terms {
             let mut factors = Vec::new();

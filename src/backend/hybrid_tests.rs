@@ -54,7 +54,7 @@ fn performance_cores_in_any_group_count() {
 
 #[test]
 fn only_mps_and_the_statevector_band_take_the_narrow_pool() {
-    use crate::sim::ResolvedBackend;
+    use crate::metadata::ResolvedBackend;
     let threshold = super::super::PARALLEL_THRESHOLD_QUBITS;
     assert!(route_wants_narrow_pool(ResolvedBackend::Mps, 64));
     assert!(!route_wants_narrow_pool(ResolvedBackend::TensorNetwork, 64));

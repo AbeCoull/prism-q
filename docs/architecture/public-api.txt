@@ -31,7 +31,7 @@ pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self
 pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -81,7 +81,7 @@ pub fn prism_q::backend::density_matrix::DensityMatrixBackend::init_from_density
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::name(&self) -> &'static str
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -128,7 +128,7 @@ pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend:
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -171,7 +171,7 @@ pub fn prism_q::backend::factored::FactoredBackend::init_from_density_matrix(&mu
 pub fn prism_q::backend::factored::FactoredBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored::FactoredBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored::FactoredBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored::FactoredBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -216,7 +216,7 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::init_fr
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -265,7 +265,7 @@ pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
 impl prism_q::backend::mpo::MpoBackend
-pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::sim::unified_pauli::PauliTerm], &[prism_q::sim::unified_pauli::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
+pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::PauliTerm], &[prism_q::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
 impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
 impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
@@ -287,7 +287,7 @@ pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -342,7 +342,7 @@ pub fn prism_q::backend::mps::MpsBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mps::MpsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mps::MpsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mps::MpsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mps::MpsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -385,7 +385,7 @@ pub fn prism_q::backend::product::ProductStateBackend::init_from_density_matrix(
 pub fn prism_q::backend::product::ProductStateBackend::name(&self) -> &'static str
 pub fn prism_q::backend::product::ProductStateBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::product::ProductStateBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::product::ProductStateBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -431,7 +431,7 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_den
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -477,7 +477,7 @@ pub fn prism_q::backend::sparse::SparseBackend::init_from_density_matrix(&mut se
 pub fn prism_q::backend::sparse::SparseBackend::name(&self) -> &'static str
 pub fn prism_q::backend::sparse::SparseBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::sparse::SparseBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::sparse::SparseBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -529,7 +529,7 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_density_matrix
 pub fn prism_q::backend::stabilizer::StabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::stabilizer::StabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::stabilizer::StabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::stabilizer::StabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -576,7 +576,7 @@ pub fn prism_q::backend::statevector::StatevectorBackend::init_from_density_matr
 pub fn prism_q::backend::statevector::StatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::statevector::StatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::statevector::StatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::statevector::StatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -621,7 +621,7 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::init_from_density_
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -677,7 +677,7 @@ pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -720,7 +720,7 @@ pub fn prism_q::backend::Backend::init_from_density_matrix(&mut self, alloc::vec
 pub fn prism_q::backend::Backend::name(&self) -> &'static str
 pub fn prism_q::backend::Backend::num_qubits(&self) -> usize
 pub fn prism_q::backend::Backend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::Backend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::Backend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::Backend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::Backend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::Backend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -759,7 +759,7 @@ pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self
 pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -798,7 +798,7 @@ pub fn prism_q::backend::density_matrix::DensityMatrixBackend::init_from_density
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::name(&self) -> &'static str
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -837,7 +837,7 @@ pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend:
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -876,7 +876,7 @@ pub fn prism_q::backend::factored::FactoredBackend::init_from_density_matrix(&mu
 pub fn prism_q::backend::factored::FactoredBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored::FactoredBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored::FactoredBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored::FactoredBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -915,7 +915,7 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::init_fr
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -954,7 +954,7 @@ pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -993,7 +993,7 @@ pub fn prism_q::backend::mps::MpsBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mps::MpsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mps::MpsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mps::MpsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mps::MpsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1032,7 +1032,7 @@ pub fn prism_q::backend::product::ProductStateBackend::init_from_density_matrix(
 pub fn prism_q::backend::product::ProductStateBackend::name(&self) -> &'static str
 pub fn prism_q::backend::product::ProductStateBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::product::ProductStateBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::product::ProductStateBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1071,7 +1071,7 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_den
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1110,7 +1110,7 @@ pub fn prism_q::backend::sparse::SparseBackend::init_from_density_matrix(&mut se
 pub fn prism_q::backend::sparse::SparseBackend::name(&self) -> &'static str
 pub fn prism_q::backend::sparse::SparseBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::sparse::SparseBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::sparse::SparseBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1149,7 +1149,7 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_density_matrix
 pub fn prism_q::backend::stabilizer::StabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::stabilizer::StabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::stabilizer::StabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::stabilizer::StabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1188,7 +1188,7 @@ pub fn prism_q::backend::statevector::StatevectorBackend::init_from_density_matr
 pub fn prism_q::backend::statevector::StatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::statevector::StatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::statevector::StatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::statevector::StatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1227,7 +1227,7 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::init_from_density_
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1266,7 +1266,7 @@ pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -1299,7 +1299,7 @@ pub prism_q::circuit::braket::ObservableFactor::Hermitian::targets: prism_q::cir
 pub prism_q::circuit::braket::ObservableFactor::Identity
 pub prism_q::circuit::braket::ObservableFactor::Identity::targets: prism_q::circuit::braket::Targets
 pub prism_q::circuit::braket::ObservableFactor::Pauli
-pub prism_q::circuit::braket::ObservableFactor::Pauli::axis: prism_q::sim::unified_pauli::PauliAxis
+pub prism_q::circuit::braket::ObservableFactor::Pauli::axis: prism_q::PauliAxis
 pub prism_q::circuit::braket::ObservableFactor::Pauli::targets: prism_q::circuit::braket::Targets
 impl prism_q::circuit::braket::ObservableFactor
 pub fn prism_q::circuit::braket::ObservableFactor::targets(&self) -> &prism_q::circuit::braket::Targets
@@ -1356,14 +1356,14 @@ pub fn prism_q::circuit::builder::CircuitBuilder::iswap(&mut self, usize, usize)
 pub fn prism_q::circuit::builder::CircuitBuilder::mcu(&mut self, [[num_complex::Complex64; 2]; 2], &[usize], usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::measure(&mut self, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::measure_all(&mut self) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::measure_in_basis(&mut self, usize, prism_q::sim::unified_pauli::PauliAxis, usize) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::measure_pauli_product(&mut self, &[prism_q::sim::unified_pauli::PauliTerm], usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::measure_in_basis(&mut self, usize, prism_q::PauliAxis, usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::measure_pauli_product(&mut self, &[prism_q::PauliTerm], usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::new(usize) -> Self
 pub fn prism_q::circuit::builder::CircuitBuilder::new_with_classical(usize, usize) -> Self
 pub fn prism_q::circuit::builder::CircuitBuilder::p(&mut self, f64, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::param(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::sim::unified_pauli::PauliTerm]) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::PauliTerm]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::reset(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
@@ -1624,10 +1624,10 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut se
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
@@ -1712,7 +1712,7 @@ impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_barrier(&mut self, &[usize])
 pub fn prism_q::circuit::Circuit::add_gate(&mut self, prism_q::gates::Gate, &[usize])
 pub fn prism_q::circuit::Circuit::add_measure(&mut self, usize, usize)
-pub fn prism_q::circuit::Circuit::add_pauli_rotation(&mut self, f64, &[prism_q::sim::unified_pauli::PauliTerm])
+pub fn prism_q::circuit::Circuit::add_pauli_rotation(&mut self, f64, &[prism_q::PauliTerm])
 pub fn prism_q::circuit::Circuit::add_reset(&mut self, usize)
 pub fn prism_q::circuit::Circuit::add_save(&mut self, prism_q::circuit::SaveSpec, impl core::convert::Into<alloc::string::String>)
 pub fn prism_q::circuit::Circuit::add_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> prism_q::error::Result<()>
@@ -1790,10 +1790,10 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut se
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
@@ -1885,7 +1885,7 @@ pub fn prism_q::circuits::ghz_circuit(usize) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::hardware_efficient_ansatz(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::independent_bell_pairs(usize) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::independent_random_blocks(usize, usize, usize, u64) -> prism_q::circuit::Circuit
-pub fn prism_q::circuits::jordan_wigner_hamiltonian(usize, usize, u64) -> alloc::vec::Vec<(f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>)>
+pub fn prism_q::circuits::jordan_wigner_hamiltonian(usize, usize, u64) -> alloc::vec::Vec<(f64, alloc::vec::Vec<prism_q::PauliTerm>)>
 pub fn prism_q::circuits::local_clifford_blocks(usize, usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::matched_brickwork_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::measure_split_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
@@ -2101,7 +2101,7 @@ impl core::fmt::Display for prism_q::gates::Gate
 pub fn prism_q::gates::Gate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum prism_q::gates::GeneratorKind<'a>
 pub prism_q::gates::GeneratorKind::Phase
-pub prism_q::gates::GeneratorKind::RotPauli(&'a [prism_q::sim::unified_pauli::PauliAxis])
+pub prism_q::gates::GeneratorKind::RotPauli(&'a [prism_q::PauliAxis])
 pub prism_q::gates::GeneratorKind::RotX
 pub prism_q::gates::GeneratorKind::RotY
 pub prism_q::gates::GeneratorKind::RotZ
@@ -2139,7 +2139,7 @@ impl prism_q::gates::MultiPauliRotData
 pub fn prism_q::gates::MultiPauliRotData::rotations(&self) -> &[(usize, usize, f64)]
 pub struct prism_q::gates::PauliRotData
 impl prism_q::gates::PauliRotData
-pub fn prism_q::gates::PauliRotData::axes(&self) -> &[prism_q::sim::unified_pauli::PauliAxis]
+pub fn prism_q::gates::PauliRotData::axes(&self) -> &[prism_q::PauliAxis]
 pub fn prism_q::gates::PauliRotData::set_theta(&mut self, f64)
 pub fn prism_q::gates::PauliRotData::theta(&self) -> f64
 pub struct prism_q::gates::UnitaryData
@@ -2234,7 +2234,7 @@ pub prism_q::qec::observable_reroute::ObservableRerouteResult::original_support:
 pub prism_q::qec::observable_reroute::ObservableRerouteResult::rerouted: prism_q::qec::observable_reroute::ConeTelemetry
 pub prism_q::qec::observable_reroute::ObservableRerouteResult::rerouted_support: alloc::vec::Vec<usize>
 pub const prism_q::qec::observable_reroute::MAX_REROUTE_STABILIZERS: usize
-pub fn prism_q::qec::observable_reroute::cone_telemetry(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::qec::observable_reroute::ConeTelemetry
+pub fn prism_q::qec::observable_reroute::cone_telemetry(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> prism_q::qec::observable_reroute::ConeTelemetry
 pub fn prism_q::qec::observable_reroute::min_cone_z_representative(&prism_q::circuit::Circuit, &[usize], &[alloc::vec::Vec<usize>]) -> prism_q::error::Result<prism_q::qec::observable_reroute::ObservableRerouteResult>
 pub fn prism_q::qec::observable_reroute::xor_z_support(&[usize], &[usize]) -> alloc::vec::Vec<usize>
 pub enum prism_q::qec::BpMethod
@@ -2260,8 +2260,8 @@ pub enum prism_q::qec::QecBasis
 pub prism_q::qec::QecBasis::X
 pub prism_q::qec::QecBasis::Y
 pub prism_q::qec::QecBasis::Z
-impl core::convert::From<prism_q::qec::QecBasis> for prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
 pub enum prism_q::qec::QecDetectorReference
 pub prism_q::qec::QecDetectorReference::Noiseless
 pub prism_q::qec::QecDetectorReference::Raw
@@ -2896,7 +2896,7 @@ pub fn prism_q::sim::cubic_phase::HypergraphC3::add_ccz(&mut self, usize, usize,
 pub fn prism_q::sim::cubic_phase::HypergraphC3::add_cz(&mut self, usize, usize)
 pub fn prism_q::sim::cubic_phase::HypergraphC3::add_phase_s(&mut self, usize, u8)
 pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
 pub fn prism_q::sim::cubic_phase::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
 pub fn prism_q::sim::cubic_phase::HypergraphC3::new(usize) -> Self
 pub fn prism_q::sim::cubic_phase::HypergraphC3::num_qubits(&self) -> usize
@@ -2996,7 +2996,7 @@ pub prism_q::sim::noise::NoiseChannel::Pauli::pz: f64
 pub prism_q::sim::noise::NoiseChannel::PhaseDamping
 pub prism_q::sim::noise::NoiseChannel::PhaseDamping::gamma: f64
 pub prism_q::sim::noise::NoiseChannel::QuasiStatic
-pub prism_q::sim::noise::NoiseChannel::QuasiStatic::axis: prism_q::sim::unified_pauli::PauliAxis
+pub prism_q::sim::noise::NoiseChannel::QuasiStatic::axis: prism_q::PauliAxis
 pub prism_q::sim::noise::NoiseChannel::QuasiStatic::weights: alloc::vec::Vec<(usize, f64)>
 pub prism_q::sim::noise::NoiseChannel::Seepage
 pub prism_q::sim::noise::NoiseChannel::Seepage::p: f64
@@ -3082,7 +3082,7 @@ pub struct prism_q::sim::noise::ReadoutError
 pub prism_q::sim::noise::ReadoutError::p01: f64
 pub prism_q::sim::noise::ReadoutError::p10: f64
 pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
-pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub mod prism_q::sim::orbit
 #[non_exhaustive] pub enum prism_q::sim::orbit::OrbitSymmetryKind
@@ -3152,8 +3152,8 @@ pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_
 pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
 pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
 pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
@@ -3220,11 +3220,11 @@ pub enum prism_q::sim::unified_pauli::PauliAxis
 pub prism_q::sim::unified_pauli::PauliAxis::X
 pub prism_q::sim::unified_pauli::PauliAxis::Y
 pub prism_q::sim::unified_pauli::PauliAxis::Z
-impl prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from_letter(char) -> core::option::Option<Self>
-pub fn prism_q::sim::unified_pauli::PauliAxis::letter(self) -> char
-impl core::convert::From<prism_q::qec::QecBasis> for prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+impl prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from_letter(char) -> core::option::Option<Self>
+pub fn prism_q::PauliAxis::letter(self) -> char
+impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
 #[non_exhaustive] pub enum prism_q::sim::unified_pauli::SpdTruncation
 pub prism_q::sim::unified_pauli::SpdTruncation::Budget
 pub prism_q::sim::unified_pauli::SpdTruncation::Budget::max_terms: usize
@@ -3287,13 +3287,13 @@ pub prism_q::sim::unified_pauli::PauliPathResult::mean: f64
 pub prism_q::sim::unified_pauli::PauliPathResult::peak_terms: usize
 pub prism_q::sim::unified_pauli::PauliPathResult::total_discarded: f64
 pub struct prism_q::sim::unified_pauli::PauliTerm
-pub prism_q::sim::unified_pauli::PauliTerm::axis: prism_q::sim::unified_pauli::PauliAxis
+pub prism_q::sim::unified_pauli::PauliTerm::axis: prism_q::PauliAxis
 pub prism_q::sim::unified_pauli::PauliTerm::qubit: usize
-impl prism_q::sim::unified_pauli::PauliTerm
-pub fn prism_q::sim::unified_pauli::PauliTerm::new(usize, prism_q::sim::unified_pauli::PauliAxis) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::x(usize) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::y(usize) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::z(usize) -> Self
+impl prism_q::PauliTerm
+pub fn prism_q::PauliTerm::new(usize, prism_q::PauliAxis) -> Self
+pub fn prism_q::PauliTerm::x(usize) -> Self
+pub fn prism_q::PauliTerm::y(usize) -> Self
+pub fn prism_q::PauliTerm::z(usize) -> Self
 pub struct prism_q::sim::unified_pauli::SpdObservableResult
 pub prism_q::sim::unified_pauli::SpdObservableResult::mean: f64
 pub prism_q::sim::unified_pauli::SpdObservableResult::peak_terms: usize
@@ -3317,19 +3317,19 @@ pub prism_q::sim::unified_pauli::SppResult::nonzero_fraction: f64
 pub prism_q::sim::unified_pauli::SppResult::num_samples: usize
 pub prism_q::sim::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
 pub prism_q::sim::unified_pauli::SppResult::t_count: usize
-pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> alloc::vec::Vec<bool>
+pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
 pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
-pub fn prism_q::sim::unified_pauli::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 #[non_exhaustive] pub enum prism_q::sim::BackendKind
 pub prism_q::sim::BackendKind::Auto
 pub prism_q::sim::BackendKind::AutoGpu
@@ -3408,9 +3408,9 @@ pub fn prism_q::Probabilities::to_vec(&self) -> alloc::vec::Vec<f64>
 #[non_exhaustive] pub enum prism_q::sim::Query<'a>
 pub prism_q::sim::Query::Counts(usize)
 pub prism_q::sim::Query::Entropy(&'a [usize])
-pub prism_q::sim::Query::Expectation(&'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>])
+pub prism_q::sim::Query::Expectation(&'a [alloc::vec::Vec<prism_q::PauliTerm>])
 pub prism_q::sim::Query::ExpectationSampled
-pub prism_q::sim::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]
+pub prism_q::sim::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::PauliTerm>]
 pub prism_q::sim::Query::ExpectationSampled::trajectories: usize
 pub prism_q::sim::Query::Gradient
 pub prism_q::sim::Query::Gradient::hamiltonian: &'a prism_q::PauliObservable
@@ -3529,14 +3529,14 @@ pub prism_q::sim::OverlapResult::left: prism_q::RunMetadata
 pub prism_q::sim::OverlapResult::right: prism_q::RunMetadata
 pub struct prism_q::sim::PauliObservable
 impl prism_q::PauliObservable
-pub fn prism_q::PauliObservable::add_term(&mut self, f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>) -> prism_q::error::Result<()>
-pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::IntoIterator<Item = (f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>)>) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliObservable::add_term(&mut self, f64, alloc::vec::Vec<prism_q::PauliTerm>) -> prism_q::error::Result<()>
+pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::IntoIterator<Item = (f64, alloc::vec::Vec<prism_q::PauliTerm>)>) -> prism_q::error::Result<Self>
 pub fn prism_q::PauliObservable::new() -> Self
 pub fn prism_q::PauliObservable::num_groups(&self) -> usize
 pub fn prism_q::PauliObservable::num_terms(&self) -> usize
 pub fn prism_q::PauliObservable::split_identity(&self) -> (f64, prism_q::PauliObservable)
 pub fn prism_q::PauliObservable::square(&self) -> prism_q::PauliObservable
-pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>)]
+pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::PauliTerm>)]
 impl core::ops::arith::Add for prism_q::PauliObservable
 pub type prism_q::PauliObservable::Output = prism_q::PauliObservable
 pub fn prism_q::PauliObservable::add(self, prism_q::PauliObservable) -> prism_q::PauliObservable
@@ -3628,9 +3628,9 @@ impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>
@@ -3659,7 +3659,7 @@ pub fn prism_q::SimulateProgram<'p, prism_q::Unseeded>::seed(self, u64) -> prism
 pub struct prism_q::sim::Unseeded
 pub fn prism_q::sim::bitstring(&[u64], usize) -> alloc::string::String
 pub fn prism_q::sim::run_batch(&[prism_q::circuit::Circuit], prism_q::BackendKind, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::sim::run_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::run_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::run_observable_expectation(&prism_q::circuit::Circuit, &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::sim::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::sim::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
@@ -3810,7 +3810,7 @@ impl core::fmt::Display for prism_q::gates::Gate
 pub fn prism_q::gates::Gate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum prism_q::GeneratorKind<'a>
 pub prism_q::GeneratorKind::Phase
-pub prism_q::GeneratorKind::RotPauli(&'a [prism_q::sim::unified_pauli::PauliAxis])
+pub prism_q::GeneratorKind::RotPauli(&'a [prism_q::PauliAxis])
 pub prism_q::GeneratorKind::RotX
 pub prism_q::GeneratorKind::RotY
 pub prism_q::GeneratorKind::RotZ
@@ -3881,7 +3881,7 @@ pub prism_q::NoiseChannel::Pauli::pz: f64
 pub prism_q::NoiseChannel::PhaseDamping
 pub prism_q::NoiseChannel::PhaseDamping::gamma: f64
 pub prism_q::NoiseChannel::QuasiStatic
-pub prism_q::NoiseChannel::QuasiStatic::axis: prism_q::sim::unified_pauli::PauliAxis
+pub prism_q::NoiseChannel::QuasiStatic::axis: prism_q::PauliAxis
 pub prism_q::NoiseChannel::QuasiStatic::weights: alloc::vec::Vec<(usize, f64)>
 pub prism_q::NoiseChannel::Seepage
 pub prism_q::NoiseChannel::Seepage::p: f64
@@ -3919,11 +3919,11 @@ pub enum prism_q::PauliAxis
 pub prism_q::PauliAxis::X
 pub prism_q::PauliAxis::Y
 pub prism_q::PauliAxis::Z
-impl prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from_letter(char) -> core::option::Option<Self>
-pub fn prism_q::sim::unified_pauli::PauliAxis::letter(self) -> char
-impl core::convert::From<prism_q::qec::QecBasis> for prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+impl prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from_letter(char) -> core::option::Option<Self>
+pub fn prism_q::PauliAxis::letter(self) -> char
+impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
 #[non_exhaustive] pub enum prism_q::Placement
 pub prism_q::Placement::Device
 pub prism_q::Placement::Host
@@ -3985,8 +3985,8 @@ pub enum prism_q::QecBasis
 pub prism_q::QecBasis::X
 pub prism_q::QecBasis::Y
 pub prism_q::QecBasis::Z
-impl core::convert::From<prism_q::qec::QecBasis> for prism_q::sim::unified_pauli::PauliAxis
-pub fn prism_q::sim::unified_pauli::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
 pub enum prism_q::QecDetectorReference
 pub prism_q::QecDetectorReference::Noiseless
 pub prism_q::QecDetectorReference::Raw
@@ -4065,9 +4065,9 @@ pub fn prism_q::QecTStrategy::label(self) -> &'static str
 #[non_exhaustive] pub enum prism_q::Query<'a>
 pub prism_q::Query::Counts(usize)
 pub prism_q::Query::Entropy(&'a [usize])
-pub prism_q::Query::Expectation(&'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>])
+pub prism_q::Query::Expectation(&'a [alloc::vec::Vec<prism_q::PauliTerm>])
 pub prism_q::Query::ExpectationSampled
-pub prism_q::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]
+pub prism_q::Query::ExpectationSampled::observables: &'a [alloc::vec::Vec<prism_q::PauliTerm>]
 pub prism_q::Query::ExpectationSampled::trajectories: usize
 pub prism_q::Query::Gradient
 pub prism_q::Query::Gradient::hamiltonian: &'a prism_q::PauliObservable
@@ -4222,7 +4222,7 @@ pub fn prism_q::backend::camps::CampsBackend::init_from_density_matrix(&mut self
 pub fn prism_q::backend::camps::CampsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::camps::CampsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::camps::CampsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::camps::CampsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::camps::CampsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::camps::CampsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -4250,7 +4250,7 @@ impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_barrier(&mut self, &[usize])
 pub fn prism_q::circuit::Circuit::add_gate(&mut self, prism_q::gates::Gate, &[usize])
 pub fn prism_q::circuit::Circuit::add_measure(&mut self, usize, usize)
-pub fn prism_q::circuit::Circuit::add_pauli_rotation(&mut self, f64, &[prism_q::sim::unified_pauli::PauliTerm])
+pub fn prism_q::circuit::Circuit::add_pauli_rotation(&mut self, f64, &[prism_q::PauliTerm])
 pub fn prism_q::circuit::Circuit::add_reset(&mut self, usize)
 pub fn prism_q::circuit::Circuit::add_save(&mut self, prism_q::circuit::SaveSpec, impl core::convert::Into<alloc::string::String>)
 pub fn prism_q::circuit::Circuit::add_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> prism_q::error::Result<()>
@@ -4313,14 +4313,14 @@ pub fn prism_q::circuit::builder::CircuitBuilder::iswap(&mut self, usize, usize)
 pub fn prism_q::circuit::builder::CircuitBuilder::mcu(&mut self, [[num_complex::Complex64; 2]; 2], &[usize], usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::measure(&mut self, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::measure_all(&mut self) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::measure_in_basis(&mut self, usize, prism_q::sim::unified_pauli::PauliAxis, usize) -> &mut Self
-pub fn prism_q::circuit::builder::CircuitBuilder::measure_pauli_product(&mut self, &[prism_q::sim::unified_pauli::PauliTerm], usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::measure_in_basis(&mut self, usize, prism_q::PauliAxis, usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::measure_pauli_product(&mut self, &[prism_q::PauliTerm], usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::new(usize) -> Self
 pub fn prism_q::circuit::builder::CircuitBuilder::new_with_classical(usize, usize) -> Self
 pub fn prism_q::circuit::builder::CircuitBuilder::p(&mut self, f64, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::param(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::sim::unified_pauli::PauliTerm]) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::pauli_rotation(&mut self, f64, &[prism_q::PauliTerm]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::reset(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
@@ -4509,7 +4509,7 @@ pub fn prism_q::backend::density_matrix::DensityMatrixBackend::init_from_density
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::name(&self) -> &'static str
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -4602,7 +4602,7 @@ pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend:
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -4710,7 +4710,7 @@ pub fn prism_q::backend::factored::FactoredBackend::init_from_density_matrix(&mu
 pub fn prism_q::backend::factored::FactoredBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored::FactoredBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored::FactoredBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored::FactoredBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored::FactoredBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored::FactoredBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -4757,7 +4757,7 @@ pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::init_fr
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -4822,7 +4822,7 @@ pub fn prism_q::sim::cubic_phase::HypergraphC3::add_ccz(&mut self, usize, usize,
 pub fn prism_q::sim::cubic_phase::HypergraphC3::add_cz(&mut self, usize, usize)
 pub fn prism_q::sim::cubic_phase::HypergraphC3::add_phase_s(&mut self, usize, u8)
 pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
 pub fn prism_q::sim::cubic_phase::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
 pub fn prism_q::sim::cubic_phase::HypergraphC3::new(usize) -> Self
 pub fn prism_q::sim::cubic_phase::HypergraphC3::num_qubits(&self) -> usize
@@ -4928,7 +4928,7 @@ pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
 pub fn prism_q::backend::mpo::MpoBackend::trace(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::truncation_discarded(&self) -> f64
 impl prism_q::backend::mpo::MpoBackend
-pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::sim::unified_pauli::PauliTerm], &[prism_q::sim::unified_pauli::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
+pub fn prism_q::backend::mpo::MpoBackend::infinite_temp_autocorrelator_daoe(&[prism_q::circuit::Circuit], &[prism_q::PauliTerm], &[prism_q::PauliTerm], prism_q::DaoeOptions) -> prism_q::error::Result<prism_q::DaoeAutocorrelatorReport>
 impl core::clone::Clone for prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::clone(&self) -> Self
 impl prism_q::backend::Backend for prism_q::backend::mpo::MpoBackend
@@ -4950,7 +4950,7 @@ pub fn prism_q::backend::mpo::MpoBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mpo::MpoBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mpo::MpoBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mpo::MpoBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mpo::MpoBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mpo::MpoBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5004,7 +5004,7 @@ pub fn prism_q::backend::mps::MpsBackend::init_from_density_matrix(&mut self, al
 pub fn prism_q::backend::mps::MpsBackend::name(&self) -> &'static str
 pub fn prism_q::backend::mps::MpsBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::mps::MpsBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::mps::MpsBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::mps::MpsBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::mps::MpsBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5210,14 +5210,14 @@ impl prism_q::ShotAccumulator for prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 pub struct prism_q::PauliObservable
 impl prism_q::PauliObservable
-pub fn prism_q::PauliObservable::add_term(&mut self, f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>) -> prism_q::error::Result<()>
-pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::IntoIterator<Item = (f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>)>) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliObservable::add_term(&mut self, f64, alloc::vec::Vec<prism_q::PauliTerm>) -> prism_q::error::Result<()>
+pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::IntoIterator<Item = (f64, alloc::vec::Vec<prism_q::PauliTerm>)>) -> prism_q::error::Result<Self>
 pub fn prism_q::PauliObservable::new() -> Self
 pub fn prism_q::PauliObservable::num_groups(&self) -> usize
 pub fn prism_q::PauliObservable::num_terms(&self) -> usize
 pub fn prism_q::PauliObservable::split_identity(&self) -> (f64, prism_q::PauliObservable)
 pub fn prism_q::PauliObservable::square(&self) -> prism_q::PauliObservable
-pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>)]
+pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::PauliTerm>)]
 impl core::ops::arith::Add for prism_q::PauliObservable
 pub type prism_q::PauliObservable::Output = prism_q::PauliObservable
 pub fn prism_q::PauliObservable::add(self, prism_q::PauliObservable) -> prism_q::PauliObservable
@@ -5231,13 +5231,13 @@ impl core::ops::arith::Sub for prism_q::PauliObservable
 pub type prism_q::PauliObservable::Output = prism_q::PauliObservable
 pub fn prism_q::PauliObservable::sub(self, prism_q::PauliObservable) -> prism_q::PauliObservable
 pub struct prism_q::PauliTerm
-pub prism_q::PauliTerm::axis: prism_q::sim::unified_pauli::PauliAxis
+pub prism_q::PauliTerm::axis: prism_q::PauliAxis
 pub prism_q::PauliTerm::qubit: usize
-impl prism_q::sim::unified_pauli::PauliTerm
-pub fn prism_q::sim::unified_pauli::PauliTerm::new(usize, prism_q::sim::unified_pauli::PauliAxis) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::x(usize) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::y(usize) -> Self
-pub fn prism_q::sim::unified_pauli::PauliTerm::z(usize) -> Self
+impl prism_q::PauliTerm
+pub fn prism_q::PauliTerm::new(usize, prism_q::PauliAxis) -> Self
+pub fn prism_q::PauliTerm::x(usize) -> Self
+pub fn prism_q::PauliTerm::y(usize) -> Self
+pub fn prism_q::PauliTerm::z(usize) -> Self
 pub struct prism_q::Plan
 pub prism_q::Plan::alternatives: alloc::vec::Vec<(prism_q::ResolvedBackend, prism_q::RejectReason)>
 pub prism_q::Plan::backend: prism_q::ResolvedBackend
@@ -5265,10 +5265,10 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient(&mut se
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
@@ -5308,7 +5308,7 @@ pub fn prism_q::backend::product::ProductStateBackend::init_from_density_matrix(
 pub fn prism_q::backend::product::ProductStateBackend::name(&self) -> &'static str
 pub fn prism_q::backend::product::ProductStateBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::product::ProductStateBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::product::ProductStateBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::product::ProductStateBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::product::ProductStateBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5498,7 +5498,7 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::init_from_den
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5596,9 +5596,9 @@ impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>
@@ -5647,7 +5647,7 @@ pub fn prism_q::backend::sparse::SparseBackend::init_from_density_matrix(&mut se
 pub fn prism_q::backend::sparse::SparseBackend::name(&self) -> &'static str
 pub fn prism_q::backend::sparse::SparseBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::sparse::SparseBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::sparse::SparseBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::sparse::SparseBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::sparse::SparseBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5708,8 +5708,8 @@ pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_
 pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
 pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::sim::unified_pauli::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
 pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
@@ -5799,7 +5799,7 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_density_matrix
 pub fn prism_q::backend::stabilizer::StabilizerBackend::name(&self) -> &'static str
 pub fn prism_q::backend::stabilizer::StabilizerBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::stabilizer::StabilizerBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::stabilizer::StabilizerBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5845,7 +5845,7 @@ pub fn prism_q::backend::statevector::StatevectorBackend::init_from_density_matr
 pub fn prism_q::backend::statevector::StatevectorBackend::name(&self) -> &'static str
 pub fn prism_q::backend::statevector::StatevectorBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::statevector::StatevectorBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::statevector::StatevectorBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::statevector::StatevectorBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::statevector::StatevectorBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5941,7 +5941,7 @@ pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::init_from_density_
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tensornetwork::TensorNetworkBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -5996,7 +5996,7 @@ pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::init_from_density_matrix
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::name(&self) -> &'static str
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::num_qubits(&self) -> usize
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::overlap_sq(&self, &dyn prism_q::backend::Backend) -> prism_q::error::Result<f64>
-pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::placement(&self) -> prism_q::Placement
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::backend::tn_bp::TensorNetworkBpBackend::qubit_probability(&self, usize) -> prism_q::error::Result<f64>
@@ -6147,14 +6147,14 @@ pub fn prism_q::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q
 pub fn prism_q::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::default_limits() -> prism_q::Limits
-pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::gate_is_real(&prism_q::gates::Gate) -> bool
-pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm]) -> alloc::vec::Vec<bool>
+pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
 pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
+pub fn prism_q::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
@@ -6169,13 +6169,13 @@ pub fn prism_q::run_shots_compiled(&prism_q::circuit::Circuit, usize, u64) -> pr
 pub fn prism_q::run_shots_compiled_with_gpu(&prism_q::circuit::Circuit, usize, u64, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
-pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::sim::unified_pauli::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
+pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>
 pub fn prism_q::run_stabilizer_rank_approx(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>
 pub fn prism_q::set_default_limits(prism_q::Limits)

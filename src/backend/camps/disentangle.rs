@@ -7,13 +7,13 @@ use num_complex::Complex64;
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
 
+use super::prefix::{PauliKind, SignedCliffordPrefix, build_xy_anchor_cascade};
 use crate::backend::Backend;
 use crate::backend::mps::MpsPauliAxis;
 use crate::circuit::{Instruction, SmallVec};
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::qec::camps_prefix::{PauliKind, SignedCliffordPrefix, build_xy_anchor_cascade};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::CampsBackend;
 use super::cosets::{coset_table, screen_best_coset};

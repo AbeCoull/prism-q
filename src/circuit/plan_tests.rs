@@ -361,7 +361,7 @@ fn link_aware_constant_sources_capture_partially_bound_templates() {
 
 #[test]
 fn constant_sites_and_guards_are_skipped() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
 
     // Empty Parameters skips every site and guard across single- and multi-qubit gates.
     let mut template = Circuit::new(14, 0);

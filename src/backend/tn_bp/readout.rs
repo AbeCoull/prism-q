@@ -16,7 +16,7 @@ use super::{BondEdge, SiteTensor, TensorNetworkBpBackend};
 use crate::backend::gemm::{gemm_nh, gemm_nn};
 use crate::backend::{BasisSamples, NORM_CLAMP_MIN, measurement_inv_norm};
 use crate::error::{PrismError, Result};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Maximum bond dimension on plaquette edges for 2x2 1-loop readout (`chi^2 <= 256`).
 const MAX_PLAQUETTE_BOND_DIM: usize = 16;

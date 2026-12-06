@@ -12,7 +12,7 @@ use crate::gates::{
     Gate, IDENTITY_EPS, is_diagonal_2x2, multi_2q_high_budget_for, multi_2q_low_bits,
     multi_2q_tile_bits_for,
 };
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 /// The instruction families a [`SweepProfile`] counts apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,8 +126,8 @@ impl SweepProfile {
 /// fuses to. `threads` stands in for the Rayon pool width the `MultiFused` L3 tier reads.
 pub fn sweep_profile_for(circuit: &Circuit, threads: usize) -> SweepProfile {
     let backend = StatevectorBackend::new(0);
-    let expanded = crate::sim::expand_for_backend(&backend, circuit);
-    let fused = crate::sim::fuse_for_backend(&backend, &expanded);
+    let expanded = crate::backend::expand_for_backend(&backend, circuit);
+    let fused = crate::backend::fuse_for_backend(&backend, &expanded);
     sweep_profile(&fused.instructions, circuit.num_qubits, threads)
 }
 
@@ -144,7 +144,7 @@ pub fn scheduled_sweep_count(circuit: &Circuit, threads: usize, density_matrix: 
     } else {
         Box::new(StatevectorBackend::new(0))
     };
-    let expanded = crate::sim::expand_for_backend(&*backend, circuit);
+    let expanded = crate::backend::expand_for_backend(&*backend, circuit);
     let fused = crate::circuit::fusion::fuse_circuit_for_width(&expanded, true, width);
     let actions = schedule::actions(
         &fused.instructions,
@@ -203,7 +203,7 @@ pub fn scheduled_sweep_count(circuit: &Circuit, threads: usize, density_matrix: 
 #[cfg(feature = "bench-internal")]
 pub fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile {
     let backend = StatevectorBackend::new(0);
-    let expanded = crate::sim::expand_for_backend(&backend, circuit);
+    let expanded = crate::backend::expand_for_backend(&backend, circuit);
     let n = backend.fusion_state_qubits(circuit.num_qubits);
     let fused = crate::circuit::fusion::fuse_unstaged(&expanded, n);
     sweep_profile(&fused.instructions, circuit.num_qubits, threads)
@@ -214,7 +214,7 @@ pub fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile
 #[cfg(feature = "bench-internal")]
 pub fn stage_planning_time(circuit: &Circuit, reps: usize) -> std::time::Duration {
     let backend = StatevectorBackend::new(0);
-    let expanded = crate::sim::expand_for_backend(&backend, circuit);
+    let expanded = crate::backend::expand_for_backend(&backend, circuit);
     let n = backend.fusion_state_qubits(circuit.num_qubits);
     let stream = crate::circuit::fusion::fuse_before_batching(&expanded, n).into_owned();
     (0..reps.max(1))
@@ -232,7 +232,7 @@ pub fn stage_planning_time(circuit: &Circuit, reps: usize) -> std::time::Duratio
 /// dependency chain's greedy segmentation, plus opaque instructions at their passes.
 pub fn sweep_lower_bound(circuit: &Circuit, threads: usize) -> usize {
     let backend = StatevectorBackend::new(0);
-    let expanded = crate::sim::expand_for_backend(&backend, circuit);
+    let expanded = crate::backend::expand_for_backend(&backend, circuit);
     let n = backend.fusion_state_qubits(circuit.num_qubits);
     let stream = crate::circuit::fusion::fuse_before_batching(&expanded, n);
     lower_bound(&stream.instructions, circuit.num_qubits, threads)

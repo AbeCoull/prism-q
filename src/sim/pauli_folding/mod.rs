@@ -3,10 +3,10 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
+use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::qec::camps_prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::sim::unified_pauli::PauliAxis;
 
 /// Tolerance in radians for snapping a merged rotation angle to a Clifford multiple of pi/2.

@@ -2,7 +2,7 @@
 //!
 //! `Gate` is 16 bytes with large payloads boxed; matrices are returned as stack arrays.
 
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 use num_complex::Complex64;
 use smallvec::SmallVec;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};

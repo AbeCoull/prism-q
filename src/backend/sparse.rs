@@ -56,7 +56,7 @@ use crate::error::{PrismError, Result};
 use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
 use crate::hash::FxHashMap;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Squared magnitude at or below which an entry is roundoff dust: a unit amplitude
 /// carries about 1e-16 of error per gate, so this keeps every amplitude a gate
@@ -1273,21 +1273,21 @@ impl Backend for SparseBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Sparse
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Sparse
     }
 
     /// At the default threshold pruning removes only numerical dust and the
     /// route is exact; a raised threshold can discard real weight, so the
     /// route reports `Approximate` whether or not this run pruned anything,
     /// the same convention the MPS backend uses for its bond cap.
-    fn exactness(&self) -> crate::sim::Exactness {
+    fn exactness(&self) -> crate::metadata::Exactness {
         if self.raised {
-            crate::sim::Exactness::Approximate {
+            crate::metadata::Exactness::Approximate {
                 fidelity_lower_bound: Some((1.0 - self.pruned_weight).max(0.0)),
             }
         } else {
-            crate::sim::Exactness::Exact
+            crate::metadata::Exactness::Exact
         }
     }
 

@@ -115,7 +115,7 @@ fn values_round_trip_through_bind() {
 fn angle_sites_agree_on_every_gate() {
     use crate::circuit::plan::write_angle;
     use crate::gates::PauliRotData;
-    use crate::sim::unified_pauli::PauliAxis;
+    use crate::pauli::PauliAxis;
 
     let h = Gate::H.matrix_2x2();
     let gates = [

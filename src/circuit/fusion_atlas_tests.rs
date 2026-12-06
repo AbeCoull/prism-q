@@ -519,7 +519,7 @@ fn export_atlas_fusion_traces() {
         .unwrap();
     assert!(status.status.success());
     let dirty_tree = !status.stdout.is_empty();
-    let llc_bytes = crate::backend::cache::last_level_cache()
+    let llc_bytes = crate::platform::cache::last_level_cache()
         .map_or("null".to_owned(), |cache| cache.bytes.to_string());
     let stage_floor = (0..=64).find(|&n| stages_at(n, n)).unwrap();
     let mut output = format!(

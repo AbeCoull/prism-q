@@ -41,13 +41,13 @@ use crate::gates::{
     MULTI_2Q_HIGH_BUDGET, diag_entries_phase, multi_2q_high_budget_for, multi_2q_low_bits,
     multi_2q_tile_bits_for, pauli_rot_masks,
 };
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::backend::cache;
 #[cfg(feature = "parallel")]
 use crate::backend::{MIN_PAR_ITERS, chunk_min_len};
+use crate::platform::cache;
 
 /// Run `f` on the high half of every `2 * half` block of `state`.
 ///

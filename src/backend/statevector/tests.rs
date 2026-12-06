@@ -2396,7 +2396,7 @@ fn diagonal_mixed_batches_avoid_the_per_amplitude_fallback() {
 // one the normalized export gives.
 #[test]
 fn pauli_expectations_ignore_the_deferred_measurement_norm() {
-    use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+    use crate::pauli::{PauliAxis, PauliTerm};
 
     let mut backend = StatevectorBackend::new(7);
     backend.init(3, 1).unwrap();
@@ -2580,7 +2580,7 @@ mod multi_pauli_rot {
     use crate::backend::statevector::StatevectorBackend;
     use crate::circuit::Circuit;
     use crate::gates::{Gate, MultiPauliRotData, PauliRotData, pauli_rot_masks};
-    use crate::sim::unified_pauli::PauliAxis;
+    use crate::pauli::PauliAxis;
     use crate::test_support::random_state;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;

@@ -7,7 +7,7 @@ use std::f64::consts::FRAC_PI_4;
 
 use crate::circuit::{SmallVec, pauli_rotation_lowering};
 use crate::gates::{Gate, IDENTITY_EPS, is_diagonal_2x2};
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 /// Tolerance, in radians, for an angle to count as on the pi/4 grid.
 ///

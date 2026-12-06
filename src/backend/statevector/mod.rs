@@ -70,7 +70,7 @@ use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
 use crate::limits::{LimitKnob, ResolvedLimits};
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuContext, GpuState};
@@ -142,7 +142,7 @@ fn launch_pauli_rotation_gpu(
     gpu: &mut GpuState,
     theta: f64,
     targets: &[usize],
-    axes: &[crate::sim::unified_pauli::PauliAxis],
+    axes: &[crate::pauli::PauliAxis],
 ) -> Result<()> {
     use crate::gpu::kernels::dense as k;
 
@@ -1098,15 +1098,15 @@ impl Backend for StatevectorBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Statevector
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Statevector
     }
 
-    fn placement(&self) -> crate::sim::Placement {
+    fn placement(&self) -> crate::metadata::Placement {
         if self.is_gpu_resident() {
-            crate::sim::Placement::Device
+            crate::metadata::Placement::Device
         } else {
-            crate::sim::Placement::Host
+            crate::metadata::Placement::Host
         }
     }
 
@@ -1158,7 +1158,7 @@ impl Backend for StatevectorBackend {
         if !self.is_gpu_resident() {
             use crate::backend::hybrid;
             let wanted = hybrid::route_wants_narrow_pool(
-                crate::sim::ResolvedBackend::Statevector,
+                crate::metadata::ResolvedBackend::Statevector,
                 self.num_qubits,
             );
             return hybrid::on_narrow_pool(wanted, || self.apply_stream(instructions));

@@ -3,7 +3,7 @@ use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::fusion::{fuse_staged, fuse_unstaged};
 use crate::circuits;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 
 const SEED: u64 = 42;
 

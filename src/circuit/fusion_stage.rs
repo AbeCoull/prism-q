@@ -17,7 +17,7 @@ use crate::gates::{
     is_diagonal_4x4, kron_2x2, mat_mul_2x2, mat_mul_4x4, multi_2q_high_budget_for,
     multi_2q_low_bits, pauli_rot_masks,
 };
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 /// Stage floor when the OS reports no last-level cache: an 8 MB cache, the host the
 /// batching passes were tuned on.
@@ -31,7 +31,7 @@ const MIN_STAGE_FLOOR: usize = 16;
 fn stage_floor() -> usize {
     static CACHED: OnceLock<usize> = OnceLock::new();
     *CACHED.get_or_init(|| {
-        crate::backend::cache::last_level_cache()
+        crate::platform::cache::last_level_cache()
             .map_or(DEFAULT_STAGE_FLOOR, |llc| {
                 (llc.bytes / size_of::<Complex64>()).max(1).ilog2() as usize + 1
             })

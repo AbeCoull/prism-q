@@ -67,6 +67,10 @@ pub mod gates;
 pub mod gpu;
 mod hash;
 mod limits;
+mod linalg;
+mod metadata;
+mod pauli;
+mod platform;
 #[cfg(feature = "unstable-pulse")]
 pub mod pulse;
 pub mod qec;

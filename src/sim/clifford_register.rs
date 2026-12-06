@@ -4,13 +4,13 @@
 use num_complex::Complex64;
 use std::f64::consts::FRAC_1_SQRT_2;
 
+use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::backend::simd::norm_sqr_to_slice;
 use crate::circuit::Circuit;
 #[cfg(feature = "bench-internal")]
 use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::qec::camps_prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::sim::pauli_folding::{FoldedCliffordFrame, PauliGadget};
 
 /// Widest register [`TerminalSampler::compile_every_qubit`] builds. Up to this width the

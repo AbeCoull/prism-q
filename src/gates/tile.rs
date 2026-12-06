@@ -47,7 +47,7 @@ pub(crate) fn multi_2q_tile_bits() -> usize {
     *CACHED.get_or_init(|| {
         crate::env_knobs::usize_override("PRISM_MULTI_2Q_TILE_BITS", 1)
             .unwrap_or_else(|| {
-                (crate::backend::cache::tile_budget_bytes() / size_of::<Complex64>()).ilog2()
+                (crate::platform::cache::tile_budget_bytes() / size_of::<Complex64>()).ilog2()
                     as usize
             })
             .clamp(MULTI_2Q_MIN_TILE_BITS, MULTI_2Q_MAX_TILE_BITS)
@@ -83,8 +83,8 @@ pub(crate) fn multi_2q_tile_bits_for(num_qubits: usize) -> usize {
         multi_2q_tile_bits_for_with(
             num_qubits,
             bits,
-            crate::backend::cache::min_parallel_tiles(),
-            crate::backend::PARALLEL_THRESHOLD_QUBITS,
+            crate::platform::cache::min_parallel_tiles(),
+            crate::platform::PARALLEL_THRESHOLD_QUBITS,
         )
     }
     #[cfg(not(feature = "parallel"))]

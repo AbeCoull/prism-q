@@ -1,7 +1,7 @@
 //! Payload types the boxed [`Gate`](super::Gate) variants carry.
 
 use super::{is_diagonal_2x2, mat_mul_2x2};
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 use num_complex::Complex64;
 use smallvec::SmallVec;
 

@@ -341,9 +341,9 @@ impl SignedCliffordPrefix {
     pub(crate) fn conjugate_pauli_axes(
         &self,
         targets: &[usize],
-        axes: &[crate::sim::unified_pauli::PauliAxis],
+        axes: &[crate::pauli::PauliAxis],
     ) -> SignedPauli {
-        use crate::sim::unified_pauli::PauliAxis;
+        use crate::pauli::PauliAxis;
         let num_words = self.num_qubits.div_ceil(64).max(1);
         let mut combined = SignedPauli::zero(num_words);
         for (&q, &axis) in targets.iter().zip(axes) {
@@ -360,11 +360,8 @@ impl SignedCliffordPrefix {
     }
 
     /// Return `C† (Π_k P_k) C` for a product of single-qubit Pauli terms.
-    pub(crate) fn conjugate_pauli(
-        &self,
-        terms: &[crate::sim::unified_pauli::PauliTerm],
-    ) -> SignedPauli {
-        use crate::sim::unified_pauli::PauliAxis;
+    pub(crate) fn conjugate_pauli(&self, terms: &[crate::pauli::PauliTerm]) -> SignedPauli {
+        use crate::pauli::PauliAxis;
         let num_words = self.num_qubits.div_ceil(64).max(1);
         let mut combined = SignedPauli::zero(num_words);
         for term in terms {
@@ -1012,7 +1009,7 @@ pub(crate) fn build_ofds_disentangler(
 pub(crate) fn evaluate_pauli_observable_camps(
     prefix: &SignedCliffordPrefix,
     mps: &crate::backend::mps::MpsBackend,
-    terms: &[crate::sim::unified_pauli::PauliTerm],
+    terms: &[crate::pauli::PauliTerm],
 ) -> crate::error::Result<f64> {
     let n = prefix.num_qubits();
     let combined = prefix.conjugate_pauli(terms);
@@ -1352,5 +1349,4 @@ pub(crate) fn apply_z_projector_via_camps(
 }
 
 #[cfg(test)]
-#[path = "camps_prefix_tests.rs"]
 mod tests;

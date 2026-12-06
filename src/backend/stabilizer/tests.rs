@@ -1517,20 +1517,20 @@ mod gpu_scaffold {
     #[test]
     fn placement_is_host_on_uninitialized_failed_or_soft_fallback_gpu() {
         let mut hard = StabilizerBackend::new(42).with_gpu(GpuContext::stub_for_tests());
-        assert_eq!(hard.placement(), crate::sim::Placement::Host);
+        assert_eq!(hard.placement(), crate::metadata::Placement::Host);
         let _ = hard.init(4, 0).unwrap_err();
-        assert_eq!(hard.placement(), crate::sim::Placement::Host);
+        assert_eq!(hard.placement(), crate::metadata::Placement::Host);
 
         let mut soft = StabilizerBackend::new(42).with_gpu_auto(GpuContext::stub_for_tests());
-        assert_eq!(soft.placement(), crate::sim::Placement::Host);
+        assert_eq!(soft.placement(), crate::metadata::Placement::Host);
         soft.init(4, 0).unwrap();
-        assert_eq!(soft.placement(), crate::sim::Placement::Host);
+        assert_eq!(soft.placement(), crate::metadata::Placement::Host);
 
         if let Some(ctx) = crate::test_support::gpu_context_or_skip() {
             let mut real = StabilizerBackend::new(42).with_gpu(ctx);
-            assert_eq!(real.placement(), crate::sim::Placement::Host);
+            assert_eq!(real.placement(), crate::metadata::Placement::Host);
             real.init(4, 0).unwrap();
-            assert_eq!(real.placement(), crate::sim::Placement::Device);
+            assert_eq!(real.placement(), crate::metadata::Placement::Device);
         }
     }
 }
@@ -1538,16 +1538,16 @@ mod gpu_scaffold {
 #[test]
 fn placement_is_host_on_cpu() {
     let mut backend = StabilizerBackend::new(42);
-    assert_eq!(backend.placement(), crate::sim::Placement::Host);
+    assert_eq!(backend.placement(), crate::metadata::Placement::Host);
     backend.init(4, 0).unwrap();
-    assert_eq!(backend.placement(), crate::sim::Placement::Host);
+    assert_eq!(backend.placement(), crate::metadata::Placement::Host);
 }
 
 fn statevector_expectations(
     prefix: &Circuit,
     project: Option<(usize, bool)>,
     suffix: &[Instruction],
-    observables: &[Vec<crate::sim::unified_pauli::PauliTerm>],
+    observables: &[Vec<crate::pauli::PauliTerm>],
 ) -> Vec<f64> {
     use crate::backend::statevector::StatevectorBackend;
     let mut sv = StatevectorBackend::new(42);
@@ -1579,7 +1579,7 @@ fn statevector_expectations(
 fn tableau_expectations(
     backend: &mut StabilizerBackend,
     circuit: &Circuit,
-    observables: &[Vec<crate::sim::unified_pauli::PauliTerm>],
+    observables: &[Vec<crate::pauli::PauliTerm>],
 ) -> Vec<f64> {
     sim::run_on(backend, circuit).unwrap();
     backend.pauli_expectations(observables).unwrap()
@@ -1594,7 +1594,7 @@ fn assert_expectations_close(got: &[f64], want: &[f64], label: &str) {
 
 #[test]
 fn pauli_expectations_on_basis_and_ghz_states_match_statevector() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let zero = Circuit::new(2, 0);
     let mut plus = Circuit::new(2, 0);
     plus.add_gate(Gate::H, &[0]);
@@ -1654,7 +1654,7 @@ fn pauli_expectations_on_basis_and_ghz_states_match_statevector() {
 
 #[test]
 fn pauli_expectations_on_random_clifford_match_statevector() {
-    use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+    use crate::pauli::{PauliAxis, PauliTerm};
     use rand::RngExt;
     let n = 10;
     let circuit = crate::circuits::clifford_random_pairs(n, 6, 0xDEAD_BEEF);
@@ -1686,7 +1686,7 @@ fn pauli_expectations_on_random_clifford_match_statevector() {
 
 #[test]
 fn pauli_expectation_of_a_term_anticommuting_with_a_generator_is_zero() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let mut plus = Circuit::new(1, 0);
     plus.add_gate(Gate::H, &[0]);
     let got = tableau_expectations(
@@ -1710,7 +1710,7 @@ fn pauli_expectation_of_a_term_anticommuting_with_a_generator_is_zero() {
 
 #[test]
 fn pauli_expectations_after_mid_circuit_measurement_match_statevector() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let prefix = crate::circuits::ghz_circuit(3);
     let mut circuit = Circuit::new(3, 1);
     for inst in &prefix.instructions {
@@ -1739,7 +1739,7 @@ fn pauli_expectations_after_mid_circuit_measurement_match_statevector() {
 
 #[test]
 fn pauli_expectations_span_words_on_a_wide_register() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let n = 130;
     let ghz = crate::circuits::ghz_circuit(n);
     let mut y_pair: Vec<PauliTerm> = (2..n).map(PauliTerm::x).collect();
@@ -1758,7 +1758,7 @@ fn pauli_expectations_span_words_on_a_wide_register() {
 
 #[test]
 fn pauli_expectations_reject_out_of_range_and_duplicate_factors() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let mut b = StabilizerBackend::new(42);
     b.init(3, 0).unwrap();
     assert!(matches!(

@@ -588,13 +588,13 @@ pub(crate) fn split_multi_1q_tiers(
 /// An unreported cache keeps the tier.
 #[cfg(feature = "parallel")]
 pub(crate) fn keep_l3_tier(state_len: usize) -> bool {
-    let Some(cache) = crate::backend::cache::last_level_cache() else {
+    let Some(cache) = crate::platform::cache::last_level_cache() else {
         return true;
     };
     let tiles = state_len / MULTI_GATE_L3_TILE;
     let workers = rayon::current_num_threads();
     let tile_bytes = MULTI_GATE_L3_TILE * std::mem::size_of::<Complex64>();
-    tiles >= workers && crate::backend::cache::tiles_fit(cache, tile_bytes, workers)
+    tiles >= workers && crate::platform::cache::tiles_fit(cache, tile_bytes, workers)
 }
 
 /// Sort diagonal `gates` into the L2 tile, L3 tile and untiled tiers by target, as

@@ -7,11 +7,11 @@
 use smallvec::smallvec;
 
 use crate::circuit::{Circuit, Instruction, SmallVec};
+use crate::engines::calibration::GateTimes;
+use crate::engines::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
+use crate::engines::unified_pauli::PauliAxis;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::calibration::GateTimes;
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
-use crate::sim::unified_pauli::PauliAxis;
 
 /// Which gates a rule fires after.
 ///

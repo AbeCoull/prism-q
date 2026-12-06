@@ -5,9 +5,9 @@
 
 use smallvec::smallvec;
 
+use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 
 /// Coherence times and readout rates of one qubit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -465,7 +465,7 @@ impl DeviceCalibration {
     /// Everything [`DeviceCalibration::to_noise_model`] rejects.
     pub fn to_scheduled_noise_model(&self, circuit: &Circuit) -> Result<NoiseModel> {
         let mut model = self.to_noise_model(circuit)?;
-        let idle = crate::sim::noise::NoiseBuilder::new()
+        let idle = crate::engines::noise::NoiseBuilder::new()
             .schedule(self.gate_times())
             .scheduled_idle(self.qubits.iter().map(|q| (q.t1, q.t2)))
             .build(circuit)?;

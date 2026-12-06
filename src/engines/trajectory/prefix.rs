@@ -7,11 +7,11 @@ use rayon::prelude::*;
 
 use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
+use crate::circuit::noise::NoiseModel;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
-use crate::sim::ShotsResult;
-use crate::sim::noise::NoiseModel;
 
 use super::channels::apply_noise_event;
 use super::evolve::finish_trajectory;
@@ -173,7 +173,7 @@ impl SharedPrefix<'_> {
         backend: &mut StatevectorBackend,
         shot: usize,
     ) -> Result<ShotRun> {
-        let shot_seed = crate::sim::mix_seed(self.seed, shot);
+        let shot_seed = crate::rng::mix_seed(self.seed, shot);
         backend.copy_state_from(&walk.state);
         backend.rng = ChaCha8Rng::seed_from_u64(shot_seed);
         let mut rng = noise_rng(shot_seed);
@@ -191,7 +191,7 @@ impl SharedPrefix<'_> {
             self.readout,
             &mut rng,
         )?;
-        Ok((shot, bits, crate::sim::backend_metadata(backend)))
+        Ok((shot, bits, crate::backend::backend_metadata(backend)))
     }
 
     /// Resume each of `forks`, `(event, shot)` pairs in event order, where it leaves.
@@ -276,7 +276,7 @@ pub(crate) fn run_shared_prefix(
     noise: &NoiseModel,
     num_shots: usize,
     seed: u64,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     limits: &ResolvedLimits,
 ) -> Result<Option<ShotsResult>> {
     if noise.has_leakage() || noise.has_quasi_static() {
@@ -318,7 +318,7 @@ pub(crate) fn run_shared_prefix(
     #[cfg(feature = "parallel")]
     let split = num_shots >= 4 && trajectories_split(route, circuit.num_qubits);
     let leaves_on = |shot: usize| {
-        let mut rng = noise_rng(crate::sim::mix_seed(seed, shot));
+        let mut rng = noise_rng(crate::rng::mix_seed(seed, shot));
         events.iter().position(|event| event.leaves(&mut rng))
     };
     #[cfg(feature = "parallel")]
@@ -364,13 +364,13 @@ pub(crate) fn run_shared_prefix(
             .iter()
             .enumerate()
             .map(|(k, &shot)| {
-                let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                 (rand::RngExt::random::<f64>(&mut rng), k)
             })
             .collect();
         draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let outcomes = inverse_cdf_statevector(&draws, &walk.state);
-        let meta = crate::sim::backend_metadata(&walk.state);
+        let meta = crate::backend::backend_metadata(&walk.state);
         let has_readout = ro.iter().any(Option::is_some);
         shots
             .iter()
@@ -381,7 +381,7 @@ pub(crate) fn run_shared_prefix(
                     bits[cbit] = (basis >> qubit) & 1 == 1;
                 }
                 if has_readout {
-                    let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                    let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                     let _: f64 = rand::RngExt::random(&mut rng);
                     apply_readout_errors(&mut bits, ro, &mut rng);
                 }

@@ -4,7 +4,7 @@
 mod batch;
 pub mod braket;
 mod branching;
-pub mod calibration;
+pub use crate::engines::calibration;
 pub(crate) use crate::engines::clifford_register;
 pub use crate::engines::compiled;
 pub use crate::engines::cubic_phase;
@@ -13,7 +13,6 @@ mod diagnostic;
 mod dispatch;
 mod dynamic;
 mod expectation;
-pub(crate) use crate::engines::fastnorm;
 mod fingerprint;
 pub mod gradient;
 pub use crate::engines::homological;
@@ -34,18 +33,18 @@ use route::*;
 mod shot_routes;
 pub(crate) use crate::engines::shots;
 mod simulate;
-pub mod spectral_dm;
+pub use crate::engines::spectral_dm;
 pub mod stabilizer_rank;
 pub use crate::engines::surrogate;
 mod terminal_sampling;
-pub(crate) mod trajectory;
+pub(crate) use crate::engines::trajectory;
 pub use crate::engines::unified_pauli;
 
 pub use batch::run_batch;
+#[cfg(feature = "parallel")]
+pub(crate) use batch::runs_split_across_workers;
 use batch::*;
 pub(crate) use batch::{PreparedRoute, prepared_route};
-#[cfg(feature = "parallel")]
-pub(crate) use batch::{runs_split_across_workers, state_splits_across_workers};
 pub use braket::ResultValue;
 use decomposed::{
     MIN_DECOMPOSITION_QUBITS, PreparedBlocks, run_decomposed, run_decomposed_prefused,
@@ -76,7 +75,7 @@ pub use metadata::{
 pub use observable::{ObservableExpectation, PauliObservable};
 pub(crate) use observable::{
     i_pow, pauli_expectation_from_masks, pauli_expectations_from_masks, pauli_masks,
-    pauli_sandwiches_from_masks, validate_observables, validate_weighted_observable,
+    validate_observables, validate_weighted_observable,
 };
 pub use probability::{FactoredBlock, Probabilities, ProbabilitiesIter};
 use shot_routes::*;
@@ -673,12 +672,7 @@ fn route_metadata(backend: &dyn Backend, expected_device: bool, reason: RouteRul
     metadata
 }
 
-pub(crate) fn backend_metadata(backend: &dyn Backend) -> RunMetadata {
-    let mut metadata =
-        RunMetadata::new(backend.resolved(), backend.exactness(), backend.placement());
-    metadata.bond = backend.bond_report();
-    metadata
-}
+pub(crate) use crate::backend::backend_metadata;
 
 /// Build the backend `kind` selects and run the circuit on it. For a
 /// pre-constructed backend, use [`run_on`].
@@ -937,17 +931,7 @@ const MIN_AUTO_CLIFFORD_REGISTER_QUBITS: usize = 16;
 #[cfg(prism_lowered_thresholds)]
 const MIN_AUTO_CLIFFORD_REGISTER_QUBITS: usize = 4;
 
-pub(super) fn has_nonunitary_or_classical_ops(circuit: &Circuit) -> bool {
-    circuit.instructions.iter().any(|inst| {
-        matches!(
-            inst,
-            Instruction::Measure { .. }
-                | Instruction::Reset { .. }
-                | Instruction::Conditional { .. }
-                | Instruction::Region(_)
-        )
-    })
-}
+pub(super) use crate::circuit::has_nonunitary_or_classical_ops;
 
 /// Pair-expansion budget per commuting group. The dedicated pass pays a scratch
 /// copy and a basis rotation per group that the pair expansion avoids. On the

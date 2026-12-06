@@ -1,6 +1,7 @@
 use super::*;
 use crate::circuit::{ClassicalCondition, SmallVec};
 use crate::limits::ResolvedLimits;
+use crate::sim::stabilizer_rank::run_stabilizer_rank_shots;
 
 #[test]
 fn test_pure_clifford() {

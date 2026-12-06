@@ -6,9 +6,10 @@ use rand_chacha::ChaCha8Rng;
 use crate::backend::Backend;
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::ShotsResult;
+use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
 
 use super::NoiseModel;
 use super::compiled::{
@@ -33,7 +34,7 @@ const WIDE_FRAME_DEPTH_RATIO: f64 = 5.0;
 /// sampler rather than the compiled one. Both answer from the same distribution
 /// and stamp the same resolved backend, so a result carries nothing that
 /// separates them.
-pub(in crate::sim) fn use_frame_sampler(circuit: &Circuit) -> bool {
+pub(crate) fn use_frame_sampler(circuit: &Circuit) -> bool {
     let n = circuit.num_qubits;
     let gate_count = circuit
         .instructions
@@ -363,9 +364,9 @@ pub(super) fn run_shots_noisy_frame(
 
     Ok(
         ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-            crate::sim::RunMetadata::exact(crate::sim::ResolvedBackend::CompiledStabilizer)
-                .with_engine(crate::sim::Engine::FrameSampler)
-                .with_reason(crate::sim::RouteRule::CompiledCliffordSampler),
+            RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+                .with_engine(Engine::FrameSampler)
+                .with_reason(RouteRule::CompiledCliffordSampler),
         ),
     )
 }

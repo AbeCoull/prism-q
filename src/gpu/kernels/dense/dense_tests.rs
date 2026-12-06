@@ -380,7 +380,7 @@ fn cpu_pauli_sums(amps: &[Complex64], pending_norm: f64, masks: &[(u64, u64)]) -
         .iter()
         .map(|&(x, z)| (x as usize, z as usize, 0))
         .collect();
-    crate::sim::pauli_sandwiches_from_masks(amps, amps, &triples)
+    crate::backend::pauli_eval::pauli_sandwiches_from_masks(amps, amps, &triples)
         .into_iter()
         .map(|s| s * scale)
         .collect()

@@ -10,24 +10,26 @@ mod gpu_cache;
 mod guarded;
 mod mixture;
 
-pub(crate) use crate::circuit::noise::{
-    AnalyticalPauliChannel, analytical_pauli_channel, thermal_relaxation_rates, validate_kraus_set,
-};
+#[cfg(test)]
+use crate::circuit::noise::thermal_relaxation_rates;
+pub(crate) use crate::circuit::noise::{AnalyticalPauliChannel, analytical_pauli_channel};
 pub use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 pub use builder::{DriftDistribution, GateFilter, NoiseBuilder};
 pub use compiled::*;
-pub(in crate::sim) use frame::*;
+pub(crate) use frame::*;
 pub(crate) use guarded::*;
-pub use mixture::*;
+pub(crate) use mixture::*;
 
-pub(crate) use crate::sim::trajectory::run_shots_noisy_brute_with;
+pub(crate) use crate::engines::trajectory::run_shots_noisy_brute_with;
 
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::circuit::Circuit;
+use crate::engines::compiled::{
+    DeferredCircuit, defer_noisy_circuit, supports_compiled_measurement_sampling,
+};
+use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
-use crate::sim::ShotsResult;
-use crate::sim::compiled::{DeferredCircuit, defer_noisy_circuit};
 
 /// Sample a Pauli-noisy Clifford circuit through the compiled noisy sampler or
 /// the frame sampler.
@@ -49,7 +51,7 @@ pub fn run_shots_noisy(
     num_shots: usize,
     seed: u64,
 ) -> Result<ShotsResult> {
-    super::decline_saves(circuit, "NoisyCompiledSampler", "noisy sampling")?;
+    crate::circuit::decline_saves(circuit, "NoisyCompiledSampler", "noisy sampling")?;
     noise.validate_for(circuit)?;
     run_validated_shots_noisy(circuit, noise, num_shots, seed)
 }
@@ -74,7 +76,7 @@ pub(crate) fn run_validated_shots_noisy(
         );
     }
 
-    if !super::supports_compiled_measurement_sampling(circuit) {
+    if !supports_compiled_measurement_sampling(circuit) {
         if let Ok(deferred) = defer_noisy_circuit(circuit, noise) {
             return run_deferred_shots_noisy(&deferred, num_shots, seed);
         }
@@ -131,7 +133,7 @@ pub(crate) fn run_shots_noisy_with_gpu(
         );
     }
 
-    if !super::supports_compiled_measurement_sampling(circuit) {
+    if !supports_compiled_measurement_sampling(circuit) {
         if let Ok(deferred) = defer_noisy_circuit(circuit, noise) {
             if !deferred.guarded.is_empty() {
                 return run_shots_noisy_guarded(&deferred, num_shots, seed);

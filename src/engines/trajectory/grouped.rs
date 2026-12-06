@@ -11,13 +11,13 @@ use smallvec::smallvec;
 
 use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
+use crate::circuit::noise::{NoiseModel, ReadoutError};
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 #[cfg(feature = "gpu")]
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
-use crate::sim::ShotsResult;
-use crate::sim::noise::{NoiseModel, ReadoutError};
 
 use super::channels::draw_two_qubit_depolarizing;
 use super::evolve::finish_trajectory;
@@ -154,7 +154,7 @@ impl PauliGroups {
         let mut shot_group = Vec::with_capacity(num_shots);
         let mut pattern = Vec::new();
         for shot in 0..num_shots {
-            let mut rng = noise_rng(crate::sim::mix_seed(seed, shot));
+            let mut rng = noise_rng(crate::rng::mix_seed(seed, shot));
             pattern.clear();
             let mut start = prefix;
             let mut last = prefix;
@@ -228,7 +228,7 @@ impl PauliGroups {
 pub(crate) type GroupBackendFactory<'a> = &'a (dyn Fn(u64) -> Box<dyn Backend + Send> + Sync);
 
 /// One group's index, member records in member order, and backend metadata.
-pub(super) type GroupRun = (usize, Vec<Vec<bool>>, crate::sim::RunMetadata);
+pub(super) type GroupRun = (usize, Vec<Vec<bool>>, crate::metadata::RunMetadata);
 
 /// Draw the record of each member shot of `group` from the state's
 /// distribution, `weights` in basis order.
@@ -252,7 +252,7 @@ pub(super) fn group_records(
         .iter()
         .enumerate()
         .map(|(k, &shot)| {
-            let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+            let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
             (rand::RngExt::random::<f64>(&mut rng), k)
         })
         .collect();
@@ -269,7 +269,7 @@ pub(super) fn group_records(
                 bits[cbit] = (basis >> qubit) & 1 == 1;
             }
             if has_readout {
-                let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                 let _: f64 = rand::RngExt::random(&mut rng);
                 apply_readout_errors(&mut bits, readout, &mut rng);
             }
@@ -291,10 +291,10 @@ fn run_built_group(
     readout: &[Option<ReadoutError>],
     seed: u64,
     build: GroupBackendFactory<'_>,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
 ) -> Result<GroupRun> {
     let members = groups.members(group);
-    let mut backend = build(crate::sim::mix_seed(seed, members[0]));
+    let mut backend = build(crate::rng::mix_seed(seed, members[0]));
     if groups.patterns[group].is_empty() {
         evolve_error_free(backend.as_mut(), circuit, groups.prefix)?;
     } else {
@@ -310,11 +310,11 @@ fn run_built_group(
             0,
         )?;
     }
-    let records = if matches!(route, crate::sim::ResolvedBackend::Mps)
+    let records = if matches!(route, crate::metadata::ResolvedBackend::Mps)
         && backend.supports_native_sampling()
     {
         let samples =
-            backend.sample_basis_states(members.len(), crate::sim::mix_seed(seed, members[0]))?;
+            backend.sample_basis_states(members.len(), crate::rng::mix_seed(seed, members[0]))?;
         let has_readout = readout.iter().any(Option::is_some);
         members
             .iter()
@@ -325,7 +325,7 @@ fn run_built_group(
                     bits[cbit] = samples.bit(k, qubit);
                 }
                 if has_readout {
-                    let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                    let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                     let _: f64 = rand::RngExt::random(&mut rng);
                     apply_readout_errors(&mut bits, readout, &mut rng);
                 }
@@ -347,7 +347,7 @@ fn run_built_group(
     Ok((
         group,
         records,
-        crate::sim::backend_metadata(backend.as_ref()),
+        crate::backend::backend_metadata(backend.as_ref()),
     ))
 }
 
@@ -449,7 +449,7 @@ pub(super) fn run_statevector_chunk(
         }
         let records =
             group_records_statevector(groups, group, circuit, meas_map, readout, seed, &backend);
-        runs.push((group, records, crate::sim::backend_metadata(&backend)));
+        runs.push((group, records, crate::backend::backend_metadata(&backend)));
     }
     Ok(runs)
 }
@@ -605,7 +605,7 @@ fn group_records_statevector(
         .iter()
         .enumerate()
         .map(|(k, &shot)| {
-            let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+            let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
             (rand::RngExt::random::<f64>(&mut rng), k)
         })
         .collect();
@@ -622,7 +622,7 @@ fn group_records_statevector(
                 bits[cbit] = (basis >> qubit) & 1 == 1;
             }
             if has_readout {
-                let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                 let _: f64 = rand::RngExt::random(&mut rng);
                 apply_readout_errors(&mut bits, readout, &mut rng);
             }
@@ -651,8 +651,8 @@ fn fused_noiseless(
     span: std::ops::Range<usize>,
 ) -> Circuit {
     let noiseless = circuit.with_instructions(circuit.instructions[span].to_vec());
-    let expanded = crate::sim::expand_for_backend(backend, &noiseless);
-    crate::sim::fuse_for_backend(backend, &expanded).into_owned()
+    let expanded = crate::backend::expand_for_backend(backend, &noiseless);
+    crate::backend::fuse_for_backend(backend, &expanded).into_owned()
 }
 
 /// Run instructions `from..to` of the circuit prefix with `group`'s Pauli errors
@@ -770,7 +770,7 @@ pub(crate) fn run_gpu_statevector_groups(
     seed: u64,
     context: std::sync::Arc<crate::gpu::GpuContext>,
     soft: bool,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
     let mut backend = if soft {
@@ -877,7 +877,7 @@ pub(crate) fn run_gpu_statevector_groups(
                 .iter()
                 .enumerate()
                 .map(|(k, &shot)| {
-                    let mut rng = ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                    let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                     (rand::RngExt::random::<f64>(&mut rng), k)
                 })
                 .collect();
@@ -899,7 +899,7 @@ pub(crate) fn run_gpu_statevector_groups(
                             }
                             if has_readout {
                                 let mut rng =
-                                    ChaCha8Rng::seed_from_u64(crate::sim::mix_seed(seed, shot));
+                                    ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
                                 let _: f64 = rand::RngExt::random(&mut rng);
                                 apply_readout_errors(&mut bits, &readout, &mut rng);
                             }
@@ -916,7 +916,7 @@ pub(crate) fn run_gpu_statevector_groups(
             let probs = backend.probabilities()?;
             group_records(groups, group, circuit, &meas_map, &readout, seed, probs)
         };
-        runs.push((group, records, crate::sim::backend_metadata(&backend)));
+        runs.push((group, records, crate::backend::backend_metadata(&backend)));
     }
 
     collect_groups(groups, circuit, route, runs)
@@ -939,7 +939,7 @@ pub(crate) fn run_pauli_groups(
     noise: &NoiseModel,
     seed: u64,
     build: Option<GroupBackendFactory<'_>>,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
     let meas_map = circuit.measurement_map();
@@ -988,7 +988,7 @@ pub(crate) fn run_pauli_groups(
 pub(super) type Segment = (usize, std::ops::Range<usize>);
 
 /// One shot's index, record, and backend metadata.
-pub(super) type ShotRun = (usize, Vec<bool>, crate::sim::RunMetadata);
+pub(super) type ShotRun = (usize, Vec<bool>, crate::metadata::RunMetadata);
 
 /// Run every shot of `groups`, sampled by [`PauliGroups::sample_replayed`], on
 /// the host statevector, and return the shots in index order.
@@ -1006,7 +1006,7 @@ pub(crate) fn run_replayed_groups(
     circuit: &Circuit,
     noise: &NoiseModel,
     seed: u64,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
     let readout = ShotReadout::new(circuit, &noise.readout);
@@ -1111,7 +1111,7 @@ pub(super) fn run_replayed_chunk(
             ordinal,
         )?;
         for &shot in &groups.members(*group)[range.clone()] {
-            let shot_seed = crate::sim::mix_seed(seed, shot);
+            let shot_seed = crate::rng::mix_seed(seed, shot);
             backend.copy_state_from(&state);
             backend.rng = ChaCha8Rng::seed_from_u64(shot_seed);
             let mut rng = noise_rng(shot_seed);
@@ -1126,7 +1126,7 @@ pub(super) fn run_replayed_chunk(
                 readout,
                 &mut rng,
             )?;
-            runs.push((shot, bits, crate::sim::backend_metadata(&backend)));
+            runs.push((shot, bits, crate::backend::backend_metadata(&backend)));
         }
     }
     Ok(runs)
@@ -1134,7 +1134,7 @@ pub(super) fn run_replayed_chunk(
 
 pub(super) fn fold_replayed(
     circuit: &Circuit,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     num_shots: usize,
     runs: impl IntoIterator<Item = ShotRun>,
 ) -> Result<ShotsResult> {
@@ -1142,7 +1142,7 @@ pub(super) fn fold_replayed(
     for (shot, bits, metadata) in runs {
         slots[shot] = Some((bits, metadata));
     }
-    crate::sim::fold_shots(
+    crate::engines::shots::fold_shots(
         circuit,
         route,
         slots
@@ -1154,11 +1154,11 @@ pub(super) fn fold_replayed(
 pub(super) fn collect_groups(
     groups: &PauliGroups,
     circuit: &Circuit,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     runs: impl IntoIterator<Item = GroupRun>,
 ) -> Result<ShotsResult> {
     let mut shots = vec![Vec::new(); groups.members.len()];
-    let mut metadata = crate::sim::RunMetadata::exact(route);
+    let mut metadata = crate::metadata::RunMetadata::exact(route);
     for (index, (group, records, group_metadata)) in runs.into_iter().enumerate() {
         metadata.fold(index, group_metadata);
         for (&shot, record) in groups.members(group).iter().zip(records) {

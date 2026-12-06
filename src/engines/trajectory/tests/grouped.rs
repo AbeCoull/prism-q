@@ -703,11 +703,10 @@ fn mps_pauli_groups_match_density_matrix_marginals() {
     let shots = 4000;
     let limits = ResolvedLimits::process_default();
     let groups = PauliGroups::sample(&circuit, &noise, shots, 42).unwrap();
-    let plan = crate::sim::BackendPlan::Mps {
-        max_bond_dim: 16,
-        exact: false,
+    let build = |s| {
+        Box::new(crate::backend::mps::MpsBackend::with_limits(s, 16, &limits))
+            as Box<dyn crate::backend::Backend + Send>
     };
-    let build = |s| plan.build(s, &limits);
     let run = run_pauli_groups(
         &groups,
         &circuit,

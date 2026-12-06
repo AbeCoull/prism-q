@@ -843,8 +843,102 @@ fn bench_camps_clifford_t(c: &mut Criterion) {
     group.finish();
 }
 
+fn kicked_ising_2d_circuit(rows: usize, cols: usize, depth: usize) -> Circuit {
+    let n = rows * cols;
+    let mut c = Circuit::new(n, 0);
+    for d in 0..depth {
+        let rx = 0.31 + 0.05 * d as f64;
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rx), &[q]);
+        }
+        for r in 0..rows {
+            for col in 0..cols {
+                let u = r * cols + col;
+                if col + 1 < cols {
+                    c.add_gate(Gate::Rzz(0.35), &[u, u + 1]);
+                }
+                if r + 1 < rows {
+                    c.add_gate(Gate::Rzz(0.35), &[u, u + cols]);
+                }
+            }
+        }
+    }
+    c
+}
+
+fn qaoa_3reg_circuit(n: usize, p: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..p {
+        let gamma = 0.27 + 0.07 * layer as f64;
+        let beta = 0.39 - 0.05 * layer as f64;
+        for q in 0..n {
+            c.add_gate(Gate::Rzz(gamma), &[q, (q + 1) % n]);
+        }
+        for q in 0..(n / 2) {
+            c.add_gate(Gate::Rzz(gamma), &[q, q + n / 2]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(beta), &[q]);
+        }
+    }
+    c
+}
+
+fn bench_spd_observable_pruning(c: &mut Criterion) {
+    let mut group = c.benchmark_group("spd/observable");
+    configure_group(&mut group);
+
+    let ising2d = kicked_ising_2d_circuit(5, 5, 3);
+    let ising_obs = [PauliTerm::z(12)];
+    group.bench_function("ising2d_5x5_d3_exact", |b| {
+        b.iter(|| {
+            black_box(
+                prism_q::run_spd_observable_light_cone(&ising2d, &ising_obs, 0.0, 0).unwrap(),
+            );
+        });
+    });
+
+    let qaoa = qaoa_3reg_circuit(20, 2);
+    let qaoa_obs = [PauliTerm::z(10), PauliTerm::z(11)];
+    group.bench_function("qaoa_3reg_20q_p2_exact", |b| {
+        b.iter(|| {
+            black_box(prism_q::run_spd_observable_light_cone(&qaoa, &qaoa_obs, 0.0, 0).unwrap());
+        });
+    });
+
+    let hea = circuits::hardware_efficient_ansatz(20, 4, SEED);
+    let hea_obs = [PauliTerm::z(10)];
+    group.bench_function("hea_20q_l4_budget4k", |b| {
+        b.iter(|| {
+            black_box(prism_q::run_spd_observable_budgeted(&hea, &hea_obs, 4096).unwrap());
+        });
+    });
+
+    let ising_noise = prism_q::NoiseModel::uniform_depolarizing(&ising2d, 0.01);
+    group.bench_function("pauli_path_ising2d_5x5_d3_exact", |b| {
+        b.iter(|| {
+            black_box(
+                prism_q::sim::unified_pauli::run_pauli_path_observable(
+                    &ising2d,
+                    &ising_noise,
+                    &ising_obs,
+                    0.0,
+                    0,
+                )
+                .unwrap(),
+            );
+        });
+    });
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_pauli_path_noisy_expectation(c);
+    bench_spd_observable_pruning(c);
     bench_clifford_t(c);
     bench_camps_clifford_t(c);
     bench_stabilizer_rank(c);

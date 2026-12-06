@@ -4,6 +4,7 @@
 use num_complex::Complex64;
 use smallvec::SmallVec as SmallVecArray;
 
+use super::astar::{ASTAR_TRIGGER_TERMS, ForwardReachability};
 use super::spd::{
     InlinePauli, SpdDiscardStats, SpdKey, SpdTruncation, WeightedPauliSum, weighted_sum,
     with_spd_key,
@@ -31,7 +32,7 @@ type PtmRow2q = Vec<(u8, Complex64)>;
 /// second term rather than dropping it, so the engine stays exact on the
 /// channel rather than on its unital part. General 1q and 2q Kraus channels
 /// store their sparse adjoint transfer matrix in the ordered `X^x Z^z` basis.
-enum ChannelAction {
+pub(super) enum ChannelAction {
     /// Eigenvalues for `X`, `Y`, `Z` on one qubit, plus the identity weight the
     /// `Z` letter picks up.
     Local {
@@ -405,7 +406,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
 
 /// One step of the backward walk: a gate to conjugate through, or a channel to
 /// apply.
-enum PathOp {
+pub(super) enum PathOp {
     Gate(Gate, SmallVec<[usize; 4]>),
     Channel(ChannelAction, SmallVec<[usize; 2]>),
 }
@@ -554,6 +555,7 @@ pub(crate) fn run_pauli_path_weighted_observable(
 
     let merged = |terms: &[(f64, &[PauliTerm])]| -> Result<Option<PauliPathResult>> {
         with_spd_key!(n, K => Ok(propagate_pauli_path(
+            n,
             &ops,
             weighted_sum::<K>(n, terms)?,
             &truncation,
@@ -581,6 +583,7 @@ pub(crate) fn run_pauli_path_weighted_observable(
 }
 
 fn propagate_pauli_path<K: SpdKey>(
+    num_qubits: usize,
     ops: &[PathOp],
     mut sum: WeightedPauliSum<K>,
     truncation: &SpdTruncation,
@@ -588,7 +591,7 @@ fn propagate_pauli_path<K: SpdKey>(
     let mut peak_terms = sum.terms.len();
     let mut discard = SpdDiscardStats::default();
 
-    for op in ops.iter().rev() {
+    for (t, op) in ops.iter().enumerate().rev() {
         match op {
             PathOp::Gate(gate, targets) => sum.apply_backward(gate, targets),
             PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
@@ -597,7 +600,23 @@ fn propagate_pauli_path<K: SpdKey>(
         if sum.terms.len() > SPD_MAX_TERMS_CEILING {
             return None;
         }
-        peak_terms = peak_terms.max(sum.terms.len());
+        if sum.terms.len() > peak_terms {
+            peak_terms = sum.terms.len();
+            if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
+                if !finish_pauli_path_with_astar(
+                    num_qubits,
+                    ops,
+                    &mut sum,
+                    t,
+                    truncation,
+                    &mut discard,
+                    &mut peak_terms,
+                ) {
+                    return None;
+                }
+                break;
+            }
+        }
     }
 
     truncation.final_sweep(&mut sum, &mut discard);
@@ -609,8 +628,57 @@ fn propagate_pauli_path<K: SpdKey>(
     })
 }
 
-fn propagate_pauli_path_certified<K: SpdKey>(
+#[cold]
+#[inline(never)]
+fn finish_pauli_path_with_astar<K: SpdKey>(
+    num_qubits: usize,
     ops: &[PathOp],
+    sum: &mut WeightedPauliSum<K>,
+    limit: usize,
+    truncation: &SpdTruncation,
+    discard: &mut SpdDiscardStats,
+    peak_terms: &mut usize,
+) -> bool {
+    let reach = ForwardReachability::from_path_ops(num_qubits, ops, limit);
+    let plan = reach.plan_for_path_ops(ops, limit, &sum.terms);
+    let init_filter = plan.filter(limit);
+    if init_filter.is_active() {
+        sum.terms
+            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
+    }
+    for (t, op) in ops[..limit].iter().enumerate().rev() {
+        if sum.terms.is_empty() {
+            break;
+        }
+        if plan.skip_op[t] {
+            continue;
+        }
+        let filter = plan.filter(t);
+        match op {
+            PathOp::Gate(gate, targets) => {
+                sum.apply_backward_filtered(gate, targets, filter, &reach.basis);
+            }
+            PathOp::Channel(action, qubits) => {
+                sum.apply_backward_channel(action, qubits);
+                if filter.is_active() {
+                    sum.terms
+                        .retain(|(pauli, _)| filter.is_alive(pauli, &reach.basis));
+                }
+            }
+        }
+        truncation.enforce(sum, discard);
+        if sum.terms.len() > SPD_MAX_TERMS_CEILING {
+            return false;
+        }
+        *peak_terms = (*peak_terms).max(sum.terms.len());
+    }
+    true
+}
+
+fn propagate_pauli_path_certified<K: SpdKey>(
+    num_qubits: usize,
+    ops: &[PathOp],
+    shared_fwd: &mut Option<ForwardReachability>,
     mut sum: WeightedPauliSum<K>,
     truncation: &SpdTruncation,
     term_ceiling: usize,
@@ -619,7 +687,7 @@ fn propagate_pauli_path_certified<K: SpdKey>(
     let mut peak_terms = sum.terms.len();
     let mut discard = SpdDiscardStats::default();
 
-    for op in ops.iter().rev() {
+    for (t, op) in ops.iter().enumerate().rev() {
         match op {
             PathOp::Gate(gate, targets) => sum.apply_backward(gate, targets),
             PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
@@ -628,7 +696,26 @@ fn propagate_pauli_path_certified<K: SpdKey>(
         if sum.terms.len() > term_ceiling || discard.total_discarded > max_l1_discard {
             return None;
         }
-        peak_terms = peak_terms.max(sum.terms.len());
+        if sum.terms.len() > peak_terms {
+            peak_terms = sum.terms.len();
+            if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
+                if !finish_pauli_path_certified_with_astar(
+                    num_qubits,
+                    ops,
+                    shared_fwd,
+                    &mut sum,
+                    t,
+                    truncation,
+                    term_ceiling,
+                    max_l1_discard,
+                    &mut discard,
+                    &mut peak_terms,
+                ) {
+                    return None;
+                }
+                break;
+            }
+        }
     }
 
     truncation.final_sweep(&mut sum, &mut discard);
@@ -641,6 +728,58 @@ fn propagate_pauli_path_certified<K: SpdKey>(
         peak_terms,
         total_discarded: discard.total_discarded,
     })
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_pauli_path_certified_with_astar<K: SpdKey>(
+    num_qubits: usize,
+    ops: &[PathOp],
+    shared_fwd: &mut Option<ForwardReachability>,
+    sum: &mut WeightedPauliSum<K>,
+    limit: usize,
+    truncation: &SpdTruncation,
+    term_ceiling: usize,
+    max_l1_discard: f64,
+    discard: &mut SpdDiscardStats,
+    peak_terms: &mut usize,
+) -> bool {
+    let reach = shared_fwd
+        .get_or_insert_with(|| ForwardReachability::from_path_ops(num_qubits, ops, ops.len()));
+    let plan = reach.plan_for_path_ops(ops, limit, &sum.terms);
+    let init_filter = plan.filter(limit);
+    if init_filter.is_active() {
+        sum.terms
+            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
+    }
+    for (t, op) in ops[..limit].iter().enumerate().rev() {
+        if sum.terms.is_empty() {
+            break;
+        }
+        if plan.skip_op[t] {
+            continue;
+        }
+        let filter = plan.filter(t);
+        match op {
+            PathOp::Gate(gate, targets) => {
+                sum.apply_backward_filtered(gate, targets, filter, &reach.basis);
+            }
+            PathOp::Channel(action, qubits) => {
+                sum.apply_backward_channel(action, qubits);
+                if filter.is_active() {
+                    sum.terms
+                        .retain(|(pauli, _)| filter.is_alive(pauli, &reach.basis));
+                }
+            }
+        }
+        truncation.enforce(sum, discard);
+        if sum.terms.len() > term_ceiling || discard.total_discarded > max_l1_discard {
+            return false;
+        }
+        *peak_terms = (*peak_terms).max(sum.terms.len());
+    }
+    true
 }
 
 /// Evaluate each observable through one shared backward op list using budgeted truncation,
@@ -660,11 +799,14 @@ pub(crate) fn run_pauli_path_observables_certified(
     let n = circuit.num_qubits;
     let mut values = Vec::with_capacity(observables.len());
     let mut max_discarded = 0.0f64;
+    let mut shared_fwd: Option<ForwardReachability> = None;
 
     for obs in observables {
         let terms = [(1.0, obs.as_slice())];
         let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+            n,
             &ops,
+            &mut shared_fwd,
             weighted_sum::<K>(n, &terms)?,
             &truncation,
             term_ceiling,
@@ -695,8 +837,11 @@ pub(crate) fn run_pauli_path_weighted_certified(
         .saturating_mul(4)
         .max(SPD_MAX_TERMS_CEILING.min(65_536));
     let n = circuit.num_qubits;
+    let mut shared_fwd: Option<ForwardReachability> = None;
     let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+        n,
         &ops,
+        &mut shared_fwd,
         weighted_sum::<K>(n, terms)?,
         &truncation,
         term_ceiling,

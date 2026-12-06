@@ -468,12 +468,28 @@ fn auto_falls_back_when_postselection_projector_truncates() {
     assert!((estimates(&via_auto)[0].mean - estimates(&expected)[0].mean).abs() < 1e-12);
     assert_eq!(estimates(&via_auto)[0].variance, 0.0);
 
-    // 2) Real postselected Clifford+T program whose MPP postselection cone spans 21 T gates
-    // (exceeding SPD_MAX_TERMS_CEILING), forcing Auto to fall back to CAMPS.
+    // 2) Real postselected Clifford+T program whose MPP postselection cone spans 21 live T
+    // branches (exceeding SPD_MAX_TERMS_CEILING), forcing Auto to fall back to CAMPS.
     let mut wide = QecProgram::with_options(22, options(512));
     for q in 0..21 {
         wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    for q in 0..21 {
         wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..21 {
+        wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    for q in 0..21 {
+        wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..21 {
+        wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    for q in 0..21 {
+        wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..21 {
         wide.push_gate(Gate::H, &[q]).unwrap();
     }
     let mpp_terms: Vec<QecPauli> = (0..21).map(QecPauli::z).collect();
@@ -563,12 +579,26 @@ fn zero_observable_postselected_auto_falls_back_when_pi_truncates() {
     // below SPD_MAX_TERMS_CEILING: SPD succeeds with pi truncation, and Auto
     // detects pi_variance and falls back cleanly.
     let mut wide = QecProgram::with_options(17, options(1_000_000));
-    wide.push_gate(Gate::H, &[15]).unwrap();
-    wide.push_gate(Gate::Rz(9e-11), &[15]).unwrap();
-    wide.push_gate(Gate::H, &[15]).unwrap();
-    for q in 0..15 {
+    for q in 0..16 {
         wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    for q in 0..16 {
         wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..16 {
+        wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    for q in 0..16 {
+        wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..16 {
+        wide.push_gate(Gate::H, &[q]).unwrap();
+    }
+    wide.push_gate(Gate::Rz(9e-11), &[15]).unwrap();
+    for q in 0..15 {
+        wide.push_gate(Gate::T, &[q]).unwrap();
+    }
+    for q in 0..16 {
         wide.push_gate(Gate::H, &[q]).unwrap();
     }
     wide.push_gate(Gate::X, &[16]).unwrap();

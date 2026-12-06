@@ -720,16 +720,16 @@ impl StatevectorBackend {
     }
 
     /// `(<H>, <H^2>)` of the operator in `table` over the state, on the device when it
-    /// lives there, from one pass. See [`crate::sim::observable::operator_moments`].
+    /// lives there, from one pass. See [`crate::backend::pauli_eval::operator_moments`].
     pub(crate) fn operator_moments(
         &self,
-        table: &crate::sim::observable::OperatorTable,
+        table: &crate::observable::OperatorTable,
     ) -> Result<(f64, f64)> {
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu_state.as_ref() {
             return crate::gpu::kernels::dense::operator_moments(gpu.context(), gpu, table);
         }
-        Ok(crate::sim::observable::operator_moments(
+        Ok(crate::backend::pauli_eval::operator_moments(
             self.state_vector(),
             table,
         ))
@@ -774,7 +774,7 @@ impl StatevectorBackend {
         None
     }
 
-    /// [`pauli_expectations_from_masks`](crate::sim::pauli_expectations_from_masks)
+    /// [`pauli_expectations_from_masks`](crate::backend::pauli_eval::pauli_expectations_from_masks)
     /// evaluated on a device-resident state: one reduction launch over every
     /// mask plus an appended identity mask that supplies the norm, so nothing
     /// but `16 * (masks.len() + 1)` bytes leaves the card. `None` when the
@@ -802,7 +802,7 @@ impl StatevectorBackend {
         Some(Ok(masks
             .iter()
             .zip(&sums)
-            .map(|(&(_, _, num_y), sum)| (sum * crate::sim::i_pow(num_y)).re / norm)
+            .map(|(&(_, _, num_y), sum)| (sum * crate::observable::i_pow(num_y)).re / norm)
             .collect()))
     }
 
@@ -996,7 +996,7 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         debug_assert!(keep > 0.0, "a zero keep leaves no |1> half to restore");
         let p1 = self.scale_qubit_one(qubit, keep);
         let denom = 1.0 - gamma * p1;
-        if denom <= crate::sim::trajectory::JUMP_EPSILON {
+        if denom <= crate::circuit::noise::JUMP_EPSILON {
             self.scale_qubit_one(qubit, 1.0 / keep);
         } else {
             self.pending_norm *= 1.0 / denom.sqrt();
@@ -1059,7 +1059,7 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
     fn thermal_on_device(
         &mut self,
         qubit: usize,
-        branches: &crate::sim::trajectory::ThermalBranches,
+        branches: &crate::circuit::noise::ThermalBranches,
         r: f64,
     ) -> Option<Result<()>> {
         let gpu = self.gpu_state.as_mut()?;
@@ -1075,7 +1075,7 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
     fn kraus_on_device(
         &mut self,
         qubit: usize,
-        kraus: &[crate::sim::trajectory::Kraus1q],
+        kraus: &[crate::circuit::noise::Kraus1q],
         rng: &mut rand_chacha::ChaCha8Rng,
     ) -> Option<Result<()>> {
         use crate::gpu::kernels::dense;
@@ -1387,12 +1387,12 @@ impl Backend for StatevectorBackend {
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         let masks = observables
             .iter()
-            .map(|observable| crate::sim::pauli_masks(observable, self.num_qubits))
+            .map(|observable| crate::observable::pauli_masks(observable, self.num_qubits))
             .collect::<Result<Vec<_>>>()?;
         if let Some(values) = self.pauli_expectations_on_device(&masks) {
             return values;
         }
-        Ok(crate::sim::pauli_expectations_from_masks(&self.state, &masks).0)
+        Ok(crate::backend::pauli_eval::pauli_expectations_from_masks(&self.state, &masks).0)
     }
 
     fn schmidt_values(&mut self, subsystem: &[usize]) -> Result<Vec<f64>> {

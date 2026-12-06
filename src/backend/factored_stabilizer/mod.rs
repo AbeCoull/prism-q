@@ -575,7 +575,7 @@ impl FactoredStabilizerBackend {
             }
             let (xz1, phase1) = self.pack_component_stabilizers(&a_ids, m, &global_to_local);
             let (xz2, phase2) = rhs.pack_component_stabilizers(&b_ids, m, &global_to_local);
-            let factor = crate::sim::stabilizer_rank::stabilizer_overlap_sq_rows(
+            let factor = crate::backend::stabilizer::overlap::stabilizer_overlap_sq_rows(
                 &xz1, &phase1, &xz2, &phase2, m,
             );
             if factor == 0.0 {
@@ -1011,10 +1011,13 @@ impl Backend for FactoredStabilizerBackend {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(crate::sim::merge_probabilities(&blocks, self.num_qubits))
+        Ok(crate::backend::probability::merge_probabilities(
+            &blocks,
+            self.num_qubits,
+        ))
     }
 
-    fn block_probabilities(&self) -> Option<crate::sim::Probabilities> {
+    fn block_probabilities(&self) -> Option<crate::backend::probability::Probabilities> {
         // `FactoredBlock::mask` is a u64 and `Probabilities::len` is
         // `1 << total_qubits`, so a wider register has no representable lazy
         // form either; the dense terminal declines it.
@@ -1031,10 +1034,10 @@ impl Backend for FactoredStabilizerBackend {
         for sub in active {
             let probs = sub.compute_probabilities(&self.limits).ok()?;
             let mask = sub.qubits.iter().fold(0u64, |m, &q| m | 1 << q);
-            blocks.push(crate::sim::FactoredBlock { probs, mask });
+            blocks.push(crate::backend::probability::FactoredBlock { probs, mask });
         }
 
-        Some(crate::sim::Probabilities::Factored {
+        Some(crate::backend::probability::Probabilities::Factored {
             blocks,
             total_qubits: self.num_qubits,
         })
@@ -1070,13 +1073,15 @@ impl Backend for FactoredStabilizerBackend {
             let (xz1, phase1) =
                 self.pack_component_stabilizers(&active, self.num_qubits, &identity);
             let (xz2, phase2) = tableau.stabilizer_rows()?;
-            return Ok(crate::sim::stabilizer_rank::stabilizer_overlap_sq_rows(
-                &xz1,
-                &phase1,
-                &xz2,
-                &phase2,
-                self.num_qubits,
-            ));
+            return Ok(
+                crate::backend::stabilizer::overlap::stabilizer_overlap_sq_rows(
+                    &xz1,
+                    &phase1,
+                    &xz2,
+                    &phase2,
+                    self.num_qubits,
+                ),
+            );
         }
         overlap::export_overlap_sq(
             self.name(),
@@ -1103,7 +1108,7 @@ impl Backend for FactoredStabilizerBackend {
     /// on the first string that reaches it.
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         for observable in observables {
-            crate::sim::validate_observable(observable, self.num_qubits)?;
+            crate::observable::validate_observable(observable, self.num_qubits)?;
         }
 
         let mut rows: Vec<Option<rowops::TableauRows<'_>>> = Vec::with_capacity(self.subs.len());

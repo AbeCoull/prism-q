@@ -69,8 +69,8 @@ use crate::gates::{DiagEntry, Gate, McuData, diag_entries_phase};
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuContext, GpuState, kernels::density as dk};
 use crate::limits::{LimitKnob, ResolvedLimits};
+use crate::observable::i_pow;
 use crate::pauli::PauliTerm;
-use crate::sim::i_pow;
 
 mod superop;
 
@@ -1910,7 +1910,7 @@ impl Backend for DensityMatrixBackend {
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         let masks = observables
             .iter()
-            .map(|observable| crate::sim::pauli_masks(observable, self.num_qubits))
+            .map(|observable| crate::observable::pauli_masks(observable, self.num_qubits))
             .collect::<Result<Vec<_>>>()?;
         Ok(self.expectations_pauli(&masks))
     }

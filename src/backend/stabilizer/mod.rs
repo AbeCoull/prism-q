@@ -45,7 +45,7 @@
 
 use num_complex::Complex64;
 
-use crate::backend::{Backend, overlap, reduced_density, schmidt};
+use crate::backend::{Backend, reduced_density, schmidt};
 use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
@@ -63,6 +63,7 @@ pub(crate) mod diagnostics;
 #[cfg(feature = "gpu")]
 mod gpu;
 pub(crate) mod kernels;
+pub(crate) mod overlap;
 #[cfg(test)]
 mod tests;
 
@@ -1181,9 +1182,11 @@ impl Backend for StabilizerBackend {
         {
             let (xz1, phase1) = self.stabilizer_rows()?;
             let (xz2, phase2) = tableau.stabilizer_rows()?;
-            return Ok(crate::sim::stabilizer_rank::stabilizer_overlap_sq_rows(
-                &xz1, &phase1, &xz2, &phase2, self.n,
-            ));
+            return Ok(
+                crate::backend::stabilizer::overlap::stabilizer_overlap_sq_rows(
+                    &xz1, &phase1, &xz2, &phase2, self.n,
+                ),
+            );
         }
         if let Some(factored) = other.as_any().and_then(|any| {
             any.downcast_ref::<crate::backend::factored_stabilizer::FactoredStabilizerBackend>()
@@ -1191,7 +1194,7 @@ impl Backend for StabilizerBackend {
         {
             return factored.overlap_sq(self);
         }
-        overlap::export_overlap_sq(
+        crate::backend::overlap::export_overlap_sq(
             self.name(),
             self.num_qubits(),
             || self.export_statevector(),

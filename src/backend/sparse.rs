@@ -889,13 +889,13 @@ impl<K: BasisKey> SparseState<K> {
             .iter()
             .map(|idx| self.state[idx].norm_sqr())
             .collect();
-        let cdf = crate::sim::shots::build_cdf(&probs);
+        let cdf = crate::backend::sampling::build_cdf(&probs);
 
         let mut samples = BasisSamples::new(num_shots, num_qubits);
         let words_per_shot = samples.words_per_shot();
-        let parallel =
-            num_shots >= crate::sim::shots::MIN_SHOTS_FOR_PAR && cdf.len() >= MIN_STATES_FOR_PAR;
-        crate::sim::shots::sample_in_shot_blocks(
+        let parallel = num_shots >= crate::backend::sampling::MIN_SHOTS_FOR_PAR
+            && cdf.len() >= MIN_STATES_FOR_PAR;
+        crate::backend::sampling::sample_in_shot_blocks(
             samples.words_mut(),
             words_per_shot,
             seed,
@@ -903,7 +903,7 @@ impl<K: BasisKey> SparseState<K> {
             |rng, block_words| {
                 for shot_words in block_words.chunks_mut(words_per_shot) {
                     let r: f64 = rng.random();
-                    let drawn = indices[crate::sim::shots::sample_from_cdf(&cdf, r)];
+                    let drawn = indices[crate::backend::sampling::sample_from_cdf(&cdf, r)];
                     drawn.write_sample_words(shot_words);
                 }
             },
@@ -968,7 +968,7 @@ impl<K: BasisKey> SparseState<K> {
                     z_sum[zi - 1] / norm
                 } else {
                     gi += 1;
-                    (g_sum[gi - 1] * crate::sim::i_pow(num_y)).re / norm
+                    (g_sum[gi - 1] * crate::observable::i_pow(num_y)).re / norm
                 }
             })
             .collect())

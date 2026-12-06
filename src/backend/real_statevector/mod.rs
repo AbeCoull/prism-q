@@ -56,8 +56,8 @@ use crate::gates::{
     MultiFusedData, MultiPauliRotData, PauliRotData,
 };
 use crate::limits::{LimitKnob, ResolvedLimits};
+use crate::observable::pauli_masks;
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::observable::pauli_masks;
 
 /// Tolerance below which imaginary matrix entries are treated as real.
 const REAL_EPS: f64 = 1e-13;

@@ -119,7 +119,7 @@ pub enum NoiseChannel {
     /// at the start of each shot from its noise stream and shared by every event
     /// of the shot, so two events naming one source rotate by correlated angles.
     /// That makes each shot a different unitary, which only the per-shot
-    /// trajectory engines can sample; [`NoiseBuilder`](super::NoiseBuilder) lowers
+    /// trajectory engines can sample; [`NoiseBuilder`](crate::sim::noise::NoiseBuilder) lowers
     /// detuning and amplitude drift onto it.
     QuasiStatic {
         axis: PauliAxis,
@@ -755,4 +755,192 @@ impl NoiseModel {
 
         Ok(())
     }
+}
+
+/// Amplitude-damping and phase-damping rates whose composition decays
+/// populations as `exp(-t/t1)` and coherences as `exp(-t/t2)`. Shared by the
+/// exact Kraus lowering and the trajectory unraveling so the two routes cannot
+/// disagree on what a declared channel means. Requires `t2 <= 2*t1`, which
+/// [`NoiseChannel::validate`] enforces; the clamp only absorbs rounding at the
+/// boundary.
+pub(crate) fn thermal_relaxation_rates(t1: f64, t2: f64, gate_time: f64) -> (f64, f64) {
+    if !(gate_time > 0.0 && t1 > 0.0 && t2 > 0.0) {
+        return (0.0, 0.0);
+    }
+    let gad = 1.0 - (-gate_time / t1).exp();
+    let gpd = if 0.5 * t2 >= t1 {
+        0.0
+    } else {
+        let a = gate_time / t1;
+        let b = 2.0 * (gate_time / t2);
+        if a.is_infinite() && b.is_infinite() {
+            1.0
+        } else {
+            (1.0 - (a - b).exp()).clamp(0.0, 1.0)
+        }
+    };
+    (gad, gpd)
+}
+
+/// Analytic Pauli transfer parameters for memoryless noise channels whose
+/// transfer matrix does not need a Kraus expansion. Shared by the Pauli path
+/// engine and the MPO backend so both agree on every channel definition.
+pub(crate) enum AnalyticalPauliChannel {
+    /// Diagonal eigenvalues `[lambda_x, lambda_y, lambda_z]` and non-unital
+    /// `Z` shift (entry `R[Z][I]` in the Schrödinger PTM, equivalently the `I`
+    /// branch picked up by `Z` under the adjoint map).
+    Local1q { lambda: [f64; 3], z_shift: f64 },
+    /// Uniform contraction on every non-identity two-qubit Pauli.
+    Depolarizing2q { lambda: f64 },
+}
+
+pub(crate) fn analytical_pauli_channel(channel: &NoiseChannel) -> Option<AnalyticalPauliChannel> {
+    let damping = |gamma: f64| {
+        let keep = (1.0 - gamma).max(0.0);
+        AnalyticalPauliChannel::Local1q {
+            lambda: [keep.sqrt(), keep.sqrt(), keep],
+            z_shift: gamma,
+        }
+    };
+    match channel {
+        NoiseChannel::Pauli { px, py, pz } => {
+            let pi = 1.0 - px - py - pz;
+            Some(AnalyticalPauliChannel::Local1q {
+                lambda: [pi + px - py - pz, pi + py - px - pz, pi + pz - px - py],
+                z_shift: 0.0,
+            })
+        }
+        NoiseChannel::Depolarizing { p } => {
+            let lambda = 1.0 - 4.0 * p / 3.0;
+            Some(AnalyticalPauliChannel::Local1q {
+                lambda: [lambda; 3],
+                z_shift: 0.0,
+            })
+        }
+        NoiseChannel::PhaseDamping { gamma } => {
+            let keep = (1.0 - gamma).max(0.0).sqrt();
+            Some(AnalyticalPauliChannel::Local1q {
+                lambda: [keep, keep, 1.0],
+                z_shift: 0.0,
+            })
+        }
+        NoiseChannel::AmplitudeDamping { gamma } => Some(damping(*gamma)),
+        NoiseChannel::ThermalRelaxation {
+            t1,
+            t2,
+            gate_time,
+            excited_population,
+        } => {
+            let (gad, gpd) = thermal_relaxation_rates(*t1, *t2, *gate_time);
+            let dephase = (1.0 - gpd).max(0.0).sqrt();
+            let AnalyticalPauliChannel::Local1q { lambda, .. } = damping(gad) else {
+                unreachable!("amplitude damping is a local action")
+            };
+            Some(AnalyticalPauliChannel::Local1q {
+                lambda: [lambda[0] * dephase, lambda[1] * dephase, lambda[2]],
+                // Fixed-point polarization `1 - 2 * excited_population` vanishes
+                // at the maximally mixed steady state and inverts above it.
+                z_shift: gad * (1.0 - 2.0 * *excited_population),
+            })
+        }
+        NoiseChannel::TwoQubitDepolarizing { p } => Some(AnalyticalPauliChannel::Depolarizing2q {
+            lambda: 1.0 - 16.0 * p / 15.0,
+        }),
+        NoiseChannel::Custom { .. }
+        | NoiseChannel::Kraus2q { .. }
+        | NoiseChannel::Leakage { .. }
+        | NoiseChannel::Seepage { .. }
+        | NoiseChannel::LeakageTransport { .. }
+        | NoiseChannel::QuasiStatic { .. } => None,
+    }
+}
+
+/// Floor on a trajectory jump probability before normalizing `1 / sqrt(p)`.
+pub(crate) const JUMP_EPSILON: f64 = 1e-12;
+
+/// State-independent factors of thermal-relaxation trajectory branch weights
+/// and operators.
+pub struct ThermalBranches {
+    pub(crate) relax: f64,
+    pub(crate) dephase: f64,
+    pub(crate) excite: f64,
+    pub(crate) excited: f64,
+    pub(crate) decay_keep: f64,
+    pub(crate) dephase_keep: f64,
+    pub(crate) hot: [f64; 2],
+    pub(crate) cold_scale: f64,
+    pub(crate) cold_keep: f64,
+}
+
+impl ThermalBranches {
+    pub(crate) fn new(gad: f64, gpd: f64, excited: f64) -> Self {
+        let cold = 1.0 - excited;
+        Self {
+            relax: cold * gad,
+            dephase: ((cold * (1.0 - gad)) + excited) * gpd,
+            excite: excited * gad,
+            excited,
+            decay_keep: 1.0 - gad,
+            dephase_keep: 1.0 - gpd,
+            hot: [(1.0 - gad).sqrt(), (1.0 - gpd).sqrt()],
+            cold_scale: cold.sqrt(),
+            cold_keep: ((1.0 - gad) * (1.0 - gpd)).sqrt(),
+        }
+    }
+}
+
+/// A one-qubit Kraus operator with its effect `Kdagger K`.
+pub struct Kraus1q {
+    pub(crate) op: [[Complex64; 2]; 2],
+    pub(crate) effect: [[Complex64; 2]; 2],
+    /// Whether the normalized branch `K / sqrt(p_k)` meets the backend's
+    /// diagonal test (both off-diagonal norms below `1e-14`) for every branch
+    /// weight `p_k`: `Some(true)` when both off-diagonals are zero,
+    /// `Some(false)` when one is at least `1e-12` of the Frobenius norm,
+    /// `None` when `p_k` decides.
+    #[cfg(feature = "gpu")]
+    pub(crate) diagonal: Option<bool>,
+}
+
+impl Kraus1q {
+    pub(crate) fn new(op: &[[Complex64; 2]; 2]) -> Self {
+        Self {
+            op: *op,
+            effect: kdagger_k(op),
+            #[cfg(feature = "gpu")]
+            diagonal: branch_is_diagonal(op),
+        }
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn branch_is_diagonal(op: &[[Complex64; 2]; 2]) -> Option<bool> {
+    let zero = Complex64::new(0.0, 0.0);
+    if op[0][1] == zero && op[1][0] == zero {
+        return Some(true);
+    }
+    // p_k = Tr(E rho) <= Tr(E) = |K|_F^2 on a unit trace, so an off-diagonal at
+    // 1e-12 |K|_F leaves the normalized one near 1e-12, far above the cut.
+    let off = op[0][1].norm().max(op[1][0].norm());
+    let frobenius = op
+        .iter()
+        .flatten()
+        .map(|z| z.norm_sqr())
+        .sum::<f64>()
+        .sqrt();
+    (off >= 1e-12 * frobenius).then_some(false)
+}
+
+/// `Kdagger K`, entry `[i][j] = sum_r conj(K[r][i]) K[r][j]`.
+#[inline]
+pub(crate) fn kdagger_k<const D: usize>(k: &[[Complex64; D]; D]) -> [[Complex64; D]; D] {
+    let mut effect = [[Complex64::new(0.0, 0.0); D]; D];
+    for (i, effect_row) in effect.iter_mut().enumerate() {
+        for (j, entry) in effect_row.iter_mut().enumerate() {
+            for row in k.iter() {
+                *entry += row[i].conj() * row[j];
+            }
+        }
+    }
+    effect
 }

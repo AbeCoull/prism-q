@@ -9,14 +9,16 @@ mod frame;
 mod gpu_cache;
 mod guarded;
 mod mixture;
-mod model;
 
+pub(crate) use crate::circuit::noise::{
+    AnalyticalPauliChannel, analytical_pauli_channel, thermal_relaxation_rates, validate_kraus_set,
+};
+pub use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 pub use builder::{DriftDistribution, GateFilter, NoiseBuilder};
 pub use compiled::*;
 pub(in crate::sim) use frame::*;
 pub(crate) use guarded::*;
 pub use mixture::*;
-pub use model::*;
 
 pub(crate) use crate::sim::trajectory::run_shots_noisy_brute_with;
 

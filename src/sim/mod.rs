@@ -24,7 +24,7 @@ pub(crate) mod observable;
 pub mod orbit;
 pub(crate) mod pauli_folding;
 mod plan;
-mod probability;
+pub(crate) use crate::backend::probability;
 mod route;
 pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
@@ -47,7 +47,6 @@ pub(crate) use batch::{PreparedRoute, prepared_route};
 #[cfg(feature = "parallel")]
 pub(crate) use batch::{runs_split_across_workers, state_splits_across_workers};
 pub use braket::ResultValue;
-pub(crate) use decomposed::merge_probabilities;
 use decomposed::{
     MIN_DECOMPOSITION_QUBITS, PreparedBlocks, run_decomposed, run_decomposed_prefused,
     should_decompose,
@@ -71,13 +70,10 @@ use initial_state::*;
 pub use metadata::{
     BondReport, Engine, Exactness, ExpectationResult, Placement, ResolvedBackend, RunMetadata,
 };
-#[cfg(feature = "distributed")]
-pub(crate) use observable::pauli_sandwich;
 pub use observable::{ObservableExpectation, PauliObservable};
 pub(crate) use observable::{
     i_pow, pauli_expectation_from_masks, pauli_expectations_from_masks, pauli_masks,
-    pauli_sandwiches_from_masks, validate_observable, validate_observables,
-    validate_weighted_observable,
+    pauli_sandwiches_from_masks, validate_observables, validate_weighted_observable,
 };
 pub use probability::{FactoredBlock, Probabilities, ProbabilitiesIter};
 use shot_routes::*;

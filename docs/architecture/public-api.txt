@@ -255,9 +255,9 @@ impl core::default::Default for prism_q::DaoeOptions
 pub fn prism_q::DaoeOptions::default() -> Self
 pub struct prism_q::backend::mpo::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
-pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
-pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
 pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
@@ -1567,7 +1567,7 @@ pub prism_q::circuit::openqasm::Dialect::Braket
 pub prism_q::circuit::openqasm::Dialect::Native
 pub struct prism_q::circuit::openqasm::BraketProgram
 pub prism_q::circuit::openqasm::BraketProgram::circuit: prism_q::circuit::Circuit
-pub prism_q::circuit::openqasm::BraketProgram::noise: core::option::Option<prism_q::sim::noise::NoiseModel>
+pub prism_q::circuit::openqasm::BraketProgram::noise: core::option::Option<prism_q::NoiseModel>
 pub prism_q::circuit::openqasm::BraketProgram::parameters: prism_q::circuit::parameter::Parameters
 pub prism_q::circuit::openqasm::BraketProgram::results: alloc::vec::Vec<prism_q::circuit::braket::ResultSpec>
 pub struct prism_q::circuit::openqasm::Externs
@@ -1629,7 +1629,7 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: c
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
@@ -1795,7 +1795,7 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: c
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
@@ -2695,8 +2695,8 @@ pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
 pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
 pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
-pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
 pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::sim::calibration::GateCalibration
 pub prism_q::sim::calibration::GateCalibration::error: f64
@@ -2906,7 +2906,7 @@ pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
 pub prism_q::sim::gradient::ExpectationGradient::value: f64
 pub struct prism_q::sim::gradient::PauliDagAd
 impl prism_q::PauliDagAd
-pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
 pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
@@ -2932,15 +2932,15 @@ impl core::default::Default for prism_q::PauliDagOptions
 pub fn prism_q::PauliDagOptions::default() -> Self
 pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub mod prism_q::sim::homological
 pub struct prism_q::sim::homological::ErrorChainComplex
 impl prism_q::sim::homological::ErrorChainComplex
 pub fn prism_q::sim::homological::ErrorChainComplex::boundary_dim(&self) -> usize
-pub fn prism_q::sim::homological::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::homological::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::homological::ErrorChainComplex::homology_dim(&self) -> usize
 pub fn prism_q::sim::homological::ErrorChainComplex::noisy_marginals(&self, &[f64]) -> alloc::vec::Vec<f64>
-pub fn prism_q::sim::homological::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::homological::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub mod prism_q::sim::noise
 pub mod prism_q::sim::noise::builder
 pub struct prism_q::sim::noise::builder::DriftDistribution
@@ -2960,14 +2960,14 @@ pub fn prism_q::sim::noise::builder::GateFilter::on_qubits(self, impl core::iter
 pub fn prism_q::sim::noise::builder::GateFilter::on_targets(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub struct prism_q::sim::noise::builder::NoiseBuilder
 impl prism_q::sim::noise::builder::NoiseBuilder
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
-pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::new() -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
@@ -3007,13 +3007,13 @@ pub prism_q::sim::noise::NoiseChannel::ThermalRelaxation::t1: f64
 pub prism_q::sim::noise::NoiseChannel::ThermalRelaxation::t2: f64
 pub prism_q::sim::noise::NoiseChannel::TwoQubitDepolarizing
 pub prism_q::sim::noise::NoiseChannel::TwoQubitDepolarizing::p: f64
-impl prism_q::sim::noise::NoiseChannel
-pub fn prism_q::sim::noise::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
-pub fn prism_q::sim::noise::NoiseChannel::is_exactly_samplable(&self) -> bool
-pub fn prism_q::sim::noise::NoiseChannel::is_pauli(&self) -> bool
-pub fn prism_q::sim::noise::NoiseChannel::num_qubits(&self) -> usize
-pub fn prism_q::sim::noise::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
-pub fn prism_q::sim::noise::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
+impl prism_q::NoiseChannel
+pub fn prism_q::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
+pub fn prism_q::NoiseChannel::is_exactly_samplable(&self) -> bool
+pub fn prism_q::NoiseChannel::is_pauli(&self) -> bool
+pub fn prism_q::NoiseChannel::num_qubits(&self) -> usize
+pub fn prism_q::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
+pub fn prism_q::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
 pub struct prism_q::sim::noise::DriftDistribution
 impl prism_q::sim::noise::builder::DriftDistribution
 pub fn prism_q::sim::noise::builder::DriftDistribution::covariance(&self) -> &[f64]
@@ -3031,14 +3031,14 @@ pub fn prism_q::sim::noise::builder::GateFilter::on_qubits(self, impl core::iter
 pub fn prism_q::sim::noise::builder::GateFilter::on_targets(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub struct prism_q::sim::noise::NoiseBuilder
 impl prism_q::sim::noise::builder::NoiseBuilder
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
-pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::new() -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
@@ -3048,25 +3048,25 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::sim::noise::NoiseEvent
-pub prism_q::sim::noise::NoiseEvent::channel: prism_q::sim::noise::NoiseChannel
+pub prism_q::sim::noise::NoiseEvent::channel: prism_q::NoiseChannel
 pub prism_q::sim::noise::NoiseEvent::qubits: smallvec::SmallVec<[usize; 2]>
-impl prism_q::sim::noise::NoiseEvent
-pub fn prism_q::sim::noise::NoiseEvent::pauli(usize, f64, f64, f64) -> Self
-pub fn prism_q::sim::noise::NoiseEvent::pauli_pair(&self) -> core::option::Option<(usize, usize, f64)>
-pub fn prism_q::sim::noise::NoiseEvent::pauli_probs(&self) -> (f64, f64, f64)
-pub fn prism_q::sim::noise::NoiseEvent::qubit(&self) -> usize
+impl prism_q::NoiseEvent
+pub fn prism_q::NoiseEvent::pauli(usize, f64, f64, f64) -> Self
+pub fn prism_q::NoiseEvent::pauli_pair(&self) -> core::option::Option<(usize, usize, f64)>
+pub fn prism_q::NoiseEvent::pauli_probs(&self) -> (f64, f64, f64)
+pub fn prism_q::NoiseEvent::qubit(&self) -> usize
 pub struct prism_q::sim::noise::NoiseModel
-pub prism_q::sim::noise::NoiseModel::after_gate: alloc::vec::Vec<alloc::vec::Vec<prism_q::sim::noise::NoiseEvent>>
-pub prism_q::sim::noise::NoiseModel::readout: alloc::vec::Vec<core::option::Option<prism_q::sim::noise::ReadoutError>>
-impl prism_q::sim::noise::NoiseModel
-pub fn prism_q::sim::noise::NoiseModel::has_noise(&self) -> bool
-pub fn prism_q::sim::noise::NoiseModel::is_pauli_only(&self) -> bool
-pub fn prism_q::sim::noise::NoiseModel::set_bit_readout_error(&mut self, usize, f64, f64) -> &mut Self
-pub fn prism_q::sim::noise::NoiseModel::uniform_depolarizing(&prism_q::circuit::Circuit, f64) -> Self
-pub fn prism_q::sim::noise::NoiseModel::validate(&self) -> prism_q::error::Result<()>
-pub fn prism_q::sim::noise::NoiseModel::validate_for(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
-pub fn prism_q::sim::noise::NoiseModel::with_amplitude_damping(&prism_q::circuit::Circuit, f64) -> Self
-pub fn prism_q::sim::noise::NoiseModel::with_readout_error(&mut self, f64, f64) -> &mut Self
+pub prism_q::sim::noise::NoiseModel::after_gate: alloc::vec::Vec<alloc::vec::Vec<prism_q::NoiseEvent>>
+pub prism_q::sim::noise::NoiseModel::readout: alloc::vec::Vec<core::option::Option<prism_q::ReadoutError>>
+impl prism_q::NoiseModel
+pub fn prism_q::NoiseModel::has_noise(&self) -> bool
+pub fn prism_q::NoiseModel::is_pauli_only(&self) -> bool
+pub fn prism_q::NoiseModel::set_bit_readout_error(&mut self, usize, f64, f64) -> &mut Self
+pub fn prism_q::NoiseModel::uniform_depolarizing(&prism_q::circuit::Circuit, f64) -> Self
+pub fn prism_q::NoiseModel::validate(&self) -> prism_q::error::Result<()>
+pub fn prism_q::NoiseModel::validate_for(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::NoiseModel::with_amplitude_damping(&prism_q::circuit::Circuit, f64) -> Self
+pub fn prism_q::NoiseModel::with_readout_error(&mut self, f64, f64) -> &mut Self
 pub struct prism_q::sim::noise::NoisyCompiledSampler
 impl prism_q::sim::noise::NoisyCompiledSampler
 pub fn prism_q::sim::noise::NoisyCompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
@@ -3081,9 +3081,9 @@ pub fn prism_q::sim::noise::NoisyCompiledSampler::with_gpu(self, alloc::sync::Ar
 pub struct prism_q::sim::noise::ReadoutError
 pub prism_q::sim::noise::ReadoutError::p01: f64
 pub prism_q::sim::noise::ReadoutError::p10: f64
-pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
-pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
+pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub mod prism_q::sim::orbit
 #[non_exhaustive] pub enum prism_q::sim::orbit::OrbitSymmetryKind
 pub prism_q::sim::orbit::OrbitSymmetryKind::Ring
@@ -3142,11 +3142,11 @@ pub struct prism_q::sim::spectral_dm::SpectralDmState
 impl prism_q::sim::spectral_dm::SpectralDmState
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::sim::noise::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
@@ -3159,7 +3159,7 @@ pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
 pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
 pub fn prism_q::sim::spectral_dm::SpectralDmState::report(&self) -> prism_q::sim::spectral_dm::SpectralDmReport
 pub fn prism_q::sim::spectral_dm::SpectralDmState::trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
+pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
 pub mod prism_q::sim::stabilizer_rank
 pub struct prism_q::sim::stabilizer_rank::StabRankResult
 pub prism_q::sim::stabilizer_rank::StabRankResult::discarded_weight: f64
@@ -3258,7 +3258,7 @@ pub prism_q::sim::unified_pauli::MitmResult::total_layers: usize
 pub prism_q::sim::unified_pauli::MitmResult::value: f64
 pub struct prism_q::sim::unified_pauli::PauliDagAd
 impl prism_q::PauliDagAd
-pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
 pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
@@ -3321,8 +3321,8 @@ pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circui
 pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
@@ -3619,7 +3619,7 @@ pub fn prism_q::Simulate<'c, SeedState>::gpu_auto(self, alloc::sync::Arc<prism_q
 pub fn prism_q::Simulate<'c, SeedState>::initial_density_matrix(self, &'c [num_complex::Complex64]) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::initial_state(self, &'c [num_complex::Complex64]) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::limits(self, prism_q::Limits) -> Self
-pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::sim::noise::NoiseModel) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::NoiseModel) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::require_exact(self) -> Self
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::circuit::braket::ResultSpec]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
@@ -3892,13 +3892,13 @@ pub prism_q::NoiseChannel::ThermalRelaxation::t1: f64
 pub prism_q::NoiseChannel::ThermalRelaxation::t2: f64
 pub prism_q::NoiseChannel::TwoQubitDepolarizing
 pub prism_q::NoiseChannel::TwoQubitDepolarizing::p: f64
-impl prism_q::sim::noise::NoiseChannel
-pub fn prism_q::sim::noise::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
-pub fn prism_q::sim::noise::NoiseChannel::is_exactly_samplable(&self) -> bool
-pub fn prism_q::sim::noise::NoiseChannel::is_pauli(&self) -> bool
-pub fn prism_q::sim::noise::NoiseChannel::num_qubits(&self) -> usize
-pub fn prism_q::sim::noise::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
-pub fn prism_q::sim::noise::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
+impl prism_q::NoiseChannel
+pub fn prism_q::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
+pub fn prism_q::NoiseChannel::is_exactly_samplable(&self) -> bool
+pub fn prism_q::NoiseChannel::is_pauli(&self) -> bool
+pub fn prism_q::NoiseChannel::num_qubits(&self) -> usize
+pub fn prism_q::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
+pub fn prism_q::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
 #[non_exhaustive] pub enum prism_q::OrbitSymmetryKind
 pub prism_q::OrbitSymmetryKind::Ring
 pub prism_q::OrbitSymmetryKind::Ring::num_qubits: usize
@@ -4554,8 +4554,8 @@ pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
 pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
 pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
-pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
 pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::DevicePackedShots
 impl prism_q::DevicePackedShots
@@ -4670,7 +4670,7 @@ pub prism_q::EntropyResult::subsystem: alloc::vec::Vec<usize>
 pub struct prism_q::ErrorChainComplex
 impl prism_q::sim::homological::ErrorChainComplex
 pub fn prism_q::sim::homological::ErrorChainComplex::boundary_dim(&self) -> usize
-pub fn prism_q::sim::homological::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::homological::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::homological::ErrorChainComplex::homology_dim(&self) -> usize
 pub fn prism_q::sim::homological::ErrorChainComplex::noisy_marginals(&self, &[f64]) -> alloc::vec::Vec<f64>
 pub struct prism_q::ErrorMechanism
@@ -4918,9 +4918,9 @@ pub prism_q::MitmResult::total_layers: usize
 pub prism_q::MitmResult::value: f64
 pub struct prism_q::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
-pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::sim::noise::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
-pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
 pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
@@ -5026,14 +5026,14 @@ pub fn prism_q::backend::mps::MpsBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::mps::MpsBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::NoiseBuilder
 impl prism_q::sim::noise::builder::NoiseBuilder
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::sim::noise::NoiseChannel) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::noise::NoiseModel>
-pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_gates_joint(self, prism_q::sim::noise::builder::GateFilter, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::after_resets(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::before_measurements(self, prism_q::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::build(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::noise::builder::NoiseBuilder::crosstalk(self, prism_q::sim::noise::builder::GateFilter, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::new() -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::sim::noise::NoiseChannel) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::on_idle_qubits(self, prism_q::NoiseChannel) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, prism_q::sim::noise::builder::GateFilter, f64) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
@@ -5043,25 +5043,25 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::NoiseEvent
-pub prism_q::NoiseEvent::channel: prism_q::sim::noise::NoiseChannel
+pub prism_q::NoiseEvent::channel: prism_q::NoiseChannel
 pub prism_q::NoiseEvent::qubits: smallvec::SmallVec<[usize; 2]>
-impl prism_q::sim::noise::NoiseEvent
-pub fn prism_q::sim::noise::NoiseEvent::pauli(usize, f64, f64, f64) -> Self
-pub fn prism_q::sim::noise::NoiseEvent::pauli_pair(&self) -> core::option::Option<(usize, usize, f64)>
-pub fn prism_q::sim::noise::NoiseEvent::pauli_probs(&self) -> (f64, f64, f64)
-pub fn prism_q::sim::noise::NoiseEvent::qubit(&self) -> usize
+impl prism_q::NoiseEvent
+pub fn prism_q::NoiseEvent::pauli(usize, f64, f64, f64) -> Self
+pub fn prism_q::NoiseEvent::pauli_pair(&self) -> core::option::Option<(usize, usize, f64)>
+pub fn prism_q::NoiseEvent::pauli_probs(&self) -> (f64, f64, f64)
+pub fn prism_q::NoiseEvent::qubit(&self) -> usize
 pub struct prism_q::NoiseModel
-pub prism_q::NoiseModel::after_gate: alloc::vec::Vec<alloc::vec::Vec<prism_q::sim::noise::NoiseEvent>>
-pub prism_q::NoiseModel::readout: alloc::vec::Vec<core::option::Option<prism_q::sim::noise::ReadoutError>>
-impl prism_q::sim::noise::NoiseModel
-pub fn prism_q::sim::noise::NoiseModel::has_noise(&self) -> bool
-pub fn prism_q::sim::noise::NoiseModel::is_pauli_only(&self) -> bool
-pub fn prism_q::sim::noise::NoiseModel::set_bit_readout_error(&mut self, usize, f64, f64) -> &mut Self
-pub fn prism_q::sim::noise::NoiseModel::uniform_depolarizing(&prism_q::circuit::Circuit, f64) -> Self
-pub fn prism_q::sim::noise::NoiseModel::validate(&self) -> prism_q::error::Result<()>
-pub fn prism_q::sim::noise::NoiseModel::validate_for(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
-pub fn prism_q::sim::noise::NoiseModel::with_amplitude_damping(&prism_q::circuit::Circuit, f64) -> Self
-pub fn prism_q::sim::noise::NoiseModel::with_readout_error(&mut self, f64, f64) -> &mut Self
+pub prism_q::NoiseModel::after_gate: alloc::vec::Vec<alloc::vec::Vec<prism_q::NoiseEvent>>
+pub prism_q::NoiseModel::readout: alloc::vec::Vec<core::option::Option<prism_q::ReadoutError>>
+impl prism_q::NoiseModel
+pub fn prism_q::NoiseModel::has_noise(&self) -> bool
+pub fn prism_q::NoiseModel::is_pauli_only(&self) -> bool
+pub fn prism_q::NoiseModel::set_bit_readout_error(&mut self, usize, f64, f64) -> &mut Self
+pub fn prism_q::NoiseModel::uniform_depolarizing(&prism_q::circuit::Circuit, f64) -> Self
+pub fn prism_q::NoiseModel::validate(&self) -> prism_q::error::Result<()>
+pub fn prism_q::NoiseModel::validate_for(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::NoiseModel::with_amplitude_damping(&prism_q::circuit::Circuit, f64) -> Self
+pub fn prism_q::NoiseModel::with_readout_error(&mut self, f64, f64) -> &mut Self
 pub struct prism_q::NoisyCompiledSampler
 impl prism_q::sim::noise::NoisyCompiledSampler
 pub fn prism_q::sim::noise::NoisyCompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
@@ -5177,7 +5177,7 @@ pub prism_q::ParityStats::num_deterministic: usize
 pub prism_q::ParityStats::total_weight: usize
 pub struct prism_q::PauliDagAd
 impl prism_q::PauliDagAd
-pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
 pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
@@ -5270,7 +5270,7 @@ pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_many<V: c
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::circuit::prepared::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::sim::noise::NoiseModel) -> prism_q::error::Result<Self>
+pub fn prism_q::circuit::prepared::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::circuit::prepared::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::circuit::prepared::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
@@ -5587,7 +5587,7 @@ pub fn prism_q::Simulate<'c, SeedState>::gpu_auto(self, alloc::sync::Arc<prism_q
 pub fn prism_q::Simulate<'c, SeedState>::initial_density_matrix(self, &'c [num_complex::Complex64]) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::initial_state(self, &'c [num_complex::Complex64]) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::limits(self, prism_q::Limits) -> Self
-pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::sim::noise::NoiseModel) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::NoiseModel) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::require_exact(self) -> Self
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::circuit::braket::ResultSpec]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
@@ -5698,11 +5698,11 @@ pub struct prism_q::SpectralDmState
 impl prism_q::sim::spectral_dm::SpectralDmState
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::sim::noise::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
@@ -6144,19 +6144,19 @@ pub fn prism_q::circuit_is_real(&prism_q::circuit::Circuit) -> bool
 pub fn prism_q::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledDetectorSampler>
 pub fn prism_q::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
 pub fn prism_q::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
-pub fn prism_q::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
+pub fn prism_q::compile_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::default_limits() -> prism_q::Limits
-pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::gate_is_real(&prism_q::gates::Gate) -> bool
 pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
-pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::sim::noise::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
@@ -6167,13 +6167,13 @@ pub fn prism_q::run_qec_program_spd_rerouted(&prism_q::qec::QecProgram, &[prism_
 pub fn prism_q::run_qec_program_with_strategy(&prism_q::qec::QecProgram, prism_q::QecTStrategy) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_shots_compiled(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_shots_compiled_with_gpu(&prism_q::circuit::Circuit, usize, u64, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub fn prism_q::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::sim::noise::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
+pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
 pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>

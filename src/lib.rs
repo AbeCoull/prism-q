@@ -69,6 +69,7 @@ mod hash;
 mod limits;
 mod linalg;
 mod metadata;
+mod observable;
 mod pauli;
 mod platform;
 #[cfg(feature = "unstable-pulse")]

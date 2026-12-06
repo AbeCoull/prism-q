@@ -11,8 +11,8 @@
 
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
+use crate::observable::validate_observable;
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::sim::observable::validate_observable;
 
 use super::{
     DEFAULT_SVD_EPSILON, MpoBackend, MpoSite, fill_isometry_left, svd_real_into, truncated_svd_rank,

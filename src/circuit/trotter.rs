@@ -2,8 +2,8 @@
 //! for a Pauli-sum Hamiltonian, emitted as the Pauli rotations fusion batches.
 
 use super::Circuit;
+use crate::observable::PauliObservable;
 use crate::pauli::PauliTerm;
-use crate::sim::PauliObservable;
 
 /// Product formula [`Circuit::add_trotter`] expands each step with.
 ///

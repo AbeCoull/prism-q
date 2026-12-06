@@ -997,11 +997,11 @@ impl Backend for TensorNetworkBackend {
             use rand::RngExt;
 
             let mut samples = BasisSamples::new(num_shots, n);
-            let cdf = crate::sim::shots::build_cdf(&self.probabilities()?);
+            let cdf = crate::backend::sampling::build_cdf(&self.probabilities()?);
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
             for shot in 0..num_shots {
                 let r = rng.random::<f64>();
-                samples.set_index(shot, crate::sim::shots::sample_from_cdf(&cdf, r));
+                samples.set_index(shot, crate::backend::sampling::sample_from_cdf(&cdf, r));
             }
             return Ok(samples);
         }

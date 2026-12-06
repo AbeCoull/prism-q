@@ -165,6 +165,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         self.terms.push((pauli, coeff));
     }
 
+    #[inline(always)]
     fn conjugate_all_backward_phased(&mut self, gate: &Gate, targets: &[usize]) {
         for (pauli, coeff) in self.terms.iter_mut() {
             let phase = clifford_conjugation_phase(gate, targets, pauli.x(), pauli.z());
@@ -767,6 +768,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         self.branch_z_rotation(qubit, sin, cos);
     }
 
+    #[inline(never)]
     pub(super) fn truncate(&mut self, epsilon: f64, discard: &mut SpdDiscardStats) {
         let threshold = epsilon.max(0.0);
         let threshold_sqr = threshold * threshold;
@@ -786,6 +788,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     /// `discard`. Ties at the cut fall to term order, so which of two
     /// equal-magnitude terms survives is not stable across runs; the returned
     /// bound holds either way.
+    #[inline(never)]
     fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
         let surplus = self.terms.len().saturating_sub(max_terms);
         if surplus == 0 {
@@ -964,6 +967,7 @@ impl SpdTruncation {
     /// Mid-run enforcement after one instruction. Discarded mass accumulates
     /// into `discard` only when a drop fires, so the exact path keeps no
     /// unconditional float add in the per-instruction loop.
+    #[inline(always)]
     pub(super) fn enforce<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
@@ -984,6 +988,7 @@ impl SpdTruncation {
     }
 
     /// Terminal sweep after the backward pass.
+    #[inline(always)]
     pub(super) fn final_sweep<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
@@ -1466,50 +1471,60 @@ fn run_spd_lowered<K: SpdKey>(
     let mut work = 0usize;
     let mut fwd: Option<Box<ForwardReachability>> = None;
 
+    let mut sum = WeightedPauliSum::new();
     for q in 0..n {
-        let mut sum = WeightedPauliSum::new();
+        sum.terms.clear();
         let mut z_q = identity.clone();
         flip_bit(z_q.words_mut().1, q);
         sum.insert(z_q, Complex64::new(1.0, 0.0));
+        let mut pass_peak = 0usize;
 
-        for (idx, inst) in circuit.instructions.iter().enumerate().rev() {
-            let rot = rotations[idx].as_ref();
+        for (idx, (inst, rot)) in circuit
+            .instructions
+            .iter()
+            .zip(&rotations)
+            .enumerate()
+            .rev()
+        {
             if let Instruction::Gate { gate, targets } = inst {
-                apply_precomputed_backward(&mut sum, rot, gate, targets);
+                apply_precomputed_backward(&mut sum, rot.as_ref(), gate, targets);
             }
 
             truncation.enforce(&mut sum, &mut discard);
+            let len = sum.terms.len();
             if let Some(budget) = work_budget {
-                let terms = sum.terms.len();
-                work += terms;
-                if work > budget || terms > SPD_MAX_TERMS_CEILING {
+                work += len;
+                if work > budget || len > SPD_MAX_TERMS_CEILING {
                     return Ok((None, work));
                 }
             } else {
-                check_spd_term_ceiling(sum.terms.len(), "SPD")?;
+                check_spd_term_ceiling(len, "SPD")?;
             }
 
-            if sum.terms.len() > peak_terms {
-                peak_terms = sum.terms.len();
-            }
-
-            if rot.is_some() && sum.terms.len() >= ASTAR_TRIGGER_TERMS && idx > 0 {
-                if !finish_spd_pass_with_astar(
-                    circuit,
-                    &rotations,
-                    &mut fwd,
-                    &mut sum,
-                    idx,
-                    truncation,
-                    work_budget,
-                    &mut discard,
-                    &mut work,
-                    &mut peak_terms,
-                )? {
-                    return Ok((None, work));
+            if len > pass_peak {
+                pass_peak = len;
+                if len >= ASTAR_TRIGGER_TERMS && idx > 0 {
+                    if !finish_spd_pass_with_astar(
+                        circuit,
+                        &rotations,
+                        &mut fwd,
+                        &mut sum,
+                        idx,
+                        truncation,
+                        work_budget,
+                        &mut discard,
+                        &mut work,
+                        &mut pass_peak,
+                    )? {
+                        return Ok((None, work));
+                    }
+                    break;
                 }
-                break;
             }
+        }
+
+        if pass_peak > peak_terms {
+            peak_terms = pass_peak;
         }
 
         truncation.final_sweep(&mut sum, &mut discard);

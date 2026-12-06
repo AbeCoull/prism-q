@@ -1,6 +1,6 @@
 //! PRISM-Q, a fast Rust quantum circuit simulator.
 //!
-//! OpenQASM 3.0 input, nine CPU backends selected at dispatch, AVX2 SIMD kernels, an
+//! OpenQASM 3.0 input, multiple CPU backends selected at dispatch, AVX2 SIMD kernels, an
 //! optional CUDA path, an optional MPI path, QEC tooling, and Python bindings.
 //!
 //! # Quick start
@@ -42,7 +42,8 @@
 //! - [`TensorNetworkBpBackend`]: graph-native tensor-network belief propagation for sparse and heavy-hex graphs
 //! - [`FactoredBackend`]: dynamic split-state simulation for sparse-entanglement circuits
 //! - [`FactoredStabilizerBackend`]: per-group tableaux for large sparse-entanglement Clifford circuits
-//! - [`backend::density_matrix::DensityMatrixBackend`]: 4^n density matrix for exact channel semantics
+//! - [`DensityMatrixBackend`]: 4^n density matrix for exact channel semantics
+//! - [`MpoBackend`]: Matrix Product Operator mixed-state simulation with DAOE truncation
 //! - `DistributedStatevectorBackend`: statevector sharded across ranks (`distributed` feature)
 //!
 //! # Native QEC

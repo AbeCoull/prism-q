@@ -38,9 +38,9 @@ multi-pass gate fusion pipeline, and the inner loops use AVX2, FMA and BMI2 (NEO
 ARM64). Input is OpenQASM 3.0 with backward-compatible 2.0 syntax, and a circuit
 exports back to OpenQASM 3.0.
 
-- Nine CPU backends: statevector, stabilizer, factored stabilizer, sparse, MPS, product
-  state, tensor network (on expectation and marginal queries) and factored, picked
-  automatically, plus an exact density matrix selected by name.
+- CPU backends: statevector, real statevector, stabilizer, factored stabilizer, sparse,
+  MPS, product state, tensor network (on expectation and marginal queries) and factored,
+  picked automatically, plus exact density matrix, MPO, CAMPS and TN-BP selected by name.
 - Compiled shot samplers that do not rebuild the statevector for every shot, including
   the noisy and detector sampling paths.
 - Four Clifford+T engines (stabilizer rank, stochastic and deterministic Pauli

@@ -33,7 +33,7 @@ flowchart TD
     F["Fusion pipeline and stage planner (src/circuit/fusion.rs, fusion_stage.rs)"]
     API --> P --> IR --> R
     API --> DP --> R
-    R --> F --> B["Nine CPU backends (src/backend/)"]
+    R --> F --> B["CPU backends (src/backend/)"]
     R --> CT["Clifford+T engines: stabilizer rank, SPP, SPD, Pauli path (src/sim/)"]
     R --> CS["Compiled samplers and noisy engines (src/sim/compiled/, src/sim/noise/)"]
     F --> G["GPU statevector, stabilizer, density matrix (src/gpu/, feature gpu)"]

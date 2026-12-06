@@ -712,7 +712,6 @@ unsafe fn batch_propagate_swap_avx512(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_h_neon(xq: &mut [u64], zq: &mut [u64], sign: &mut [u64], m_words: usize) {
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
@@ -743,7 +742,6 @@ unsafe fn batch_propagate_h_neon(xq: &mut [u64], zq: &mut [u64], sign: &mut [u64
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_s_neon(
     xq: &mut [u64],
     zq: &mut [u64],
@@ -791,7 +789,6 @@ unsafe fn batch_propagate_s_neon(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_sign_xor2_neon(dst: &mut [u64], a: &[u64], b: &[u64], m_words: usize) {
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
@@ -815,7 +812,6 @@ unsafe fn batch_propagate_sign_xor2_neon(dst: &mut [u64], a: &[u64], b: &[u64], 
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_sx_neon(
     xq: &mut [u64],
     zq: &[u64],
@@ -863,7 +859,6 @@ unsafe fn batch_propagate_sx_neon(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_cx_neon(
     x_ctrl: &[u64],
     z_ctrl: &mut [u64],
@@ -909,7 +904,6 @@ unsafe fn batch_propagate_cx_neon(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_cz_neon(
     x0: &[u64],
     z0: &mut [u64],
@@ -954,7 +948,6 @@ unsafe fn batch_propagate_cz_neon(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(dead_code)]
 unsafe fn batch_propagate_swap_neon(
     x0: &mut [u64],
     z0: &mut [u64],

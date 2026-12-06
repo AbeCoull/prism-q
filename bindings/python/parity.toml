@@ -280,6 +280,7 @@ exclude = [
 "Circuit::to_svg" = "Circuit.to_svg"
 "Circuit::to_svg_heatmap" = "Circuit.to_svg_heatmap"
 "Circuit::without_measurements" = { rust_only = "lowering helper of the expectation terminals" }
+"Circuit::zx_phase_teleport" = { rust_only = "budgeted ZX phase teleportation pass for Rust circuit compilation" }
 
 # BackendKind
 "BackendKind::Auto" = "BackendKind.auto"

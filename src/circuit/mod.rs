@@ -29,6 +29,7 @@ mod qft_recognition;
 mod region;
 pub(crate) mod synthesis;
 mod trotter;
+mod zx_teleport;
 
 pub use parameter::{ParamLink, Parameters};
 pub use pauli_lowering::expand_pauli_rotations;
@@ -49,6 +50,7 @@ use region::{
 };
 pub(crate) use region::{any_gate, body_writes_condition_bits, remap_instruction};
 pub use trotter::TrotterOrder;
+pub use zx_teleport::{ZxTeleportOptions, ZxTeleportReport};
 
 use crate::gates::Gate;
 use crate::sim::unified_pauli::PauliTerm;
@@ -442,6 +444,22 @@ impl Circuit {
         let mut c = Circuit::new(self.num_qubits, self.num_classical_bits);
         c.instructions = strip_measurements(&self.instructions);
         c
+    }
+
+    /// Reduce non-Clifford rotation counts by budgeted ZX phase teleportation.
+    ///
+    /// Preserves the circuit unitary up to a global phase without increasing two-qubit
+    /// gate count. Terminal measurements are kept in place.
+    ///
+    /// # Errors
+    /// Returns [`PrismError::InvalidParameter`](crate::PrismError::InvalidParameter)
+    /// when `options.angle_tolerance` is non-positive or non-finite, or when the circuit
+    /// contains mid-circuit measurements, resets, guards, or unsupported gates.
+    pub fn zx_phase_teleport(
+        &self,
+        options: &ZxTeleportOptions,
+    ) -> crate::error::Result<(Circuit, ZxTeleportReport)> {
+        zx_teleport::zx_phase_teleport(self, options)
     }
 
     /// Return a new circuit with `other`'s instructions appended after `self`'s.

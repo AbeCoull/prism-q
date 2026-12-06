@@ -1736,6 +1736,7 @@ pub fn prism_q::circuit::Circuit::noise_slot_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::save_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::t_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::without_measurements(&self) -> prism_q::circuit::Circuit
+pub fn prism_q::circuit::Circuit::zx_phase_teleport(&self, &prism_q::ZxTeleportOptions) -> prism_q::error::Result<(prism_q::circuit::Circuit, prism_q::ZxTeleportReport)>
 impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder)
 impl prism_q::circuit::Circuit
@@ -1846,6 +1847,24 @@ pub prism_q::circuit::TextOptions::show_barriers: bool
 pub prism_q::circuit::TextOptions::show_idle_wires: bool
 impl core::default::Default for prism_q::TextOptions
 pub fn prism_q::TextOptions::default() -> Self
+pub struct prism_q::circuit::ZxTeleportOptions
+pub prism_q::circuit::ZxTeleportOptions::angle_tolerance: f64
+pub prism_q::circuit::ZxTeleportOptions::max_millis: u64
+pub prism_q::circuit::ZxTeleportOptions::max_ops: usize
+impl prism_q::ZxTeleportOptions
+pub fn prism_q::ZxTeleportOptions::with_angle_tolerance(self, f64) -> Self
+pub fn prism_q::ZxTeleportOptions::with_max_millis(self, u64) -> Self
+pub fn prism_q::ZxTeleportOptions::with_max_ops(self, usize) -> Self
+impl core::default::Default for prism_q::ZxTeleportOptions
+pub fn prism_q::ZxTeleportOptions::default() -> Self
+pub struct prism_q::circuit::ZxTeleportReport
+pub prism_q::circuit::ZxTeleportReport::budget_reached: bool
+pub prism_q::circuit::ZxTeleportReport::graph_ops: usize
+pub prism_q::circuit::ZxTeleportReport::non_clifford_after: usize
+pub prism_q::circuit::ZxTeleportReport::non_clifford_before: usize
+pub prism_q::circuit::ZxTeleportReport::t_count_after: usize
+pub prism_q::circuit::ZxTeleportReport::t_count_before: usize
+pub prism_q::circuit::ZxTeleportReport::teleports: usize
 pub const prism_q::circuit::MAX_REGION_DEPTH: usize
 pub fn prism_q::circuit::expand_pauli_rotations(&prism_q::circuit::Circuit) -> alloc::borrow::Cow<'_, prism_q::circuit::Circuit>
 pub fn prism_q::circuit::expand_qft_blocks(&prism_q::circuit::Circuit) -> alloc::borrow::Cow<'_, prism_q::circuit::Circuit>
@@ -4255,6 +4274,7 @@ pub fn prism_q::circuit::Circuit::noise_slot_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::save_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::t_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::without_measurements(&self) -> prism_q::circuit::Circuit
+pub fn prism_q::circuit::Circuit::zx_phase_teleport(&self, &prism_q::ZxTeleportOptions) -> prism_q::error::Result<(prism_q::circuit::Circuit, prism_q::ZxTeleportReport)>
 impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder)
 impl prism_q::circuit::Circuit
@@ -6068,6 +6088,24 @@ impl prism_q::gates::UnitaryData
 pub fn prism_q::gates::UnitaryData::matrix(&self) -> &[num_complex::Complex64]
 pub fn prism_q::gates::UnitaryData::num_qubits(&self) -> usize
 pub struct prism_q::Unseeded
+pub struct prism_q::ZxTeleportOptions
+pub prism_q::ZxTeleportOptions::angle_tolerance: f64
+pub prism_q::ZxTeleportOptions::max_millis: u64
+pub prism_q::ZxTeleportOptions::max_ops: usize
+impl prism_q::ZxTeleportOptions
+pub fn prism_q::ZxTeleportOptions::with_angle_tolerance(self, f64) -> Self
+pub fn prism_q::ZxTeleportOptions::with_max_millis(self, u64) -> Self
+pub fn prism_q::ZxTeleportOptions::with_max_ops(self, usize) -> Self
+impl core::default::Default for prism_q::ZxTeleportOptions
+pub fn prism_q::ZxTeleportOptions::default() -> Self
+pub struct prism_q::ZxTeleportReport
+pub prism_q::ZxTeleportReport::budget_reached: bool
+pub prism_q::ZxTeleportReport::graph_ops: usize
+pub prism_q::ZxTeleportReport::non_clifford_after: usize
+pub prism_q::ZxTeleportReport::non_clifford_before: usize
+pub prism_q::ZxTeleportReport::t_count_after: usize
+pub prism_q::ZxTeleportReport::t_count_before: usize
+pub prism_q::ZxTeleportReport::teleports: usize
 pub const prism_q::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub trait prism_q::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn prism_q::RankComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>

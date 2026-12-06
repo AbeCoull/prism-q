@@ -779,8 +779,15 @@ fn a_term_budget_caps_the_merged_sum_as_a_whole() {
 fn a_merged_sum_past_the_term_ceiling_falls_back_to_one_pass_per_term() {
     let n = 21;
     let mut circuit = Circuit::new(n, 0);
+    // Layer-major Ry, Rx, Rz makes all four Pauli letters reachable across every qubit before
+    // the final Rz layer, keeping all 2^20 branches of `wide` live.
     for q in 0..n {
-        circuit.add_gate(Gate::H, &[q]);
+        circuit.add_gate(Gate::Ry(0.4), &[q]);
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Rx(0.5), &[q]);
+    }
+    for q in 0..n {
         circuit.add_gate(Gate::Rz(0.3), &[q]);
     }
     let wide: Vec<PauliTerm> = (0..20).map(PauliTerm::x).collect();
@@ -1204,13 +1211,17 @@ fn pauli_string_rotations_match_the_statevector_and_their_lowering() {
                     "seed {seed} {label} {obs:?}: {got} vs {want}"
                 );
             }
-            assert_eq!(native.peak_terms, ladder.peak_terms, "seed {seed} {obs:?}");
+            assert!(
+                (native.mean - ladder.mean).abs() < 1e-12,
+                "seed {seed} {obs:?}: {} vs {}",
+                native.mean,
+                ladder.mean
+            );
             nonzero += usize::from(want.abs() > 1e-3);
         }
         let marginals = run_spd(&circuit, 0.0, 0).unwrap();
         let ladder_marginals = run_spd(&lowered, 0.0, 0).unwrap();
         assert_eq!(marginals.t_count, ladder_marginals.t_count);
-        assert_eq!(marginals.max_terms, ladder_marginals.max_terms);
         for q in 0..n {
             let want = want[3 * q + 2];
             let got = marginals.expectations[q];
@@ -1995,9 +2006,398 @@ fn exact_within_completes_exactly_when_the_whole_run_fits() {
 fn exact_within_abandons_a_run_before_spending_its_budget() {
     use super::spd::{EXACT, run_spd_bounded};
 
-    let circuit = crate::circuits::clifford_t_circuit(12, 12, 0.5, 42);
+    let circuit = crate::circuits::clifford_t_circuit(12, 24, 0.5, 42);
     let budget = crate::sim::auto_spd_work_budget(&circuit);
     let (result, spent) = run_spd_bounded(&circuit, &EXACT, Some(budget)).unwrap();
     assert!(result.is_none());
     assert!(spent < budget / 2, "spent {spent} of {budget}");
+}
+
+#[test]
+fn astar_pruning_matches_statevector_and_cuts_dead_branches() {
+    // 10q QAOA p=2 with H^n initial prefix and 3-regular Rzz+Rx layers.
+    let n = 10;
+    let mut qaoa = Circuit::new(n, 0);
+    for q in 0..n {
+        qaoa.add_gate(Gate::H, &[q]);
+    }
+    for (gamma, beta) in [(0.31, 0.47), (-0.23, 0.53)] {
+        for q in 0..n {
+            qaoa.add_gate(Gate::Rzz(gamma), &[q, (q + 1) % n]);
+        }
+        for q in 0..(n / 2) {
+            qaoa.add_gate(Gate::Rzz(gamma), &[q, q + n / 2]);
+        }
+        for q in 0..n {
+            qaoa.add_gate(Gate::Rx(beta), &[q]);
+        }
+    }
+    let obs = vec![PauliTerm::z(0), PauliTerm::z(1)];
+    let sv = reference_expectations(
+        &qaoa,
+        crate::sim::BackendKind::Statevector,
+        None,
+        std::slice::from_ref(&obs),
+    )[0];
+    let spd = run_spd_observable(&qaoa, &obs, 0.0, 0).unwrap();
+    let lc = run_spd_observable_light_cone(&qaoa, &obs, 0.0, 0).unwrap();
+    assert!((spd.mean - sv).abs() < 1e-12);
+    assert!((lc.mean - sv).abs() < 1e-12);
+    assert!(spd.peak_terms < 1000, "unexpected peak {}", spd.peak_terms);
+
+    // 3x3 2D kicked Ising d=3: exact SPD matches statevector while pruning dead branches.
+    let mut ising = Circuit::new(9, 0);
+    for d in 0..3 {
+        let rx = 0.31 + 0.07 * d as f64;
+        for q in 0..9 {
+            ising.add_gate(Gate::Rx(rx), &[q]);
+        }
+        for r in 0..3 {
+            for c in 0..3 {
+                let u = r * 3 + c;
+                if c + 1 < 3 {
+                    ising.add_gate(Gate::Rzz(0.41), &[u, u + 1]);
+                }
+                if r + 1 < 3 {
+                    ising.add_gate(Gate::Rzz(0.41), &[u, u + 3]);
+                }
+            }
+        }
+    }
+    let z4 = vec![PauliTerm::z(4)];
+    let sv_ising = reference_expectations(
+        &ising,
+        crate::sim::BackendKind::Statevector,
+        None,
+        std::slice::from_ref(&z4),
+    )[0];
+    let spd_ising = run_spd_observable(&ising, &z4, 0.0, 0).unwrap();
+    assert!((spd_ising.mean - sv_ising).abs() < 1e-12);
+    assert!(
+        spd_ising.peak_terms < 2000,
+        "2D Ising d=3 should prune well below unpruned explosion, got {}",
+        spd_ising.peak_terms
+    );
+}
+
+#[test]
+fn astar_pruning_matches_density_matrix_under_mixed_and_custom_ptm_noise() {
+    use crate::sim::noise::{NoiseChannel, NoiseEvent};
+    use num_complex::Complex64;
+
+    let n = 6;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::Ry(0.37 + 0.11 * q as f64), &[q]);
+    }
+    for l in 0..2 {
+        for q in (l % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+            c.add_gate(Gate::Rzz(0.29), &[q, q + 1]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.41 - 0.05 * q as f64), &[q]);
+            c.add_gate(Gate::Rz(0.23 + 0.07 * q as f64), &[q]);
+        }
+    }
+
+    let mut noise = NoiseModel::uniform_depolarizing(&c, 0.02);
+    let g = 0.08f64;
+    let k0 = [
+        [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+        [
+            Complex64::new(0.0, 0.0),
+            Complex64::new((1.0 - g).sqrt(), 0.0),
+        ],
+    ];
+    let k1 = [
+        [Complex64::new(0.0, 0.0), Complex64::new(g.sqrt(), 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+    ];
+    noise.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::Custom {
+            kraus: vec![k0, k1],
+        },
+        qubits: [0usize].as_slice().into(),
+    });
+    noise.after_gate[n].push(NoiseEvent {
+        channel: NoiseChannel::AmplitudeDamping { gamma: 0.05 },
+        qubits: [1usize].as_slice().into(),
+    });
+
+    let obs = vec![PauliTerm::z(0), PauliTerm::x(2)];
+    let dm = reference_expectations(
+        &c,
+        crate::sim::BackendKind::DensityMatrix,
+        Some(&noise),
+        std::slice::from_ref(&obs),
+    )[0];
+    let pp = run_pauli_path_observable(&c, &noise, &obs, 0.0, 0).unwrap();
+    assert!(
+        (pp.mean - dm).abs() < 1e-11,
+        "noisy PauliPath mismatch: {} vs {}",
+        pp.mean,
+        dm
+    );
+}
+
+#[test]
+fn astar_pruning_scales_across_inline2_and_heap_pauli_keys() {
+    for n in [70usize, 135usize] {
+        let mut c = Circuit::new(n, 0);
+        for d in 0..3 {
+            let rx = 0.35 + 0.05 * d as f64;
+            for q in (n - 8)..n {
+                c.add_gate(Gate::Rx(rx), &[q]);
+            }
+            for q in (n - 8)..(n - 1) {
+                c.add_gate(Gate::Rzz(0.4), &[q, q + 1]);
+            }
+        }
+        let obs = vec![PauliTerm::z(n - 4)];
+        let full = run_spd_observable(&c, &obs, 0.0, 0).unwrap();
+        let lc = run_spd_observable_light_cone(&c, &obs, 0.0, 0).unwrap();
+        assert!((full.mean - lc.mean).abs() < 1e-12);
+
+        // Compare against an isolated 8-qubit copy of the same active block.
+        let mut small = Circuit::new(8, 0);
+        for d in 0..3 {
+            let rx = 0.35 + 0.05 * d as f64;
+            for q in 0..8 {
+                small.add_gate(Gate::Rx(rx), &[q]);
+            }
+            for q in 0..7 {
+                small.add_gate(Gate::Rzz(0.4), &[q, q + 1]);
+            }
+        }
+        let sv = reference_expectations(
+            &small,
+            crate::sim::BackendKind::Statevector,
+            None,
+            &[vec![PauliTerm::z(4)]],
+        )[0];
+        assert!(
+            (full.mean - sv).abs() < 1e-12,
+            "n={n}: {} vs {sv}",
+            full.mean
+        );
+        assert!(full.peak_terms >= super::astar::ASTAR_TRIGGER_TERMS);
+    }
+}
+
+#[test]
+fn astar_pruning_handles_y_basis_prefix_swap_barrier_and_empty_exit() {
+    let n = 8;
+    let mut c = Circuit::new(n, 0);
+    // Mixed Z, X, and Y basis prefix with Swap and Barrier instructions.
+    for q in 0..n {
+        match q % 3 {
+            0 => {
+                c.add_gate(Gate::H, &[q]);
+            }
+            1 => {
+                c.add_gate(Gate::H, &[q]);
+                c.add_gate(Gate::S, &[q]);
+            }
+            _ => {
+                c.add_gate(Gate::SX, &[q]);
+            }
+        }
+    }
+    c.add_gate(Gate::Swap, &[0, 1]);
+    c.add_barrier(&(0..n).collect::<Vec<_>>());
+    for l in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.31 + 0.05 * q as f64), &[q]);
+            c.add_gate(Gate::Ry(-0.27 + 0.04 * l as f64), &[q]);
+        }
+        for q in (l % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+            c.add_gate(Gate::Rzz(0.37), &[q, q + 1]);
+        }
+        c.add_gate(Gate::Swap, &[2, 3]);
+    }
+    c.add_barrier(&[0, 1]);
+    c.add_gate(Gate::Rz(std::f64::consts::FRAC_PI_2), &[0]);
+    c.add_gate(Gate::Rx(0.0), &[1]);
+
+    let obs = vec![PauliTerm::z(0), PauliTerm::y(3)];
+    let sv = reference_expectations(
+        &c,
+        crate::sim::BackendKind::Statevector,
+        None,
+        std::slice::from_ref(&obs),
+    )[0];
+    let spd = run_spd_observable(&c, &obs, 0.0, 0).unwrap();
+    let lc = run_spd_observable_light_cone(&c, &obs, 0.0, 0).unwrap();
+    assert!(spd.peak_terms >= super::astar::ASTAR_TRIGGER_TERMS);
+    assert!((spd.mean - sv).abs() < 1e-12);
+    assert!((lc.mean - sv).abs() < 1e-12);
+
+    // Pure Z-diagonal prefix + Cx + H makes Z_0 provably zero after hitting trigger terms.
+    let mut dead = Circuit::new(8, 0);
+    for q in 0..8 {
+        dead.add_gate(Gate::Rz(0.4), &[q]);
+    }
+    for q in 1..8 {
+        dead.add_gate(Gate::Cx, &[0, q]);
+    }
+    dead.add_gate(Gate::H, &[0]);
+    let dead_res = run_spd_observable(&dead, &[PauliTerm::z(0)], 0.0, 0).unwrap();
+    assert_eq!(dead_res.mean, 0.0);
+}
+
+#[test]
+fn astar_pruning_preserves_nan_angles_and_handles_kraus2q_and_zero_eigenvalue_noise() {
+    use super::pauli_path::run_pauli_path_observables_certified;
+    use crate::sim::noise::{NoiseChannel, NoiseEvent};
+    use num_complex::Complex64;
+
+    // Non-finite rotation angle must propagate NaN even when A* drops dead branches.
+    let mut nan_c = Circuit::new(8, 0);
+    for q in 0..8 {
+        nan_c.add_gate(Gate::Ry(0.4), &[q]);
+    }
+    for q in 1..8 {
+        nan_c.add_gate(Gate::Cx, &[0, q]);
+    }
+    nan_c.add_gate(Gate::H, &[0]);
+    nan_c.add_gate(Gate::Rx(f64::NAN), &[0]);
+    let nan_res = run_spd_observable(&nan_c, &[PauliTerm::z(0)], 0.0, 0).unwrap();
+    assert!(nan_res.mean.is_nan(), "expected NaN, got {}", nan_res.mean);
+
+    // Kraus2q (Ptm2q) + complete dephasing (zero X/Y eigenvalues) + certified PauliPath.
+    let n = 6;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.45), &[q]);
+    }
+    for l in 0..2 {
+        for q in (l % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+            c.add_gate(Gate::Rzz(0.35), &[q, q + 1]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.33), &[q]);
+        }
+    }
+    let mut noise = NoiseModel::uniform_depolarizing(&c, 0.02);
+    // Complete phase damping on qubit 0 (lambda_x = lambda_y = 0).
+    noise.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::PhaseDamping { gamma: 1.0 },
+        qubits: [0usize].as_slice().into(),
+    });
+    // Non-diagonal 2q Kraus channel (correlated amplitude damping on q0, q1).
+    let g = 0.06f64;
+    let s = (1.0 - g).sqrt();
+    let r = g.sqrt();
+    let k0 = [
+        [
+            Complex64::new(1.0, 0.0),
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::new(1.0, 0.0),
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::new(1.0, 0.0),
+            Complex64::ZERO,
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::new(s, 0.0),
+        ],
+    ];
+    let k1 = [
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::new(r, 0.0),
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ],
+        [
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ],
+    ];
+    noise.after_gate[n].push(NoiseEvent {
+        channel: NoiseChannel::Kraus2q {
+            kraus: vec![k0, k1],
+        },
+        qubits: [0usize, 1usize].as_slice().into(),
+    });
+
+    let observables = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(2), PauliTerm::x(3)],
+    ];
+    let dm = reference_expectations(
+        &c,
+        crate::sim::BackendKind::DensityMatrix,
+        Some(&noise),
+        &observables,
+    );
+    let cert = run_pauli_path_observables_certified(&c, &noise, &observables, 4096, 1e-6)
+        .unwrap()
+        .expect("certified PauliPath should succeed");
+    for (got, want) in cert.0.iter().zip(&dm) {
+        assert!((got - want).abs() < 1e-11, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn prepared_spd_forward_reachability_is_sound_under_concurrent_eval() {
+    let mut c = Circuit::new(10, 0);
+    for l in 0..3 {
+        for q in 0..10 {
+            c.add_gate(Gate::Ry(0.37 + 0.03 * (l + q) as f64), &[q]);
+        }
+        for q in (l % 2..9).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let prepared = super::spd::PreparedSpd::new(&c, "SPD").unwrap();
+    let observables: Vec<Vec<PauliTerm>> = (0..10).map(|q| vec![PauliTerm::z(q)]).collect();
+    let expected =
+        reference_expectations(&c, crate::sim::BackendKind::Statevector, None, &observables);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = observables
+            .iter()
+            .zip(&expected)
+            .map(|(obs, &want)| {
+                let prepared = &prepared;
+                s.spawn(move || {
+                    let res = prepared.eval_light_cone(obs, 0.0, 0).unwrap();
+                    assert!((res.mean - want).abs() < 1e-12);
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
 }

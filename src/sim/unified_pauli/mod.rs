@@ -21,6 +21,7 @@ use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::sim::compiled::PauliVec;
 
+mod astar;
 mod dag_ad;
 mod mitm;
 mod pauli_path;

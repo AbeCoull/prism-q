@@ -834,11 +834,18 @@ fn readout_fixture() -> (Circuit, NoiseModel, NoiseModel) {
     (circuit, clean, with_readout)
 }
 
-// Backward from `Z_0` the Hadamard gives `X_0`, the CX ladder spreads it to
-// `X` on every qubit, and each Rz then splits every term, so the weighted sum
-// reaches exactly `2^rotations`.
+// Leading Ry and Rx layers make all four Pauli letters reachable on every qubit;
+// backward from `Z_0`, the Hadamard gives `X_0`, the CX ladder spreads it to `X`
+// across the register, and each Rz then splits every term into two live branches,
+// reaching `2^rotations`.
 fn branching_ladder(rotations: usize) -> Circuit {
     let mut c = Circuit::new(rotations, 0);
+    for q in 0..rotations {
+        c.add_gate(Gate::Ry(0.4), &[q]);
+    }
+    for q in 0..rotations {
+        c.add_gate(Gate::Rx(0.5), &[q]);
+    }
     for q in 0..rotations {
         c.add_gate(Gate::Rz(0.7), &[q]);
     }
@@ -978,6 +985,18 @@ fn auto_marginals_leave_a_pauli_sum_past_the_term_ceiling_to_the_statevector() {
     use prism_q::{PrismError, run_spd};
 
     let mut ladder = Circuit::new(21, 0);
+    for q in 0..21 {
+        ladder.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..21 {
+        ladder.add_gate(Gate::T, &[q]);
+    }
+    for q in 0..21 {
+        ladder.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..21 {
+        ladder.add_gate(Gate::T, &[q]);
+    }
     for q in 0..21 {
         ladder.add_gate(Gate::T, &[q]);
     }

@@ -5,7 +5,9 @@ use num_complex::Complex64;
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
+use super::astar::{ASTAR_TRIGGER_TERMS, BasisMasks, ForwardReachability, StepFilter};
 use super::{
     PauliAxis, PauliTerm, SPD_MAX_TERMS_CEILING, check_spd_term_ceiling,
     clifford_conjugation_phase, count_branching_gates, is_spd_native, pauli_vec_from_terms,
@@ -163,6 +165,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         self.terms.push((pauli, coeff));
     }
 
+    #[inline(always)]
     fn conjugate_all_backward_phased(&mut self, gate: &Gate, targets: &[usize]) {
         for (pauli, coeff) in self.terms.iter_mut() {
             let phase = clifford_conjugation_phase(gate, targets, pauli.x(), pauli.z());
@@ -419,12 +422,353 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         }
     }
 
+    #[inline]
+    fn branch_filtered(
+        &mut self,
+        sin: f64,
+        cos: f64,
+        anticommutes: impl Fn(&K) -> bool,
+        flip: impl Fn(&mut K),
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        self.branch_with_filtered(
+            sin,
+            cos,
+            anticommutes,
+            flip,
+            |_, c| Complex64::new(c.im * sin, -c.re * sin),
+            filter,
+            basis,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn branch_with_filtered(
+        &mut self,
+        sin: f64,
+        cos: f64,
+        anticommutes: impl Fn(&K) -> bool,
+        flip: impl Fn(&mut K),
+        flipped_coeff: impl Fn(&K, Complex64) -> Complex64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        let (sin, cos) = snap_trig_pair(sin, cos);
+        if sin == 0.0 {
+            if cos != 1.0 {
+                for (pauli, coeff) in &mut self.terms {
+                    if anticommutes(pauli) {
+                        *coeff *= cos;
+                    }
+                }
+            }
+            self.terms.retain(|(p, _)| filter.is_alive(p, basis));
+            return;
+        }
+        // Drop dead commuting terms and anticommuting terms whose keep and flip are both dead
+        // before hashing in_support.
+        let mut i = 0;
+        while i < self.terms.len() {
+            if anticommutes(&self.terms[i].0) {
+                if !filter.is_alive(&self.terms[i].0, basis) {
+                    self.probe.clone_from(&self.terms[i].0);
+                    flip(&mut self.probe);
+                    if !filter.is_alive(&self.probe, basis) {
+                        self.terms.swap_remove(i);
+                        continue;
+                    }
+                }
+            } else if !filter.is_alive(&self.terms[i].0, basis) {
+                self.terms.swap_remove(i);
+                continue;
+            }
+            i += 1;
+        }
+
+        self.in_support.clear();
+        self.in_support.extend(
+            self.terms
+                .iter()
+                .enumerate()
+                .filter(|(_, (pauli, _))| anticommutes(pauli))
+                .map(|(idx, _)| idx),
+        );
+
+        self.partner.clear();
+        if self.in_support.len() > 1 {
+            self.index.clear();
+            self.index.reserve(self.in_support.len());
+            for &idx in &self.in_support {
+                self.index.insert(self.terms[idx].0.clone(), idx);
+            }
+            for &idx in &self.in_support {
+                self.probe.clone_from(&self.terms[idx].0);
+                flip(&mut self.probe);
+                self.partner
+                    .push(self.index.get(&self.probe).copied().unwrap_or(usize::MAX));
+            }
+        } else {
+            self.partner.resize(self.in_support.len(), usize::MAX);
+        }
+
+        let mut any_dead = false;
+        for k in 0..self.in_support.len() {
+            let idx = self.in_support[k];
+            let j = self.partner[k];
+            if j != usize::MAX {
+                if idx < j {
+                    let (ci, cj) = (self.terms[idx].1, self.terms[j].1);
+                    let i_alive = filter.is_alive(&self.terms[idx].0, basis);
+                    let j_alive = filter.is_alive(&self.terms[j].0, basis);
+                    if i_alive {
+                        let from_j = flipped_coeff(&self.terms[j].0, cj);
+                        self.terms[idx].1 = ci * cos + from_j;
+                    } else {
+                        self.terms[idx].1 = Complex64::new(0.0, 0.0);
+                        any_dead = true;
+                    }
+                    if j_alive {
+                        let from_i = flipped_coeff(&self.terms[idx].0, ci);
+                        self.terms[j].1 = cj * cos + from_i;
+                    } else {
+                        self.terms[j].1 = Complex64::new(0.0, 0.0);
+                        any_dead = true;
+                    }
+                }
+            } else {
+                let keep_alive = (cos != 0.0) && filter.is_alive(&self.terms[idx].0, basis);
+                self.probe.clone_from(&self.terms[idx].0);
+                flip(&mut self.probe);
+                let flip_alive = filter.is_alive(&self.probe, basis);
+                match (keep_alive, flip_alive) {
+                    (true, true) => {
+                        let coeff = self.terms[idx].1;
+                        let flipped = flipped_coeff(&self.terms[idx].0, coeff);
+                        self.terms[idx].1 = coeff * cos;
+                        self.terms.push((self.probe.clone(), flipped));
+                    }
+                    (true, false) => {
+                        self.terms[idx].1 *= cos;
+                    }
+                    (false, true) => {
+                        let (pauli, coeff) = &mut self.terms[idx];
+                        *coeff = flipped_coeff(pauli, *coeff);
+                        std::mem::swap(pauli, &mut self.probe);
+                    }
+                    (false, false) => {
+                        self.terms[idx].1 = Complex64::new(0.0, 0.0);
+                        any_dead = true;
+                    }
+                }
+            }
+        }
+        if any_dead {
+            // Retain exact nonzeros and NaN so neither subnormal magnitudes nor non-finite
+            // angles are silently dropped.
+            self.terms.retain(|(_, c)| c.re != 0.0 || c.im != 0.0);
+        }
+    }
+
+    #[inline(always)]
+    fn branch_z_rotation_filtered(
+        &mut self,
+        qubit: usize,
+        sin: f64,
+        cos: f64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        self.branch_filtered(
+            sin,
+            cos,
+            |p| get_bit(p.x(), qubit),
+            |p| flip_bit(p.words_mut().1, qubit),
+            filter,
+            basis,
+        );
+    }
+
+    #[inline(always)]
+    fn branch_zz_rotation_filtered(
+        &mut self,
+        a: usize,
+        b: usize,
+        sin: f64,
+        cos: f64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        self.branch_filtered(
+            sin,
+            cos,
+            |p| get_bit(p.x(), a) != get_bit(p.x(), b),
+            |p| {
+                let z = p.words_mut().1;
+                flip_bit(z, a);
+                flip_bit(z, b);
+            },
+            filter,
+            basis,
+        );
+    }
+
+    #[inline(always)]
+    fn branch_x_rotation_filtered(
+        &mut self,
+        qubit: usize,
+        sin: f64,
+        cos: f64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        self.branch_filtered(
+            -sin,
+            cos,
+            |p| get_bit(p.z(), qubit),
+            |p| flip_bit(p.words_mut().0, qubit),
+            filter,
+            basis,
+        );
+    }
+
+    #[inline(always)]
+    fn branch_y_rotation_filtered(
+        &mut self,
+        qubit: usize,
+        sin: f64,
+        cos: f64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        self.branch_with_filtered(
+            sin,
+            cos,
+            |p| get_bit(p.x(), qubit) != get_bit(p.z(), qubit),
+            |p| {
+                let (x, z) = p.words_mut();
+                flip_bit(x, qubit);
+                flip_bit(z, qubit);
+            },
+            |source, c| {
+                c * if get_bit(source.z(), qubit) {
+                    -sin
+                } else {
+                    sin
+                }
+            },
+            filter,
+            basis,
+        );
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn branch_pauli_rotation_filtered(
+        &mut self,
+        px: &[u64],
+        pz: &[u64],
+        num_y: u32,
+        sin: f64,
+        cos: f64,
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        let flip_weight = match num_y & 3 {
+            0 => Complex64::new(0.0, -sin),
+            1 => Complex64::new(sin, 0.0),
+            2 => Complex64::new(0.0, sin),
+            _ => Complex64::new(-sin, 0.0),
+        };
+        self.branch_with_filtered(
+            sin,
+            cos,
+            |pauli| {
+                let overlap = (pauli.x().iter().zip(pauli.z()))
+                    .zip(px.iter().zip(pz))
+                    .fold(0, |acc, ((qx, qz), (px, pz))| acc ^ (qx & pz) ^ (qz & px));
+                overlap.count_ones() & 1 == 1
+            },
+            |pauli| {
+                let (x, z) = pauli.words_mut();
+                for (w, p) in x.iter_mut().zip(px) {
+                    *w ^= p;
+                }
+                for (w, p) in z.iter_mut().zip(pz) {
+                    *w ^= p;
+                }
+            },
+            |source, c| {
+                let passed = (source.z().iter().zip(px)).fold(0, |acc, (qz, px)| acc ^ (qz & px));
+                if passed.count_ones() & 1 == 1 {
+                    -c * flip_weight
+                } else {
+                    c * flip_weight
+                }
+            },
+            filter,
+            basis,
+        );
+    }
+
+    pub(super) fn apply_backward_filtered(
+        &mut self,
+        gate: &Gate,
+        targets: &[usize],
+        filter: StepFilter<'_>,
+        basis: &BasisMasks,
+    ) {
+        if !filter.is_active() {
+            self.apply_backward(gate, targets);
+            return;
+        }
+        match gate {
+            Gate::T => {
+                let (sin, cos) = snapped_sin_cos(std::f64::consts::FRAC_PI_4);
+                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
+            }
+            Gate::Tdg => {
+                let (sin, cos) = snapped_sin_cos(-std::f64::consts::FRAC_PI_4);
+                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
+            }
+            Gate::Rz(theta) | Gate::P(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
+            }
+            Gate::Rzz(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                self.branch_zz_rotation_filtered(targets[0], targets[1], sin, cos, filter, basis);
+            }
+            Gate::Rx(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                self.branch_x_rotation_filtered(targets[0], sin, cos, filter, basis);
+            }
+            Gate::Ry(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                self.branch_y_rotation_filtered(targets[0], sin, cos, filter, basis);
+            }
+            Gate::PauliRot(data) => {
+                let Some((first, _)) = self.terms.first() else {
+                    return;
+                };
+                let (px, pz, num_y) = pauli_rotation_words(first.x().len(), targets, data.axes());
+                let (sin, cos) = snapped_sin_cos(data.theta());
+                self.branch_pauli_rotation_filtered(&px, &pz, num_y, sin, cos, filter, basis);
+            }
+            _ => {
+                self.conjugate_all_backward_phased(gate, targets);
+                self.terms.retain(|(p, _)| filter.is_alive(p, basis));
+            }
+        }
+    }
+
     #[inline(always)]
     fn branch_z_rotation_angle(&mut self, qubit: usize, theta: f64) {
         let (sin, cos) = snapped_sin_cos(theta);
         self.branch_z_rotation(qubit, sin, cos);
     }
 
+    #[inline(never)]
     pub(super) fn truncate(&mut self, epsilon: f64, discard: &mut SpdDiscardStats) {
         let threshold = epsilon.max(0.0);
         let threshold_sqr = threshold * threshold;
@@ -444,6 +788,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     /// `discard`. Ties at the cut fall to term order, so which of two
     /// equal-magnitude terms survives is not stable across runs; the returned
     /// bound holds either way.
+    #[inline(never)]
     fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
         let surplus = self.terms.len().saturating_sub(max_terms);
         if surplus == 0 {
@@ -622,6 +967,7 @@ impl SpdTruncation {
     /// Mid-run enforcement after one instruction. Discarded mass accumulates
     /// into `discard` only when a drop fires, so the exact path keeps no
     /// unconditional float add in the per-instruction loop.
+    #[inline(always)]
     pub(super) fn enforce<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
@@ -642,6 +988,7 @@ impl SpdTruncation {
     }
 
     /// Terminal sweep after the backward pass.
+    #[inline(always)]
     pub(super) fn final_sweep<K: SpdKey>(
         &self,
         sum: &mut WeightedPauliSum<K>,
@@ -785,7 +1132,7 @@ fn propagate_spd<K: SpdKey>(
     let mut peak_terms = sum.terms.len();
     let mut discard = SpdDiscardStats::default();
 
-    for inst in circuit.instructions.iter().rev() {
+    for (t, inst) in circuit.instructions.iter().enumerate().rev() {
         if let Instruction::Gate { gate, targets } = inst {
             sum.apply_backward(gate, targets);
         }
@@ -795,6 +1142,19 @@ fn propagate_spd<K: SpdKey>(
         }
         if sum.terms.len() > peak_terms {
             peak_terms = sum.terms.len();
+            if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
+                if !finish_propagate_spd_with_astar(
+                    circuit,
+                    &mut sum,
+                    t,
+                    truncation,
+                    &mut discard,
+                    &mut peak_terms,
+                ) {
+                    return None;
+                }
+                break;
+            }
         }
     }
 
@@ -806,6 +1166,44 @@ fn propagate_spd<K: SpdKey>(
         peak_terms,
         total_discarded: discard.total_discarded,
     })
+}
+
+#[cold]
+#[inline(never)]
+fn finish_propagate_spd_with_astar<K: SpdKey>(
+    circuit: &Circuit,
+    sum: &mut WeightedPauliSum<K>,
+    limit: usize,
+    truncation: &SpdTruncation,
+    discard: &mut SpdDiscardStats,
+    peak_terms: &mut usize,
+) -> bool {
+    let reach = ForwardReachability::from_circuit(circuit, limit);
+    let plan = reach.plan_for_circuit(circuit, limit, None, &sum.terms);
+    let init_filter = plan.filter(limit);
+    if init_filter.is_active() {
+        sum.terms
+            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
+    }
+    for (t, inst) in circuit.instructions[..limit].iter().enumerate().rev() {
+        if sum.terms.is_empty() {
+            break;
+        }
+        if plan.skip_op[t] {
+            continue;
+        }
+        if let Instruction::Gate { gate, targets } = inst {
+            sum.apply_backward_filtered(gate, targets, plan.filter(t), &reach.basis);
+        }
+        truncation.enforce(sum, discard);
+        if sum.terms.len() > SPD_MAX_TERMS_CEILING {
+            return false;
+        }
+        if sum.terms.len() > *peak_terms {
+            *peak_terms = sum.terms.len();
+        }
+    }
+    true
 }
 
 /// Compute `⟨Z_q⟩` for every qubit of a unitary circuit of Clifford gates and
@@ -834,13 +1232,11 @@ pub fn run_spd_with(circuit: &Circuit, truncation: &SpdTruncation) -> Result<Spd
 /// over every instruction of every pass exceeds `work_budget`, or the sum
 /// outgrows the term ceiling, so the caller can take another exact route.
 ///
-/// The exact sum never loses a term: conjugation permutes the keys, a rotation
-/// keeps each key or swaps it for its flip, and a cancelled coefficient stays
-/// in the list at zero. So the current count times the instructions left in the
-/// pass, plus one term per instruction of every pass not yet started, is a
-/// floor on the work still to come, and the run stops once that floor passes
-/// the budget. It returns `None` for exactly the circuits that would overrun
-/// the budget if run to the end.
+/// Exact reachability pruning can drop dead branches near the circuit prefix, so
+/// the early abort lower bound multiplies the current term count only by the
+/// unskipped steps strictly above the highest active pruning filter in the
+/// current pass. It returns `None` for exactly the circuits whose total work
+/// would overrun the budget if run to the end.
 pub(crate) fn run_spd_exact_within(
     circuit: &Circuit,
     work_budget: usize,
@@ -853,8 +1249,8 @@ pub(super) const EXACT: SpdTruncation = SpdTruncation::Threshold {
     max_terms: 0,
 };
 
-/// A `work_budget` requires [`EXACT`] truncation, under which the term count
-/// cannot shrink. Also returns the term steps run, counted only under a budget.
+/// A `work_budget` requires [`EXACT`] truncation. Also returns the term steps
+/// run, counted only under a budget.
 pub(super) fn run_spd_bounded(
     circuit: &Circuit,
     truncation: &SpdTruncation,
@@ -973,11 +1369,53 @@ fn apply_precomputed_backward<K: SpdKey>(
     }
 }
 
+fn apply_precomputed_backward_filtered<K: SpdKey>(
+    sum: &mut WeightedPauliSum<K>,
+    rot: Option<&PrecomputedRot>,
+    gate: &Gate,
+    targets: &[usize],
+    filter: StepFilter<'_>,
+    basis: &BasisMasks,
+) {
+    if !filter.is_active() {
+        apply_precomputed_backward(sum, rot, gate, targets);
+        return;
+    }
+    match rot {
+        Some(PrecomputedRot::Single { sin, cos }) => {
+            sum.branch_z_rotation_filtered(targets[0], *sin, *cos, filter, basis);
+        }
+        Some(PrecomputedRot::Pair { sin, cos }) => {
+            sum.branch_zz_rotation_filtered(targets[0], targets[1], *sin, *cos, filter, basis);
+        }
+        Some(PrecomputedRot::X { sin, cos }) => {
+            sum.branch_x_rotation_filtered(targets[0], *sin, *cos, filter, basis);
+        }
+        Some(PrecomputedRot::Y { sin, cos }) => {
+            sum.branch_y_rotation_filtered(targets[0], *sin, *cos, filter, basis);
+        }
+        Some(PrecomputedRot::String {
+            x,
+            z,
+            num_y,
+            sin,
+            cos,
+        }) => {
+            sum.branch_pauli_rotation_filtered(x, z, *num_y, *sin, *cos, filter, basis);
+        }
+        None => {
+            sum.conjugate_all_backward_phased(gate, targets);
+            sum.terms.retain(|(p, _)| filter.is_alive(p, basis));
+        }
+    }
+}
+
 /// Circuit lowered once with precomputed rotation trig for repeated light-cone SPD queries.
 pub(crate) struct PreparedSpd<'c> {
     circuit: Cow<'c, Circuit>,
     t_count: usize,
     rotations: Vec<Option<PrecomputedRot>>,
+    fwd: OnceLock<ForwardReachability>,
 }
 
 impl<'c> PreparedSpd<'c> {
@@ -988,6 +1426,7 @@ impl<'c> PreparedSpd<'c> {
             circuit: lowered,
             t_count,
             rotations,
+            fwd: OnceLock::new(),
         })
     }
 
@@ -1004,6 +1443,7 @@ impl<'c> PreparedSpd<'c> {
         with_spd_key!(n, K => propagate_light_cone(
             circuit,
             &self.rotations,
+            &self.fwd,
             &keep,
             K::from_words(&obs.x, &obs.z),
             obs_coeff,
@@ -1029,36 +1469,62 @@ fn run_spd_lowered<K: SpdKey>(
     let mut peak_terms = 0usize;
     let mut discard = SpdDiscardStats::default();
     let mut work = 0usize;
+    let mut fwd: Option<Box<ForwardReachability>> = None;
 
+    let mut sum = WeightedPauliSum::new();
     for q in 0..n {
-        let later_pass_floor = (n - 1 - q).saturating_mul(circuit.instructions.len());
-        let mut sum = WeightedPauliSum::new();
+        sum.terms.clear();
         let mut z_q = identity.clone();
         flip_bit(z_q.words_mut().1, q);
         sum.insert(z_q, Complex64::new(1.0, 0.0));
+        let mut pass_peak = 0usize;
 
-        for (idx, inst) in circuit.instructions.iter().enumerate().rev() {
+        for (idx, (inst, rot)) in circuit
+            .instructions
+            .iter()
+            .zip(&rotations)
+            .enumerate()
+            .rev()
+        {
             if let Instruction::Gate { gate, targets } = inst {
-                apply_precomputed_backward(&mut sum, rotations[idx].as_ref(), gate, targets);
+                apply_precomputed_backward(&mut sum, rot.as_ref(), gate, targets);
             }
 
             truncation.enforce(&mut sum, &mut discard);
+            let len = sum.terms.len();
             if let Some(budget) = work_budget {
-                let terms = sum.terms.len();
-                work += terms;
-                let floor = work
-                    .saturating_add(terms.saturating_mul(idx))
-                    .saturating_add(later_pass_floor);
-                if floor > budget || terms > SPD_MAX_TERMS_CEILING {
+                work += len;
+                if work > budget || len > SPD_MAX_TERMS_CEILING {
                     return Ok((None, work));
                 }
             } else {
-                check_spd_term_ceiling(sum.terms.len(), "SPD")?;
+                check_spd_term_ceiling(len, "SPD")?;
             }
 
-            if sum.terms.len() > peak_terms {
-                peak_terms = sum.terms.len();
+            if len > pass_peak {
+                pass_peak = len;
+                if len >= ASTAR_TRIGGER_TERMS && idx > 0 {
+                    if !finish_spd_pass_with_astar(
+                        circuit,
+                        &rotations,
+                        &mut fwd,
+                        &mut sum,
+                        idx,
+                        truncation,
+                        work_budget,
+                        &mut discard,
+                        &mut work,
+                        &mut pass_peak,
+                    )? {
+                        return Ok((None, work));
+                    }
+                    break;
+                }
             }
+        }
+
+        if pass_peak > peak_terms {
+            peak_terms = pass_peak;
         }
 
         truncation.final_sweep(&mut sum, &mut discard);
@@ -1075,6 +1541,68 @@ fn run_spd_lowered<K: SpdKey>(
         }),
         work,
     ))
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_spd_pass_with_astar<K: SpdKey>(
+    circuit: &Circuit,
+    rotations: &[Option<PrecomputedRot>],
+    fwd: &mut Option<Box<ForwardReachability>>,
+    sum: &mut WeightedPauliSum<K>,
+    limit: usize,
+    truncation: &SpdTruncation,
+    work_budget: Option<usize>,
+    discard: &mut SpdDiscardStats,
+    work: &mut usize,
+    peak_terms: &mut usize,
+) -> Result<bool> {
+    let reach = fwd.get_or_insert_with(|| {
+        Box::new(ForwardReachability::from_circuit(
+            circuit,
+            circuit.instructions.len(),
+        ))
+    });
+    let plan = reach.plan_for_circuit(circuit, limit, None, &sum.terms);
+    let init_filter = plan.filter(limit);
+    if init_filter.is_active() {
+        sum.terms
+            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
+    }
+    for (idx, inst) in circuit.instructions[..limit].iter().enumerate().rev() {
+        if sum.terms.is_empty() {
+            break;
+        }
+        if plan.skip_op[idx] {
+            continue;
+        }
+        if let Instruction::Gate { gate, targets } = inst {
+            apply_precomputed_backward_filtered(
+                sum,
+                rotations[idx].as_ref(),
+                gate,
+                targets,
+                plan.filter(idx),
+                &reach.basis,
+            );
+        }
+        truncation.enforce(sum, discard);
+        if let Some(budget) = work_budget {
+            let terms = sum.terms.len();
+            *work += terms;
+            let floor = work.saturating_add(terms.saturating_mul(plan.guaranteed_ops_below(idx)));
+            if floor > budget || terms > SPD_MAX_TERMS_CEILING {
+                return Ok(false);
+            }
+        } else {
+            check_spd_term_ceiling(sum.terms.len(), "SPD")?;
+        }
+        if sum.terms.len() > *peak_terms {
+            *peak_terms = sum.terms.len();
+        }
+    }
+    Ok(true)
 }
 
 /// Inverse light cone of a Pauli observable under a circuit, computed
@@ -1140,6 +1668,7 @@ pub fn run_spd_observable_light_cone(
 fn propagate_light_cone<K: SpdKey>(
     circuit: &Circuit,
     rotations: &[Option<PrecomputedRot>],
+    fwd_cell: &OnceLock<ForwardReachability>,
     keep: &[bool],
     observable: K,
     coeff: Complex64,
@@ -1165,6 +1694,21 @@ fn propagate_light_cone<K: SpdKey>(
         check_spd_term_ceiling(sum.terms.len(), "SPD")?;
         if sum.terms.len() > peak_terms {
             peak_terms = sum.terms.len();
+            if peak_terms >= ASTAR_TRIGGER_TERMS && idx > 0 {
+                finish_light_cone_with_astar(
+                    circuit,
+                    rotations,
+                    fwd_cell,
+                    keep,
+                    &mut sum,
+                    idx,
+                    epsilon,
+                    max_terms,
+                    &mut discard,
+                    &mut peak_terms,
+                )?;
+                break;
+            }
         }
     }
 
@@ -1178,4 +1722,55 @@ fn propagate_light_cone<K: SpdKey>(
         peak_terms,
         total_discarded: discard.total_discarded,
     })
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_light_cone_with_astar<K: SpdKey>(
+    circuit: &Circuit,
+    rotations: &[Option<PrecomputedRot>],
+    fwd_cell: &OnceLock<ForwardReachability>,
+    keep: &[bool],
+    sum: &mut WeightedPauliSum<K>,
+    limit: usize,
+    epsilon: f64,
+    max_terms: usize,
+    discard: &mut SpdDiscardStats,
+    peak_terms: &mut usize,
+) -> Result<()> {
+    let reach = fwd_cell
+        .get_or_init(|| ForwardReachability::from_circuit(circuit, circuit.instructions.len()));
+    let plan = reach.plan_for_circuit(circuit, limit, Some(keep), &sum.terms);
+    let init_filter = plan.filter(limit);
+    if init_filter.is_active() {
+        sum.terms
+            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
+    }
+    for (idx, inst) in circuit.instructions[..limit].iter().enumerate().rev() {
+        if sum.terms.is_empty() {
+            break;
+        }
+        if !keep[idx] || plan.skip_op[idx] {
+            continue;
+        }
+        if let Instruction::Gate { gate, targets } = inst {
+            apply_precomputed_backward_filtered(
+                sum,
+                rotations[idx].as_ref(),
+                gate,
+                targets,
+                plan.filter(idx),
+                &reach.basis,
+            );
+        }
+        if max_terms > 0 && sum.terms.len() > max_terms {
+            sum.truncate(epsilon, discard);
+        }
+        check_spd_term_ceiling(sum.terms.len(), "SPD")?;
+        if sum.terms.len() > *peak_terms {
+            *peak_terms = sum.terms.len();
+        }
+    }
+    Ok(())
 }

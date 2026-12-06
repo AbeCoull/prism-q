@@ -18,7 +18,7 @@ mod fingerprint;
 pub mod gradient;
 pub mod homological;
 mod initial_state;
-mod metadata;
+pub(crate) use crate::metadata;
 pub mod noise;
 pub(crate) mod observable;
 pub mod orbit;
@@ -318,48 +318,7 @@ fn reject_readout_at(
     })
 }
 
-/// Expand the gate forms `backend` has no native kernel for, `QftBlock` and
-/// `PauliRot`, or on a backend with the `QftBlock` kernel fold expanded QFTs into
-/// blocks. The stream stays borrowed when nothing changes.
-pub(crate) fn expand_for_backend<'c>(
-    backend: &dyn Backend,
-    circuit: &'c Circuit,
-) -> std::borrow::Cow<'c, Circuit> {
-    use std::borrow::Cow;
-    let expanded = if backend.supports_qft_block() {
-        crate::circuit::recognize_qft_blocks(circuit)
-    } else {
-        crate::circuit::expand_qft_blocks(circuit)
-    };
-    if backend.supports_pauli_rotation() {
-        return expanded;
-    }
-    match expanded {
-        Cow::Borrowed(borrowed) => crate::circuit::expand_pauli_rotations(borrowed),
-        Cow::Owned(owned) => {
-            let rotations = crate::circuit::expand_pauli_rotations(&owned);
-            if let Cow::Owned(expanded_rotations) = rotations {
-                return Cow::Owned(expanded_rotations);
-            }
-            Cow::Owned(owned)
-        }
-    }
-}
-
-/// Fuse `circuit` against what `backend` accepts and how wide a buffer it
-/// sweeps, the backend facts the pass pipeline is gated on.
-pub(crate) fn fuse_for_backend<'a>(
-    backend: &dyn Backend,
-    circuit: &'a Circuit,
-) -> std::borrow::Cow<'a, Circuit> {
-    crate::circuit::fusion::fuse_circuit_for_backend(
-        circuit,
-        backend.supports_fused_gates(),
-        backend.fusion_state_qubits(circuit.num_qubits),
-        backend.fusion_profile(circuit.num_qubits),
-        backend.uses_statevector_batching(),
-    )
-}
+pub(crate) use crate::backend::{expand_for_backend, fuse_for_backend};
 
 /// Build the statevector `kind` selects, fuse `circuit` for it, initialize it, run
 /// `before_apply`, then evolve the state. The hook sits after the `init` that rejects an

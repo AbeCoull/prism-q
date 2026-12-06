@@ -948,10 +948,12 @@ fn run_qec_program_camps(program: &QecProgram) -> Result<QecSampleResult> {
 fn camps_direct_postselection(
     program: &QecProgram,
     lowered: &LoweredPauliObservables,
-    prefix: &mut super::camps_prefix::SignedCliffordPrefix,
+    prefix: &mut crate::backend::camps::prefix::SignedCliffordPrefix,
     backend: &mut MpsBackend,
 ) -> Result<QecSampleResult> {
-    use super::camps_prefix::{apply_z_projector_via_camps, evaluate_pauli_observable_camps};
+    use crate::backend::camps::prefix::{
+        apply_z_projector_via_camps, evaluate_pauli_observable_camps,
+    };
 
     let mut accept_rate = 1.0;
     for (qubits, expected_sign) in &lowered.reduced_postsel {
@@ -994,7 +996,7 @@ fn camps_on_lowered(
     program: &QecProgram,
     lowered: &LoweredPauliObservables,
 ) -> Result<QecSampleResult> {
-    use super::camps_prefix::{
+    use crate::backend::camps::prefix::{
         SignedCliffordPrefix, apply_t_via_camps, evaluate_pauli_observable_camps,
     };
     use crate::circuit::Instruction;

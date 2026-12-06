@@ -19,7 +19,7 @@ use super::fusion_rzz::{fuse_batch_rzz, fuse_rzz};
 use super::fusion_stage::{plan_stages, stages_at};
 
 use super::plan::{Place, Tracer};
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 // Under miri the fusion floors drop to the reduced parallel threshold (see
 // `PARALLEL_THRESHOLD_QUBITS` in `backend/mod.rs`), and the `prism_lowered_thresholds`

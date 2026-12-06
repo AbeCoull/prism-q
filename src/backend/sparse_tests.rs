@@ -196,7 +196,7 @@ fn test_default_epsilon_reports_exact() {
     c.add_gate(Gate::Cx, &[0, 1]);
     let b = run_sparse(&c);
     assert_eq!(b.epsilon, DEFAULT_EPSILON);
-    assert_eq!(b.exactness(), crate::sim::Exactness::Exact);
+    assert_eq!(b.exactness(), crate::metadata::Exactness::Exact);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn test_lowering_epsilon_keeps_the_approximate_report() {
     b.apply_1q_matrix(0, &Gate::Ry(theta).matrix_2x2()).unwrap();
     b.set_prune_epsilon(DEFAULT_EPSILON);
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert!((bound - 0.9).abs() < EPS),
         other => panic!("lowering the threshold hid discarded weight: {other:?}"),
@@ -244,7 +244,7 @@ fn test_raised_epsilon_drops_weight_and_reports_bound() {
     assert_eq!(b.state_u64().len(), 1);
     assert!(b.state_u64().contains_key(&0));
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert!((bound - 0.9).abs() < EPS),
         other => panic!("expected a bounded Approximate, got {other:?}"),
@@ -276,7 +276,7 @@ fn test_prune_renormalizes_kept_entries() {
     let z1 = b.pauli_expectations(&[vec![PauliTerm::z(1)]]).unwrap();
     assert!((z1[0] - 1.0).abs() < EPS);
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert!((bound - 0.9).abs() < EPS),
         other => panic!("expected a bounded Approximate, got {other:?}"),
@@ -293,7 +293,7 @@ fn test_epsilon_survives_init_weight_does_not() {
     assert!(b.pruned_weight > 0.0);
     b.init(1, 0).unwrap();
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert_eq!(bound, 1.0),
         other => panic!("expected Approximate after init, got {other:?}"),
@@ -701,7 +701,7 @@ fn test_native_unitary_2q_3q_4q_matches_statevector() {
             .unwrap();
         assert_eq!(
             outcome.metadata.backend,
-            crate::sim::ResolvedBackend::Sparse
+            crate::metadata::ResolvedBackend::Sparse
         );
     }
 }

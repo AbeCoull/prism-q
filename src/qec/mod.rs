@@ -19,7 +19,6 @@
 //!   memory experiments with circuit-level noise.
 
 mod bposd;
-pub(crate) mod camps_prefix;
 pub mod coherent_bmps;
 mod compiled;
 /// Treewidth-aware cut-selection heuristics, benchmark-only: the dispatcher follows a

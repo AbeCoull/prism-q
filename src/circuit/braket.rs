@@ -9,8 +9,8 @@ use crate::circuit::Instruction;
 use crate::circuit::openqasm::unsupported;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::noise::NoiseChannel;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
 
 /// Qubits a pragma names.
 #[derive(Debug, Clone, PartialEq, Eq)]

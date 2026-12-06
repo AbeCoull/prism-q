@@ -53,7 +53,7 @@ pub use trotter::TrotterOrder;
 pub use zx_teleport::{ZxTeleportOptions, ZxTeleportReport};
 
 use crate::gates::Gate;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 use num_complex::Complex64;
 pub use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;

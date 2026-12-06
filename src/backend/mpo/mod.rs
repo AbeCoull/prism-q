@@ -57,9 +57,9 @@ use crate::circuit::{Circuit, Instruction, pauli_rotation_lowering};
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, adjoint_2x2, cu_matrix_4x4};
 use crate::limits::ResolvedLimits;
+use crate::metadata::{BondReport, Exactness, ResolvedBackend};
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
-use crate::sim::{BondReport, Exactness, ResolvedBackend};
 
 mod daoe;
 mod linalg;

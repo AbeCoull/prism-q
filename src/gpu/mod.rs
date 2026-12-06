@@ -560,9 +560,9 @@ fn scale_in_place(amps: &mut [Complex64], factor: f64, num_qubits: usize) {
     use crate::backend::simd;
     let factor = Complex64::new(factor, 0.0);
     #[cfg(feature = "parallel")]
-    if num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+    if num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
         use rayon::prelude::*;
-        amps.par_chunks_mut(crate::backend::MIN_PAR_ELEMS)
+        amps.par_chunks_mut(crate::platform::MIN_PAR_ELEMS)
             .for_each(|chunk| simd::scale_complex_slice(chunk, factor));
         return;
     }

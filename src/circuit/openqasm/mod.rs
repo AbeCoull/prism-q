@@ -167,8 +167,8 @@ use crate::circuit::{
 };
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, spectral};
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::noise::{NoiseEvent, NoiseModel};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;

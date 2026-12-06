@@ -440,7 +440,7 @@ pub(crate) fn measure_logged(
             .arg(log.raw_mut())
             .arg(&slot_i)
             .arg(&u)
-            .arg(&crate::backend::NORM_CLAMP_MIN);
+            .arg(&crate::platform::NORM_CLAMP_MIN);
         let cfg = LaunchConfig {
             grid_dim: (1, 1, 1),
             block_dim: (BLOCK_SIZE, 1, 1),

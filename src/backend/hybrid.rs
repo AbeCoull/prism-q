@@ -23,8 +23,11 @@ pub(crate) fn performance_cores() -> Option<PerformanceCores> {
 /// whose faer kernels split evenly and wait at a barrier for the slowest worker,
 /// statevector runs from the parallel threshold to [`MAX_NARROW_STATEVECTOR_QUBITS`], and
 /// density matrix runs whose doubled width sits in the same band.
-pub(crate) fn route_wants_narrow_pool(route: crate::sim::ResolvedBackend, width: usize) -> bool {
-    use crate::sim::ResolvedBackend;
+pub(crate) fn route_wants_narrow_pool(
+    route: crate::metadata::ResolvedBackend,
+    width: usize,
+) -> bool {
+    use crate::metadata::ResolvedBackend;
     match route {
         ResolvedBackend::Mps | ResolvedBackend::Mpo | ResolvedBackend::Camps => true,
         ResolvedBackend::Statevector => {
@@ -145,9 +148,10 @@ fn processor_core_records(buf: &[u8]) -> impl Iterator<Item = (u8, u16, usize)> 
 #[cfg(all(unix, not(target_os = "macos"), not(miri)))]
 fn detect() -> Option<PerformanceCores> {
     let list = |path: &str| std::fs::read_to_string(path).ok();
-    list("/sys/devices/cpu_atom/cpus").and_then(|atoms| super::cache::count_cpu_list(&atoms))?;
+    list("/sys/devices/cpu_atom/cpus")
+        .and_then(|atoms| crate::platform::cache::count_cpu_list(&atoms))?;
     let count = list("/sys/devices/cpu_core/cpus")
-        .and_then(|cores| super::cache::count_cpu_list(&cores))?;
+        .and_then(|cores| crate::platform::cache::count_cpu_list(&cores))?;
     Some(PerformanceCores { count })
 }
 

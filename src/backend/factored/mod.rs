@@ -51,7 +51,7 @@ use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::{DiagEntry, Gate, is_diagonal_2x2};
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 #[cfg(feature = "parallel")]
 use crate::backend::statevector::kernels::apply_fused_2q;
@@ -683,8 +683,8 @@ impl Backend for FactoredBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Factored
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Factored
     }
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {

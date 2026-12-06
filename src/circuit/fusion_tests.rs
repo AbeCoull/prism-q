@@ -2,7 +2,7 @@ use super::*;
 use crate::backend::Backend;
 use crate::circuit::plan::Tracer;
 use crate::gates::PauliRotData;
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 use crate::test_support::assert_mat_close;
 const EPS: f64 = 1e-12;
 
@@ -1619,7 +1619,7 @@ fn fused_rotation_counts(circuit: &Circuit) -> Vec<(&'static str, usize)> {
 #[test]
 fn pauli_rotations_batch_while_their_xy_qubits_fit_a_tile() {
     use crate::gates::{multi_2q_high_budget_for, multi_2q_low_bits};
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let n = 20;
     let budget = multi_2q_high_budget_for(n);
     let low = multi_2q_low_bits();
@@ -1640,7 +1640,7 @@ fn pauli_rotations_batch_while_their_xy_qubits_fit_a_tile() {
 
 #[test]
 fn z_letters_never_count_against_the_tile_budget() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let n = 20;
     let mut c = Circuit::new(n, 0);
     for k in 6..17 {
@@ -1661,7 +1661,7 @@ fn z_letters_never_count_against_the_tile_budget() {
 #[test]
 fn a_string_wider_than_the_tile_stays_native_and_splits_the_run() {
     use crate::gates::{multi_2q_high_budget_for, multi_2q_low_bits};
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let n = 20;
     let low = multi_2q_low_bits();
     let wide: Vec<PauliTerm> = (low..=low + multi_2q_high_budget_for(n))
@@ -1686,7 +1686,7 @@ fn a_string_wider_than_the_tile_stays_native_and_splits_the_run() {
 
 #[test]
 fn pauli_rotations_stay_native_below_the_batch_floor() {
-    use crate::sim::unified_pauli::PauliTerm;
+    use crate::pauli::PauliTerm;
     let n = MIN_QUBITS_FOR_PAULI_ROT_BATCH - 1;
     let mut c = Circuit::new(n, 0);
     for q in 0..n - 2 {

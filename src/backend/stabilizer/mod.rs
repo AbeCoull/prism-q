@@ -50,7 +50,7 @@ use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -955,15 +955,15 @@ impl Backend for StabilizerBackend {
         "stabilizer"
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Stabilizer
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Stabilizer
     }
 
-    fn placement(&self) -> crate::sim::Placement {
+    fn placement(&self) -> crate::metadata::Placement {
         if !self.host_rows_live() {
-            crate::sim::Placement::Device
+            crate::metadata::Placement::Device
         } else {
-            crate::sim::Placement::Host
+            crate::metadata::Placement::Host
         }
     }
 

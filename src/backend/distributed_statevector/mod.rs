@@ -152,7 +152,7 @@ use crate::circuit::{Instruction, SmallVec, smallvec};
 use crate::distributed::DistributedContext;
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, is_diagonal_2x2};
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -1554,8 +1554,8 @@ impl Backend for DistributedStatevectorBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Distributed
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Distributed
     }
 
     fn supports_fused_gates(&self) -> bool {

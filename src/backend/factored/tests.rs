@@ -4,8 +4,8 @@ use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::{Circuit, ClassicalCondition, Instruction, smallvec};
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
 use crate::test_support::assert_probs_close;
 
 fn compare_with_statevector(circuit: &Circuit, eps: f64) {
@@ -1031,7 +1031,10 @@ fn dynamic_shots_match_statevector_per_shot() {
                     .classical_bits
             })
             .collect();
-        assert_eq!(fac.metadata.backend, crate::sim::ResolvedBackend::Factored);
+        assert_eq!(
+            fac.metadata.backend,
+            crate::metadata::ResolvedBackend::Factored
+        );
         assert_eq!(fac.shots, sv, "seed {seed}");
     }
 }

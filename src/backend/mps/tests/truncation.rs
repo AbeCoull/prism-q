@@ -43,7 +43,7 @@ fn raised_epsilon_lowers_bond_and_reports_the_discard() {
     assert!(discarded > 0.0, "raised threshold reported no discard");
     let cert_bound = b.fidelity_lower_bound();
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert!((bound - cert_bound).abs() < 1e-15),
         other => panic!("expected a reported bound, got {other:?}"),
@@ -940,7 +940,7 @@ fn a_run_that_never_cuts_weight_reports_exact_at_any_cap() {
     sim::run_on(&mut b, &circuit).unwrap();
     let bond = b.bond_report().unwrap();
     assert!(bond.peak > 1 && !bond.saturated(), "{bond:?}");
-    assert_eq!(b.exactness(), crate::sim::Exactness::Exact);
+    assert_eq!(b.exactness(), crate::metadata::Exactness::Exact);
 }
 
 #[test]
@@ -950,7 +950,7 @@ fn a_run_that_cuts_at_the_cap_reports_approximate() {
     sim::run_on(&mut b, &circuit).unwrap();
     assert!(b.bond_report().unwrap().saturated());
     match b.exactness() {
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(bound),
         } => assert!(bound < 1.0, "{bound}"),
         other => panic!("expected a reported bound, got {other:?}"),
@@ -962,11 +962,11 @@ fn exactness_holds_up_to_the_discard_bound() {
     let mut b = MpsBackend::new(42, 4);
     b.init(2, 0).unwrap();
     b.truncation_discarded = EXACT_DISCARD_BOUND;
-    assert_eq!(b.exactness(), crate::sim::Exactness::Exact);
+    assert_eq!(b.exactness(), crate::metadata::Exactness::Exact);
     b.truncation_discarded = EXACT_DISCARD_BOUND.next_up();
     assert!(matches!(
         b.exactness(),
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(_)
         }
     ));
@@ -1161,7 +1161,7 @@ fn min_fidelity_estimate_one_aborts_tiny_truncation_past_exact_bound() {
         assert!(unfloored.truncation_discarded() > EXACT_DISCARD_BOUND);
         assert!(matches!(
             unfloored.exactness(),
-            crate::sim::Exactness::Approximate { .. }
+            crate::metadata::Exactness::Approximate { .. }
         ));
 
         let mut floored = MpsBackend::with_limits(42, 1, &limits);

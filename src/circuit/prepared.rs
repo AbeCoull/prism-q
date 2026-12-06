@@ -7,10 +7,10 @@ use super::parameter::{Parameters, angle_mut};
 use super::plan::FusionPlan;
 use crate::error::Result;
 use crate::limits::{Limits, ResolvedLimits};
+use crate::pauli::PauliTerm;
 use crate::sim::gradient::{self, ExpectationGradient};
 use crate::sim::noise::NoiseModel;
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
-use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, ObservableExpectation, PauliObservable,
     PreparedRoute, RunOutcome, ShotsResult, Simulate, Unseeded, prepared_route, simulate,
@@ -720,7 +720,7 @@ impl PreparedCircuit {
     /// Whether gradient rows split across Rayon workers: where runs split, and only
     /// below the width where the kernels inside one row parallelize.
     fn splits_gradient_rows(&self) -> bool {
-        self.splits_runs() && self.template.num_qubits < crate::backend::PARALLEL_THRESHOLD_QUBITS
+        self.splits_runs() && self.template.num_qubits < crate::platform::PARALLEL_THRESHOLD_QUBITS
     }
 
     /// Evaluate `eval` per item, in order, splitting the items across Rayon workers

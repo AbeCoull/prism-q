@@ -4,7 +4,7 @@ use num_complex::Complex64;
 
 use crate::backend::NORM_CLAMP_MIN;
 use crate::backend::gemm::{gemm_nn, gemm_tn};
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 pub(super) const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 pub(super) const ONE: Complex64 = Complex64::new(1.0, 0.0);

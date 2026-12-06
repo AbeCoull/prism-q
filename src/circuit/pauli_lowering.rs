@@ -4,7 +4,7 @@
 use super::region::any_gate;
 use super::{Circuit, GuardedRegion, Instruction, SmallVec, smallvec};
 use crate::gates::{Gate, PauliRotData};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Emit the CNOT-ladder lowering of `exp(-i θ P / 2)` gate by gate.
 ///

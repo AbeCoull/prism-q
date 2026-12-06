@@ -9,7 +9,7 @@
 use super::simd::rowmul_words;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]

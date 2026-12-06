@@ -60,12 +60,13 @@ use crate::circuit::{Instruction, QftTextbookStep, qft_textbook_steps};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
-use crate::qec::camps_prefix::{PauliKind, SignedCliffordPrefix};
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
-use crate::sim::{BondReport, Exactness, ResolvedBackend};
+use crate::metadata::{BondReport, Exactness, ResolvedBackend};
+use crate::pauli::{PauliAxis, PauliTerm};
+use prefix::{PauliKind, SignedCliffordPrefix};
 
 mod cosets;
 mod disentangle;
+pub(crate) mod prefix;
 #[cfg(test)]
 mod tests;
 

@@ -114,7 +114,7 @@ const ASSUMED_LLC_BYTES: usize = 8 << 20;
 /// [`MIN_FOLDED_MAPS_PAST_CACHE`].
 fn min_folded_maps(num_qubits: usize) -> usize {
     let bytes = size_of::<Complex64>() << (2 * num_qubits);
-    let llc = crate::backend::cache::last_level_cache().map_or(ASSUMED_LLC_BYTES, |c| c.bytes);
+    let llc = crate::platform::cache::last_level_cache().map_or(ASSUMED_LLC_BYTES, |c| c.bytes);
     let in_cache_floor = (llc / 4).min(1 << 20);
     if bytes >= llc {
         MIN_FOLDED_MAPS_PAST_CACHE

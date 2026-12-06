@@ -4,7 +4,7 @@ use crate::backend::{
 };
 use crate::circuit::{Circuit, smallvec};
 use crate::gates::{BatchPhaseData, DiagonalBatchData, PauliRotData};
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 fn fixture(n: usize) -> Circuit {
     let mut c = Circuit::new(n, 1);

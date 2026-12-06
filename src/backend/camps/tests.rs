@@ -6,14 +6,14 @@ use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use super::prefix::SignedCliffordPrefix;
 use crate::CircuitBuilder;
 use crate::backend::Backend;
 use crate::backend::mps::{MpsBackend, svd_singular_values};
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::{Circuit, ClassicalCondition};
 use crate::gates::{Gate, kron_2x2};
-use crate::qec::camps_prefix::SignedCliffordPrefix;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 use crate::sim::{BackendKind, Query, ResolvedBackend, run_on, simulate};
 
 use super::CampsBackend;

@@ -52,8 +52,8 @@ use crate::circuit::Instruction;
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::PauliTerm;
-use crate::sim::{BondReport, Exactness, ResolvedBackend};
+use crate::metadata::{BondReport, Exactness, ResolvedBackend};
+use crate::pauli::PauliTerm;
 
 mod bp;
 mod evolve;
@@ -479,17 +479,17 @@ impl Backend for TensorNetworkBpBackend {
             if !plaquettes.is_empty() {
                 let ex = self.pauli_expectation_1q_with_plaquettes(
                     qubit,
-                    crate::sim::unified_pauli::PauliAxis::X,
+                    crate::pauli::PauliAxis::X,
                     &plaquettes,
                 );
                 let ey = self.pauli_expectation_1q_with_plaquettes(
                     qubit,
-                    crate::sim::unified_pauli::PauliAxis::Y,
+                    crate::pauli::PauliAxis::Y,
                     &plaquettes,
                 );
                 let ez = self.pauli_expectation_1q_with_plaquettes(
                     qubit,
-                    crate::sim::unified_pauli::PauliAxis::Z,
+                    crate::pauli::PauliAxis::Z,
                     &plaquettes,
                 );
                 let p0 = ((1.0 + ez) * 0.5).clamp(0.0, 1.0);

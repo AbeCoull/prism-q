@@ -69,8 +69,8 @@ use crate::gates::{DiagEntry, Gate, McuData, diag_entries_phase};
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuContext, GpuState, kernels::density as dk};
 use crate::limits::{LimitKnob, ResolvedLimits};
+use crate::pauli::PauliTerm;
 use crate::sim::i_pow;
-use crate::sim::unified_pauli::PauliTerm;
 
 mod superop;
 
@@ -424,7 +424,7 @@ impl DensityMatrixBackend {
         };
         let zero = Complex64::new(0.0, 0.0);
         #[cfg(feature = "parallel")]
-        if self.sv.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if self.sv.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use rayon::prelude::*;
             if groups * k < 2 * dim * dim {
                 let rows = reduced_density::stripe_rows(dim);
@@ -473,7 +473,7 @@ impl DensityMatrixBackend {
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            if self.sv.state.len() >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
+            if self.sv.state.len() >= (1 << crate::platform::PARALLEL_THRESHOLD_QUBITS) {
                 self.sv
                     .state
                     .par_iter_mut()
@@ -539,7 +539,7 @@ impl DensityMatrixBackend {
 
         match gate {
             Gate::MultiFused(data) => {
-                if !self.sv.is_gpu_resident() && 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS
+                if !self.sv.is_gpu_resident() && 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS
                 {
                     return self.apply_multi_1q_sandwich(&data.gates, data.all_diagonal);
                 }
@@ -601,7 +601,7 @@ impl DensityMatrixBackend {
     /// and a diagonal `U` keeps its two phase passes.
     fn apply_1q_sandwich(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
         let n = self.num_qubits;
-        if self.sv.is_gpu_resident() || 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if self.sv.is_gpu_resident() || 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             let s = block_superoperator(&[*matrix]);
             return self.apply_block_superoperator(qubit, &s);
         }
@@ -769,7 +769,7 @@ impl DensityMatrixBackend {
         let bra: Vec<Complex64> = ket.iter().map(|f| f.conj()).collect();
 
         #[cfg(feature = "parallel")]
-        if 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ELEMS;
             use rayon::prelude::*;
 
@@ -844,7 +844,7 @@ impl DensityMatrixBackend {
         let block_size = rmask << 1;
 
         #[cfg(feature = "parallel")]
-        if 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::chunk_min_len;
             use rayon::prelude::*;
 
@@ -891,7 +891,7 @@ impl DensityMatrixBackend {
         }
 
         #[cfg(feature = "parallel")]
-        if 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::chunk_min_len;
             use rayon::prelude::*;
 
@@ -974,7 +974,7 @@ impl DensityMatrixBackend {
         }
 
         #[cfg(feature = "parallel")]
-        if 2 * self.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ITERS;
             use crate::backend::SendPtr;
             use rayon::prelude::*;
@@ -1158,7 +1158,7 @@ impl DensityMatrixBackend {
         num_groups: usize,
     ) {
         #[cfg(feature = "parallel")]
-        if 2 * self.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ITERS;
             use crate::backend::SendPtr;
             use rayon::prelude::*;
@@ -1219,7 +1219,7 @@ impl DensityMatrixBackend {
         }
 
         #[cfg(feature = "parallel")]
-        if 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ELEMS;
             use rayon::prelude::*;
 
@@ -1258,7 +1258,7 @@ impl DensityMatrixBackend {
             .fold(0u16, |mask, slot| mask | (1 << slot));
 
         #[cfg(feature = "parallel")]
-        if 2 * n >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ELEMS;
             use rayon::prelude::*;
 
@@ -1323,7 +1323,7 @@ impl DensityMatrixBackend {
         let steps = num_groups / W;
 
         #[cfg(feature = "parallel")]
-        if 2 * self.num_qubits >= crate::backend::PARALLEL_THRESHOLD_QUBITS {
+        if 2 * self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ITERS;
             use crate::backend::SendPtr;
             use rayon::prelude::*;
@@ -1691,8 +1691,8 @@ impl Backend for DensityMatrixBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::DensityMatrix
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::DensityMatrix
     }
 
     fn schmidt_values(&mut self, _subsystem: &[usize]) -> Result<Vec<f64>> {
@@ -1732,11 +1732,11 @@ impl Backend for DensityMatrixBackend {
         Ok(rho)
     }
 
-    fn placement(&self) -> crate::sim::Placement {
+    fn placement(&self) -> crate::metadata::Placement {
         if self.sv.is_gpu_resident() {
-            crate::sim::Placement::Device
+            crate::metadata::Placement::Device
         } else {
-            crate::sim::Placement::Host
+            crate::metadata::Placement::Host
         }
     }
 

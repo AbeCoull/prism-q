@@ -8,7 +8,7 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::circuit::{Circuit, ClassicalCondition, Instruction, smallvec};
 use crate::gates::Gate;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Build an n-qubit QFT circuit.
 ///

@@ -12,7 +12,7 @@ fn eval_z(
     let terms: Vec<_> = qubits
         .iter()
         .copied()
-        .map(crate::sim::unified_pauli::PauliTerm::z)
+        .map(crate::pauli::PauliTerm::z)
         .collect();
     evaluate_pauli_observable_camps(prefix, mps, &terms).unwrap()
 }
@@ -525,7 +525,7 @@ fn t_via_camps_single_y_twisted_pauli_matches_direct() {
 
 #[test]
 fn general_pauli_observable_matches_statevector() {
-    use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+    use crate::pauli::{PauliAxis, PauliTerm};
     let n = 3;
     let prep = [
         (Gate::H, vec![0]),

@@ -59,7 +59,7 @@ use crate::gates::Gate;
 #[cfg(feature = "gpu")]
 use crate::gpu::GpuContext;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -802,24 +802,24 @@ impl Backend for MpsBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::Mps
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::Mps
     }
 
     /// A run whose [`Self::truncation_discarded`] stays at or under
     /// `EXACT_DISCARD_BOUND` reports `Exact` at any bond cap; past it, the run
     /// reports `Approximate` with [`Self::fidelity_lower_bound`].
-    fn exactness(&self) -> crate::sim::Exactness {
+    fn exactness(&self) -> crate::metadata::Exactness {
         if self.truncation_discarded <= EXACT_DISCARD_BOUND {
-            return crate::sim::Exactness::Exact;
+            return crate::metadata::Exactness::Exact;
         }
-        crate::sim::Exactness::Approximate {
+        crate::metadata::Exactness::Approximate {
             fidelity_lower_bound: Some(self.fidelity_lower_bound()),
         }
     }
 
-    fn bond_report(&self) -> Option<crate::sim::BondReport> {
-        Some(crate::sim::BondReport {
+    fn bond_report(&self) -> Option<crate::metadata::BondReport> {
+        Some(crate::metadata::BondReport {
             peak: self.bond_high_water,
             cap: self.max_bond_dim,
         })

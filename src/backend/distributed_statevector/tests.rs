@@ -8,8 +8,8 @@ use crate::distributed::loopback::{run_ranks, run_ranks_max_exchange, run_ranks_
 use crate::error::PrismError;
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
+use crate::pauli::PauliTerm;
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
-use crate::sim::unified_pauli::PauliTerm;
 use crate::sim::{ResolvedBackend, ShotsResult, run_on, run_on_state, simulate};
 use num_complex::Complex64;
 use std::sync::Arc;
@@ -1938,11 +1938,11 @@ fn noisy_channel_sets() -> Vec<(&'static str, Vec<NoiseChannel>)> {
                 NoiseChannel::Seepage { p: 0.3 },
                 NoiseChannel::LeakageTransport { p: 0.4 },
                 NoiseChannel::QuasiStatic {
-                    axis: crate::sim::unified_pauli::PauliAxis::Z,
+                    axis: crate::pauli::PauliAxis::Z,
                     weights: vec![(0, 0.3), (1, 0.1)],
                 },
                 NoiseChannel::QuasiStatic {
-                    axis: crate::sim::unified_pauli::PauliAxis::X,
+                    axis: crate::pauli::PauliAxis::X,
                     weights: vec![(1, 0.2)],
                 },
                 NoiseChannel::AmplitudeDamping { gamma: 0.1 },
@@ -3685,7 +3685,7 @@ fn loopback_global_one_qubit_batched_gates_match_statevector() {
     use crate::gates::{
         BatchPhaseData, DiagEntry, DiagonalBatchData, Gate, MultiFusedData, PauliRotData,
     };
-    use crate::sim::unified_pauli::PauliAxis;
+    use crate::pauli::PauliAxis;
     relax_min_local_qubits();
 
     let n = 5usize;

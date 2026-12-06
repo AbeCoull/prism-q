@@ -112,7 +112,7 @@ use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::{DiagEntry, Gate};
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -853,8 +853,8 @@ impl Backend for TensorNetworkBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::TensorNetwork
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::TensorNetwork
     }
 
     /// `Exact` without a tolerance, whatever the contraction did, since every
@@ -875,12 +875,12 @@ impl Backend for TensorNetworkBackend {
     /// quadratic form rather than the state. A truncated
     /// `reduced_density_matrix` is made Hermitian again by averaging it with
     /// its conjugate transpose; positivity is not restored.
-    fn exactness(&self) -> crate::sim::Exactness {
+    fn exactness(&self) -> crate::metadata::Exactness {
         match self.tolerance {
-            Some(tolerance) if tolerance > 0.0 => crate::sim::Exactness::Approximate {
+            Some(tolerance) if tolerance > 0.0 => crate::metadata::Exactness::Approximate {
                 fidelity_lower_bound: Some((1.0 - self.truncation_discarded()).max(0.0)),
             },
-            _ => crate::sim::Exactness::Exact,
+            _ => crate::metadata::Exactness::Exact,
         }
     }
 

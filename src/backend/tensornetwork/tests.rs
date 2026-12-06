@@ -1861,7 +1861,7 @@ fn test_capped_hea_sampling_skips_host_tile_reordering() {
         .shots(8)
         .unwrap();
     assert_eq!(shots.shots.len(), 8);
-    assert_eq!(shots.metadata.exactness, crate::sim::Exactness::Exact);
+    assert_eq!(shots.metadata.exactness, crate::metadata::Exactness::Exact);
 
     let mut sv = StatevectorBackend::new(42);
     sv.init(16, 0).unwrap();

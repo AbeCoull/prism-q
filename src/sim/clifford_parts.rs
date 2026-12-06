@@ -7,9 +7,9 @@ use super::{
     CliffordRegister, MAX_REGISTER_QUBITS, RegisterPauli, apply_rotation, bit, find,
     fold_anchor_rest, groups, join, mul_rows,
 };
+use crate::backend::camps::prefix::SignedPauli;
 use crate::circuit::Circuit;
 use crate::error::Result;
-use crate::qec::camps_prefix::SignedPauli;
 use crate::sim::pauli_folding::FoldedCliffordFrame;
 use crate::sim::unified_pauli::{PauliAxis, PauliTerm, propagate_register_rotations};
 

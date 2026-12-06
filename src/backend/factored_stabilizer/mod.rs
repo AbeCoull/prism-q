@@ -47,7 +47,7 @@ use crate::circuit::Instruction;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 use std::borrow::Cow;
 
 #[cfg(test)]
@@ -872,8 +872,8 @@ impl Backend for FactoredStabilizerBackend {
         Some(self)
     }
 
-    fn resolved(&self) -> crate::sim::ResolvedBackend {
-        crate::sim::ResolvedBackend::FactoredStabilizer
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::FactoredStabilizer
     }
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {

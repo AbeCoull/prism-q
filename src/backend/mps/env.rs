@@ -6,7 +6,7 @@ use num_complex::Complex64;
 use super::{MpsBackend, ONE, ZERO};
 use crate::backend::gemm::{gemm_nh, gemm_nn, gemm_tn};
 use crate::error::Result;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Largest `bond_left * bond_right` at which a single-site environment step keeps
 /// the four-index sum and its zero skip rather than two dense passes.

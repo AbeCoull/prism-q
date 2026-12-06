@@ -3,7 +3,7 @@ use crate::backend::factored_stabilizer::FactoredStabilizerBackend;
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::circuit::Circuit;
 use crate::gates::Gate;
-use crate::sim::unified_pauli::PauliTerm;
+use crate::pauli::PauliTerm;
 use crate::test_support::{assert_probs_close, group_strings};
 
 fn run_both(circuit: &Circuit, seed: u64) -> (Vec<f64>, Vec<f64>) {
@@ -818,7 +818,7 @@ fn pauli_expectations_multiply_across_clusters() {
 
 #[test]
 fn pauli_expectations_match_the_monolithic_tableau_after_merges() {
-    use crate::sim::unified_pauli::PauliAxis;
+    use crate::pauli::PauliAxis;
     use rand::{RngExt, SeedableRng};
     let n = 10;
     let circ = crate::circuits::clifford_heavy_circuit(n, 6, 0xDEAD_BEEF);

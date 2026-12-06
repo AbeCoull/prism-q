@@ -144,6 +144,7 @@ exclude = [
 "sim::stabilizer_rank::run_stabilizer_rank_shots" = { rust_only = "shot sampling of the stabilizer-rank expansion; Simulation.shots reaches it under BackendKind.auto()" }
 "sim::unified_pauli::run_pauli_path_observable" = "BackendKind.pauli_path"
 "simulate" = "simulate"
+"simulate_orbit" = { rust_only = "automatic symmetry-quotienting simulator for Rust symmetric circuits" }
 "simulate_program" = "simulate_program"
 "stabilizer_inner_product" = { rust_only = "operates on held tableaux; Python compares states through Simulation.overlap" }
 "stabilizer_overlap_sq" = { rust_only = "operates on held tableaux; Python compares states through Simulation.overlap" }

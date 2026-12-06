@@ -7,7 +7,7 @@ use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::sim::unified_pauli::PauliAxis;
+use crate::pauli::PauliAxis;
 
 /// Tolerance in radians for snapping a merged rotation angle to a Clifford multiple of pi/2.
 const CLIFFORD_ANGLE_TOL: f64 = 1e-12;

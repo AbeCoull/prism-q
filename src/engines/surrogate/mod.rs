@@ -1,12 +1,12 @@
 //! Trigonometric tensor cross interpolation (TCI) surrogate for smooth expectation values
 //! `E(theta)` and exact analytic gradients over the parameter space of a [`PreparedCircuit`].
 
+use crate::circuit::noise::{NoiseChannel, NoiseModel};
 use crate::circuit::{Circuit, Instruction, Parameters, PreparedCircuit};
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
-use crate::sim::PauliObservable;
-use crate::sim::noise::{NoiseChannel, NoiseModel};
-use crate::sim::unified_pauli::PauliTerm;
+use crate::observable::{PauliObservable, validate_weighted_observable};
+use crate::pauli::PauliTerm;
 
 mod tci;
 #[cfg(test)]
@@ -412,7 +412,7 @@ fn causal_cone_with_noise(
     factors: &[PauliTerm],
 ) -> Vec<bool> {
     use crate::gates::Gate;
-    use crate::sim::unified_pauli::PauliAxis;
+    use crate::pauli::PauliAxis;
 
     let m = circuit.instructions.len();
     let has_dynamic = circuit.instructions.iter().any(|inst| {
@@ -750,7 +750,7 @@ pub(crate) fn compile_prepared_surrogate(
     options: &SurrogateOptions,
     seed: u64,
 ) -> Result<TrigonometricSurrogate> {
-    crate::sim::validate_weighted_observable(observable.terms(), template.num_qubits)?;
+    validate_weighted_observable(observable.terms(), template.num_qubits)?;
     let num_slots = params.num_slots();
     options.validate(num_slots)?;
 

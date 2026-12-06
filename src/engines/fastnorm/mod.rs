@@ -15,19 +15,19 @@ use crate::error::Result;
 use crate::limits::ResolvedLimits;
 
 /// Default equatorial samples `L` per sequential FastNorm step.
-pub(in crate::sim) const DEFAULT_FASTNORM_SAMPLES: usize = 64;
+pub(crate) const DEFAULT_FASTNORM_SAMPLES: usize = 64;
 
 /// Default remaining register width at which sampling switches to exact dense contraction.
-pub(in crate::sim) const DEFAULT_FASTNORM_TAIL_QUBITS: usize = 8;
+pub(crate) const DEFAULT_FASTNORM_TAIL_QUBITS: usize = 8;
 
 /// Maximum exact tail width supported by the stack contraction buffer (`2^10` amplitudes).
 const MAX_TAIL_QUBITS: usize = 10;
 
 /// Maximum active T count accepted by the Chained-Cat FastNorm fallback.
-pub(in crate::sim) const MAX_FASTNORM_T: usize = 32;
+pub(crate) const MAX_FASTNORM_T: usize = 32;
 
 /// Maximum stabilizer terms accepted by the Chained-Cat FastNorm fallback.
-pub(in crate::sim) const MAX_FASTNORM_TERMS: usize = 16_384;
+pub(crate) const MAX_FASTNORM_TERMS: usize = 16_384;
 
 /// Maximum qubits held inside a compact Q-form stabilizer state (covers `t <= 32` plus
 /// temporary ancillas during `cat_6` chaining).
@@ -42,11 +42,11 @@ const PHASE4_LUT: [Complex64; 4] = [
 
 /// Configuration for [`FastNormSampler`].
 #[derive(Clone, Copy, Debug)]
-pub(in crate::sim) struct FastNormConfig {
+pub(crate) struct FastNormConfig {
     /// Equatorial stabilizer samples `L` used to estimate each conditional norm.
-    pub(in crate::sim) num_samples: usize,
+    pub(crate) num_samples: usize,
     /// Remaining qubit count at or below which sampling switches to exact dense contraction.
-    pub(in crate::sim) tail_qubits: usize,
+    pub(crate) tail_qubits: usize,
 }
 
 impl Default for FastNormConfig {
@@ -63,7 +63,7 @@ impl Default for FastNormConfig {
 /// Uses `|cat_{4l+2}>` of rank `3^l` from chaining `l` copies of `|cat_6>`, giving
 /// `2 * 3^l` terms for `t = 4l + 2` and `t = 4l + 1`, and `4 * 3^{l-1}` terms for
 /// `t = 4l` and `t = 4l - 1`. Returns `None` on `usize` overflow.
-pub(in crate::sim) fn chained_cat_term_count(t: usize) -> Option<usize> {
+pub(crate) fn chained_cat_term_count(t: usize) -> Option<usize> {
     if t == 0 {
         return Some(1);
     }
@@ -94,7 +94,7 @@ pub(in crate::sim) fn chained_cat_term_count(t: usize) -> Option<usize> {
 /// Stabilizer state in Bravyi-Gosset quadratic form on up to `MAX_QFORM_QUBITS` qubits:
 /// `coeff * 2^(-dim/2) * sum_{y in F2^dim} i^(l1.y + 2 l2.y + 2 y^T Q y) |h ^ G y>`.
 #[derive(Clone)]
-pub(in crate::sim) struct QState {
+pub(crate) struct QState {
     coeff: Complex64,
     h: u64,
     l1: u64,
@@ -550,7 +550,7 @@ impl QState {
 
     /// Dense statevector expansion for small validation circuits.
     #[cfg(test)]
-    pub(in crate::sim) fn accumulate_dense(&self, n_qubits: usize, amps: &mut [Complex64]) {
+    pub(crate) fn accumulate_dense(&self, n_qubits: usize, amps: &mut [Complex64]) {
         let d = self.dim();
         let mask = (1u64 << n_qubits) - 1;
         let scale = self.coeff * pow2_half(-(d as i32));
@@ -732,7 +732,7 @@ fn build_cat_state(m: usize) -> Vec<QState> {
 
 /// Chained-Cat stabilizer decomposition of `|T>^{\otimes t}` where
 /// `|T> = (|0> + exp(i pi/4) |1>) / sqrt(2)`.
-pub(in crate::sim) fn chained_cat_magic_states(t: usize) -> Vec<QState> {
+pub(crate) fn chained_cat_magic_states(t: usize) -> Vec<QState> {
     if t == 0 {
         return vec![QState::basis(Complex64::new(1.0, 0.0), 0)];
     }
@@ -988,7 +988,7 @@ fn eval_quad_sum_single(
 
 /// Evaluate `2^(-d/2) * sum_{y in F2^d} i^(l1.y + 2 l2.y + 2 y^T Q y)` for two linear
 /// vectors `(l2_a, l2_b)` sharing `(Q, l1)`.
-pub(in crate::sim) fn eval_quad_sum_pair(
+pub(crate) fn eval_quad_sum_pair(
     d: usize,
     q: &mut [u64; MAX_QFORM_QUBITS],
     mut l1: u64,
@@ -1158,7 +1158,7 @@ enum BranchKind {
 
 /// Terminal Clifford+T Born sampler backed by Chained-Cat stabilizer decomposition and
 /// FastNorm sequential estimation.
-pub(in crate::sim) struct FastNormSampler {
+pub(crate) struct FastNormSampler {
     /// Compiled `k`-qubit Q-form stabilizer terms for the diagonalized register state.
     terms: Vec<QState>,
     /// Total active register qubits (`k`).
@@ -1184,14 +1184,14 @@ fn fastnorm_memory_budget(limits: &ResolvedLimits) -> u128 {
 }
 
 /// Estimated RAM in bytes for a Chained-Cat expansion with `chi` terms.
-pub(in crate::sim) fn estimate_fastnorm_bytes(chi: usize) -> u128 {
+pub(crate) fn estimate_fastnorm_bytes(chi: usize) -> u128 {
     (chi as u128) * (std::mem::size_of::<QState>() as u128)
 }
 
 impl FastNormSampler {
     /// Check without building Q-form terms whether `circuit` (lowered to Clifford+T,
     /// terminal measurements only, no resets) fits the FastNorm term and memory budgets.
-    pub(in crate::sim) fn can_compile(circuit: &Circuit, limits: &ResolvedLimits) -> bool {
+    pub(crate) fn can_compile(circuit: &Circuit, limits: &ResolvedLimits) -> bool {
         let mut measures = Vec::new();
         let Ok(Some(gauge)) =
             ProductGauge::walk(circuit, MAX_FASTNORM_T, MAX_FASTNORM_T, &mut measures)
@@ -1210,15 +1210,12 @@ impl FastNormSampler {
 
     /// Compile `circuit` (already lowered to Clifford+T) with default FastNorm settings,
     /// returning `Ok(None)` when the active T count, term count, or memory budget declines.
-    pub(in crate::sim) fn compile(
-        circuit: &Circuit,
-        limits: &ResolvedLimits,
-    ) -> Result<Option<Self>> {
+    pub(crate) fn compile(circuit: &Circuit, limits: &ResolvedLimits) -> Result<Option<Self>> {
         Self::compile_with_config(circuit, limits, FastNormConfig::default())
     }
 
     /// Compile `circuit` with explicit FastNorm parameters.
-    pub(in crate::sim) fn compile_with_config(
+    pub(crate) fn compile_with_config(
         circuit: &Circuit,
         limits: &ResolvedLimits,
         config: FastNormConfig,
@@ -1393,23 +1390,23 @@ impl FastNormSampler {
     }
 
     #[cfg(test)]
-    pub(in crate::sim) fn term_count(&self) -> usize {
+    pub(crate) fn term_count(&self) -> usize {
         self.terms.len()
     }
 
     #[cfg(test)]
-    pub(in crate::sim) fn register_width(&self) -> usize {
+    pub(crate) fn register_width(&self) -> usize {
         self.register_width
     }
 
     #[cfg(test)]
-    pub(in crate::sim) fn estimated_memory_bytes(&self) -> usize {
+    pub(crate) fn estimated_memory_bytes(&self) -> usize {
         self.terms.len() * std::mem::size_of::<QState>()
     }
 
     /// Draw `num_shots` classical bitstrings using one deterministic ChaCha8 substream per
     /// shot (`stream = shot_idx + 2`), independent of thread count and total shot count.
-    pub(in crate::sim) fn sample(&self, num_shots: usize, seed: u64) -> Vec<Vec<bool>> {
+    pub(crate) fn sample(&self, num_shots: usize, seed: u64) -> Vec<Vec<bool>> {
         let mut shots = vec![Vec::new(); num_shots];
 
         #[cfg(feature = "parallel")]
@@ -1598,7 +1595,7 @@ impl FastNormSampler {
     /// Exact classical distribution over `2^num_classical_bits` entries for small validation
     /// circuits (`k <= 16`).
     #[cfg(test)]
-    pub(in crate::sim) fn exact_distribution(&self) -> Vec<f64> {
+    pub(crate) fn exact_distribution(&self) -> Vec<f64> {
         let k = self.register_width;
         assert!(k <= 16 && self.num_classical_bits <= 16);
         let r = self.measured_rank;

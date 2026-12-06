@@ -1122,9 +1122,9 @@ fn target_feature_kernel_count_is_pinned() {
         ("src/backend/statevector/kernels/qft/radix2.rs", 8),
         ("src/backend/statevector/kernels/qft/radix4.rs", 13),
         ("src/backend/statevector/kernels/tiling.rs", 0),
-        ("src/sim/compiled/accumulator.rs", 2),
-        ("src/sim/compiled/bts.rs", 4),
-        ("src/sim/compiled/propagation.rs", 14),
+        ("src/engines/compiled/accumulator.rs", 2),
+        ("src/engines/compiled/bts.rs", 4),
+        ("src/engines/compiled/propagation.rs", 14),
         ("src/rng/mod.rs", 4),
     ];
     for (file, want) in expected {

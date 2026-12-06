@@ -343,9 +343,9 @@ fn register_wins(
 /// register may take under the statevector cap; below it the dense run takes microseconds.
 /// No bench row brackets this yet.
 #[cfg(not(prism_lowered_thresholds))]
-pub(super) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 12;
+pub(crate) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 12;
 #[cfg(prism_lowered_thresholds)]
-pub(super) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 4;
+pub(crate) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 4;
 
 /// Most qubits whose joint distribution `Auto` reads off the product-gauge register, as
 /// the Walsh transform of one expectation value per subset.
@@ -383,7 +383,7 @@ pub(super) fn decide_register_expectations(
 /// circuit under `Auto`: `<Z_S>` for every nonempty subset `S`, `S` read as a bitmask over
 /// `qubits` and counted from 1. `None` past [`MAX_REGISTER_SUBSET_QUBITS`] qubits or where
 /// [`decide_register_expectations`] declines.
-pub(super) fn decide_register_subset(
+pub(crate) fn decide_register_subset(
     circuit: &Circuit,
     qubits: &[usize],
     limits: &ResolvedLimits,

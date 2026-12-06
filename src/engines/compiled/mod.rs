@@ -24,10 +24,10 @@ use std::sync::OnceLock;
 #[cfg(feature = "parallel")]
 use crate::backend::SendMutPtr;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::shots::ShotsResult;
 use crate::error::{PrismError, Result};
 #[cfg(feature = "gpu")]
 use crate::gpu::kernels::bts::GpuBtsCache;
-use crate::sim::ShotsResult;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -1845,13 +1845,37 @@ fn require_clifford(circuit: &Circuit) -> Result<()> {
     Err(incompatible("circuit contains non-Clifford gates"))
 }
 
+/// True when `circuit` is Clifford and measures, only at the end, with no resets or
+/// classical conditionals.
+pub(crate) fn supports_compiled_measurement_sampling(circuit: &Circuit) -> bool {
+    let mut measured = false;
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Gate { gate, .. } => {
+                if measured || !gate.is_clifford() {
+                    return false;
+                }
+            }
+            Instruction::Measure { .. } => measured = true,
+            Instruction::Reset { .. }
+            | Instruction::Save { .. }
+            | Instruction::Conditional { .. }
+            | Instruction::Region(_) => {
+                return false;
+            }
+            Instruction::Barrier { .. } => {}
+        }
+    }
+    measured
+}
+
 /// [`require_clifford`], then, once the circuit measures, no resets and terminal
 /// measurements with no classical conditionals.
 fn require_compilable(circuit: &Circuit) -> Result<()> {
-    if crate::sim::supports_compiled_measurement_sampling(circuit) {
+    if supports_compiled_measurement_sampling(circuit) {
         return Ok(());
     }
-    super::decline_saves(circuit, "CompiledSampler", "compiled measurement sampling")?;
+    crate::circuit::decline_saves(circuit, "CompiledSampler", "compiled measurement sampling")?;
     require_clifford(circuit)?;
 
     let has_measurements = circuit
@@ -2002,7 +2026,7 @@ pub fn compile_detector_sampler(
     observable_rows: Vec<Vec<usize>>,
     seed: u64,
 ) -> Result<CompiledDetectorSampler> {
-    super::decline_saves(circuit, "CompiledSampler", "detector sampling")?;
+    crate::circuit::decline_saves(circuit, "CompiledSampler", "detector sampling")?;
     let measurement_circuit = if circuit.has_resets() || !circuit.has_terminal_measurements_only() {
         defer_measure_reset_circuit(circuit)?
     } else {
@@ -2176,13 +2200,13 @@ pub fn run_shots_compiled_with_gpu(
 
 fn shots_result(sampler: &mut CompiledSampler, circuit: &Circuit, num_shots: usize) -> ShotsResult {
     let packed = sampler.sample_bulk_packed(num_shots);
-    let shots = crate::sim::shots::packed_shots_to_classical_bits(
+    let shots = crate::engines::shots::packed_shots_to_classical_bits(
         &packed,
         &circuit.measurement_map(),
         circuit.num_classical_bits,
     );
     ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-        crate::sim::RunMetadata::exact(crate::sim::ResolvedBackend::CompiledStabilizer)
-            .with_engine(crate::sim::Engine::CompiledSampler),
+        crate::metadata::RunMetadata::exact(crate::metadata::ResolvedBackend::CompiledStabilizer)
+            .with_engine(crate::metadata::Engine::CompiledSampler),
     )
 }

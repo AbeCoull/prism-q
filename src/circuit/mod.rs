@@ -1116,6 +1116,20 @@ pub enum SavedValue {
     DensityMatrix(Vec<Complex64>),
 }
 
+pub(crate) fn decline_saves(
+    circuit: &Circuit,
+    backend: impl std::fmt::Display,
+    terminal: &str,
+) -> crate::error::Result<()> {
+    if let Some((_, label)) = circuit.save_points().next() {
+        return Err(crate::error::PrismError::IncompatibleBackend {
+            backend: backend.to_string(),
+            reason: format!("{terminal} cannot return save point `{label}`"),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "circuit_tests.rs"]
 mod tests;

@@ -6,6 +6,7 @@
 3009 src/sim/route_ledger_tests.rs
 2556 src/sim/noise/tests.rs
 2534 src/backend/statevector/tests.rs
-2273 src/sim/compiled/tests.rs
-2178 src/sim/compiled/mod.rs
+2403 src/engines/unified_pauli/tests.rs
+2349 src/engines/compiled/tests.rs
+2212 src/engines/compiled/mod.rs
 2122 src/circuit/svg.rs

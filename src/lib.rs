@@ -60,6 +60,7 @@ pub mod circuit;
 pub mod circuits;
 #[cfg(feature = "distributed")]
 pub mod distributed;
+pub(crate) mod engines;
 mod env_knobs;
 pub mod error;
 pub mod gates;

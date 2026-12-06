@@ -13,9 +13,9 @@ use super::{
 };
 use crate::circuit::clifford_t::is_pauli_native;
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
+use crate::engines::compiled::{PauliVec, flip_bit, get_bit, set_bit};
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::compiled::{PauliVec, flip_bit, get_bit, set_bit};
 
 /// Marks a [`CoalescedOp::ZRot`] with no second qubit.
 pub(super) const ZROT_SINGLE: u32 = u32::MAX;
@@ -927,7 +927,7 @@ pub fn run_spp(circuit: &Circuit, num_samples: usize, seed: u64) -> Result<SppRe
                         &ops,
                         q,
                         num_samples,
-                        crate::sim::mix_seed(seed, q),
+                        crate::rng::mix_seed(seed, q),
                         pauli,
                     )
                 },
@@ -944,7 +944,7 @@ pub fn run_spp(circuit: &Circuit, num_samples: usize, seed: u64) -> Result<SppRe
                     &ops,
                     q,
                     num_samples,
-                    crate::sim::mix_seed(seed, q),
+                    crate::rng::mix_seed(seed, q),
                     &mut pauli,
                 )
             })

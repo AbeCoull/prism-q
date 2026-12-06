@@ -9,9 +9,10 @@ use super::{
 };
 use crate::backend::camps::prefix::SignedPauli;
 use crate::circuit::Circuit;
+use crate::engines::pauli_folding::FoldedCliffordFrame;
+use crate::engines::unified_pauli::propagate_register_rotations;
 use crate::error::Result;
-use crate::sim::pauli_folding::FoldedCliffordFrame;
-use crate::sim::unified_pauli::{PauliAxis, PauliTerm, propagate_register_rotations};
+use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Most register qubits the gauge holds, one bit of a word each.
 const MAX_GAUGE_QUBITS: usize = 64;
@@ -28,12 +29,12 @@ const PROPAGATED_TERM_AMPLITUDES: f64 = 16.0;
 /// flips a qubit in `|0>` anchors it as register bit `b` in the one-qubit state `α_b`, with
 /// the rest of the axis on register qubits folded into `C`; every other T gate is an excess rotation in `E`,
 /// applied in circuit order.
-pub(in crate::sim) struct ProductGauge {
-    pub(in crate::sim) register: CliffordRegister,
+pub(crate) struct ProductGauge {
+    pub(crate) register: CliffordRegister,
     /// `[<0|α_b>, <1|α_b>]` per register bit.
-    pub(in crate::sim) anchors: Vec<[Complex64; 2]>,
+    pub(crate) anchors: Vec<[Complex64; 2]>,
     /// `(R, θ)` for each excess rotation `exp(-i θ R)`, `R` over register bits.
-    pub(in crate::sim) excess: Vec<(RegisterPauli, f64)>,
+    pub(crate) excess: Vec<(RegisterPauli, f64)>,
 }
 
 impl ProductGauge {
@@ -48,7 +49,7 @@ impl ProductGauge {
     /// Walk `circuit` into the gauge, pushing its measurements onto `measures`. `None` at
     /// the anchor past `max_anchors`, at most 64, or at the T gate whose excess rotation
     /// links a unit of register qubits wider than `max_unit`; units only grow.
-    pub(in crate::sim) fn walk(
+    pub(crate) fn walk(
         circuit: &Circuit,
         max_anchors: usize,
         max_unit: usize,
@@ -203,7 +204,7 @@ struct Part {
 /// Pauli expectation values on a Clifford+T circuit, planned on its product-gauge
 /// register. Each observable pulled through the Clifford is a sign times a product over
 /// the parts it touches, and each part takes its cheaper exact engine.
-pub(in crate::sim) struct RegisterExpectations {
+pub(crate) struct RegisterExpectations {
     gauge: ProductGauge,
     /// `[<X>, <Y>, <Z>]` per register bit.
     bloch: Vec<[f64; 3]>,
@@ -216,7 +217,7 @@ impl RegisterExpectations {
     /// `None` past 64 register qubits, or when a part an observable touches is both wider
     /// than [`MAX_REGISTER_QUBITS`] and holds more than [`MAX_PROPAGATED_EXCESS`] excess
     /// rotations. `circuit` must be unitary and lowered to Clifford+T.
-    pub(in crate::sim) fn plan(circuit: &Circuit, observables: &[Vec<PauliTerm>]) -> Option<Self> {
+    pub(crate) fn plan(circuit: &Circuit, observables: &[Vec<PauliTerm>]) -> Option<Self> {
         Self::plan_with(
             circuit,
             observables,
@@ -298,11 +299,11 @@ impl RegisterExpectations {
     }
 
     /// Register amplitude updates the evaluation costs, the tableau excluded.
-    pub(in crate::sim) fn work(&self) -> f64 {
+    pub(crate) fn work(&self) -> f64 {
         self.work
     }
 
-    pub(in crate::sim) fn values(mut self) -> Vec<f64> {
+    pub(crate) fn values(mut self) -> Vec<f64> {
         for part in &mut self.parts {
             if let Engine::Dense(amps) = &mut part.engine {
                 *amps = self.gauge.part_state(part.mask, &part.excess);
@@ -385,5 +386,5 @@ fn dense_value(amps: &[Complex64], x: usize, z: usize) -> f64 {
 }
 
 #[cfg(test)]
-#[path = "clifford_parts_tests.rs"]
+#[path = "parts_tests.rs"]
 mod tests;

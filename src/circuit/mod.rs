@@ -1130,6 +1130,18 @@ pub(crate) fn decline_saves(
     Ok(())
 }
 
+pub(crate) fn has_nonunitary_or_classical_ops(circuit: &Circuit) -> bool {
+    circuit.instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Measure { .. }
+                | Instruction::Reset { .. }
+                | Instruction::Conditional { .. }
+                | Instruction::Region(_)
+        )
+    })
+}
+
 #[cfg(test)]
 #[path = "circuit_tests.rs"]
 mod tests;

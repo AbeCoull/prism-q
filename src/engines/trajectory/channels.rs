@@ -6,10 +6,10 @@ use smallvec::smallvec;
 
 use crate::backend::Backend;
 use crate::circuit::{Instruction, SmallVec};
+use crate::engines::noise::pair_branch;
+use crate::engines::unified_pauli::PauliAxis;
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::noise::pair_branch;
-use crate::sim::unified_pauli::PauliAxis;
 
 use super::prepared::{
     Damping, Kraus1q, Kraus2q, MemorySpec, PauliOp, PreparedChannel, PreparedEvent,
@@ -145,7 +145,7 @@ fn apply_phase_damping(
 }
 
 /// Unravel thermal relaxation as the amplitude-damping and phase-damping
-/// composition [`crate::sim::noise::kraus_1q`] lowers it to, so the trajectory
+/// composition [`crate::engines::noise::kraus_1q`] lowers it to, so the trajectory
 /// average reproduces `exp(-t/t1)` populations and `exp(-t/t2)` coherences. A
 /// mixture of reset and `Z` cannot: it needs a negative dephasing probability
 /// whenever `t1 < t2 <= 2*t1`.

@@ -58,7 +58,7 @@ check gpu-kernel src/gpu/kernels/x.rs \
     "fmt=run clippy=run check-gpu-dist=run owed-gpu=owed nextest-dist=skip check-bench-internal=skip nextest-pulse=skip"
 check gpu-module-outside-src-gpu src/backend/stabilizer/gpu.rs \
     "clippy=run check-gpu-dist=run owed-gpu=owed check-bench-internal=skip"
-check gpu-noise-cache src/sim/noise/gpu_cache.rs \
+check gpu-noise-cache src/engines/noise/gpu_cache.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-golden tests/golden_gpu.rs \
     "nextest=run check-gpu-dist=run owed-gpu=owed doctest=skip"

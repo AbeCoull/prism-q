@@ -26,7 +26,7 @@ fn parallel_trajectory_replicas_stay_within_a_single_state_cap() {
     let cap = ResolvedLimits::process_default().statevector_qubits.value;
     let statevector = crate::sim::ResolvedBackend::Statevector;
     let replica_cap = (1..)
-        .find(|&n| !crate::sim::state_splits_across_workers(statevector, n))
+        .find(|&n| !crate::backend::state_splits_across_workers(statevector, n))
         .unwrap();
     assert!(
         replica_cap <= cap,

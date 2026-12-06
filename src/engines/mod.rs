@@ -4,13 +4,19 @@
 //! of `gates`, `circuit`, `gpu`, and `backend`. Public paths remain re-exported
 //! through `crate::sim` and the crate root.
 
+pub(crate) mod adjoint_gradient;
+pub mod calibration;
 pub(crate) mod clifford_register;
 pub mod compiled;
 pub mod cubic_phase;
 pub(crate) mod fastnorm;
 pub mod homological;
+pub mod noise;
 pub mod orbit;
 pub(crate) mod pauli_folding;
 pub(crate) mod shots;
+pub mod spectral_dm;
+pub mod stabilizer_rank;
 pub mod surrogate;
+pub(crate) mod trajectory;
 pub mod unified_pauli;

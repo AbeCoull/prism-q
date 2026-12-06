@@ -8,6 +8,9 @@ use crate::backend::Backend;
 use crate::circuit::Instruction;
 use crate::circuits;
 use crate::gates::Gate;
+use crate::sim::noise::{
+    density_matrix_expectation_values, density_matrix_probabilities, evolve_density_matrix,
+};
 use crate::sim::unified_pauli::PauliAxis;
 use crate::sim::{BackendKind, Engine, ResolvedBackend};
 

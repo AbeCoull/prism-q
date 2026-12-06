@@ -481,26 +481,8 @@ pub(super) fn stabilizer_shots_split_across_workers(
     workers.saturating_mul(per_worker_bytes) <= budget_bytes
 }
 
-/// Whether separate runs each holding one `width`-qubit state of `family` should
-/// split across Rayon workers: only below the width where that family's own
-/// kernels go parallel, since each worker holds a state and a shot task nested
-/// inside kernel joins can pile stolen frames onto one worker stack.
-///
-/// A tableau parallelizes its row loops only from `MIN_QUBITS_FOR_PAR_GATES`
-/// qubits, and a product state parallelizes no gate, measurement or reset. A
-/// density matrix counts at twice its width.
 #[cfg(feature = "parallel")]
-pub(crate) fn state_splits_across_workers(family: ResolvedBackend, width: usize) -> bool {
-    use crate::backend::{MIN_QUBITS_FOR_PAR_GATES, PARALLEL_THRESHOLD_QUBITS};
-    match family {
-        ResolvedBackend::Stabilizer | ResolvedBackend::FactoredStabilizer => {
-            width < MIN_QUBITS_FOR_PAR_GATES
-        }
-        ResolvedBackend::ProductState => true,
-        ResolvedBackend::DensityMatrix => 2 * width < PARALLEL_THRESHOLD_QUBITS,
-        _ => width < PARALLEL_THRESHOLD_QUBITS,
-    }
-}
+pub(crate) use crate::backend::state_splits_across_workers;
 
 #[cfg(feature = "parallel")]
 pub(super) fn bound_to_one_context(kind: &BackendKind) -> bool {

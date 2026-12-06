@@ -5,12 +5,13 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::circuit::{Circuit, Instruction, SmallVec};
-use crate::error::Result;
-use crate::sim::ShotsResult;
-use crate::sim::compiled::{
+use crate::engines::compiled::{
     LUT_GROUP_SIZE, PackedShots, batch_propagate_backward, build_xor_group_table,
     compile_measurements, xor_words,
 };
+use crate::engines::shots::ShotsResult;
+use crate::error::Result;
+use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
 
 #[cfg(feature = "gpu")]
 use super::gpu_cache::GpuNoiseCache;
@@ -143,7 +144,7 @@ fn xor_pair_branch(events: &FlatNoiseSensitivity, idx: usize, u: f64, shot: &mut
 /// The identity product is not a branch: a firing shot picks one of the 15
 /// others, so the index runs 1 through 15 and every firing shot moves.
 #[inline(always)]
-pub(in crate::sim) fn pair_branch(u: f64) -> (usize, usize) {
+pub(crate) fn pair_branch(u: f64) -> (usize, usize) {
     let idx = 1 + ((u * 15.0) as usize).min(14);
     (idx >> 2, idx & 3)
 }
@@ -158,7 +159,7 @@ pub(super) fn geometric_sample(rng: &mut ChaCha8Rng, ln_1mp: f64) -> usize {
 /// precomputed by the caller.
 #[inline(always)]
 pub(crate) fn geometric_sample_xoshiro(
-    rng: &mut crate::sim::compiled::rng::Xoshiro256PlusPlus,
+    rng: &mut crate::engines::compiled::rng::Xoshiro256PlusPlus,
     ln_1mp: f64,
 ) -> usize {
     // `next_f64` returns [0, 1); shift to (0, 1] so `ln` stays finite.
@@ -186,7 +187,7 @@ impl EventRng for ChaCha8Rng {
 }
 
 #[cfg(feature = "gpu")]
-impl EventRng for crate::sim::compiled::rng::Xoshiro256PlusPlus {
+impl EventRng for crate::engines::compiled::rng::Xoshiro256PlusPlus {
     #[inline(always)]
     fn uniform(&mut self) -> f64 {
         self.next_f64()
@@ -628,7 +629,7 @@ fn build_noise_luts(events: &FlatNoiseSensitivity) -> (Option<NoiseFlipLut>, Opt
 /// measurement-major buffer on the device through noise and reduction. `try_`
 /// methods propagate GPU errors; their plain twins fall back to the CPU path.
 pub struct NoisyCompiledSampler {
-    pub(super) noiseless: crate::sim::compiled::CompiledSampler,
+    pub(super) noiseless: crate::engines::compiled::CompiledSampler,
     pub(super) events: FlatNoiseSensitivity,
     /// Readout error per measurement record, applied once the reference bits
     /// and noise are folded in: on the device ahead of the counts and
@@ -798,7 +799,7 @@ impl NoisyCompiledSampler {
                     .enumerate()
                     .for_each(|(i, ((x_slot, z_slot), seed))| {
                         let mut trng =
-                            crate::sim::compiled::rng::Xoshiro256PlusPlus::from_seeds(*seed);
+                            crate::engines::compiled::rng::Xoshiro256PlusPlus::from_seeds(*seed);
                         fill_one_event(x_slot, z_slot, events.probs[i], chunk_shots, &mut trng);
                     });
                 return;
@@ -821,7 +822,7 @@ impl NoisyCompiledSampler {
     #[cfg(feature = "gpu")]
     fn apply_noise_device_meas_major(
         &mut self,
-        packed: &mut crate::sim::compiled::DevicePackedShots,
+        packed: &mut crate::engines::compiled::DevicePackedShots,
     ) -> Result<()> {
         if self.events.is_empty() || packed.num_shots() == 0 || self.num_measurements == 0 {
             return Ok(());
@@ -870,7 +871,7 @@ impl NoisyCompiledSampler {
                         event_thresholds: &cache.event_thresholds_dev,
                         num_events,
                         chunk_s_words,
-                        tail_mask: crate::sim::compiled::shot_tail_mask(chunk_shots),
+                        tail_mask: crate::engines::compiled::shot_tail_mask(chunk_shots),
                         master_seed,
                         batch_offset: word_offset as u64,
                     },
@@ -945,7 +946,7 @@ impl NoisyCompiledSampler {
     #[cfg(feature = "gpu")]
     fn apply_readout_device_meas_major(
         &mut self,
-        packed: &mut crate::sim::compiled::DevicePackedShots,
+        packed: &mut crate::engines::compiled::DevicePackedShots,
     ) -> Result<()> {
         if self.readout.is_empty() || packed.num_shots() == 0 {
             return Ok(());
@@ -1044,12 +1045,12 @@ impl NoisyCompiledSampler {
 
     /// Stream noisy shots into `acc` at the default chunk size, without
     /// materializing the full shot matrix.
-    pub fn sample_chunked<A: crate::sim::compiled::ShotAccumulator>(
+    pub fn sample_chunked<A: crate::engines::compiled::ShotAccumulator>(
         &mut self,
         total_shots: usize,
         acc: &mut A,
     ) {
-        let chunk_size = crate::sim::compiled::default_chunk_size(self.num_measurements);
+        let chunk_size = crate::engines::compiled::default_chunk_size(self.num_measurements);
         self.sample_chunked_with_size(total_shots, chunk_size, acc);
     }
 
@@ -1057,7 +1058,7 @@ impl NoisyCompiledSampler {
     ///
     /// With a GPU context attached, each chunk may use GPU BTS sampling for the
     /// noiseless parity stage.
-    pub fn sample_chunked_with_size<A: crate::sim::compiled::ShotAccumulator>(
+    pub fn sample_chunked_with_size<A: crate::engines::compiled::ShotAccumulator>(
         &mut self,
         total_shots: usize,
         chunk_size: usize,
@@ -1070,7 +1071,7 @@ impl NoisyCompiledSampler {
                 .noiseless
                 .should_use_gpu_bts(total_shots.min(chunk_size.max(1)))
         {
-            crate::sim::compiled::for_each_chunk(total_shots, chunk_size, |this_batch| {
+            crate::engines::compiled::for_each_chunk(total_shots, chunk_size, |this_batch| {
                 let packed = match self.try_sample_bulk_packed_with_gpu_context(this_batch) {
                     Ok(packed) => packed,
                     Err(_) => self.sample_bulk_packed_cpu(this_batch),
@@ -1084,7 +1085,7 @@ impl NoisyCompiledSampler {
         let mut accum_buf: Vec<u64> = Vec::new();
         let mut rand_buf: Vec<u8> = Vec::new();
         let ref_bits_packed = self.noiseless.ref_bits_packed().to_vec();
-        crate::sim::compiled::for_each_chunk(total_shots, chunk_size, |this_batch| {
+        crate::engines::compiled::for_each_chunk(total_shots, chunk_size, |this_batch| {
             self.noiseless.sample_bulk_words_shot_major_reuse(
                 &mut accum_buf,
                 &mut rand_buf,
@@ -1093,7 +1094,7 @@ impl NoisyCompiledSampler {
 
             self.apply_noise_bulk(&mut accum_buf, this_batch, m_words);
 
-            crate::sim::compiled::xor_mask_shot_major(
+            crate::engines::compiled::xor_mask_shot_major(
                 &mut accum_buf,
                 this_batch,
                 m_words,
@@ -1145,7 +1146,7 @@ impl NoisyCompiledSampler {
         &mut self,
         total_shots: usize,
     ) -> std::collections::HashMap<Vec<u64>, u64> {
-        crate::sim::compiled::counts_from_chunks(|acc| self.sample_chunked(total_shots, acc))
+        crate::engines::compiled::counts_from_chunks(|acc| self.sample_chunked(total_shots, acc))
     }
 
     /// Sample noisy outcomes and return per-measurement `P(bit = 1)`.
@@ -1166,7 +1167,7 @@ impl NoisyCompiledSampler {
     }
 
     fn sample_marginals_cpu(&mut self, total_shots: usize) -> Vec<f64> {
-        crate::sim::compiled::marginals_from_chunks(self.num_measurements, |acc| {
+        crate::engines::compiled::marginals_from_chunks(self.num_measurements, |acc| {
             self.sample_chunked(total_shots, acc)
         })
     }
@@ -1379,7 +1380,7 @@ pub fn compile_noisy(
     noise: &NoiseModel,
     seed: u64,
 ) -> Result<NoisyCompiledSampler> {
-    crate::sim::decline_saves(circuit, "NoisyCompiledSampler", "compiled noisy sampling")?;
+    crate::circuit::decline_saves(circuit, "NoisyCompiledSampler", "compiled noisy sampling")?;
     noise.validate_for(circuit)?;
     compile_validated_noisy(circuit, noise, seed)
 }
@@ -1728,9 +1729,9 @@ pub(super) fn finish_noisy_compiled_run(
 
     Ok(
         ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-            crate::sim::RunMetadata::exact(crate::sim::ResolvedBackend::CompiledStabilizer)
-                .with_engine(crate::sim::Engine::NoisyCompiledSampler)
-                .with_reason(crate::sim::RouteRule::CompiledCliffordSampler),
+            RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+                .with_engine(Engine::NoisyCompiledSampler)
+                .with_reason(RouteRule::CompiledCliffordSampler),
         ),
     )
 }

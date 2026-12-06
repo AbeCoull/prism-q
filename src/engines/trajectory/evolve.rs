@@ -10,10 +10,10 @@ use crate::backend::Backend;
 use crate::backend::mps::MpsBackend;
 #[cfg(feature = "gpu")]
 use crate::backend::statevector::StatevectorBackend;
+use crate::circuit::noise::ReadoutError;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::noise::ReadoutError;
 
 #[cfg(feature = "gpu")]
 use super::channels::draw_two_qubit_depolarizing;
@@ -289,7 +289,7 @@ pub(crate) fn evolve_noisy(
     #[cfg(feature = "gpu")]
     if readout.is_empty()
         && noise.num_slots() == circuit.instructions.len()
-        && backend.placement() == crate::sim::Placement::Device
+        && backend.placement() == crate::metadata::Placement::Device
         && backend
             .as_any()
             .and_then(|any| any.downcast_ref::<StatevectorBackend>())

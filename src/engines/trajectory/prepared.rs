@@ -6,11 +6,11 @@ use rand_chacha::ChaCha8Rng;
 use smallvec::smallvec;
 
 use crate::backend::Backend;
+use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::unified_pauli::PauliAxis;
 use crate::error::Result;
 use crate::gates::Gate;
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, ReadoutError};
-use crate::sim::unified_pauli::PauliAxis;
 
 /// Noise sampler for one shot, on a ChaCha stream of its own.
 ///
@@ -186,7 +186,8 @@ impl PreparedChannel {
                 if *t1 <= 0.0 || *t2 <= 0.0 || *gate_time <= 0.0 {
                     return Self::Identity;
                 }
-                let (gad, gpd) = crate::sim::noise::thermal_relaxation_rates(*t1, *t2, *gate_time);
+                let (gad, gpd) =
+                    crate::circuit::noise::thermal_relaxation_rates(*t1, *t2, *gate_time);
                 Self::Thermal(Box::new(ThermalBranches::new(
                     gad,
                     gpd,
@@ -199,7 +200,7 @@ impl PreparedChannel {
             },
             NoiseChannel::Custom { kraus } => {
                 if kraus.len() == 1
-                    && crate::sim::noise::validate_kraus_set("custom", kraus).is_ok()
+                    && crate::circuit::noise::validate_kraus_set("custom", kraus).is_ok()
                 {
                     Self::Unitary1q(Box::new(kraus[0]))
                 } else {

@@ -1,4 +1,14 @@
+use std::borrow::Cow;
+
+use num_complex::Complex64;
+
 use super::*;
+use crate::circuit::Instruction;
+use crate::engines::adjoint_gradient::{
+    Footprint, SweepPlan, gather_lambda_chunk, group_terms_by_xmask, kept_subcircuit, plan_sweep,
+};
+use crate::gates::{Gate, GeneratorKind};
+use crate::observable::i_pow;
 use crate::sim::unified_pauli::PauliTerm;
 
 fn z_obs(qubit: usize) -> PauliObservable {

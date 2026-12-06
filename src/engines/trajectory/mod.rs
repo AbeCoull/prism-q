@@ -18,11 +18,11 @@ use rayon::prelude::*;
 
 use crate::backend::Backend;
 use crate::circuit::Circuit;
-use crate::error::Result;
-use crate::sim::ShotsResult;
 #[cfg(feature = "bench-internal")]
-use crate::sim::noise::NoiseChannel;
-use crate::sim::noise::NoiseModel;
+use crate::circuit::noise::NoiseChannel;
+use crate::circuit::noise::NoiseModel;
+use crate::engines::shots::ShotsResult;
+use crate::error::Result;
 
 use channels::FrameEvents;
 pub(crate) use channels::ShotMemory;
@@ -146,7 +146,7 @@ pub(crate) fn run_trajectories(
     num_shots: usize,
     seed: u64,
     force_serial: bool,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
 ) -> Result<ShotsResult> {
     let (prepared, memory) = PreparedNoise::with_memory(noise);
     #[cfg(not(feature = "parallel"))]
@@ -175,7 +175,7 @@ pub(crate) fn run_trajectories(
             Ok((
                 result,
                 leaked,
-                crate::sim::backend_metadata(backend.as_ref()),
+                crate::backend::backend_metadata(backend.as_ref()),
             ))
         })
     };
@@ -197,16 +197,16 @@ pub(crate) fn run_trajectory_expectations(
     circuit: &Circuit,
     noise: &NoiseModel,
     initial_state: Option<&[Complex64]>,
-    observables: &[Vec<crate::sim::unified_pauli::PauliTerm>],
+    observables: &[Vec<crate::engines::unified_pauli::PauliTerm>],
     trajectories: usize,
     seed: u64,
     force_serial: bool,
-    route: crate::sim::ResolvedBackend,
-) -> Result<crate::sim::ExpectationResult> {
+    route: crate::metadata::ResolvedBackend,
+) -> Result<crate::metadata::ExpectationResult> {
     let (prepared, memory) = PreparedNoise::with_memory(noise);
     let eval_on =
-        |backend: &mut dyn Backend, i: usize| -> Result<(Vec<f64>, crate::sim::RunMetadata)> {
-            let shot_seed = crate::sim::mix_seed(seed, i);
+        |backend: &mut dyn Backend, i: usize| -> Result<(Vec<f64>, crate::metadata::RunMetadata)> {
+            let shot_seed = crate::rng::mix_seed(seed, i);
             let mut rng = noise_rng(shot_seed);
             match initial_state {
                 Some(amps) => {
@@ -228,19 +228,19 @@ pub(crate) fn run_trajectory_expectations(
             } else {
                 backend.pauli_expectations(observables)?
             };
-            let meta = crate::sim::backend_metadata(backend);
+            let meta = crate::backend::backend_metadata(backend);
             Ok((values, meta))
         };
-    let run_serial_trajectories = || -> Result<Vec<(Vec<f64>, crate::sim::RunMetadata)>> {
+    let run_serial_trajectories = || -> Result<Vec<(Vec<f64>, crate::metadata::RunMetadata)>> {
         if !circuit.has_resets() {
-            let mut held = backend_factory(crate::sim::mix_seed(seed, 0));
+            let mut held = backend_factory(crate::rng::mix_seed(seed, 0));
             return (0..trajectories)
                 .map(|i| eval_on(held.as_mut(), i))
                 .collect();
         }
         (0..trajectories)
             .map(|i| {
-                let mut backend = backend_factory(crate::sim::mix_seed(seed, i));
+                let mut backend = backend_factory(crate::rng::mix_seed(seed, i));
                 eval_on(backend.as_mut(), i)
             })
             .collect()
@@ -250,13 +250,13 @@ pub(crate) fn run_trajectory_expectations(
     let _ = force_serial;
 
     #[cfg(feature = "parallel")]
-    let runs: Vec<(Vec<f64>, crate::sim::RunMetadata)> =
+    let runs: Vec<(Vec<f64>, crate::metadata::RunMetadata)> =
         if !force_serial && trajectories >= 4 && trajectories_split(route, circuit.num_qubits) {
             (0..trajectories)
                 .into_par_iter()
                 .map(|i| {
                     crate::backend::with_serial_kernels(|| {
-                        let mut backend = backend_factory(crate::sim::mix_seed(seed, i));
+                        let mut backend = backend_factory(crate::rng::mix_seed(seed, i));
                         eval_on(backend.as_mut(), i)
                     })
                 })
@@ -269,18 +269,18 @@ pub(crate) fn run_trajectory_expectations(
             )?
         };
     #[cfg(not(feature = "parallel"))]
-    let runs: Vec<(Vec<f64>, crate::sim::RunMetadata)> = run_serial_trajectories()?;
+    let runs: Vec<(Vec<f64>, crate::metadata::RunMetadata)> = run_serial_trajectories()?;
 
-    let mut stats = vec![crate::sim::unified_pauli::Welford::default(); observables.len()];
-    let mut placement = crate::sim::Placement::Host;
-    let mut bond: Option<crate::sim::BondReport> = None;
+    let mut stats = vec![crate::engines::unified_pauli::Welford::default(); observables.len()];
+    let mut placement = crate::metadata::Placement::Host;
+    let mut bond: Option<crate::metadata::BondReport> = None;
     for (vals, meta) in runs {
-        if meta.placement == crate::sim::Placement::Device {
-            placement = crate::sim::Placement::Device;
+        if meta.placement == crate::metadata::Placement::Device {
+            placement = crate::metadata::Placement::Device;
         }
         if let Some(b) = meta.bond {
             bond = Some(match bond {
-                Some(prev) => crate::sim::BondReport {
+                Some(prev) => crate::metadata::BondReport {
                     peak: prev.peak.max(b.peak),
                     cap: prev.cap.min(b.cap),
                 },
@@ -294,12 +294,12 @@ pub(crate) fn run_trajectory_expectations(
 
     let values: Vec<f64> = stats.iter().map(|s| s.mean()).collect();
     let std_errors: Vec<f64> = stats.iter().map(|s| s.std_error()).collect();
-    let mut metadata = crate::sim::RunMetadata::approximate(route)
+    let mut metadata = crate::metadata::RunMetadata::approximate(route)
         .with_shots(trajectories)
-        .with_reason(crate::sim::RouteRule::PerShot);
+        .with_reason(crate::metadata::RouteRule::PerShot);
     metadata.placement = placement;
     metadata.bond = bond;
-    Ok(crate::sim::ExpectationResult {
+    Ok(crate::metadata::ExpectationResult {
         values,
         std_errors: Some(std_errors),
         metadata,
@@ -318,14 +318,14 @@ pub(crate) fn run_trajectories_held<B: Backend>(
     noise: &NoiseModel,
     num_shots: usize,
     seed: u64,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
 ) -> Result<ShotsResult> {
     let (prepared, memory) = PreparedNoise::with_memory(noise);
     let readout = ShotReadout::new(circuit, &noise.readout);
     run_serial(circuit, memory, num_shots, seed, route, |shot_seed, rng| {
         reseed(backend, shot_seed);
         let (result, leaked) = run_shot(backend, circuit, &prepared, &readout, memory, rng)?;
-        Ok((result, leaked, crate::sim::backend_metadata(backend)))
+        Ok((result, leaked, crate::backend::backend_metadata(backend)))
     })
 }
 
@@ -340,7 +340,7 @@ pub(crate) fn run_shots_noisy_brute_with(
 ) -> Result<ShotsResult> {
     let readout = ShotReadout::new(circuit, &noise.readout);
     let prepared = PreparedNoise::new(noise);
-    let route = crate::sim::ResolvedBackend::Stabilizer;
+    let route = crate::metadata::ResolvedBackend::Stabilizer;
     run_serial(circuit, None, num_shots, seed, route, |shot_seed, rng| {
         let mut backend = backend_factory(shot_seed);
         backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
@@ -357,7 +357,7 @@ pub(crate) fn run_shots_noisy_brute_with(
         Ok((
             results,
             Vec::new(),
-            crate::sim::backend_metadata(backend.as_ref()),
+            crate::backend::backend_metadata(backend.as_ref()),
         ))
     })
 }
@@ -369,18 +369,18 @@ fn run_serial(
     memory: Option<MemorySpec>,
     num_shots: usize,
     seed: u64,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
     mut shot: impl FnMut(
         u64,
         &mut ChaCha8Rng,
-    ) -> Result<(Vec<bool>, Vec<bool>, crate::sim::RunMetadata)>,
+    ) -> Result<(Vec<bool>, Vec<bool>, crate::metadata::RunMetadata)>,
 ) -> Result<ShotsResult> {
     collect_trajectory_shots(
         circuit.num_classical_bits,
         memory,
         route,
         (0..num_shots).map(|i| {
-            let shot_seed = crate::sim::mix_seed(seed, i);
+            let shot_seed = crate::rng::mix_seed(seed, i);
             let mut rng = noise_rng(shot_seed);
             shot(shot_seed, &mut rng)
         }),
@@ -389,16 +389,16 @@ fn run_serial(
 
 /// Gather each shot's record, leak flags and metadata, in shot order, into a result
 /// over `num_bits` classical bits, returning the first shot error.
-pub(super) fn collect_trajectory_shots(
+pub(crate) fn collect_trajectory_shots(
     num_bits: usize,
     memory: Option<MemorySpec>,
-    route: crate::sim::ResolvedBackend,
-    runs: impl IntoIterator<Item = Result<(Vec<bool>, Vec<bool>, crate::sim::RunMetadata)>>,
+    route: crate::metadata::ResolvedBackend,
+    runs: impl IntoIterator<Item = Result<(Vec<bool>, Vec<bool>, crate::metadata::RunMetadata)>>,
 ) -> Result<ShotsResult> {
     let runs = runs.into_iter();
     let mut shots = Vec::with_capacity(runs.size_hint().0);
     let mut leaked = Vec::with_capacity(runs.size_hint().0);
-    let mut metadata = crate::sim::RunMetadata::exact(route);
+    let mut metadata = crate::metadata::RunMetadata::exact(route);
     for (i, run) in runs.enumerate() {
         let (result, shot_leaked, shot_metadata) = run?;
         metadata.fold(i, shot_metadata);
@@ -428,20 +428,20 @@ fn with_leak_record(
 /// worker took 17% of the unsplit time at 16 qubits, 78% at 18 and 159% at 20.
 /// Bracketed by `noisy_sampling/trajectory_pauli/non_clifford_{16,18,20}q_512`.
 #[cfg(not(miri))]
-pub(super) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
+pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
 #[cfg(miri)]
-pub(super) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
+pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
 
 /// Whether trajectory runs of `width` qubits on `route` split across workers: below
 /// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, on MPS trajectories (whose
 /// small bond states run serial inside each worker), and by
-/// [`crate::sim::state_splits_across_workers`] on every other route.
+/// [`crate::backend::state_splits_across_workers`] on every other route.
 #[cfg(feature = "parallel")]
-fn trajectories_split(route: crate::sim::ResolvedBackend, width: usize) -> bool {
+fn trajectories_split(route: crate::metadata::ResolvedBackend, width: usize) -> bool {
     match route {
-        crate::sim::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
-        crate::sim::ResolvedBackend::Mps => true,
-        _ => crate::sim::state_splits_across_workers(route, width),
+        crate::metadata::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
+        crate::metadata::ResolvedBackend::Mps => true,
+        _ => crate::backend::state_splits_across_workers(route, width),
     }
 }
 
@@ -453,15 +453,15 @@ fn run_trajectories_par(
     (prepared, memory): (&PreparedNoise, Option<MemorySpec>),
     num_shots: usize,
     seed: u64,
-    route: crate::sim::ResolvedBackend,
+    route: crate::metadata::ResolvedBackend,
 ) -> Result<ShotsResult> {
     let readout = ShotReadout::new(circuit, &noise.readout);
-    type ParShot = (Vec<bool>, Vec<bool>, crate::sim::RunMetadata);
+    type ParShot = (Vec<bool>, Vec<bool>, crate::metadata::RunMetadata);
     let results: Result<Vec<ParShot>> = (0..num_shots)
         .into_par_iter()
         .map(|i| {
             crate::backend::with_serial_kernels(|| {
-                let shot_seed = crate::sim::mix_seed(seed, i);
+                let shot_seed = crate::rng::mix_seed(seed, i);
                 let mut rng = noise_rng(shot_seed);
                 let mut backend = backend_factory(shot_seed);
                 let (bits, leaked) = run_shot(
@@ -472,7 +472,11 @@ fn run_trajectories_par(
                     memory,
                     &mut rng,
                 )?;
-                Ok((bits, leaked, crate::sim::backend_metadata(backend.as_ref())))
+                Ok((
+                    bits,
+                    leaked,
+                    crate::backend::backend_metadata(backend.as_ref()),
+                ))
             })
         })
         .collect();

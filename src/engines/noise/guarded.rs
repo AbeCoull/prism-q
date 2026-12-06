@@ -6,13 +6,15 @@ use std::collections::HashMap;
 use rand_chacha::ChaCha8Rng;
 
 use crate::circuit::{Circuit, Instruction};
-use crate::error::Result;
-use crate::sim::ShotsResult;
-use crate::sim::compiled::{
-    DeferredCircuit, Guard, GuardedEvent, GuardedKind, PackedShots, batch_propagate_backward,
-    shot_tail_mask, xor_words,
+use crate::engines::compiled::{
+    DeferredCircuit, Guard, GuardedEvent, GuardedKind, PackedShots, ShotLayout,
+    batch_propagate_backward, shot_tail_mask, xor_words,
 };
-use crate::sim::shots::{packed_shots_to_classical_bits, packed_shots_to_classical_counts};
+use crate::engines::shots::{
+    ShotsResult, packed_shots_to_classical_bits, packed_shots_to_classical_counts,
+};
+use crate::error::Result;
+use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
 
 use super::compiled::{
     apply_readout_meas_major, apply_readout_packed, compile_validated_noisy, for_each_event_shot,
@@ -86,14 +88,14 @@ pub(crate) fn run_shots_noisy_guarded(
     let circuit = &deferred.circuit;
     let (packed, _rank) = sample_guarded_packed(deferred, num_shots, seed)?;
     let shots = match packed.layout() {
-        crate::sim::compiled::ShotLayout::ShotMajor => unpack_and_remap(
+        ShotLayout::ShotMajor => unpack_and_remap(
             packed.raw_data(),
             packed.m_words(),
             num_shots,
             &circuit.classical_bit_order(),
             circuit.num_classical_bits,
         ),
-        crate::sim::compiled::ShotLayout::MeasMajor => packed_shots_to_classical_bits(
+        ShotLayout::MeasMajor => packed_shots_to_classical_bits(
             &packed,
             &circuit.measurement_map(),
             circuit.num_classical_bits,
@@ -101,9 +103,9 @@ pub(crate) fn run_shots_noisy_guarded(
     };
     Ok(
         ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-            crate::sim::RunMetadata::exact(crate::sim::ResolvedBackend::CompiledStabilizer)
-                .with_engine(crate::sim::Engine::NoisyCompiledSampler)
-                .with_reason(crate::sim::RouteRule::CompiledCliffordSampler),
+            RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+                .with_engine(Engine::NoisyCompiledSampler)
+                .with_reason(RouteRule::CompiledCliffordSampler),
         ),
     )
 }

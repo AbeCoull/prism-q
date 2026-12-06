@@ -4,7 +4,7 @@
 3077 src/sim/tests.rs
 3056 src/backend/distributed_statevector/tests.rs
 3009 src/sim/route_ledger_tests.rs
-2556 src/sim/noise/tests.rs
+2556 src/engines/noise/tests.rs
 2534 src/backend/statevector/tests.rs
 2403 src/engines/unified_pauli/tests.rs
 2349 src/engines/compiled/tests.rs

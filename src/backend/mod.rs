@@ -414,6 +414,38 @@ pub(crate) fn fuse_for_backend<'a>(
     )
 }
 
+pub(crate) fn backend_metadata(backend: &dyn Backend) -> crate::metadata::RunMetadata {
+    let mut metadata = crate::metadata::RunMetadata::new(
+        backend.resolved(),
+        backend.exactness(),
+        backend.placement(),
+    );
+    metadata.bond = backend.bond_report();
+    metadata
+}
+
+/// Whether independent runs of a `width`-qubit state on `family` should
+/// split across Rayon workers: only below the width where that family's own
+/// kernels go parallel, since each worker holds a state and a shot task nested
+/// inside kernel joins can pile stolen frames onto one worker stack.
+///
+/// A tableau parallelizes its row loops only from `MIN_QUBITS_FOR_PAR_GATES`
+/// qubits, and a product state parallelizes no gate, measurement or reset. A
+/// density matrix counts at twice its width.
+#[cfg(feature = "parallel")]
+pub(crate) fn state_splits_across_workers(
+    family: crate::metadata::ResolvedBackend,
+    width: usize,
+) -> bool {
+    match family {
+        crate::metadata::ResolvedBackend::Stabilizer
+        | crate::metadata::ResolvedBackend::FactoredStabilizer => width < MIN_QUBITS_FOR_PAR_GATES,
+        crate::metadata::ResolvedBackend::ProductState => true,
+        crate::metadata::ResolvedBackend::DensityMatrix => 2 * width < PARALLEL_THRESHOLD_QUBITS,
+        _ => width < PARALLEL_THRESHOLD_QUBITS,
+    }
+}
+
 /// Whether `phase` equals `1+0i` within [`PHASE_IS_ONE_EPS`].
 #[inline(always)]
 pub(crate) fn is_phase_one(phase: Complex64) -> bool {

@@ -9,21 +9,22 @@ use num_complex::Complex64;
 
 #[cfg(feature = "parallel")]
 use crate::backend::kernel_parallel_qubits;
+use crate::backend::pauli_eval::pauli_sandwiches_from_masks;
 use crate::backend::statevector::StatevectorBackend;
 use crate::backend::{check_state_allocation, reserve_dense_output, statevector_probability_len};
 use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_profile};
 use crate::circuit::parameter::Parameters;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::adjoint_gradient::{build_lambda_and_value, generator_masks};
+use crate::engines::noise::{NoiseChannel, NoiseEvent, NoiseModel, kraus_1q};
+use crate::engines::unified_pauli::PauliTerm;
 use crate::error::{PrismError, ResourceKind, Result};
 use crate::gates::Gate;
 use crate::limits::{LimitKnob, ResolvedLimits, resource_limit_error};
-use crate::sim::gradient::{build_lambda_and_value, generator_masks};
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, kraus_1q};
-use crate::sim::observable::{
-    PauliObservable, pauli_masks, pauli_sandwiches_from_masks, validate_observable,
-    validate_observables, validate_weighted_observable,
+use crate::observable::{
+    PauliObservable, pauli_masks, validate_observable, validate_observables,
+    validate_weighted_observable,
 };
-use crate::sim::unified_pauli::PauliTerm;
 
 mod linalg;
 #[cfg(test)]

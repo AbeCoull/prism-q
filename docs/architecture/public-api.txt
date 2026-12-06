@@ -1621,10 +1621,10 @@ impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
-pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
@@ -1787,10 +1787,10 @@ impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
-pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
@@ -2682,33 +2682,33 @@ pub prism_q::sim::braket::ResultValue::StateVector(alloc::vec::Vec<num_complex::
 pub prism_q::sim::braket::ResultValue::Variance(alloc::vec::Vec<f64>)
 pub mod prism_q::sim::calibration
 pub mod prism_q::sim::calibration::presets
-pub fn prism_q::sim::calibration::presets::neutral_atom(usize) -> prism_q::sim::calibration::DeviceCalibration
-pub fn prism_q::sim::calibration::presets::superconducting_transmon(usize) -> prism_q::sim::calibration::DeviceCalibration
-pub fn prism_q::sim::calibration::presets::trapped_ion(usize) -> prism_q::sim::calibration::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::neutral_atom(usize) -> prism_q::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::superconducting_transmon(usize) -> prism_q::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::trapped_ion(usize) -> prism_q::DeviceCalibration
 pub struct prism_q::sim::calibration::DeviceCalibration
-impl prism_q::sim::calibration::DeviceCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate1q(&self) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate2q(&self) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate_times(&self) -> prism_q::sim::calibration::GateTimes
-pub fn prism_q::sim::calibration::DeviceCalibration::new(alloc::vec::Vec<prism_q::sim::calibration::QubitCalibration>, prism_q::sim::calibration::GateCalibration, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
-pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
-pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
+impl prism_q::DeviceCalibration
+pub fn prism_q::DeviceCalibration::gate1q(&self) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate2q(&self) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate_times(&self) -> prism_q::GateTimes
+pub fn prism_q::DeviceCalibration::new(alloc::vec::Vec<prism_q::QubitCalibration>, prism_q::GateCalibration, prism_q::GateCalibration) -> prism_q::error::Result<Self>
+pub fn prism_q::DeviceCalibration::num_qubits(&self) -> usize
+pub fn prism_q::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
+pub fn prism_q::DeviceCalibration::qubit(&self, usize) -> &prism_q::QubitCalibration
+pub fn prism_q::DeviceCalibration::qubits(&self) -> &[prism_q::QubitCalibration]
+pub fn prism_q::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::DeviceCalibration::with_pair(self, usize, usize, prism_q::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::sim::calibration::GateCalibration
 pub prism_q::sim::calibration::GateCalibration::error: f64
 pub prism_q::sim::calibration::GateCalibration::time: f64
 pub struct prism_q::sim::calibration::GateTimes
-impl prism_q::sim::calibration::GateTimes
-pub fn prism_q::sim::calibration::GateTimes::new(f64, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_measure(self, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_pair(self, usize, usize, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_reset(self, f64) -> Self
+impl prism_q::GateTimes
+pub fn prism_q::GateTimes::new(f64, f64) -> Self
+pub fn prism_q::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
+pub fn prism_q::GateTimes::with_measure(self, f64) -> Self
+pub fn prism_q::GateTimes::with_pair(self, usize, usize, f64) -> Self
+pub fn prism_q::GateTimes::with_reset(self, f64) -> Self
 pub struct prism_q::sim::calibration::QubitCalibration
 pub prism_q::sim::calibration::QubitCalibration::p01: f64
 pub prism_q::sim::calibration::QubitCalibration::p10: f64
@@ -2931,8 +2931,8 @@ pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
 pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
 impl core::default::Default for prism_q::PauliDagOptions
 pub fn prism_q::PauliDagOptions::default() -> Self
-pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub mod prism_q::sim::homological
 pub struct prism_q::sim::homological::ErrorChainComplex
@@ -2974,7 +2974,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 #[non_exhaustive] pub enum prism_q::sim::noise::NoiseChannel
@@ -3045,7 +3045,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::sim::noise::NoiseEvent
@@ -3124,14 +3124,14 @@ pub fn prism_q::sim::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q:
 pub mod prism_q::sim::spectral_dm
 pub struct prism_q::sim::spectral_dm::SpectralDmGradient
 pub prism_q::sim::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
-pub prism_q::sim::spectral_dm::SpectralDmGradient::report: prism_q::sim::spectral_dm::SpectralDmReport
+pub prism_q::sim::spectral_dm::SpectralDmGradient::report: prism_q::SpectralDmReport
 pub prism_q::sim::spectral_dm::SpectralDmGradient::value: f64
 pub struct prism_q::sim::spectral_dm::SpectralDmOptions
 pub prism_q::sim::spectral_dm::SpectralDmOptions::eigen_cutoff: f64
 pub prism_q::sim::spectral_dm::SpectralDmOptions::fuse_unitary_runs: bool
 pub prism_q::sim::spectral_dm::SpectralDmOptions::max_rank: usize
-impl core::default::Default for prism_q::sim::spectral_dm::SpectralDmOptions
-pub fn prism_q::sim::spectral_dm::SpectralDmOptions::default() -> Self
+impl core::default::Default for prism_q::SpectralDmOptions
+pub fn prism_q::SpectralDmOptions::default() -> Self
 pub struct prism_q::sim::spectral_dm::SpectralDmReport
 pub prism_q::sim::spectral_dm::SpectralDmReport::compression_steps: usize
 pub prism_q::sim::spectral_dm::SpectralDmReport::discarded_trace: f64
@@ -3140,27 +3140,27 @@ pub prism_q::sim::spectral_dm::SpectralDmReport::purity: f64
 pub prism_q::sim::spectral_dm::SpectralDmReport::rank: usize
 pub prism_q::sim::spectral_dm::SpectralDmReport::trace: f64
 pub struct prism_q::sim::spectral_dm::SpectralDmState
-impl prism_q::sim::spectral_dm::SpectralDmState
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
-pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
-pub fn prism_q::sim::spectral_dm::SpectralDmState::report(&self) -> prism_q::sim::spectral_dm::SpectralDmReport
-pub fn prism_q::sim::spectral_dm::SpectralDmState::trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
+impl prism_q::SpectralDmState
+pub fn prism_q::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
+pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
+pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::SpectralDmState::purity(&self) -> f64
+pub fn prism_q::SpectralDmState::rank(&self) -> usize
+pub fn prism_q::SpectralDmState::report(&self) -> prism_q::SpectralDmReport
+pub fn prism_q::SpectralDmState::trace(&self) -> f64
+pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub mod prism_q::sim::stabilizer_rank
 pub struct prism_q::sim::stabilizer_rank::StabRankResult
 pub prism_q::sim::stabilizer_rank::StabRankResult::discarded_weight: f64
@@ -3627,8 +3627,8 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::c
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[prism_q::circuit::braket::ResultSpec], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
@@ -4546,19 +4546,19 @@ pub prism_q::DetectorSampleBatch::detectors: prism_q::PackedShots
 pub prism_q::DetectorSampleBatch::measurements: prism_q::PackedShots
 pub prism_q::DetectorSampleBatch::observables: prism_q::PackedShots
 pub struct prism_q::DeviceCalibration
-impl prism_q::sim::calibration::DeviceCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate1q(&self) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate2q(&self) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::sim::calibration::GateCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::gate_times(&self) -> prism_q::sim::calibration::GateTimes
-pub fn prism_q::sim::calibration::DeviceCalibration::new(alloc::vec::Vec<prism_q::sim::calibration::QubitCalibration>, prism_q::sim::calibration::GateCalibration, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
-pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
-pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
-pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
+impl prism_q::DeviceCalibration
+pub fn prism_q::DeviceCalibration::gate1q(&self) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate2q(&self) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::GateCalibration
+pub fn prism_q::DeviceCalibration::gate_times(&self) -> prism_q::GateTimes
+pub fn prism_q::DeviceCalibration::new(alloc::vec::Vec<prism_q::QubitCalibration>, prism_q::GateCalibration, prism_q::GateCalibration) -> prism_q::error::Result<Self>
+pub fn prism_q::DeviceCalibration::num_qubits(&self) -> usize
+pub fn prism_q::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
+pub fn prism_q::DeviceCalibration::qubit(&self, usize) -> &prism_q::QubitCalibration
+pub fn prism_q::DeviceCalibration::qubits(&self) -> &[prism_q::QubitCalibration]
+pub fn prism_q::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::DeviceCalibration::with_pair(self, usize, usize, prism_q::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::DevicePackedShots
 impl prism_q::DevicePackedShots
 pub fn prism_q::DevicePackedShots::counts(&self) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
@@ -4790,12 +4790,12 @@ pub fn prism_q::sim::noise::builder::GateFilter::named(self, impl core::convert:
 pub fn prism_q::sim::noise::builder::GateFilter::on_qubits(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub fn prism_q::sim::noise::builder::GateFilter::on_targets(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub struct prism_q::GateTimes
-impl prism_q::sim::calibration::GateTimes
-pub fn prism_q::sim::calibration::GateTimes::new(f64, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_measure(self, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_pair(self, usize, usize, f64) -> Self
-pub fn prism_q::sim::calibration::GateTimes::with_reset(self, f64) -> Self
+impl prism_q::GateTimes
+pub fn prism_q::GateTimes::new(f64, f64) -> Self
+pub fn prism_q::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
+pub fn prism_q::GateTimes::with_measure(self, f64) -> Self
+pub fn prism_q::GateTimes::with_pair(self, usize, usize, f64) -> Self
+pub fn prism_q::GateTimes::with_reset(self, f64) -> Self
 pub struct prism_q::HeraldedDem
 impl prism_q::HeraldedDem
 pub fn prism_q::HeraldedDem::background_probabilities(&self) -> &[f64]
@@ -5041,7 +5041,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::NoiseEvent
@@ -5263,10 +5263,10 @@ impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
-pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::gradient::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
@@ -5596,8 +5596,8 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::c
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[prism_q::circuit::braket::ResultSpec], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::sim::gradient::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
@@ -5681,14 +5681,14 @@ pub prism_q::SpdResult::t_count: usize
 pub prism_q::SpdResult::total_discarded: f64
 pub struct prism_q::SpectralDmGradient
 pub prism_q::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
-pub prism_q::SpectralDmGradient::report: prism_q::sim::spectral_dm::SpectralDmReport
+pub prism_q::SpectralDmGradient::report: prism_q::SpectralDmReport
 pub prism_q::SpectralDmGradient::value: f64
 pub struct prism_q::SpectralDmOptions
 pub prism_q::SpectralDmOptions::eigen_cutoff: f64
 pub prism_q::SpectralDmOptions::fuse_unitary_runs: bool
 pub prism_q::SpectralDmOptions::max_rank: usize
-impl core::default::Default for prism_q::sim::spectral_dm::SpectralDmOptions
-pub fn prism_q::sim::spectral_dm::SpectralDmOptions::default() -> Self
+impl core::default::Default for prism_q::SpectralDmOptions
+pub fn prism_q::SpectralDmOptions::default() -> Self
 pub struct prism_q::SpectralDmReport
 pub prism_q::SpectralDmReport::compression_steps: usize
 pub prism_q::SpectralDmReport::discarded_trace: f64
@@ -5697,26 +5697,26 @@ pub prism_q::SpectralDmReport::purity: f64
 pub prism_q::SpectralDmReport::rank: usize
 pub prism_q::SpectralDmReport::trace: f64
 pub struct prism_q::SpectralDmState
-impl prism_q::sim::spectral_dm::SpectralDmState
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::new(usize, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
-pub fn prism_q::sim::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::sim::spectral_dm::SpectralDmState::purity(&self) -> f64
-pub fn prism_q::sim::spectral_dm::SpectralDmState::rank(&self) -> usize
-pub fn prism_q::sim::spectral_dm::SpectralDmState::report(&self) -> prism_q::sim::spectral_dm::SpectralDmReport
-pub fn prism_q::sim::spectral_dm::SpectralDmState::trace(&self) -> f64
+impl prism_q::SpectralDmState
+pub fn prism_q::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
+pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
+pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::SpectralDmState::purity(&self) -> f64
+pub fn prism_q::SpectralDmState::rank(&self) -> usize
+pub fn prism_q::SpectralDmState::report(&self) -> prism_q::SpectralDmReport
+pub fn prism_q::SpectralDmState::trace(&self) -> f64
 pub struct prism_q::SplittingEstimate
 pub prism_q::SplittingEstimate::levels: alloc::vec::Vec<prism_q::SplittingLevel>
 pub prism_q::SplittingEstimate::log10_error_rate: f64
@@ -6175,7 +6175,7 @@ pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliT
 pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::sim::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::sim::spectral_dm::SpectralDmGradient>
+pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
 pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>

@@ -17,7 +17,7 @@ mod ozaki;
 mod sample;
 mod tiles;
 
-use crate::backend::statevector::kernels as cpu_k;
+use crate::gates::batch_tables as bt;
 
 pub(crate) use batch::{
     launch_apply_batch_phase, launch_apply_batch_rzz, launch_apply_diagonal_batch,
@@ -137,13 +137,12 @@ unsafe impl cudarc::driver::DeviceRepr for KrausSetArg {}
 
 /// Packed `meta` argument of the three LUT kernels: the per-group index lists, then
 /// one length and one table offset per group.
-const BATCH_PHASE_META_LEN: usize = cpu_k::MAX_BATCH_PHASE_GROUPS * cpu_k::BATCH_PHASE_GROUP_SIZE
-    + 2 * cpu_k::MAX_BATCH_PHASE_GROUPS;
+const BATCH_PHASE_META_LEN: usize =
+    bt::MAX_BATCH_PHASE_GROUPS * bt::BATCH_PHASE_GROUP_SIZE + 2 * bt::MAX_BATCH_PHASE_GROUPS;
 const BATCH_RZZ_META_LEN: usize =
-    2 * cpu_k::MAX_BATCH_RZZ_GROUPS * cpu_k::BATCH_RZZ_GROUP_SIZE + 2 * cpu_k::MAX_BATCH_RZZ_GROUPS;
-const DIAG_BATCH_META_LEN: usize = cpu_k::MAX_DIAG_BATCH_GROUPS
-    * cpu_k::DIAG_BATCH_MAX_QUBITS_PER_GROUP
-    + 2 * cpu_k::MAX_DIAG_BATCH_GROUPS;
+    2 * bt::MAX_BATCH_RZZ_GROUPS * bt::BATCH_RZZ_GROUP_SIZE + 2 * bt::MAX_BATCH_RZZ_GROUPS;
+const DIAG_BATCH_META_LEN: usize =
+    bt::MAX_DIAG_BATCH_GROUPS * bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP + 2 * bt::MAX_DIAG_BATCH_GROUPS;
 
 /// The sorted MCU qubit list as a kernel parameter.
 fn qubit_list(sorted: &[u32]) -> QubitListArg {
@@ -157,8 +156,8 @@ fn qubit_list(sorted: &[u32]) -> QubitListArg {
 }
 
 /// CUDA C source template. [`kernel_source`] fills its `{{NAME}}` placeholders so the
-/// kernel's compile-time constants track the CPU constants in
-/// [`crate::backend::statevector::kernels`].
+/// kernel's compile-time constants track the shared constants in
+/// [`crate::gates::batch_tables`].
 const KERNEL_SOURCE_TEMPLATE: &str = include_str!("../dense.cu");
 
 /// Substitute the host constants into [`KERNEL_SOURCE_TEMPLATE`]. A new placeholder in
@@ -172,43 +171,19 @@ pub(crate) fn kernel_source() -> String {
             "{{PAULI_AMPS_PER_THREAD}}",
             &PAULI_AMPS_PER_THREAD.to_string(),
         )
-        .replace(
-            "{{BP_TABLE_SIZE}}",
-            &cpu_k::BATCH_PHASE_TABLE_SIZE.to_string(),
-        )
-        .replace(
-            "{{BP_GROUP_SIZE}}",
-            &cpu_k::BATCH_PHASE_GROUP_SIZE.to_string(),
-        )
-        .replace(
-            "{{BR_TABLE_SIZE}}",
-            &cpu_k::BATCH_RZZ_TABLE_SIZE.to_string(),
-        )
-        .replace(
-            "{{BR_GROUP_SIZE}}",
-            &cpu_k::BATCH_RZZ_GROUP_SIZE.to_string(),
-        )
-        .replace(
-            "{{DB_TABLE_SIZE}}",
-            &cpu_k::DIAG_BATCH_TABLE_SIZE.to_string(),
-        )
+        .replace("{{BP_TABLE_SIZE}}", &bt::BATCH_PHASE_TABLE_SIZE.to_string())
+        .replace("{{BP_GROUP_SIZE}}", &bt::BATCH_PHASE_GROUP_SIZE.to_string())
+        .replace("{{BR_TABLE_SIZE}}", &bt::BATCH_RZZ_TABLE_SIZE.to_string())
+        .replace("{{BR_GROUP_SIZE}}", &bt::BATCH_RZZ_GROUP_SIZE.to_string())
+        .replace("{{DB_TABLE_SIZE}}", &bt::DIAG_BATCH_TABLE_SIZE.to_string())
         .replace(
             "{{DB_MAX_QUBITS}}",
-            &cpu_k::DIAG_BATCH_MAX_QUBITS_PER_GROUP.to_string(),
+            &bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP.to_string(),
         )
-        .replace(
-            "{{BP_MAX_GROUPS}}",
-            &cpu_k::MAX_BATCH_PHASE_GROUPS.to_string(),
-        )
+        .replace("{{BP_MAX_GROUPS}}", &bt::MAX_BATCH_PHASE_GROUPS.to_string())
         .replace("{{PARAM_QUBITS}}", &MAX_PARAM_QUBITS.to_string())
-        .replace(
-            "{{BR_MAX_GROUPS}}",
-            &cpu_k::MAX_BATCH_RZZ_GROUPS.to_string(),
-        )
-        .replace(
-            "{{DB_MAX_GROUPS}}",
-            &cpu_k::MAX_DIAG_BATCH_GROUPS.to_string(),
-        )
+        .replace("{{BR_MAX_GROUPS}}", &bt::MAX_BATCH_RZZ_GROUPS.to_string())
+        .replace("{{DB_MAX_GROUPS}}", &bt::MAX_DIAG_BATCH_GROUPS.to_string())
         .replace("{{QFT_TILE_Q}}", &QFT_TILE_Q.to_string())
         .replace("{{MIX_TILE_Q}}", &MIXED_TILE_Q.to_string())
         .replace("{{MIX_BLOCK_LOG}}", &MIXED_BLOCK_LOG.to_string())

@@ -213,7 +213,7 @@ rewrite.
 ### Auto dispatch policy
 
 Routing constants are static values in `src/sim/dispatch.rs`, except the dense memory
-caps, which `src/backend/memory.rs` derives from detected physical memory.
+caps, which `src/limits/memory.rs` derives from detected physical memory.
 
 Capability limits are detected: a wrong one means a failed allocation or a swapping
 host, and physical memory is cheap to read and hard to misread. `PRISM_MAX_SV_QUBITS`

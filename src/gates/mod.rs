@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::fmt;
 
+pub(crate) mod batch_tables;
 mod data;
 mod matrix;
 mod tile;

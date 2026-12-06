@@ -1,4 +1,5 @@
 use super::*;
+use crate::gates::BatchPhaseData;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 

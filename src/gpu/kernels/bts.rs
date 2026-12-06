@@ -11,9 +11,8 @@ use cudarc::driver::{CudaFunction, CudaStream, LaunchConfig, PushKernelArg};
 
 use crate::error::Result;
 use crate::gpu::{GpuBuffer, GpuDevice};
-use crate::sim::compiled::parity::SparseParity;
-use crate::sim::compiled::rng::Xoshiro256PlusPlus;
-use crate::sim::compiled::shot_tail_mask;
+use crate::parity::{SparseParity, shot_tail_mask};
+use crate::rng::Xoshiro256PlusPlus;
 
 use super::super::GpuContext;
 use super::{
@@ -1208,7 +1207,7 @@ mod tests {
         launch_bts_transpose_meas_to_shot,
     };
     use crate::gpu::GpuBuffer;
-    use crate::sim::compiled::shot_tail_mask;
+    use crate::parity::shot_tail_mask;
     use crate::test_support::gpu_context_or_skip as try_gpu_ctx;
 
     fn splitmix64_step(mut x: u64) -> u64 {

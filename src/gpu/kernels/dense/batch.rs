@@ -3,8 +3,8 @@
 use cudarc::driver::PushKernelArg;
 use num_complex::Complex64;
 
-use crate::backend::statevector::kernels as cpu_k;
 use crate::error::{PrismError, Result};
+use crate::gates::batch_tables as bt;
 use crate::gpu::{GpuContext, GpuState};
 
 use super::super::{check_qubit, grid_for, launch_counted, linear_cfg, stage_blob, stream_and_fn};
@@ -80,23 +80,23 @@ pub(crate) fn launch_apply_batch_phase(
     }
 
     let one = Complex64::new(1.0, 0.0);
-    let mut groups = [cpu_k::BatchPhaseGroup {
-        table: [one; cpu_k::BATCH_PHASE_TABLE_SIZE],
-        shifts: [0; cpu_k::BATCH_PHASE_GROUP_SIZE],
+    let mut groups = [bt::BatchPhaseGroup {
+        table: [one; bt::BATCH_PHASE_TABLE_SIZE],
+        shifts: [0; bt::BATCH_PHASE_GROUP_SIZE],
         len: 0,
         pext_mask: 0,
-    }; cpu_k::MAX_BATCH_PHASE_GROUPS];
-    let num_groups = cpu_k::build_batch_phase_tables(phases, &mut groups);
+    }; bt::MAX_BATCH_PHASE_GROUPS];
+    let num_groups = bt::build_batch_phase_tables(phases, &mut groups);
 
     // Each group ships only the `1 << len` table entries it indexes, at the offset the
     // packed metadata names.
     let mut meta = [0i32; BATCH_PHASE_META_LEN];
-    let lens_at = cpu_k::MAX_BATCH_PHASE_GROUPS * cpu_k::BATCH_PHASE_GROUP_SIZE;
-    let offsets_at = lens_at + cpu_k::MAX_BATCH_PHASE_GROUPS;
+    let lens_at = bt::MAX_BATCH_PHASE_GROUPS * bt::BATCH_PHASE_GROUP_SIZE;
+    let offsets_at = lens_at + bt::MAX_BATCH_PHASE_GROUPS;
     let mut total = 0usize;
     for (g, group) in groups.iter().take(num_groups).enumerate() {
         for (j, &s) in group.shifts.iter().enumerate() {
-            meta[g * cpu_k::BATCH_PHASE_GROUP_SIZE + j] = s as i32;
+            meta[g * bt::BATCH_PHASE_GROUP_SIZE + j] = s as i32;
         }
         meta[lens_at + g] = group.len as i32;
         meta[offsets_at + g] = total as i32;
@@ -162,23 +162,23 @@ pub(crate) fn launch_apply_batch_rzz(
     }
 
     let one = Complex64::new(1.0, 0.0);
-    let mut groups = [cpu_k::BatchRzzGroup {
-        table: [one; cpu_k::BATCH_RZZ_TABLE_SIZE],
-        q0s: [0; cpu_k::BATCH_RZZ_GROUP_SIZE],
-        q1s: [0; cpu_k::BATCH_RZZ_GROUP_SIZE],
+    let mut groups = [bt::BatchRzzGroup {
+        table: [one; bt::BATCH_RZZ_TABLE_SIZE],
+        q0s: [0; bt::BATCH_RZZ_GROUP_SIZE],
+        q1s: [0; bt::BATCH_RZZ_GROUP_SIZE],
         len: 0,
-    }; cpu_k::MAX_BATCH_RZZ_GROUPS];
-    let num_groups = cpu_k::build_batch_rzz_tables(edges, &mut groups);
+    }; bt::MAX_BATCH_RZZ_GROUPS];
+    let num_groups = bt::build_batch_rzz_tables(edges, &mut groups);
 
     let mut meta = [0i32; BATCH_RZZ_META_LEN];
-    let q1s_at = cpu_k::MAX_BATCH_RZZ_GROUPS * cpu_k::BATCH_RZZ_GROUP_SIZE;
+    let q1s_at = bt::MAX_BATCH_RZZ_GROUPS * bt::BATCH_RZZ_GROUP_SIZE;
     let lens_at = 2 * q1s_at;
-    let offsets_at = lens_at + cpu_k::MAX_BATCH_RZZ_GROUPS;
+    let offsets_at = lens_at + bt::MAX_BATCH_RZZ_GROUPS;
     let mut total = 0usize;
     for (g, group) in groups.iter().take(num_groups).enumerate() {
-        for k in 0..cpu_k::BATCH_RZZ_GROUP_SIZE {
-            meta[g * cpu_k::BATCH_RZZ_GROUP_SIZE + k] = group.q0s[k] as i32;
-            meta[q1s_at + g * cpu_k::BATCH_RZZ_GROUP_SIZE + k] = group.q1s[k] as i32;
+        for k in 0..bt::BATCH_RZZ_GROUP_SIZE {
+            meta[g * bt::BATCH_RZZ_GROUP_SIZE + k] = group.q0s[k] as i32;
+            meta[q1s_at + g * bt::BATCH_RZZ_GROUP_SIZE + k] = group.q1s[k] as i32;
         }
         meta[lens_at + g] = group.len as i32;
         meta[offsets_at + g] = total as i32;
@@ -236,7 +236,7 @@ pub(crate) fn launch_apply_diagonal_batch(
         return Ok(());
     }
 
-    let Some(built) = cpu_k::build_diagonal_batch_tables(entries) else {
+    let Some(built) = bt::build_diagonal_batch_tables(entries) else {
         for entry in entries {
             match *entry {
                 DiagEntry::Phase1q { qubit, d0, d1 } => {
@@ -260,12 +260,12 @@ pub(crate) fn launch_apply_diagonal_batch(
     // unique_qubits holds the groups concatenated in order, and a group can be shorter than
     // the stride the kernel indexes by, so the shift block is filled group by group.
     let mut meta = [0i32; DIAG_BATCH_META_LEN];
-    let lens_at = cpu_k::MAX_DIAG_BATCH_GROUPS * cpu_k::DIAG_BATCH_MAX_QUBITS_PER_GROUP;
-    let offsets_at = lens_at + cpu_k::MAX_DIAG_BATCH_GROUPS;
+    let lens_at = bt::MAX_DIAG_BATCH_GROUPS * bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP;
+    let offsets_at = lens_at + bt::MAX_DIAG_BATCH_GROUPS;
     let mut flat = 0;
     let mut total = 0usize;
     for (g, &size) in built.group_sizes.iter().enumerate().take(num_groups) {
-        let base = g * cpu_k::DIAG_BATCH_MAX_QUBITS_PER_GROUP;
+        let base = g * bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP;
         for (j, &q) in built.unique_qubits[flat..flat + size].iter().enumerate() {
             meta[base + j] = q as i32;
         }

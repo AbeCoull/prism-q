@@ -445,7 +445,7 @@ fn settle_measured_qubits<'a>(
 /// Pauli-mask reduction as [`run_expectation_values`](crate::sim::run_expectation_values).
 pub fn density_matrix_expectation_values(
     circuit: &Circuit,
-    observables: &[Vec<crate::PauliTerm>],
+    observables: &[Vec<crate::pauli::PauliTerm>],
     noise: Option<&NoiseModel>,
     seed: u64,
 ) -> Result<Vec<f64>> {
@@ -466,7 +466,7 @@ pub fn density_matrix_expectation_values(
 pub(crate) fn dm_expectation_values(
     kind: &BackendKind,
     circuit: &Circuit,
-    observables: &[Vec<crate::PauliTerm>],
+    observables: &[Vec<crate::pauli::PauliTerm>],
     noise: Option<&NoiseModel>,
     initial_state: Option<crate::sim::StartState<'_>>,
     seed: u64,

@@ -164,7 +164,7 @@ enum Guard {
 /// The fused block structure of a template, with a recipe per angle-derived
 /// payload.
 #[derive(Clone, Debug)]
-pub(super) struct FusionPlan {
+pub(crate) struct FusionPlan {
     steps: Vec<Step>,
     sites: Vec<Site>,
     guard_steps: Vec<Step>,
@@ -737,7 +737,7 @@ impl FusionPlan {
     /// to the identity or a named gate, retries once at a deterministic generic
     /// binding so later generic bindings can still replay. A `None` plan means
     /// a binding has to run fusion itself.
-    pub(super) fn capture_with_params(
+    pub(crate) fn capture_with_params(
         template: &Circuit,
         params: &Parameters,
         state_qubits: usize,
@@ -759,7 +759,7 @@ impl FusionPlan {
         (fused, None)
     }
 
-    pub(super) fn capture_once(
+    pub(crate) fn capture_once(
         template: &Circuit,
         params: &Parameters,
         state_qubits: usize,
@@ -799,7 +799,7 @@ impl FusionPlan {
     }
 
     #[cfg(test)]
-    pub(super) fn capture(
+    pub(crate) fn capture(
         template: &Circuit,
         state_qubits: usize,
         profile: super::fusion::FusionProfile,
@@ -815,7 +815,7 @@ impl FusionPlan {
     /// changing whether it is diagonal. Fusion would have emitted a different
     /// stream in each case, so the caller re-runs it.
     #[must_use]
-    pub(super) fn replay(&self, bound: &Circuit, skeleton: &mut Circuit) -> bool {
+    pub(crate) fn replay(&self, bound: &Circuit, skeleton: &mut Circuit) -> bool {
         if self.shared_2x2_count == 0 && self.shared_4x4_count == 0 {
             return self.replay_with_cache(bound, skeleton, None, None);
         }

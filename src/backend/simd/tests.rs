@@ -1125,7 +1125,7 @@ fn target_feature_kernel_count_is_pinned() {
         ("src/sim/compiled/accumulator.rs", 2),
         ("src/sim/compiled/bts.rs", 4),
         ("src/sim/compiled/propagation.rs", 14),
-        ("src/sim/compiled/rng.rs", 4),
+        ("src/rng/mod.rs", 4),
     ];
     for (file, want) in expected {
         let path = format!("{root}/{file}");

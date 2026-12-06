@@ -11,7 +11,7 @@ fn block_detection_independent_pairs() {
     }
     let sampler = compile_measurements(&c, 42).unwrap();
     let sparse = sampler.sparse.as_ref().unwrap();
-    let blocks = sparse.find_blocks(sampler.rank);
+    let blocks = sparse.find_blocks(sampler.rank());
     assert!(blocks.is_some());
     let blocks = blocks.unwrap();
     assert_eq!(blocks.len(), 4);

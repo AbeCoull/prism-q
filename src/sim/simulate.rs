@@ -1303,25 +1303,7 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("expectation_gradient_shift")?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
-        if let Some(noise_model) = self.noise_model {
-            reject_readout_at(self.circuit, noise_model, "expectation_gradient_shift")?;
-        }
-        if self.noise_model.is_some()
-            && !self.kind.is_density_matrix()
-            && !matches!(
-                self.kind,
-                BackendKind::Mpo { .. } | BackendKind::PauliPath { .. }
-            )
-        {
-            return Err(PrismError::IncompatibleBackend {
-                backend: format!("{:?}", self.kind),
-                reason: "a parameter-shift gradient under a noise model evaluates the mixed \
-                         state directly; select `BackendKind::DensityMatrix` (or its device \
-                         sibling), `BackendKind::Mpo`, or `BackendKind::PauliPath`, or drop the \
-                         noise model"
-                    .into(),
-            });
-        }
+        gradient::validate_shift_noise(&self.kind, self.circuit, self.noise_model)?;
         gradient::shift_gradient(
             &self.kind,
             self.circuit,

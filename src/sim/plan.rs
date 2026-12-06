@@ -524,7 +524,7 @@ pub(super) fn inspect<S>(
         .can_discard()
         {
             plan.exactness = PlannedExactness::Approximate {
-                bound_reported: true,
+                bound_reported: false,
             };
         }
         if let Err(err) = unified_pauli::validate_pauli_circuit(circuit, "PauliPath", true) {
@@ -657,24 +657,29 @@ pub(super) fn inspect<S>(
         } else {
             "the planned terminal"
         };
-        reject_readout_at(circuit, model, terminal)?;
-        let auto_pauli_obs = match query {
-            Query::Expectation(observables) => Some(observables.len()),
-            Query::Observable(observable) => Some(observable.terms().len()),
-            _ => None,
-        };
-        if let Some(num_obs) = auto_pauli_obs
-            && kind.is_auto()
-            && request.initial_state.is_none()
-            && fingerprint::should_auto_pauli_path(circuit, model, num_obs)
-        {
-            let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
-            plan.exactness = PlannedExactness::Approximate {
-                bound_reported: false,
+        if matches!(query, Query::Run | Query::Marginals) {
+            require_exact_mixture(kind, terminal)?;
+            reject_readout_at(circuit, model, terminal)?;
+        } else {
+            reject_readout_at(circuit, model, terminal)?;
+            let auto_pauli_obs = match query {
+                Query::Expectation(observables) => Some(observables.len()),
+                Query::Observable(observable) => Some(observable.terms().len()),
+                _ => None,
             };
-            return Ok(plan);
+            if let Some(num_obs) = auto_pauli_obs
+                && kind.is_auto()
+                && request.initial_state.is_none()
+                && fingerprint::should_auto_pauli_path(circuit, model, num_obs)
+            {
+                let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::NoisyPauliPath);
+                plan.exactness = PlannedExactness::Approximate {
+                    bound_reported: false,
+                };
+                return Ok(plan);
+            }
+            require_exact_mixture(kind, terminal)?;
         }
-        require_exact_mixture(kind, terminal)?;
         if matches!(query, Query::Entropy(_)) {
             return Err(PrismError::BackendUnsupported {
                 backend: "density_matrix".into(),
@@ -700,6 +705,21 @@ pub(super) fn inspect<S>(
         return Ok(plan);
     }
     if let Some(state) = request.initial_state {
+        if matches!(query, Query::Gradient { .. }) {
+            return Err(reject_initial_state(
+                kind,
+                "the adjoint gradient",
+                "the backward pass reconstructs the zero state",
+            ));
+        }
+        if matches!(query, Query::Shots(_) | Query::Counts(_))
+            && circuit.has_terminal_measurements_only()
+            && !circuit.has_resets()
+        {
+            validate_explicit_backend(kind, &circuit.without_measurements(), limits)?;
+        } else {
+            validate_explicit_backend(kind, circuit, limits)?;
+        }
         check_initial_state_len(state, n)?;
         match state {
             StartState::Amplitudes(a) => crate::backend::validate_initial_amplitudes(a)?,
@@ -708,13 +728,6 @@ pub(super) fn inspect<S>(
             }
         }
         let backend = initial_state_plan(kind, n, state, limits)?;
-        if matches!(query, Query::Gradient { .. }) {
-            return Err(reject_initial_state(
-                kind,
-                "the adjoint gradient",
-                "the backward pass reconstructs the zero state",
-            ));
-        }
         let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::StartState);
         match query {
             Query::StateVector | Query::ReducedDensityMatrix(_) | Query::Entropy(_) => {
@@ -733,6 +746,15 @@ pub(super) fn inspect<S>(
                     });
                 }
                 check_diagnostic_plan_caps(&mut plan, &backend, query, n, limits);
+            }
+            Query::Shots(_) | Query::Counts(_)
+                if circuit.has_terminal_measurements_only()
+                    && !circuit.has_resets()
+                    && plan.would_fail.is_none()
+                    && backend.resolved() == ResolvedBackend::DensityMatrix =>
+            {
+                plan.would_fail =
+                    crate::backend::statevector_probability_len("density_matrix", n, limits).err();
             }
             _ => {}
         }
@@ -972,19 +994,22 @@ fn inspect_expectation_sampled<S>(
             &empty_noise
         }
     };
-    let backend = match initial_amps {
-        Some(amps) => decide_noisy_initial_state(
-            kind,
-            circuit,
-            noise_model,
-            StartState::Amplitudes(amps),
-            limits,
-        )?,
-        None => decide_noisy_program(kind, circuit, noise_model, limits)?,
-    };
-    let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::PerShot);
-    plan.exactness = PlannedExactness::Estimated {
-        samples: trajectories,
+    let build_trajectory = || -> Result<Plan> {
+        let backend = match initial_amps {
+            Some(amps) => decide_noisy_initial_state(
+                kind,
+                circuit,
+                noise_model,
+                StartState::Amplitudes(amps),
+                limits,
+            )?,
+            None => decide_noisy_program(kind, circuit, noise_model, limits)?,
+        };
+        let mut plan = backend_plan(&backend, kind, circuit, limits, RouteRule::PerShot);
+        plan.exactness = PlannedExactness::Estimated {
+            samples: trajectories,
+        };
+        Ok(plan)
     };
     if kind.is_auto()
         && initial_amps.is_none()
@@ -996,16 +1021,18 @@ fn inspect_expectation_sampled<S>(
         pauli_plan.exactness = PlannedExactness::Approximate {
             bound_reported: false,
         };
-        pauli_plan.fallbacks.push(PlanFallback {
-            backend: plan.backend,
-            rule: RouteRule::PerShot,
-            exactness: plan.exactness,
-            placement: plan.placement,
-            would_fail: plan.would_fail,
-        });
+        if let Ok(fallback) = build_trajectory() {
+            pauli_plan.fallbacks.push(PlanFallback {
+                backend: fallback.backend,
+                rule: RouteRule::PerShot,
+                exactness: fallback.exactness,
+                placement: fallback.placement,
+                would_fail: fallback.would_fail,
+            });
+        }
         return Ok(pauli_plan);
     }
-    Ok(plan)
+    build_trajectory()
 }
 
 fn check_diagnostic_plan_caps(
@@ -1580,6 +1607,7 @@ fn inspect_shift<S>(
     parameters: &crate::circuit::Parameters,
     limits: &ResolvedLimits,
 ) -> Result<Plan> {
+    gradient::validate_shift_noise(&request.kind, request.circuit, request.noise_model)?;
     if request.initial_state.is_some() || request.noise_model.is_some() {
         require_unitary_circuit(&request.kind, request.circuit, "expectation values require")?;
     }
@@ -1592,7 +1620,8 @@ fn inspect_shift<S>(
     } else {
         None
     };
-    let inspect_evaluation = |circuit: &Circuit| -> Result<Plan> {
+    let mut cached_tensor: Option<bool> = None;
+    let mut inspect_evaluation = |circuit: &Circuit| -> Result<Plan> {
         if let Some(prepared) = &prepared {
             match prepared.values {
                 PreparedValues::Held => {
@@ -1605,13 +1634,20 @@ fn inspect_shift<S>(
                     ));
                 }
                 PreparedValues::TensorFirst => {
-                    if let Some(result) = decide_tensor_expectations(circuit, &observables, limits)
-                    {
-                        let planned = result?;
-                        let mut plan =
-                            Plan::new(ResolvedBackend::TensorNetwork, RouteRule::TensorExpectation);
-                        plan.would_fail = planned.failure().cloned();
-                        return Ok(plan);
+                    if cached_tensor != Some(false) {
+                        if let Some(result) =
+                            decide_tensor_expectations(circuit, &observables, limits)
+                        {
+                            cached_tensor.get_or_insert(true);
+                            let planned = result?;
+                            let mut plan = Plan::new(
+                                ResolvedBackend::TensorNetwork,
+                                RouteRule::TensorExpectation,
+                            );
+                            plan.would_fail = planned.failure().cloned();
+                            return Ok(plan);
+                        }
+                        cached_tensor.get_or_insert(false);
                     }
                     return Ok(backend_plan(
                         &prepared.plan,

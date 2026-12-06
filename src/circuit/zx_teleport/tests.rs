@@ -139,12 +139,14 @@ fn max_statevector_error_up_to_phase(orig: &Circuit, opt: &Circuit) -> f64 {
     max_err
 }
 
+fn deterministic_options() -> ZxTeleportOptions {
+    ZxTeleportOptions::default().with_max_millis(0)
+}
+
 #[test]
 fn cuccaro_adder_reduces_t_count_and_preserves_unitary() {
     let circ = cuccaro_adder(3);
-    let (opt, report) = circ
-        .zx_phase_teleport(&ZxTeleportOptions::default())
-        .unwrap();
+    let (opt, report) = circ.zx_phase_teleport(&deterministic_options()).unwrap();
     assert_eq!(report.t_count_before, 42);
     assert_eq!(report.t_count_after, 24);
     assert_eq!(report.non_clifford_after, 24);
@@ -156,9 +158,7 @@ fn cuccaro_adder_reduces_t_count_and_preserves_unitary() {
 #[test]
 fn toffoli_v_ladder_reduces_t_count_and_preserves_unitary() {
     let circ = toffoli_v_ladder(10);
-    let (opt, report) = circ
-        .zx_phase_teleport(&ZxTeleportOptions::default())
-        .unwrap();
+    let (opt, report) = circ.zx_phase_teleport(&deterministic_options()).unwrap();
     assert_eq!(report.t_count_before, 56);
     assert_eq!(report.t_count_after, 32);
     assert!(max_statevector_error_up_to_phase(&circ, &opt) < 1e-13);
@@ -167,9 +167,7 @@ fn toffoli_v_ladder_reduces_t_count_and_preserves_unitary() {
 #[test]
 fn qft_like_ct_reduces_over_half_t_count() {
     let circ = qft_like_ct(10);
-    let (opt, report) = circ
-        .zx_phase_teleport(&ZxTeleportOptions::default())
-        .unwrap();
+    let (opt, report) = circ.zx_phase_teleport(&deterministic_options()).unwrap();
     assert_eq!(report.t_count_before, 117);
     assert_eq!(report.t_count_after, 45);
     assert!(max_statevector_error_up_to_phase(&circ, &opt) < 1e-13);
@@ -193,9 +191,7 @@ fn arbitrary_rz_rx_ry_p_rzz_preserve_unitary() {
     circ.add_gate(Gate::SXdg, &[4]);
     circ.add_gate(Gate::Y, &[0]);
 
-    let (opt, report) = circ
-        .zx_phase_teleport(&ZxTeleportOptions::default())
-        .unwrap();
+    let (opt, report) = circ.zx_phase_teleport(&deterministic_options()).unwrap();
     assert!(report.non_clifford_after < report.non_clifford_before);
     assert!(max_statevector_error_up_to_phase(&circ, &opt) < 1e-13);
 }
@@ -204,9 +200,7 @@ fn arbitrary_rz_rx_ry_p_rzz_preserve_unitary() {
 fn preserves_terminal_measurements_and_rejects_midcircuit() {
     let mut circ = cuccaro_adder(2);
     circ.measure_all();
-    let (opt, report) = circ
-        .zx_phase_teleport(&ZxTeleportOptions::default())
-        .unwrap();
+    let (opt, report) = circ.zx_phase_teleport(&deterministic_options()).unwrap();
     assert!(report.t_count_after < report.t_count_before);
     let m_count = opt
         .instructions

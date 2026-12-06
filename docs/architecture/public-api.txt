@@ -412,6 +412,9 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> S
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+impl prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -2152,10 +2155,13 @@ pub mod prism_q::gpu
 pub struct prism_q::gpu::GpuContext
 impl prism_q::gpu::GpuContext
 pub fn prism_q::gpu::GpuContext::device_name(&self) -> prism_q::error::Result<alloc::string::String>
+pub fn prism_q::gpu::GpuContext::fits_real_statevector(&self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::gpu::GpuContext::fits_real_statevector_with_scratch(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_statevector(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_statevector_with_scratch(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_tableau(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::is_available() -> bool
+pub fn prism_q::gpu::GpuContext::max_qubits_for_real_statevector(&self) -> prism_q::error::Result<usize>
 pub fn prism_q::gpu::GpuContext::max_qubits_for_statevector(&self) -> prism_q::error::Result<usize>
 pub fn prism_q::gpu::GpuContext::new(usize) -> prism_q::error::Result<alloc::sync::Arc<Self>>
 pub fn prism_q::gpu::GpuContext::synchronize(&self) -> prism_q::error::Result<()>
@@ -5481,6 +5487,9 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> S
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+impl prism_q::backend::real_statevector::RealStatevectorBackend
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+pub fn prism_q::backend::real_statevector::RealStatevectorBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>

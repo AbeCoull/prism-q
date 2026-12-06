@@ -108,7 +108,7 @@ jobs:
           emit kani_index '(^src/backend/(mod\.rs|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/engines/compiled/(packed|propagation))'
           emit kani_neon '(^src/backend/(neon_model\.rs|word_ops|simd/|stabilizer/kernels/|statevector/kernels/qft/radix4\.rs)|^src/engines/compiled/propagation)'
           emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)\.rs$|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$)'
-          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/compiled/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
+          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/compiled/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|real_statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
           emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$))'
           emit public_api '(^src/|^docs/architecture/public-api\.txt$)'
 

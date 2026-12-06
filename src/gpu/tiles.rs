@@ -439,11 +439,55 @@ pub(crate) struct Plan {
 
 /// An op as the planner sees it.
 #[derive(Clone, Copy, Debug)]
-struct Shape {
-    touched: u64,
-    moved: u64,
+pub(crate) struct Shape {
+    pub(crate) touched: u64,
+    pub(crate) moved: u64,
     /// Parameter doubles in a tile, `u32::MAX` for an op no tile carries.
-    coefs: u32,
+    pub(crate) coefs: u32,
+}
+
+/// Schedule abstract op shapes into tiles of `geometry` and single launches.
+pub(crate) fn plan_shapes(shapes: &[Shape], n: usize, geometry: &Geometry, out: &mut Plan) {
+    let mut planner = Planner {
+        shapes,
+        geometry,
+        all: if n >= 64 { u64::MAX } else { (1 << n) - 1 },
+        skip_limit: 4 * n,
+        rem: (0..shapes.len() as u32).collect(),
+        taken: Vec::new(),
+        front: Vec::new(),
+    };
+    out.order.clear();
+    out.steps.clear();
+    while !planner.rem.is_empty() {
+        let high = planner.grow();
+        let mut taken = std::mem::take(&mut planner.taken);
+        planner.scan(geometry.anchor | high, &mut taken, false);
+        if taken.len() >= MIN_TILE_OPS {
+            let start = out.order.len();
+            out.order.extend_from_slice(&taken);
+            coalesce_tile_diagonals(&mut out.order[start..], shapes);
+            out.steps.push(Step::Tile {
+                qubits: geometry.anchor | high,
+                ops: start..out.order.len(),
+            });
+        } else {
+            taken.clear();
+            taken.push(planner.rem[0]);
+            out.order.push(planner.rem[0]);
+            out.steps.push(Step::Single(planner.rem[0]));
+        }
+        let mut next = taken.iter().peekable();
+        planner.rem.retain(|k| {
+            if next.peek() == Some(&k) {
+                next.next();
+                false
+            } else {
+                true
+            }
+        });
+        planner.taken = taken;
+    }
 }
 
 /// Fewest ops worth a tile pass; one op runs faster on its own kernel.

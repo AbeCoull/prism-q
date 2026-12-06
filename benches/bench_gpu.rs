@@ -18,6 +18,7 @@ use criterion::{
 use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
 use prism_q::circuit::fusion::fuse_circuit_for_profile;
 use prism_q::circuit::{
     Circuit, ClassicalCondition, Instruction, expand_pauli_rotations, expand_qft_blocks,
@@ -1224,6 +1225,157 @@ fn bench_gpu_observable_and_export(c: &mut Criterion) {
     group.finish();
 }
 
+fn real_so4_mat(a: f64, b: f64, g: f64) -> [[Complex64; 4]; 4] {
+    let (sa, ca) = a.sin_cos();
+    let (sb, cb) = b.sin_cos();
+    let (sg, cg) = g.sin_cos();
+    let r01 = [
+        [ca, -sa, 0.0, 0.0],
+        [sa, ca, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let r12 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, cb, -sb, 0.0],
+        [0.0, sb, cb, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let r23 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, cg, -sg],
+        [0.0, 0.0, sg, cg],
+    ];
+    let mul = |x: [[f64; 4]; 4], y: [[f64; 4]; 4]| {
+        let mut out = [[0.0; 4]; 4];
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    out[i][j] += x[i][k] * y[k][j];
+                }
+            }
+        }
+        out
+    };
+    let m = mul(mul(r01, r12), r23);
+    let mut out = [[Complex64::new(0.0, 0.0); 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i][j] = Complex64::new(m[i][j], 0.0);
+        }
+    }
+    out
+}
+
+fn real_benchmark_circuit(name: &str, n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    match name {
+        "hea_real" => {
+            for layer in 0..5 {
+                for q in 0..n {
+                    c.add_gate(Gate::Ry(0.17 * (q + 1) as f64 + 0.31 * layer as f64), &[q]);
+                }
+                for q in (layer % 2..n - 1).step_by(2) {
+                    c.add_gate(Gate::Cx, &[q, q + 1]);
+                }
+            }
+        }
+        "grover" => {
+            for q in 0..n {
+                c.add_gate(Gate::H, &[q]);
+            }
+            let z_mat = [
+                [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+                [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+            ];
+            let mcz = Gate::Mcu(Box::new(prism_q::McuData::new(z_mat, (n - 1) as u8)));
+            let targets: Vec<usize> = (0..n).collect();
+            for _ in 0..3 {
+                c.add_gate(mcz.clone(), &targets);
+                for q in 0..n {
+                    c.add_gate(Gate::H, &[q]);
+                    c.add_gate(Gate::X, &[q]);
+                }
+                c.add_gate(mcz.clone(), &targets);
+                for q in 0..n {
+                    c.add_gate(Gate::X, &[q]);
+                    c.add_gate(Gate::H, &[q]);
+                }
+            }
+        }
+        "so4_brickwork" => {
+            for q in 0..n {
+                c.add_gate(Gate::H, &[q]);
+            }
+            for layer in 0..6 {
+                for q in (layer % 2..n - 1).step_by(2) {
+                    let m = real_so4_mat(
+                        0.13 * (q + 1) as f64,
+                        -0.21 * (layer + 1) as f64,
+                        0.09 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, q + 1]);
+                }
+            }
+        }
+        _ => unreachable!("unknown real GPU circuit {name}"),
+    }
+    c
+}
+
+fn bench_gpu_real_statevector(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 22, 24, 26] };
+    let circuits_list = ["hea_real", "grover", "so4_brickwork"];
+
+    let mut real_group = c.benchmark_group("gpu/real_statevector");
+    for name in circuits_list {
+        for &n in sizes {
+            if !ctx.fits_real_statevector_with_scratch(n).unwrap_or(false) {
+                continue;
+            }
+            let mut backend = RealStatevectorBackend::new(42).with_gpu(ctx.clone());
+            backend.init(n, 0).unwrap();
+            let circuit = real_benchmark_circuit(name, n);
+            let fused = fuse_circuit_for_profile(
+                &circuit,
+                backend.supports_fused_gates(),
+                backend.fusion_state_qubits(n),
+                backend.fusion_profile(n),
+            )
+            .into_owned();
+            configure_width(&mut real_group, n);
+            real_group.bench_function(BenchmarkId::new(name, n), |b| {
+                b.iter(|| {
+                    backend.apply_instructions(&fused.instructions).unwrap();
+                    ctx.synchronize().unwrap();
+                });
+            });
+        }
+    }
+    real_group.finish();
+
+    let mut base_group = c.benchmark_group("gpu/real_baseline");
+    for name in circuits_list {
+        for &n in sizes {
+            let Some(mut backend) = resident_backend(&ctx, n) else {
+                continue;
+            };
+            let circuit = real_benchmark_circuit(name, n);
+            let fused = fuse_for(&backend, &circuit);
+            configure_width(&mut base_group, n);
+            base_group.bench_function(BenchmarkId::new(name, n), |b| {
+                b.iter(|| {
+                    backend.apply_instructions(&fused.instructions).unwrap();
+                    ctx.synchronize().unwrap();
+                });
+            });
+        }
+    }
+    base_group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1232,6 +1384,7 @@ criterion_group! {
         bench_gpu_direct_kernel,
         bench_gpu_observable_and_export,
         bench_gpu_throughput,
+        bench_gpu_real_statevector,
         bench_gpu_floor,
         bench_gpu_readout,
         bench_gpu_sample,

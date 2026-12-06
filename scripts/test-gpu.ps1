@@ -2,8 +2,8 @@
 #
 # Usage:   powershell -ExecutionPolicy Bypass -File scripts\test-gpu.ps1
 #
-# tests/golden_gpu.rs and tests/golden_gpu_density_matrix.rs compare device against
-# host for every gate, channel, and fusion shape. The lib's gpu_scaffold tests
+# tests/golden_gpu.rs, tests/golden_gpu_real.rs, and tests/golden_gpu_density_matrix.rs
+# compare device against host for every gate, channel, and fusion shape. The lib's gpu_scaffold tests
 # round-trip a state through the device, and the lib tests under src/gpu/ (gpu::)
 # cover the device sampler walk, the kernels and the NVRTC image cache.
 # tests/gpu_pass_census.rs checks the launch, pass and drain counters behind
@@ -23,7 +23,7 @@ $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
 Remove-Item Env:PRISM_ALLOW_NO_GPU -ErrorAction SilentlyContinue
 $features = 'parallel gpu bench-internal'
-$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_density_matrix', '--test', 'gpu_pass_census', '--test', 'integration')
+$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'gpu_pass_census', '--test', 'integration')
 $filter = @('-E', '(kind(test) & not binary(integration)) | (kind(lib) & (test(/gpu_scaffold::/) | test(/^gpu::/))) | (binary(integration) & test(/::device_plan_/))')
 
 Write-Host "`n== Building GPU golden suites ($features) =="

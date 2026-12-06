@@ -9,6 +9,8 @@ pub(crate) mod device;
 pub(crate) mod kernels;
 pub(crate) mod memory;
 pub(crate) mod nvrtc;
+pub(crate) mod real_state;
+pub(crate) mod real_tiles;
 pub(crate) mod tiles;
 
 use std::sync::Arc;
@@ -134,6 +136,14 @@ pub(crate) const STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 17;
 #[cfg(not(feature = "parallel"))]
 pub(crate) const STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 25;
 
+/// Device bytes a GPU real statevector needs per amplitude: 8 for the `f64` buffer and 1
+/// of margin for measurement partials and launcher metadata, plus 8 for probabilities
+/// scratch without `parallel`.
+#[cfg(feature = "parallel")]
+pub(crate) const REAL_STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 9;
+#[cfg(not(feature = "parallel"))]
+pub(crate) const REAL_STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 17;
+
 /// Device handle and compiled kernel module, shared across backends and simulations
 /// through an `Arc` so the device initializes once.
 ///
@@ -223,6 +233,33 @@ impl GpuContext {
             return Ok(false);
         }
         self.fits_bytes(num_qubits, STATEVECTOR_BYTES_PER_AMPLITUDE)
+    }
+
+    /// Maximum qubit count for an `f64` real statevector in the currently free VRAM.
+    pub fn max_qubits_for_real_statevector(&self) -> Result<usize> {
+        self.device.max_qubits_for_real_statevector()
+    }
+
+    /// Whether currently available VRAM holds an `f64` real statevector (8 bytes per
+    /// amplitude) for `num_qubits` qubits.
+    pub fn fits_real_statevector(&self, num_qubits: usize) -> Result<bool> {
+        if num_qubits >= usize::BITS as usize - 3 {
+            return Ok(false);
+        }
+        self.fits_bytes(num_qubits, 8)
+    }
+
+    /// Whether currently available VRAM holds an `f64` real statevector plus reduction
+    /// scratch (9 bytes/amplitude with `parallel`, 17 without).
+    pub fn fits_real_statevector_with_scratch(&self, num_qubits: usize) -> Result<bool> {
+        #[cfg(feature = "parallel")]
+        const SHIFT_GUARD: usize = usize::BITS as usize - 4;
+        #[cfg(not(feature = "parallel"))]
+        const SHIFT_GUARD: usize = usize::BITS as usize - 5;
+        if num_qubits >= SHIFT_GUARD {
+            return Ok(false);
+        }
+        self.fits_bytes(num_qubits, REAL_STATEVECTOR_BYTES_PER_AMPLITUDE)
     }
 
     /// Free VRAM, synchronizing the stream once if the initial read falls short of

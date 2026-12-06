@@ -346,7 +346,7 @@ pub(super) const PAULI_MAX_BLOCKS: u64 = 1024;
 pub(super) const PAULI_MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
 
 /// Masks one `sv_pauli_expect` block reduces per state pass.
-pub(super) const PAULI_GROUP_MASKS: usize = 8;
+pub(in crate::gpu::kernels) const PAULI_GROUP_MASKS: usize = 8;
 
 /// Target pairs per `sv_pauli_expect` thread before capping at `PAULI_MAX_BLOCKS`.
 pub(super) const PAULI_AMPS_PER_THREAD: usize = 1;

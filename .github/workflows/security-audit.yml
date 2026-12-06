@@ -1,0 +1,81 @@
+name: Security Audit
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'deny.toml'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/Cargo.lock'
+      - 'docs/atlas/package.json'
+      - 'docs/atlas/package-lock.json'
+      - '.github/requirements/**'
+      - '.github/workflows/security-audit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cargo-deny:
+    name: Cargo dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check root workspace
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+      - name: Check fuzz workspace
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: fuzz/Cargo.toml
+          arguments: --all-features --config deny.toml
+          command: check
+          command-arguments: advisories bans sources
+
+  npm-audit:
+    name: Atlas npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - name: Audit docs/atlas lockfile
+        working-directory: docs/atlas
+        run: npm audit --audit-level=high
+
+  pip-audit:
+    name: Python CI requirements audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Audit pinned CI requirements
+        uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
+        with:
+          no-deps: true
+          require-hashes: true
+          inputs: >-
+            .github/requirements/pytest.txt
+            .github/requirements/test.txt
+            .github/requirements/mypy.txt
+            .github/requirements/twine.txt
+            .github/requirements/maturin.txt
+            .github/requirements/mpi4py.txt

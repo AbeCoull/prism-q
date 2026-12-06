@@ -13,6 +13,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/python.yml"
+      - ".github/requirements/**"
   workflow_dispatch:
 
 permissions:
@@ -41,41 +42,38 @@ jobs:
           - { os: macos, runner: macos-latest, target: aarch64, features: "" }
           - { os: windows, runner: windows-latest, target: x64, features: --features gpu }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
       - id: toolchain
         shell: bash
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
-      # Linux wheels build inside a manylinux container as root, so host rust-cache
-      # applies only to native macOS and Windows builds.
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.platform.os != 'linux'
-        with:
-          cache-bin: false
-          key: python-wheel-${{ matrix.platform.os }}-${{ matrix.platform.target }}
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           command: build
           target: ${{ matrix.platform.target }}
-          args: --profile python-release --manifest-path bindings/python/Cargo.toml --out dist ${{ matrix.platform.features }}
+          args: --locked --profile python-release --manifest-path bindings/python/Cargo.toml --out dist ${{ matrix.platform.features }}
           manylinux: auto
 
       - name: Smoke test and pytest
         shell: bash
+        env:
+          PLAT_OS: ${{ matrix.platform.os }}
+          PLAT_TARGET: ${{ matrix.platform.target }}
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install numpy pytest
+          python -m pip install --require-hashes -r .github/requirements/test.txt
           python -m pip install --no-index --find-links dist prism-q
-          if [[ "${{ github.event_name }}" == "pull_request" && "${{ matrix.platform.os }}" == "linux" && "${{ matrix.platform.target }}" == "aarch64" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$PLAT_OS" == "linux" && "$PLAT_TARGET" == "aarch64" ]]; then
             pytest -q bindings/python/tests/test_core.py bindings/python/tests/test_backends.py bindings/python/tests/test_qec.py bindings/python/tests/test_exports.py
           else
             pytest bindings/python/tests -q
@@ -90,10 +88,10 @@ jobs:
         if: matrix.platform.os == 'linux' && matrix.platform.target == 'x86_64'
         shell: bash
         run: |
-          python -m pip install mypy==1.19.1
+          python -m pip install --require-hashes -r .github/requirements/mypy.txt
           python -m mypy.stubtest prism_q._prism_q --allowlist bindings/python/stubtest-allowlist.txt
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: wheels-${{ matrix.platform.os }}-${{ matrix.platform.target }}
           path: dist
@@ -103,21 +101,23 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: wheels-linux-x86_64
           path: dist
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
       - name: Test ABI3 wheel on Python 3.11
         run: |
           python -m venv "$RUNNER_TEMP/venv-311"
-          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
           "$RUNNER_TEMP/venv-311/bin/pip" install --quiet --no-index --find-links dist prism-q
           "$RUNNER_TEMP/venv-311/bin/pytest" bindings/python/tests -q
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         if: github.event_name != 'pull_request'
         with:
           python-version: "3.13"
@@ -125,16 +125,16 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           python -m venv "$RUNNER_TEMP/venv-313"
-          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
           "$RUNNER_TEMP/venv-313/bin/pip" install --quiet --no-index --find-links dist prism-q
           "$RUNNER_TEMP/venv-313/bin/pytest" bindings/python/tests -q
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
       - name: Test ABI3 wheel on Python 3.14
         run: |
           python -m venv "$RUNNER_TEMP/venv-314"
-          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet numpy pytest
+          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
           "$RUNNER_TEMP/venv-314/bin/pip" install --quiet --no-index --find-links dist prism-q
           "$RUNNER_TEMP/venv-314/bin/pytest" bindings/python/tests -q
 
@@ -144,9 +144,13 @@ jobs:
     outputs:
       validate: ${{ steps.scope.outputs.validate }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
       - name: Decide whether sdist build validation is needed
         id: scope
         run: |
@@ -155,7 +159,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only HEAD^1 HEAD)"
-          if grep -Eq '^(Cargo\.(toml|lock)$|src/lib\.rs$|bindings/python/(Cargo\.toml|pyproject\.toml)$|README\.md$|\.github/workflows/python\.yml$)' <<< "$changed"; then
+          if grep -Eq '^(Cargo\.(toml|lock)$|src/lib\.rs$|bindings/python/(Cargo\.toml|pyproject\.toml)$|README\.md$|\.github/workflows/python\.yml$|\.github/requirements/)' <<< "$changed"; then
             echo "validate=true" >> "$GITHUB_OUTPUT"
           else
             echo "validate=false" >> "$GITHUB_OUTPUT"
@@ -167,8 +171,11 @@ jobs:
           args: --manifest-path bindings/python/Cargo.toml --out dist
       # PyPI renders the README from this metadata and rejects markup it cannot render.
       - name: Check package metadata
-        run: pipx run twine==7.0.0 check --strict dist/*
-      - uses: actions/upload-artifact@v7
+        run: |
+          python -m venv "$RUNNER_TEMP/twine-venv"
+          "$RUNNER_TEMP/twine-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/twine.txt
+          "$RUNNER_TEMP/twine-venv/bin/twine" check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sdist
           path: dist
@@ -179,28 +186,34 @@ jobs:
     if: needs.sdist.outputs.validate == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: rust-toolchain.toml
+          persist-credentials: false
+          sparse-checkout: |
+            rust-toolchain.toml
+            .github/requirements/maturin.txt
+            .github/requirements/test.txt
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - id: toolchain
         shell: bash
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sdist
           path: ${{ runner.temp }}/sdist
       - name: Install and test outside the checkout
         working-directory: ${{ runner.temp }}
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "$RUNNER_TEMP"/sdist/*.tar.gz
+          python -m pip install --require-hashes \
+            -r "$GITHUB_WORKSPACE/.github/requirements/maturin.txt" \
+            -r "$GITHUB_WORKSPACE/.github/requirements/test.txt"
+          python -m pip install --no-build-isolation --no-deps "$RUNNER_TEMP"/sdist/*.tar.gz
           python - <<'PY'
           import numpy as np
           import prism_q
@@ -228,7 +241,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true

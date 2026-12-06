@@ -2,6 +2,7 @@
 all-features = true
 
 [advisories]
+yanked = "deny"
 ignore = [
     # paste: unmaintained, transitive dep from faer/gemm. Revisit when upstream moves to pastey.
     { id = "RUSTSEC-2024-0436", reason = "transitive dep from faer, revisit when deps migrate to pastey" },
@@ -31,10 +32,11 @@ ignore = true
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []

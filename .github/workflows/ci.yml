@@ -66,8 +66,9 @@ jobs:
       pulse: ${{ steps.filter.outputs.pulse }}
       public_api: ${{ steps.filter.outputs.public_api }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 2
       - name: Determine affected lanes
         id: filter
@@ -87,7 +88,7 @@ jobs:
           echo "Changed files:"
           echo "$changed"
 
-          if grep -Eq '^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|build\.rs$|\.github/workflows/ci\.yml$|\.github/actions/)' <<< "$changed"; then
+          if grep -Eq '^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|build\.rs$|\.github/workflows/ci\.yml$|\.github/actions/|\.github/requirements/)' <<< "$changed"; then
             all_true
             exit 0
           fi
@@ -116,10 +117,22 @@ jobs:
     name: Lint, Scripts & Licenses
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check
+      - name: Audit GitHub Actions workflows
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          annotations: true
+          online-audits: false
+          strict-collection: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
       - name: Verify release bump level and breaking title checks
         run: |
           bash scripts/release_bump_level_test.sh
@@ -136,7 +149,10 @@ jobs:
       # A new public Rust item needs a decision in bindings/python/parity.toml. The
       # wheel jobs run this too, but only after a full extension build.
       - name: Python parity manifest
-        run: pipx run pytest -q bindings/python/tests/test_parity.py -k "not resolves"
+        run: |
+          python -m venv "$RUNNER_TEMP/parity-venv"
+          "$RUNNER_TEMP/parity-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/pytest.txt
+          "$RUNNER_TEMP/parity-venv/bin/pytest" -q bindings/python/tests/test_parity.py -k "not resolves"
 
   check:
     name: Lint & Test
@@ -144,8 +160,10 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: rustfmt, clippy
           nextest: true
@@ -154,28 +172,28 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       # The bindings are not a default workspace member, so the line above stops
       # at the root crate. This is the configuration every wheel ships.
       - name: Clippy Python bindings
-        run: cargo clippy -p prism-q-py --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-py --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Clippy dev tools
-        run: cargo clippy -p prism-q-tools --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-tools --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       # The tile budget is pinned to the development host's so the fused circuits
       # under test match a local run; the macOS and Windows jobs leave it detected.
       - name: Tests
-        run: cargo nextest run --features "$CI_FEATURES"
+        run: cargo nextest run --locked --features "$CI_FEATURES"
         env:
           PRISM_TILE_KB: "256"
 
       - name: Doc tests
-        run: cargo test --doc --features "$CI_FEATURES"
+        run: cargo test --locked --doc --features "$CI_FEATURES"
 
       - name: Doc build
-        run: cargo doc --no-deps --features "$CI_DOC_FEATURES"
+        run: cargo doc --locked --no-deps --features "$CI_DOC_FEATURES"
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -185,8 +203,10 @@ jobs:
     if: needs.changes.outputs.backend_or_sim == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache-key: ci-release
           nextest: true
@@ -198,11 +218,11 @@ jobs:
       - name: Tests with debug assertions off
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            cargo nextest run --cargo-profile ci-release --features "$CI_FEATURES" \
+            cargo nextest run --locked --cargo-profile ci-release --features "$CI_FEATURES" \
               --lib --test backend_equivalence --test determinism --test integration \
               -E 'not binary(integration) | test(/^(backend_matrix|measurement_matrix|conformance_matrix|golden_small_circuits|fusion_correctness|density_matrix_correctness|mps_correctness|stabilizer_correctness|sparse_correctness|factored_correctness|tensornetwork_correctness|trajectory_correctness|qec_e2e_d3|qec_t_correctness|differential_wide|sampling_contract)::/)'
           else
-            cargo nextest run --cargo-profile ci-release --features "$CI_FEATURES" \
+            cargo nextest run --locked --cargo-profile ci-release --features "$CI_FEATURES" \
               --lib --test integration --test backend_equivalence
           fi
 
@@ -220,15 +240,17 @@ jobs:
     env:
       RUSTFLAGS: --cfg prism_lowered_thresholds
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache-key: lowered-thresholds
           nextest: true
 
       - name: Route ledger and differential suites
         run: >-
-          cargo nextest run --features "$CI_FEATURES"
+          cargo nextest run --locked --features "$CI_FEATURES"
           --lib --test integration --test backend_equivalence
           -E '(kind(lib) & test(route_ledger)) | binary(backend_equivalence) | test(/^(degenerate_inputs|conformance_matrix|backend_matrix|measurement_matrix|golden_small_circuits|differential_wide|sampling_contract|fuzz_replay)::/)'
 
@@ -249,8 +271,10 @@ jobs:
       SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
       SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache-key: avx512-sde
 
@@ -268,7 +292,7 @@ jobs:
           PRISM_REQUIRE_AVX512: "1"
           PRISM_DIST_MIN_LOCAL_QUBITS: "1"
         run: >-
-          cargo test --profile ci-release --features "$CI_DIST_FEATURES" --lib --
+          cargo test --locked --profile ci-release --features "$CI_DIST_FEATURES" --lib --
           stabilizer word_ops engines::compiled backend::simd backend::statevector
           backend::factored density_matrix qft
 
@@ -276,7 +300,7 @@ jobs:
         env:
           PRISM_REQUIRE_AVX512: "1"
         run: >-
-          cargo test --profile ci-release --features "$CI_DIST_FEATURES" --test integration --
+          cargo test --locked --profile ci-release --features "$CI_DIST_FEATURES" --test integration --
           density_matrix_correctness:: density_matrix_fold_contract::
 
   check-no-default-features:
@@ -285,33 +309,35 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
 
       - name: Clippy
-        run: cargo clippy --all-targets --no-default-features -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            cargo nextest run --no-default-features \
+            cargo nextest run --locked --no-default-features \
               --lib --test backend_equivalence --test determinism --test integration \
               -E 'not binary(integration) | test(/^(backend_matrix|measurement_matrix|mps_correctness|qec_e2e_d3|qec_noisy_validation|sampling_contract|stabilizer_correctness|trajectory_correctness)::/)'
           else
-            cargo nextest run --no-default-features
+            cargo nextest run --locked --no-default-features
           fi
 
       - name: Doc tests
-        run: cargo test --doc --no-default-features
+        run: cargo test --locked --doc --no-default-features
 
       - name: Compile-check optional features without parallel
         run: |
-          cargo check --all-targets --no-default-features --features gpu
-          cargo check --all-targets --no-default-features --features distributed
-          cargo check --all-targets --no-default-features --features unstable-pulse
+          cargo check --locked --all-targets --no-default-features --features gpu
+          cargo check --locked --all-targets --no-default-features --features distributed
+          cargo check --locked --all-targets --no-default-features --features unstable-pulse
 
   # `distributed = []` pulls in nothing; every mpi:: reference sits behind
   # `distributed-mpi`, and the tests drive ranks over threads, so no MPI runtime is
@@ -322,17 +348,19 @@ jobs:
     if: needs.changes.outputs.distributed == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
 
       - name: Clippy
-        run: cargo clippy --all-targets --features "$CI_DIST_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "$CI_DIST_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --features "$CI_DIST_FEATURES" -E 'test(distributed)'
+        run: cargo nextest run --locked --features "$CI_DIST_FEATURES" -E 'test(distributed)'
 
   # The pulse module sits behind a feature outside CI_DOC_FEATURES, so no other job
   # builds it.
@@ -342,36 +370,38 @@ jobs:
     if: needs.changes.outputs.pulse == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
 
       - name: Clippy
-        run: cargo clippy --all-targets --features "parallel unstable-pulse" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "parallel unstable-pulse" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Clippy Python bindings (unstable-pulse)
-        run: cargo clippy -p prism-q-py --all-targets --features unstable-pulse -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-py --all-targets --features unstable-pulse -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --features "parallel unstable-pulse" --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
+        run: cargo nextest run --locked --features "parallel unstable-pulse" --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
 
       - name: Python pulse tests
         run: |
           python -m venv "$RUNNER_TEMP/pulse-venv"
-          "$RUNNER_TEMP/pulse-venv/bin/pip" install --quiet numpy pytest
-          PYO3_PYTHON="$RUNNER_TEMP/pulse-venv/bin/python" cargo build -p prism-q-py --features unstable-pulse
+          "$RUNNER_TEMP/pulse-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
+          PYO3_PYTHON="$RUNNER_TEMP/pulse-venv/bin/python" cargo build --locked -p prism-q-py --features unstable-pulse
           mkdir -p "$RUNNER_TEMP/pulse-pkg"
           cp -r bindings/python/python/prism_q "$RUNNER_TEMP/pulse-pkg/prism_q"
           cp target/debug/lib_prism_q.so "$RUNNER_TEMP/pulse-pkg/prism_q/_prism_q.so"
           PYTHONPATH="$RUNNER_TEMP/pulse-pkg" "$RUNNER_TEMP/pulse-venv/bin/pytest" -q bindings/python/tests/test_pulse.py
 
       - name: Docs
-        run: cargo doc --no-deps --features "$CI_DOC_FEATURES unstable-pulse"
+        run: cargo doc --locked --no-deps --features "$CI_DOC_FEATURES unstable-pulse"
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -392,11 +422,13 @@ jobs:
       # run independent of that host setting.
       OMPI_MCA_btl_vader_single_copy_mechanism: none
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
 
@@ -411,17 +443,17 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/pip" install maturin numpy pytest
-          "$RUNNER_TEMP/venv/bin/pip" install --no-binary mpi4py mpi4py
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r .github/requirements/maturin.txt -r .github/requirements/test.txt
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-binary mpi4py -r .github/requirements/mpi4py.txt
 
       - name: Compile and lint against Open MPI
-        run: cargo clippy --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Compile and lint dev tools against Open MPI
-        run: cargo clippy -p prism-q-tools --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-tools --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Compile and lint the Python bindings against Open MPI
-        run: cargo clippy -p prism-q-py --all-targets --features distributed-mpi -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-py --all-targets --features distributed-mpi -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rank check and Python distributed tests at 1, 2, and 4 ranks
         run: bash scripts/test-mpi.sh --require
@@ -461,19 +493,21 @@ jobs:
       PRISM_MAX_EXPORT_QUBITS: "26"
       PRISM_MAX_DENSE_OUTCOME_BITS: "26"
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.CI_NIGHTLY }}
           components: miri
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
           key: ${{ env.CI_NIGHTLY }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `rust-toolchain.toml` pins stable and would override the installed nightly.
       - name: Miri over the partitioning kernels
-        run: cargo +"$CI_NIGHTLY" miri test --features parallel --test determinism
+        run: cargo +"$CI_NIGHTLY" miri test --locked --features parallel --test determinism
 
   # The same target with AVX2, FMA, and BMI2 enabled at compile time. Feature detection
   # then answers from the target features instead of CPUID, which the interpreter does
@@ -497,18 +531,20 @@ jobs:
       PRISM_MAX_EXPORT_QUBITS: "26"
       PRISM_MAX_DENSE_OUTCOME_BITS: "26"
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.CI_NIGHTLY }}
           components: miri
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
           key: ${{ env.CI_NIGHTLY }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Miri over the AVX2 kernels
-        run: cargo +"$CI_NIGHTLY" miri test --features parallel --test determinism
+        run: cargo +"$CI_NIGHTLY" miri test --locked --features parallel --test determinism
 
   # Kani checks the `#[kani::proof]` harnesses for every input at the row widths each
   # one names, which covers each chunk and tail shape of a SIMD loop. `-Z stubbing` lets
@@ -537,13 +573,15 @@ jobs:
           - { name: words-nt, harnesses: 'rowmul_words_avx2_nt_nw4', jobs: 1 }
           - { name: xor-and-propagate, harnesses: 'xor_words_avx2_ batch_propagate_avx2_', jobs: 1 }
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
       - name: Cache Kani toolchain
         id: kani-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.kani
@@ -556,16 +594,19 @@ jobs:
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
       - name: Prove the kernel harnesses
+        env:
+          KANI_HARNESSES: ${{ matrix.group.harnesses }}
+          KANI_JOBS: ${{ matrix.group.jobs }}
         run: |
           (while sleep 30; do
             echo "mem: $(free -m | awk 'NR==2 {print $3 "/" $2 " MB"}')" \
               "cbmc: $(ps -C cbmc -o rss= | awk '{s += $1} END {print int(s / 1024) " MB"}')"
           done) &
           harnesses=()
-          for h in ${{ matrix.group.harnesses }}; do harnesses+=(--harness "$h"); done
+          for h in $KANI_HARNESSES; do harnesses+=(--harness "$h"); done
           cargo kani --no-default-features -Z stubbing -Z unstable-options \
             "${harnesses[@]}" --harness-timeout 8m \
-            --jobs ${{ matrix.group.jobs }} --output-format terse
+            --jobs "$KANI_JOBS" --output-format terse
 
   # Index, tile, packed shot, unitary, and GPU index proofs separated from the AVX2
   # word kernel matrix so diffs limited to index proofs skip the SIMD and NEON runners.
@@ -582,13 +623,15 @@ jobs:
           - { name: index, harnesses: 'insert_zero_bit_clears_the_bit_and_removes_back insert_zero_bit_is_strictly_monotone pair_mut_returns_disjoint_rows_in_bounds pair_rows_mut_returns_disjoint_rows_in_bounds factored_len_does_not_overflow factored_iter_len_does_not_overflow qft_textbook_finest_phase_has_no_shift_overflow subcube_base_is_injective_and_in_bounds subcube_base_and_run_offset_are_disjoint_and_in_bounds bit_reverse_tile_pair_indices_are_disjoint_and_in_bounds multi_2q_tile_bits_for_with_stays_in_bounds multi_2q_join_with_preserves_budget_and_distinctness pauli_rot_join_with_preserves_budget_and_distinctness packed_shots_ basis_samples_', jobs: 1 }
           - { name: unitary-and-gpu-index, harnesses: 'unitary_offsets_k unitary_base_plus_offsets_k gpu_expand_2q_matches_chained_insert_zero_bit gpu_insert_zero_bits_k gpu_tiled_1q_pair_partitions_tile', jobs: 1 }
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
       - name: Cache Kani toolchain
         id: kani-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.kani
@@ -601,16 +644,19 @@ jobs:
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
       - name: Prove the kernel harnesses
+        env:
+          KANI_HARNESSES: ${{ matrix.group.harnesses }}
+          KANI_JOBS: ${{ matrix.group.jobs }}
         run: |
           (while sleep 30; do
             echo "mem: $(free -m | awk 'NR==2 {print $3 "/" $2 " MB"}')" \
               "cbmc: $(ps -C cbmc -o rss= | awk '{s += $1} END {print int(s / 1024) " MB"}')"
           done) &
           harnesses=()
-          for h in ${{ matrix.group.harnesses }}; do harnesses+=(--harness "$h"); done
+          for h in $KANI_HARNESSES; do harnesses+=(--harness "$h"); done
           cargo kani --no-default-features -Z stubbing -Z unstable-options \
             "${harnesses[@]}" --harness-timeout 8m \
-            --jobs ${{ matrix.group.jobs }} --output-format terse
+            --jobs "$KANI_JOBS" --output-format terse
 
   # The NEON counterpart of the job above, on a native aarch64 runner: the kernels are
   # compiled only for that target, and the harnesses stub their intrinsics with the
@@ -633,13 +679,15 @@ jobs:
           - { name: propagate, harness: 'batch_propagate_neon_', jobs: 1 }
           - { name: statevector, harness: 'radix4_butterfly_neon_', jobs: 1 }
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
       - name: Cache Kani toolchain
         id: kani-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.kani
@@ -652,14 +700,17 @@ jobs:
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
       - name: Prove the kernel harnesses
+        env:
+          KANI_HARNESS: ${{ matrix.group.harness }}
+          KANI_JOBS: ${{ matrix.group.jobs }}
         run: |
           (while sleep 30; do
             echo "mem: $(free -m | awk 'NR==2 {print $3 "/" $2 " MB"}')" \
               "cbmc: $(ps -C cbmc -o rss= | awk '{s += $1} END {print int(s / 1024) " MB"}')"
           done) &
           cargo kani --no-default-features -Z stubbing -Z unstable-options \
-            --harness "${{ matrix.group.harness }}" --harness-timeout 8m \
-            --jobs ${{ matrix.group.jobs }} --output-format terse
+            --harness "$KANI_HARNESS" --harness-timeout 8m \
+            --jobs "$KANI_JOBS" --output-format terse
 
   # ThreadSanitizer runs the parallel kernels on real threads and reports data races
   # the SAFETY comments only argue away. -Zbuild-std instruments std so its
@@ -676,12 +727,14 @@ jobs:
       RUSTFLAGS: -Zsanitizer=thread
       TSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.CI_NIGHTLY }}
           components: rust-src
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
           key: ${{ env.CI_NIGHTLY }}
@@ -693,7 +746,7 @@ jobs:
       # `rust-toolchain.toml` pins stable and would override the installed nightly.
       - name: ThreadSanitizer over the parallel kernels
         run: >-
-          cargo +"$CI_NIGHTLY" test -Zbuild-std --target x86_64-unknown-linux-gnu
+          cargo +"$CI_NIGHTLY" test --locked -Zbuild-std --target x86_64-unknown-linux-gnu
           --features parallel --test determinism --test backend_equivalence
 
   # `rust-version` is published to crates.io, and every other job runs on the toolchain
@@ -712,11 +765,13 @@ jobs:
     env:
       RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.CI_MSRV }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -724,22 +779,22 @@ jobs:
       # `rust-toolchain.toml` pins the development toolchain and would override the
       # installed floor.
       - name: Check (default features)
-        run: cargo +"$CI_MSRV" check --features "$CI_FEATURES"
+        run: cargo +"$CI_MSRV" check --locked --features "$CI_FEATURES"
 
       - name: Check (no default features)
-        run: cargo +"$CI_MSRV" check --no-default-features
+        run: cargo +"$CI_MSRV" check --locked --no-default-features
 
       - name: Check (gpu)
-        run: cargo +"$CI_MSRV" check --features "parallel gpu"
+        run: cargo +"$CI_MSRV" check --locked --features "parallel gpu"
 
       - name: Check (distributed)
-        run: cargo +"$CI_MSRV" check --features "$CI_DIST_FEATURES"
+        run: cargo +"$CI_MSRV" check --locked --features "$CI_DIST_FEATURES"
 
       - name: Check (gpu and distributed)
-        run: cargo +"$CI_MSRV" check --features "parallel gpu distributed"
+        run: cargo +"$CI_MSRV" check --locked --features "parallel gpu distributed"
 
       - name: Check (unstable-pulse)
-        run: cargo +"$CI_MSRV" check --features "parallel unstable-pulse"
+        run: cargo +"$CI_MSRV" check --locked --features "parallel unstable-pulse"
 
   # Compares the public API against the last release, at the release type the
   # conventional commits since it imply before the pre-1.0 clamp, with the PR
@@ -756,13 +811,14 @@ jobs:
     if: needs.changes.outputs.public_api == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: ./.github/actions/setup-rust
-      - uses: taiki-e/install-action@v2
+      - uses: $/.github/actions/setup-rust
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: cargo-semver-checks
+          tool: cargo-semver-checks@0.52.0
       - name: Resolve the baseline and release type
         id: release
         env:
@@ -778,10 +834,13 @@ jobs:
           echo "type=$type" >> "$GITHUB_OUTPUT"
           echo "### Semver: against \`$tag\` as a \`$type\` release" >> "$GITHUB_STEP_SUMMARY"
       - name: Check the public API
+        env:
+          BASELINE: ${{ steps.release.outputs.baseline }}
+          RELEASE_TYPE: ${{ steps.release.outputs.type }}
         run: >-
           cargo semver-checks --package prism-q
-          --baseline-version "${{ steps.release.outputs.baseline }}"
-          --release-type "${{ steps.release.outputs.type }}"
+          --baseline-version "$BASELINE"
+          --release-type "$RELEASE_TYPE"
           --only-explicit-features --features "$CI_DOC_FEATURES"
 
   # Builds the bench binary for each commit that lands on main and caches it, so
@@ -800,13 +859,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout at the path the gate uses
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           path: head
           fetch-depth: 1
 
       # Shared with the gate's head build, which restores what this job saves.
-      - uses: ./head/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         with:
           root: head
           cache-shared-key: bench
@@ -832,7 +892,7 @@ jobs:
       # restore-keys: a near-miss would silently measure against a commit the PR
       # was not based on, which is worse than paying for the build.
       - name: Cache it for the gate
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: bench-ref-exe/circuits
           key: bench-ref-exe-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-${{ steps.toolchain.outputs.features }}-${{ github.sha }}
@@ -859,8 +919,9 @@ jobs:
       PRISM_BENCH_REF_EXE: ${{ github.workspace }}/bench-ref-exe/circuits
     steps:
       - name: Checkout head
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
@@ -869,8 +930,10 @@ jobs:
       # A fork's origin does not carry the base commit.
       - name: Fetch the base commit
         working-directory: head
+        env:
+          REPO: ${{ github.repository }}
         run: |
-          git remote add upstream "https://github.com/${{ github.repository }}"
+          git remote add upstream "https://github.com/$REPO"
           git fetch --no-tags --depth=1 upstream "$PRISM_BENCH_REF"
 
       # In-job rather than a paths filter, so a skip still reports a result and
@@ -887,7 +950,7 @@ jobs:
             echo "No Rust source, manifest, or toolchain change. Nothing to measure." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: ./head/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         if: steps.scope.outputs.run == 'true'
         with:
           root: head
@@ -907,7 +970,7 @@ jobs:
       - name: Restore the reference bench binary
         id: refexe
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: bench-ref-exe/circuits
           key: bench-ref-exe-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-${{ steps.toolchain.outputs.features }}-${{ env.PRISM_BENCH_REF }}
@@ -944,7 +1007,7 @@ jobs:
 
       - name: Upload benchmark artifacts
         if: always() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: benchmark-regression
           if-no-files-found: ignore
@@ -966,15 +1029,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           sparse-checkout: scripts
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         continue-on-error: true
         with:
           name: benchmark-regression
           path: bench
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         continue-on-error: true
         with:
           name: instruction-counts
@@ -1000,23 +1064,27 @@ jobs:
       # these preinstalled SDKs are unused here.
       - name: Free runner disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         with:
           components: llvm-tools-preview
           nextest: true
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.3
       - name: Generate coverage
-        run: cargo llvm-cov nextest --features "$CI_FEATURES" --lcov --output-path lcov.info
+        run: cargo llvm-cov nextest --locked --features "$CI_FEATURES" --lcov --output-path lcov.info
       - name: Summarize source gaps
         run: |
           python scripts/coverage_report.py lcov.info > coverage-summary.md
           cat coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-lcov
           path: |
@@ -1033,7 +1101,7 @@ jobs:
           echo "### Coverage: ${COVERAGE}%" >> "$GITHUB_STEP_SUMMARY"
       - name: Update coverage badge
         if: github.ref == 'refs/heads/main'
-        uses: schneegans/dynamic-badges-action@v1.9.0
+        uses: schneegans/dynamic-badges-action@28b0fa8bdeb46170ac397105ece0c1fe58f68910 # v1.9.0
         with:
           auth: ${{ secrets.GIST_TOKEN }}
           gistID: ${{ vars.COVERAGE_GIST_ID }}
@@ -1053,15 +1121,17 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
       - name: Clippy (no default features)
-        run: cargo clippy --all-targets --no-default-features -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings -D clippy::undocumented_unsafe_blocks
       - name: Tests
-        run: cargo nextest run --features "$CI_FEATURES"
+        run: cargo nextest run --locked --features "$CI_FEATURES"
 
   # Compile-check the GPU paths with no CUDA toolkit and no device, the setup the
   # wheel jobs build in: cudarc loads the driver and NVRTC at run time, so neither
@@ -1077,31 +1147,33 @@ jobs:
     if: needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
       # bench-internal adds the census tools and the pass counter asserts; the clippy
       # step below still checks the arms that build without it.
       - name: Compile-check GPU dispatch + golden_gpu coverage
-        run: cargo check --all-targets --features "parallel gpu bench-internal"
+        run: cargo check --locked --all-targets --features "parallel gpu bench-internal"
 
       - name: Compile-check dev tools GPU and census binaries
-        run: cargo check -p prism-q-tools --all-targets --features "parallel gpu bench-internal"
+        run: cargo check --locked -p prism-q-tools --all-targets --features "parallel gpu bench-internal"
       # The only build where all feature-gated dispatch arms and bench_distributed compile together.
       - name: Compile-check the combined feature matrix
-        run: cargo check --all-targets --features "parallel gpu distributed bench-internal"
+        run: cargo check --locked --all-targets --features "parallel gpu distributed bench-internal"
       - name: Clippy GPU paths
-        run: cargo clippy --all-targets --features "parallel gpu" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "parallel gpu" -- -D warnings -D clippy::undocumented_unsafe_blocks
       # The bindings are not a default workspace member, so the root checks above
       # never reach their GPU arms.
       - name: Clippy Python bindings GPU paths
-        run: cargo clippy -p prism-q-py --all-targets --features gpu -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked -p prism-q-py --all-targets --features gpu -- -D warnings -D clippy::undocumented_unsafe_blocks
       # The tests that compile only under bench-internal ride along on this build.
       - name: KERNEL_NAMES consistency, tile planner and bench-internal tests (device-free)
         run: >-
-          cargo nextest run --features "parallel gpu bench-internal"
+          cargo nextest run --locked --features "parallel gpu bench-internal"
           -E 'test(kernel_names_match_source_entry_points) | test(/gpu::tiles::/)
           | test(/^qec::cut_selection::/) | test(/^bench_fixture_routing::register_split_/)
           | test(=qec_noisy_validation::qec_profiled_sampler_stages_match_public_runner_result)'
@@ -1112,26 +1184,28 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
       - name: Clippy
-        run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
       # `test-linux-arm` already runs the full NEON suite on pull requests. Here pull
       # requests check OS glue, memory probes, and core equivalence; pushes to main
       # run the full suite.
       - name: Tests
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            cargo nextest run --features "$CI_FEATURES" \
+            cargo nextest run --locked --features "$CI_FEATURES" \
               --lib --test backend_equivalence --test limits --test thread_pool
           else
-            cargo nextest run --features "$CI_FEATURES"
+            cargo nextest run --locked --features "$CI_FEATURES"
           fi
       - name: Doc tests
-        run: cargo test --doc --features "$CI_FEATURES"
+        run: cargo test --locked --doc --features "$CI_FEATURES"
 
   # The MSVC target, where the memory probe behind the qubit caps calls kernel32.
   # Bash so the commands match the other jobs: the runner default is PowerShell,
@@ -1145,27 +1219,29 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
         with:
           components: clippy
           nextest: true
       - name: Clippy
-        run: cargo clippy --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+        run: cargo clippy --locked --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
       - name: Tests
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            cargo nextest run --features "$CI_FEATURES" \
+            cargo nextest run --locked --features "$CI_FEATURES" \
               --lib --test backend_equivalence --test determinism --test limits --test thread_pool
           else
-            cargo nextest run --features "$CI_FEATURES"
+            cargo nextest run --locked --features "$CI_FEATURES"
           fi
       - name: Doc tests
-        run: cargo test --doc --features "$CI_FEATURES"
+        run: cargo test --locked --doc --features "$CI_FEATURES"
       - name: Debug examples on the main thread
         run: |
           for example in bell_state qft shots backends noise gradients qec_memory dynamic_circuits; do
-            cargo run --features "$CI_FEATURES" --example "$example"
+            cargo run --locked --features "$CI_FEATURES" --example "$example"
           done
 
   # Same surface as the docs build: rustdoc never links, so gpu and distributed build on
@@ -1176,16 +1252,18 @@ jobs:
     if: needs.changes.outputs.public_api == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.API_NIGHTLY }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache cargo-public-api
         id: public-api-tool
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-public-api
           key: cargo-public-api-${{ runner.os }}-${{ runner.arch }}-${{ env.API_TOOL_VERSION }}
@@ -1214,17 +1292,22 @@ jobs:
     env:
       IAI_CALLGRIND_HOME: ${{ github.workspace }}/iai-home
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Pull requests skip when nothing measured changed, like the wall-clock gate.
       # The base needs the same bench target and crate pin, or there is nothing the
       # one installed runner can compare against.
       - name: Resolve the base commit
         id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DISPATCH_BASE: ${{ inputs.instruction-counts-base }}
         run: |
           case "$GITHUB_EVENT_NAME" in
-            pull_request) ref="${{ github.event.pull_request.base.sha }}" ;;
-            workflow_dispatch) ref="${{ inputs.instruction-counts-base }}" ;;
+            pull_request) ref="$PR_BASE_SHA" ;;
+            workflow_dispatch) ref="$DISPATCH_BASE" ;;
             *) ref="" ;;
           esac
           run=true
@@ -1251,7 +1334,7 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "compare=$compare" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/setup-rust
+      - uses: $/.github/actions/setup-rust
         if: steps.base.outputs.run == 'true'
         with:
           cache-key: iai
@@ -1269,14 +1352,16 @@ jobs:
       - name: Cache iai-callgrind-runner
         id: iai-runner-cache
         if: steps.base.outputs.run == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/iai-callgrind-runner
           key: iai-callgrind-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.iai-pin.outputs.version }}
 
       - name: Install the iai-callgrind runner
         if: steps.base.outputs.run == 'true' && steps.iai-runner-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked iai-callgrind-runner --version "${{ steps.iai-pin.outputs.version }}"
+        env:
+          IAI_VERSION: ${{ steps.iai-pin.outputs.version }}
+        run: cargo install --locked iai-callgrind-runner --version "$IAI_VERSION"
 
       # Its own target directory. Cargo keys the crate artifact on the path relative
       # to the workspace root, so in a shared one the head build reads the base
@@ -1285,24 +1370,27 @@ jobs:
         if: steps.base.outputs.run == 'true' && steps.base.outputs.compare == 'true'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/base-target
+          BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "${{ steps.base.outputs.sha }}"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           cd "$RUNNER_TEMP/base"
-          cargo bench --bench iai --features "$CI_FEATURES" -- --save-baseline=base
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- --save-baseline=base
           if [[ -f benches/iai_twins.rs ]]; then
-            cargo bench --bench iai_twins --features "$CI_FEATURES" -- --save-baseline=base
+            cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- --save-baseline=base
           fi
 
       # The runner exits 3 when a row's Ir grows past the limit.
       - name: Count the head and compare
         if: steps.base.outputs.run == 'true'
+        env:
+          COMPARE: ${{ steps.base.outputs.compare }}
         run: |
           args=(--save-summary=json)
-          if [[ "${{ steps.base.outputs.compare }}" == true ]]; then
+          if [[ "$COMPARE" == true ]]; then
             args+=(--baseline=base "--callgrind-limits=ir=${REGRESSION_THRESHOLD}%")
           fi
           set +e
-          cargo bench --bench iai --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}"
           status=$?
           {
             echo "## Instruction counts"
@@ -1322,11 +1410,11 @@ jobs:
           if [[ -d "$RUNNER_TEMP/base" && -f "$RUNNER_TEMP/base/benches/iai_twins.rs" ]]; then
             args+=(--baseline=base)
           fi
-          cargo bench --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
 
       - name: Upload the callgrind profiles
         if: always() && steps.base.outputs.run == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: instruction-counts
           if-no-files-found: ignore

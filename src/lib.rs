@@ -143,6 +143,7 @@ pub use sim::noise::{
     NoisyCompiledSampler, ReadoutError, compile_noisy, density_matrix_expectation_values,
     run_shots_noisy,
 };
+pub use sim::orbit::{OrbitOptions, OrbitReport, OrbitState, OrbitSymmetryKind, simulate_orbit};
 pub use sim::spectral_dm::{
     SpectralDmGradient, SpectralDmOptions, SpectralDmReport, SpectralDmState,
     run_spectral_dm_gradient,

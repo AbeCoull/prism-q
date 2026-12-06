@@ -3065,6 +3065,42 @@ pub prism_q::sim::noise::ReadoutError::p10: f64
 pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::sim::unified_pauli::PauliTerm>], core::option::Option<&prism_q::sim::noise::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::sim::noise::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub mod prism_q::sim::orbit
+#[non_exhaustive] pub enum prism_q::sim::orbit::OrbitSymmetryKind
+pub prism_q::sim::orbit::OrbitSymmetryKind::Ring
+pub prism_q::sim::orbit::OrbitSymmetryKind::Ring::num_qubits: usize
+pub prism_q::sim::orbit::OrbitSymmetryKind::Ring::z2_flip: bool
+pub prism_q::sim::orbit::OrbitSymmetryKind::Torus
+pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::lx: usize
+pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::ly: usize
+pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::z2_flip: bool
+pub prism_q::sim::orbit::OrbitSymmetryKind::TwinBlocks
+pub prism_q::sim::orbit::OrbitSymmetryKind::TwinBlocks::block_sizes: alloc::vec::Vec<usize>
+pub struct prism_q::sim::orbit::OrbitOptions
+pub prism_q::sim::orbit::OrbitOptions::angle_tolerance: f64
+pub prism_q::sim::orbit::OrbitOptions::max_csr_bytes: usize
+pub prism_q::sim::orbit::OrbitOptions::max_dimension: usize
+impl prism_q::sim::orbit::OrbitOptions
+pub fn prism_q::sim::orbit::OrbitOptions::with_angle_tolerance(self, f64) -> Self
+pub fn prism_q::sim::orbit::OrbitOptions::with_max_csr_bytes(self, usize) -> Self
+pub fn prism_q::sim::orbit::OrbitOptions::with_max_dimension(self, usize) -> Self
+impl core::default::Default for prism_q::sim::orbit::OrbitOptions
+pub fn prism_q::sim::orbit::OrbitOptions::default() -> Self
+pub struct prism_q::sim::orbit::OrbitReport
+pub prism_q::sim::orbit::OrbitReport::cached_csr: bool
+pub prism_q::sim::orbit::OrbitReport::compression_ratio: f64
+pub prism_q::sim::orbit::OrbitReport::reduced_dim: usize
+pub prism_q::sim::orbit::OrbitReport::symmetry: prism_q::sim::orbit::OrbitSymmetryKind
+pub struct prism_q::sim::orbit::OrbitState
+impl prism_q::sim::orbit::OrbitState
+pub fn prism_q::sim::orbit::OrbitState::expect_z(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::orbit::OrbitState::expect_zz(&self, usize, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::orbit::OrbitState::norm_sqr(&self) -> f64
+pub fn prism_q::sim::orbit::OrbitState::num_qubits(&self) -> usize
+pub fn prism_q::sim::orbit::OrbitState::report(&self) -> &prism_q::sim::orbit::OrbitReport
+pub fn prism_q::sim::orbit::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub fn prism_q::sim::orbit::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::sim::orbit::OrbitOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::sim::orbit::OrbitOptions) -> prism_q::error::Result<prism_q::sim::orbit::OrbitState>
 pub mod prism_q::sim::spectral_dm
 pub struct prism_q::sim::spectral_dm::SpectralDmGradient
 pub prism_q::sim::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
@@ -3844,6 +3880,16 @@ pub fn prism_q::sim::noise::NoiseChannel::is_pauli(&self) -> bool
 pub fn prism_q::sim::noise::NoiseChannel::num_qubits(&self) -> usize
 pub fn prism_q::sim::noise::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
 pub fn prism_q::sim::noise::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
+#[non_exhaustive] pub enum prism_q::OrbitSymmetryKind
+pub prism_q::OrbitSymmetryKind::Ring
+pub prism_q::OrbitSymmetryKind::Ring::num_qubits: usize
+pub prism_q::OrbitSymmetryKind::Ring::z2_flip: bool
+pub prism_q::OrbitSymmetryKind::Torus
+pub prism_q::OrbitSymmetryKind::Torus::lx: usize
+pub prism_q::OrbitSymmetryKind::Torus::ly: usize
+pub prism_q::OrbitSymmetryKind::Torus::z2_flip: bool
+pub prism_q::OrbitSymmetryKind::TwinBlocks
+pub prism_q::OrbitSymmetryKind::TwinBlocks::block_sizes: alloc::vec::Vec<usize>
 pub enum prism_q::OsdMethod
 pub prism_q::OsdMethod::CombinationSweep
 pub prism_q::OsdMethod::CombinationSweep::order: usize
@@ -5025,6 +5071,30 @@ pub struct prism_q::ObservableVariance
 pub prism_q::ObservableVariance::mean: f64
 pub prism_q::ObservableVariance::metadata: prism_q::RunMetadata
 pub prism_q::ObservableVariance::variance: f64
+pub struct prism_q::OrbitOptions
+pub prism_q::OrbitOptions::angle_tolerance: f64
+pub prism_q::OrbitOptions::max_csr_bytes: usize
+pub prism_q::OrbitOptions::max_dimension: usize
+impl prism_q::sim::orbit::OrbitOptions
+pub fn prism_q::sim::orbit::OrbitOptions::with_angle_tolerance(self, f64) -> Self
+pub fn prism_q::sim::orbit::OrbitOptions::with_max_csr_bytes(self, usize) -> Self
+pub fn prism_q::sim::orbit::OrbitOptions::with_max_dimension(self, usize) -> Self
+impl core::default::Default for prism_q::sim::orbit::OrbitOptions
+pub fn prism_q::sim::orbit::OrbitOptions::default() -> Self
+pub struct prism_q::OrbitReport
+pub prism_q::OrbitReport::cached_csr: bool
+pub prism_q::OrbitReport::compression_ratio: f64
+pub prism_q::OrbitReport::reduced_dim: usize
+pub prism_q::OrbitReport::symmetry: prism_q::sim::orbit::OrbitSymmetryKind
+pub struct prism_q::OrbitState
+impl prism_q::sim::orbit::OrbitState
+pub fn prism_q::sim::orbit::OrbitState::expect_z(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::orbit::OrbitState::expect_zz(&self, usize, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::orbit::OrbitState::norm_sqr(&self) -> f64
+pub fn prism_q::sim::orbit::OrbitState::num_qubits(&self) -> usize
+pub fn prism_q::sim::orbit::OrbitState::report(&self) -> &prism_q::sim::orbit::OrbitReport
+pub fn prism_q::sim::orbit::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub fn prism_q::sim::orbit::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::sim::orbit::OrbitOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::OverlapResult
 pub prism_q::OverlapResult::fidelity: f64
 pub prism_q::OverlapResult::left: prism_q::RunMetadata
@@ -6072,6 +6142,7 @@ pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q:
 pub fn prism_q::run_stabilizer_rank_approx(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>
 pub fn prism_q::set_default_limits(prism_q::Limits)
 pub fn prism_q::simulate(&prism_q::circuit::Circuit) -> prism_q::Simulate<'_, prism_q::Unseeded>
+pub fn prism_q::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::sim::orbit::OrbitOptions) -> prism_q::error::Result<prism_q::sim::orbit::OrbitState>
 pub fn prism_q::simulate_program(&prism_q::circuit::dynamic::DynamicProgram) -> prism_q::SimulateProgram<'_, prism_q::Unseeded>
 pub fn prism_q::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64

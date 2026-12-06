@@ -1,12 +1,15 @@
 name: Labeler
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions: {}
 
 jobs:
   label:
+    # Fork pull requests receive a read-only token under `pull_request`, so skip
+    # labeling them rather than failing on a 403.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -717,9 +717,12 @@ fn all_cpu_kinds() -> Vec<BackendKind> {
         BackendKind::Stabilizer,
         BackendKind::Sparse,
         BackendKind::Mps { max_bond_dim: 8 },
+        BackendKind::Mpo { max_bond_dim: 16 },
+        BackendKind::Camps { max_bond_dim: 16 },
         BackendKind::ProductState,
         BackendKind::TensorNetwork,
         BackendKind::TensorNetworkBounded { tolerance: 1e-3 },
+        BackendKind::TensorNetworkBp { max_bond_dim: 16 },
         BackendKind::Factored,
         BackendKind::StabilizerRank,
         BackendKind::FactoredStabilizer,
@@ -893,6 +896,12 @@ fn execute_query_for_matrix(
         Query::Expectation(obs) => build()
             .expectation_values_reported(obs)
             .map(|r| MatrixOutcome::WithMetadata(r.metadata)),
+        Query::ExpectationSampled {
+            observables,
+            trajectories,
+        } => build()
+            .expectation_values_sampled(observables, trajectories)
+            .map(|r| MatrixOutcome::WithMetadata(r.metadata)),
         Query::Observable(obs) => build()
             .observable_expectation(obs)
             .map(|r| MatrixOutcome::WithMetadata(r.metadata)),
@@ -992,6 +1001,13 @@ fn run_query_matrix_for_kind(
         ("Counts(8)", Query::Counts(8)),
         ("Marginals", Query::Marginals),
         ("Expectation", Query::Expectation(&obs)),
+        (
+            "ExpectationSampled(8)",
+            Query::ExpectationSampled {
+                observables: &obs,
+                trajectories: 8,
+            },
+        ),
         ("Observable", Query::Observable(&observable)),
         ("StateVector", Query::StateVector),
         (
@@ -2080,4 +2096,190 @@ fn plan_expectation_sampled_matches_execution() {
         }),
         Err(PrismError::InvalidParameter { .. })
     ));
+}
+
+#[test]
+fn plan_auto_noise_readout_on_run_and_marginals_matches_execution() {
+    let mut circuit = Circuit::new(2, 2);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.measure_all();
+    let noise = prism_q::NoiseBuilder::new()
+        .readout_error(0, 0.05, 0.05)
+        .build(&circuit)
+        .unwrap();
+
+    for query in [Query::Run, Query::Marginals] {
+        let plan_err = simulate(&circuit)
+            .noise(&noise)
+            .plan(query)
+            .unwrap()
+            .would_fail
+            .expect("Auto with noise must reject exact-mixture terminals");
+        let exec_err = match query {
+            Query::Run => simulate(&circuit).noise(&noise).seed(42).run().unwrap_err(),
+            Query::Marginals => simulate(&circuit)
+                .noise(&noise)
+                .seed(42)
+                .marginals()
+                .unwrap_err(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            std::mem::discriminant(&plan_err),
+            std::mem::discriminant(&exec_err),
+            "{query:?}: plan={plan_err:?} exec={exec_err:?}"
+        );
+    }
+}
+
+#[test]
+fn plan_auto_noisy_gradient_shift_rejects_like_execution() {
+    let mut circuit = Circuit::new(10, 0);
+    for q in 0..10 {
+        circuit.add_gate(Gate::Ry(0.3), &[q]);
+    }
+    for q in 0..9 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.05);
+    let hamiltonian = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
+    let params = Parameters::all_rotations(&circuit);
+    let query = Query::GradientShift {
+        hamiltonian: &hamiltonian,
+        parameters: &params,
+    };
+
+    let plan = simulate(&circuit).noise(&noise).plan(query).unwrap();
+    let exec_err = simulate(&circuit)
+        .noise(&noise)
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap_err();
+    let plan_err = plan
+        .would_fail
+        .expect("Auto noisy GradientShift must predict failure");
+    assert_eq!(
+        std::mem::discriminant(&plan_err),
+        std::mem::discriminant(&exec_err),
+        "plan={plan_err:?} exec={exec_err:?}"
+    );
+}
+
+#[test]
+fn plan_pauli_path_truncated_exactness_matches_execution() {
+    let mut circuit = Circuit::new(4, 0);
+    for _ in 0..3 {
+        for q in 0..4 {
+            circuit.add_gate(Gate::Rx(0.7), &[q]);
+            circuit.add_gate(Gate::Rz(0.5), &[q]);
+        }
+        for q in 0..3 {
+            circuit.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let kind = BackendKind::PauliPath {
+        epsilon: 0.25,
+        max_terms: 4,
+    };
+    let obs = [vec![PauliTerm::z(0), PauliTerm::z(3)]];
+    let query = Query::Expectation(&obs);
+
+    let plan = simulate(&circuit)
+        .backend(kind.clone())
+        .plan(query)
+        .unwrap();
+    let result = simulate(&circuit)
+        .backend(kind)
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(
+        plan.exactness,
+        PlannedExactness::Approximate {
+            bound_reported: false
+        }
+    );
+    assert_plan_matches_metadata(&plan, &result.metadata, query, "truncated pauli_path");
+}
+
+#[test]
+fn plan_initial_state_validates_explicit_backend_and_dm_shot_cap() {
+    let mut non_clifford = Circuit::new(2, 2);
+    non_clifford.add_gate(Gate::T, &[0]);
+    non_clifford.add_gate(Gate::Cx, &[0, 1]);
+    non_clifford.measure_all();
+    let amps = vec![
+        num_complex::Complex64::new(1.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+    ];
+
+    // DensityMatrix start-state terminal shots respect max_probability_qubits.
+    let tight = Limits::new().max_probability_qubits(1);
+    let plan = simulate(&non_clifford)
+        .backend(BackendKind::DensityMatrix)
+        .initial_state(&amps)
+        .limits(tight)
+        .plan(Query::Shots(4))
+        .unwrap();
+    let exec_err = simulate(&non_clifford)
+        .backend(BackendKind::DensityMatrix)
+        .initial_state(&amps)
+        .limits(tight)
+        .seed(42)
+        .shots(4)
+        .unwrap_err();
+    let plan_err = plan
+        .would_fail
+        .expect("DensityMatrix start-state shots past probability cap must fail");
+    assert_eq!(
+        std::mem::discriminant(&plan_err),
+        std::mem::discriminant(&exec_err),
+        "plan={plan_err:?} exec={exec_err:?}"
+    );
+}
+
+#[test]
+fn plan_and_exec_gradient_shift_pauli_path_reject_initial_state() {
+    let mut circuit = Circuit::new(2, 0);
+    circuit.add_gate(Gate::Ry(0.4), &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    let amps = vec![
+        num_complex::Complex64::new(1.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+        num_complex::Complex64::new(0.0, 0.0),
+    ];
+    let kind = BackendKind::PauliPath {
+        epsilon: 0.0,
+        max_terms: 0,
+    };
+    let hamiltonian = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
+    let params = Parameters::all_rotations(&circuit);
+    let query = Query::GradientShift {
+        hamiltonian: &hamiltonian,
+        parameters: &params,
+    };
+
+    let plan = simulate(&circuit)
+        .backend(kind.clone())
+        .initial_state(&amps)
+        .plan(query)
+        .unwrap();
+    let exec_err = simulate(&circuit)
+        .backend(kind)
+        .initial_state(&amps)
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap_err();
+    let plan_err = plan
+        .would_fail
+        .expect("PauliPath GradientShift with initial_state must predict failure");
+    assert_eq!(
+        std::mem::discriminant(&plan_err),
+        std::mem::discriminant(&exec_err),
+        "plan={plan_err:?} exec={exec_err:?}"
+    );
 }

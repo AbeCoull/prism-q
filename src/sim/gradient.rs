@@ -782,6 +782,33 @@ pub fn run_expectation_gradient_shift(
 /// them together is a different quantity: two `Rx(θ)` on one qubit under `⟨Z⟩`
 /// give `cos 2θ`, whose joint ±π/2 shift is zero rather than `-2 sin 2θ`.
 ///
+pub(super) fn validate_shift_noise(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    noise_model: Option<&NoiseModel>,
+) -> Result<()> {
+    let Some(noise_model) = noise_model else {
+        return Ok(());
+    };
+    super::reject_readout_at(circuit, noise_model, "expectation_gradient_shift")?;
+    if !kind.is_density_matrix()
+        && !matches!(
+            kind,
+            BackendKind::Mpo { .. } | BackendKind::PauliPath { .. }
+        )
+    {
+        return Err(PrismError::IncompatibleBackend {
+            backend: format!("{kind:?}"),
+            reason: "a parameter-shift gradient under a noise model evaluates the mixed \
+                     state directly; select `BackendKind::DensityMatrix` (or its device \
+                     sibling), `BackendKind::Mpo`, or `BackendKind::PauliPath`, or drop the \
+                     noise model"
+                .into(),
+        });
+    }
+    Ok(())
+}
+
 /// Under `noise`, `kind` must be a density-matrix kind, whose evaluations read the
 /// exact mixture, or `PauliPath`, which carries the channels through its truncated
 /// Pauli sum; the caller checks. The channels do not depend on the shifted angle,
@@ -850,6 +877,7 @@ pub(crate) fn shift_gradient(
         }
 
         if let BackendKind::PauliPath { epsilon, max_terms } = kind {
+            super::reject_pauli_path_initial_state(initial_state)?;
             let per_term =
                 super::pauli_path_expectations(c, noise, &observables, *epsilon, *max_terms)?
                     .into_values();

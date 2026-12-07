@@ -3,25 +3,21 @@
 use std::marker::PhantomData;
 
 use rand_chacha::ChaCha8Rng;
-#[cfg(feature = "gpu")]
 use smallvec::smallvec;
 
 use crate::backend::Backend;
 use crate::backend::mps::MpsBackend;
-#[cfg(feature = "gpu")]
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::noise::ReadoutError;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::Result;
 use crate::gates::Gate;
 
-#[cfg(feature = "gpu")]
 use super::channels::draw_two_qubit_depolarizing;
 use super::channels::{
     EventApplier, NoiseEvents, ShotMemory, apply_memory_event, apply_memory_instruction,
     apply_noise_event, apply_two_qubit_depolarizing,
 };
-#[cfg(feature = "gpu")]
 use super::prepared::TWO_QUBIT_PAULIS;
 use super::prepared::{
     MemorySpec, PauliOp, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout,
@@ -229,11 +225,12 @@ pub(super) fn run_shot(
     noise: &PreparedNoise,
     readout: &ShotReadout,
     memory: Option<MemorySpec>,
+    fused_clean: Option<&Circuit>,
     rng: &mut ChaCha8Rng,
 ) -> Result<(Vec<bool>, Vec<bool>)> {
     match memory {
         None => Ok((
-            run_trajectory_shot(backend, circuit, noise, readout, rng)?,
+            run_trajectory_shot_with_clean(backend, circuit, noise, readout, fused_clean, rng)?,
             Vec::new(),
         )),
         Some(spec) => run_memory_shot(backend, circuit, noise, readout, spec, rng),
@@ -241,6 +238,7 @@ pub(super) fn run_shot(
 }
 
 /// `readout` comes from [`ShotReadout::new`] for this `circuit`.
+#[cfg(test)]
 pub(crate) fn run_trajectory_shot(
     backend: &mut dyn Backend,
     circuit: &Circuit,
@@ -248,8 +246,30 @@ pub(crate) fn run_trajectory_shot(
     readout: &ShotReadout,
     rng: &mut ChaCha8Rng,
 ) -> Result<Vec<bool>> {
+    run_trajectory_shot_with_clean(backend, circuit, noise, readout, None, rng)
+}
+
+fn run_trajectory_shot_with_clean(
+    backend: &mut dyn Backend,
+    circuit: &Circuit,
+    noise: &PreparedNoise,
+    readout: &ShotReadout,
+    fused_clean: Option<&Circuit>,
+    rng: &mut ChaCha8Rng,
+) -> Result<Vec<bool>> {
     backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
-    finish_trajectory(backend, circuit, noise, 0, readout, rng)
+    evolve_noisy_with_clean(
+        backend,
+        circuit,
+        noise,
+        0,
+        &readout.at_write,
+        fused_clean,
+        rng,
+    )?;
+    let mut results = backend.classical_results().to_vec();
+    apply_readout_errors(&mut results, &readout.record, rng);
+    Ok(results)
 }
 
 /// Run a trajectory from instruction `from` on a `backend` holding its state
@@ -269,6 +289,25 @@ pub(super) fn finish_trajectory(
     Ok(results)
 }
 
+/// Fuse a unitary host statevector circuit once before a trajectory loop so
+/// clean shots reuse the fused stream without fusing on every shot.
+pub(super) fn pre_fuse_clean(backend: &dyn Backend, circuit: &Circuit) -> Option<Circuit> {
+    let sv = backend
+        .as_any()
+        .and_then(|any| any.downcast_ref::<StatevectorBackend>())?;
+    if circuit.num_qubits < crate::circuit::fusion::MIN_QUBITS_FOR_FUSION
+        || sv.is_gpu_configured()
+        || !circuit
+            .instructions
+            .iter()
+            .all(|inst| matches!(inst, Instruction::Gate { .. } | Instruction::Barrier { .. }))
+    {
+        return None;
+    }
+    let expanded = crate::backend::expand_for_backend(backend, circuit);
+    Some(crate::backend::fuse_for_backend(backend, &expanded).into_owned())
+}
+
 /// Apply `circuit.instructions[from..]` to the state `backend` holds, firing each
 /// slot of `noise` after its instruction and flipping each measured bit at its
 /// `readout` rate as the measurement writes it. `noise` holds no per-shot memory
@@ -285,6 +324,18 @@ pub(crate) fn evolve_noisy(
     readout: &[Option<ReadoutError>],
     rng: &mut ChaCha8Rng,
 ) -> Result<()> {
+    evolve_noisy_with_clean(backend, circuit, noise, from, readout, None, rng)
+}
+
+pub(super) fn evolve_noisy_with_clean(
+    backend: &mut dyn Backend,
+    circuit: &Circuit,
+    noise: &PreparedNoise,
+    from: usize,
+    readout: &[Option<ReadoutError>],
+    fused_clean: Option<&Circuit>,
+    rng: &mut ChaCha8Rng,
+) -> Result<()> {
     backend.begin_deferred_measurements(measurement_count(&circuit.instructions[from..]))?;
     #[cfg(feature = "gpu")]
     if readout.is_empty()
@@ -296,6 +347,18 @@ pub(crate) fn evolve_noisy(
             .is_some()
     {
         let evolved = evolve_noisy_gpu_tiled(backend, circuit, noise, from, rng);
+        return evolved.and(backend.end_deferred_measurements());
+    }
+    if readout.is_empty()
+        && noise.num_slots() == circuit.instructions.len()
+        && (fused_clean.is_some() || circuit.num_qubits >= HOST_TRAJ_REFUSE_MIN_QUBITS)
+        && backend.placement() == crate::metadata::Placement::Host
+        && backend
+            .as_any()
+            .and_then(|any| any.downcast_ref::<StatevectorBackend>())
+            .is_some()
+    {
+        let evolved = evolve_noisy_host_fused(backend, circuit, noise, from, fused_clean, rng);
         return evolved.and(backend.end_deferred_measurements());
     }
     if readout.is_empty()
@@ -552,6 +615,147 @@ fn evolve_noisy_gpu_tiled(
         }
     }
     flush(backend, &mut span)
+}
+
+/// Minimum register width at which modified spans run host fusion again.
+const HOST_TRAJ_REFUSE_MIN_QUBITS: usize = 14;
+
+/// Buffer unitary gates and sampled Pauli or single-qubit coherent faults into contiguous
+/// spans on a host `StatevectorBackend`. Clean runs replay `fused_clean`, and modified
+/// spans fuse at or above [`HOST_TRAJ_REFUSE_MIN_QUBITS`].
+fn evolve_noisy_host_fused(
+    backend: &mut dyn Backend,
+    circuit: &Circuit,
+    noise: &PreparedNoise,
+    from: usize,
+    fused_clean: Option<&Circuit>,
+    rng: &mut ChaCha8Rng,
+) -> Result<()> {
+    let total_len = circuit.instructions.len();
+    let mut span: Vec<Instruction> = Vec::new();
+    let mut span_start = from;
+    let mut span_modified = false;
+
+    let flush = |backend: &mut dyn Backend,
+                 span: &mut Vec<Instruction>,
+                 start: usize,
+                 end: usize,
+                 modified: bool|
+     -> Result<()> {
+        if span.is_empty() {
+            return Ok(());
+        }
+        if !modified
+            && from == 0
+            && start == 0
+            && end == total_len
+            && let Some(clean) = fused_clean
+        {
+            span.clear();
+            return backend.apply_instructions(&clean.instructions);
+        }
+        if circuit.num_qubits >= HOST_TRAJ_REFUSE_MIN_QUBITS && span.len() >= 4 {
+            let sub = circuit.with_instructions(std::mem::take(span));
+            let expanded = crate::backend::expand_for_backend(backend, &sub);
+            let fused = crate::backend::fuse_for_backend(backend, &expanded);
+            return backend.apply_instructions(&fused.instructions);
+        }
+        let mut res = Ok(());
+        for inst in span.iter() {
+            if let Err(err) = backend.apply(inst) {
+                res = Err(err);
+                break;
+            }
+        }
+        span.clear();
+        res
+    };
+
+    let push_pauli = |span: &mut Vec<Instruction>, qubit: usize, op: PauliOp| -> bool {
+        let gate = match op {
+            PauliOp::X => Gate::X,
+            PauliOp::Y => Gate::Y,
+            PauliOp::Z => Gate::Z,
+            PauliOp::I => return false,
+        };
+        span.push(Instruction::Gate {
+            gate,
+            targets: smallvec![qubit],
+        });
+        true
+    };
+
+    let is_span_event = |e: &PreparedEvent| {
+        matches!(
+            e.channel,
+            PreparedChannel::Identity
+                | PreparedChannel::Pauli(_)
+                | PreparedChannel::PauliPair { .. }
+                | PreparedChannel::Unitary1q(_)
+        )
+    };
+
+    for (offset, (instr, events)) in circuit.instructions[from..]
+        .iter()
+        .zip(noise.slots_from(from))
+        .enumerate()
+    {
+        let idx = from + offset;
+        if span.is_empty() && !events.iter().all(is_span_event) {
+            backend.apply(instr)?;
+            for event in events {
+                apply_noise_event(backend, event, rng)?;
+            }
+            span_start = idx + 1;
+            span_modified = false;
+            continue;
+        }
+        match instr {
+            Instruction::Gate { .. } | Instruction::Barrier { .. } => span.push(instr.clone()),
+            _ => {
+                flush(backend, &mut span, span_start, idx, span_modified)?;
+                backend.apply(instr)?;
+                span_start = idx + 1;
+                span_modified = false;
+            }
+        }
+        for event in events {
+            match &event.channel {
+                PreparedChannel::Identity => {}
+                PreparedChannel::Pauli(thresholds) => {
+                    if let Some(op) = thresholds.draw(rng)
+                        && push_pauli(&mut span, event.qubits[0], op)
+                    {
+                        span_modified = true;
+                    }
+                }
+                PreparedChannel::PauliPair { p, branch_width } => {
+                    if let Some(pair_idx) = draw_two_qubit_depolarizing(*p, *branch_width, rng) {
+                        let (p0, p1) = TWO_QUBIT_PAULIS[pair_idx];
+                        let a = push_pauli(&mut span, event.qubits[0], p0);
+                        let b = push_pauli(&mut span, event.qubits[1], p1);
+                        if a || b {
+                            span_modified = true;
+                        }
+                    }
+                }
+                PreparedChannel::Unitary1q(mat) => {
+                    span.push(Instruction::Gate {
+                        gate: Gate::Fused(mat.clone()),
+                        targets: smallvec![event.qubits[0]],
+                    });
+                    span_modified = true;
+                }
+                _ => {
+                    flush(backend, &mut span, span_start, idx + 1, span_modified)?;
+                    apply_noise_event(backend, event, rng)?;
+                    span_start = idx + 1;
+                    span_modified = false;
+                }
+            }
+        }
+    }
+    flush(backend, &mut span, span_start, total_len, span_modified)
 }
 
 /// Measurements and resets in `instructions`, guarded bodies included.

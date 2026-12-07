@@ -689,6 +689,17 @@ impl StatevectorBackend {
         false
     }
 
+    /// True when a CUDA context or device buffer is attached (including before `init`).
+    #[cfg(feature = "gpu")]
+    pub(crate) fn is_gpu_configured(&self) -> bool {
+        self.gpu_context.is_some() || self.gpu_state.is_some()
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    pub(crate) fn is_gpu_configured(&self) -> bool {
+        false
+    }
+
     /// `sum_j conj(psi[j ^ xmask]) psi[j] (-1)^{popcount(j & zmask)}` per mask
     /// pair, reduced on the device; `None` when the state lives on the host.
     /// Normalization is applied, so an appended `(0, 0)` mask returns `<psi|psi>`.
@@ -1086,6 +1097,14 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         let r_unit: f64 = rand::RngExt::random(rng);
         let ctx = gpu.context().clone();
         Some(dense::noise_kraus(&ctx, gpu, qubit, kraus, r_unit))
+    }
+
+    fn reseed_for_shot(&mut self, seed: u64) -> bool {
+        if self.is_gpu_configured() {
+            return false;
+        }
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        true
     }
 }
 

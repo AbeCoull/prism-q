@@ -5,6 +5,7 @@
 pub(crate) mod bts;
 pub(crate) mod dense;
 pub(crate) mod density;
+pub(crate) mod real_dense;
 pub(crate) mod stabilizer;
 
 use std::sync::Arc;
@@ -342,6 +343,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(density::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(include_str!("ozaki.cu"));
+    src.push('\n');
+    src.push_str(&real_dense::kernel_source());
     src
 }
 
@@ -439,6 +442,30 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     // Guarded 3M Ozaki-II 5-qubit kernels.
     "ozaki_pack_5q_3m",
     "ozaki_apply_5q_3m",
+    // Real f64 dense statevector kernels.
+    "real_set_initial_state",
+    "real_scale_state",
+    "real_apply_gate_1q",
+    "real_apply_diagonal_1q",
+    "real_apply_cx",
+    "real_apply_cz",
+    "real_apply_swap",
+    "real_apply_fused_2q",
+    "real_apply_mcu",
+    "real_apply_mcu_phase",
+    "real_apply_unitary_nq",
+    "real_apply_pauli_rot",
+    "real_apply_mixed_tile",
+    "real_compute_probabilities",
+    "real_measure_prob_one",
+    "real_measure_collapse",
+    "real_measure_collapse_logged",
+    "real_reset_fold_logged",
+    "real_reset_log_norm",
+    "real_rdm_qubit",
+    "real_rdm_qubit_finalize",
+    "real_pauli_expect",
+    "real_pauli_expect_finalize",
 ];
 
 #[cfg(test)]

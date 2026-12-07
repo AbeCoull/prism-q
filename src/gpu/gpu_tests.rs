@@ -184,6 +184,48 @@ fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
 }
 
 #[test]
+fn real_state_new_on_stub_returns_unsupported() {
+    let ctx = GpuContext::stub_for_tests();
+    assert!(matches!(
+        real_state::GpuRealState::new(ctx, 4).unwrap_err(),
+        PrismError::BackendUnsupported { .. }
+    ));
+}
+
+#[test]
+fn real_state_new_rejects_overflowing_qubit_counts() {
+    let ctx = GpuContext::stub_for_tests();
+    assert!(matches!(
+        real_state::GpuRealState::new(ctx, 61).unwrap_err(),
+        PrismError::InvalidParameter { .. }
+    ));
+}
+
+#[test]
+fn stub_fits_real_statevector_rejects_cleanly() {
+    let ctx = GpuContext::stub_for_tests();
+    assert!(matches!(
+        ctx.fits_real_statevector(4).unwrap_err(),
+        PrismError::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        ctx.fits_real_statevector_with_scratch(4).unwrap_err(),
+        PrismError::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        ctx.max_qubits_for_real_statevector().unwrap_err(),
+        PrismError::BackendUnsupported { .. }
+    ));
+}
+
+#[test]
+fn fits_real_statevector_clamps_overflow_before_device() {
+    let ctx = GpuContext::stub_for_tests();
+    assert!(!ctx.fits_real_statevector(128).unwrap());
+    assert!(!ctx.fits_real_statevector_with_scratch(128).unwrap());
+}
+
+#[test]
 fn dropped_state_reclaims_vram_before_rejecting_next_check() {
     let Some(ctx) = crate::test_support::gpu_context_or_skip() else {
         return;

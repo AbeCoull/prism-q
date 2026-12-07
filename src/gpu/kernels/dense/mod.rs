@@ -46,7 +46,8 @@ pub(crate) use tiles::{
     launch_apply_qft_block,
 };
 
-use expect::{PAULI_AMPS_PER_THREAD, PAULI_GROUP_MASKS};
+use expect::PAULI_AMPS_PER_THREAD;
+pub(in crate::gpu::kernels) use expect::PAULI_GROUP_MASKS;
 use tiles::{
     MIXED_BLOCK_LOG, MIXED_MAX_COEFS, MIXED_MAX_OPS, MIXED_TILE_Q, MULTI_FUSED_TILE_Q,
     MULTI_FUSED_TILE_SIZE, QFT_TILE_Q,
@@ -66,7 +67,7 @@ struct FusedMatArg {
 unsafe impl cudarc::driver::DeviceRepr for FusedMatArg {}
 
 /// Widest qubit list a by-value kernel parameter carries; `1 << n` bounds `n` below it.
-const MAX_PARAM_QUBITS: usize = 64;
+pub(in crate::gpu::kernels) const MAX_PARAM_QUBITS: usize = 64;
 
 /// Sorted MCU qubit list; mirrors `struct QubitList`.
 #[repr(C)]

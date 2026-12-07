@@ -24,6 +24,14 @@ impl<T: DeviceRepr + ValidAsZeroBits> GpuBuffer<T> {
             .map_err(|e| alloc_driver_err(Some(device), "alloc_zeros", bytes, e))?;
         Ok(Self { slice })
     }
+
+    /// Zero all elements in place on the device stream.
+    pub(crate) fn zero(&mut self, device: &GpuDevice) -> Result<()> {
+        let stream = device.stream()?;
+        stream
+            .memset_zeros(&mut self.slice)
+            .map_err(|e| driver_err("memset_zeros", e))
+    }
 }
 
 impl<T: DeviceRepr> GpuBuffer<T> {

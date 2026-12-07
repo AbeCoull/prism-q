@@ -6,10 +6,11 @@
 //!
 //! # Memory layout
 //!
-//! State is a contiguous `Vec<f64>` of length `2^n`, indexed with qubit 0 as the least
-//! significant bit. Footprint is half that of [`StatevectorBackend`],
-//! fitting one additional qubit in host RAM and packing 2^15 amplitudes into a 256 KiB
-//! L2 tile.
+//! State is a contiguous `Vec<f64>` of length `2^n` on the host (or a `2^n` `f64` device
+//! buffer when attached to a CUDA context via `with_gpu` or `with_gpu_auto`), indexed with
+//! qubit 0 as the least significant bit. Footprint is half that of [`StatevectorBackend`],
+//! fitting one additional qubit in host RAM or VRAM and packing 2^15 amplitudes into a
+//! 256 KiB L2 tile (or 2^12 amplitudes into a 32 KiB GPU shared-memory tile).
 //!
 //! # Gate support
 //!
@@ -30,12 +31,16 @@
 //! - Circuits containing complex gates (`S`, `T`, `Rx`, `Rz`, `Rzz`, `P`, `QftBlock`,
 //!   or general complex unitaries).
 
+#[cfg(feature = "gpu")]
+mod gpu;
 mod kernels;
 #[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
 use std::f64::consts::FRAC_1_SQRT_2;
+#[cfg(feature = "gpu")]
+use std::sync::Arc;
 
 use num_complex::Complex64;
 use rand::{RngExt, SeedableRng};
@@ -55,7 +60,12 @@ use crate::gates::{
     BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Gate, McuData, Multi2qData,
     MultiFusedData, MultiPauliRotData, PauliRotData,
 };
+#[cfg(feature = "gpu")]
+use crate::gpu::GpuContext;
+#[cfg(feature = "gpu")]
+use crate::gpu::real_state::GpuRealState;
 use crate::limits::{LimitKnob, ResolvedLimits};
+use crate::metadata::Placement;
 use crate::observable::pauli_masks;
 use crate::pauli::{PauliAxis, PauliTerm};
 
@@ -364,29 +374,42 @@ fn snap_real_gate(gate: &Gate) -> Gate {
     }
 }
 
-/// Zero out sub-`REAL_EPS` imaginary parts before fusion so chained real gates
-/// cannot drift above `REAL_EPS` during matrix multiplication.
-fn snap_real_circuit(circuit: &Circuit) -> Cow<'_, Circuit> {
-    let needs_snap = circuit.instructions.iter().any(|inst| match inst {
+fn instructions_need_real_snap(instructions: &[Instruction]) -> bool {
+    instructions.iter().any(|inst| match inst {
         Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
             gate_needs_real_snap(gate)
         }
+        Instruction::Region(region) => instructions_need_real_snap(region.body()),
         _ => false,
-    });
-    if !needs_snap {
-        return Cow::Borrowed(circuit);
-    }
-    let mut out = circuit.clone();
-    for inst in &mut out.instructions {
+    })
+}
+
+fn snap_instructions_in_place(instructions: &mut [Instruction]) {
+    for inst in instructions {
         match inst {
             Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. }
                 if gate_needs_real_snap(gate) =>
             {
                 *gate = snap_real_gate(gate);
             }
+            Instruction::Region(region) if instructions_need_real_snap(region.body()) => {
+                let mut body = region.body().to_vec();
+                snap_instructions_in_place(&mut body);
+                **region = crate::circuit::GuardedRegion::new(region.condition().clone(), body);
+            }
             _ => {}
         }
     }
+}
+
+/// Zero out sub-`REAL_EPS` imaginary parts before fusion so chained real gates
+/// cannot drift above `REAL_EPS` during matrix multiplication.
+fn snap_real_circuit(circuit: &Circuit) -> Cow<'_, Circuit> {
+    if !instructions_need_real_snap(&circuit.instructions) {
+        return Cow::Borrowed(circuit);
+    }
+    let mut out = circuit.clone();
+    snap_instructions_in_place(&mut out.instructions);
     Cow::Owned(out)
 }
 
@@ -397,6 +420,14 @@ pub struct RealStatevectorBackend {
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     limits: ResolvedLimits,
+    #[cfg(feature = "gpu")]
+    gpu_context: Option<Arc<GpuContext>>,
+    #[cfg(feature = "gpu")]
+    gpu_state: Option<GpuRealState>,
+    #[cfg(feature = "gpu")]
+    gpu_soft: bool,
+    #[cfg(feature = "gpu")]
+    measure_defer: Option<gpu::MeasureDefer>,
 }
 
 impl RealStatevectorBackend {
@@ -412,15 +443,38 @@ impl RealStatevectorBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             limits: *limits,
+            #[cfg(feature = "gpu")]
+            gpu_context: None,
+            #[cfg(feature = "gpu")]
+            gpu_state: None,
+            #[cfg(feature = "gpu")]
+            gpu_soft: false,
+            #[cfg(feature = "gpu")]
+            measure_defer: None,
         }
     }
 
-    /// Borrow the underlying real amplitude slice of length `2^n`.
+    /// True when the state currently lives in CUDA device memory.
+    #[inline]
+    pub(crate) fn is_gpu_resident(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu_state.is_some()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
+    /// Borrow the underlying host real amplitude slice of length `2^n` (empty when
+    /// resident on a GPU device).
     pub fn real_state_vector(&self) -> &[f64] {
         &self.amps
     }
 
-    /// Execute `circuit` on this backend, fusing unitary gates through the host fusion pass.
+    /// Execute `circuit` on this backend, fusing unitary gates through the active fusion
+    /// profile.
     pub fn run_circuit(&mut self, circuit: &Circuit) -> Result<()> {
         if !circuit_is_real(circuit) {
             return Err(PrismError::BackendUnsupported {
@@ -430,17 +484,25 @@ impl RealStatevectorBackend {
         }
         self.init(circuit.num_qubits, circuit.num_classical_bits)?;
         let snapped = snap_real_circuit(circuit);
+        let profile = self.fusion_profile(circuit.num_qubits);
         let fused: Cow<'_, Circuit> =
-            fuse_circuit_for_profile(&snapped, true, circuit.num_qubits, FusionProfile::Host);
-        for inst in &fused.instructions {
-            self.apply(inst)?;
-        }
-        Ok(())
+            fuse_circuit_for_profile(&snapped, true, circuit.num_qubits, profile);
+        self.apply_instructions(&fused.instructions)
     }
 
-    /// Promote the current real state into a complex [`StatevectorBackend`] with zero
-    /// precision loss.
+    /// Promote the current real state into a host complex [`StatevectorBackend`] with
+    /// zero precision loss.
     pub fn promote_to_complex(&self) -> Result<StatevectorBackend> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            let complex = self.export_statevector_gpu()?;
+            let mut sv = StatevectorBackend::with_limits(0, &self.limits);
+            sv.num_qubits = self.num_qubits;
+            sv.state = complex;
+            sv.classical_bits = self.classical_bits.clone();
+            sv.rng = self.rng.clone();
+            return Ok(sv);
+        }
         let len = self.amps.len();
         let mut complex = Vec::new();
         reserve_dense_output(&mut complex, len, self.name(), "promote_to_complex")?;
@@ -905,6 +967,21 @@ impl crate::backend::sealed::Sealed for RealStatevectorBackend {
     fn limits(&self) -> ResolvedLimits {
         self.limits
     }
+
+    #[cfg(feature = "gpu")]
+    fn begin_deferred_measurements(&mut self, capacity: usize) -> Result<()> {
+        self.begin_deferred_measurements_gpu(capacity)
+    }
+
+    #[cfg(feature = "gpu")]
+    fn sync_deferred_measurements(&mut self) -> Result<()> {
+        self.sync_measure_log()
+    }
+
+    #[cfg(feature = "gpu")]
+    fn end_deferred_measurements(&mut self) -> Result<()> {
+        self.end_deferred_measurements_gpu()
+    }
 }
 
 impl Backend for RealStatevectorBackend {
@@ -916,9 +993,33 @@ impl Backend for RealStatevectorBackend {
         Some(self)
     }
 
+    fn placement(&self) -> Placement {
+        if self.is_gpu_resident() {
+            Placement::Device
+        } else {
+            Placement::Host
+        }
+    }
+
+    fn fusion_profile(&self, num_qubits: usize) -> FusionProfile {
+        #[cfg(feature = "gpu")]
+        if self.gpu_context.is_some() && crate::gpu::tiles::enabled(num_qubits) {
+            return FusionProfile::Device;
+        }
+        let _ = num_qubits;
+        FusionProfile::Host
+    }
+
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
         #[cfg(feature = "parallel")]
         crate::backend::init_thread_pool();
+
+        #[cfg(feature = "gpu")]
+        if self.try_init_gpu(num_qubits)? {
+            self.num_qubits = num_qubits;
+            crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+            return Ok(());
+        }
 
         let mut cap = self.limits.statevector_qubits;
         cap.value = cap.value.saturating_add(1);
@@ -949,9 +1050,6 @@ impl Backend for RealStatevectorBackend {
 
         crate::backend::validate_initial_amplitudes(&amplitudes)?;
         let n = amplitudes.len().trailing_zeros() as usize;
-        let mut cap = self.limits.statevector_qubits;
-        cap.value = cap.value.saturating_add(1);
-        check_state_allocation(self.name(), n, cap, LimitKnob::StatevectorQubits)?;
 
         let mut real = Vec::new();
         reserve_dense_output(
@@ -966,6 +1064,18 @@ impl Backend for RealStatevectorBackend {
                 operation: "initial state has nonzero imaginary amplitudes".into(),
             })?);
         }
+
+        #[cfg(feature = "gpu")]
+        if self.try_init_from_real_gpu(&real)? {
+            self.num_qubits = n;
+            crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+            return Ok(());
+        }
+
+        let mut cap = self.limits.statevector_qubits;
+        cap.value = cap.value.saturating_add(1);
+        check_state_allocation(self.name(), n, cap, LimitKnob::StatevectorQubits)?;
+
         self.num_qubits = n;
         self.amps = real;
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
@@ -973,6 +1083,40 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            match instruction {
+                Instruction::Gate { gate, targets } => self.dispatch_gate_gpu(gate, targets)?,
+                Instruction::Measure {
+                    qubit,
+                    classical_bit,
+                } => self.apply_measure_gpu(*qubit, *classical_bit)?,
+                Instruction::Reset { qubit } => self.apply_reset_gpu(*qubit)?,
+                Instruction::Barrier { .. } => {}
+                Instruction::Save { label, .. } => {
+                    self.sync_measure_log()?;
+                    return Err(crate::backend::save_not_applied("RealStatevector", label));
+                }
+                Instruction::Conditional {
+                    condition,
+                    gate,
+                    targets,
+                } => {
+                    self.sync_measure_log()?;
+                    if condition.evaluate(&self.classical_bits) {
+                        self.dispatch_gate_gpu(gate, targets)?;
+                    }
+                }
+                Instruction::Region(region) => {
+                    self.sync_measure_log()?;
+                    let saved = self.measure_defer.take();
+                    let res = self.apply_region(region);
+                    self.measure_defer = saved;
+                    res?;
+                }
+            }
+            return Ok(());
+        }
         match instruction {
             Instruction::Gate { gate, targets } => self.dispatch_gate(gate, targets)?,
             Instruction::Measure {
@@ -1005,7 +1149,22 @@ impl Backend for RealStatevectorBackend {
         Ok(())
     }
 
+    fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.apply_instructions_gpu(instructions);
+        }
+        for instruction in instructions {
+            self.apply(instruction)?;
+        }
+        Ok(())
+    }
+
     fn reset(&mut self, qubit: usize) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.apply_reset_gpu(qubit);
+        }
         if self.measure_qubit(qubit) {
             kernels::apply_x_real(&mut self.amps, self.num_qubits, qubit);
         }
@@ -1013,10 +1172,18 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.apply_1q_matrix_gpu(qubit, matrix, "apply_1q_matrix");
+        }
         self.apply_1q_checked(qubit, matrix, "apply_1q_matrix")
     }
 
     fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.reduced_density_matrix_1q_gpu(qubit);
+        }
         assert!(
             qubit < self.num_qubits,
             "real_statevector reduced_density_matrix_1q target {qubit} out of bounds for {} qubits",
@@ -1041,10 +1208,21 @@ impl Backend for RealStatevectorBackend {
         ])
     }
 
+    fn qubit_probability(&self, qubit: usize) -> Result<f64> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.qubit_probability_gpu(qubit);
+        }
+        let rho = self.reduced_density_matrix_1q(qubit)?;
+        Ok(rho[1][1].re.clamp(0.0, 1.0))
+    }
+
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(rhs) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<RealStatevectorBackend>())
+        if !self.is_gpu_resident()
+            && let Some(rhs) = other
+                .as_any()
+                .and_then(|any| any.downcast_ref::<RealStatevectorBackend>())
+            && !rhs.is_gpu_resident()
             && rhs.num_qubits == self.num_qubits
         {
             let mut inner = 0.0f64;
@@ -1071,12 +1249,20 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn set_classical_bit(&mut self, bit: usize, value: bool) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            self.sync_measure_log()?;
+        }
         self.classical_bits[bit] = value;
         Ok(())
     }
 
     fn probabilities(&self) -> Result<Vec<f64>> {
         let dim = statevector_probability_len(self.name(), self.num_qubits, &self.limits)?;
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.probabilities_gpu();
+        }
         let mut probs = Vec::new();
         reserve_dense_output(&mut probs, dim, self.name(), "probabilities")?;
         probs.resize(dim, 0.0);
@@ -1106,6 +1292,10 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.pauli_expectations_gpu(observables);
+        }
         let parsed: Vec<(usize, usize, u32)> = observables
             .iter()
             .map(|obs| pauli_masks(obs, self.num_qubits))
@@ -1150,6 +1340,10 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.export_statevector_gpu();
+        }
         let dim = dense_statevector_len(
             self.name(),
             "statevector export",

@@ -208,6 +208,7 @@ impl GpuDevice {
                 && matches!(
                     name,
                     "apply_mixed_tile"
+                        | "real_apply_mixed_tile"
                         | "qft_dif_pass"
                         | "qft_bit_reverse_tiled"
                         | "apply_multi_fused_tiled"
@@ -282,6 +283,17 @@ impl GpuDevice {
     pub fn max_qubits_for_statevector(&self) -> Result<usize> {
         let bytes = self.vram_available()?;
         let elements = bytes / 16;
+        if elements == 0 {
+            return Ok(0);
+        }
+        Ok(63 - elements.leading_zeros() as usize)
+    }
+
+    /// Maximum qubits representable as an `f64` real statevector in the currently
+    /// free VRAM (`floor(log2(vram_available / 8))`).
+    pub fn max_qubits_for_real_statevector(&self) -> Result<usize> {
+        let bytes = self.vram_available()?;
+        let elements = bytes / 8;
         if elements == 0 {
             return Ok(0);
         }

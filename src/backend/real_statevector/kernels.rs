@@ -1,4 +1,4 @@
-//! AVX2+FMA and scalar kernels, parallel sweeps, and 15-bit L2 subcube tiling for
+//! AVX2+FMA and scalar kernels, parallel sweeps, and L2 subcube tiling for
 //! [`super::RealStatevectorBackend`].
 
 #[cfg(target_arch = "x86_64")]
@@ -6,7 +6,7 @@ use std::arch::x86_64::*;
 
 use smallvec::SmallVec;
 
-use crate::backend::reserve_dense_output;
+use crate::backend::{insert_zero_bit, reserve_dense_output};
 use crate::error::Result;
 
 #[cfg(feature = "parallel")]
@@ -22,14 +22,50 @@ pub(super) const PARALLEL_INIT_QUBITS: usize = 20;
 #[cfg(feature = "parallel")]
 const INIT_ZERO_CHUNK: usize = 1 << 18;
 
-/// 15-bit tile holds 2^15 f64 amplitudes = 256 KiB (matching L2 cache budget).
-pub(super) const REAL_TILE_BITS: usize = 15;
+/// Widest real tile width supported (2^19 f64 = 4 MiB).
+pub(super) const REAL_MAX_TILE_BITS: usize = 19;
 
-/// Contiguous run length in subcube gather (2^7 = 128 f64 = 1 KiB per run).
+/// Narrowest real tile width (2^14 f64 = 128 KiB, matching complex `MULTI_2Q_MIN_TILE_BITS = 13`).
+pub(super) const REAL_MIN_TILE_BITS: usize = 14;
+
+/// Contiguous run length in subcube gather (2^7 = 128 f64 = 1 KiB = 16 cache lines per run,
+/// matching complex statevector's 1 KiB run length for DRAM burst and DTLB efficiency).
 pub(super) const REAL_SUBCUBE_LOW_BITS: usize = 7;
 
-/// Maximum distinct high qubits (`>= REAL_SUBCUBE_LOW_BITS`) gathered into a 15-bit tile.
-pub(super) const REAL_SUBCUBE_HIGH_BUDGET: usize = REAL_TILE_BITS - REAL_SUBCUBE_LOW_BITS;
+/// Upper bound on distinct high qubits gathered into a real tile across all platforms.
+pub(super) const REAL_MAX_HIGH_BUDGET: usize = REAL_MAX_TILE_BITS - REAL_SUBCUBE_LOW_BITS;
+
+/// Log2 of the real L2 tile in amplitudes (2^15 f64 = 256 KiB on 256 KiB L2 cores).
+#[inline]
+pub(super) fn real_tile_bits() -> usize {
+    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        (crate::platform::cache::tile_budget_bytes() / size_of::<f64>())
+            .ilog2()
+            .clamp(REAL_MIN_TILE_BITS as u32, REAL_MAX_TILE_BITS as u32) as usize
+    })
+}
+
+/// Real L2 tile width for a `num_qubits` state, shrunk down to [`REAL_MIN_TILE_BITS`] when
+/// parallel so workers receive at least `cache::min_parallel_tiles` subcubes.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
+#[inline]
+pub(super) fn real_tile_bits_for(num_qubits: usize) -> usize {
+    let bits = real_tile_bits();
+    #[cfg(feature = "parallel")]
+    if num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
+        let pool_bits = num_qubits
+            .saturating_sub(crate::platform::cache::min_parallel_tiles().ilog2() as usize);
+        return bits.min(pool_bits).max(REAL_MIN_TILE_BITS);
+    }
+    bits
+}
+
+/// Maximum distinct high qubits (`>= REAL_SUBCUBE_LOW_BITS`) gathered into a real tile.
+#[inline]
+pub(super) fn real_high_budget_for(num_qubits: usize) -> usize {
+    real_tile_bits_for(num_qubits) - REAL_SUBCUBE_LOW_BITS
+}
 
 #[inline]
 pub(super) fn init_zero_state(amps: &mut Vec<f64>, num_qubits: usize, backend: &str) -> Result<()> {
@@ -73,24 +109,32 @@ pub(super) fn apply_1q_real(amps: &mut [f64], num_qubits: usize, q: usize, m: &[
         q < num_qubits && amps.len() == (1usize << num_qubits),
         "real_statevector 1q gate target {q} out of bounds for {num_qubits} qubits"
     );
-    let len = amps.len();
-    let step = 1usize << q;
-    let block = step << 1;
-    let n_blocks = len / block;
 
     #[cfg(feature = "parallel")]
     if num_qubits >= kernel_parallel_qubits() {
-        let ptr = SendMutPtr(amps.as_mut_ptr());
-        if n_blocks >= 16 {
-            (0..n_blocks).into_par_iter().for_each(|b| {
-                // SAFETY: Each block `b` owns disjoint `[b * block, (b + 1) * block)`.
-                unsafe {
-                    apply_1q_block(ptr.ptr().add(b * block), q, 0, step, m);
-                }
+        let len = amps.len();
+        let step = 1usize << q;
+        let block = step << 1;
+        let n_blocks = len / block;
+        let tile_len = (1usize << real_tile_bits_for(num_qubits)).max(block);
+        if q <= 1 && len >= 8 {
+            let chunk = (1usize << real_tile_bits_for(num_qubits))
+                .min(len / 8)
+                .max(8)
+                .min(len);
+            amps.par_chunks_exact_mut(chunk).for_each(|c| {
+                apply_1q_low_avx2(c, q, m);
             });
             return;
         }
-        let chunk = (step / 32).max(8);
+        if n_blocks >= 16 && tile_len <= len {
+            amps.par_chunks_exact_mut(tile_len).for_each(|chunk| {
+                apply_1q_real_in_tile(chunk, q, m);
+            });
+            return;
+        }
+        let ptr = SendMutPtr(amps.as_mut_ptr());
+        let chunk = (step / 32).max(16).next_multiple_of(4);
         let n_chunks = step.div_ceil(chunk);
         for b in 0..n_blocks {
             let base = b * block;
@@ -107,13 +151,7 @@ pub(super) fn apply_1q_real(amps: &mut [f64], num_qubits: usize, q: usize, m: &[
     }
 
     let _ = num_qubits;
-    let base_ptr = amps.as_mut_ptr();
-    for b in 0..n_blocks {
-        // SAFETY: `b * block + block <= amps.len()`.
-        unsafe {
-            apply_1q_block(base_ptr.add(b * block), q, 0, step, m);
-        }
-    }
+    apply_1q_real_in_tile(amps, q, m);
 }
 
 /// Apply a real 2x2 matrix to qubit `q` inside a single L2 tile without parallel dispatch.
@@ -130,17 +168,70 @@ pub(super) fn apply_1q_real_in_tile(tile: &mut [f64], q: usize, m: &[[f64; 2]; 2
         block <= len && len.is_multiple_of(block),
         "real_statevector 1q tile target {q} out of bounds for len {len}"
     );
-    let ptr = tile.as_mut_ptr();
+    if q <= 1 {
+        apply_1q_low_avx2(tile, q, m);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA detected; `block <= len` and `len % block == 0`.
+        unsafe {
+            apply_1q_tile_avx2_ge2(tile.as_mut_ptr(), len, step, m);
+        }
+        return;
+    }
+    apply_1q_tile_scalar(tile, q, m);
+}
+
+#[inline]
+fn apply_1q_tile_scalar(tile: &mut [f64], q: usize, m: &[[f64; 2]; 2]) {
+    let step = 1usize << q;
+    let block = step << 1;
+    let m00 = m[0][0];
+    let m01 = m[0][1];
+    let m10 = m[1][0];
+    let m11 = m[1][1];
+    for blk in tile.chunks_exact_mut(block) {
+        let (lo, hi) = blk.split_at_mut(step);
+        for (p0, p1) in lo.iter_mut().zip(hi.iter_mut()) {
+            let a = *p0;
+            let b = *p1;
+            *p0 = m00 * a + m01 * b;
+            *p1 = m10 * a + m11 * b;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn apply_1q_tile_avx2_ge2(ptr: *mut f64, len: usize, step: usize, m: &[[f64; 2]; 2]) {
+    let m00 = _mm256_set1_pd(m[0][0]);
+    let m01 = _mm256_set1_pd(m[0][1]);
+    let m10 = _mm256_set1_pd(m[1][0]);
+    let m11 = _mm256_set1_pd(m[1][1]);
+    let block = step << 1;
     let mut base = 0;
     while base < len {
-        // SAFETY: `base + block <= tile.len()` by the assertion above.
-        unsafe {
-            apply_1q_block(ptr.add(base), q, 0, step, m);
+        let mut off = 0;
+        while off < step {
+            // SAFETY: same contract as the enclosing unsafe fn.
+            unsafe {
+                let p0 = ptr.add(base + off);
+                let p1 = p0.add(step);
+                let a = _mm256_loadu_pd(p0);
+                let b = _mm256_loadu_pd(p1);
+                let o0 = _mm256_fmadd_pd(m01, b, _mm256_mul_pd(m00, a));
+                let o1 = _mm256_fmadd_pd(m11, b, _mm256_mul_pd(m10, a));
+                _mm256_storeu_pd(p0, o0);
+                _mm256_storeu_pd(p1, o1);
+            }
+            off += 4;
         }
         base += block;
     }
 }
 
+#[cfg(feature = "parallel")]
 #[inline]
 unsafe fn apply_1q_block(
     base_ptr: *mut f64,
@@ -176,7 +267,7 @@ unsafe fn apply_1q_block(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "parallel", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn apply_1q_block_avx2_ge2(
     base_ptr: *mut f64,
@@ -219,6 +310,7 @@ unsafe fn apply_1q_block_avx2_ge2(
 }
 
 /// Apply a real 2x2 gate on qubit 0 or qubit 1 inside a tile using vectorized deinterleaving.
+#[inline]
 pub(super) fn apply_1q_low_avx2(amps: &mut [f64], q: usize, m: &[[f64; 2]; 2]) {
     assert!(
         q <= 1 && amps.len().is_power_of_two() && (1usize << (q + 1)) <= amps.len(),
@@ -237,7 +329,7 @@ pub(super) fn apply_1q_low_avx2(amps: &mut [f64], q: usize, m: &[[f64; 2]; 2]) {
         }
         return;
     }
-    apply_1q_real_in_tile(amps, q, m);
+    apply_1q_tile_scalar(amps, q, m);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -285,7 +377,6 @@ unsafe fn apply_1q_q1_avx2(amps: &mut [f64], m: &[[f64; 2]; 2]) {
             let pb = ptr.add(i + 4);
             let va = _mm256_loadu_pd(pa);
             let vb = _mm256_loadu_pd(pb);
-            // va = [e0, e1, o0, o1], vb = [e2, e3, o2, o3]
             let e = _mm256_permute2f128_pd(va, vb, 0x20);
             let o = _mm256_permute2f128_pd(va, vb, 0x31);
             let ne = _mm256_fmadd_pd(m01, o, _mm256_mul_pd(m00, e));
@@ -294,6 +385,24 @@ unsafe fn apply_1q_q1_avx2(amps: &mut [f64], m: &[[f64; 2]; 2]) {
             _mm256_storeu_pd(pb, _mm256_permute2f128_pd(ne, no, 0x31));
         }
         i += 8;
+    }
+}
+
+/// Reorder rows and columns `1 <-> 2` when `q0 < q1` so bit `hi` is always the MSB and bit
+/// `lo` is always the LSB in the canonical 4x4 matrix.
+#[inline(always)]
+pub(super) fn canonicalize_2q_matrix(q0: usize, q1: usize, m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+    if q0 > q1 {
+        *m
+    } else {
+        const P: [usize; 4] = [0, 2, 1, 3];
+        let mut out = [[0.0; 4]; 4];
+        for r in 0..4 {
+            for c in 0..4 {
+                out[r][c] = m[P[r]][P[c]];
+            }
+        }
+        out
     }
 }
 
@@ -311,26 +420,23 @@ pub(super) fn apply_2q_real(
     );
     let lo = q0.min(q1);
     let hi = q0.max(q1);
-    let m0 = 1usize << q0;
-    let m1 = 1usize << q1;
-    let len = amps.len();
-    let hi_step = 1usize << hi;
-    let hi_block = hi_step << 1;
-    let n_hi = len / hi_block;
+    let cm = canonicalize_2q_matrix(q0, q1, m);
 
     #[cfg(feature = "parallel")]
     if num_qubits >= kernel_parallel_qubits() {
-        let lo_block = 1usize << (lo + 1);
-        let ptr = SendMutPtr(amps.as_mut_ptr());
-        if n_hi >= 16 {
-            (0..n_hi).into_par_iter().for_each(|hb| {
-                // SAFETY: Each `hb` owns disjoint `[hb * hi_block, (hb + 1) * hi_block)`.
-                unsafe {
-                    apply_2q_range(ptr.ptr().add(hb * hi_block), 0, hi_step, lo, hi, m0, m1, m);
-                }
+        let len = amps.len();
+        let hi_step = 1usize << hi;
+        let hi_block = hi_step << 1;
+        let n_hi = len / hi_block;
+        let tile_len = (1usize << real_tile_bits_for(num_qubits)).max(hi_block);
+        if n_hi >= 16 && tile_len <= len {
+            amps.par_chunks_exact_mut(tile_len).for_each(|chunk| {
+                apply_2q_canonical_in_tile(chunk, lo, hi, &cm);
             });
             return;
         }
+        let lo_block = 1usize << (lo + 1);
+        let ptr = SendMutPtr(amps.as_mut_ptr());
         let min_step = lo_block.max(8);
         let raw_chunk = (hi_step / 32).max(min_step);
         let chunk = raw_chunk.div_ceil(min_step) * min_step;
@@ -342,7 +448,7 @@ pub(super) fn apply_2q_real(
                 let end = (start + chunk).min(hi_step);
                 // SAFETY: Disjoint `m_base` ranges inside block `hb`.
                 unsafe {
-                    apply_2q_range(ptr.ptr().add(h_base), start, end, lo, hi, m0, m1, m);
+                    apply_2q_range_canonical(ptr.ptr().add(h_base), start, end, lo, hi, &cm);
                 }
             });
         }
@@ -350,16 +456,11 @@ pub(super) fn apply_2q_real(
     }
 
     let _ = num_qubits;
-    let base_ptr = amps.as_mut_ptr();
-    for hb in 0..n_hi {
-        // SAFETY: `hb * hi_block + hi_block <= amps.len()`.
-        unsafe {
-            apply_2q_range(base_ptr.add(hb * hi_block), 0, hi_step, lo, hi, m0, m1, m);
-        }
-    }
+    apply_2q_canonical_in_tile(amps, lo, hi, &cm);
 }
 
 /// Apply a real 4x4 matrix on `(q0, q1)` inside a single L2 tile without parallel dispatch.
+#[cfg(test)]
 #[inline]
 pub(super) fn apply_2q_real_in_tile(tile: &mut [f64], q0: usize, q1: usize, m: &[[f64; 4]; 4]) {
     assert!(
@@ -368,66 +469,94 @@ pub(super) fn apply_2q_real_in_tile(tile: &mut [f64], q0: usize, q1: usize, m: &
     );
     let lo = q0.min(q1);
     let hi = q0.max(q1);
+    let cm = canonicalize_2q_matrix(q0, q1, m);
+    apply_2q_canonical_in_tile(tile, lo, hi, &cm);
+}
+
+/// Apply a canonicalized 4x4 matrix (`lo < hi`, `hi` as MSB) across an entire L2 tile with a
+/// single SIMD dispatch and zero register spills.
+#[inline]
+pub(super) fn apply_2q_canonical_in_tile(
+    tile: &mut [f64],
+    lo: usize,
+    hi: usize,
+    cm: &[[f64; 4]; 4],
+) {
     assert!(
-        hi + 1 < usize::BITS as usize,
-        "real_statevector 2q tile target {hi} overflows shift width"
+        lo < hi && hi + 1 < usize::BITS as usize,
+        "real_statevector 2q tile targets ({lo}, {hi}) invalid"
     );
-    let m0 = 1usize << q0;
-    let m1 = 1usize << q1;
-    let hi_step = 1usize << hi;
-    let hi_block = hi_step << 1;
+    let hi_block = 1usize << (hi + 1);
     let len = tile.len();
     assert!(
         hi_block <= len && len.is_multiple_of(hi_block),
-        "real_statevector 2q tile targets ({q0}, {q1}) out of bounds for len {len}"
+        "real_statevector 2q tile targets ({lo}, {hi}) out of bounds for len {len}"
     );
-    let ptr = tile.as_mut_ptr();
-    let mut hb = 0;
-    while hb < len {
-        // SAFETY: `hb + hi_block <= tile.len()` by the assertion above.
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA detected; `hi_block <= len` and `len % hi_block == 0`.
         unsafe {
-            apply_2q_range(ptr.add(hb), 0, hi_step, lo, hi, m0, m1, m);
+            apply_2q_tile_avx2(tile.as_mut_ptr(), len, lo, hi, cm);
         }
-        hb += hi_block;
+        return;
+    }
+    // SAFETY: `hi_block <= len` and `len % hi_block == 0`.
+    unsafe {
+        apply_2q_tile_scalar(tile.as_mut_ptr(), 0, len, lo, hi, cm);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "parallel")]
 #[inline]
-unsafe fn apply_2q_range(
+unsafe fn apply_2q_range_canonical(
     base_ptr: *mut f64,
     m_start: usize,
     m_end: usize,
     lo: usize,
     hi: usize,
-    m0: usize,
-    m1: usize,
-    m: &[[f64; 4]; 4],
+    cm: &[[f64; 4]; 4],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if hi >= 2 && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+    if hi >= 3 && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         // SAFETY: AVX2 and FMA detected; same contract as the enclosing unsafe fn.
         unsafe {
-            apply_2q_range_avx2(base_ptr, m_start, m_end, lo, hi, m0, m1, m);
+            apply_2q_range_avx2_canonical(base_ptr, m_start, m_end, lo, hi, cm);
         }
         return;
     }
-
-    let _ = hi;
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
-        apply_2q_range_scalar(base_ptr, m_start, m_end, lo, m0, m1, m);
+        apply_2q_range_scalar_canonical(base_ptr, m_start, m_end, lo, 1usize << hi, cm);
     }
 }
 
-unsafe fn apply_2q_range_scalar(
+unsafe fn apply_2q_tile_scalar(
+    ptr: *mut f64,
+    hb_start: usize,
+    len: usize,
+    lo: usize,
+    hi: usize,
+    cm: &[[f64; 4]; 4],
+) {
+    let hi_step = 1usize << hi;
+    let hi_block = hi_step << 1;
+    let mut hb = hb_start;
+    while hb < len {
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            apply_2q_range_scalar_canonical(ptr.add(hb), 0, hi_step, lo, hi_step, cm);
+        }
+        hb += hi_block;
+    }
+}
+
+unsafe fn apply_2q_range_scalar_canonical(
     base_ptr: *mut f64,
     m_start: usize,
     m_end: usize,
     lo: usize,
-    m0: usize,
-    m1: usize,
-    m: &[[f64; 4]; 4],
+    hi_step: usize,
+    cm: &[[f64; 4]; 4],
 ) {
     let lo_step = 1usize << lo;
     let lo_block = lo_step << 1;
@@ -435,7 +564,7 @@ unsafe fn apply_2q_range_scalar(
     while m_base < m_end {
         for l_off in 0..lo_step {
             let b = m_base + l_off;
-            let idx = [b, b + m1, b + m0, b + m0 + m1];
+            let idx = [b, b + lo_step, b + hi_step, b + hi_step + lo_step];
             // SAFETY: same contract as the enclosing unsafe fn.
             unsafe {
                 let s0 = *base_ptr.add(idx[0]);
@@ -444,7 +573,7 @@ unsafe fn apply_2q_range_scalar(
                 let s3 = *base_ptr.add(idx[3]);
                 for r in 0..4 {
                     *base_ptr.add(idx[r]) =
-                        m[r][0] * s0 + m[r][1] * s1 + m[r][2] * s2 + m[r][3] * s3;
+                        cm[r][0] * s0 + cm[r][1] * s1 + cm[r][2] * s2 + cm[r][3] * s3;
                 }
             }
         }
@@ -453,28 +582,214 @@ unsafe fn apply_2q_range_scalar(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
+#[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn apply_2q_range_avx2(
+unsafe fn mat4_mul_4lanes(
+    cm: &[[f64; 4]; 4],
+    s0: __m256d,
+    s1: __m256d,
+    s2: __m256d,
+    s3: __m256d,
+) -> (__m256d, __m256d, __m256d, __m256d) {
+    macro_rules! row4 {
+        ($r:expr) => {{
+            let mut acc = _mm256_mul_pd(_mm256_set1_pd(cm[$r][0]), s0);
+            acc = _mm256_fmadd_pd(_mm256_set1_pd(cm[$r][1]), s1, acc);
+            acc = _mm256_fmadd_pd(_mm256_set1_pd(cm[$r][2]), s2, acc);
+            _mm256_fmadd_pd(_mm256_set1_pd(cm[$r][3]), s3, acc)
+        }};
+    }
+    (row4!(0), row4!(1), row4!(2), row4!(3))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn split_pair<const LO_IS_ZERO: bool>(a: __m256d, b: __m256d) -> (__m256d, __m256d) {
+    if LO_IS_ZERO {
+        (_mm256_unpacklo_pd(a, b), _mm256_unpackhi_pd(a, b))
+    } else {
+        (
+            _mm256_permute2f128_pd(a, b, 0x20),
+            _mm256_permute2f128_pd(a, b, 0x31),
+        )
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn apply_2q_tile_avx2(ptr: *mut f64, len: usize, lo: usize, hi: usize, cm: &[[f64; 4]; 4]) {
+    let lo_step = 1usize << lo;
+    let lo_block = lo_step << 1;
+    let hi_step = 1usize << hi;
+    let hi_block = hi_step << 1;
+
+    if lo >= 2 {
+        let mut hb = 0;
+        while hb < len {
+            // SAFETY: same contract as the enclosing unsafe fn.
+            let base_ptr = unsafe { ptr.add(hb) };
+            let mut m_base = 0;
+            while m_base < hi_step {
+                let mut l_off = 0;
+                while l_off < lo_step {
+                    let b = m_base + l_off;
+                    // SAFETY: same contract as the enclosing unsafe fn.
+                    unsafe {
+                        let p0 = base_ptr.add(b);
+                        let p1 = p0.add(lo_step);
+                        let p2 = p0.add(hi_step);
+                        let p3 = p2.add(lo_step);
+                        let (o0, o1, o2, o3) = mat4_mul_4lanes(
+                            cm,
+                            _mm256_loadu_pd(p0),
+                            _mm256_loadu_pd(p1),
+                            _mm256_loadu_pd(p2),
+                            _mm256_loadu_pd(p3),
+                        );
+                        _mm256_storeu_pd(p0, o0);
+                        _mm256_storeu_pd(p1, o1);
+                        _mm256_storeu_pd(p2, o2);
+                        _mm256_storeu_pd(p3, o3);
+                    }
+                    l_off += 4;
+                }
+                m_base += lo_block;
+            }
+            hb += hi_block;
+        }
+        return;
+    }
+
+    if hi >= 3 {
+        if lo == 0 {
+            let mut hb = 0;
+            while hb < len {
+                // SAFETY: same contract as the enclosing unsafe fn.
+                unsafe {
+                    sweep_low_2q_avx2::<true>(ptr.add(hb), 0, hi_step, hi_step, cm);
+                }
+                hb += hi_block;
+            }
+        } else {
+            let mut hb = 0;
+            while hb < len {
+                // SAFETY: same contract as the enclosing unsafe fn.
+                unsafe {
+                    sweep_low_2q_avx2::<false>(ptr.add(hb), 0, hi_step, hi_step, cm);
+                }
+                hb += hi_block;
+            }
+        }
+        return;
+    }
+
+    if hi == 2 {
+        let mut hb = 0;
+        if lo == 0 {
+            while hb + 16 <= len {
+                // SAFETY: same contract as the enclosing unsafe fn.
+                unsafe {
+                    let p0 = ptr.add(hb);
+                    let p1 = ptr.add(hb + 4);
+                    let p2 = ptr.add(hb + 8);
+                    let p3 = ptr.add(hb + 12);
+                    let (s0, s1) = split_pair::<true>(_mm256_loadu_pd(p0), _mm256_loadu_pd(p2));
+                    let (s2, s3) = split_pair::<true>(_mm256_loadu_pd(p1), _mm256_loadu_pd(p3));
+                    let (o0, o1, o2, o3) = mat4_mul_4lanes(cm, s0, s1, s2, s3);
+                    let (out0, out2) = split_pair::<true>(o0, o1);
+                    let (out1, out3) = split_pair::<true>(o2, o3);
+                    _mm256_storeu_pd(p0, out0);
+                    _mm256_storeu_pd(p1, out1);
+                    _mm256_storeu_pd(p2, out2);
+                    _mm256_storeu_pd(p3, out3);
+                }
+                hb += 16;
+            }
+        } else {
+            while hb + 16 <= len {
+                // SAFETY: same contract as the enclosing unsafe fn.
+                unsafe {
+                    let p0 = ptr.add(hb);
+                    let p1 = ptr.add(hb + 4);
+                    let p2 = ptr.add(hb + 8);
+                    let p3 = ptr.add(hb + 12);
+                    let (s0, s1) = split_pair::<false>(_mm256_loadu_pd(p0), _mm256_loadu_pd(p2));
+                    let (s2, s3) = split_pair::<false>(_mm256_loadu_pd(p1), _mm256_loadu_pd(p3));
+                    let (o0, o1, o2, o3) = mat4_mul_4lanes(cm, s0, s1, s2, s3);
+                    let (out0, out2) = split_pair::<false>(o0, o1);
+                    let (out1, out3) = split_pair::<false>(o2, o3);
+                    _mm256_storeu_pd(p0, out0);
+                    _mm256_storeu_pd(p1, out1);
+                    _mm256_storeu_pd(p2, out2);
+                    _mm256_storeu_pd(p3, out3);
+                }
+                hb += 16;
+            }
+        }
+        if hb < len {
+            // SAFETY: same contract as the enclosing unsafe fn.
+            unsafe {
+                apply_2q_tile_scalar(ptr, hb, len, lo, hi, cm);
+            }
+        }
+        return;
+    }
+
+    // lo == 0, hi == 1: 4x4 transpose over four consecutive 4-element blocks (16 f64/iter).
+    let mut hb = 0;
+    while hb + 16 <= len {
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            let p0 = ptr.add(hb);
+            let p1 = ptr.add(hb + 4);
+            let p2 = ptr.add(hb + 8);
+            let p3 = ptr.add(hb + 12);
+            let r0 = _mm256_loadu_pd(p0);
+            let r1 = _mm256_loadu_pd(p1);
+            let r2 = _mm256_loadu_pd(p2);
+            let r3 = _mm256_loadu_pd(p3);
+            let t0 = _mm256_unpacklo_pd(r0, r1);
+            let t1 = _mm256_unpackhi_pd(r0, r1);
+            let t2 = _mm256_unpacklo_pd(r2, r3);
+            let t3 = _mm256_unpackhi_pd(r2, r3);
+            let s0 = _mm256_permute2f128_pd(t0, t2, 0x20);
+            let s1 = _mm256_permute2f128_pd(t1, t3, 0x20);
+            let s2 = _mm256_permute2f128_pd(t0, t2, 0x31);
+            let s3 = _mm256_permute2f128_pd(t1, t3, 0x31);
+            let (o0, o1, o2, o3) = mat4_mul_4lanes(cm, s0, s1, s2, s3);
+            let u0 = _mm256_unpacklo_pd(o0, o1);
+            let u1 = _mm256_unpackhi_pd(o0, o1);
+            let u2 = _mm256_unpacklo_pd(o2, o3);
+            let u3 = _mm256_unpackhi_pd(o2, o3);
+            _mm256_storeu_pd(p0, _mm256_permute2f128_pd(u0, u2, 0x20));
+            _mm256_storeu_pd(p1, _mm256_permute2f128_pd(u1, u3, 0x20));
+            _mm256_storeu_pd(p2, _mm256_permute2f128_pd(u0, u2, 0x31));
+            _mm256_storeu_pd(p3, _mm256_permute2f128_pd(u1, u3, 0x31));
+        }
+        hb += 16;
+    }
+    if hb < len {
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            apply_2q_tile_scalar(ptr, hb, len, lo, hi, cm);
+        }
+    }
+}
+
+#[cfg(all(feature = "parallel", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn apply_2q_range_avx2_canonical(
     base_ptr: *mut f64,
     m_start: usize,
     m_end: usize,
     lo: usize,
     hi: usize,
-    m0: usize,
-    m1: usize,
-    m: &[[f64; 4]; 4],
+    cm: &[[f64; 4]; 4],
 ) {
     let lo_step = 1usize << lo;
     let lo_block = lo_step << 1;
     let hi_step = 1usize << hi;
-
-    let mut mb = [_mm256_setzero_pd(); 16];
-    for r in 0..4 {
-        for c in 0..4 {
-            mb[r * 4 + c] = _mm256_set1_pd(m[r][c]);
-        }
-    }
 
     if lo >= 2 {
         let mut m_base = m_start;
@@ -485,27 +800,20 @@ unsafe fn apply_2q_range_avx2(
                 // SAFETY: same contract as the enclosing unsafe fn.
                 unsafe {
                     let p0 = base_ptr.add(b);
-                    let p1 = base_ptr.add(b + m1);
-                    let p2 = base_ptr.add(b + m0);
-                    let p3 = base_ptr.add(b + m0 + m1);
-                    let s0 = _mm256_loadu_pd(p0);
-                    let s1 = _mm256_loadu_pd(p1);
-                    let s2 = _mm256_loadu_pd(p2);
-                    let s3 = _mm256_loadu_pd(p3);
-                    macro_rules! row4 {
-                        ($r:expr, $p:expr) => {{
-                            let o = $r * 4;
-                            let mut acc = _mm256_mul_pd(mb[o], s0);
-                            acc = _mm256_fmadd_pd(mb[o + 1], s1, acc);
-                            acc = _mm256_fmadd_pd(mb[o + 2], s2, acc);
-                            acc = _mm256_fmadd_pd(mb[o + 3], s3, acc);
-                            _mm256_storeu_pd($p, acc);
-                        }};
-                    }
-                    row4!(0, p0);
-                    row4!(1, p1);
-                    row4!(2, p2);
-                    row4!(3, p3);
+                    let p1 = p0.add(lo_step);
+                    let p2 = p0.add(hi_step);
+                    let p3 = p2.add(lo_step);
+                    let (o0, o1, o2, o3) = mat4_mul_4lanes(
+                        cm,
+                        _mm256_loadu_pd(p0),
+                        _mm256_loadu_pd(p1),
+                        _mm256_loadu_pd(p2),
+                        _mm256_loadu_pd(p3),
+                    );
+                    _mm256_storeu_pd(p0, o0);
+                    _mm256_storeu_pd(p1, o1);
+                    _mm256_storeu_pd(p2, o2);
+                    _mm256_storeu_pd(p3, o3);
                 }
                 l_off += 4;
             }
@@ -514,19 +822,18 @@ unsafe fn apply_2q_range_avx2(
         return;
     }
 
-    let q0_is_lo = m0 < m1;
     let m_base = if lo == 0 {
         // SAFETY: same contract as the enclosing unsafe fn.
-        unsafe { sweep_low_2q_avx2::<true>(base_ptr, m_start, m_end, hi_step, q0_is_lo, &mb) }
+        unsafe { sweep_low_2q_avx2::<true>(base_ptr, m_start, m_end, hi_step, cm) }
     } else {
         // SAFETY: same contract as the enclosing unsafe fn.
-        unsafe { sweep_low_2q_avx2::<false>(base_ptr, m_start, m_end, hi_step, q0_is_lo, &mb) }
+        unsafe { sweep_low_2q_avx2::<false>(base_ptr, m_start, m_end, hi_step, cm) }
     };
 
     if m_base < m_end {
         // SAFETY: same contract as the enclosing unsafe fn.
         unsafe {
-            apply_2q_range_scalar(base_ptr, m_base, m_end, lo, m0, m1, m);
+            apply_2q_range_scalar_canonical(base_ptr, m_base, m_end, lo, hi_step, cm);
         }
     }
 }
@@ -538,22 +845,8 @@ unsafe fn sweep_low_2q_avx2<const LO_IS_ZERO: bool>(
     m_start: usize,
     m_end: usize,
     hi_step: usize,
-    q0_is_lo: bool,
-    mb: &[__m256d; 16],
+    cm: &[[f64; 4]; 4],
 ) -> usize {
-    #[inline]
-    #[target_feature(enable = "avx2,fma")]
-    unsafe fn split_pair<const LO_IS_ZERO: bool>(a: __m256d, b: __m256d) -> (__m256d, __m256d) {
-        if LO_IS_ZERO {
-            (_mm256_unpacklo_pd(a, b), _mm256_unpackhi_pd(a, b))
-        } else {
-            (
-                _mm256_permute2f128_pd(a, b, 0x20),
-                _mm256_permute2f128_pd(a, b, 0x31),
-            )
-        }
-    }
-
     let mut m_base = m_start;
     while m_base + 8 <= m_end {
         // SAFETY: same contract as the enclosing unsafe fn.
@@ -563,34 +856,15 @@ unsafe fn sweep_low_2q_avx2<const LO_IS_ZERO: bool>(
             let p_hi_a = base_ptr.add(m_base + hi_step);
             let p_hi_b = base_ptr.add(m_base + hi_step + 4);
 
-            let (e_l, o_l) =
+            let (s0, s1) =
                 split_pair::<LO_IS_ZERO>(_mm256_loadu_pd(p_lo_a), _mm256_loadu_pd(p_lo_b));
-            let (e_h, o_h) =
+            let (s2, s3) =
                 split_pair::<LO_IS_ZERO>(_mm256_loadu_pd(p_hi_a), _mm256_loadu_pd(p_hi_b));
 
-            let (s0, s1, s2, s3) = if q0_is_lo {
-                (e_l, e_h, o_l, o_h)
-            } else {
-                (e_l, o_l, e_h, o_h)
-            };
+            let (o0, o1, o2, o3) = mat4_mul_4lanes(cm, s0, s1, s2, s3);
 
-            macro_rules! row4 {
-                ($r:expr) => {{
-                    let o = $r * 4;
-                    let mut acc = _mm256_mul_pd(mb[o], s0);
-                    acc = _mm256_fmadd_pd(mb[o + 1], s1, acc);
-                    acc = _mm256_fmadd_pd(mb[o + 2], s2, acc);
-                    _mm256_fmadd_pd(mb[o + 3], s3, acc)
-                }};
-            }
-            let (r_el, r_ol, r_eh, r_oh) = if q0_is_lo {
-                (row4!(0), row4!(2), row4!(1), row4!(3))
-            } else {
-                (row4!(0), row4!(1), row4!(2), row4!(3))
-            };
-
-            let (out_la, out_lb) = split_pair::<LO_IS_ZERO>(r_el, r_ol);
-            let (out_ha, out_hb) = split_pair::<LO_IS_ZERO>(r_eh, r_oh);
+            let (out_la, out_lb) = split_pair::<LO_IS_ZERO>(o0, o1);
+            let (out_ha, out_hb) = split_pair::<LO_IS_ZERO>(o2, o3);
             _mm256_storeu_pd(p_lo_a, out_la);
             _mm256_storeu_pd(p_lo_b, out_lb);
             _mm256_storeu_pd(p_hi_a, out_ha);
@@ -611,10 +885,21 @@ pub(super) fn apply_x_real(amps: &mut [f64], num_qubits: usize, q: usize) {
     let block = step << 1;
     #[cfg(feature = "parallel")]
     if num_qubits >= kernel_parallel_qubits() {
-        amps.par_chunks_exact_mut(block).for_each(|blk| {
-            let (lo, hi) = blk.split_at_mut(step);
-            lo.swap_with_slice(hi);
-        });
+        let n_blocks = amps.len() / block;
+        if n_blocks >= 8 {
+            amps.par_chunks_exact_mut(block).for_each(|blk| {
+                let (lo, hi) = blk.split_at_mut(step);
+                lo.swap_with_slice(hi);
+            });
+        } else {
+            let chunk = (step / 32).max(1024);
+            for blk in amps.chunks_exact_mut(block) {
+                let (lo, hi) = blk.split_at_mut(step);
+                lo.par_chunks_mut(chunk)
+                    .zip(hi.par_chunks_mut(chunk))
+                    .for_each(|(a, b)| a.swap_with_slice(b));
+            }
+        }
         return;
     }
     let _ = num_qubits;
@@ -634,11 +919,23 @@ pub(super) fn apply_z_real(amps: &mut [f64], num_qubits: usize, q: usize) {
     let block = step << 1;
     #[cfg(feature = "parallel")]
     if num_qubits >= kernel_parallel_qubits() {
-        amps.par_chunks_exact_mut(block).for_each(|blk| {
-            for a in &mut blk[step..block] {
-                *a = -*a;
+        let n_blocks = amps.len() / block;
+        if n_blocks >= 8 {
+            amps.par_chunks_exact_mut(block).for_each(|blk| {
+                for a in &mut blk[step..block] {
+                    *a = -*a;
+                }
+            });
+        } else {
+            let chunk = (step / 32).max(1024);
+            for blk in amps.chunks_exact_mut(block) {
+                blk[step..block].par_chunks_mut(chunk).for_each(|c| {
+                    for a in c {
+                        *a = -*a;
+                    }
+                });
             }
-        });
+        }
         return;
     }
     let _ = num_qubits;
@@ -660,34 +957,57 @@ pub(super) fn apply_cx_real(amps: &mut [f64], num_qubits: usize, ctrl: usize, tg
     );
     let lo = ctrl.min(tgt);
     let hi = ctrl.max(tgt);
-    let mc = 1usize << ctrl;
-    let mt = 1usize << tgt;
     let lo_step = 1usize << lo;
     let lo_block = lo_step << 1;
     let hi_step = 1usize << hi;
     let hi_block = hi_step << 1;
 
     let sweep_block = |blk: &mut [f64]| {
-        let mut m_base = 0;
-        while m_base < hi_step {
-            if tgt < ctrl {
-                let base = m_base + mc;
-                let (lo_s, hi_s) = blk[base..base + lo_block].split_at_mut(lo_step);
-                lo_s.swap_with_slice(hi_s);
-            } else {
-                let i0 = m_base + mc;
-                let i1 = i0 + mt;
-                for off in 0..lo_step {
-                    blk.swap(i0 + off, i1 + off);
-                }
+        if tgt < ctrl {
+            for pair in blk[hi_step..hi_block].chunks_exact_mut(lo_block) {
+                let (a, b) = pair.split_at_mut(lo_step);
+                a.swap_with_slice(b);
             }
-            m_base += lo_block;
+        } else {
+            let (h0, h1) = blk.split_at_mut(hi_step);
+            for (p0, p1) in h0
+                .chunks_exact_mut(lo_block)
+                .zip(h1.chunks_exact_mut(lo_block))
+            {
+                p0[lo_step..lo_block].swap_with_slice(&mut p1[lo_step..lo_block]);
+            }
         }
     };
 
     #[cfg(feature = "parallel")]
-    if num_qubits >= kernel_parallel_qubits() && amps.len() / hi_block >= 8 {
-        amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+    if num_qubits >= kernel_parallel_qubits() {
+        if amps.len() / hi_block >= 8 {
+            amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+        } else {
+            let chunk = (hi_step / 32).max(lo_block).div_ceil(lo_block) * lo_block;
+            for blk in amps.chunks_exact_mut(hi_block) {
+                if tgt < ctrl {
+                    blk[hi_step..hi_block].par_chunks_mut(chunk).for_each(|c| {
+                        for pair in c.chunks_exact_mut(lo_block) {
+                            let (a, b) = pair.split_at_mut(lo_step);
+                            a.swap_with_slice(b);
+                        }
+                    });
+                } else {
+                    let (h0, h1) = blk.split_at_mut(hi_step);
+                    h0.par_chunks_mut(chunk)
+                        .zip(h1.par_chunks_mut(chunk))
+                        .for_each(|(c0, c1)| {
+                            for (p0, p1) in c0
+                                .chunks_exact_mut(lo_block)
+                                .zip(c1.chunks_exact_mut(lo_block))
+                            {
+                                p0[lo_step..lo_block].swap_with_slice(&mut p1[lo_step..lo_block]);
+                            }
+                        });
+                }
+            }
+        }
         return;
     }
     let _ = num_qubits;
@@ -719,8 +1039,21 @@ pub(super) fn apply_cz_real(amps: &mut [f64], num_qubits: usize, q0: usize, q1: 
     };
 
     #[cfg(feature = "parallel")]
-    if num_qubits >= kernel_parallel_qubits() && amps.len() / hi_block >= 8 {
-        amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+    if num_qubits >= kernel_parallel_qubits() {
+        if amps.len() / hi_block >= 8 {
+            amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+        } else {
+            let chunk = (hi_step / 32).max(lo_block).div_ceil(lo_block) * lo_block;
+            for blk in amps.chunks_exact_mut(hi_block) {
+                blk[hi_step..hi_block].par_chunks_mut(chunk).for_each(|c| {
+                    for pair in c.chunks_exact_mut(lo_block) {
+                        for a in &mut pair[lo_step..lo_block] {
+                            *a = -*a;
+                        }
+                    }
+                });
+            }
+        }
         return;
     }
     let _ = num_qubits;
@@ -753,8 +1086,25 @@ pub(super) fn apply_swap_real(amps: &mut [f64], num_qubits: usize, q0: usize, q1
     };
 
     #[cfg(feature = "parallel")]
-    if num_qubits >= kernel_parallel_qubits() && amps.len() / hi_block >= 8 {
-        amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+    if num_qubits >= kernel_parallel_qubits() {
+        if amps.len() / hi_block >= 8 {
+            amps.par_chunks_exact_mut(hi_block).for_each(sweep_block);
+        } else {
+            let chunk = (hi_step / 32).max(lo_block).div_ceil(lo_block) * lo_block;
+            for blk in amps.chunks_exact_mut(hi_block) {
+                let (h0, h1) = blk.split_at_mut(hi_step);
+                h0.par_chunks_mut(chunk)
+                    .zip(h1.par_chunks_mut(chunk))
+                    .for_each(|(c0, c1)| {
+                        for (p0, p1) in c0
+                            .chunks_exact_mut(lo_block)
+                            .zip(c1.chunks_exact_mut(lo_block))
+                        {
+                            p0[lo_step..lo_block].swap_with_slice(&mut p1[0..lo_step]);
+                        }
+                    });
+            }
+        }
         return;
     }
     let _ = num_qubits;
@@ -763,12 +1113,249 @@ pub(super) fn apply_swap_real(amps: &mut [f64], num_qubits: usize, q0: usize, q1
     }
 }
 
-/// Geometry of a 15-bit real L2 subcube tile.
+/// Apply `MCU` on `controls` + `target` by iterating only the `2^(n - k)` free basis indices.
+pub(super) fn apply_mcu_real_fast(
+    amps: &mut [f64],
+    num_qubits: usize,
+    controls: &[usize],
+    target: usize,
+    m: &[[f64; 2]; 2],
+) {
+    assert!(
+        target < num_qubits && amps.len() == (1usize << num_qubits),
+        "real_statevector mcu target {target} or buffer len {} invalid for {num_qubits} qubits",
+        amps.len()
+    );
+    let mut ctrl_mask = 0usize;
+    let mut fixed: SmallVec<[usize; 16]> = SmallVec::with_capacity(controls.len() + 1);
+    for &c in controls {
+        assert!(
+            c < num_qubits && c != target && (ctrl_mask & (1usize << c)) == 0,
+            "real_statevector mcu control {c} invalid for target {target} and {num_qubits} qubits"
+        );
+        ctrl_mask |= 1usize << c;
+        fixed.push(c);
+    }
+    fixed.push(target);
+    fixed.sort_unstable();
+
+    let t_bit = 1usize << target;
+    let free_bits = num_qubits - fixed.len();
+    let n_free = 1usize << free_bits;
+    let m00 = m[0][0];
+    let m01 = m[0][1];
+    let m10 = m[1][0];
+    let m11 = m[1][1];
+
+    #[cfg(feature = "parallel")]
+    if free_bits >= 14 && num_qubits >= kernel_parallel_qubits() {
+        let ptr = SendMutPtr(amps.as_mut_ptr());
+        (0..n_free).into_par_iter().for_each(|free_idx| {
+            let mut idx = free_idx;
+            for &pos in &fixed {
+                idx = insert_zero_bit(idx, pos);
+            }
+            let i0 = idx | ctrl_mask;
+            let i1 = i0 | t_bit;
+            // SAFETY: distinct `free_idx` map injectively to disjoint `(i0, i1)` pairs
+            // inside `0..2^num_qubits` because every `fixed` bit is inserted cleanly.
+            unsafe {
+                let p0 = ptr.ptr().add(i0);
+                let p1 = ptr.ptr().add(i1);
+                let a = *p0;
+                let b = *p1;
+                *p0 = m00 * a + m01 * b;
+                *p1 = m10 * a + m11 * b;
+            }
+        });
+        return;
+    }
+
+    for free_idx in 0..n_free {
+        let mut idx = free_idx;
+        for &pos in &fixed {
+            idx = insert_zero_bit(idx, pos);
+        }
+        let i0 = idx | ctrl_mask;
+        let i1 = i0 | t_bit;
+        let a = amps[i0];
+        let b = amps[i1];
+        amps[i0] = m00 * a + m01 * b;
+        amps[i1] = m10 * a + m11 * b;
+    }
+}
+
+/// Apply `CX` inside a single L2 tile (`ctrl_in_tile` is `Some(bit)` or `None` when controlled
+/// by an outer qubit whose mask is `outer_ctrl_mask`).
+#[inline]
+pub(super) fn apply_cx_real_in_tile(
+    tile: &mut [f64],
+    ctrl_in_tile: Option<usize>,
+    outer_ctrl_mask: usize,
+    tgt_bit: usize,
+    base: usize,
+) {
+    match ctrl_in_tile {
+        None => {
+            if (base & outer_ctrl_mask) == 0 {
+                return;
+            }
+            let step = 1usize << tgt_bit;
+            let block = step << 1;
+            for blk in tile.chunks_exact_mut(block) {
+                let (lo, hi) = blk.split_at_mut(step);
+                lo.swap_with_slice(hi);
+            }
+        }
+        Some(ctrl_bit) => {
+            let lo = ctrl_bit.min(tgt_bit);
+            let hi = ctrl_bit.max(tgt_bit);
+            let lo_step = 1usize << lo;
+            let lo_block = lo_step << 1;
+            let hi_step = 1usize << hi;
+            let hi_block = hi_step << 1;
+            for blk in tile.chunks_exact_mut(hi_block) {
+                if tgt_bit < ctrl_bit {
+                    for pair in blk[hi_step..hi_block].chunks_exact_mut(lo_block) {
+                        let (a, b) = pair.split_at_mut(lo_step);
+                        a.swap_with_slice(b);
+                    }
+                } else {
+                    let (h0, h1) = blk.split_at_mut(hi_step);
+                    for (p0, p1) in h0
+                        .chunks_exact_mut(lo_block)
+                        .zip(h1.chunks_exact_mut(lo_block))
+                    {
+                        p0[lo_step..lo_block].swap_with_slice(&mut p1[lo_step..lo_block]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Apply `SWAP` on two qubit bits `(a, b)` inside the tile.
+#[inline]
+pub(super) fn apply_swap_real_in_tile(tile: &mut [f64], a: usize, b: usize) {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let lo_step = 1usize << lo;
+    let lo_block = lo_step << 1;
+    let hi_step = 1usize << hi;
+    let hi_block = hi_step << 1;
+    for blk in tile.chunks_exact_mut(hi_block) {
+        let (h0, h1) = blk.split_at_mut(hi_step);
+        for (p0, p1) in h0
+            .chunks_exact_mut(lo_block)
+            .zip(h1.chunks_exact_mut(lo_block))
+        {
+            p0[lo_step..lo_block].swap_with_slice(&mut p1[0..lo_step]);
+        }
+    }
+}
+
+/// Apply a real 1q or 2q diagonal gate inside a tile, factoring out any outer qubit bits.
+#[inline]
+pub(super) fn apply_diag_real_in_tile(
+    tile: &mut [f64],
+    a_mask: usize,
+    b_mask: usize,
+    outer_a: usize,
+    outer_b: usize,
+    phases: &[f64; 4],
+    base: usize,
+) {
+    let fixed = (usize::from((base & outer_a) != 0) << 1) | usize::from((base & outer_b) != 0);
+    if a_mask == 0 && b_mask == 0 {
+        let p = phases[fixed];
+        if p == -1.0 {
+            for v in tile {
+                *v = -*v;
+            }
+        } else if p != 1.0 {
+            for v in tile {
+                *v *= p;
+            }
+        }
+        return;
+    }
+    if a_mask == b_mask {
+        let step = a_mask;
+        let block = step << 1;
+        let p0 = phases[0];
+        let p1 = phases[3];
+        if p0 == 1.0 && p1 == -1.0 {
+            for blk in tile.chunks_exact_mut(block) {
+                for v in &mut blk[step..block] {
+                    *v = -*v;
+                }
+            }
+            return;
+        }
+        for blk in tile.chunks_exact_mut(block) {
+            if p0 != 1.0 {
+                for v in &mut blk[..step] {
+                    *v *= p0;
+                }
+            }
+            if p1 != 1.0 {
+                for v in &mut blk[step..block] {
+                    *v *= p1;
+                }
+            }
+        }
+        return;
+    }
+    for (i, value) in tile.iter_mut().enumerate() {
+        let idx = fixed | (usize::from((i & a_mask) != 0) << 1) | usize::from((i & b_mask) != 0);
+        *value *= phases[idx];
+    }
+}
+
+/// Apply an odd-Y real Pauli rotation inside a tile (`x_in_tile != 0`).
+#[inline]
+pub(super) fn apply_pauli_real_in_tile(
+    tile: &mut [f64],
+    x_in_tile: usize,
+    z_in_tile: usize,
+    z_outer: usize,
+    cos: f64,
+    coeff: f64,
+    base: usize,
+) {
+    let k_base = if (base & z_outer).count_ones().is_multiple_of(2) {
+        coeff
+    } else {
+        -coeff
+    };
+    let pivot = 1usize << (usize::BITS as usize - 1 - x_in_tile.leading_zeros() as usize);
+    let block = pivot << 1;
+    let mut base_t = 0;
+    while base_t < tile.len() {
+        for off in 0..pivot {
+            let t = base_t + off;
+            let u = t ^ x_in_tile;
+            let s_u = if (u & z_in_tile).count_ones().is_multiple_of(2) {
+                k_base
+            } else {
+                -k_base
+            };
+            let a = tile[t];
+            let b = tile[u];
+            tile[t] = cos * a + s_u * b;
+            tile[u] = cos * b - s_u * a;
+        }
+        base_t += block;
+    }
+}
+
+/// Geometry of a real L2 subcube tile, with precomputed run offsets.
 pub(super) struct RealSubcubePlan {
     pub(super) tile_bits: usize,
     pub(super) low: usize,
-    pub(super) high: SmallVec<[usize; REAL_SUBCUBE_HIGH_BUDGET]>,
+    pub(super) high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]>,
     pub(super) map: Vec<usize>,
+    pub(super) run_offsets: SmallVec<[usize; 256]>,
 }
 
 impl RealSubcubePlan {
@@ -780,42 +1367,62 @@ impl RealSubcubePlan {
 }
 
 pub(super) fn plan_real_subcube(
-    qubits: impl Iterator<Item = usize>,
+    qubits: impl Iterator<Item = usize> + Clone,
     num_qubits: usize,
 ) -> Option<RealSubcubePlan> {
-    if num_qubits <= REAL_TILE_BITS {
+    let tile_bits = real_tile_bits_for(num_qubits);
+    if num_qubits <= tile_bits {
         return None;
     }
-    let low = REAL_SUBCUBE_LOW_BITS.min(num_qubits);
-    let mut high: SmallVec<[usize; REAL_SUBCUBE_HIGH_BUDGET]> = SmallVec::new();
-    let mut all_below_tile = true;
+    let max_q = qubits.clone().max()?;
+    if max_q < tile_bits {
+        return None;
+    }
+    let low_bits = REAL_SUBCUBE_LOW_BITS;
+    let budget = tile_bits - low_bits;
+    let mut high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]> = SmallVec::new();
     for q in qubits {
-        if q >= REAL_TILE_BITS {
-            all_below_tile = false;
-        }
-        if q >= low && !high.contains(&q) {
-            if high.len() == REAL_SUBCUBE_HIGH_BUDGET {
+        if q >= low_bits && !high.contains(&q) {
+            if high.len() == budget {
                 return None;
             }
             high.push(q);
         }
     }
-    if all_below_tile {
-        return None;
+    // Expand contiguous run length to a fixed point whenever fewer than `budget` high bits
+    // are used, matching `statevector::kernels::tiling::qubit_subcube_plan_with`.
+    let mut low = tile_bits - high.len();
+    loop {
+        let before = high.len();
+        high.retain(|&mut q| q >= low);
+        if high.len() == before {
+            break;
+        }
+        low = tile_bits - high.len();
     }
     high.sort_unstable();
-    let mut map = vec![0usize; num_qubits];
+    let mut map = vec![usize::MAX; num_qubits];
     for (q, slot) in map.iter_mut().enumerate().take(low) {
         *slot = q;
     }
     for (j, &h) in high.iter().enumerate() {
         map[h] = low + j;
     }
+    let runs = 1usize << high.len();
+    let mut run_offsets: SmallVec<[usize; 256]> = SmallVec::with_capacity(runs);
+    for c in 0..runs {
+        let mut off = 0usize;
+        for (j, &h) in high.iter().enumerate() {
+            off |= ((c >> j) & 1) << h;
+        }
+        run_offsets.push(off);
+    }
     Some(RealSubcubePlan {
-        tile_bits: low + high.len(),
+        tile_bits,
         low,
         high,
         map,
+        run_offsets,
     })
 }
 
@@ -824,7 +1431,7 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn with_real_subcube_tile<R>(tile_bits: usize, f: impl FnOnce(&mut [f64]) -> R) -> R {
+pub(super) fn with_real_subcube_tile<R>(tile_bits: usize, f: impl FnOnce(&mut [f64]) -> R) -> R {
     REAL_SUBCUBE_TILE.with(|cell| {
         let mut tile = cell.borrow_mut();
         let len = 1usize << tile_bits;
@@ -836,7 +1443,7 @@ fn with_real_subcube_tile<R>(tile_bits: usize, f: impl FnOnce(&mut [f64]) -> R) 
 }
 
 #[inline(always)]
-fn subcube_base(rest: &[usize], outer: usize) -> usize {
+pub(super) fn subcube_base(rest: &[usize], outer: usize) -> usize {
     let mut base = 0usize;
     for (j, &p) in rest.iter().enumerate() {
         base |= ((outer >> j) & 1) << p;
@@ -844,17 +1451,145 @@ fn subcube_base(rest: &[usize], outer: usize) -> usize {
     base
 }
 
-#[inline(always)]
-fn subcube_run_offset(plan: &RealSubcubePlan, base: usize, c: usize) -> usize {
-    let mut off = base;
-    for (j, &h) in plan.high.iter().enumerate() {
-        off |= ((c >> j) & 1) << h;
+/// Apply a batch of real 1q gates (`MultiFused`) in tiled L2 passes instead of one full DRAM
+/// sweep per qubit.
+pub(super) fn apply_multi_1q_real(
+    amps: &mut [f64],
+    num_qubits: usize,
+    gates: &[(usize, [[f64; 2]; 2])],
+) {
+    if gates.is_empty() {
+        return;
     }
-    off
+    assert!(
+        amps.len() == (1usize << num_qubits),
+        "real_statevector buffer len {} != 2^{num_qubits}",
+        amps.len()
+    );
+    for &(q, _) in gates {
+        assert!(
+            q < num_qubits,
+            "real_statevector multi_1q target {q} out of bounds for {num_qubits} qubits"
+        );
+    }
+    let tile_bits = real_tile_bits_for(num_qubits).min(num_qubits);
+    let mut low_gates: SmallVec<[(usize, [[f64; 2]; 2]); 16]> = SmallVec::new();
+    let mut high_gates: SmallVec<[(usize, [[f64; 2]; 2]); 16]> = SmallVec::new();
+    for &g in gates {
+        if g.0 < tile_bits {
+            low_gates.push(g);
+        } else {
+            high_gates.push(g);
+        }
+    }
+
+    if !low_gates.is_empty() {
+        let tile_len = 1usize << tile_bits;
+        let run_tile = |tile: &mut [f64]| {
+            if tile.iter().all(|&a| a == 0.0) {
+                return;
+            }
+            for &(q, ref m) in &low_gates {
+                apply_1q_real_in_tile(tile, q, m);
+            }
+        };
+        #[cfg(feature = "parallel")]
+        if num_qubits >= kernel_parallel_qubits() && amps.len() > tile_len {
+            amps.par_chunks_exact_mut(tile_len).for_each(run_tile);
+        } else {
+            for tile in amps.chunks_exact_mut(tile_len) {
+                run_tile(tile);
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        for tile in amps.chunks_exact_mut(tile_len) {
+            run_tile(tile);
+        }
+    }
+
+    if high_gates.is_empty() {
+        return;
+    }
+    let budget = real_high_budget_for(num_qubits);
+    let mut idx = 0;
+    while idx < high_gates.len() {
+        let end = (idx + budget).min(high_gates.len());
+        let chunk = &high_gates[idx..end];
+        if chunk.len() > 1
+            && let Some(plan) = plan_real_subcube(chunk.iter().map(|&(q, _)| q), num_qubits)
+        {
+            apply_multi_1q_subcube(amps, num_qubits, chunk, &plan);
+        } else {
+            for &(q, ref m) in chunk {
+                apply_1q_real(amps, num_qubits, q, m);
+            }
+        }
+        idx = end;
+    }
 }
 
-/// Apply a batch of real 2q gates using direct 15-bit L2 tiles, subcube gather with
-/// empty subcube skip, or single gate fallback when the active qubit set exceeds the budget.
+fn apply_multi_1q_subcube(
+    amps: &mut [f64],
+    num_qubits: usize,
+    gates: &[(usize, [[f64; 2]; 2])],
+    plan: &RealSubcubePlan,
+) {
+    let rest = plan.rest(num_qubits);
+    let n_outer = 1usize << rest.len();
+    let run = 1usize << plan.low;
+    let active_len = plan.run_offsets.len() << plan.low;
+    let mapped: SmallVec<[(usize, [[f64; 2]; 2]); 16]> =
+        gates.iter().map(|&(q, m)| (plan.map[q], m)).collect();
+
+    let run_one = |base: usize, state_ptr: *mut f64| {
+        with_real_subcube_tile(plan.tile_bits, |tile| {
+            for (c, &off) in plan.run_offsets.iter().enumerate() {
+                // SAFETY: `base | off + run <= amps.len()` and distinct `outer` indices
+                // address provably disjoint subcubes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        state_ptr.add(base | off),
+                        tile.as_mut_ptr().add(c << plan.low),
+                        run,
+                    );
+                }
+            }
+            if tile[..active_len].iter().all(|&a| a == 0.0) {
+                return;
+            }
+            for &(q, ref m) in &mapped {
+                apply_1q_real_in_tile(&mut tile[..active_len], q, m);
+            }
+            for (c, &off) in plan.run_offsets.iter().enumerate() {
+                // SAFETY: same disjoint subcube invariant as the gather loop above.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        tile.as_ptr().add(c << plan.low),
+                        state_ptr.add(base | off),
+                        run,
+                    );
+                }
+            }
+        });
+    };
+
+    #[cfg(feature = "parallel")]
+    if num_qubits >= kernel_parallel_qubits() && n_outer >= 4 {
+        let ptr = SendMutPtr(amps.as_mut_ptr());
+        (0..n_outer).into_par_iter().for_each(|outer| {
+            run_one(subcube_base(&rest, outer), ptr.ptr());
+        });
+        return;
+    }
+
+    let ptr = amps.as_mut_ptr();
+    for outer in 0..n_outer {
+        run_one(subcube_base(&rest, outer), ptr);
+    }
+}
+
+/// Apply a batch of real 2q gates using direct L2 tiles, subcube gather with empty subcube
+/// skip, or single gate fallback when the active qubit set exceeds the budget.
 pub(super) fn apply_multi_2q_real(
     amps: &mut [f64],
     num_qubits: usize,
@@ -874,18 +1609,23 @@ pub(super) fn apply_multi_2q_real(
             "real_statevector multi_2q targets ({q0}, {q1}) invalid for {num_qubits} qubits"
         );
     }
-    let tile_bits = REAL_TILE_BITS.min(num_qubits);
+    let tile_bits = real_tile_bits_for(num_qubits).min(num_qubits);
+    let budget = real_high_budget_for(num_qubits);
     let all_in_tile = gates
         .iter()
         .all(|&(q0, q1, _)| q0 < tile_bits && q1 < tile_bits);
     if all_in_tile {
         let tile_len = 1usize << tile_bits;
+        let canonical: Vec<(usize, usize, [[f64; 4]; 4])> = gates
+            .iter()
+            .map(|&(q0, q1, ref m)| (q0.min(q1), q0.max(q1), canonicalize_2q_matrix(q0, q1, m)))
+            .collect();
         let run_tile = |tile: &mut [f64]| {
             if tile.iter().all(|&a| a == 0.0) {
                 return;
             }
-            for &(q0, q1, ref m) in gates {
-                apply_2q_real_in_tile(tile, q0, q1, m);
+            for &(lo, hi, ref cm) in &canonical {
+                apply_2q_canonical_in_tile(tile, lo, hi, cm);
             }
         };
         #[cfg(feature = "parallel")]
@@ -903,7 +1643,7 @@ pub(super) fn apply_multi_2q_real(
     let mut idx = 0;
     while idx < gates.len() {
         let start = idx;
-        let mut high: SmallVec<[usize; REAL_SUBCUBE_HIGH_BUDGET]> = SmallVec::new();
+        let mut high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]> = SmallVec::new();
         let mut in_tile = true;
         while idx < gates.len() {
             let (q0, q1, _) = gates[idx];
@@ -912,7 +1652,7 @@ pub(super) fn apply_multi_2q_real(
             let mut added = 0usize;
             for q in [q0, q1] {
                 if q >= REAL_SUBCUBE_LOW_BITS && !high.contains(&q) {
-                    if high.len() == REAL_SUBCUBE_HIGH_BUDGET {
+                    if high.len() == budget {
                         over = true;
                     } else {
                         high.push(q);
@@ -962,21 +1702,24 @@ fn apply_multi_2q_subcube(
     let rest = plan.rest(num_qubits);
     let n_outer = 1usize << rest.len();
     let run = 1usize << plan.low;
-    let runs = 1usize << plan.high.len();
+    let active_len = plan.run_offsets.len() << plan.low;
     let mapped: Vec<(usize, usize, [[f64; 4]; 4])> = gates
         .iter()
-        .map(|&(q0, q1, m)| (plan.map[q0], plan.map[q1], m))
+        .map(|&(q0, q1, ref m)| {
+            let m0 = plan.map[q0];
+            let m1 = plan.map[q1];
+            (m0.min(m1), m0.max(m1), canonicalize_2q_matrix(m0, m1, m))
+        })
         .collect();
 
     let run_one = |base: usize, state_ptr: *mut f64| {
         with_real_subcube_tile(plan.tile_bits, |tile| {
-            let active_len = runs << plan.low;
-            for c in 0..runs {
-                // SAFETY: `subcube_run_offset(plan, base, c) + run <= amps.len()` and
-                // distinct `outer` indices select provably disjoint subcubes.
+            for (c, &off) in plan.run_offsets.iter().enumerate() {
+                // SAFETY: `base | off + run <= amps.len()` and distinct `outer` indices
+                // select provably disjoint subcubes.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
-                        state_ptr.add(subcube_run_offset(plan, base, c)),
+                        state_ptr.add(base | off),
                         tile.as_mut_ptr().add(c << plan.low),
                         run,
                     );
@@ -985,15 +1728,15 @@ fn apply_multi_2q_subcube(
             if tile[..active_len].iter().all(|&a| a == 0.0) {
                 return;
             }
-            for &(q0, q1, ref m) in &mapped {
-                apply_2q_real_in_tile(&mut tile[..active_len], q0, q1, m);
+            for &(lo, hi, ref cm) in &mapped {
+                apply_2q_canonical_in_tile(&mut tile[..active_len], lo, hi, cm);
             }
-            for c in 0..runs {
+            for (c, &off) in plan.run_offsets.iter().enumerate() {
                 // SAFETY: same disjoint subcube invariant as the gather loop above.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         tile.as_ptr().add(c << plan.low),
-                        state_ptr.add(subcube_run_offset(plan, base, c)),
+                        state_ptr.add(base | off),
                         run,
                     );
                 }
@@ -1035,9 +1778,9 @@ mod proofs {
         let outer: usize = kani::any();
         kani::assume(outer < (1usize << rest.len()));
         let c: usize = kani::any();
-        kani::assume(c < (1usize << plan.high.len()));
+        kani::assume(c < plan.run_offsets.len());
 
-        let off = subcube_run_offset(&plan, subcube_base(&rest, outer), c);
+        let off = subcube_base(&rest, outer) | plan.run_offsets[c];
         let run = 1usize << plan.low;
         kani::assert(off + run <= dim, "subcube run stays within 2^n amps");
     }

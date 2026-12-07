@@ -142,8 +142,8 @@ pub(crate) fn launch_apply_mixed_tile<'a>(
             }
             RealTileOp::Dense2q { hi, lo, m } => {
                 let c = coef_off;
-                for r in 0..4 {
-                    arg.c[c + 4 * r..c + 4 * r + 4].copy_from_slice(&m[r]);
+                for (r, row) in m.iter().enumerate() {
+                    arg.c[c + 4 * r..c + 4 * r + 4].copy_from_slice(row);
                 }
                 coef_off += 16;
                 encode(RMIX_DENSE2Q, position[hi], position[lo], false, c)

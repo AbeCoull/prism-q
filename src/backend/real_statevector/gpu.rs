@@ -80,11 +80,11 @@ impl RealStatevectorBackend {
         // Release any prior allocation before checking VRAM so initializing again at 30q
         // does not transiently require double VRAM.
         self.gpu_state = None;
-        if !self.gpu_soft {
-            if let Err(err) = Self::check_real_device_budget(&ctx, num_qubits, "init") {
-                self.num_qubits = 0;
-                return Err(err);
-            }
+        if !self.gpu_soft
+            && let Err(err) = Self::check_real_device_budget(&ctx, num_qubits, "init")
+        {
+            self.num_qubits = 0;
+            return Err(err);
         }
         match GpuRealState::new(ctx, num_qubits) {
             Ok(state) => {
@@ -114,13 +114,12 @@ impl RealStatevectorBackend {
         let num_qubits = real.len().trailing_zeros() as usize;
         self.measure_defer = None;
         self.gpu_state = None;
-        if !self.gpu_soft {
-            if let Err(err) =
+        if !self.gpu_soft
+            && let Err(err) =
                 Self::check_real_device_budget(&ctx, num_qubits, "init_from_amplitudes")
-            {
-                self.num_qubits = 0;
-                return Err(err);
-            }
+        {
+            self.num_qubits = 0;
+            return Err(err);
         }
         match GpuRealState::from_host_amplitudes(ctx, real) {
             Ok(state) => {

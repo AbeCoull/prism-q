@@ -769,6 +769,14 @@ pub(crate) mod sealed {
         fn uses_statevector_batching(&self) -> bool {
             true
         }
+
+        /// Reset this backend's shot RNG to `seed` for buffer reuse across trajectory shots.
+        ///
+        /// Returns `true` when in-place reuse is supported; `false` instructs the caller to
+        /// construct a fresh backend for the shot.
+        fn reseed_for_shot(&mut self, _seed: u64) -> bool {
+            false
+        }
     }
 }
 

@@ -702,3 +702,87 @@ fn spectral_dm_respects_resource_limits() {
         Err(PrismError::ResourceLimit(_))
     ));
 }
+
+#[test]
+fn spectral_dm_ket_pool_respects_max_rank_cap_across_shrink_and_grow() {
+    let opts = SpectralDmOptions {
+        max_rank: 4,
+        eigen_cutoff: 1e-14,
+        fuse_unitary_runs: true,
+    };
+    let mut st = SpectralDmState::new(4, opts).unwrap();
+    for q in 0..4 {
+        st.apply_gate(&Gate::H, &[q]).unwrap();
+        st.apply_channel(&[q], &NoiseChannel::Depolarizing { p: 0.1 })
+            .unwrap();
+        assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+    }
+    assert_eq!(st.rank(), 4);
+    for q in 0..4 {
+        st.apply_reset(q).unwrap();
+        assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+    }
+    assert_eq!(st.rank(), 1);
+    assert!(st.ket_pool.len() < opts.max_rank);
+    for q in 0..3 {
+        st.apply_gate(&Gate::Ry(0.6), &[q]).unwrap();
+        st.apply_channel(&[q], &NoiseChannel::Depolarizing { p: 0.08 })
+            .unwrap();
+        assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+    }
+    assert!(st.rank() > 1);
+
+    // Checkpoint restore must also preserve kets.len() + ket_pool.len() <= max_rank.
+    let snap = st.snapshot_kets().unwrap();
+    for q in 0..4 {
+        st.apply_reset(q).unwrap();
+    }
+    assert_eq!(st.rank(), 1);
+    st.restore_kets_clone(&snap).unwrap();
+    assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+    for q in 0..4 {
+        st.apply_reset(q).unwrap();
+    }
+    st.restore_kets_owned(snap);
+    assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+}
+
+#[test]
+fn spectral_dm_10q_scratch_reuse_1q_and_2q_kraus_matches_exact() {
+    let n = 10;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.21 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+    noise.after_gate[n].push(NoiseEvent {
+        channel: NoiseChannel::TwoQubitDepolarizing { p: 0.02 },
+        qubits: smallvec::smallvec![0, 1],
+    });
+    let opts = SpectralDmOptions {
+        max_rank: 8,
+        eigen_cutoff: 1e-14,
+        fuse_unitary_runs: true,
+    };
+    let mut st = SpectralDmState::new(n, opts).unwrap();
+    st.evolve(&circuit, Some(&noise)).unwrap();
+    assert!(st.kets.len() + st.ket_pool.len() <= opts.max_rank);
+    let probs = st.probabilities().unwrap();
+    let total_prob: f64 = probs.iter().sum();
+    assert!((total_prob + st.discarded_trace() - 1.0).abs() < 1e-10);
+    let z0 = st.pauli_expectation(&[PauliTerm::z(0)]).unwrap();
+    let exact_z0 = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .expectation_values(&[vec![PauliTerm::z(0)]])
+        .unwrap()[0];
+    assert!(
+        (z0 - exact_z0).abs() <= st.discarded_trace() + 1e-10,
+        "z0={z0} vs exact={exact_z0} (discarded={})",
+        st.discarded_trace()
+    );
+}

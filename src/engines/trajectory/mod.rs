@@ -35,9 +35,10 @@ use channels::{
 #[cfg(test)]
 pub(crate) use evolve::run_trajectory_shot;
 pub(crate) use evolve::{apply_and_fire, evolve_noisy, evolve_with_memory};
-use evolve::{evolve_noisy_eager, run_shot};
+use evolve::{evolve_noisy_eager, evolve_noisy_with_clean, pre_fuse_clean, run_shot};
 #[cfg(feature = "gpu")]
 pub(crate) use grouped::run_gpu_statevector_groups;
+use grouped::run_pauli_groups_expectations;
 pub(crate) use grouped::{GroupBackendFactory, PauliGroups, run_pauli_groups, run_replayed_groups};
 pub(crate) use prefix::run_shared_prefix;
 #[cfg(test)]
@@ -168,10 +169,40 @@ pub(crate) fn run_trajectories(
 
     let readout = ShotReadout::new(circuit, &noise.readout);
     let serial = || {
+        let mut held = (num_shots > 0).then(|| backend_factory(crate::rng::mix_seed(seed, 0)));
+        let fused_clean = held
+            .as_ref()
+            .and_then(|b| pre_fuse_clean(b.as_ref(), circuit));
         run_serial(circuit, memory, num_shots, seed, route, |shot_seed, rng| {
+            let reusable = held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed));
+            if reusable {
+                let backend = held.as_mut().unwrap();
+                let (result, leaked) = run_shot(
+                    backend.as_mut(),
+                    circuit,
+                    &prepared,
+                    &readout,
+                    memory,
+                    fused_clean.as_ref(),
+                    rng,
+                )?;
+                return Ok((
+                    result,
+                    leaked,
+                    crate::backend::backend_metadata(backend.as_ref()),
+                ));
+            }
+            held = None;
             let mut backend = backend_factory(shot_seed);
-            let (result, leaked) =
-                run_shot(backend.as_mut(), circuit, &prepared, &readout, memory, rng)?;
+            let (result, leaked) = run_shot(
+                backend.as_mut(),
+                circuit,
+                &prepared,
+                &readout,
+                memory,
+                fused_clean.as_ref(),
+                rng,
+            )?;
             Ok((
                 result,
                 leaked,
@@ -204,6 +235,34 @@ pub(crate) fn run_trajectory_expectations(
     route: crate::metadata::ResolvedBackend,
 ) -> Result<crate::metadata::ExpectationResult> {
     let (prepared, memory) = PreparedNoise::with_memory(noise);
+    let probe = backend_factory(crate::rng::mix_seed(seed, 0));
+
+    if !force_serial
+        && memory.is_none()
+        && matches!(route, crate::metadata::ResolvedBackend::Statevector)
+        && probe
+            .as_any()
+            .and_then(|any| any.downcast_ref::<crate::backend::statevector::StatevectorBackend>())
+            .is_some_and(|sv| !sv.is_gpu_configured())
+        && let Some(groups) = PauliGroups::sample_unitary(circuit, noise, trajectories, seed)
+    {
+        let limits = probe.limits();
+        return run_pauli_groups_expectations(
+            &groups,
+            circuit,
+            noise,
+            initial_state,
+            observables,
+            trajectories,
+            seed,
+            route,
+            &limits,
+        );
+    }
+
+    let fused_clean = pre_fuse_clean(probe.as_ref(), circuit);
+    drop(probe);
+
     let eval_on =
         |backend: &mut dyn Backend, i: usize| -> Result<(Vec<f64>, crate::metadata::RunMetadata)> {
             let shot_seed = crate::rng::mix_seed(seed, i);
@@ -217,7 +276,15 @@ pub(crate) fn run_trajectory_expectations(
                 }
             }
             match memory {
-                None => evolve_noisy(backend, circuit, &prepared, 0, &[], &mut rng)?,
+                None => evolve_noisy_with_clean(
+                    backend,
+                    circuit,
+                    &prepared,
+                    0,
+                    &[],
+                    fused_clean.as_ref(),
+                    &mut rng,
+                )?,
                 Some(spec) => {
                     let mut shot_mem = ShotMemory::new(circuit.num_qubits, spec, &mut rng);
                     evolve_with_memory(backend, circuit, &prepared, &mut shot_mem, &[], &mut rng)?;
@@ -238,12 +305,22 @@ pub(crate) fn run_trajectory_expectations(
                 .map(|i| eval_on(held.as_mut(), i))
                 .collect();
         }
-        (0..trajectories)
-            .map(|i| {
-                let mut backend = backend_factory(crate::rng::mix_seed(seed, i));
-                eval_on(backend.as_mut(), i)
-            })
-            .collect()
+        if trajectories > 0 {
+            let mut held = Some(backend_factory(crate::rng::mix_seed(seed, 0)));
+            return (0..trajectories)
+                .map(|i| {
+                    let shot_seed = crate::rng::mix_seed(seed, i);
+                    if held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed)) {
+                        eval_on(held.as_mut().unwrap().as_mut(), i)
+                    } else {
+                        held = None;
+                        let mut backend = backend_factory(shot_seed);
+                        eval_on(backend.as_mut(), i)
+                    }
+                })
+                .collect();
+        }
+        Ok(Vec::new())
     };
 
     #[cfg(not(feature = "parallel"))]
@@ -252,14 +329,26 @@ pub(crate) fn run_trajectory_expectations(
     #[cfg(feature = "parallel")]
     let runs: Vec<(Vec<f64>, crate::metadata::RunMetadata)> =
         if !force_serial && trajectories >= 4 && trajectories_split(route, circuit.num_qubits) {
+            let no_resets = !circuit.has_resets();
             (0..trajectories)
                 .into_par_iter()
-                .map(|i| {
-                    crate::backend::with_serial_kernels(|| {
-                        let mut backend = backend_factory(crate::rng::mix_seed(seed, i));
-                        eval_on(backend.as_mut(), i)
-                    })
-                })
+                .map_init(
+                    || Some(backend_factory(crate::rng::mix_seed(seed, 0))),
+                    |held, i| {
+                        crate::backend::with_serial_kernels(|| {
+                            let shot_seed = crate::rng::mix_seed(seed, i);
+                            if no_resets
+                                || held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed))
+                            {
+                                eval_on(held.as_mut().unwrap().as_mut(), i)
+                            } else {
+                                *held = None;
+                                let mut backend = backend_factory(shot_seed);
+                                eval_on(backend.as_mut(), i)
+                            }
+                        })
+                    },
+                )
                 .collect::<Result<Vec<_>>>()?
         } else {
             crate::backend::hybrid::on_narrow_pool(
@@ -324,7 +413,7 @@ pub(crate) fn run_trajectories_held<B: Backend>(
     let readout = ShotReadout::new(circuit, &noise.readout);
     run_serial(circuit, memory, num_shots, seed, route, |shot_seed, rng| {
         reseed(backend, shot_seed);
-        let (result, leaked) = run_shot(backend, circuit, &prepared, &readout, memory, rng)?;
+        let (result, leaked) = run_shot(backend, circuit, &prepared, &readout, memory, None, rng)?;
         Ok((result, leaked, crate::backend::backend_metadata(backend)))
     })
 }
@@ -456,29 +545,55 @@ fn run_trajectories_par(
     route: crate::metadata::ResolvedBackend,
 ) -> Result<ShotsResult> {
     let readout = ShotReadout::new(circuit, &noise.readout);
+    let fused_clean = {
+        let probe = backend_factory(crate::rng::mix_seed(seed, 0));
+        pre_fuse_clean(probe.as_ref(), circuit)
+    };
     type ParShot = (Vec<bool>, Vec<bool>, crate::metadata::RunMetadata);
     let results: Result<Vec<ParShot>> = (0..num_shots)
         .into_par_iter()
-        .map(|i| {
-            crate::backend::with_serial_kernels(|| {
-                let shot_seed = crate::rng::mix_seed(seed, i);
-                let mut rng = noise_rng(shot_seed);
-                let mut backend = backend_factory(shot_seed);
-                let (bits, leaked) = run_shot(
-                    backend.as_mut(),
-                    circuit,
-                    prepared,
-                    &readout,
-                    memory,
-                    &mut rng,
-                )?;
-                Ok((
-                    bits,
-                    leaked,
-                    crate::backend::backend_metadata(backend.as_ref()),
-                ))
-            })
-        })
+        .map_init(
+            || Some(backend_factory(crate::rng::mix_seed(seed, 0))),
+            |held, i| {
+                crate::backend::with_serial_kernels(|| {
+                    let shot_seed = crate::rng::mix_seed(seed, i);
+                    let mut rng = noise_rng(shot_seed);
+                    if held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed)) {
+                        let backend = held.as_mut().unwrap();
+                        let (bits, leaked) = run_shot(
+                            backend.as_mut(),
+                            circuit,
+                            prepared,
+                            &readout,
+                            memory,
+                            fused_clean.as_ref(),
+                            &mut rng,
+                        )?;
+                        return Ok((
+                            bits,
+                            leaked,
+                            crate::backend::backend_metadata(backend.as_ref()),
+                        ));
+                    }
+                    *held = None;
+                    let mut backend = backend_factory(shot_seed);
+                    let (bits, leaked) = run_shot(
+                        backend.as_mut(),
+                        circuit,
+                        prepared,
+                        &readout,
+                        memory,
+                        fused_clean.as_ref(),
+                        &mut rng,
+                    )?;
+                    Ok((
+                        bits,
+                        leaked,
+                        crate::backend::backend_metadata(backend.as_ref()),
+                    ))
+                })
+            },
+        )
         .collect();
     collect_trajectory_shots(
         circuit.num_classical_bits,

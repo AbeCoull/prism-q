@@ -33,9 +33,22 @@ mod tests;
 #[cfg(test)]
 use linalg::hermitian_jacobi_evd_descending;
 use linalg::{
-    colmajor_matmul, gram_hermitian, hermitian_evd_descending, pack_1q_sectors, pack_2q_sectors,
-    unpack_1q_sectors, unpack_2q_sectors,
+    colmajor_matmul, gram_hermitian_into, hermitian_evd_descending_into, pack_1q_sectors,
+    pack_2q_sectors, unpack_1q_sectors, unpack_2q_sectors,
 };
+
+#[inline]
+fn with_spectral_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "parallel")]
+    {
+        crate::backend::hybrid::on_narrow_pool(num_qubits >= 10, f)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = num_qubits;
+        f()
+    }
+}
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
@@ -119,8 +132,15 @@ pub struct SpectralDmState {
     options: SpectralDmOptions,
     limits: ResolvedLimits,
     kets: Vec<StatevectorBackend>,
+    ket_pool: Vec<StatevectorBackend>,
     scratch_s: Vec<Complex64>,
     scratch_out: Vec<Complex64>,
+    scratch_a: Vec<Complex64>,
+    scratch_g: Vec<Complex64>,
+    scratch_c: Vec<Complex64>,
+    scratch_evals: Vec<f64>,
+    scratch_evecs: Vec<Complex64>,
+    scratch_order: Vec<(usize, f64)>,
     discarded_trace: f64,
     max_rank_seen: usize,
     compression_steps: usize,
@@ -423,8 +443,15 @@ impl SpectralDmState {
             options,
             limits: *limits,
             kets: vec![new_ket_with_limits(num_qubits, state, limits)],
+            ket_pool: Vec::new(),
             scratch_s: Vec::new(),
             scratch_out: Vec::new(),
+            scratch_a: Vec::new(),
+            scratch_g: Vec::new(),
+            scratch_c: Vec::new(),
+            scratch_evals: Vec::new(),
+            scratch_evecs: Vec::new(),
+            scratch_order: Vec::new(),
             discarded_trace: 0.0,
             max_rank_seen: 1,
             compression_steps: 0,
@@ -460,8 +487,15 @@ impl SpectralDmState {
             options,
             limits,
             kets: vec![new_ket_with_limits(num_qubits, state, &limits)],
+            ket_pool: Vec::new(),
             scratch_s: Vec::new(),
             scratch_out: Vec::new(),
+            scratch_a: Vec::new(),
+            scratch_g: Vec::new(),
+            scratch_c: Vec::new(),
+            scratch_evals: Vec::new(),
+            scratch_evecs: Vec::new(),
+            scratch_order: Vec::new(),
             discarded_trace: 0.0,
             max_rank_seen: 1,
             compression_steps: 0,
@@ -635,107 +669,123 @@ impl SpectralDmState {
             return Ok(());
         }
 
-        let r = self.kets.len();
-        let m = kraus.len();
-        let half = 1usize << (self.num_qubits - 1);
+        with_spectral_pool(self.num_qubits, || {
+            let r = self.kets.len();
+            let m = kraus.len();
+            let half = 1usize << (self.num_qubits - 1);
 
-        check_spectral_budget(self.num_qubits, r, &self.limits, "apply_1q_kraus")?;
-        pack_1q_sectors(&self.kets, self.num_qubits, qubit, &mut self.scratch_s)?;
-        let s_len = half * 2 * r;
-        let a_mat = gram_hermitian(&self.scratch_s[..s_len], half, 2 * r);
+            check_spectral_budget(self.num_qubits, r, &self.limits, "apply_1q_kraus")?;
+            pack_1q_sectors(&self.kets, self.num_qubits, qubit, &mut self.scratch_s)?;
+            let s_len = half * 2 * r;
+            gram_hermitian_into(&self.scratch_s[..s_len], half, 2 * r, &mut self.scratch_a)?;
+            let a_mat = &self.scratch_a[..(2 * r) * (2 * r)];
 
-        let mr = m * r;
-        let mut g = vec![ZERO; mr * mr];
-        for c in 0..m {
-            for d in c..m {
-                let kc = &kraus[c];
-                let kd = &kraus[d];
-                let mut mcd = [[ZERO; 2]; 2];
-                for u in 0..2 {
-                    for v in 0..2 {
-                        mcd[u][v] = kc[0][u].conj() * kd[0][v] + kc[1][u].conj() * kd[1][v];
+            let mr = m * r;
+            let g_len = mr * mr;
+            ensure_complex_scratch(&mut self.scratch_g, g_len, "apply_1q_kraus")?;
+            let g = &mut self.scratch_g[..g_len];
+            for c in 0..m {
+                for d in c..m {
+                    let kc = &kraus[c];
+                    let kd = &kraus[d];
+                    let mut mcd = [[ZERO; 2]; 2];
+                    for u in 0..2 {
+                        for v in 0..2 {
+                            mcd[u][v] = kc[0][u].conj() * kd[0][v] + kc[1][u].conj() * kd[1][v];
+                        }
                     }
-                }
-                for a in 0..r {
-                    let b_start = if c == d { a } else { 0 };
-                    for b in b_start..r {
-                        let a00 = a_mat[b * (2 * r) + a];
-                        let a01 = a_mat[(r + b) * (2 * r) + a];
-                        let a10 = a_mat[b * (2 * r) + (r + a)];
-                        let a11 = a_mat[(r + b) * (2 * r) + (r + a)];
-                        let val =
-                            mcd[0][0] * a00 + mcd[0][1] * a01 + mcd[1][0] * a10 + mcd[1][1] * a11;
-                        let i = c * r + a;
-                        let j = d * r + b;
-                        if i == j {
-                            g[j * mr + i] = Complex64::new(val.re, 0.0);
-                        } else {
-                            g[j * mr + i] = val;
-                            g[i * mr + j] = val.conj();
+                    for a in 0..r {
+                        let b_start = if c == d { a } else { 0 };
+                        for b in b_start..r {
+                            let a00 = a_mat[b * (2 * r) + a];
+                            let a01 = a_mat[(r + b) * (2 * r) + a];
+                            let a10 = a_mat[b * (2 * r) + (r + a)];
+                            let a11 = a_mat[(r + b) * (2 * r) + (r + a)];
+                            let val = mcd[0][0] * a00
+                                + mcd[0][1] * a01
+                                + mcd[1][0] * a10
+                                + mcd[1][1] * a11;
+                            let i = c * r + a;
+                            let j = d * r + b;
+                            if i == j {
+                                g[j * mr + i] = Complex64::new(val.re, 0.0);
+                            } else {
+                                g[j * mr + i] = val;
+                                g[i * mr + j] = val.conj();
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let (evals, evecs) = hermitian_evd_descending(&g, mr)?;
-        let (r_new, dropped) = select_retained_rank(&evals, self.options);
-        check_spectral_budget(self.num_qubits, r_new, &self.limits, "apply_1q_kraus")?;
+            hermitian_evd_descending_into(
+                &self.scratch_g[..g_len],
+                mr,
+                &mut self.scratch_evals,
+                &mut self.scratch_evecs,
+                &mut self.scratch_order,
+            )?;
+            let (r_new, dropped) = select_retained_rank(&self.scratch_evals[..mr], self.options);
+            check_spectral_budget(self.num_qubits, r_new, &self.limits, "apply_1q_kraus")?;
 
-        // Column-major (2r x 2r_new) effective operator matrix C.
-        let rows_c = 2 * r;
-        let cols_c = 2 * r_new;
-        let mut c_mat = vec![ZERO; rows_c * cols_c];
-        for a in 0..r {
-            for j in 0..r_new {
-                let mut s00 = ZERO;
-                let mut s01 = ZERO;
-                let mut s10 = ZERO;
-                let mut s11 = ZERO;
-                for c in 0..m {
-                    let w = evecs[j * mr + (c * r + a)];
-                    s00 += w * kraus[c][0][0];
-                    s01 += w * kraus[c][0][1];
-                    s10 += w * kraus[c][1][0];
-                    s11 += w * kraus[c][1][1];
+            // Column-major (2r x 2r_new) effective operator matrix C.
+            let rows_c = 2 * r;
+            let cols_c = 2 * r_new;
+            let c_len = rows_c * cols_c;
+            ensure_complex_scratch(&mut self.scratch_c, c_len, "apply_1q_kraus")?;
+            let c_mat = &mut self.scratch_c[..c_len];
+            let evecs = &self.scratch_evecs[..mr * mr];
+            for a in 0..r {
+                for j in 0..r_new {
+                    let mut s00 = ZERO;
+                    let mut s01 = ZERO;
+                    let mut s10 = ZERO;
+                    let mut s11 = ZERO;
+                    for c in 0..m {
+                        let w = evecs[j * mr + (c * r + a)];
+                        s00 += w * kraus[c][0][0];
+                        s01 += w * kraus[c][0][1];
+                        s10 += w * kraus[c][1][0];
+                        s11 += w * kraus[c][1][1];
+                    }
+                    c_mat[j * rows_c + a] = s00;
+                    c_mat[j * rows_c + (r + a)] = s01;
+                    c_mat[(r_new + j) * rows_c + a] = s10;
+                    c_mat[(r_new + j) * rows_c + (r + a)] = s11;
                 }
-                c_mat[j * rows_c + a] = s00;
-                c_mat[j * rows_c + (r + a)] = s01;
-                c_mat[(r_new + j) * rows_c + a] = s10;
-                c_mat[(r_new + j) * rows_c + (r + a)] = s11;
             }
-        }
 
-        colmajor_matmul(
-            &self.scratch_s[..s_len],
-            &c_mat,
-            half,
-            rows_c,
-            cols_c,
-            false,
-            &mut self.scratch_out,
-        )?;
+            colmajor_matmul(
+                &self.scratch_s[..s_len],
+                &self.scratch_c[..c_len],
+                half,
+                rows_c,
+                cols_c,
+                false,
+                &mut self.scratch_out,
+            )?;
 
-        self.resize_kets(r_new)?;
-        self.discarded_trace += dropped;
-        self.max_rank_seen = self.max_rank_seen.max(r_new);
-        self.compression_steps += 1;
-        unpack_1q_sectors(
-            &self.scratch_out[..half * cols_c],
-            self.num_qubits,
-            qubit,
-            &mut self.kets,
-        );
+            self.resize_kets(r_new)?;
+            self.discarded_trace += dropped;
+            self.max_rank_seen = self.max_rank_seen.max(r_new);
+            self.compression_steps += 1;
+            unpack_1q_sectors(
+                &self.scratch_out[..half * cols_c],
+                self.num_qubits,
+                qubit,
+                &mut self.kets,
+            );
 
-        if let Some(log) = tape {
-            log.push(RecordedCompression {
-                kind: CompressionKind::OneQubit(qubit),
-                r_in: r,
-                r_out: r_new,
-                c_mat,
-            });
-        }
-        Ok(())
+            if let Some(log) = tape {
+                log.push(RecordedCompression {
+                    kind: CompressionKind::OneQubit(qubit),
+                    r_in: r,
+                    r_out: r_new,
+                    c_mat: self.scratch_c[..c_len].to_vec(),
+                });
+            }
+            Ok(())
+        })
     }
 
     /// Apply a general two-qubit Kraus channel on `(q0, q1)` with matrix-free Gram compression.
@@ -796,122 +846,162 @@ impl SpectralDmState {
             return Ok(());
         }
 
-        let r = self.kets.len();
-        let m = kraus.len();
-        let quarter = 1usize << (self.num_qubits - 2);
+        with_spectral_pool(self.num_qubits, || {
+            let r = self.kets.len();
+            let m = kraus.len();
+            let quarter = 1usize << (self.num_qubits - 2);
 
-        check_spectral_budget(self.num_qubits, r, &self.limits, "apply_2q_kraus")?;
-        pack_2q_sectors(&self.kets, self.num_qubits, q0, q1, &mut self.scratch_s)?;
-        let s_len = quarter * 4 * r;
-        let a_mat = gram_hermitian(&self.scratch_s[..s_len], quarter, 4 * r);
+            check_spectral_budget(self.num_qubits, r, &self.limits, "apply_2q_kraus")?;
+            pack_2q_sectors(&self.kets, self.num_qubits, q0, q1, &mut self.scratch_s)?;
+            let s_len = quarter * 4 * r;
+            gram_hermitian_into(
+                &self.scratch_s[..s_len],
+                quarter,
+                4 * r,
+                &mut self.scratch_a,
+            )?;
+            let a_mat = &self.scratch_a[..(4 * r) * (4 * r)];
 
-        let mr = m * r;
-        let mut g = vec![ZERO; mr * mr];
-        for c in 0..m {
-            for d in c..m {
-                let kc = &kraus[c];
-                let kd = &kraus[d];
-                let mut mcd = [[ZERO; 4]; 4];
-                for u in 0..4 {
-                    for v in 0..4 {
-                        let mut acc = ZERO;
-                        for w in 0..4 {
-                            acc += kc[w][u].conj() * kd[w][v];
-                        }
-                        mcd[u][v] = acc;
-                    }
-                }
-                for a in 0..r {
-                    let b_start = if c == d { a } else { 0 };
-                    for b in b_start..r {
-                        let mut val = ZERO;
-                        for (u, mcd_row) in mcd.iter().enumerate() {
-                            let row_a = u * r + a;
-                            for (v, &coeff) in mcd_row.iter().enumerate() {
-                                if coeff != ZERO {
-                                    val += coeff * a_mat[(v * r + b) * (4 * r) + row_a];
-                                }
-                            }
-                        }
-                        let i = c * r + a;
-                        let j = d * r + b;
-                        if i == j {
-                            g[j * mr + i] = Complex64::new(val.re, 0.0);
-                        } else {
-                            g[j * mr + i] = val;
-                            g[i * mr + j] = val.conj();
-                        }
-                    }
-                }
-            }
-        }
-
-        let (evals, evecs) = hermitian_evd_descending(&g, mr)?;
-        let (r_new, dropped) = select_retained_rank(&evals, self.options);
-        check_spectral_budget(self.num_qubits, r_new, &self.limits, "apply_2q_kraus")?;
-
-        let rows_c = 4 * r;
-        let cols_c = 4 * r_new;
-        let mut c_mat = vec![ZERO; rows_c * cols_c];
-        for a in 0..r {
-            for j in 0..r_new {
-                let mut blk = [[ZERO; 4]; 4];
-                for c in 0..m {
-                    let w = evecs[j * mr + (c * r + a)];
-                    if w == ZERO {
-                        continue;
-                    }
+            let mr = m * r;
+            let g_len = mr * mr;
+            ensure_complex_scratch(&mut self.scratch_g, g_len, "apply_2q_kraus")?;
+            let g = &mut self.scratch_g[..g_len];
+            for c in 0..m {
+                for d in c..m {
                     let kc = &kraus[c];
+                    let kd = &kraus[d];
+                    let mut mcd = [[ZERO; 4]; 4];
                     for u in 0..4 {
                         for v in 0..4 {
-                            blk[u][v] += w * kc[u][v];
+                            let mut acc = ZERO;
+                            for w in 0..4 {
+                                acc += kc[w][u].conj() * kd[w][v];
+                            }
+                            mcd[u][v] = acc;
+                        }
+                    }
+                    for a in 0..r {
+                        let b_start = if c == d { a } else { 0 };
+                        for b in b_start..r {
+                            let mut val = ZERO;
+                            for (u, mcd_row) in mcd.iter().enumerate() {
+                                let row_a = u * r + a;
+                                for (v, &coeff) in mcd_row.iter().enumerate() {
+                                    if coeff != ZERO {
+                                        val += coeff * a_mat[(v * r + b) * (4 * r) + row_a];
+                                    }
+                                }
+                            }
+                            let i = c * r + a;
+                            let j = d * r + b;
+                            if i == j {
+                                g[j * mr + i] = Complex64::new(val.re, 0.0);
+                            } else {
+                                g[j * mr + i] = val;
+                                g[i * mr + j] = val.conj();
+                            }
                         }
                     }
                 }
-                for (out_s, blk_row) in blk.iter().enumerate() {
-                    let dst_col = out_s * r_new + j;
-                    for (in_s, &entry) in blk_row.iter().enumerate() {
-                        c_mat[dst_col * rows_c + (in_s * r + a)] = entry;
+            }
+
+            hermitian_evd_descending_into(
+                &self.scratch_g[..g_len],
+                mr,
+                &mut self.scratch_evals,
+                &mut self.scratch_evecs,
+                &mut self.scratch_order,
+            )?;
+            let (r_new, dropped) = select_retained_rank(&self.scratch_evals[..mr], self.options);
+            check_spectral_budget(self.num_qubits, r_new, &self.limits, "apply_2q_kraus")?;
+
+            let rows_c = 4 * r;
+            let cols_c = 4 * r_new;
+            let c_len = rows_c * cols_c;
+            ensure_complex_scratch(&mut self.scratch_c, c_len, "apply_2q_kraus")?;
+            let c_mat = &mut self.scratch_c[..c_len];
+            let evecs = &self.scratch_evecs[..mr * mr];
+            for a in 0..r {
+                for j in 0..r_new {
+                    let mut blk = [[ZERO; 4]; 4];
+                    for c in 0..m {
+                        let w = evecs[j * mr + (c * r + a)];
+                        if w == ZERO {
+                            continue;
+                        }
+                        let kc = &kraus[c];
+                        for u in 0..4 {
+                            for v in 0..4 {
+                                blk[u][v] += w * kc[u][v];
+                            }
+                        }
+                    }
+                    for (out_s, blk_row) in blk.iter().enumerate() {
+                        let dst_col = out_s * r_new + j;
+                        for (in_s, &entry) in blk_row.iter().enumerate() {
+                            c_mat[dst_col * rows_c + (in_s * r + a)] = entry;
+                        }
                     }
                 }
             }
-        }
 
-        colmajor_matmul(
-            &self.scratch_s[..s_len],
-            &c_mat,
-            quarter,
-            rows_c,
-            cols_c,
-            false,
-            &mut self.scratch_out,
-        )?;
+            colmajor_matmul(
+                &self.scratch_s[..s_len],
+                &self.scratch_c[..c_len],
+                quarter,
+                rows_c,
+                cols_c,
+                false,
+                &mut self.scratch_out,
+            )?;
 
-        self.resize_kets(r_new)?;
-        self.discarded_trace += dropped;
-        self.max_rank_seen = self.max_rank_seen.max(r_new);
-        self.compression_steps += 1;
-        unpack_2q_sectors(
-            &self.scratch_out[..quarter * cols_c],
-            self.num_qubits,
-            q0,
-            q1,
-            &mut self.kets,
-        );
+            self.resize_kets(r_new)?;
+            self.discarded_trace += dropped;
+            self.max_rank_seen = self.max_rank_seen.max(r_new);
+            self.compression_steps += 1;
+            unpack_2q_sectors(
+                &self.scratch_out[..quarter * cols_c],
+                self.num_qubits,
+                q0,
+                q1,
+                &mut self.kets,
+            );
 
-        if let Some(log) = tape {
-            log.push(RecordedCompression {
-                kind: CompressionKind::TwoQubit(q0, q1),
-                r_in: r,
-                r_out: r_new,
-                c_mat,
-            });
-        }
-        Ok(())
+            if let Some(log) = tape {
+                log.push(RecordedCompression {
+                    kind: CompressionKind::TwoQubit(q0, q1),
+                    r_in: r,
+                    r_out: r_new,
+                    c_mat: self.scratch_c[..c_len].to_vec(),
+                });
+            }
+            Ok(())
+        })
     }
 
     fn resize_kets(&mut self, r_new: usize) -> Result<()> {
-        resize_vec_kets(&mut self.kets, self.num_qubits, &self.limits, r_new)
+        if r_new < self.kets.len() {
+            let cap = self.options.max_rank.saturating_sub(r_new);
+            for ket in self.kets.drain(r_new..) {
+                if self.ket_pool.len() < cap {
+                    self.ket_pool.push(ket);
+                }
+            }
+            self.ket_pool.truncate(cap);
+        } else if r_new > self.kets.len() {
+            let need = r_new - self.kets.len();
+            let from_pool = need.min(self.ket_pool.len());
+            let alloc_count = need - from_pool;
+            let mut fresh = Vec::with_capacity(alloc_count);
+            for _ in 0..alloc_count {
+                fresh.push(zero_ket_with_limits(self.num_qubits, &self.limits)?);
+            }
+            for _ in 0..from_pool {
+                self.kets.push(self.ket_pool.pop().unwrap());
+            }
+            self.kets.extend(fresh);
+        }
+        Ok(())
     }
 
     /// Apply a deterministic reset channel `|0><0| rho |0><0| + |0><1| rho |1><0|` on `qubit`.
@@ -973,45 +1063,47 @@ impl SpectralDmState {
     pub fn evolve(&mut self, circuit: &Circuit, noise: Option<&NoiseModel>) -> Result<()> {
         validate_evolution_inputs(circuit, noise, self.num_qubits, true)?;
 
-        let mut pending: Vec<Instruction> = Vec::new();
-        for (idx, inst) in circuit.instructions.iter().enumerate() {
-            let events: &[NoiseEvent] = noise
-                .and_then(|m| m.after_gate.get(idx))
-                .map_or(&[], Vec::as_slice);
-            match inst {
-                Instruction::Gate { .. } => {
-                    pending.push(inst.clone());
-                    if !events.is_empty() {
+        with_spectral_pool(self.num_qubits, || {
+            let mut pending: Vec<Instruction> = Vec::new();
+            for (idx, inst) in circuit.instructions.iter().enumerate() {
+                let events: &[NoiseEvent] = noise
+                    .and_then(|m| m.after_gate.get(idx))
+                    .map_or(&[], Vec::as_slice);
+                match inst {
+                    Instruction::Gate { .. } => {
+                        pending.push(inst.clone());
+                        if !events.is_empty() {
+                            self.apply_unitary_stretch(&pending);
+                            pending.clear();
+                            for ev in events {
+                                self.apply_channel(&ev.qubits, &ev.channel)?;
+                            }
+                        }
+                    }
+                    Instruction::Reset { qubit } => {
+                        self.apply_unitary_stretch(&pending);
+                        pending.clear();
+                        self.apply_reset(*qubit)?;
+                        for ev in events {
+                            self.apply_channel(&ev.qubits, &ev.channel)?;
+                        }
+                    }
+                    Instruction::Barrier { .. } => {
                         self.apply_unitary_stretch(&pending);
                         pending.clear();
                         for ev in events {
                             self.apply_channel(&ev.qubits, &ev.channel)?;
                         }
                     }
+                    Instruction::Measure { .. }
+                    | Instruction::Conditional { .. }
+                    | Instruction::Region(_)
+                    | Instruction::Save { .. } => unreachable!("validated above"),
                 }
-                Instruction::Reset { qubit } => {
-                    self.apply_unitary_stretch(&pending);
-                    pending.clear();
-                    self.apply_reset(*qubit)?;
-                    for ev in events {
-                        self.apply_channel(&ev.qubits, &ev.channel)?;
-                    }
-                }
-                Instruction::Barrier { .. } => {
-                    self.apply_unitary_stretch(&pending);
-                    pending.clear();
-                    for ev in events {
-                        self.apply_channel(&ev.qubits, &ev.channel)?;
-                    }
-                }
-                Instruction::Measure { .. }
-                | Instruction::Conditional { .. }
-                | Instruction::Region(_)
-                | Instruction::Save { .. } => unreachable!("validated above"),
             }
-        }
-        self.apply_unitary_stretch(&pending);
-        Ok(())
+            self.apply_unitary_stretch(&pending);
+            Ok(())
+        })
     }
 
     /// Computational basis diagonal `P(x) = <x|rho_tilde|x> = sum_k |phi_k[x]|^2`.
@@ -1125,6 +1217,9 @@ impl SpectralDmState {
         for (i, s) in snap.iter().enumerate() {
             if i < self.kets.len() {
                 self.kets[i].state.copy_from_slice(s);
+            } else if let Some(mut pooled) = self.ket_pool.pop() {
+                pooled.state.copy_from_slice(s);
+                self.kets.push(pooled);
             } else {
                 let mut copy = alloc_complex_buf(s.len(), "restore checkpoint")?;
                 copy.copy_from_slice(s);
@@ -1132,6 +1227,8 @@ impl SpectralDmState {
                     .push(new_ket_with_limits(self.num_qubits, copy, &self.limits));
             }
         }
+        self.ket_pool
+            .truncate(self.options.max_rank.saturating_sub(self.kets.len()));
         Ok(())
     }
 
@@ -1145,6 +1242,8 @@ impl SpectralDmState {
                     .push(new_ket_with_limits(self.num_qubits, s, &self.limits));
             }
         }
+        self.ket_pool
+            .truncate(self.options.max_rank.saturating_sub(self.kets.len()));
     }
 }
 
@@ -1308,6 +1407,19 @@ pub fn run_spectral_dm_gradient(
     validate_weighted_observable(hamiltonian.terms(), circuit.num_qubits)?;
     params.validate(circuit)?;
 
+    let n = circuit.num_qubits;
+    with_spectral_pool(n, || {
+        run_spectral_dm_gradient_inner(circuit, noise, hamiltonian, params, options)
+    })
+}
+
+fn run_spectral_dm_gradient_inner(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    hamiltonian: &PauliObservable,
+    params: &Parameters,
+    options: SpectralDmOptions,
+) -> Result<SpectralDmGradient> {
     let n = circuit.num_qubits;
     let num_inst = circuit.instructions.len();
     let mut links_by_inst: Vec<Vec<(usize, f64)>> = vec![Vec::new(); num_inst];

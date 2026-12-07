@@ -17,7 +17,6 @@ pub(super) fn pack_1q_sectors(
     dst: &mut Vec<Complex64>,
 ) -> Result<()> {
     let r = kets.len();
-    let slices: Vec<&[Complex64]> = kets.iter().map(StatevectorBackend::state_vector).collect();
     let half = 1usize << (n - 1);
     let step = 1usize << q;
     let block = step << 1;
@@ -25,10 +24,11 @@ pub(super) fn pack_1q_sectors(
     ensure_complex_scratch(dst, total, "pack_1q_sectors")?;
     let slice = &mut dst[..total];
 
+    let ket_slices: Vec<&[Complex64]> = kets.iter().map(StatevectorBackend::state_vector).collect();
     let pack_col = |col_idx: usize, out_col: &mut [Complex64]| {
         let is_hi = col_idx >= r;
         let a = if is_hi { col_idx - r } else { col_idx };
-        let src = slices[a];
+        let src = ket_slices[a];
         let shift = if is_hi { step } else { 0 };
         let mut off = 0;
         for blk in src.chunks_exact(block) {
@@ -77,7 +77,7 @@ pub(super) fn unpack_1q_sectors(
     };
 
     #[cfg(feature = "parallel")]
-    if (1usize << n) * r >= (1 << 14) {
+    if r > 1 && (1usize << n) * r >= (1 << 14) {
         use rayon::prelude::*;
         kets.par_iter_mut()
             .enumerate()
@@ -108,7 +108,6 @@ pub(super) fn pack_2q_sectors(
     dst: &mut Vec<Complex64>,
 ) -> Result<()> {
     let r = kets.len();
-    let slices: Vec<&[Complex64]> = kets.iter().map(StatevectorBackend::state_vector).collect();
     let quarter = 1usize << (n - 2);
     let lo = q0.min(q1);
     let hi = q0.max(q1);
@@ -120,10 +119,11 @@ pub(super) fn pack_2q_sectors(
     ensure_complex_scratch(dst, total, "pack_2q_sectors")?;
     let slice = &mut dst[..total];
 
+    let ket_slices: Vec<&[Complex64]> = kets.iter().map(StatevectorBackend::state_vector).collect();
     let pack_col = |col_idx: usize, out_col: &mut [Complex64]| {
         let sector = col_idx / r;
         let a = col_idx % r;
-        let src = slices[a];
+        let src = ket_slices[a];
         let sector_off = two_qubit_sector_base(q0, q1, sector);
         let mut off = 0;
         let mut h_base = 0;
@@ -206,7 +206,7 @@ pub(super) fn unpack_2q_sectors(
     };
 
     #[cfg(feature = "parallel")]
-    if dim * r >= (1 << 14) {
+    if r > 1 && dim * r >= (1 << 14) {
         use rayon::prelude::*;
         kets.par_iter_mut()
             .enumerate()
@@ -220,23 +220,32 @@ pub(super) fn unpack_2q_sectors(
 }
 
 /// Column-major Gram product `out = a^H * a` where `a` is `rows x cols` and `out` is `cols x cols`.
-pub(super) fn gram_hermitian(a: &[Complex64], rows: usize, cols: usize) -> Vec<Complex64> {
-    let mut out = vec![ZERO; cols * cols];
+pub(super) fn gram_hermitian_into(
+    a: &[Complex64],
+    rows: usize,
+    cols: usize,
+    out: &mut Vec<Complex64>,
+) -> Result<()> {
+    let total = cols * cols;
+    ensure_complex_scratch(out, total, "gram_hermitian")?;
+    let dst = &mut out[..total];
+
     #[cfg(feature = "parallel")]
-    if rows * cols * cols >= (1 << 14) {
-        use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
-        let a_ref = MatRef::from_column_major_slice(a, rows, cols);
-        let out_mut = MatMut::from_column_major_slice_mut(&mut out, cols, cols);
-        matmul(
-            out_mut,
-            Accum::Replace,
-            a_ref.adjoint(),
-            a_ref,
-            ONE,
-            Par::rayon(0),
-        );
-        return out;
+    {
+        let ops = rows.saturating_mul(cols).saturating_mul(cols);
+        if ops >= (1 << 14) {
+            use faer::linalg::matmul::matmul;
+            use faer::{Accum, MatMut, MatRef, Par};
+            let a_ref = MatRef::from_column_major_slice(a, rows, cols);
+            let out_mut = MatMut::from_column_major_slice_mut(dst, cols, cols);
+            let par = if ops < (1 << 18) {
+                Par::Seq
+            } else {
+                Par::rayon(0)
+            };
+            matmul(out_mut, Accum::Replace, a_ref.adjoint(), a_ref, ONE, par);
+            return Ok(());
+        }
     }
 
     for c in 0..cols {
@@ -247,13 +256,13 @@ pub(super) fn gram_hermitian(a: &[Complex64], rows: usize, cols: usize) -> Vec<C
             for (&vr, &vc) in col_r.iter().zip(col_c.iter()) {
                 sum += vr.conj() * vc;
             }
-            out[c * cols + r] = sum;
+            dst[c * cols + r] = sum;
             if r != c {
-                out[r * cols + c] = sum.conj();
+                dst[r * cols + c] = sum.conj();
             }
         }
     }
-    out
+    Ok(())
 }
 
 /// Column-major matrix product `out = a * b` where `a` is `m x k` and `b` is `k x n`.
@@ -271,26 +280,27 @@ pub(super) fn colmajor_matmul(
     let dst = &mut out[..total];
 
     #[cfg(feature = "parallel")]
-    if m * k * n >= (1 << 14) {
-        use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
-        let a_ref = MatRef::from_column_major_slice(a, m, k);
-        let dst_mut = MatMut::from_column_major_slice_mut(dst, m, n);
-        if conj_transpose_b {
-            let b_ref = MatRef::from_column_major_slice(b, n, k);
-            matmul(
-                dst_mut,
-                Accum::Replace,
-                a_ref,
-                b_ref.adjoint(),
-                ONE,
-                Par::rayon(0),
-            );
-        } else {
-            let b_ref = MatRef::from_column_major_slice(b, k, n);
-            matmul(dst_mut, Accum::Replace, a_ref, b_ref, ONE, Par::rayon(0));
+    {
+        let ops = m.saturating_mul(k).saturating_mul(n);
+        if ops >= (1 << 14) {
+            use faer::linalg::matmul::matmul;
+            use faer::{Accum, MatMut, MatRef, Par};
+            let a_ref = MatRef::from_column_major_slice(a, m, k);
+            let dst_mut = MatMut::from_column_major_slice_mut(dst, m, n);
+            let par = if ops < (1 << 18) {
+                Par::Seq
+            } else {
+                Par::rayon(0)
+            };
+            if conj_transpose_b {
+                let b_ref = MatRef::from_column_major_slice(b, n, k);
+                matmul(dst_mut, Accum::Replace, a_ref, b_ref.adjoint(), ONE, par);
+            } else {
+                let b_ref = MatRef::from_column_major_slice(b, k, n);
+                matmul(dst_mut, Accum::Replace, a_ref, b_ref, ONE, par);
+            }
+            return Ok(());
         }
-        return Ok(());
     }
 
     dst.fill(ZERO);
@@ -435,11 +445,14 @@ pub(super) fn hermitian_jacobi_evd_descending(
 }
 
 /// Eigenvalues descending and corresponding column-major orthonormal eigenvectors of a
-/// Hermitian `dim x dim` column-major matrix.
-pub(super) fn hermitian_evd_descending(
+/// Hermitian `dim x dim` column-major matrix, written into `vals` (`dim`) and `vecs` (`dim^2`).
+pub(super) fn hermitian_evd_descending_into(
     matrix: &[Complex64],
     dim: usize,
-) -> Result<(Vec<f64>, Vec<Complex64>)> {
+    vals: &mut Vec<f64>,
+    vecs: &mut Vec<Complex64>,
+    order: &mut Vec<(usize, f64)>,
+) -> Result<()> {
     if dim == 1 {
         let ev = matrix[0].re;
         if !ev.is_finite() {
@@ -447,7 +460,11 @@ pub(super) fn hermitian_evd_descending(
                 message: "Hermitian eigendecomposition received an invalid entry".into(),
             });
         }
-        return Ok((vec![ev], vec![ONE]));
+        vals.clear();
+        vals.push(ev);
+        ensure_complex_scratch(vecs, 1, "hermitian_evd")?;
+        vecs[0] = ONE;
+        return Ok(());
     }
     #[cfg(feature = "parallel")]
     {
@@ -461,23 +478,30 @@ pub(super) fn hermitian_evd_descending(
                 })?;
         let s = evd.S().column_vector();
         let u = evd.U();
-        let mut order: Vec<(usize, f64)> = (0..dim).map(|i| (i, s[i].re)).collect();
+        order.clear();
+        order.extend((0..dim).map(|i| (i, s[i].re)));
         order.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut vals = Vec::with_capacity(dim);
-        let mut vecs = vec![ZERO; dim * dim];
+        vals.clear();
+        vals.reserve(dim);
+        ensure_complex_scratch(vecs, dim * dim, "hermitian_evd")?;
+        let vecs_dst = &mut vecs[..dim * dim];
         for (dst_col, &(src_col, ev)) in order.iter().enumerate() {
             vals.push(ev);
             for row in 0..dim {
                 let v = u[(row, src_col)];
-                vecs[dst_col * dim + row] = Complex64::new(v.re, v.im);
+                vecs_dst[dst_col * dim + row] = Complex64::new(v.re, v.im);
             }
         }
-        Ok((vals, vecs))
+        Ok(())
     }
 
     #[cfg(not(feature = "parallel"))]
     {
-        hermitian_jacobi_evd_descending(matrix, dim)
+        let _ = order;
+        let (v_out, u_out) = hermitian_jacobi_evd_descending(matrix, dim)?;
+        *vals = v_out;
+        *vecs = u_out;
+        Ok(())
     }
 }
 

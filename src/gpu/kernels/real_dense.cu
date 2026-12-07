@@ -687,3 +687,104 @@ extern "C" __global__ void real_pauli_expect_finalize(
         out[mask] = sdata[0] * norm_sq;
     }
 }
+
+__device__ __forceinline__ void real_sample_scan_block(
+    const double *state, unsigned long long dim, unsigned long long start,
+    double *incl, double *warp_base)
+{
+    int t = (int)threadIdx.x;
+    for (int k = 0; k < SAMPLE_RUN; ++k) {
+        int i = k * SAMPLE_THREADS + t;
+        unsigned long long g = start + (unsigned long long)i;
+        double w = 0.0;
+        if (g < dim) {
+            double a = state[g];
+            w = __dmul_rn(a, a);
+        }
+        incl[SAMPLE_PAD(i)] = w;
+    }
+    __syncthreads();
+
+    int first = t * SAMPLE_RUN;
+    double run = 0.0;
+    for (int j = 0; j < SAMPLE_RUN; ++j) {
+        run += incl[SAMPLE_PAD(first + j)];
+        incl[SAMPLE_PAD(first + j)] = run;
+    }
+
+    int lane = t & 31;
+    int warp = t >> 5;
+    double prefix = run;
+    for (int off = 1; off < 32; off <<= 1) {
+        double up = __shfl_up_sync(0xffffffffu, prefix, off);
+        if (lane >= off) prefix += up;
+    }
+    double before = __shfl_up_sync(0xffffffffu, prefix, 1);
+    if (lane == 0) before = 0.0;
+    if (lane == 31) warp_base[warp] = prefix;
+    __syncthreads();
+    if (t == 0) {
+        double acc = 0.0;
+        for (int w = 0; w < SAMPLE_WARPS; ++w) {
+            double total = warp_base[w];
+            warp_base[w] = acc;
+            acc += total;
+        }
+    }
+    __syncthreads();
+
+    double offset = warp_base[warp] + before;
+    for (int j = 0; j < SAMPLE_RUN; ++j) {
+        incl[SAMPLE_PAD(first + j)] += offset;
+    }
+    __syncthreads();
+}
+
+extern "C" __global__ void real_sample_block_sums(
+    const double *state, unsigned long long dim, double *block_sums)
+{
+    __shared__ double incl[SAMPLE_PAD(SAMPLE_BLOCK)];
+    __shared__ double warp_base[SAMPLE_WARPS];
+    unsigned long long start = (unsigned long long)blockIdx.x << SAMPLE_BLOCK_LOG;
+    real_sample_scan_block(state, dim, start, incl, warp_base);
+    if (threadIdx.x == 0) block_sums[blockIdx.x] = incl[SAMPLE_PAD(SAMPLE_BLOCK - 1)];
+}
+
+extern "C" __global__ void real_sample_walk(
+    const double *state, unsigned long long dim, const unsigned int *jobs,
+    const double *r, unsigned int *out)
+{
+    __shared__ double incl[SAMPLE_PAD(SAMPLE_BLOCK)];
+    __shared__ double warp_base[SAMPLE_WARPS];
+    unsigned int block = jobs[3 * blockIdx.x];
+    unsigned int lo = jobs[3 * blockIdx.x + 1];
+    unsigned int hi = jobs[3 * blockIdx.x + 2];
+    unsigned long long start = (unsigned long long)block << SAMPLE_BLOCK_LOG;
+    real_sample_scan_block(state, dim, start, incl, warp_base);
+
+    double total = incl[SAMPLE_PAD(SAMPLE_BLOCK - 1)];
+    for (unsigned int j = lo + threadIdx.x; j < hi; j += blockDim.x) {
+        double v = r[j];
+        bool inside = v < total;
+        int a = 0;
+        int b = SAMPLE_BLOCK - 1;
+        while (a < b) {
+            int m = (a + b) >> 1;
+            double c = incl[SAMPLE_PAD(m)];
+            if (inside ? c > v : c >= total) {
+                b = m;
+            } else {
+                a = m + 1;
+            }
+        }
+        while (a > 0) {
+            unsigned long long g = start + (unsigned long long)a;
+            if (g < dim) {
+                double x = state[g];
+                if (__dmul_rn(x, x) != 0.0) break;
+            }
+            --a;
+        }
+        out[j] = (unsigned int)(start + (unsigned long long)a);
+    }
+}

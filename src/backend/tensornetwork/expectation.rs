@@ -173,6 +173,18 @@ impl ScalarExpectationNetwork {
     /// screened by the qubits they touch before any matrix is built, so the build
     /// costs the cone rather than the circuit.
     pub(super) fn for_observable(circuit: &Circuit, terms: &[PauliTerm]) -> Result<Self> {
+        Self::for_observable_bounded(circuit, terms, None)?.ok_or_else(|| {
+            PrismError::InvalidParameter {
+                message: "unbounded observable network unexpectedly exceeded gate bound".into(),
+            }
+        })
+    }
+
+    pub(super) fn for_observable_bounded(
+        circuit: &Circuit,
+        terms: &[PauliTerm],
+        max_gate_elements: Option<usize>,
+    ) -> Result<Option<Self>> {
         let num_qubits = circuit.num_qubits;
         let mut axes = vec![None; num_qubits];
         observable_axes(terms, &mut axes, "tensor-network scalar")?;
@@ -224,6 +236,11 @@ impl ScalarExpectationNetwork {
         let mut ops = Vec::new();
         for (instruction, reached) in circuit.instructions.iter().zip(reached) {
             if let (true, Instruction::Gate { gate, targets }) = (reached, instruction) {
+                if let Some(bound) = max_gate_elements
+                    && gate_tensor_exceeds_bound(gate, bound)
+                {
+                    return Ok(None);
+                }
                 for_each_gate_tensor(gate, targets, num_qubits, |op| {
                     ops.push(op);
                     Ok(())
@@ -258,7 +275,7 @@ impl ScalarExpectationNetwork {
                 ));
             }
         }
-        Ok(network)
+        Ok(Some(network))
     }
 
     pub(super) fn append_op(&mut self, op: GateTensorOp<'_>) {
@@ -446,7 +463,12 @@ pub(crate) fn plan_bounded_expectations(
         if let Err(e) = observable_axes(observable, &mut axes, "tensor-network scalar") {
             return Some(Err(e));
         }
-        let network = ScalarExpectationNetwork::for_observable(&circuit, observable).ok()?;
+        let network = ScalarExpectationNetwork::for_observable_bounded(
+            &circuit,
+            observable,
+            Some(peak_bound),
+        )
+        .ok()??;
         let slots: Vec<TensorMeta> = network.tensors.iter().map(TensorMeta::of).collect();
         let plan = plan_pairs(slots, None, peak_bound, budget - spent)?;
         spent += plan.total;
@@ -588,6 +610,20 @@ where
         }
     }
     Ok(())
+}
+
+fn gate_tensor_exceeds_bound(gate: &Gate, peak_bound: usize) -> bool {
+    if let Gate::Mcu(data) = gate {
+        let legs = (data.num_controls as usize + 1).saturating_mul(2);
+        return u32::try_from(legs)
+            .ok()
+            .and_then(|shift| 1usize.checked_shl(shift))
+            .is_none_or(|elements| elements > peak_bound);
+    }
+    if let Gate::Unitary(data) = gate {
+        return data.matrix().len() > peak_bound;
+    }
+    false
 }
 
 /// Decompose `gate` into the elementary 1q/2q/nq matrix operations a tensor

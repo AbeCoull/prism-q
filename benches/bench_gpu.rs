@@ -1376,6 +1376,147 @@ fn bench_gpu_real_statevector(c: &mut Criterion) {
     base_group.finish();
 }
 
+fn auto_real_benchmark_circuit(name: &str, n: usize) -> Circuit {
+    match name {
+        "hea_real" => {
+            let mut c = Circuit::new(n, 0);
+            for layer in 0..5 {
+                for q in 0..n {
+                    c.add_gate(Gate::Ry(0.17 * (q + 1) as f64 + 0.31 * layer as f64), &[q]);
+                }
+                for q in (layer % 2..n - 1).step_by(2) {
+                    c.add_gate(Gate::Cx, &[q, q + 1]);
+                }
+                for q in 0..n / 2 {
+                    c.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+                }
+            }
+            c
+        }
+        "so4_brickwork" => {
+            let mut c = Circuit::new(n, 0);
+            for q in 0..n {
+                c.add_gate(Gate::H, &[q]);
+            }
+            for layer in 0..6 {
+                for q in (layer % 2..n - 1).step_by(2) {
+                    let m = real_so4_mat(
+                        0.13 * (q + 1) as f64,
+                        -0.21 * (layer + 1) as f64,
+                        0.09 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, q + 1]);
+                }
+                for q in 0..n / 2 {
+                    let m = real_so4_mat(
+                        0.11 * (q + 1) as f64,
+                        0.17 * (layer + 1) as f64,
+                        -0.07 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, (q + 5 + layer) % n]);
+                }
+            }
+            c
+        }
+        _ => real_benchmark_circuit(name, n),
+    }
+}
+
+fn bench_gpu_auto_real(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let sizes: &[usize] = if is_fast() { &[20] } else { &[18, 20, 22, 24] };
+    let circuits_list = ["hea_real", "grover", "so4_brickwork"];
+
+    let mut exp_group = c.benchmark_group("gpu/auto_real_expect");
+    for name in circuits_list {
+        for &n in sizes {
+            if !ctx.fits_statevector_with_scratch(n).unwrap_or(false) {
+                continue;
+            }
+            let circuit = auto_real_benchmark_circuit(name, n);
+            let obs = vec![
+                vec![PauliTerm::z(0)],
+                vec![PauliTerm::z(0), PauliTerm::z(n - 1)],
+                vec![PauliTerm::z(n / 2)],
+                vec![PauliTerm::z(n / 2), PauliTerm::z(n / 2 + 1)],
+            ];
+            configure_width(&mut exp_group, n);
+            exp_group.bench_function(BenchmarkId::new(name, n), |b| {
+                b.iter(|| {
+                    black_box(
+                        prism_q::simulate(black_box(&circuit))
+                            .gpu_auto(ctx.clone())
+                            .seed(42)
+                            .expectation_values(black_box(&obs))
+                            .unwrap(),
+                    )
+                });
+            });
+        }
+    }
+    exp_group.finish();
+
+    let mut sample_group = c.benchmark_group("gpu/auto_real_sample");
+    let sample_n = if is_fast() { 20 } else { 24 };
+    if ctx.fits_statevector_with_scratch(sample_n).unwrap_or(false) {
+        let mut circ = auto_real_benchmark_circuit("hea_real", sample_n);
+        circ.measure_all();
+        configure_width(&mut sample_group, sample_n);
+        sample_group.bench_function(
+            BenchmarkId::new("shots_hea_real", format!("{sample_n}_10k")),
+            |b| {
+                b.iter(|| {
+                    black_box(
+                        prism_q::simulate(black_box(&circ))
+                            .gpu_auto(ctx.clone())
+                            .seed(42)
+                            .shots(10_000)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        sample_group.bench_function(
+            BenchmarkId::new("counts_hea_real", format!("{sample_n}_100k")),
+            |b| {
+                b.iter(|| {
+                    black_box(
+                        prism_q::simulate(black_box(&circ))
+                            .gpu_auto(ctx.clone())
+                            .seed(42)
+                            .sample_counts(100_000)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+    }
+    sample_group.finish();
+
+    let mut ctrl_group = c.benchmark_group("gpu/auto_real_control");
+    let ctrl_sizes: &[usize] = if is_fast() { &[20] } else { &[20, 24] };
+    for &n in ctrl_sizes {
+        if !ctx.fits_statevector_with_scratch(n).unwrap_or(false) {
+            continue;
+        }
+        let qft = circuits::qft_circuit(n);
+        let obs = vec![vec![PauliTerm::z(0)], vec![PauliTerm::z(n - 1)]];
+        configure_width(&mut ctrl_group, n);
+        ctrl_group.bench_function(BenchmarkId::new("qft_complex", n), |b| {
+            b.iter(|| {
+                black_box(
+                    prism_q::simulate(black_box(&qft))
+                        .gpu_auto(ctx.clone())
+                        .seed(42)
+                        .expectation_values(black_box(&obs))
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    ctrl_group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1385,6 +1526,7 @@ criterion_group! {
         bench_gpu_observable_and_export,
         bench_gpu_throughput,
         bench_gpu_real_statevector,
+        bench_gpu_auto_real,
         bench_gpu_floor,
         bench_gpu_readout,
         bench_gpu_sample,

@@ -466,6 +466,8 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "real_rdm_qubit_finalize",
     "real_pauli_expect",
     "real_pauli_expect_finalize",
+    "real_sample_block_sums",
+    "real_sample_walk",
 ];
 
 #[cfg(test)]

@@ -1952,3 +1952,23 @@ fn test_prepared_circuit_tensor_network_skips_statevector_batching() {
         );
     }
 }
+
+#[test]
+fn plan_bounded_expectations_declines_wide_mcu_without_allocating() {
+    let n = 18;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    let z_mat = [
+        [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+    ];
+    let targets: Vec<usize> = (0..n).collect();
+    c.add_gate(
+        Gate::Mcu(Box::new(crate::gates::McuData::new(z_mat, (n - 1) as u8))),
+        &targets,
+    );
+    let obs = [vec![crate::PauliTerm::z(0)]];
+    assert!(plan_bounded_expectations(&c, &obs, AUTO_EXPECTATION_PEAK_BOUND, usize::MAX).is_none());
+}

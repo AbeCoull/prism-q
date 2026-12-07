@@ -791,6 +791,11 @@ pub(super) fn decide_expectations(
                             return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
                         }
                         fingerprint::SmallSparseProbe::Exceeded => {
+                            if let Some(real_plan) =
+                                dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
+                            {
+                                return Ok(ExpectationRoute::Native(real_plan));
+                            }
                             if let Some(planned) = decide_tensor_over_mps_for_plan(
                                 circuit,
                                 observables,
@@ -811,12 +816,21 @@ pub(super) fn decide_expectations(
                             if n == limits.statevector_qubits.value.saturating_add(1)
                                 && specialized::auto_real_statevector_eligible(circuit, limits)
                             {
-                                return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector));
+                                return Ok(ExpectationRoute::Native(
+                                    BackendPlan::RealStatevector {
+                                        accel: dispatch::Accel::Cpu,
+                                    },
+                                ));
                             }
                             return Ok(ExpectationRoute::Native(mps_plan));
                         }
                         fingerprint::SmallSparseProbe::Unsupported => {}
                     }
+                }
+                if let Some(real_plan) =
+                    dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
+                {
+                    return Ok(ExpectationRoute::Native(real_plan));
                 }
                 if let Some(planned) =
                     decide_tensor_over_mps_for_plan(circuit, observables, &mps_plan, limits)
@@ -857,6 +871,11 @@ pub(super) fn decide_expectations(
                         exact: true,
                     }));
                 }
+                if let Some(real_plan) =
+                    dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits)
+                {
+                    return Ok(ExpectationRoute::Native(real_plan));
+                }
                 return Ok(ExpectationRoute::Statevector);
             }
             if let Some(planned) = decide_tensor_expectations(circuit, observables, limits) {
@@ -864,6 +883,10 @@ pub(super) fn decide_expectations(
                     planned?,
                     RouteRule::TensorExpectation,
                 ));
+            }
+            if let Some(real_plan) = dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits)
+            {
+                return Ok(ExpectationRoute::Native(real_plan));
             }
             Ok(ExpectationRoute::Statevector)
         }
@@ -923,7 +946,7 @@ pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> 
         }
         ExpectationRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
         ExpectationRoute::OrbitQuotient => RouteRule::OrbitSymmetry,
-        ExpectationRoute::Native(BackendPlan::RealStatevector) if kind.is_auto() => {
+        ExpectationRoute::Native(BackendPlan::RealStatevector { .. }) if kind.is_auto() => {
             RouteRule::RealStatevector
         }
         ExpectationRoute::Deterministic(truncation)
@@ -1080,6 +1103,12 @@ pub(super) fn decide_marginals_after_spd(
                         });
                     }
                     fingerprint::SmallSparseProbe::Exceeded => {
+                        if !decomposed
+                            && let Some(real_plan) =
+                                dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
+                        {
+                            return Ok(MarginalRoute::Native(real_plan));
+                        }
                         if let Some(planned) = decide_tensor_over_mps_for_plan(
                             circuit,
                             &observables,
@@ -1099,12 +1128,20 @@ pub(super) fn decide_marginals_after_spd(
                         if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
                             && specialized::auto_real_statevector_eligible(circuit, limits)
                         {
-                            return Ok(MarginalRoute::Native(BackendPlan::RealStatevector));
+                            return Ok(MarginalRoute::Native(BackendPlan::RealStatevector {
+                                accel: dispatch::Accel::Cpu,
+                            }));
                         }
                         return Ok(MarginalRoute::Native(mps_plan));
                     }
                     fingerprint::SmallSparseProbe::Unsupported => {}
                 }
+            }
+            if !decomposed
+                && let Some(real_plan) =
+                    dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
+            {
+                return Ok(MarginalRoute::Native(real_plan));
             }
             if let Some(planned) =
                 decide_tensor_over_mps_for_plan(circuit, &observables, &mps_plan, limits)
@@ -1166,7 +1203,7 @@ pub(super) fn decide_diagnostic(
         if circuit.num_qubits <= limits.statevector_qubits.value {
             plan = plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits);
             rule = RouteRule::DiagnosticReroute;
-        } else if matches!(plan, BackendPlan::RealStatevector) {
+        } else if matches!(plan, BackendPlan::RealStatevector { .. }) {
             plan = plan_for_family(kind, Family::Mps, circuit.num_qubits, limits);
             rule = RouteRule::DiagnosticReroute;
         }
@@ -1185,7 +1222,7 @@ pub(super) fn backend_rule(kind: &BackendKind, circuit: &Circuit, plan: &Backend
         BackendPlan::Sparse => RouteRule::OverStatevectorCapSparse,
         BackendPlan::Mps { .. } => RouteRule::OverStatevectorCapMps,
         BackendPlan::Factored if circuit.has_entangling_gates() => RouteRule::PartialIndependence,
-        BackendPlan::RealStatevector => RouteRule::RealStatevector,
+        BackendPlan::RealStatevector { .. } => RouteRule::RealStatevector,
         _ => RouteRule::Default,
     }
 }
@@ -1311,7 +1348,7 @@ fn trajectory_plan(
         general_noise_plan(kind, circuit, noise_model, limits)
     } else {
         let mut plan = resolve_backend(kind, circuit, false, limits);
-        if kind.is_auto() && matches!(plan, BackendPlan::RealStatevector) {
+        if kind.is_auto() && matches!(plan, BackendPlan::RealStatevector { .. }) {
             plan = if circuit.num_qubits <= limits.statevector_qubits.value {
                 plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits)
             } else {

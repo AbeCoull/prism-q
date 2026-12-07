@@ -10,9 +10,9 @@ use super::super::{ensure_exact, ensure_scratch, launch_counted};
 
 /// Amplitudes per sampling block, as a power of two; mirrors `SAMPLE_BLOCK_LOG` in the
 /// CUDA template.
-const SAMPLE_BLOCK_LOG: u32 = 12;
+pub(in crate::gpu::kernels) const SAMPLE_BLOCK_LOG: u32 = 12;
 /// Threads per sampling CTA; mirrors `SAMPLE_THREADS`.
-const SAMPLE_THREADS: u32 = 256;
+pub(in crate::gpu::kernels) const SAMPLE_THREADS: u32 = 256;
 
 /// Whether walking `num_shots` on the device moves fewer bytes than the `2^n` probability
 /// readback the host sampler takes: 12 bytes a shot (offset up, index down) and 8 a block
@@ -108,16 +108,16 @@ const MAX_JOB_SHOTS: usize = 4096;
 /// The walk's jobs, `(block, lo, hi)` flattened, and each threshold less its block's
 /// base, in the order of the sorted uniforms.
 #[derive(Debug, PartialEq)]
-pub(super) struct WalkPlan {
-    pub(super) jobs: Vec<u32>,
-    pub(super) offsets: Vec<f64>,
+pub(in crate::gpu::kernels) struct WalkPlan {
+    pub(in crate::gpu::kernels) jobs: Vec<u32>,
+    pub(in crate::gpu::kernels) offsets: Vec<f64>,
 }
 
 /// Assign each threshold `u * total` to the block whose running sum spans it: block `b`
 /// owns `[base_b, base_b + sums[b])`, scanned left to right. A threshold at or above
 /// `total` goes to the last block with weight at an infinite offset, which the walk reads
 /// as that block's last weight. `None` when the total is zero or not finite.
-pub(super) fn plan_walk(sums: &[f64], sorted: &[f64]) -> Option<WalkPlan> {
+pub(in crate::gpu::kernels) fn plan_walk(sums: &[f64], sorted: &[f64]) -> Option<WalkPlan> {
     let total: f64 = sums.iter().fold(0.0, |acc, &s| acc + s);
     if !total.is_finite() || total <= 0.0 {
         return None;

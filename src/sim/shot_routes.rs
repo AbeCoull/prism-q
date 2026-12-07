@@ -121,6 +121,7 @@ pub(super) enum ShotSource {
     /// A backend that draws basis states from its own representation.
     Native {
         backend: Box<dyn Backend>,
+        expected_device: bool,
         meas_map: Vec<(usize, usize)>,
     },
     /// Dense output distribution of the measurement-stripped circuit, with the
@@ -170,7 +171,11 @@ impl ShotSource {
                 *expected_device,
                 RouteRule::TerminalStatevector,
             )),
-            ShotSource::Native { backend, .. } => Some(native_metadata(&**backend)),
+            ShotSource::Native {
+                backend,
+                expected_device,
+                ..
+            } => Some(native_metadata(&**backend, *expected_device)),
             ShotSource::TerminalProbabilities { metadata, .. } => Some(metadata.clone()),
             ShotSource::StabilizerRank(rewritten) => Some(
                 RunMetadata::exact(ResolvedBackend::StabilizerRank).with_reason(
@@ -188,8 +193,8 @@ impl ShotSource {
 
 /// Provenance of a native sampler, read again after it samples: a tensor
 /// network defers every contraction, so its truncation lands in that call.
-fn native_metadata(backend: &dyn Backend) -> RunMetadata {
-    backend_metadata(backend).with_reason(RouteRule::NativeSampling)
+fn native_metadata(backend: &dyn Backend, expected_device: bool) -> RunMetadata {
+    route_metadata(backend, expected_device, RouteRule::NativeSampling)
 }
 
 #[cfg(test)]
@@ -267,6 +272,7 @@ pub(super) fn prepare_shot_source_for_route(
             })
         }
         (ShotRoute::Native(plan, terminal), sparse_probe) => {
+            let expected_device = plan.is_gpu();
             let backend: Box<dyn Backend> = match sparse_probe {
                 Some(sparse) => sparse,
                 None => {
@@ -283,6 +289,7 @@ pub(super) fn prepare_shot_source_for_route(
             };
             Ok(ShotSource::Native {
                 backend,
+                expected_device,
                 meas_map: terminal.meas_map,
             })
         }
@@ -421,10 +428,11 @@ pub(super) fn run_counts_for_route(
         }
         ShotSource::Native {
             mut backend,
+            expected_device,
             meas_map,
         } => {
             let samples = backend.sample_basis_states(num_shots, seed)?;
-            metadata = native_metadata(&*backend);
+            metadata = native_metadata(&*backend, expected_device);
             counts_from_basis_samples(&samples, &meas_map, bits)
         }
         ShotSource::TerminalProbabilities {
@@ -685,10 +693,11 @@ pub(super) fn run_shots_for_route(
         }
         ShotSource::Native {
             mut backend,
+            expected_device,
             meas_map,
         } => {
             let samples = backend.sample_basis_states(num_shots, seed)?;
-            metadata = native_metadata(&*backend);
+            metadata = native_metadata(&*backend, expected_device);
             ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
         }
         ShotSource::TerminalProbabilities {

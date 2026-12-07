@@ -1016,3 +1016,205 @@ fn real_gpu_tiled_control_flow_diag_run_multi_pauli_and_small_ry() {
     assert!(auto_gpu.init(40, 0).is_err());
     assert_eq!(auto_gpu.placement(), Placement::Host);
 }
+
+#[test]
+fn auto_gpu_routes_real_circuits_to_gpu_real_statevector_with_plan_parity() {
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+    use prism_q::{NoiseModel, Query, ResolvedBackend, RouteRule, simulate};
+
+    let n = 18;
+    let mut real_circ = Circuit::new(n, 0);
+    for layer in 0..4 {
+        for q in 0..n {
+            real_circ.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.27 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            real_circ.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        // Long-range coupling prevents 1D MPS / lightcone tensor shortcuts.
+        for q in 0..n / 2 {
+            real_circ.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+        }
+    }
+
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(n - 1)],
+        vec![PauliTerm::x(2), PauliTerm::z(5)],
+        vec![PauliTerm::y(1), PauliTerm::y(4)],
+    ];
+
+    // 1. Expectations: plan() and execution agree on RealStatevector + Device.
+    let exp_plan = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Expectation(&obs))
+        .unwrap();
+    assert_eq!(exp_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp_plan.placement, Placement::Device);
+    assert_eq!(exp_plan.rule, RouteRule::RealStatevector);
+    assert_eq!(exp_plan.fallbacks.len(), 1);
+    assert_eq!(
+        exp_plan.fallbacks[0].rule,
+        RouteRule::DeviceInitializationFallback
+    );
+
+    let gpu_exp = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(gpu_exp.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(gpu_exp.metadata.placement, Placement::Device);
+    assert_eq!(gpu_exp.metadata.reason, RouteRule::RealStatevector);
+
+    let cpu_exp = simulate(&real_circ)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (g, c) in gpu_exp.values.iter().zip(cpu_exp.iter()) {
+        assert!((g - c).abs() < 1e-13, "gpu={g} cpu={c}");
+    }
+
+    // 2. Marginals: plan() and execution agree on RealStatevector + Device.
+    let marg_plan = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Marginals)
+        .unwrap();
+    assert_eq!(marg_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(marg_plan.placement, Placement::Device);
+    assert_eq!(marg_plan.rule, RouteRule::RealStatevector);
+
+    let gpu_marg = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .marginals()
+        .unwrap();
+    assert_eq!(gpu_marg.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(gpu_marg.metadata.placement, Placement::Device);
+    assert_eq!(gpu_marg.metadata.reason, RouteRule::RealStatevector);
+    let cpu_marg = simulate(&real_circ)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .marginals()
+        .unwrap();
+    for (&(gp0, gp1), &(cp0, cp1)) in gpu_marg.marginals.iter().zip(cpu_marg.marginals.iter()) {
+        assert!((gp0 - cp0).abs() < 1e-13, "marg p0 gpu={gp0} cpu={cp0}");
+        assert!((gp1 - cp1).abs() < 1e-13, "marg p1 gpu={gp1} cpu={cp1}");
+    }
+
+    // 3. Run: plan() and execution agree on RealStatevector + Device.
+    let run_plan = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Run)
+        .unwrap();
+    assert_eq!(run_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(run_plan.placement, Placement::Device);
+    assert_eq!(run_plan.rule, RouteRule::RealStatevector);
+
+    let gpu_run = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .run()
+        .unwrap();
+    assert_eq!(gpu_run.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(gpu_run.metadata.placement, Placement::Device);
+    assert_eq!(gpu_run.metadata.reason, RouteRule::RealStatevector);
+
+    // 4. Terminal shots and counts: native device sampling, RouteRule::NativeSampling.
+    let mut measured = real_circ.clone();
+    measured.measure_all();
+    let shots_plan = simulate(&measured)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Shots(4_000))
+        .unwrap();
+    assert_eq!(shots_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(shots_plan.placement, Placement::Device);
+    assert_eq!(shots_plan.rule, RouteRule::NativeSampling);
+
+    let gpu_shots = simulate(&measured)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .shots(4_000)
+        .unwrap();
+    assert_eq!(gpu_shots.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(gpu_shots.metadata.placement, Placement::Device);
+    assert_eq!(gpu_shots.metadata.reason, RouteRule::NativeSampling);
+    assert_eq!(gpu_shots.num_shots(), 4_000);
+
+    // Check sampled single-qubit Z marginals against exact CPU marginals (5-sigma bound).
+    for q in 0..4 {
+        let ones = (0..4_000).filter(|&s| gpu_shots.shots[s][q]).count() as f64 / 4_000.0;
+        let expected_p1 = cpu_marg.marginals[q].1;
+        assert!(
+            (ones - expected_p1).abs() < 0.04,
+            "qubit {q}: sampled p1={ones} expected={expected_p1}"
+        );
+    }
+
+    let gpu_counts = simulate(&measured)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .sample_counts(4_000)
+        .unwrap();
+    assert_eq!(
+        gpu_counts.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(gpu_counts.metadata.placement, Placement::Device);
+    assert_eq!(gpu_counts.metadata.reason, RouteRule::NativeSampling);
+    assert_eq!(gpu_counts.counts.values().sum::<u64>(), 4_000);
+
+    // 5. Complex circuit stays on Statevector + Device.
+    let mut complex_circ = real_circ.clone();
+    complex_circ.add_gate(Gate::Rz(0.37), &[0]);
+    let complex_plan = simulate(&complex_circ)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Expectation(&obs))
+        .unwrap();
+    assert_eq!(complex_plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(complex_plan.placement, Placement::Device);
+
+    // 6. Noisy trajectory reroutes off RealStatevector onto Statevector.
+    let noise = NoiseModel::uniform_depolarizing(&measured, 0.002);
+    let noisy_plan = simulate(&measured)
+        .gpu_auto(ctx.clone())
+        .noise(&noise)
+        .plan(Query::Shots(16))
+        .unwrap();
+    assert_eq!(noisy_plan.backend, ResolvedBackend::Statevector);
+}
+
+#[test]
+fn real_gpu_native_sampling_matches_cpu_and_handles_zero_norm() {
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+    let n = 14;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.23 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+
+    let mut gpu = RealStatevectorBackend::new(42).with_gpu(ctx.clone());
+    gpu.run_circuit(&c).unwrap();
+    let gpu_samples = gpu.sample_basis_states(2_000, 99).unwrap();
+
+    let mut cpu = RealStatevectorBackend::new(42);
+    cpu.run_circuit(&c).unwrap();
+    let cpu_samples = cpu.sample_basis_states(2_000, 99).unwrap();
+
+    // Check sampled bit means match within statistical tolerance (and zero shots edge case).
+    for q in 0..n {
+        let g = (0..2_000).filter(|&s| gpu_samples.bit(s, q)).count() as f64 / 2_000.0;
+        let h = (0..2_000).filter(|&s| cpu_samples.bit(s, q)).count() as f64 / 2_000.0;
+        assert!((g - h).abs() < 0.05, "q={q}: gpu={g} cpu={h}");
+    }
+    let zero_shots = gpu.sample_basis_states(0, 99).unwrap();
+    assert_eq!(zero_shots.num_shots(), 0);
+}

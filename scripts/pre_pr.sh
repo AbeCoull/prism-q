@@ -13,12 +13,10 @@
 #                      budget (scripts/pre_pr_layout_baseline.txt lists the files
 #                      already over it), a new #[path] module attribute, or a `_ =>`
 #                      arm added to a match over Gate variants.
-#   audit-*            every run. Added lines with an em dash; a bench_variant switch
-#                      left in src/ or benches/; an edit to CHANGELOG.md, which
-#                      git-cliff writes at release; and, when the checkout carries the
-#                      local commit audit (.claude/skills/commit-and-pr/scripts/audit.sh),
-#                      added lines naming a local-only path, a tracker ID, or an
-#                      external simulator.
+#   audit-*            every run. A bench_variant switch left in src/ or benches/;
+#                      an edit to CHANGELOG.md, which git-cliff writes at release.
+#   local-hook         when .git/hooks/pre-pr-local exists, runs it with the diff
+#                      records file and main checkout path.
 #   fmt                a .rs file
 #   clippy, nextest    a Rust input: .rs, Cargo manifests, src/, tests/, benches/,
 #                      examples/, tools/, bindings/, lint or toolchain config
@@ -129,7 +127,8 @@ else
         echo "Error: HEAD has no merge base with origin/main; pass --base" >&2; exit 1; }
 fi
 
-MAIN_DIR="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+MAIN_DIR="$(dirname "$GIT_COMMON_DIR")"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 
@@ -266,15 +265,11 @@ find_python() {
     return 1
 }
 
-LOCAL_AUDIT=""
-for dir in "$PROJECT_DIR" "$MAIN_DIR"; do
-    if [[ -f "$dir/.claude/skills/commit-and-pr/scripts/audit.sh" ]]; then
-        LOCAL_AUDIT="$dir/.claude/skills/commit-and-pr/scripts/audit.sh"
-        break
-    fi
-done
+LOCAL_HOOK=""
+if [[ -f "$GIT_COMMON_DIR/hooks/pre-pr-local" ]]; then
+    LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-pr-local"
+fi
 
-EM_DASH=$'\xe2\x80\x94'
 LINT=(-- -D warnings -D clippy::undocumented_unsafe_blocks)
 DOC_FEATURES="$(ci_env CI_DOC_FEATURES)"
 DOC_FEATURES="${DOC_FEATURES:-parallel,gpu,distributed}"
@@ -291,41 +286,8 @@ fi
 
 # --- Checks ---
 
-audit_em_dash() {
-    local hits
-    hits="$(D="$EM_DASH" LC_ALL=C awk -F $'\x1f' '$1 == "+" && index($5, ENVIRON["D"]) {
-        printf "  %s:%s: %s\n", $2, $3, $5 }' "$RECORDS")"
-    [[ -z "$hits" ]] && return 0
-    echo "Added lines with an em dash; use a comma, colon, period or parentheses:"
-    printf '%s\n' "$hits"
-    return 1
-}
-
-# Lines go to the audit prefixed, so none starts with the `#` it reads as a comment
-# and the line numbers it reports map back through added.map. The bench output
-# directory is named legitimately by the scripts, workflows and benches/README.md
-# that write or document it, so it is stripped there before the audit reads them.
-audit_local_refs() {
-    local lines="$SCRATCH/added.txt" map="$SCRATCH/added.map" out hits
-    : > "$lines"; : > "$map"
-    L="$lines" M="$map" LC_ALL=C awk -F $'\x1f' '
-        $1 != "+" || $2 == ".gitignore" { next }
-        {
-            t = $5
-            if ($2 ~ /^(scripts|\.github)\// || $2 == "benches/README.md") gsub(/bench_results\//, "", t)
-            print "+ " t > ENVIRON["L"]
-            print $2 ":" $3 > ENVIRON["M"]
-        }' "$RECORDS"
-    out="$(cd "$MAIN_DIR" && bash "$LOCAL_AUDIT" prose "$lines")"
-    hits="$(printf '%s\n' "$out" \
-        | grep -E 'internal tracker ID|path outside the repository|external simulator' \
-        | while read -r _ n reason; do
-            printf '  %s: %s\n' "$(sed -n "${n%:}p" "$map")" "$reason"
-        done)"
-    [[ -z "$hits" ]] && return 0
-    echo "Added lines that name something local or banned from public text:"
-    printf '%s\n' "$hits"
-    return 1
+run_local_hook() {
+    bash "$LOCAL_HOOK" "$RECORDS" "$MAIN_DIR"
 }
 
 audit_bench_switch() {
@@ -507,11 +469,10 @@ run_if() {
     fi
 }
 
-add audit-em-dash run "every run" audit_em_dash
-if [[ -n "$LOCAL_AUDIT" ]]; then
-    add audit-local-refs run "every run" audit_local_refs
+if [[ -n "$LOCAL_HOOK" ]]; then
+    add local-hook run "every run" run_local_hook
 else
-    add audit-local-refs skip "no local commit audit in this checkout"
+    add local-hook skip "no local pre-pr hook"
 fi
 add audit-bench-switch run "every run" audit_bench_switch
 run_if audit-changelog "$(first_file '^CHANGELOG\.md$')" "CHANGELOG.md untouched" audit_changelog

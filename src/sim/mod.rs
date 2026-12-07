@@ -35,6 +35,7 @@ use route::*;
 mod shot_routes;
 pub(crate) use crate::engines::shots;
 mod simulate;
+mod specialized;
 pub use crate::engines::spectral_dm;
 pub mod stabilizer_rank;
 pub use crate::engines::surrogate;

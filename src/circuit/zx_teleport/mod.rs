@@ -91,6 +91,7 @@ struct ZxGraph {
     verts: Vec<Vertex>,
     angles: Vec<Option<f64>>,
     teleports: usize,
+    edge_ops: usize,
     tol: f64,
 }
 
@@ -200,6 +201,7 @@ impl ZxGraph {
             verts: Vec::with_capacity(num_instructions * 2),
             angles: vec![None; num_instructions],
             teleports: 0,
+            edge_ops: 0,
             tol,
         }
     }
@@ -224,6 +226,7 @@ impl ZxGraph {
 
     #[inline]
     fn toggle_edge(&mut self, u: usize, v: usize) {
+        self.edge_ops = self.edge_ops.saturating_add(1);
         if u == v {
             self.verts[u].phase = wrap_angle(self.verts[u].phase + PI, self.tol);
             return;
@@ -510,11 +513,11 @@ impl ZxGraph {
         changed
     }
 
-    fn simplify(&mut self, max_millis: u64, max_ops: usize) -> (usize, bool) {
+    fn simplify(&mut self, max_millis: u64, max_ops: usize, max_edge_ops: usize) -> (usize, bool) {
         let start = Instant::now();
         let mut ops = 0usize;
-        let check_budget = |ops: usize| -> bool {
-            if ops >= max_ops {
+        let check_budget = |ops: usize, edge_ops: usize| -> bool {
+            if ops >= max_ops || edge_ops >= max_edge_ops {
                 return true;
             }
             if max_millis > 0 && (ops & 63) == 0 && start.elapsed().as_millis() as u64 >= max_millis
@@ -527,7 +530,7 @@ impl ZxGraph {
         loop {
             let mut progress = false;
             for u in 0..self.verts.len() {
-                if check_budget(ops) {
+                if check_budget(ops, self.edge_ops) {
                     return (ops, true);
                 }
                 if self.lcomp(u) {
@@ -539,7 +542,7 @@ impl ZxGraph {
                 if !self.is_interior(u) || is_pauli_phase(self.verts[u].phase, self.tol).is_none() {
                     continue;
                 }
-                if check_budget(ops) {
+                if check_budget(ops, self.edge_ops) {
                     return (ops, true);
                 }
                 let partner = self.verts[u].neighbors.iter().copied().find(|&v| {
@@ -561,7 +564,7 @@ impl ZxGraph {
                 if !self.is_interior(u) || is_pauli_phase(self.verts[u].phase, self.tol).is_none() {
                     continue;
                 }
-                if check_budget(ops) {
+                if check_budget(ops, self.edge_ops) {
                     return (ops, true);
                 }
                 let is_gadget_root = self.verts[u]
@@ -595,7 +598,7 @@ impl ZxGraph {
                 {
                     continue;
                 }
-                if check_budget(ops) {
+                if check_budget(ops, self.edge_ops) {
                     return (ops, true);
                 }
                 let is_gadget_root = self.verts[u]
@@ -683,6 +686,17 @@ pub(super) fn zx_phase_teleport(
     circuit: &Circuit,
     options: &ZxTeleportOptions,
 ) -> Result<(Circuit, ZxTeleportReport)> {
+    zx_phase_teleport_bounded(circuit, options, usize::MAX, usize::MAX)
+}
+
+/// Run deterministic bounded ZX phase teleportation capping both edge toggle operations
+/// and initial vertex count so automatic routing stays under a millisecond and reproducible.
+pub(crate) fn zx_phase_teleport_bounded(
+    circuit: &Circuit,
+    options: &ZxTeleportOptions,
+    max_edge_ops: usize,
+    max_verts: usize,
+) -> Result<(Circuit, ZxTeleportReport)> {
     if !options.angle_tolerance.is_finite() || options.angle_tolerance <= 0.0 {
         return Err(PrismError::InvalidParameter {
             message: "angle_tolerance must be finite and positive".into(),
@@ -706,6 +720,11 @@ pub(super) fn zx_phase_teleport(
 
     let mut saw_measure = false;
     for (idx, inst) in circuit.instructions.iter().enumerate() {
+        if g.verts.len() > max_verts {
+            return Err(PrismError::InvalidParameter {
+                message: "zx_phase_teleport vertex cap exceeded".into(),
+            });
+        }
         match inst {
             Instruction::Measure { .. } => {
                 saw_measure = true;
@@ -718,6 +737,13 @@ pub(super) fn zx_phase_teleport(
                 });
             }
             Instruction::Gate { gate, targets } => match *gate {
+                Gate::Rz(a) | Gate::P(a) | Gate::Rx(a) | Gate::Ry(a) | Gate::Rzz(a)
+                    if !a.is_finite() =>
+                {
+                    return Err(PrismError::InvalidParameter {
+                        message: "zx_phase_teleport encountered non-finite rotation angle".into(),
+                    });
+                }
                 Gate::Id => {}
                 Gate::H => {
                     cur_h[targets[0]] = !cur_h[targets[0]];
@@ -947,7 +973,8 @@ pub(super) fn zx_phase_teleport(
         }
     }
 
-    let (graph_ops, budget_reached) = g.simplify(options.max_millis, options.max_ops);
+    g.edge_ops = 0;
+    let (graph_ops, budget_reached) = g.simplify(options.max_millis, options.max_ops, max_edge_ops);
 
     let mut out_circ = Circuit::new(circuit.num_qubits, circuit.num_classical_bits);
     for (idx, inst) in circuit.instructions.iter().enumerate() {
@@ -984,9 +1011,19 @@ pub(super) fn zx_phase_teleport(
             },
             PhaseGateKind::Rzz => match clifford_quarter(a, tol) {
                 Some(0) => {}
+                Some(1) => {
+                    out_circ.add_gate(Gate::Cx, targets);
+                    out_circ.add_gate(Gate::S, &[targets[1]]);
+                    out_circ.add_gate(Gate::Cx, targets);
+                }
                 Some(2) => {
                     out_circ.add_gate(Gate::Z, &[targets[0]]);
                     out_circ.add_gate(Gate::Z, &[targets[1]]);
+                }
+                Some(3) => {
+                    out_circ.add_gate(Gate::Cx, targets);
+                    out_circ.add_gate(Gate::Sdg, &[targets[1]]);
+                    out_circ.add_gate(Gate::Cx, targets);
                 }
                 _ => out_circ.add_gate(Gate::Rzz(a), targets),
             },

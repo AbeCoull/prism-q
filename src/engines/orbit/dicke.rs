@@ -164,11 +164,17 @@ impl DickeEngine {
                     let phase_for = |idx: usize| -> Complex64 {
                         let mut rem = idx;
                         let mut phase = 0.0f64;
-                        let mut ks = Vec::with_capacity(b_cnt);
-                        for &stride in strides {
-                            let k = rem / stride;
+                        let mut ks_stack = [0usize; 64];
+                        let mut ks_heap = Vec::new();
+                        let ks: &mut [usize] = if b_cnt <= 64 {
+                            &mut ks_stack[..b_cnt]
+                        } else {
+                            ks_heap.resize(b_cnt, 0);
+                            &mut ks_heap
+                        };
+                        for (bi, &stride) in strides.iter().enumerate() {
+                            ks[bi] = rem / stride;
                             rem %= stride;
-                            ks.push(k);
                         }
                         for bi in 0..b_cnt {
                             let nb = (dims[bi] - 1) as f64;
@@ -314,6 +320,47 @@ impl DickeEngine {
         }
     }
 
+    pub(super) fn sample_basis_states(
+        &self,
+        shots: usize,
+        seed: u64,
+    ) -> crate::backend::BasisSamples {
+        let mut samples = crate::backend::BasisSamples::new(shots, self.num_qubits);
+        if shots == 0 {
+            return samples;
+        }
+        let mut cdf = Vec::with_capacity(self.amps.len());
+        let mut acc = 0.0f64;
+        let mut last_nonzero = 0usize;
+        for (i, a) in self.amps.iter().enumerate() {
+            let p = a.norm_sqr();
+            if p > 0.0 {
+                last_nonzero = i;
+            }
+            acc += p;
+            cdf.push(acc);
+        }
+        let norm = acc.max(1e-30);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut work_blocks: Vec<Vec<usize>> = self.blocks.clone();
+        for shot in 0..shots {
+            let u: f64 = rng.random::<f64>() * norm;
+            let idx = cdf.partition_point(|&c| c <= u).min(last_nonzero);
+            let mut rem = idx;
+            for (bi, blk) in work_blocks.iter_mut().enumerate() {
+                let k = rem / self.strides[bi];
+                rem %= self.strides[bi];
+                let len = blk.len();
+                for j in 0..k {
+                    let swap_idx = rng.random_range(j..len);
+                    blk.swap(j, swap_idx);
+                    samples.set(shot, blk[j]);
+                }
+            }
+        }
+        samples
+    }
+
     pub(super) fn sample_counts(&self, shots: usize, seed: u64) -> HashMap<Vec<u64>, u64> {
         let mut counts: HashMap<Vec<u64>, u64> = HashMap::new();
         if shots == 0 {
@@ -321,8 +368,13 @@ impl DickeEngine {
         }
         let mut cdf = Vec::with_capacity(self.amps.len());
         let mut acc = 0.0f64;
-        for a in &self.amps {
-            acc += a.norm_sqr();
+        let mut last_nonzero = 0usize;
+        for (i, a) in self.amps.iter().enumerate() {
+            let p = a.norm_sqr();
+            if p > 0.0 {
+                last_nonzero = i;
+            }
+            acc += p;
             cdf.push(acc);
         }
         let norm = acc.max(1e-30);
@@ -332,7 +384,7 @@ impl DickeEngine {
 
         for _ in 0..shots {
             let u: f64 = rng.random::<f64>() * norm;
-            let idx = cdf.partition_point(|&c| c < u).min(cdf.len() - 1);
+            let idx = cdf.partition_point(|&c| c <= u).min(last_nonzero);
             let mut key = vec![0u64; m_words];
             let mut rem = idx;
             for (bi, blk) in work_blocks.iter_mut().enumerate() {

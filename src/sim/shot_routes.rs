@@ -105,6 +105,14 @@ pub(super) enum ShotSource {
     },
     /// The deferred rewrite whose guarded Paulis land after the compiled sample.
     Guarded(Box<compiled::DeferredCircuit>),
+    TeleportedCompiled {
+        sampler: Box<compiled::CompiledSampler>,
+        meas_map: Vec<(usize, usize)>,
+    },
+    OrbitQuotient {
+        state: Box<crate::engines::orbit::OrbitState>,
+        meas_map: Vec<(usize, usize)>,
+    },
     TerminalStatevector {
         backend: Box<StatevectorBackend>,
         expected_device: bool,
@@ -122,7 +130,9 @@ pub(super) enum ShotSource {
         meas_map: Vec<(usize, usize)>,
         metadata: RunMetadata,
     },
-    StabilizerRank,
+    /// Clifford register shots on the original circuit (`None`) or a rewrite from ZX phase
+    /// teleportation.
+    StabilizerRank(Option<Box<Circuit>>),
     PerShot,
 }
 
@@ -142,6 +152,15 @@ impl ShotSource {
                     .with_engine(Engine::NoisyCompiledSampler)
                     .with_reason(RouteRule::CompiledCliffordSampler),
             ),
+            ShotSource::TeleportedCompiled { .. } => Some(
+                RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+                    .with_engine(Engine::CompiledSampler)
+                    .with_reason(RouteRule::ZxPhaseTeleport),
+            ),
+            ShotSource::OrbitQuotient { .. } => Some(
+                RunMetadata::exact(ResolvedBackend::OrbitQuotient)
+                    .with_reason(RouteRule::OrbitSymmetry),
+            ),
             ShotSource::TerminalStatevector {
                 backend,
                 expected_device,
@@ -153,9 +172,14 @@ impl ShotSource {
             )),
             ShotSource::Native { backend, .. } => Some(native_metadata(&**backend)),
             ShotSource::TerminalProbabilities { metadata, .. } => Some(metadata.clone()),
-            ShotSource::StabilizerRank => Some(
-                RunMetadata::exact(ResolvedBackend::StabilizerRank)
-                    .with_reason(RouteRule::CliffordRegister),
+            ShotSource::StabilizerRank(rewritten) => Some(
+                RunMetadata::exact(ResolvedBackend::StabilizerRank).with_reason(
+                    if rewritten.is_some() {
+                        RouteRule::ZxPhaseTeleport
+                    } else {
+                        RouteRule::CliffordRegister
+                    },
+                ),
             ),
             ShotSource::PerShot => None,
         }
@@ -215,7 +239,24 @@ pub(super) fn prepare_shot_source_for_route(
             })
         }
         (ShotRoute::Guarded(deferred), _) => Ok(ShotSource::Guarded(deferred)),
-        (ShotRoute::StabilizerRank, _) => Ok(ShotSource::StabilizerRank),
+        (ShotRoute::TeleportedCompiled(rewritten), _) => Ok(ShotSource::TeleportedCompiled {
+            sampler: Box::new(compile_measurements_for_kind(kind, &rewritten, seed)?),
+            meas_map: rewritten.measurement_map(),
+        }),
+        (ShotRoute::TeleportedRegister(rewritten), _) => {
+            Ok(ShotSource::StabilizerRank(Some(rewritten)))
+        }
+        (ShotRoute::OrbitQuotient(terminal), _) => {
+            let state = crate::engines::orbit::OrbitState::simulate(
+                &terminal.circuit,
+                &crate::engines::orbit::OrbitOptions::default(),
+            )?;
+            Ok(ShotSource::OrbitQuotient {
+                state: Box::new(state),
+                meas_map: terminal.meas_map,
+            })
+        }
+        (ShotRoute::StabilizerRank, _) => Ok(ShotSource::StabilizerRank(None)),
         (ShotRoute::TerminalStatevector(terminal), _) => {
             let (backend, meas_map, expected_device) =
                 prepare_terminal_statevector_backend(kind, terminal, seed, limits)?;
@@ -392,14 +433,27 @@ pub(super) fn run_counts_for_route(
         ShotSource::Guarded(deferred) => {
             noise::run_counts_noisy_guarded(&deferred, num_shots, seed)?
         }
-        ShotSource::StabilizerRank => {
+        ShotSource::TeleportedCompiled {
+            mut sampler,
+            meas_map,
+        } => {
+            record_counts_to_classical_bits(sampler.try_sample_counts(num_shots)?, &meas_map, bits)
+        }
+        ShotSource::OrbitQuotient { state, meas_map } => {
+            let samples = state.sample_basis_states(num_shots, seed);
+            counts_from_basis_samples(&samples, &meas_map, bits)
+        }
+        ShotSource::StabilizerRank(rewritten) => {
+            let target = rewritten.as_deref().unwrap_or(circuit);
+            let reason = if rewritten.is_some() {
+                RouteRule::ZxPhaseTeleport
+            } else {
+                RouteRule::CliffordRegister
+            };
             let result = stabilizer_rank::run_stabilizer_rank_shots_with_limits(
-                circuit, num_shots, seed, limits,
+                target, num_shots, seed, limits,
             )?;
-            metadata = result
-                .metadata
-                .clone()
-                .with_reason(RouteRule::CliffordRegister);
+            metadata = result.metadata.clone().with_reason(reason);
             result.counts()
         }
         ShotSource::PerShot => unreachable!("handled above"),
@@ -643,14 +697,31 @@ pub(super) fn run_shots_for_route(
         ShotSource::Guarded(deferred) => {
             noise::run_shots_noisy_guarded(&deferred, num_shots, seed)?
         }
-        ShotSource::StabilizerRank => {
+        ShotSource::TeleportedCompiled {
+            mut sampler,
+            meas_map,
+        } => {
+            let packed = sampler.try_sample_bulk_packed(num_shots)?;
+            ShotsResult::from_shots(
+                packed_shots_to_classical_bits(&packed, &meas_map, bits),
+                bits,
+            )
+        }
+        ShotSource::OrbitQuotient { state, meas_map } => {
+            let samples = state.sample_basis_states(num_shots, seed);
+            ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
+        }
+        ShotSource::StabilizerRank(rewritten) => {
+            let target = rewritten.as_deref().unwrap_or(circuit);
+            let reason = if rewritten.is_some() {
+                RouteRule::ZxPhaseTeleport
+            } else {
+                RouteRule::CliffordRegister
+            };
             let result = stabilizer_rank::run_stabilizer_rank_shots_with_limits(
-                circuit, num_shots, seed, limits,
+                target, num_shots, seed, limits,
             )?;
-            metadata = result
-                .metadata
-                .clone()
-                .with_reason(RouteRule::CliffordRegister);
+            metadata = result.metadata.clone().with_reason(reason);
             result
         }
         ShotSource::PerShot => unreachable!("handled above"),

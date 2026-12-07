@@ -34,21 +34,34 @@ pub(super) const REAL_SUBCUBE_HIGH_BUDGET: usize = REAL_TILE_BITS - REAL_SUBCUBE
 #[inline]
 pub(super) fn init_zero_state(amps: &mut Vec<f64>, num_qubits: usize, backend: &str) -> Result<()> {
     let len = 1usize << num_qubits;
-    if amps.len() != len {
+    let reuse = amps.len() == len;
+    if !reuse {
         amps.clear();
         amps.shrink_to(0);
         reserve_dense_output(amps, len, backend, "init")?;
-        amps.resize(len, 0.0);
-    } else {
-        #[cfg(feature = "parallel")]
-        if num_qubits >= PARALLEL_INIT_QUBITS && num_qubits >= kernel_parallel_qubits() {
-            amps.par_chunks_mut(INIT_ZERO_CHUNK)
-                .for_each(|chunk| chunk.fill(0.0));
-        } else {
-            amps.fill(0.0);
-        }
-        #[cfg(not(feature = "parallel"))]
+    }
+    #[cfg(feature = "parallel")]
+    if num_qubits >= PARALLEL_INIT_QUBITS && num_qubits >= kernel_parallel_qubits() {
+        let ptr = SendMutPtr(amps.as_mut_ptr());
+        (0..len / INIT_ZERO_CHUNK).into_par_iter().for_each(|c| {
+            // SAFETY: `amps` has capacity for `len` elements and each chunk index
+            // addresses its own `INIT_ZERO_CHUNK` slice. Streaming `write_bytes` avoids
+            // serial first-touch page faults and cache write allocation traffic, matching
+            // `StatevectorBackend::init`.
+            unsafe {
+                std::ptr::write_bytes(ptr.ptr().add(c * INIT_ZERO_CHUNK), 0, INIT_ZERO_CHUNK);
+            }
+        });
+        // SAFETY: every element below `len` was written above, and all-zero bytes are
+        // the IEEE-754 value `0.0_f64`.
+        unsafe { amps.set_len(len) };
+        amps[0] = 1.0;
+        return Ok(());
+    }
+    if reuse {
         amps.fill(0.0);
+    } else {
+        amps.resize(len, 0.0);
     }
     amps[0] = 1.0;
     Ok(())

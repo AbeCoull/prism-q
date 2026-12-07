@@ -211,7 +211,16 @@ fn expectation_route_exactness(
                 PlannedExactness::Exact
             },
         ),
-        ExpectationRoute::Register(_) => (ResolvedBackend::StabilizerRank, PlannedExactness::Exact),
+        ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
+            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
+        }
+        ExpectationRoute::HypergraphC3(_) => (ResolvedBackend::CubicPhase, PlannedExactness::Exact),
+        ExpectationRoute::OrbitQuotient => {
+            (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
+        }
+        ExpectationRoute::TeleportedClifford(_) => {
+            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
+        }
         ExpectationRoute::Tensor(_, _) => (ResolvedBackend::TensorNetwork, PlannedExactness::Exact),
         ExpectationRoute::Statevector => (ResolvedBackend::Statevector, PlannedExactness::Exact),
         ExpectationRoute::Native(backend) => (
@@ -242,7 +251,14 @@ fn marginal_route_exactness(
                 PlannedExactness::Exact
             },
         ),
-        MarginalRoute::Register(_) => (ResolvedBackend::StabilizerRank, PlannedExactness::Exact),
+        MarginalRoute::Register(_) | MarginalRoute::TeleportedRegister(_) => {
+            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
+        }
+        MarginalRoute::HypergraphC3(_) => (ResolvedBackend::CubicPhase, PlannedExactness::Exact),
+        MarginalRoute::OrbitQuotient => (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact),
+        MarginalRoute::TeleportedClifford(_) => {
+            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
+        }
         MarginalRoute::Spd { .. } => (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact),
         MarginalRoute::Tensor(_, _) => (ResolvedBackend::TensorNetwork, PlannedExactness::Exact),
         MarginalRoute::Native(backend) => (
@@ -390,8 +406,27 @@ impl ShotDecision {
             ShotDecision::Standard { folded, route, .. } => {
                 let circuit = folded.as_ref().unwrap_or(req.circuit);
                 match route {
-                    ShotRoute::Compiled(_) | ShotRoute::Guarded(_) => {
+                    ShotRoute::Compiled(_)
+                    | ShotRoute::Guarded(_)
+                    | ShotRoute::TeleportedCompiled(_) => {
                         (ResolvedBackend::CompiledStabilizer, PlannedExactness::Exact)
+                    }
+                    ShotRoute::OrbitQuotient(_) => {
+                        (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
+                    }
+                    ShotRoute::TeleportedRegister(rewritten) => {
+                        let exactness = if stabilizer_rank::validate_shots_circuit(rewritten)
+                            .is_ok()
+                            && stabilizer_rank::register_units_per_shot(rewritten).is_none()
+                            && stabilizer_rank::would_use_fastnorm(rewritten, req.limits)
+                        {
+                            PlannedExactness::Approximate {
+                                bound_reported: false,
+                            }
+                        } else {
+                            PlannedExactness::Exact
+                        };
+                        (ResolvedBackend::StabilizerRank, exactness)
                     }
                     ShotRoute::StabilizerRank => {
                         let exactness = if stabilizer_rank::validate_shots_circuit(circuit).is_ok()

@@ -94,6 +94,7 @@ const LEDGER: &[Entry] = &[
     here("run", "ProbabilityRoute::Direct", Sv, "run_direct_families_match_the_unfused_statevector"),
     here("run", "ExecutionPlan::Backend", Sv, "run_direct_families_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Statevector", Sv, "run_direct_families_match_the_unfused_statevector"),
+    here("run", "ResolvedBackend::RealStatevector", Sv, "auto_real_statevector_matches_the_unfused_statevector"),
     here("run", "ResolvedBackend::ProductState", Sv, "run_direct_families_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Stabilizer", Sv, "run_direct_families_match_the_unfused_statevector"),
     here("run", "ResolvedBackend::Factored", Sv, "run_direct_families_match_the_unfused_statevector"),
@@ -131,6 +132,8 @@ const LEDGER: &[Entry] = &[
     here("shots", "Engine::CompiledSampler", Sv, "compiled_clifford_shots_follow_the_statevector"),
     here("shots", "ShotSource::CompiledDeferred", ClosedForm, "deferred_clifford_shots_follow_the_closed_form"),
     here("shots", "ShotSource::Guarded", ClosedForm, "guarded_clifford_shots_follow_the_closed_form"),
+    here("shots", "ShotSource::TeleportedCompiled", Sv, "auto_zx_teleport_compiled_shots_follow_the_statevector"),
+    here("shots", "ShotSource::OrbitQuotient", Sv, "auto_orbit_quotient_shots_follow_the_statevector"),
     here("shots", "ShotSource::TerminalStatevector", Sv, "terminal_statevector_shots_follow_the_statevector"),
     here("sample_counts", "ShotSource::Native", Sv, "native_sampler_counts_follow_the_statevector"),
     here("sample_counts", "ShotSource::TerminalProbabilities", Sv, "terminal_probability_counts_follow_the_statevector"),
@@ -166,6 +169,8 @@ const LEDGER: &[Entry] = &[
     here("marginals", "initial_state", Sv, "initial_state_terminals_match_the_unfused_statevector"),
 
     here("expectation_values", "clifford_pauli_propagation", Sv, "expectation_routes_match_the_unfused_statevector"),
+    here("expectation_values", "ResolvedBackend::CubicPhase", Sv, "auto_hypergraph_cubic_phase_matches_the_unfused_statevector"),
+    here("expectation_values", "ResolvedBackend::OrbitQuotient", Sv, "auto_orbit_quotient_matches_the_unfused_statevector"),
     here("expectation_values", "statevector_expectations", Sv, "expectation_routes_match_the_unfused_statevector"),
     here("expectation_values", "tensor_zero_state", Sv, "expectation_routes_match_the_unfused_statevector"),
     here("expectation_values", "register_parts", Sv, "auto_register_parts_match_the_unfused_statevector"),
@@ -275,10 +280,12 @@ route_keys!(shot_source_key, shot_source_keys, ShotSource, {
     ShotSource::Compiled { deferred: false, .. } => "ShotSource::Compiled",
     ShotSource::Compiled { deferred: true, .. } => "ShotSource::CompiledDeferred",
     ShotSource::Guarded(_) => "ShotSource::Guarded",
+    ShotSource::TeleportedCompiled { .. } => "ShotSource::TeleportedCompiled",
+    ShotSource::OrbitQuotient { .. } => "ShotSource::OrbitQuotient",
     ShotSource::TerminalStatevector { .. } => "ShotSource::TerminalStatevector",
     ShotSource::Native { .. } => "ShotSource::Native",
     ShotSource::TerminalProbabilities { .. } => "ShotSource::TerminalProbabilities",
-    ShotSource::StabilizerRank => "ShotSource::StabilizerRank",
+    ShotSource::StabilizerRank(_) => "ShotSource::StabilizerRank",
     ShotSource::PerShot => "ShotSource::PerShot",
 });
 
@@ -309,6 +316,9 @@ route_keys!(resolved_key, resolved_keys, ResolvedBackend, {
     ResolvedBackend::TensorNetwork => "ResolvedBackend::TensorNetwork",
     ResolvedBackend::TensorNetworkBp => "ResolvedBackend::TensorNetworkBp",
     ResolvedBackend::Statevector => "ResolvedBackend::Statevector",
+    ResolvedBackend::RealStatevector => "ResolvedBackend::RealStatevector",
+    ResolvedBackend::CubicPhase => "ResolvedBackend::CubicPhase",
+    ResolvedBackend::OrbitQuotient => "ResolvedBackend::OrbitQuotient",
     ResolvedBackend::DensityMatrix => "ResolvedBackend::DensityMatrix",
     ResolvedBackend::Distributed => "ResolvedBackend::Distributed",
     ResolvedBackend::StabilizerRank => "ResolvedBackend::StabilizerRank",
@@ -3029,4 +3039,318 @@ fn a_declined_parity_circuit_walks_as_written() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn auto_real_statevector_matches_the_unfused_statevector() {
+    let n = 10;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.31 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Cx, &[q, (q + 3) % n]);
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(-0.19 * (q + 2) as f64), &[q]);
+    }
+    let limits = Limits::new().max_statevector_qubits(9).max_sparse_qubits(8);
+
+    let plan = simulate(&circuit).limits(limits).plan(Query::Run).unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(plan.rule, RouteRule::RealStatevector);
+    assert_eq!(plan.exactness, PlannedExactness::Exact);
+    assert!(plan.would_fail.is_none());
+
+    let result = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .run()
+        .unwrap();
+    assert_eq!(result.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(result.metadata.reason, RouteRule::RealStatevector);
+    assert_close(
+        "auto real statevector run",
+        &result.probabilities.unwrap().to_vec(),
+        &unfused_probs(&circuit),
+        EPS,
+    );
+
+    let observables = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1), PauliTerm::z(4)],
+        vec![PauliTerm::y(2), PauliTerm::y(5)],
+    ];
+    let exp_plan = simulate(&circuit)
+        .limits(limits)
+        .plan(Query::Expectation(&observables))
+        .unwrap();
+    assert_eq!(exp_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp_plan.rule, RouteRule::RealStatevector);
+
+    let exp = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    assert_eq!(exp.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp.metadata.reason, RouteRule::RealStatevector);
+    let state = unfused_state(&circuit);
+    let expected: Vec<f64> = observables.iter().map(|o| pauli_value(&state, o)).collect();
+    assert_close(
+        "auto real statevector expectations",
+        &exp.values,
+        &expected,
+        EPS,
+    );
+
+    let measured = measure_all(&circuit);
+    let shot_plan = simulate(&measured)
+        .limits(limits)
+        .plan(Query::Shots(4_000))
+        .unwrap();
+    assert_eq!(shot_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(shot_plan.rule, RouteRule::NativeSampling);
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(4_000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(shots.metadata.reason, RouteRule::NativeSampling);
+    assert_counts_follow(
+        "auto real statevector shots",
+        &shot_counts(&shots),
+        &unfused_probs(&circuit),
+        4_000,
+    );
+}
+
+#[test]
+fn auto_hypergraph_cubic_phase_matches_the_unfused_statevector() {
+    let n = 5;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    circuit.add_gate(Gate::Cz, &[0, 1]);
+    let ccz = Gate::mcu(Gate::Z.matrix_2x2(), 2);
+    circuit.add_gate(ccz.clone(), &[0, 1, 2]);
+    circuit.add_gate(ccz.clone(), &[1, 3, 4]);
+    circuit.add_gate(ccz, &[0, 2, 4]);
+    let limits = Limits::new().max_statevector_qubits(4);
+
+    let observables = vec![
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::x(1), PauliTerm::z(2)],
+        vec![PauliTerm::y(0), PauliTerm::y(4)],
+        vec![PauliTerm::z(3)],
+    ];
+    let plan = simulate(&circuit)
+        .limits(limits)
+        .plan(Query::Expectation(&observables))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::CubicPhase);
+    assert_eq!(plan.rule, RouteRule::CubicPhaseHypergraph);
+    assert_eq!(plan.exactness, PlannedExactness::Exact);
+
+    let exp = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    assert_eq!(exp.metadata.backend, ResolvedBackend::CubicPhase);
+    assert_eq!(exp.metadata.reason, RouteRule::CubicPhaseHypergraph);
+    let state = unfused_state(&circuit);
+    let expected: Vec<f64> = observables.iter().map(|o| pauli_value(&state, o)).collect();
+    assert_close("auto hypergraph expectations", &exp.values, &expected, EPS);
+
+    let marg_plan = simulate(&circuit)
+        .limits(limits)
+        .plan(Query::Marginals)
+        .unwrap();
+    assert_eq!(marg_plan.backend, ResolvedBackend::CubicPhase);
+    assert_eq!(marg_plan.rule, RouteRule::CubicPhaseHypergraph);
+    let marg = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    assert_eq!(marg.metadata.backend, ResolvedBackend::CubicPhase);
+    assert_close(
+        "auto hypergraph marginals",
+        &flatten(&marg.marginals),
+        &marginals_of(&unfused_probs(&circuit), n),
+        EPS,
+    );
+}
+
+fn symmetric_bipartite_orbit_circuit() -> Circuit {
+    let n = 6;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for a in 0..3 {
+        for b in 3..6 {
+            circuit.add_gate(Gate::Rzz(0.37), &[a, b]);
+        }
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Rx(0.41), &[q]);
+    }
+    circuit
+}
+
+#[test]
+fn auto_orbit_quotient_matches_the_unfused_statevector() {
+    let circuit = symmetric_bipartite_orbit_circuit();
+    let n = circuit.num_qubits;
+    let limits = Limits::new().max_statevector_qubits(5);
+    let observables = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(3)],
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+    ];
+
+    let plan = simulate(&circuit)
+        .limits(limits)
+        .plan(Query::Expectation(&observables))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(plan.rule, RouteRule::OrbitSymmetry);
+    assert_eq!(plan.exactness, PlannedExactness::Exact);
+
+    let exp = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    assert_eq!(exp.metadata.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(exp.metadata.reason, RouteRule::OrbitSymmetry);
+    let state = unfused_state(&circuit);
+    let expected: Vec<f64> = observables.iter().map(|o| pauli_value(&state, o)).collect();
+    assert_close("auto orbit expectations", &exp.values, &expected, EPS);
+
+    let marg_plan = simulate(&circuit)
+        .limits(limits)
+        .plan(Query::Marginals)
+        .unwrap();
+    assert_eq!(marg_plan.backend, ResolvedBackend::OrbitQuotient);
+    let marg = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    assert_eq!(marg.metadata.backend, ResolvedBackend::OrbitQuotient);
+    assert_close(
+        "auto orbit marginals",
+        &flatten(&marg.marginals),
+        &marginals_of(&unfused_probs(&circuit), n),
+        EPS,
+    );
+}
+
+#[test]
+fn auto_orbit_quotient_shots_follow_the_statevector() {
+    let circuit = symmetric_bipartite_orbit_circuit();
+    let measured = measure_all(&circuit);
+    let limits = Limits::new().max_statevector_qubits(5);
+    let resolved = ResolvedLimits::resolve(Some(&limits));
+
+    let (route, _) =
+        decide_shots_with_probe(&BackendKind::Auto, &measured, 4_000, &resolved).unwrap();
+    let source =
+        prepare_shot_source_for_route(&BackendKind::Auto, &measured, route, None, SEED, &resolved)
+            .unwrap();
+    assert_eq!(shot_source_key(&source), "ShotSource::OrbitQuotient");
+
+    let plan = simulate(&measured)
+        .limits(limits)
+        .plan(Query::Shots(4_000))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(plan.rule, RouteRule::OrbitSymmetry);
+
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(4_000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(shots.metadata.reason, RouteRule::OrbitSymmetry);
+    assert_counts_follow(
+        "auto orbit shots",
+        &shot_counts(&shots),
+        &unfused_probs(&circuit),
+        4_000,
+    );
+}
+
+#[test]
+fn auto_zx_teleport_compiled_shots_follow_the_statevector() {
+    let mut circuit = Circuit::new(3, 0);
+    for q in 0..3 {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    circuit.add_gate(Gate::T, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::H, &[1]);
+    circuit.add_gate(Gate::Cx, &[1, 2]);
+    circuit.add_gate(Gate::Cx, &[1, 2]);
+    circuit.add_gate(Gate::H, &[1]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::Tdg, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 2]);
+
+    let measured = measure_all(&circuit);
+    assert_eq!(
+        source_key(&BackendKind::Auto, &measured, 4_000),
+        "ShotSource::TeleportedCompiled"
+    );
+
+    let plan = simulate(&measured).plan(Query::Shots(4_000)).unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::CompiledStabilizer);
+    assert_eq!(plan.rule, RouteRule::ZxPhaseTeleport);
+    assert_eq!(plan.engine, Some(Engine::CompiledSampler));
+
+    let shots = simulate(&measured)
+        .require_exact()
+        .seed(SEED)
+        .shots(4_000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::CompiledStabilizer);
+    assert_eq!(shots.metadata.reason, RouteRule::ZxPhaseTeleport);
+    assert_counts_follow(
+        "auto zx teleport compiled shots",
+        &shot_counts(&shots),
+        &unfused_probs(&circuit),
+        4_000,
+    );
+
+    let obs = vec![
+        vec![PauliTerm::z(0), PauliTerm::z(2)],
+        vec![PauliTerm::x(1)],
+    ];
+    let exp_plan = simulate(&circuit).plan(Query::Expectation(&obs)).unwrap();
+    assert_eq!(exp_plan.backend, ResolvedBackend::DeterministicPauli);
+    assert_eq!(exp_plan.rule, RouteRule::ZxPhaseTeleport);
+    let exp = simulate(&circuit)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(exp.metadata.backend, ResolvedBackend::DeterministicPauli);
+    assert_eq!(exp.metadata.reason, RouteRule::ZxPhaseTeleport);
+    let state = unfused_state(&circuit);
+    let expected: Vec<f64> = obs.iter().map(|o| pauli_value(&state, o)).collect();
+    assert_close("auto zx teleport expectations", &exp.values, &expected, EPS);
 }

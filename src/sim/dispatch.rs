@@ -760,6 +760,7 @@ pub(super) enum Family {
     FactoredStabilizer,
     TensorNetwork,
     Statevector,
+    RealStatevector,
     DensityMatrix,
 }
 
@@ -803,6 +804,11 @@ fn select_auto_backend_choice_with_probe(
                 super::fingerprint::SmallSparseProbe::Exceeded
                     if sparse_cap <= super::fingerprint::SMALL_SPARSE_SUPPORT_CAP =>
                 {
+                    if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
+                        && super::specialized::auto_real_statevector_eligible(circuit, limits)
+                    {
+                        return (Family::RealStatevector, None);
+                    }
                     return (Family::Mps, None);
                 }
                 super::fingerprint::SmallSparseProbe::Exceeded
@@ -812,6 +818,11 @@ fn select_auto_backend_choice_with_probe(
                     }
                 }
             }
+        }
+        if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
+            && super::specialized::auto_real_statevector_eligible(circuit, limits)
+        {
+            return (Family::RealStatevector, None);
         }
         (Family::Mps, None)
     } else if has_partial_independence {
@@ -938,6 +949,7 @@ fn gpu_capability(family: Family) -> Option<GpuCapability> {
         | Family::Mps
         | Family::Factored
         | Family::FactoredStabilizer
+        | Family::RealStatevector
         | Family::TensorNetwork => None,
     }
 }
@@ -1146,6 +1158,7 @@ pub(super) enum BackendPlan {
     Statevector {
         accel: Accel,
     },
+    RealStatevector,
     DensityMatrix {
         accel: Accel,
     },
@@ -1186,7 +1199,8 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
         (BackendPlan::ProductState, BackendPlan::ProductState)
         | (BackendPlan::Sparse, BackendPlan::Sparse)
         | (BackendPlan::Factored, BackendPlan::Factored)
-        | (BackendPlan::FactoredStabilizer, BackendPlan::FactoredStabilizer) => true,
+        | (BackendPlan::FactoredStabilizer, BackendPlan::FactoredStabilizer)
+        | (BackendPlan::RealStatevector, BackendPlan::RealStatevector) => true,
         (
             BackendPlan::TensorNetwork { tolerance: x },
             BackendPlan::TensorNetwork { tolerance: y },
@@ -1235,7 +1249,8 @@ impl BackendPlan {
             | Self::Factored
             | Self::Mps { .. }
             | Self::Mpo { .. }
-            | Self::Camps { .. } => true,
+            | Self::Camps { .. }
+            | Self::RealStatevector => true,
             #[cfg(feature = "distributed")]
             Self::Distributed(_) => true,
             _ => false,
@@ -1257,6 +1272,7 @@ impl BackendPlan {
             BackendPlan::Camps { .. } => ResolvedBackend::Camps,
             BackendPlan::Stabilizer { .. } => ResolvedBackend::Stabilizer,
             BackendPlan::Statevector { .. } => ResolvedBackend::Statevector,
+            BackendPlan::RealStatevector => ResolvedBackend::RealStatevector,
             BackendPlan::DensityMatrix { .. } => ResolvedBackend::DensityMatrix,
             #[cfg(feature = "distributed")]
             BackendPlan::Distributed(_) => ResolvedBackend::Distributed,
@@ -1301,6 +1317,9 @@ impl BackendPlan {
                 Box::new(build_stabilizer(accel, *lazy, seed, limits))
             }
             BackendPlan::Statevector { accel } => Box::new(build_statevector(accel, seed, limits)),
+            BackendPlan::RealStatevector => Box::new(
+                crate::backend::real_statevector::RealStatevectorBackend::with_limits(seed, limits),
+            ),
             BackendPlan::DensityMatrix { accel } => {
                 Box::new(build_density_matrix(accel, seed, limits))
             }
@@ -1353,6 +1372,7 @@ impl BackendPlan {
             BackendPlan::Mpo { .. } => Family::DensityMatrix,
             BackendPlan::Stabilizer { .. } => Family::Stabilizer,
             BackendPlan::Statevector { .. } => Family::Statevector,
+            BackendPlan::RealStatevector => Family::RealStatevector,
             BackendPlan::DensityMatrix { .. } => Family::DensityMatrix,
             #[cfg(feature = "distributed")]
             BackendPlan::Distributed(_) => Family::Statevector,
@@ -1410,6 +1430,7 @@ pub(super) fn plan_for_family(
         Family::Statevector => BackendPlan::Statevector {
             accel: accel_for(kind, Family::Statevector, num_qubits),
         },
+        Family::RealStatevector => BackendPlan::RealStatevector,
         Family::DensityMatrix => BackendPlan::DensityMatrix {
             accel: accel_for(kind, Family::DensityMatrix, num_qubits),
         },
@@ -1451,8 +1472,17 @@ pub(super) fn resolve_with_probe(
         }
         #[cfg(feature = "gpu")]
         BackendKind::AutoGpu { .. } => {
-            let (family, sparse) =
+            let (mut family, sparse) =
                 select_auto_backend_choice_with_probe(circuit, has_partial_independence, limits);
+            if family == Family::RealStatevector
+                && circuit.num_qubits <= limits.statevector_qubits.value
+                && !matches!(
+                    accel_for(kind, Family::Statevector, circuit.num_qubits),
+                    Accel::Cpu
+                )
+            {
+                family = Family::Statevector;
+            }
             probe = sparse;
             family
         }

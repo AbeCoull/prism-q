@@ -246,4 +246,33 @@ fn rejects_invalid_tolerance_and_unsupported_gates() {
         ok.zx_phase_teleport(&ZxTeleportOptions::default().with_angle_tolerance(f64::NAN))
             .is_err()
     );
+
+    let mut nan_angle = Circuit::new(2, 0);
+    nan_angle.add_gate(Gate::Rz(f64::NAN), &[0]);
+    assert!(
+        nan_angle
+            .zx_phase_teleport(&ZxTeleportOptions::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn rzz_quarter_turn_lowers_to_clifford_only_and_edge_cap_halts() {
+    let mut c = Circuit::new(2, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::H, &[1]);
+    c.add_gate(Gate::Rzz(std::f64::consts::FRAC_PI_4), &[0, 1]);
+    c.add_gate(Gate::Rzz(std::f64::consts::FRAC_PI_4), &[0, 1]);
+    let (opt, report) = c.zx_phase_teleport(&ZxTeleportOptions::default()).unwrap();
+    assert_eq!(report.t_count_after, 0);
+    assert!(opt.is_clifford_only());
+    assert!(max_statevector_error_up_to_phase(&c, &opt) < 1e-13);
+
+    let big = clifford_t_circuit(10, 12, 0.35, 42);
+    let opts = ZxTeleportOptions::default()
+        .with_max_millis(0)
+        .with_max_ops(2_000);
+    let (bounded, brep) = zx_phase_teleport_bounded(&big, &opts, 25, 4_000).unwrap();
+    assert!(brep.budget_reached);
+    assert!(max_statevector_error_up_to_phase(&big, &bounded) < 1e-13);
 }

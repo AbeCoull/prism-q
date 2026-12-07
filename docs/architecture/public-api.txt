@@ -3434,6 +3434,7 @@ pub prism_q::sim::Query::StateVector
 #[non_exhaustive] pub enum prism_q::sim::ResolvedBackend
 pub prism_q::sim::ResolvedBackend::Camps
 pub prism_q::sim::ResolvedBackend::CompiledStabilizer
+pub prism_q::sim::ResolvedBackend::CubicPhase
 pub prism_q::sim::ResolvedBackend::Decomposed
 pub prism_q::sim::ResolvedBackend::DensityMatrix
 pub prism_q::sim::ResolvedBackend::DeterministicPauli
@@ -3442,9 +3443,11 @@ pub prism_q::sim::ResolvedBackend::Factored
 pub prism_q::sim::ResolvedBackend::FactoredStabilizer
 pub prism_q::sim::ResolvedBackend::Mpo
 pub prism_q::sim::ResolvedBackend::Mps
+pub prism_q::sim::ResolvedBackend::OrbitQuotient
 pub prism_q::sim::ResolvedBackend::Other(&'static str)
 pub prism_q::sim::ResolvedBackend::PauliPath
 pub prism_q::sim::ResolvedBackend::ProductState
+pub prism_q::sim::ResolvedBackend::RealStatevector
 pub prism_q::sim::ResolvedBackend::Sparse
 pub prism_q::sim::ResolvedBackend::Stabilizer
 pub prism_q::sim::ResolvedBackend::StabilizerRank
@@ -3464,6 +3467,7 @@ pub prism_q::sim::ResultValue::Variance(alloc::vec::Vec<f64>)
 pub prism_q::sim::RouteRule::CliffordOnly
 pub prism_q::sim::RouteRule::CliffordRegister
 pub prism_q::sim::RouteRule::CompiledCliffordSampler
+pub prism_q::sim::RouteRule::CubicPhaseHypergraph
 pub prism_q::sim::RouteRule::Default
 pub prism_q::sim::RouteRule::DeviceInitializationFallback
 pub prism_q::sim::RouteRule::DiagnosticReroute
@@ -3474,12 +3478,14 @@ pub prism_q::sim::RouteRule::LargeCliffordBlocks
 pub prism_q::sim::RouteRule::NativeSampling
 pub prism_q::sim::RouteRule::NoEntanglingGates
 pub prism_q::sim::RouteRule::NoisyPauliPath
+pub prism_q::sim::RouteRule::OrbitSymmetry
 pub prism_q::sim::RouteRule::OverStatevectorCapMps
 pub prism_q::sim::RouteRule::OverStatevectorCapSparse
 pub prism_q::sim::RouteRule::ParameterShift
 pub prism_q::sim::RouteRule::PartialIndependence
 pub prism_q::sim::RouteRule::PerShot
 pub prism_q::sim::RouteRule::PreparedBackend
+pub prism_q::sim::RouteRule::RealStatevector
 pub prism_q::sim::RouteRule::SpdBudgetFallback
 pub prism_q::sim::RouteRule::SpdExact
 pub prism_q::sim::RouteRule::StartState
@@ -3487,6 +3493,7 @@ pub prism_q::sim::RouteRule::TemporalCliffordPrefix
 pub prism_q::sim::RouteRule::TensorExpectation
 pub prism_q::sim::RouteRule::TensorOverMps
 pub prism_q::sim::RouteRule::TerminalStatevector
+pub prism_q::sim::RouteRule::ZxPhaseTeleport
 pub struct prism_q::sim::BondReport
 pub prism_q::sim::BondReport::cap: usize
 pub prism_q::sim::BondReport::peak: usize
@@ -4091,6 +4098,7 @@ pub prism_q::Query::StateVector
 #[non_exhaustive] pub enum prism_q::ResolvedBackend
 pub prism_q::ResolvedBackend::Camps
 pub prism_q::ResolvedBackend::CompiledStabilizer
+pub prism_q::ResolvedBackend::CubicPhase
 pub prism_q::ResolvedBackend::Decomposed
 pub prism_q::ResolvedBackend::DensityMatrix
 pub prism_q::ResolvedBackend::DeterministicPauli
@@ -4099,9 +4107,11 @@ pub prism_q::ResolvedBackend::Factored
 pub prism_q::ResolvedBackend::FactoredStabilizer
 pub prism_q::ResolvedBackend::Mpo
 pub prism_q::ResolvedBackend::Mps
+pub prism_q::ResolvedBackend::OrbitQuotient
 pub prism_q::ResolvedBackend::Other(&'static str)
 pub prism_q::ResolvedBackend::PauliPath
 pub prism_q::ResolvedBackend::ProductState
+pub prism_q::ResolvedBackend::RealStatevector
 pub prism_q::ResolvedBackend::Sparse
 pub prism_q::ResolvedBackend::Stabilizer
 pub prism_q::ResolvedBackend::StabilizerRank
@@ -4121,6 +4131,7 @@ pub fn prism_q::error::ResourceKind::fmt(&self, &mut core::fmt::Formatter<'_>) -
 pub prism_q::RouteRule::CliffordOnly
 pub prism_q::RouteRule::CliffordRegister
 pub prism_q::RouteRule::CompiledCliffordSampler
+pub prism_q::RouteRule::CubicPhaseHypergraph
 pub prism_q::RouteRule::Default
 pub prism_q::RouteRule::DeviceInitializationFallback
 pub prism_q::RouteRule::DiagnosticReroute
@@ -4131,12 +4142,14 @@ pub prism_q::RouteRule::LargeCliffordBlocks
 pub prism_q::RouteRule::NativeSampling
 pub prism_q::RouteRule::NoEntanglingGates
 pub prism_q::RouteRule::NoisyPauliPath
+pub prism_q::RouteRule::OrbitSymmetry
 pub prism_q::RouteRule::OverStatevectorCapMps
 pub prism_q::RouteRule::OverStatevectorCapSparse
 pub prism_q::RouteRule::ParameterShift
 pub prism_q::RouteRule::PartialIndependence
 pub prism_q::RouteRule::PerShot
 pub prism_q::RouteRule::PreparedBackend
+pub prism_q::RouteRule::RealStatevector
 pub prism_q::RouteRule::SpdBudgetFallback
 pub prism_q::RouteRule::SpdExact
 pub prism_q::RouteRule::StartState
@@ -4144,6 +4157,7 @@ pub prism_q::RouteRule::TemporalCliffordPrefix
 pub prism_q::RouteRule::TensorExpectation
 pub prism_q::RouteRule::TensorOverMps
 pub prism_q::RouteRule::TerminalStatevector
+pub prism_q::RouteRule::ZxPhaseTeleport
 #[non_exhaustive] pub enum prism_q::SaveSpec
 pub prism_q::SaveSpec::DensityMatrix
 pub prism_q::SaveSpec::Probabilities

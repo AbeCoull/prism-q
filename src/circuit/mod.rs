@@ -33,7 +33,7 @@ mod qft_recognition;
 mod region;
 pub(crate) mod synthesis;
 mod trotter;
-mod zx_teleport;
+pub(crate) mod zx_teleport;
 
 pub use parameter::{ParamLink, Parameters};
 pub use pauli_lowering::expand_pauli_rotations;

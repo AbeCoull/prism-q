@@ -515,6 +515,9 @@ pub(super) enum ShotRoute {
     Compiled(Option<Circuit>),
     /// The rewrite to terminal measurements with guarded Paulis that land after sampling.
     Guarded(Box<compiled::DeferredCircuit>),
+    TeleportedCompiled(Box<Circuit>),
+    TeleportedRegister(Box<Circuit>),
+    OrbitQuotient(TerminalCircuit),
     TerminalStatevector(TerminalCircuit),
     Native(BackendPlan, TerminalCircuit),
     TerminalProbabilities(TerminalCircuit),
@@ -593,6 +596,16 @@ pub(super) fn decide_shots_with_probe(
     {
         return Ok((ShotRoute::StabilizerRank, None));
     }
+    if kind.is_auto()
+        && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit)
+    {
+        if should_use_compiled_clifford_sampling(kind, &rewritten, num_shots) {
+            return Ok((ShotRoute::TeleportedCompiled(Box::new(rewritten)), None));
+        }
+        if decide_clifford_register(&rewritten, limits) {
+            return Ok((ShotRoute::TeleportedRegister(Box::new(rewritten)), None));
+        }
+    }
     let terminal_only = circuit.has_terminal_measurements_only();
     let terminal = if terminal_only {
         let meas_map = circuit.measurement_map();
@@ -610,6 +623,11 @@ pub(super) fn decide_shots_with_probe(
             ProbabilityRoute::Direct {
                 has_partial_independence,
             } => {
+                if terminal.circuit.save_points().next().is_none()
+                    && specialized::probe_auto_orbit(&terminal.circuit, limits).is_some()
+                {
+                    return Ok((ShotRoute::OrbitQuotient(terminal), None));
+                }
                 let (ExecutionPlan::Backend(plan), probe) = super::dispatch::resolve_with_probe(
                     kind,
                     &terminal.circuit,
@@ -693,6 +711,10 @@ pub(super) enum ExpectationRoute {
     Stochastic(usize),
     Deterministic(SpdTruncation),
     Register(Box<RegisterExpectations>),
+    TeleportedClifford(Box<Circuit>),
+    TeleportedRegister(Box<RegisterExpectations>),
+    HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
+    OrbitQuotient,
     Tensor(
         crate::backend::tensornetwork::BoundedExpectations,
         RouteRule,
@@ -725,6 +747,25 @@ pub(super) fn decide_expectations(
         _ if kind.is_auto() => {
             if let Some(plan) = decide_register_expectations(circuit, observables, limits) {
                 return Ok(ExpectationRoute::Register(Box::new(plan)));
+            }
+            if let Some(rewritten) = specialized::try_auto_zx_teleport(circuit) {
+                if rewritten.is_clifford_only() {
+                    return Ok(ExpectationRoute::TeleportedClifford(Box::new(rewritten)));
+                }
+                if let Some(plan) = decide_register_expectations(&rewritten, observables, limits) {
+                    return Ok(ExpectationRoute::TeleportedRegister(Box::new(plan)));
+                }
+            }
+            if let Some(hg) =
+                specialized::decide_hypergraph_expectations(circuit, observables.len(), limits)
+            {
+                return Ok(ExpectationRoute::HypergraphC3(Box::new(hg)));
+            }
+            if !observables.is_empty()
+                && specialized::observables_are_orbit_supported(observables)
+                && specialized::probe_auto_orbit(circuit, limits).is_some()
+            {
+                return Ok(ExpectationRoute::OrbitQuotient);
             }
             let n = circuit.num_qubits;
             let above_cap = n > limits.statevector_qubits.value;
@@ -766,6 +807,11 @@ pub(super) fn decide_expectations(
                                     .is_some()
                             {
                                 return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
+                            }
+                            if n == limits.statevector_qubits.value.saturating_add(1)
+                                && specialized::auto_real_statevector_eligible(circuit, limits)
+                            {
+                                return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector));
                             }
                             return Ok(ExpectationRoute::Native(mps_plan));
                         }
@@ -872,6 +918,14 @@ pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> 
     match route {
         ExpectationRoute::Tensor(_, rule) => *rule,
         ExpectationRoute::Register(_) => RouteRule::CliffordRegister,
+        ExpectationRoute::TeleportedClifford(_) | ExpectationRoute::TeleportedRegister(_) => {
+            RouteRule::ZxPhaseTeleport
+        }
+        ExpectationRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
+        ExpectationRoute::OrbitQuotient => RouteRule::OrbitSymmetry,
+        ExpectationRoute::Native(BackendPlan::RealStatevector) if kind.is_auto() => {
+            RouteRule::RealStatevector
+        }
         ExpectationRoute::Deterministic(truncation)
             if !truncation.can_discard() && kind.is_auto() =>
         {
@@ -886,6 +940,10 @@ pub(super) enum MarginalRoute {
     Stochastic(usize),
     Deterministic(SpdTruncation),
     Register(Box<RegisterExpectations>),
+    TeleportedClifford(Box<Circuit>),
+    TeleportedRegister(Box<RegisterExpectations>),
+    HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
+    OrbitQuotient,
     Spd {
         budget: Option<usize>,
     },
@@ -922,6 +980,20 @@ pub(super) fn decide_marginals(
         }
     }
     if kind.is_auto()
+        && !has_nonunitary_or_classical_ops(circuit)
+        && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit)
+    {
+        if rewritten.is_clifford_only() {
+            return Ok(MarginalRoute::TeleportedClifford(Box::new(rewritten)));
+        }
+        let observables: Vec<Vec<PauliTerm>> = (0..rewritten.num_qubits)
+            .map(|q| vec![PauliTerm::z(q)])
+            .collect();
+        if let Some(plan) = decide_register_expectations(&rewritten, &observables, limits) {
+            return Ok(MarginalRoute::TeleportedRegister(Box::new(plan)));
+        }
+    }
+    if kind.is_auto()
         && supports_pauli_marginal_backend(circuit)
         && circuit.has_t_gates()
         && circuit.num_qubits >= MIN_QUBITS_FOR_SPD_AUTO
@@ -946,6 +1018,14 @@ pub(super) fn decide_marginals_after_spd(
         )));
     }
     if kind.is_auto() && !has_nonunitary_or_classical_ops(circuit) {
+        if let Some(hg) =
+            specialized::decide_hypergraph_expectations(circuit, circuit.num_qubits, limits)
+        {
+            return Ok(MarginalRoute::HypergraphC3(Box::new(hg)));
+        }
+        if specialized::probe_auto_orbit(circuit, limits).is_some() {
+            return Ok(MarginalRoute::OrbitQuotient);
+        }
         let observables = (0..circuit.num_qubits)
             .map(|q| vec![PauliTerm::z(q)])
             .collect::<Vec<_>>();
@@ -1016,6 +1096,11 @@ pub(super) fn decide_marginals_after_spd(
                         {
                             return Ok(MarginalRoute::Native(BackendPlan::Sparse));
                         }
+                        if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
+                            && specialized::auto_real_statevector_eligible(circuit, limits)
+                        {
+                            return Ok(MarginalRoute::Native(BackendPlan::RealStatevector));
+                        }
                         return Ok(MarginalRoute::Native(mps_plan));
                     }
                     fingerprint::SmallSparseProbe::Unsupported => {}
@@ -1077,12 +1162,14 @@ pub(super) fn decide_diagnostic(
         ExecutionPlan::PauliPath => return Err(stateless_route(kind, diagnostic, "Pauli path")),
     };
     let mut rule = backend_rule(kind, circuit, &plan);
-    if kind.is_auto()
-        && !plan_answers(&plan, diagnostic)
-        && circuit.num_qubits <= limits.statevector_qubits.value
-    {
-        plan = plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits);
-        rule = RouteRule::DiagnosticReroute;
+    if kind.is_auto() && !plan_answers(&plan, diagnostic) {
+        if circuit.num_qubits <= limits.statevector_qubits.value {
+            plan = plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits);
+            rule = RouteRule::DiagnosticReroute;
+        } else if matches!(plan, BackendPlan::RealStatevector) {
+            plan = plan_for_family(kind, Family::Mps, circuit.num_qubits, limits);
+            rule = RouteRule::DiagnosticReroute;
+        }
     }
     Ok((plan, rule))
 }
@@ -1098,6 +1185,7 @@ pub(super) fn backend_rule(kind: &BackendKind, circuit: &Circuit, plan: &Backend
         BackendPlan::Sparse => RouteRule::OverStatevectorCapSparse,
         BackendPlan::Mps { .. } => RouteRule::OverStatevectorCapMps,
         BackendPlan::Factored if circuit.has_entangling_gates() => RouteRule::PartialIndependence,
+        BackendPlan::RealStatevector => RouteRule::RealStatevector,
         _ => RouteRule::Default,
     }
 }
@@ -1223,6 +1311,13 @@ fn trajectory_plan(
         general_noise_plan(kind, circuit, noise_model, limits)
     } else {
         let mut plan = resolve_backend(kind, circuit, false, limits);
+        if kind.is_auto() && matches!(plan, BackendPlan::RealStatevector) {
+            plan = if circuit.num_qubits <= limits.statevector_qubits.value {
+                plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits)
+            } else {
+                plan_for_family(kind, Family::Mps, circuit.num_qubits, limits)
+            };
+        }
         if kind.is_auto()
             && noise_model.has_only_pauli_channels()
             && matches!(plan, BackendPlan::Statevector { .. })

@@ -1481,6 +1481,9 @@ const BACKENDS: &[ResolvedBackend] = &[
     ResolvedBackend::TensorNetwork,
     ResolvedBackend::TensorNetworkBp,
     ResolvedBackend::Statevector,
+    ResolvedBackend::RealStatevector,
+    ResolvedBackend::CubicPhase,
+    ResolvedBackend::OrbitQuotient,
     ResolvedBackend::DensityMatrix,
     ResolvedBackend::Distributed,
     ResolvedBackend::StabilizerRank,
@@ -1523,6 +1526,10 @@ const RULES: &[RouteRule] = &[
     RouteRule::DeviceInitializationFallback,
     RouteRule::ParameterShift,
     RouteRule::PreparedBackend,
+    RouteRule::RealStatevector,
+    RouteRule::CubicPhaseHypergraph,
+    RouteRule::OrbitSymmetry,
+    RouteRule::ZxPhaseTeleport,
     RouteRule::Default,
 ];
 

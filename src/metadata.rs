@@ -30,6 +30,10 @@ pub enum RouteRule {
     DeviceInitializationFallback,
     ParameterShift,
     PreparedBackend,
+    RealStatevector,
+    CubicPhaseHypergraph,
+    OrbitSymmetry,
+    ZxPhaseTeleport,
     Default,
 }
 
@@ -77,6 +81,12 @@ pub enum ResolvedBackend {
     /// Graph-native tensor-network belief propagation engine.
     TensorNetworkBp,
     Statevector,
+    /// Real IEEE-754 `f64` statevector engine for strictly real circuits.
+    RealStatevector,
+    /// Third-order phase polynomial (`C_3`) hypergraph engine.
+    CubicPhase,
+    /// Dicke or orbit quotient engine on exact circuit symmetries.
+    OrbitQuotient,
     DensityMatrix,
     Distributed,
     StabilizerRank,

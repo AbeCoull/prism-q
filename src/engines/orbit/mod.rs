@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use dicke::DickeEngine;
 use quotient::{GroupAction, QuotientEngine};
-use symmetry::{DetectedSymmetry, detect_symmetry, extract_layers};
+use symmetry::{DetectedSymmetry, burnside_orbit_count, detect_symmetry, extract_layers};
 
 use crate::circuit::Circuit;
 use crate::error::{PrismError, Result};
@@ -86,6 +86,47 @@ pub struct OrbitReport {
 enum OrbitEngine {
     Dicke(DickeEngine),
     Quotient(QuotientEngine),
+}
+
+/// Lightweight symmetry probe for planning without building the reduced state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrbitProbe {
+    pub(crate) symmetry: OrbitSymmetryKind,
+    pub(crate) reduced_dim: usize,
+}
+
+/// Probe `circuit` for exact symmetry and exact reduced dimension via Burnside's lemma,
+/// without enumerating `2^n` basis states or allocating the reduced statevector.
+pub(crate) fn probe_orbit_plan(circuit: &Circuit, options: &OrbitOptions) -> Option<OrbitProbe> {
+    if !options.angle_tolerance.is_finite()
+        || options.angle_tolerance <= 0.0
+        || options.max_dimension == 0
+    {
+        return None;
+    }
+    let n = circuit.num_qubits;
+    let layers = extract_layers(circuit, options.angle_tolerance).ok()?;
+    let sym = detect_symmetry(n, &layers, options.angle_tolerance)?;
+    let reduced_dim = burnside_orbit_count(&sym, n)?;
+    if reduced_dim == 0 || reduced_dim > options.max_dimension {
+        return None;
+    }
+    let symmetry = match sym {
+        DetectedSymmetry::TwinBlocks(decomp) => OrbitSymmetryKind::TwinBlocks {
+            block_sizes: decomp.blocks.iter().map(Vec::len).collect(),
+        },
+        DetectedSymmetry::Ring { z2_flip, .. } => OrbitSymmetryKind::Ring {
+            num_qubits: n,
+            z2_flip,
+        },
+        DetectedSymmetry::Torus {
+            lx, ly, z2_flip, ..
+        } => OrbitSymmetryKind::Torus { lx, ly, z2_flip },
+    };
+    Some(OrbitProbe {
+        symmetry,
+        reduced_dim,
+    })
 }
 
 /// Exact quantum state stored in a symmetry-reduced Dicke or orbit quotient basis.
@@ -252,6 +293,18 @@ impl OrbitState {
             OrbitEngine::Dicke(e) => e.expect_zz(q0, q1),
             OrbitEngine::Quotient(e) => e.expect_zz(q0, q1),
         })
+    }
+
+    /// Draw computational basis bitstrings in packed [`BasisSamples`](crate::backend::BasisSamples) form.
+    pub(crate) fn sample_basis_states(
+        &self,
+        shots: usize,
+        seed: u64,
+    ) -> crate::backend::BasisSamples {
+        match &self.engine {
+            OrbitEngine::Dicke(e) => e.sample_basis_states(shots, seed),
+            OrbitEngine::Quotient(e) => e.sample_basis_states(shots, seed),
+        }
     }
 
     /// Draw exact Born measurement counts using packed little-endian `Vec<u64>` keys

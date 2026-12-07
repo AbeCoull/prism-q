@@ -541,3 +541,48 @@ fn real_statevector_panics_on_duplicate_2q_targets() {
         targets: smallvec::smallvec![1, 1],
     });
 }
+
+#[test]
+fn real_statevector_sampling_never_emits_zero_prob_tail_under_norm_drift() {
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.init(3, 0).unwrap();
+    // Leave amps[7] == 0.0 while total norm_sq is strictly below 1.0.
+    rsv.amps = vec![0.6, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let samples = rsv.sample_basis_states(1_000, 42).unwrap();
+    for shot in 0..1_000 {
+        let mut bits = 0usize;
+        for q in 0..3 {
+            if samples.bit(shot, q) {
+                bits |= 1 << q;
+            }
+        }
+        assert!(bits <= 1, "sampled zero-probability state {bits}");
+    }
+}
+
+#[test]
+fn real_statevector_single_pass_mixed_diag_and_offdiag_expectations() {
+    let n = 12;
+    let c = build_real_amplitudes(n, 3, 99);
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.run_circuit(&c).unwrap();
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    for inst in &c.instructions {
+        sv.apply(inst).unwrap();
+    }
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(n - 1)],
+        vec![PauliTerm::x(1)],
+        vec![PauliTerm::x(2), PauliTerm::z(5)],
+        vec![PauliTerm::y(0), PauliTerm::y(3)],
+        vec![PauliTerm::y(4)],
+        vec![],
+    ];
+    let got = rsv.pauli_expectations(&obs).unwrap();
+    let expected = sv.pauli_expectations(&obs).unwrap();
+    for (g, e) in got.iter().zip(expected.iter()) {
+        assert!((g - e).abs() < 1e-13, "got={g}, expected={e}");
+    }
+}

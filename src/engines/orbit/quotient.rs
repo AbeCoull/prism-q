@@ -596,7 +596,21 @@ impl QuotientEngine {
 
     fn apply_uniform_rx(&mut self, beta: f64, csr: Option<&[u32]>) {
         let n = self.action.num_qubits();
-        let z = 0.5 * beta * n as f64;
+        let tau = std::f64::consts::TAU;
+        let beta_over_tau = beta / tau;
+        let (beta_wrapped, global_sign) = if beta_over_tau.is_finite() && beta_over_tau.abs() < 1e15
+        {
+            let wraps = beta_over_tau.round();
+            let sign = if n % 2 == 1 && (wraps as i64).rem_euclid(2) == 1 {
+                -1.0
+            } else {
+                1.0
+            };
+            (beta - wraps * tau, sign)
+        } else {
+            (beta.rem_euclid(tau), 1.0)
+        };
+        let z = 0.5 * beta_wrapped * n as f64;
         let max_k = (z.abs() * 1.4 + 26.0) as usize;
         let j_tab = bessel_j_table(z, max_k);
         let m = self.amps.len();
@@ -647,6 +661,11 @@ impl QuotientEngine {
             std::mem::swap(&mut t_prev, &mut t_cur);
             std::mem::swap(&mut t_cur, &mut t_next);
         }
+        if global_sign < 0.0 {
+            for a in &mut out {
+                *a = -*a;
+            }
+        }
         self.amps = out;
     }
 
@@ -694,6 +713,42 @@ impl QuotientEngine {
         self.amps.iter().enumerate().map(orbit_zz).sum()
     }
 
+    pub(super) fn sample_basis_states(
+        &self,
+        shots: usize,
+        seed: u64,
+    ) -> crate::backend::BasisSamples {
+        let n = self.action.num_qubits();
+        let mut samples = crate::backend::BasisSamples::new(shots, n);
+        if shots == 0 {
+            return samples;
+        }
+        let mut cdf = Vec::with_capacity(self.amps.len());
+        let mut acc = 0.0f64;
+        let mut last_nonzero = 0usize;
+        for (i, a) in self.amps.iter().enumerate() {
+            let p = a.norm_sqr();
+            if p > 0.0 {
+                last_nonzero = i;
+            }
+            acc += p;
+            cdf.push(acc);
+        }
+        let norm = acc.max(1e-30);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        for shot in 0..shots {
+            let u: f64 = rng.random::<f64>() * norm;
+            let idx = cdf.partition_point(|&c| c <= u).min(last_nonzero);
+            let sym_bits = self.action.apply_random(self.reps[idx], &mut rng);
+            for pos in 0..n {
+                if ((sym_bits >> pos) & 1) == 1 {
+                    samples.set(shot, self.order[pos]);
+                }
+            }
+        }
+        samples
+    }
+
     pub(super) fn sample_counts(&self, shots: usize, seed: u64) -> HashMap<Vec<u64>, u64> {
         let mut counts: HashMap<Vec<u64>, u64> = HashMap::new();
         if shots == 0 {
@@ -701,8 +756,13 @@ impl QuotientEngine {
         }
         let mut cdf = Vec::with_capacity(self.amps.len());
         let mut acc = 0.0f64;
-        for a in &self.amps {
-            acc += a.norm_sqr();
+        let mut last_nonzero = 0usize;
+        for (i, a) in self.amps.iter().enumerate() {
+            let p = a.norm_sqr();
+            if p > 0.0 {
+                last_nonzero = i;
+            }
+            acc += p;
             cdf.push(acc);
         }
         let norm = acc.max(1e-30);
@@ -712,7 +772,7 @@ impl QuotientEngine {
 
         for _ in 0..shots {
             let u: f64 = rng.random::<f64>() * norm;
-            let idx = cdf.partition_point(|&c| c < u).min(cdf.len() - 1);
+            let idx = cdf.partition_point(|&c| c <= u).min(last_nonzero);
             let sym_bits = self.action.apply_random(self.reps[idx], &mut rng);
             let mut key = vec![0u64; m_words];
             for pos in 0..n {

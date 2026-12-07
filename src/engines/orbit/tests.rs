@@ -260,3 +260,92 @@ fn disordered_weights_abort_and_dimension_cap_enforced() {
         simulate_orbit(&sym_circ, &OrbitOptions::default().with_max_dimension(50)).unwrap_err();
     assert!(matches!(cap_err, PrismError::ResourceLimit(_)));
 }
+
+#[test]
+fn ccz_3q_and_non_finite_angles_are_rejected_without_hanging() {
+    let mut ccz = Circuit::new(4, 0);
+    for q in 0..4 {
+        ccz.add_gate(Gate::H, &[q]);
+    }
+    ccz.add_gate(Gate::mcu(Gate::Z.matrix_2x2(), 2), &[0, 1, 2]);
+    assert!(probe_orbit_plan(&ccz, &OrbitOptions::default()).is_none());
+    assert!(simulate_orbit(&ccz, &OrbitOptions::default()).is_err());
+
+    let mut nan_circ = Circuit::new(4, 0);
+    for q in 0..4 {
+        nan_circ.add_gate(Gate::H, &[q]);
+    }
+    nan_circ.add_gate(Gate::Rzz(f64::NAN), &[0, 1]);
+    nan_circ.add_gate(Gate::Rx(0.2), &[0]);
+    assert!(probe_orbit_plan(&nan_circ, &OrbitOptions::default()).is_none());
+}
+
+#[test]
+fn burnside_probe_matches_quotient_dim_and_large_beta_rx_matches_sv() {
+    for n in [6usize, 8, 9] {
+        let edges: Vec<(usize, usize, f64)> = (0..n).map(|i| (i, (i + 1) % n, 1.0)).collect();
+        let circ = build_qaoa(n, &edges, &[0.31], &[7.9 * std::f64::consts::PI + 0.27]);
+        let probe = probe_orbit_plan(&circ, &OrbitOptions::default()).unwrap();
+        let state = simulate_orbit(&circ, &OrbitOptions::default()).unwrap();
+        assert_eq!(probe.reduced_dim, state.report().reduced_dim);
+        let sv = simulate(&circ)
+            .backend(BackendKind::Statevector)
+            .seed(42)
+            .state_vector()
+            .unwrap();
+        assert!((state.expect_z(0).unwrap() - sv_expect_z(&sv, 0)).abs() < 1e-12);
+        assert!((state.expect_zz(0, 1).unwrap() - sv_expect_zz(&sv, 0, 1)).abs() < 1e-12);
+    }
+
+    let (lx, ly) = (3usize, 4usize);
+    let mut t_edges = Vec::new();
+    for x in 0..lx {
+        for y in 0..ly {
+            let u = x * ly + y;
+            t_edges.push((u, ((x + 1) % lx) * ly + y, 1.0));
+            t_edges.push((u, x * ly + (y + 1) % ly, 1.0));
+        }
+    }
+    let torus = build_qaoa(lx * ly, &t_edges, &[0.25], &[0.35]);
+    let probe = probe_orbit_plan(&torus, &OrbitOptions::default()).unwrap();
+    let state = simulate_orbit(&torus, &OrbitOptions::default()).unwrap();
+    assert_eq!(probe.reduced_dim, state.report().reduced_dim);
+}
+
+#[test]
+fn huge_distinct_angles_do_not_collide_into_false_twin_blocks() {
+    let mut circ = Circuit::new(4, 0);
+    for q in 0..4 {
+        circ.add_gate(Gate::H, &[q]);
+    }
+    circ.add_gate(Gate::Rzz(0.3), &[0, 2]);
+    circ.add_gate(Gate::Rzz(0.3), &[0, 3]);
+    circ.add_gate(Gate::Rzz(0.3), &[1, 2]);
+    circ.add_gate(Gate::Rzz(0.3), &[1, 3]);
+    circ.add_gate(Gate::Rx(1e8), &[0]);
+    circ.add_gate(Gate::Rx(2e8), &[1]);
+    circ.add_gate(Gate::Rx(0.4), &[2]);
+    circ.add_gate(Gate::Rx(0.4), &[3]);
+    assert!(probe_orbit_plan(&circ, &OrbitOptions::default()).is_none());
+    assert!(simulate_orbit(&circ, &OrbitOptions::default()).is_err());
+}
+
+#[test]
+fn orbit_sampling_never_emits_zero_prob_first_state() {
+    // Flip every qubit to |1111> so index 0 (|0000>) has probability 0.
+    let mut circ = Circuit::new(4, 0);
+    for q in 0..4 {
+        circ.add_gate(Gate::X, &[q]);
+    }
+    circ.add_gate(Gate::Rzz(0.25), &[0, 2]);
+    circ.add_gate(Gate::Rzz(0.25), &[0, 3]);
+    circ.add_gate(Gate::Rzz(0.25), &[1, 2]);
+    circ.add_gate(Gate::Rzz(0.25), &[1, 3]);
+    let state = simulate_orbit(&circ, &OrbitOptions::default()).unwrap();
+    let samples = state.sample_basis_states(128, 42);
+    for shot in 0..128 {
+        for q in 0..4 {
+            assert!(samples.bit(shot, q), "expected |1111> on shot {shot}");
+        }
+    }
+}

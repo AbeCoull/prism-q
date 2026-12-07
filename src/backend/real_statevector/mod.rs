@@ -132,11 +132,74 @@ pub fn gate_is_real(gate: &Gate) -> bool {
             }
         }),
         Gate::PauliRot(data) => {
-            count_y_axes(&data.axes) % 2 == 1 || (data.theta / 2.0).sin().abs() <= REAL_EPS
+            data.theta.is_finite()
+                && (count_y_axes(&data.axes) % 2 == 1 || (data.theta / 2.0).sin().abs() <= REAL_EPS)
         }
         Gate::MultiPauliRot(data) => data.rotations.iter().all(|&(xm, zm, theta)| {
-            (xm & zm).count_ones() % 2 == 1 || (theta / 2.0).sin().abs() <= REAL_EPS
+            theta.is_finite()
+                && ((xm & zm).count_ones() % 2 == 1 || (theta / 2.0).sin().abs() <= REAL_EPS)
         }),
+    }
+}
+
+/// Structural real check for automatic dispatch independent of rotation angles.
+/// Disqualifies `Rx`/`Rz`/`P`/`Rzz` families so parameter binding or fusion cannot turn
+/// a circuit routed to the real statevector complex.
+pub(crate) fn gate_is_structurally_real(gate: &Gate) -> bool {
+    match gate {
+        Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Cx | Gate::Cz | Gate::Swap => true,
+        Gate::Ry(theta) => theta.is_finite(),
+        Gate::Y
+        | Gate::S
+        | Gate::Sdg
+        | Gate::T
+        | Gate::Tdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Rx(_)
+        | Gate::Rz(_)
+        | Gate::Rzz(_)
+        | Gate::P(_)
+        | Gate::BatchRzz(_)
+        | Gate::QftBlock { .. } => false,
+        Gate::Cu(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::Mcu(data) => data
+            .mat
+            .iter()
+            .flatten()
+            .all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::Fused(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::Fused2q(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::MultiFused(data) => data
+            .gates
+            .iter()
+            .all(|(_, m)| m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite())),
+        Gate::Multi2q(data) => data
+            .gates()
+            .iter()
+            .all(|(_, _, m)| m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite())),
+        Gate::Unitary(data) => data
+            .matrix()
+            .iter()
+            .all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::BatchPhase(data) => data
+            .phases
+            .iter()
+            .all(|&(_, p)| p.im == 0.0 && p.re.is_finite()),
+        Gate::DiagonalBatch(data) => data.entries.iter().all(|e| match e {
+            DiagEntry::Phase1q { d0, d1, .. } => {
+                d0.im == 0.0 && d0.re.is_finite() && d1.im == 0.0 && d1.re.is_finite()
+            }
+            DiagEntry::Phase2q { phase, .. } => phase.im == 0.0 && phase.re.is_finite(),
+            DiagEntry::Parity2q { same, diff, .. } => {
+                same.im == 0.0 && same.re.is_finite() && diff.im == 0.0 && diff.re.is_finite()
+            }
+        }),
+        Gate::PauliRot(data) => data.theta.is_finite() && count_y_axes(&data.axes) % 2 == 1,
+        Gate::MultiPauliRot(data) => data
+            .rotations
+            .iter()
+            .all(|&(xm, zm, theta)| theta.is_finite() && (xm & zm).count_ones() % 2 == 1),
     }
 }
 
@@ -989,6 +1052,10 @@ impl Backend for RealStatevectorBackend {
         "real_statevector"
     }
 
+    fn resolved(&self) -> crate::metadata::ResolvedBackend {
+        crate::metadata::ResolvedBackend::RealStatevector
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -1008,6 +1075,61 @@ impl Backend for RealStatevectorBackend {
         }
         let _ = num_qubits;
         FusionProfile::Host
+    }
+
+    fn supports_native_sampling(&self) -> bool {
+        !self.is_gpu_resident()
+    }
+
+    fn sample_basis_states(
+        &mut self,
+        num_shots: usize,
+        seed: u64,
+    ) -> Result<crate::backend::BasisSamples> {
+        let mut samples = crate::backend::BasisSamples::new(num_shots, self.num_qubits);
+        if num_shots == 0 || self.amps.is_empty() {
+            return Ok(samples);
+        }
+        #[cfg(feature = "parallel")]
+        let norm_sq: f64 = if self.num_qubits >= kernel_parallel_qubits() {
+            use rayon::prelude::*;
+            self.amps.par_iter().map(|&a| a * a).sum()
+        } else {
+            self.amps.iter().map(|&a| a * a).sum()
+        };
+        #[cfg(not(feature = "parallel"))]
+        let norm_sq: f64 = self.amps.iter().map(|&a| a * a).sum();
+        if norm_sq <= 0.0 || !norm_sq.is_finite() {
+            return Ok(samples);
+        }
+
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut draws: Vec<(f64, usize)> = (0..num_shots)
+            .map(|shot| (rng.random::<f64>() * norm_sq, shot))
+            .collect();
+        draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut acc = 0.0f64;
+        let mut cursor = 0usize;
+        let mut last_nonzero = 0usize;
+        for (idx, &a) in self.amps.iter().enumerate() {
+            let p = a * a;
+            if p > 0.0 {
+                last_nonzero = idx;
+                acc += p;
+                while cursor < draws.len() && draws[cursor].0 < acc {
+                    samples.set_index(draws[cursor].1, idx);
+                    cursor += 1;
+                }
+                if cursor == draws.len() {
+                    break;
+                }
+            }
+        }
+        while cursor < draws.len() {
+            samples.set_index(draws[cursor].1, last_nonzero);
+            cursor += 1;
+        }
+        Ok(samples)
     }
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
@@ -1292,6 +1414,9 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+        if observables.is_empty() {
+            return Ok(Vec::new());
+        }
         #[cfg(feature = "gpu")]
         if self.gpu_state.is_some() {
             return self.pauli_expectations_gpu(observables);
@@ -1300,43 +1425,118 @@ impl Backend for RealStatevectorBackend {
             .iter()
             .map(|obs| pauli_masks(obs, self.num_qubits))
             .collect::<Result<Vec<_>>>()?;
-        let mut norm_sq = 0.0f64;
-        for &a in &self.amps {
-            norm_sq += a * a;
+
+        let mut diag_indices = Vec::new();
+        let mut diag_zmasks = Vec::new();
+        let mut off_entries = Vec::new();
+        for (idx, &(xmask, zmask, num_y)) in parsed.iter().enumerate() {
+            // Odd number of Y factors yields a purely imaginary skew Hermitian
+            // contribution on a real statevector, so <psi|P|psi> = 0 identically.
+            if num_y % 2 == 1 {
+                continue;
+            }
+            let phase = if (num_y / 2).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            if xmask == 0 {
+                diag_indices.push((idx, phase));
+                diag_zmasks.push(zmask);
+            } else {
+                off_entries.push((idx, xmask, zmask, phase));
+            }
         }
+
+        #[cfg(feature = "parallel")]
+        const CHUNK: usize = 4096;
+        let amps = &self.amps;
+        let n_diag = diag_zmasks.len();
+        let n_off = off_entries.len();
+        let eval_chunk = |base: usize,
+                          slice: &[f64],
+                          norm: &mut f64,
+                          diag_acc: &mut [f64],
+                          off_acc: &mut [f64]| {
+            if n_off == 0 {
+                for (offset, &a) in slice.iter().enumerate() {
+                    let p = a * a;
+                    *norm += p;
+                    let idx = base + offset;
+                    for (acc, &zm) in diag_acc.iter_mut().zip(diag_zmasks.iter()) {
+                        *acc += parity_sign(idx & zm) * p;
+                    }
+                }
+            } else {
+                for (offset, &a) in slice.iter().enumerate() {
+                    let p = a * a;
+                    *norm += p;
+                    let idx = base + offset;
+                    for (acc, &zm) in diag_acc.iter_mut().zip(diag_zmasks.iter()) {
+                        *acc += parity_sign(idx & zm) * p;
+                    }
+                    for (acc, &(_, xmask, zmask, _)) in off_acc.iter_mut().zip(off_entries.iter()) {
+                        let j = idx ^ xmask;
+                        if idx < j {
+                            *acc += parity_sign(idx & zmask) * amps[j] * a;
+                        }
+                    }
+                }
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        let (norm_sq, diag_sums, off_sums) = if self.num_qubits >= kernel_parallel_qubits() {
+            use rayon::prelude::*;
+            amps.par_chunks(CHUNK)
+                .enumerate()
+                .fold(
+                    || (0.0f64, vec![0.0f64; n_diag], vec![0.0f64; n_off]),
+                    |(mut norm, mut diag_acc, mut off_acc), (ci, slice)| {
+                        eval_chunk(ci * CHUNK, slice, &mut norm, &mut diag_acc, &mut off_acc);
+                        (norm, diag_acc, off_acc)
+                    },
+                )
+                .reduce(
+                    || (0.0f64, vec![0.0f64; n_diag], vec![0.0f64; n_off]),
+                    |(na, mut da, mut oa), (nb, db, ob)| {
+                        for (a, b) in da.iter_mut().zip(db) {
+                            *a += b;
+                        }
+                        for (a, b) in oa.iter_mut().zip(ob) {
+                            *a += b;
+                        }
+                        (na + nb, da, oa)
+                    },
+                )
+        } else {
+            let mut norm = 0.0f64;
+            let mut diag_acc = vec![0.0f64; n_diag];
+            let mut off_acc = vec![0.0f64; n_off];
+            eval_chunk(0, amps, &mut norm, &mut diag_acc, &mut off_acc);
+            (norm, diag_acc, off_acc)
+        };
+        #[cfg(not(feature = "parallel"))]
+        let (norm_sq, diag_sums, off_sums) = {
+            let mut norm = 0.0f64;
+            let mut diag_acc = vec![0.0f64; n_diag];
+            let mut off_acc = vec![0.0f64; n_off];
+            eval_chunk(0, amps, &mut norm, &mut diag_acc, &mut off_acc);
+            (norm, diag_acc, off_acc)
+        };
+
         if norm_sq == 0.0 {
             return Ok(vec![0.0; parsed.len()]);
         }
         let inv_norm = 1.0 / norm_sq;
-        Ok(parsed
-            .into_iter()
-            .map(|(xmask, zmask, num_y)| {
-                // Odd number of Y factors yields a purely imaginary skew Hermitian
-                // contribution on a real statevector, so <psi|P|psi> = 0 identically.
-                if num_y % 2 == 1 {
-                    return 0.0;
-                }
-                let phase = if (num_y / 2).is_multiple_of(2) {
-                    1.0
-                } else {
-                    -1.0
-                };
-                let acc: f64 = if xmask == 0 {
-                    self.amps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &a)| parity_sign(i & zmask) * a * a)
-                        .sum()
-                } else {
-                    self.amps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &a)| parity_sign(i & zmask) * self.amps[i ^ xmask] * a)
-                        .sum()
-                };
-                phase * acc * inv_norm
-            })
-            .collect())
+        let mut out = vec![0.0f64; parsed.len()];
+        for (&(idx, phase), sum) in diag_indices.iter().zip(diag_sums) {
+            out[idx] = phase * sum * inv_norm;
+        }
+        for (&(idx, _, _, phase), sum) in off_entries.iter().zip(off_sums) {
+            out[idx] = 2.0 * phase * sum * inv_norm;
+        }
+        Ok(out)
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {

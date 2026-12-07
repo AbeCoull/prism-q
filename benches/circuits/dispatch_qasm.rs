@@ -835,6 +835,147 @@ fn gate_library_source(defs: usize, calls: usize, n: usize) -> String {
     text
 }
 
+fn bench_auto_specialized(c: &mut Criterion) {
+    let mut group = c.benchmark_group("auto_specialized");
+    configure_group(&mut group);
+
+    // 20q 2D (4x5) real HEA at cap + 1 (max_statevector_qubits = 19) -> exact
+    // RealStatevector instead of approximate MPS fallback.
+    let n_real = 20;
+    let mut real_hea = Circuit::new(n_real, 0);
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    for _ in 0..2 {
+        for q in 0..n_real {
+            real_hea.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+        }
+        for r in 0..4 {
+            for c in 0..4 {
+                real_hea.add_gate(Gate::Cx, &[r * 5 + c, r * 5 + c + 1]);
+            }
+        }
+        for r in 0..3 {
+            for c in 0..5 {
+                real_hea.add_gate(Gate::Cx, &[r * 5 + c, (r + 1) * 5 + c]);
+            }
+        }
+    }
+    let real_obs = two_local_z_observables(n_real);
+    let real_limits = prism_q::Limits::new().max_statevector_qubits(n_real - 1);
+    group.bench_with_input(
+        BenchmarkId::new("real_hea_cap_plus_1", n_real),
+        &real_hea,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    prism_q::simulate(black_box(circ))
+                        .limits(real_limits)
+                        .seed(42)
+                        .expectation_values(black_box(&real_obs))
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
+    // 20q hypergraph CCZ state -> HypergraphC3 exact expectations.
+    let n_hg = 20;
+    let mut hg = Circuit::new(n_hg, 0);
+    for q in 0..n_hg {
+        hg.add_gate(Gate::H, &[q]);
+    }
+    let ccz = Gate::mcu(Gate::Z.matrix_2x2(), 2);
+    for i in 0..n_hg - 2 {
+        hg.add_gate(ccz.clone(), &[i, i + 1, i + 2]);
+    }
+    let hg_obs: Vec<Vec<PauliTerm>> = (0..4)
+        .map(|q| vec![PauliTerm::x(q), PauliTerm::z((q + 1) % n_hg)])
+        .collect();
+    group.bench_with_input(BenchmarkId::new("hypergraph_c3", n_hg), &hg, |b, circ| {
+        b.iter(|| {
+            black_box(sim::run_expectation_values(black_box(circ), black_box(&hg_obs), 42).unwrap())
+        });
+    });
+
+    // 20q symmetric K_{5,5,5,5} QAOA (p=2) -> OrbitQuotient (DickeEngine, dim 1296).
+    let n_orb = 20;
+    let mut orb = Circuit::new(n_orb, 0);
+    for q in 0..n_orb {
+        orb.add_gate(Gate::H, &[q]);
+    }
+    for (gamma, beta) in [(0.31, 0.43), (0.27, 0.39)] {
+        for b0 in 0..4 {
+            for b1 in (b0 + 1)..4 {
+                for i in 0..5 {
+                    for j in 0..5 {
+                        orb.add_gate(Gate::Rzz(gamma), &[b0 * 5 + i, b1 * 5 + j]);
+                    }
+                }
+            }
+        }
+        for q in 0..n_orb {
+            orb.add_gate(Gate::Rx(beta), &[q]);
+        }
+    }
+    let orb_obs: Vec<Vec<PauliTerm>> = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(5)],
+        vec![PauliTerm::z(5), PauliTerm::z(10)],
+        vec![PauliTerm::z(10), PauliTerm::z(15)],
+    ];
+    group.bench_with_input(
+        BenchmarkId::new("orbit_twin_k5x4", n_orb),
+        &orb,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::run_expectation_values(black_box(circ), black_box(&orb_obs), 42).unwrap(),
+                )
+            });
+        },
+    );
+
+    // 14q Clifford+T circuit with terminal measurements (< 16q register floor) whose 24 T
+    // gates teleport to all Clifford -> CompiledSampler vs TerminalStatevector.
+    let n_zx = 14;
+    let mut zx = Circuit::new(n_zx, 0);
+    for q in 0..n_zx {
+        zx.add_gate(Gate::H, &[q]);
+    }
+    for k in 0..12 {
+        let a = k % n_zx;
+        let b = (k + 1) % n_zx;
+        let d = (k + 2) % n_zx;
+        zx.add_gate(Gate::T, &[a]);
+        zx.add_gate(Gate::Cx, &[a, b]);
+        zx.add_gate(Gate::H, &[b]);
+        zx.add_gate(Gate::Cx, &[b, d]);
+        zx.add_gate(Gate::Cx, &[b, d]);
+        zx.add_gate(Gate::H, &[b]);
+        zx.add_gate(Gate::Cx, &[a, b]);
+        zx.add_gate(Gate::Tdg, &[a]);
+    }
+    for q in 0..n_zx - 1 {
+        zx.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let zx_measured = with_terminal_measurements(zx);
+    group.bench_with_input(
+        BenchmarkId::new("zx_teleport_shots", n_zx),
+        &zx_measured,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    prism_q::simulate(black_box(circ))
+                        .seed(42)
+                        .sample_counts(1_000)
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_compare_clifford(c);
     bench_compare_single_qubit(c);
@@ -849,6 +990,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_auto_clifford(c);
     bench_auto_scalability(c);
     bench_auto_sparse_support(c);
+    bench_auto_specialized(c);
     bench_decomposition(c);
     bench_qasm_parse(c);
 }

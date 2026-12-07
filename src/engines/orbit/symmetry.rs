@@ -90,11 +90,12 @@ fn gate_1q_matrix_and_tag(g: &Gate, inv_tol: f64) -> Option<(u8, u64, [[Complex6
             Some((7, 0, [[p, m], [m, p]]))
         }
         Gate::Rx(a) => {
+            let qa = try_quantize(a, inv_tol)?;
             let c = (0.5 * a).cos();
             let s = -(0.5 * a).sin();
             Some((
                 3,
-                quantize(a, inv_tol) as u64,
+                qa as u64,
                 [
                     [Complex64::new(c, 0.0), Complex64::new(0.0, s)],
                     [Complex64::new(0.0, s), Complex64::new(c, 0.0)],
@@ -102,11 +103,12 @@ fn gate_1q_matrix_and_tag(g: &Gate, inv_tol: f64) -> Option<(u8, u64, [[Complex6
             ))
         }
         Gate::Ry(a) => {
+            let qa = try_quantize(a, inv_tol)?;
             let c = (0.5 * a).cos();
             let s = (0.5 * a).sin();
             Some((
                 4,
-                quantize(a, inv_tol) as u64,
+                qa as u64,
                 [
                     [Complex64::new(c, 0.0), Complex64::new(-s, 0.0)],
                     [Complex64::new(s, 0.0), Complex64::new(c, 0.0)],
@@ -143,6 +145,19 @@ fn gate_1q_matrix_and_tag(g: &Gate, inv_tol: f64) -> Option<(u8, u64, [[Complex6
 
 type WlNbrSig = Vec<(usize, u8, i64, usize)>;
 type WlColorMap = FxHashMap<(usize, WlNbrSig), usize>;
+type SparseEdge = (usize, usize, (i64, i64));
+type IntraEdge = (usize, (i64, i64));
+
+const MAX_QUANTIZABLE_SCALED: f64 = 1e15;
+
+#[inline]
+fn try_quantize(x: f64, inv_tol: f64) -> Option<i64> {
+    let scaled = x * inv_tol;
+    if !scaled.is_finite() || scaled.abs() > MAX_QUANTIZABLE_SCALED {
+        return None;
+    }
+    Some(scaled.round() as i64)
+}
 
 #[inline]
 fn quantize(x: f64, inv_tol: f64) -> i64 {
@@ -166,7 +181,7 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                 i += 1;
                 continue;
             }
-            Instruction::Gate { gate, .. } => {
+            Instruction::Gate { gate, targets } => {
                 let is_diag = matches!(
                     gate,
                     Gate::Z
@@ -178,8 +193,9 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                         | Gate::P(_)
                         | Gate::Rzz(_)
                         | Gate::Cz
-                ) || gate.controlled_phase().is_some();
+                ) || (targets.len() == 2 && gate.controlled_phase().is_some());
                 if is_diag {
+                    let start_i = i;
                     let mut rz = vec![0.0f64; n];
                     let mut rzz_map: FxHashMap<(usize, usize), f64> = FxHashMap::default();
                     let mut cp_map: FxHashMap<(usize, usize), f64> = FxHashMap::default();
@@ -196,8 +212,22 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                                 Gate::Sdg => rz[targets[0]] -= FRAC_PI_2,
                                 Gate::T => rz[targets[0]] += FRAC_PI_4,
                                 Gate::Tdg => rz[targets[0]] -= FRAC_PI_4,
-                                Gate::Rz(a) | Gate::P(a) => rz[targets[0]] += a,
+                                Gate::Rz(a) | Gate::P(a) => {
+                                    if !a.is_finite() {
+                                        return Err(PrismError::IncompatibleBackend {
+                                            backend: "OrbitQuotient".into(),
+                                            reason: "non-finite rotation angle".into(),
+                                        });
+                                    }
+                                    rz[targets[0]] += a;
+                                }
                                 Gate::Rzz(a) => {
+                                    if !a.is_finite() {
+                                        return Err(PrismError::IncompatibleBackend {
+                                            backend: "OrbitQuotient".into(),
+                                            reason: "non-finite rotation angle".into(),
+                                        });
+                                    }
                                     let key =
                                         (targets[0].min(targets[1]), targets[0].max(targets[1]));
                                     *rzz_map.entry(key).or_insert(0.0) += a;
@@ -211,11 +241,18 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                                     if targets.len() == 2
                                         && let Some(p) = gate.controlled_phase()
                                     {
+                                        let arg = p.arg();
+                                        if !arg.is_finite() {
+                                            return Err(PrismError::IncompatibleBackend {
+                                                backend: "OrbitQuotient".into(),
+                                                reason: "non-finite controlled phase".into(),
+                                            });
+                                        }
                                         let key = (
                                             targets[0].min(targets[1]),
                                             targets[0].max(targets[1]),
                                         );
-                                        *cp_map.entry(key).or_insert(0.0) += p.arg();
+                                        *cp_map.entry(key).or_insert(0.0) += arg;
                                     } else {
                                         break;
                                     }
@@ -246,6 +283,12 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                         }
                         i += 1;
                     }
+                    if i == start_i {
+                        return Err(PrismError::IncompatibleBackend {
+                            backend: "OrbitQuotient".into(),
+                            reason: format!("unsupported instruction at index {i}"),
+                        });
+                    }
                     let mut rzz: Vec<(usize, usize, f64)> = rzz_map
                         .into_iter()
                         .filter(|(_, a)| a.abs() > tol)
@@ -258,6 +301,19 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
                         .map(|((u, v), a)| (u, v, a))
                         .collect();
                     cphase.sort_by_key(|&(u, v, _)| (u, v));
+                    if rz.iter().any(|&a| try_quantize(a, inv_tol).is_none())
+                        || rzz
+                            .iter()
+                            .any(|&(_, _, a)| try_quantize(a, inv_tol).is_none())
+                        || cphase
+                            .iter()
+                            .any(|&(_, _, a)| try_quantize(a, inv_tol).is_none())
+                    {
+                        return Err(PrismError::IncompatibleBackend {
+                            backend: "OrbitQuotient".into(),
+                            reason: "rotation angle exceeds quantization range".into(),
+                        });
+                    }
                     layers.push(LayerOp::Diagonal { rz, rzz, cphase });
                 } else {
                     let id = [
@@ -405,17 +461,53 @@ fn wl1_refine(n: usize, layers: &[LayerOp], inv_tol: f64) -> (Vec<usize>, usize)
     (color, num_classes)
 }
 
+fn external_adj_equal(
+    adj_u: &[(usize, usize, (i64, i64))],
+    adj_v: &[(usize, usize, (i64, i64))],
+    u: usize,
+    v: usize,
+) -> bool {
+    let mut i = 0;
+    let mut j = 0;
+    loop {
+        while i < adj_u.len() && adj_u[i].1 == v {
+            i += 1;
+        }
+        while j < adj_v.len() && adj_v[j].1 == u {
+            j += 1;
+        }
+        match (adj_u.get(i), adj_v.get(j)) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {
+                i += 1;
+                j += 1;
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn collect_edge_profile(
+    adj_u: &[(usize, usize, (i64, i64))],
+    target: usize,
+) -> Vec<(usize, (i64, i64))> {
+    adj_u
+        .iter()
+        .filter(|&&(_, w, _)| w == target)
+        .map(|&(li, _, wt)| (li, wt))
+        .collect()
+}
+
 fn detect_twin_blocks(
     n: usize,
     layers: &[LayerOp],
     wl_colors: &[usize],
     inv_tol: f64,
 ) -> Option<TwinBlockDecomposition> {
-    let mut edge_maps: Vec<FxHashMap<(usize, usize), (i64, i64)>> =
-        Vec::with_capacity(layers.len());
-    for layer in layers {
-        let mut m: FxHashMap<(usize, usize), (i64, i64)> = FxHashMap::default();
+    let mut adj: Vec<Vec<SparseEdge>> = vec![Vec::new(); n];
+    for (li, layer) in layers.iter().enumerate() {
         if let LayerOp::Diagonal { rzz, cphase, .. } = layer {
+            let mut m: FxHashMap<(usize, usize), (i64, i64)> = FxHashMap::default();
             for &(u, v, a) in rzz {
                 let key = (u.min(v), u.max(v));
                 m.entry(key).or_insert((0, 0)).0 += quantize(a, inv_tol);
@@ -424,63 +516,94 @@ fn detect_twin_blocks(
                 let key = (u.min(v), u.max(v));
                 m.entry(key).or_insert((0, 0)).1 += quantize(a, inv_tol);
             }
+            for ((u, v), wt) in m {
+                if wt != (0, 0) {
+                    adj[u].push((li, v, wt));
+                    adj[v].push((li, u, wt));
+                }
+            }
         }
-        edge_maps.push(m);
+    }
+    for list in &mut adj {
+        list.sort_unstable();
     }
 
-    let mut by_color: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
-    for (q, &c) in wl_colors.iter().enumerate() {
-        by_color.entry(c).or_default().push(q);
+    // False twins share identical open neighborhood lists and WL colors.
+    let mut false_map: FxHashMap<(usize, &[SparseEdge]), Vec<usize>> = FxHashMap::default();
+    for q in 0..n {
+        false_map
+            .entry((wl_colors[q], adj[q].as_slice()))
+            .or_default()
+            .push(q);
     }
 
     let mut blocks: Vec<Vec<usize>> = Vec::new();
-    for mut group in by_color.into_values() {
-        group.sort_unstable();
-        let mut classes: Vec<Vec<usize>> = Vec::new();
-        for &u in &group {
-            let mut placed = false;
-            for cls in &mut classes {
-                let rep = cls[0];
-                let mut is_twin = true;
-                for m in &edge_maps {
-                    for w in 0..n {
-                        if w == u || w == rep {
-                            continue;
-                        }
-                        let e1 = m.get(&(u.min(w), u.max(w))).copied().unwrap_or((0, 0));
-                        let e2 = m.get(&(rep.min(w), rep.max(w))).copied().unwrap_or((0, 0));
-                        if e1 != e2 {
-                            is_twin = false;
-                            break;
-                        }
-                    }
-                    if !is_twin {
-                        break;
-                    }
-                    if cls.len() >= 2 {
-                        let ref_intra = m
-                            .get(&(cls[0].min(cls[1]), cls[0].max(cls[1])))
-                            .copied()
-                            .unwrap_or((0, 0));
-                        let cur_intra = m.get(&(u.min(rep), u.max(rep))).copied().unwrap_or((0, 0));
-                        if cur_intra != ref_intra {
-                            is_twin = false;
-                            break;
-                        }
-                    }
-                }
-                if is_twin {
-                    cls.push(u);
-                    placed = true;
-                    break;
-                }
-            }
-            if !placed {
-                classes.push(vec![u]);
-            }
+    let mut singletons: Vec<usize> = Vec::new();
+    for mut cls in false_map.into_values() {
+        cls.sort_unstable();
+        if cls.len() >= 2 {
+            blocks.push(cls);
+        } else {
+            singletons.push(cls[0]);
         }
-        blocks.extend(classes);
     }
+    singletons.sort_unstable();
+
+    // True twins must be directly adjacent in at least one layer, so each singleton only
+    // checks representatives already placed among its own neighbors.
+    let mut is_singleton = vec![false; n];
+    for &u in &singletons {
+        is_singleton[u] = true;
+    }
+    let mut class_of = vec![usize::MAX; n];
+    let mut true_classes: Vec<Vec<usize>> = Vec::new();
+    let mut true_intra: Vec<Option<Vec<IntraEdge>>> = Vec::new();
+    let mut seen_class: Vec<u32> = Vec::new();
+    let mut stamp = 0u32;
+
+    for &u in &singletons {
+        stamp = stamp.wrapping_add(1);
+        if stamp == 0 {
+            seen_class.fill(0);
+            stamp = 1;
+        }
+        let mut placed = false;
+        for &(_, w, _) in &adj[u] {
+            if !is_singleton[w] || wl_colors[w] != wl_colors[u] {
+                continue;
+            }
+            let cid = class_of[w];
+            if cid == usize::MAX || seen_class[cid] == stamp {
+                continue;
+            }
+            seen_class[cid] = stamp;
+            let rep = true_classes[cid][0];
+            if !external_adj_equal(&adj[u], &adj[rep], u, rep) {
+                continue;
+            }
+            let prof = collect_edge_profile(&adj[u], rep);
+            if let Some(ref expected) = true_intra[cid] {
+                if &prof != expected {
+                    continue;
+                }
+            } else {
+                true_intra[cid] = Some(prof);
+            }
+            true_classes[cid].push(u);
+            class_of[u] = cid;
+            placed = true;
+            break;
+        }
+        if !placed {
+            let cid = true_classes.len();
+            true_classes.push(vec![u]);
+            true_intra.push(None);
+            seen_class.push(0);
+            class_of[u] = cid;
+        }
+    }
+
+    blocks.extend(true_classes);
     blocks.sort_by_key(|b| b[0]);
 
     if !blocks.iter().any(|b| b.len() >= 2) {
@@ -766,11 +889,150 @@ fn detect_torus(n: usize, adj: &[Vec<usize>]) -> Option<(usize, usize, Vec<usize
     None
 }
 
+/// Initial filter with no heap allocation: when every qubit already carries a distinct
+/// local signature hash, no non-trivial qubit permutation automorphism can exist.
+fn all_local_hashes_distinct(n: usize, layers: &[LayerOp], inv_tol: f64) -> bool {
+    if n > 64 {
+        return false;
+    }
+    let mut hashes = [0xcbf2_9ce4_8422_2325u64; 64];
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(FNV_PRIME);
+    };
+    for (li, layer) in layers.iter().enumerate() {
+        match layer {
+            LayerOp::Diagonal { rz, .. } => {
+                for (q, &a) in rz.iter().enumerate() {
+                    let qa = quantize(a, inv_tol);
+                    if qa != 0 {
+                        mix(&mut hashes[q], li as u64);
+                        mix(&mut hashes[q], 10);
+                        mix(&mut hashes[q], qa as u64);
+                    }
+                }
+            }
+            LayerOp::SingleQubit { tags, .. } => {
+                for (q, &(t, b)) in tags.iter().enumerate() {
+                    mix(&mut hashes[q], li as u64);
+                    mix(&mut hashes[q], t as u64);
+                    mix(&mut hashes[q], b);
+                }
+            }
+        }
+    }
+    let slice = &mut hashes[..n];
+    slice.sort_unstable();
+    slice.windows(2).all(|w| w[0] != w[1])
+}
+
+fn permutation_cycles(perm: &[usize]) -> (u32, bool) {
+    let n = perm.len();
+    let mut visited = [false; 32];
+    let mut cycles = 0u32;
+    let mut all_even = true;
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        let mut cur = start;
+        let mut len = 0usize;
+        while !visited[cur] {
+            visited[cur] = true;
+            cur = perm[cur];
+            len += 1;
+        }
+        cycles += 1;
+        if len % 2 == 1 {
+            all_even = false;
+        }
+    }
+    (cycles, all_even)
+}
+
+/// Exact orbit count via Burnside's lemma in `O(|G| * n)` without enumerating `2^n` states.
+pub(super) fn burnside_orbit_count(sym: &DetectedSymmetry, n: usize) -> Option<usize> {
+    match sym {
+        DetectedSymmetry::TwinBlocks(decomp) => {
+            let mut total = 1usize;
+            for b in &decomp.blocks {
+                total = total.checked_mul(b.len() + 1)?;
+            }
+            Some(total)
+        }
+        DetectedSymmetry::Ring { z2_flip, .. } => {
+            if n > 31 {
+                return None;
+            }
+            let mut perm = [0usize; 32];
+            let mut fixed_sum = 0u128;
+            let mut group_size = 0u128;
+            let flips: &[bool] = if *z2_flip { &[false, true] } else { &[false] };
+            for &flip in flips {
+                for refl in [false, true] {
+                    for shift in 0..n {
+                        for (i, slot) in perm.iter_mut().enumerate().take(n) {
+                            let r = if refl { n - 1 - i } else { i };
+                            *slot = (r + shift) % n;
+                        }
+                        let (cycles, all_even) = permutation_cycles(&perm[..n]);
+                        if !flip || all_even {
+                            fixed_sum += 1u128 << cycles;
+                        }
+                        group_size += 1;
+                    }
+                }
+            }
+            usize::try_from(fixed_sum / group_size).ok()
+        }
+        DetectedSymmetry::Torus {
+            lx, ly, z2_flip, ..
+        } => {
+            if n > 31 || lx * ly != n {
+                return None;
+            }
+            let mut perm = [0usize; 32];
+            let mut fixed_sum = 0u128;
+            let mut group_size = 0u128;
+            let flips: &[bool] = if *z2_flip { &[false, true] } else { &[false] };
+            for &flip in flips {
+                for rx in [false, true] {
+                    for ry in [false, true] {
+                        for dy in 0..*ly {
+                            for dx in 0..*lx {
+                                for r in 0..*ly {
+                                    for c in 0..*lx {
+                                        let nr = if ry { ly - 1 - r } else { r };
+                                        let nc = if rx { lx - 1 - c } else { c };
+                                        let sr = (nr + dy) % ly;
+                                        let sc = (nc + dx) % lx;
+                                        perm[r * lx + c] = sr * lx + sc;
+                                    }
+                                }
+                                let (cycles, all_even) = permutation_cycles(&perm[..n]);
+                                if !flip || all_even {
+                                    fixed_sum += 1u128 << cycles;
+                                }
+                                group_size += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            usize::try_from(fixed_sum / group_size).ok()
+        }
+    }
+}
+
 pub(super) fn detect_symmetry(n: usize, layers: &[LayerOp], tol: f64) -> Option<DetectedSymmetry> {
     if n < 2 || layers.is_empty() {
         return None;
     }
     let inv_tol = (1.0 / tol).min(1e12);
+    if all_local_hashes_distinct(n, layers, inv_tol) {
+        return None;
+    }
     let (wl_colors, num_classes) = wl1_refine(n, layers, inv_tol);
     if num_classes == n {
         return None;

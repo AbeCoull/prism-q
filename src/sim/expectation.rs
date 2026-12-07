@@ -413,6 +413,24 @@ pub(super) fn execute_marginals(
             metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
                 .with_reason(RouteRule::CliffordRegister),
         }),
+        MarginalRoute::TeleportedClifford(rewritten) => {
+            let exact = SpdTruncation::Threshold {
+                epsilon: 0.0,
+                max_terms: 0,
+            };
+            let spd = unified_pauli::run_spd_with(&rewritten, &exact)?;
+            Ok(MarginalsResult {
+                marginals: expectations_to_marginals(&spd.expectations),
+                metadata: spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport),
+            })
+        }
+        MarginalRoute::TeleportedRegister(plan) => Ok(MarginalsResult {
+            marginals: expectations_to_marginals(&plan.values()),
+            metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
+                .with_reason(RouteRule::ZxPhaseTeleport),
+        }),
+        MarginalRoute::HypergraphC3(hg) => specialized::execute_hypergraph_marginals(&hg),
+        MarginalRoute::OrbitQuotient => specialized::execute_orbit_marginals(circuit),
         MarginalRoute::Tensor(planned, rule) => {
             let values = planned.contract(limits)?;
             Ok(MarginalsResult {
@@ -544,6 +562,28 @@ pub(super) fn execute_expectations(
             plan.values(),
             RunMetadata::exact(ResolvedBackend::StabilizerRank),
         )),
+        ExpectationRoute::TeleportedClifford(rewritten) => {
+            let exact = SpdTruncation::Threshold {
+                epsilon: 0.0,
+                max_terms: 0,
+            };
+            let mut values = Vec::with_capacity(observables.len());
+            for obs in observables {
+                let r = unified_pauli::run_spd_observable_with(&rewritten, obs, &exact)?;
+                values.push(r.mean);
+            }
+            Ok(analytic_expectations(values, spd_metadata(&exact)))
+        }
+        ExpectationRoute::TeleportedRegister(plan) => Ok(analytic_expectations(
+            plan.values(),
+            RunMetadata::exact(ResolvedBackend::StabilizerRank),
+        )),
+        ExpectationRoute::HypergraphC3(hg) => {
+            specialized::execute_hypergraph_expectations(&hg, observables)
+        }
+        ExpectationRoute::OrbitQuotient => {
+            specialized::execute_orbit_expectations(circuit, observables)
+        }
         ExpectationRoute::Tensor(planned, _) => contract_tensor(planned, limits),
         ExpectationRoute::Statevector => {
             expectation_values_statevector(kind, circuit, observables, seed, limits)
@@ -649,6 +689,19 @@ pub(super) fn execute_observable(
             truncation,
         )?;
         let metadata = spd_metadata(truncation).with_reason(expectation_rule(&route, kind));
+        return Ok(analytic_observable(result.mean, metadata));
+    }
+    if let ExpectationRoute::TeleportedClifford(rewritten) = &route {
+        let exact = SpdTruncation::Threshold {
+            epsilon: 0.0,
+            max_terms: 0,
+        };
+        let result = unified_pauli::run_spd_weighted_observable_with(
+            rewritten,
+            &weighted_terms(observable),
+            &exact,
+        )?;
+        let metadata = spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport);
         return Ok(analytic_observable(result.mean, metadata));
     }
     let result = execute_expectations(route, kind, circuit, observables, seed, limits)?;

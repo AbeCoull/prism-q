@@ -292,6 +292,9 @@ fn check_probability_width(
     };
     match plan.backend {
         ResolvedBackend::Statevector => statevector_probability_len("statevector", n, limits),
+        ResolvedBackend::RealStatevector => {
+            statevector_probability_len("real_statevector", n, limits)
+        }
         ResolvedBackend::DensityMatrix => statevector_probability_len("density_matrix", n, limits),
         ResolvedBackend::StabilizerRank => {
             statevector_probability_len("stabilizer_rank", n, limits)
@@ -691,6 +694,35 @@ fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>
                     p.engine = Some(Engine::NoisyCompiledSampler);
                     Ok(p)
                 }
+                ShotRoute::TeleportedCompiled(_) => {
+                    let mut p = Plan::new(
+                        ResolvedBackend::CompiledStabilizer,
+                        RouteRule::ZxPhaseTeleport,
+                    );
+                    p.engine = Some(Engine::CompiledSampler);
+                    Ok(p)
+                }
+                ShotRoute::TeleportedRegister(rewritten) => {
+                    let mut p =
+                        Plan::new(ResolvedBackend::StabilizerRank, RouteRule::ZxPhaseTeleport);
+                    if let Err(err) = stabilizer_rank::validate_shots_circuit(&rewritten) {
+                        p.would_fail = Some(err);
+                    } else {
+                        p.units_per_shot = stabilizer_rank::register_units_per_shot(&rewritten);
+                        if p.units_per_shot.is_none()
+                            && stabilizer_rank::would_use_fastnorm(&rewritten, req.limits)
+                        {
+                            p.exactness = PlannedExactness::Approximate {
+                                bound_reported: false,
+                            };
+                        }
+                    }
+                    Ok(p)
+                }
+                ShotRoute::OrbitQuotient(_) => Ok(Plan::new(
+                    ResolvedBackend::OrbitQuotient,
+                    RouteRule::OrbitSymmetry,
+                )),
                 ShotRoute::StabilizerRank => {
                     let mut p =
                         Plan::new(ResolvedBackend::StabilizerRank, RouteRule::CliffordRegister);
@@ -1247,6 +1279,11 @@ fn backend_plan(
         BackendPlan::Statevector { .. } if !backend.is_gpu() => {
             Some((limits.statevector_qubits, LimitKnob::StatevectorQubits))
         }
+        BackendPlan::RealStatevector => {
+            let mut cap = limits.statevector_qubits;
+            cap.value = cap.value.saturating_add(1);
+            Some((cap, LimitKnob::StatevectorQubits))
+        }
         BackendPlan::DensityMatrix { .. } if !backend.is_gpu() => {
             Some((limits.density_matrix_qubits, LimitKnob::DensityMatrixQubits))
         }
@@ -1350,7 +1387,14 @@ fn inspect_expectation(
                 unified_pauli::validate_pauli_circuit(circuit, "DeterministicPauli", true).err();
             p
         }
-        ExpectationRoute::Register(_) => Plan::new(ResolvedBackend::StabilizerRank, rule),
+        ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
+            Plan::new(ResolvedBackend::StabilizerRank, rule)
+        }
+        ExpectationRoute::TeleportedClifford(_) => {
+            Plan::new(ResolvedBackend::DeterministicPauli, rule)
+        }
+        ExpectationRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
+        ExpectationRoute::OrbitQuotient => Plan::new(ResolvedBackend::OrbitQuotient, rule),
         ExpectationRoute::Tensor(planned, _) => {
             let mut plan = Plan::new(ResolvedBackend::TensorNetwork, rule);
             plan.would_fail = planned.failure().cloned();
@@ -1390,6 +1434,22 @@ fn inspect_marginal(
         MarginalRoute::Register(_) => Ok(Plan::new(
             ResolvedBackend::StabilizerRank,
             RouteRule::CliffordRegister,
+        )),
+        MarginalRoute::TeleportedClifford(_) => Ok(Plan::new(
+            ResolvedBackend::DeterministicPauli,
+            RouteRule::ZxPhaseTeleport,
+        )),
+        MarginalRoute::TeleportedRegister(_) => Ok(Plan::new(
+            ResolvedBackend::StabilizerRank,
+            RouteRule::ZxPhaseTeleport,
+        )),
+        MarginalRoute::HypergraphC3(_) => Ok(Plan::new(
+            ResolvedBackend::CubicPhase,
+            RouteRule::CubicPhaseHypergraph,
+        )),
+        MarginalRoute::OrbitQuotient => Ok(Plan::new(
+            ResolvedBackend::OrbitQuotient,
+            RouteRule::OrbitSymmetry,
         )),
         MarginalRoute::Spd { budget } => {
             let mut p = Plan::new(ResolvedBackend::DeterministicPauli, RouteRule::SpdExact);

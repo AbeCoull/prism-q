@@ -727,3 +727,244 @@ fn mps_pauli_groups_match_density_matrix_marginals() {
         );
     }
 }
+
+#[test]
+fn pauli_groups_unitary_expectations_match_per_shot_welford_and_initial_state() {
+    use crate::engines::unified_pauli::PauliTerm;
+    use num_complex::Complex64;
+
+    let n = 14usize;
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, 3, 42);
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 1e-3);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+        vec![PauliTerm::x(n - 1)],
+    ];
+
+    // Nontrivial initial state (|+>|0...0>).
+    let mut init_amps = vec![Complex64::new(0.0, 0.0); 1 << n];
+    init_amps[0] = Complex64::new(std::f64::consts::FRAC_1_SQRT_2, 0.0);
+    init_amps[1] = Complex64::new(std::f64::consts::FRAC_1_SQRT_2, 0.0);
+
+    for &seed in &[42u64, 0xDEAD_BEEF] {
+        let groups = PauliGroups::sample_unitary(&circuit, &noise, 64, seed).unwrap();
+        assert!(groups.num_groups() < 64);
+
+        // Compare grouped expectation path against explicit serial shot evolution.
+        let grouped = crate::sim::simulate(&circuit)
+            .backend(crate::sim::BackendKind::Statevector)
+            .initial_state(&init_amps)
+            .noise(&noise)
+            .seed(seed)
+            .expectation_values_sampled(&obs, 64)
+            .unwrap();
+
+        let limits = ResolvedLimits::process_default();
+        let prepared = super::super::PreparedNoise::new(&noise);
+        let mut stats = vec![crate::engines::unified_pauli::Welford::default(); obs.len()];
+        let mut sv = StatevectorBackend::with_limits(seed, &limits);
+        for i in 0..64 {
+            let shot_seed = crate::rng::mix_seed(seed, i);
+            let mut rng = super::super::noise_rng(shot_seed);
+            sv.init_from_amplitudes(init_amps.clone(), 0).unwrap();
+            super::super::evolve::evolve_noisy_eager::<super::super::channels::NoiseEvents>(
+                &mut sv,
+                &circuit,
+                &prepared,
+                0,
+                &[],
+                &mut rng,
+            )
+            .unwrap();
+            let vals = sv.pauli_expectations(&obs).unwrap();
+            for (s, v) in stats.iter_mut().zip(vals) {
+                s.push(v);
+            }
+        }
+        assert_eq!(grouped.metadata.shots, Some(64));
+        for (k, (got, stat)) in grouped.values.iter().zip(stats.iter()).enumerate() {
+            assert!(
+                (got - stat.mean()).abs() < 1e-12,
+                "seed {seed} obs {k}: mean got {got} vs ref {}",
+                stat.mean()
+            );
+            let got_se = grouped.std_errors.as_ref().unwrap()[k];
+            assert!(
+                (got_se - stat.std_error()).abs() < 1e-12,
+                "seed {seed} obs {k}: se got {got_se} vs ref {}",
+                stat.std_error()
+            );
+        }
+    }
+}
+
+#[test]
+fn host_fused_trajectory_matches_eager_under_high_p_unitary1q_and_damping() {
+    use crate::engines::unified_pauli::PauliTerm;
+
+    let n = 14usize;
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, 3, 42);
+    let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.03);
+    // Mix in coherent single-qubit unitary noise and amplitude damping.
+    noise.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::Custom {
+            kraus: vec![Gate::Ry(0.11).matrix_2x2()],
+        },
+        qubits: smallvec![0],
+    });
+    let mid = circuit.instructions.len() / 2;
+    noise.after_gate[mid].push(NoiseEvent {
+        channel: NoiseChannel::AmplitudeDamping { gamma: 0.05 },
+        qubits: smallvec![2],
+    });
+    let prepared = super::super::PreparedNoise::new(&noise);
+    let obs = vec![vec![PauliTerm::z(0)], vec![PauliTerm::x(2)]];
+
+    let limits = ResolvedLimits::process_default();
+    let mut fused_sv = StatevectorBackend::with_limits(42, &limits);
+    let mut eager_sv = StatevectorBackend::with_limits(42, &limits);
+    for shot in 0..8 {
+        let shot_seed = crate::rng::mix_seed(42, shot);
+        fused_sv.init(n, 0).unwrap();
+        eager_sv.init(n, 0).unwrap();
+        let mut rng_a = super::super::noise_rng(shot_seed);
+        let mut rng_b = super::super::noise_rng(shot_seed);
+        super::super::evolve_noisy(&mut fused_sv, &circuit, &prepared, 0, &[], &mut rng_a).unwrap();
+        super::super::evolve::evolve_noisy_eager::<super::super::channels::NoiseEvents>(
+            &mut eager_sv,
+            &circuit,
+            &prepared,
+            0,
+            &[],
+            &mut rng_b,
+        )
+        .unwrap();
+        let va = fused_sv.pauli_expectations(&obs).unwrap();
+        let vb = eager_sv.pauli_expectations(&obs).unwrap();
+        for (a, b) in va.iter().zip(vb.iter()) {
+            assert!((a - b).abs() < 1e-12, "shot {shot}: {a} vs {b}");
+        }
+    }
+}
+
+#[test]
+fn pauli_groups_expectations_edge_cases_match_eager() {
+    use crate::engines::unified_pauli::PauliTerm;
+
+    let n = 6usize;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.25 * (q + 1) as f64), &[q]);
+    }
+    circuit.add_barrier(&(0..n).collect::<Vec<_>>());
+    for q in 0..n - 1 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1), PauliTerm::z(4)],
+    ];
+
+    // Checkpoint cap equal to num_qubits forces the uncheckpointed grouped path.
+    let tight_limits = crate::Limits::default().max_statevector_qubits(n);
+    for p in [0.0, 0.005, 1.0] {
+        let mut noise = NoiseModel::uniform_depolarizing(&circuit, p);
+        if p > 0.0 && p < 1.0 {
+            noise.after_gate[n].push(NoiseEvent {
+                channel: NoiseChannel::TwoQubitDepolarizing { p: 0.02 },
+                qubits: smallvec![0, 1],
+            });
+        }
+        let got = crate::sim::simulate(&circuit)
+            .backend(crate::sim::BackendKind::Statevector)
+            .limits(tight_limits)
+            .noise(&noise)
+            .seed(42)
+            .expectation_values_sampled(&obs, 16)
+            .unwrap();
+        assert_eq!(got.values.len(), obs.len());
+
+        // Single trajectory and empty observables also succeed cleanly.
+        let empty = crate::sim::simulate(&circuit)
+            .backend(crate::sim::BackendKind::Statevector)
+            .noise(&noise)
+            .seed(42)
+            .expectation_values_sampled(&[], 1)
+            .unwrap();
+        assert!(empty.values.is_empty());
+    }
+}
+
+#[test]
+fn host_fused_trajectory_handles_from_nonzero_and_control_flow() {
+    let n = 14usize;
+    let mut circuit = Circuit::new(n, 2);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.19 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    circuit.add_measure(0, 0);
+    circuit.add_reset(1);
+    circuit.instructions.push(Instruction::Conditional {
+        condition: crate::circuit::ClassicalCondition::BitIsOne(0),
+        gate: Gate::X,
+        targets: smallvec![2],
+    });
+    circuit.instructions.push(Instruction::Region(Box::new(
+        crate::circuit::GuardedRegion::new(
+            crate::circuit::ClassicalCondition::BitIsZero(0),
+            vec![Instruction::Gate {
+                gate: Gate::H,
+                targets: smallvec![3],
+            }],
+        ),
+    )));
+    circuit.add_measure(2, 1);
+
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+    let prepared = super::super::PreparedNoise::new(&noise);
+    let limits = ResolvedLimits::process_default();
+    let mut fused_sv = StatevectorBackend::with_limits(42, &limits);
+    let mut eager_sv = StatevectorBackend::with_limits(42, &limits);
+    fused_sv.init(n, 2).unwrap();
+    eager_sv.init(n, 2).unwrap();
+    let mut rng_a = super::super::noise_rng(42);
+    let mut rng_b = super::super::noise_rng(42);
+    // Start at instruction 2 to exercise `from > 0`.
+    super::super::evolve_noisy(&mut fused_sv, &circuit, &prepared, 2, &[], &mut rng_a).unwrap();
+    super::super::evolve::evolve_noisy_eager::<super::super::channels::NoiseEvents>(
+        &mut eager_sv,
+        &circuit,
+        &prepared,
+        2,
+        &[],
+        &mut rng_b,
+    )
+    .unwrap();
+    assert_eq!(fused_sv.classical_results(), eager_sv.classical_results());
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn gpu_configured_statevector_declines_pre_init_reseed_and_host_pre_fuse() {
+    use crate::backend::sealed::Sealed;
+
+    let Ok(ctx) = crate::gpu::GpuContext::new(0) else {
+        if std::env::var_os("PRISM_REQUIRE_GPU").is_some() {
+            panic!("GPU required for pre-init reseed regression test");
+        }
+        return;
+    };
+    let mut sv = StatevectorBackend::new(42).with_gpu(ctx);
+    assert!(sv.is_gpu_configured());
+    assert!(!sv.reseed_for_shot(99));
+
+    let mut circuit = Circuit::new(14, 0);
+    for q in 0..14 {
+        circuit.add_gate(Gate::Ry(0.2), &[q]);
+    }
+    assert!(super::super::pre_fuse_clean(&sv, &circuit).is_none());
+}

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use num_complex::Complex64;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 #[cfg(feature = "parallel")]
@@ -60,6 +61,8 @@ pub(crate) struct PauliGroups {
     lasts: Vec<usize>,
     /// Shot indices ordered by group, ascending within each group.
     pub(super) members: Vec<usize>,
+    /// Group index for each shot `0..num_shots`, in original shot order.
+    shot_group: Vec<usize>,
     /// The model the patterns were drawn from.
     prepared: PreparedNoise,
     /// Group `g` owns `members[offsets[g]..offsets[g + 1]]`.
@@ -146,6 +149,26 @@ impl PauliGroups {
         Self::group(prefix, noise, num_shots, seed)
     }
 
+    /// Group error patterns for a unitary circuit without measurements or resets under
+    /// Pauli channels (used by sampled expectation trajectories).
+    pub(super) fn sample_unitary(
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        num_shots: usize,
+        seed: u64,
+    ) -> Option<Self> {
+        if !noise.has_only_pauli_channels()
+            || circuit.instructions.is_empty()
+            || !circuit
+                .instructions
+                .iter()
+                .all(|inst| matches!(inst, Instruction::Gate { .. } | Instruction::Barrier { .. }))
+        {
+            return None;
+        }
+        Self::group(circuit.instructions.len(), noise, num_shots, seed)
+    }
+
     fn group(prefix: usize, noise: &NoiseModel, num_shots: usize, seed: u64) -> Option<Self> {
         let prepared = PreparedNoise::new(noise);
         let mut index: HashMap<Vec<Insertion>, usize> = HashMap::new();
@@ -210,6 +233,7 @@ impl PauliGroups {
             starts,
             lasts,
             members,
+            shot_group,
             offsets,
             prepared,
         })
@@ -430,6 +454,7 @@ pub(super) fn run_statevector_chunk(
                     }
                     entry.remove();
                 }
+                spans.retain(|&(s, _), _| s >= start);
                 let fused = tails
                     .entry(tail)
                     .or_insert_with(|| fused_noiseless(&backend, circuit, tail..groups.prefix));
@@ -1166,4 +1191,190 @@ pub(super) fn collect_groups(
         }
     }
     Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
+}
+
+fn init_statevector_for_expectation(
+    backend: &mut StatevectorBackend,
+    circuit: &Circuit,
+    initial_state: Option<&[Complex64]>,
+) -> Result<()> {
+    match initial_state {
+        Some(amps) => backend.init_from_amplitudes(amps.to_vec(), circuit.num_classical_bits),
+        None => backend.init(circuit.num_qubits, circuit.num_classical_bits),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_statevector_expectation_chunk(
+    groups: &PauliGroups,
+    chunk: &[usize],
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    initial_state: Option<&[Complex64]>,
+    observables: &[Vec<crate::engines::unified_pauli::PauliTerm>],
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<Vec<(usize, Vec<f64>)>> {
+    let checkpointed = circuit.num_qubits < limits.statevector_qubits.value;
+    let mut checkpoint = StatevectorBackend::with_limits(seed, limits);
+    let mut checkpoint_ready = false;
+    let fused_tails =
+        checkpointed && circuit.num_qubits >= crate::circuit::fusion::MIN_QUBITS_FOR_FUSION;
+    let mut tails: BTreeMap<usize, Circuit> = BTreeMap::new();
+    let mut spans: HashMap<(usize, usize), Circuit> = HashMap::new();
+    let mut backend = StatevectorBackend::with_limits(seed, limits);
+    let mut at = 0usize;
+    let mut ordinal = 0usize;
+    let mut out = Vec::with_capacity(chunk.len());
+
+    for &group in chunk {
+        if groups.patterns[group].is_empty() {
+            init_statevector_for_expectation(&mut backend, circuit, initial_state)?;
+            let fused = fused_noiseless(&backend, circuit, 0..groups.prefix);
+            backend.apply_instructions(&fused.instructions)?;
+        } else if !checkpointed {
+            init_statevector_for_expectation(&mut backend, circuit, initial_state)?;
+            evolve_pattern(
+                &mut backend,
+                groups,
+                group,
+                circuit,
+                noise,
+                0,
+                groups.prefix,
+                0,
+            )?;
+        } else {
+            if !checkpoint_ready {
+                init_statevector_for_expectation(&mut checkpoint, circuit, initial_state)?;
+                checkpoint_ready = true;
+            }
+            let start = groups.starts[group];
+            for (instruction, events) in circuit.instructions[at..start]
+                .iter()
+                .zip(&noise.after_gate[at..start])
+            {
+                checkpoint.apply(instruction)?;
+                ordinal += events.len();
+            }
+            at = start;
+            backend.copy_state_from(&checkpoint);
+            if fused_tails {
+                let tail = groups.lasts[group] + 1;
+                evolve_pattern_fused(
+                    &mut backend,
+                    groups,
+                    group,
+                    circuit,
+                    noise,
+                    start,
+                    tail,
+                    ordinal,
+                    &mut spans,
+                )?;
+                while let Some(entry) = tails.first_entry() {
+                    if *entry.key() > start {
+                        break;
+                    }
+                    entry.remove();
+                }
+                spans.retain(|&(s, _), _| s >= start);
+                let fused = tails
+                    .entry(tail)
+                    .or_insert_with(|| fused_noiseless(&backend, circuit, tail..groups.prefix));
+                backend.apply_instructions(&fused.instructions)?;
+            } else {
+                evolve_pattern(
+                    &mut backend,
+                    groups,
+                    group,
+                    circuit,
+                    noise,
+                    start,
+                    groups.prefix,
+                    ordinal,
+                )?;
+            }
+        }
+        let values = if observables.is_empty() {
+            Vec::new()
+        } else {
+            backend.pauli_expectations(observables)?
+        };
+        out.push((group, values));
+    }
+    Ok(out)
+}
+
+/// Evaluate Pauli expectations across `groups` on the host statevector. Each distinct
+/// error pattern runs once, and Welford statistics accumulate in exact shot order.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_pauli_groups_expectations(
+    groups: &PauliGroups,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    initial_state: Option<&[Complex64]>,
+    observables: &[Vec<crate::engines::unified_pauli::PauliTerm>],
+    trajectories: usize,
+    seed: u64,
+    route: crate::metadata::ResolvedBackend,
+    limits: &ResolvedLimits,
+) -> Result<crate::metadata::ExpectationResult> {
+    let mut order: Vec<usize> = (0..groups.num_groups()).collect();
+    order.sort_by_key(|&group| groups.starts[group]);
+
+    let run = |chunk: &[usize]| {
+        run_statevector_expectation_chunk(
+            groups,
+            chunk,
+            circuit,
+            noise,
+            initial_state,
+            observables,
+            seed,
+            limits,
+        )
+    };
+
+    #[cfg(feature = "parallel")]
+    let group_runs: Vec<(usize, Vec<f64>)> =
+        if groups.num_groups() > 1 && trajectories_split(route, circuit.num_qubits) {
+            type GroupBatch = Vec<(usize, Vec<f64>)>;
+            let chunks = work_chunks(groups, &order, rayon::current_num_threads());
+            let runs: Result<Vec<GroupBatch>> = chunks
+                .into_par_iter()
+                .map(|chunk| crate::backend::with_serial_kernels(|| run(chunk)))
+                .collect();
+            runs?.into_iter().flatten().collect()
+        } else {
+            crate::backend::hybrid::on_narrow_pool(
+                crate::backend::hybrid::route_wants_narrow_pool(route, circuit.num_qubits),
+                || run(&order),
+            )?
+        };
+    #[cfg(not(feature = "parallel"))]
+    let group_runs: Vec<(usize, Vec<f64>)> = run(&order)?;
+
+    let mut group_values: Vec<Vec<f64>> = vec![Vec::new(); groups.num_groups()];
+    for (group, vals) in group_runs {
+        group_values[group] = vals;
+    }
+
+    let mut stats = vec![crate::engines::unified_pauli::Welford::default(); observables.len()];
+    for &group in &groups.shot_group {
+        for (stat, &val) in stats.iter_mut().zip(&group_values[group]) {
+            stat.push(val);
+        }
+    }
+
+    let values: Vec<f64> = stats.iter().map(|s| s.mean()).collect();
+    let std_errors: Vec<f64> = stats.iter().map(|s| s.std_error()).collect();
+    let metadata = crate::metadata::RunMetadata::approximate(route)
+        .with_shots(trajectories)
+        .with_reason(crate::metadata::RouteRule::PerShot);
+    Ok(crate::metadata::ExpectationResult {
+        values,
+        std_errors: Some(std_errors),
+        metadata,
+    })
 }

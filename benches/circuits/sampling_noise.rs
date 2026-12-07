@@ -704,10 +704,128 @@ fn bench_noise_with_memory(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_noisy_trajectory_and_spectral_dm(c: &mut Criterion) {
+    let mut traj_group = c.benchmark_group("noisy_trajectory");
+    configure_group(&mut traj_group);
+
+    for &(n, shots) in &[(12usize, 256usize), (16, 256), (18, 256), (20, 64)] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 5, SEED);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 1e-3);
+        let obs = vec![
+            vec![prism_q::PauliTerm::z(0)],
+            vec![prism_q::PauliTerm::z(0), prism_q::PauliTerm::z(1)],
+            vec![prism_q::PauliTerm::x(0)],
+        ];
+        traj_group.bench_function(BenchmarkId::new("hea_expectation", n), |b| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(&circuit)
+                        .backend(BackendKind::Statevector)
+                        .noise(&noise)
+                        .seed(SEED)
+                        .expectation_values_sampled(&obs, shots)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    for &n in &[16usize, 18] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 5, SEED);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 2e-2);
+        let obs = vec![
+            vec![prism_q::PauliTerm::z(0)],
+            vec![prism_q::PauliTerm::z(0), prism_q::PauliTerm::z(1)],
+        ];
+        traj_group.bench_function(BenchmarkId::new("hea_expectation_highp", n), |b| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(&circuit)
+                        .backend(BackendKind::Statevector)
+                        .noise(&noise)
+                        .seed(SEED)
+                        .expectation_values_sampled(&obs, 128)
+                        .unwrap(),
+                )
+            });
+        });
+
+        let meas_circuit =
+            with_terminal_measurements(circuits::hardware_efficient_ansatz(n, 3, SEED));
+        let damp = prism_q::NoiseModel::with_amplitude_damping(&meas_circuit, 1e-3);
+        traj_group.bench_function(BenchmarkId::new("hea_damping_shots", n), |b| {
+            b.iter(|| {
+                black_box(
+                    run_shots_with_noise(BackendKind::Statevector, &meas_circuit, &damp, 128, SEED)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    traj_group.finish();
+
+    let mut sdm_group = c.benchmark_group("spectral_dm");
+    configure_group(&mut sdm_group);
+    let opts = prism_q::SpectralDmOptions {
+        max_rank: 16,
+        eigen_cutoff: 1e-12,
+        fuse_unitary_runs: true,
+    };
+
+    for &n in &[12usize, 14] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 3, SEED);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 5e-3);
+        sdm_group.bench_function(BenchmarkId::new("hea_d3", n), |b| {
+            b.iter(|| {
+                let mut state = prism_q::SpectralDmState::new(n, opts).unwrap();
+                state.evolve(&circuit, Some(&noise)).unwrap();
+                black_box(state.trace())
+            });
+        });
+    }
+
+    {
+        let n = 16usize;
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 5e-3);
+        sdm_group.bench_function(BenchmarkId::new("hea_d2_r16", n), |b| {
+            b.iter(|| {
+                let mut state = prism_q::SpectralDmState::new(n, opts).unwrap();
+                state.evolve(&circuit, Some(&noise)).unwrap();
+                black_box(state.trace())
+            });
+        });
+    }
+
+    for &n in &[10usize, 12] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 5e-3);
+        let params = prism_q::Parameters::all_rotations(&circuit);
+        let ham = prism_q::PauliObservable::from_terms([
+            (1.0, vec![prism_q::PauliTerm::z(0)]),
+            (
+                0.5,
+                vec![prism_q::PauliTerm::z(0), prism_q::PauliTerm::z(1)],
+            ),
+        ])
+        .unwrap();
+        sdm_group.bench_function(BenchmarkId::new("gradient", n), |b| {
+            b.iter(|| {
+                black_box(
+                    prism_q::run_spectral_dm_gradient(&circuit, Some(&noise), &ham, &params, opts)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    sdm_group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_compiled_sampler(c);
     bench_noisy_sampling(c);
     bench_compiled_sampler_scale(c);
     bench_compiled_sampler_filtered(c);
     bench_noise_with_memory(c);
+    bench_noisy_trajectory_and_spectral_dm(c);
 }

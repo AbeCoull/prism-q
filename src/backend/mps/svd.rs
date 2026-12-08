@@ -72,7 +72,18 @@ pub fn svd(a: &[Complex64], m: usize, n: usize) -> SvdResult {
 pub(crate) fn svd_with_workspace(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize) {
     #[cfg(feature = "parallel")]
     if m * n >= 256 {
-        svd_faer_into(ws, a, m, n);
+        svd_faer_into_par(ws, a, m, n, faer::get_global_parallelism());
+        return;
+    }
+    svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, true);
+}
+
+/// Thin SVD into `ws.result` on the calling thread (`Par::Seq`), safe to invoke inside an
+/// outer Rayon loop without nested parallelism.
+pub(super) fn svd_with_workspace_seq(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize) {
+    #[cfg(feature = "parallel")]
+    if m * n >= 256 {
+        svd_faer_into_par(ws, a, m, n, faer::Par::Seq);
         return;
     }
     svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, true);
@@ -92,7 +103,7 @@ pub(crate) fn svd_singular_values_with_workspace<'a>(
     n: usize,
 ) -> &'a [f64] {
     #[cfg(feature = "parallel")]
-    if m * n >= 256 && faer_svd_core(ws, a, m, n, false, false) {
+    if m * n >= 256 && faer_svd_core(ws, a, m, n, false, false, faer::get_global_parallelism()) {
         return &ws.result.s;
     }
     svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, false);
@@ -206,7 +217,17 @@ impl ThinQr {
     pub(crate) fn factorize(&mut self, a: &[Complex64], rows: usize, cols: usize) {
         #[cfg(feature = "parallel")]
         if rows * cols >= QR_FAER_MIN_ELEMS {
-            self.factorize_faer(a, rows, cols);
+            self.factorize_faer_par(a, rows, cols, faer::get_global_parallelism());
+            return;
+        }
+        self.factorize_gram_schmidt(a, rows, cols)
+    }
+
+    /// Factorize via thin QR on the calling thread (`Par::Seq`).
+    pub(super) fn factorize_seq(&mut self, a: &[Complex64], rows: usize, cols: usize) {
+        #[cfg(feature = "parallel")]
+        if rows * cols >= 4096 {
+            self.factorize_faer_par(a, rows, cols, faer::Par::Seq);
             return;
         }
         self.factorize_gram_schmidt(a, rows, cols)
@@ -215,7 +236,7 @@ impl ThinQr {
     /// Blocked Householder QR through faer, for the shapes where Gram-Schmidt's
     /// column-at-a-time projections lose to a blocked reflector sweep.
     #[cfg(feature = "parallel")]
-    fn factorize_faer(&mut self, a: &[Complex64], rows: usize, cols: usize) {
+    fn factorize_faer_par(&mut self, a: &[Complex64], rows: usize, cols: usize, par: faer::Par) {
         use faer::dyn_stack::StackReq;
         use faer::linalg::householder::{
             apply_block_householder_sequence_on_the_left_in_place_scratch,
@@ -228,7 +249,6 @@ impl ThinQr {
 
         let k = rows.min(cols);
         let block_size = recommended_block_size::<Complex64>(rows, cols);
-        let par = faer::get_global_parallelism();
 
         let qr_work = scratch_slice(&mut self.qr_work, rows * cols);
         qr_work.copy_from_slice(&a[..rows * cols]);
@@ -745,16 +765,16 @@ pub(super) fn fill_vt_site_data(
 #[doc(hidden)]
 pub fn svd_faer(a: &[Complex64], m: usize, n: usize) -> SvdResult {
     let mut ws = SvdWorkspace::default();
-    svd_faer_into(&mut ws, a, m, n);
+    svd_faer_into_par(&mut ws, a, m, n, faer::get_global_parallelism());
     ws.result
 }
 
 #[cfg(feature = "parallel")]
-fn svd_faer_into(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize) {
-    if faer_svd_core(ws, a, m, n, true, true) {
+fn svd_faer_into_par(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize, par: faer::Par) {
+    if faer_svd_core(ws, a, m, n, true, true, par) {
         return;
     }
-    if faer_svd_core(ws, a, m, n, false, true) {
+    if faer_svd_core(ws, a, m, n, false, true, par) {
         return;
     }
     svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, true);
@@ -768,13 +788,13 @@ fn faer_svd_core(
     n: usize,
     divide_and_conquer: bool,
     compute_vectors: bool,
+    par: faer::Par,
 ) -> bool {
     use faer::diag::DiagMut;
     use faer::linalg::svd::{self as faer_svd, ComputeSvdVectors, SvdParams};
     use faer::{Auto, MatMut, MatRef};
 
     let k = m.min(n);
-    let par = faer::get_global_parallelism();
     let mut params = <SvdParams as Auto<Complex64>>::auto();
     if !divide_and_conquer {
         params.recursion_threshold = usize::MAX;

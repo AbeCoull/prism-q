@@ -495,3 +495,41 @@ fn repetition_memory(
     }
     circuit
 }
+
+/// 1D XXZ brickwork from a Néel state conserving total `Sz` (`U(1)` symmetry):
+/// `X` on odd qubits followed by `layers` alternating even and odd two-qubit unitaries
+/// preserving Hamming weight and random `Rz` fields.
+pub fn u1_xxz_brickwork_circuit(n_qubits: usize, layers: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    for q in (1..n_qubits).step_by(2) {
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    let dt = 0.35;
+    let zero = Complex64::new(0.0, 0.0);
+    for layer in 0..layers {
+        let start = layer % 2;
+        for q in (start..n_qubits.saturating_sub(1)).step_by(2) {
+            let jxy = 0.7 + 0.6 * rng.random::<f64>();
+            let jz = 0.4 + 0.8 * rng.random::<f64>();
+            let e_zz = Complex64::from_polar(1.0, -dt * jz);
+            let e_opp = Complex64::from_polar(1.0, dt * jz);
+            let c = (2.0 * dt * jxy).cos();
+            let s = (2.0 * dt * jxy).sin();
+            let diag_mid = e_opp * Complex64::new(c, 0.0);
+            let off_mid = e_opp * Complex64::new(0.0, -s);
+            let mat = [
+                [e_zz, zero, zero, zero],
+                [zero, diag_mid, off_mid, zero],
+                [zero, off_mid, diag_mid, zero],
+                [zero, zero, zero, e_zz],
+            ];
+            circuit.add_gate(Gate::Fused2q(Box::new(mat)), &[q, q + 1]);
+        }
+        for q in 0..n_qubits {
+            let hz = (rng.random::<f64>() - 0.5) * dt;
+            circuit.add_gate(Gate::Rz(hz), &[q]);
+        }
+    }
+    circuit
+}

@@ -74,6 +74,7 @@ mod mitm_contract;
 mod nsite;
 mod sample;
 mod svd;
+mod u1;
 
 pub(crate) use env::MpsPauliAxis;
 use env::mps_pauli_factors;
@@ -229,6 +230,9 @@ pub struct MpsBackend {
     qr: ThinQr,
     scratch_absorb: Vec<Complex64>,
     svd: SvdWorkspace,
+    /// True only immediately after [`Backend::init`] before any state mutation,
+    /// guarding entry into the `U(1)` block-sparse prefix accelerator.
+    fresh_zero: bool,
     #[cfg(feature = "gpu")]
     gpu: Option<Arc<GpuContext>>,
 }
@@ -263,6 +267,7 @@ impl Clone for MpsBackend {
             qr: ThinQr::default(),
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
+            fresh_zero: self.fresh_zero,
             #[cfg(feature = "gpu")]
             gpu: self.gpu.clone(),
         }
@@ -301,6 +306,7 @@ impl MpsBackend {
             qr: ThinQr::default(),
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
+            fresh_zero: false,
             #[cfg(feature = "gpu")]
             gpu: None,
         }
@@ -601,6 +607,7 @@ impl MpsBackend {
         cos_half: f64,
         neg_i_sin_half: Complex64,
     ) -> Result<(usize, usize)> {
+        self.fresh_zero = false;
         debug_assert!(site_paulis.len() >= 2);
         let first = site_paulis[0].0;
         let last = site_paulis[site_paulis.len() - 1].0;
@@ -739,6 +746,7 @@ impl MpsBackend {
     }
 
     fn swap_layout_labels(&mut self, left_site: usize) {
+        self.fresh_zero = false;
         let left_logical = self.site_to_logical[left_site];
         let right_logical = self.site_to_logical[left_site + 1];
         self.site_to_logical.swap(left_site, left_site + 1);
@@ -838,10 +846,12 @@ impl Backend for MpsBackend {
             .collect();
         self.logical_to_site = (0..num_qubits).collect();
         self.site_to_logical = (0..num_qubits).collect();
+        self.fresh_zero = true;
         Ok(())
     }
 
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
+        self.fresh_zero = false;
         match instruction {
             Instruction::Gate { gate, targets } => {
                 let list = matches!(gate, Gate::Multi2q(_) | Gate::BatchRzz(_));
@@ -879,17 +889,30 @@ impl Backend for MpsBackend {
     }
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
+        if instructions.is_empty() {
+            return Ok(());
+        }
+        let mut remaining = instructions;
+        if let Some(consumed) = self.try_apply_u1_prefix(instructions)? {
+            remaining = &instructions[consumed..];
+            if remaining.is_empty() {
+                return Ok(());
+            }
+        }
+        self.fresh_zero = false;
         #[cfg(feature = "parallel")]
-        return crate::backend::hybrid::on_narrow_pool(true, || self.apply_by_center(instructions));
+        return crate::backend::hybrid::on_narrow_pool(true, || self.apply_by_center(remaining));
         #[cfg(not(feature = "parallel"))]
-        self.apply_by_center(instructions)
+        self.apply_by_center(remaining)
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
+        self.fresh_zero = false;
         self.apply_reset(self.site_for_logical(qubit))
     }
 
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
+        self.fresh_zero = false;
         let site = self.site_for_logical(qubit);
         self.invalidate_center_unless(site);
         self.apply_single_qubit_gate(site, matrix);

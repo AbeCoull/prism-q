@@ -1,12 +1,13 @@
 use super::common::fixtures::{
     dense_entanglement_circuit, mps_measured_brickwork_circuit, product_observables,
+    u1_xxz_brickwork_circuit,
 };
 use super::common::{
-    SEED, bench_run, bench_run_sweep, configure_group, ising_hamiltonian, mid_measure_circuit,
-    run_shots_with, run_shots_with_noise, with_terminal_measurements,
+    SEED, bench_run, bench_run_sweep, configure_group, configure_group_at, ising_hamiltonian,
+    mid_measure_circuit, run_shots_with, run_shots_with_noise, with_terminal_measurements,
 };
 use super::{SAMPLING_QUBITS, SAMPLING_SHOTS};
-use criterion::{BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, SamplingMode};
 use prism_q::backend::Backend;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
@@ -514,12 +515,37 @@ fn bench_mitm_mps_spd(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_mps_u1_xxz(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/u1_xxz");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    for &(n, layers, cap) in &[
+        (32usize, 12usize, 128usize),
+        (32, 14, 256),
+        (64, 12, 128),
+        (64, 12, 256),
+    ] {
+        let circuit = u1_xxz_brickwork_circuit(n, layers, SEED);
+        group.bench_with_input(
+            BenchmarkId::new(format!("b{cap}"), n),
+            &circuit,
+            |b, circ| {
+                b.iter(|| run_mps_apply_only(circ, cap));
+            },
+        );
+    }
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_mps_scaling(c);
     bench_mps_noisy_trajectory(c);
     bench_mps_linear_chain(c);
     bench_mps_hotspots(c);
     bench_mps_brickwork(c);
+    bench_mps_u1_xxz(c);
     bench_mps_matched(c);
     bench_mps_sampling(c);
     bench_mps_entropy(c);

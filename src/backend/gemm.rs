@@ -157,6 +157,138 @@ pub(crate) fn gemm_nh(
     }
 }
 
+/// Sequential faer threshold (`m * k * n`) for `Par::Seq` products inside an outer
+/// Rayon loop, where thread dispatch overhead is absent.
+#[cfg(feature = "parallel")]
+const MIN_FAER_SEQ_GEMM_WORK: usize = 1 << 12;
+
+/// `out = x · y` on the calling thread (`Par::Seq`) over row-major `x` (`m` by `k`),
+/// `y` (`k` by `n`), and `out` (`m` by `n`).
+pub(crate) fn gemm_nn_seq(
+    out: &mut [Complex64],
+    x: &[Complex64],
+    y: &[Complex64],
+    m: usize,
+    k: usize,
+    n: usize,
+) {
+    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, k * n, m * n));
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        out.fill(ZERO);
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if m * k * n >= MIN_FAER_SEQ_GEMM_WORK {
+        use faer::linalg::matmul::matmul;
+        use faer::{Accum, MatMut, MatRef, Par};
+        matmul(
+            MatMut::from_column_major_slice_mut(out, n, m),
+            Accum::Replace,
+            MatRef::from_column_major_slice(y, n, k),
+            MatRef::from_column_major_slice(x, k, m),
+            ONE,
+            Par::Seq,
+        );
+        return;
+    }
+    out.fill(ZERO);
+    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
+        for (&xv, y_row) in x_row.iter().zip(y.chunks_exact(n)) {
+            for (o, &yv) in out_row.iter_mut().zip(y_row) {
+                *o += xv * yv;
+            }
+        }
+    }
+}
+
+/// `out = x · yᴴ` on the calling thread (`Par::Seq`) over row-major `x` (`m` by `k`),
+/// `y` (`n` by `k`), and `out` (`m` by `n`).
+pub(crate) fn gemm_nh_seq(
+    out: &mut [Complex64],
+    x: &[Complex64],
+    y: &[Complex64],
+    m: usize,
+    k: usize,
+    n: usize,
+) {
+    debug_assert_eq!((x.len(), y.len(), out.len()), (m * k, n * k, m * n));
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        out.fill(ZERO);
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if m * k * n >= MIN_FAER_SEQ_GEMM_WORK {
+        use faer::linalg::matmul::matmul;
+        use faer::{Accum, MatMut, MatRef, Par};
+        matmul(
+            MatMut::from_column_major_slice_mut(out, n, m),
+            Accum::Replace,
+            MatRef::from_column_major_slice(y, k, n).adjoint(),
+            MatRef::from_column_major_slice(x, k, m),
+            ONE,
+            Par::Seq,
+        );
+        return;
+    }
+    for (out_row, x_row) in out.chunks_exact_mut(n).zip(x.chunks_exact(k)) {
+        for (o, y_row) in out_row.iter_mut().zip(y.chunks_exact(k)) {
+            *o = x_row
+                .iter()
+                .zip(y_row)
+                .fold(ZERO, |acc, (&xv, &yv)| acc + xv * yv.conj());
+        }
+    }
+}
+
+/// `out = uᴴ · y` on the calling thread (`Par::Seq`) for column-major `u` (`k` by `m`),
+/// row-major `y` (`k` by `n`), and row-major `out` (`m` by `n`).
+pub(crate) fn gemm_col_adj_row_seq(
+    out: &mut [Complex64],
+    u_col: &[Complex64],
+    y_row: &[Complex64],
+    k: usize,
+    m: usize,
+    n: usize,
+) {
+    debug_assert_eq!((u_col.len(), y_row.len(), out.len()), (k * m, k * n, m * n));
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
+        out.fill(ZERO);
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if k * m * n >= MIN_FAER_SEQ_GEMM_WORK {
+        use faer::linalg::matmul::matmul;
+        use faer::{Accum, MatMut, MatRef, Par};
+        matmul(
+            MatMut::from_column_major_slice_mut(out, n, m),
+            Accum::Replace,
+            MatRef::from_column_major_slice(y_row, n, k),
+            MatRef::from_column_major_slice(u_col, k, m).conjugate(),
+            ONE,
+            Par::Seq,
+        );
+        return;
+    }
+    out.fill(ZERO);
+    for (out_row, u_slice) in out.chunks_exact_mut(n).zip(u_col.chunks_exact(k)) {
+        for (&u_val, y_slice) in u_slice.iter().zip(y_row.chunks_exact(n)) {
+            let uc = u_val.conj();
+            for (o, &yv) in out_row.iter_mut().zip(y_slice) {
+                *o += uc * yv;
+            }
+        }
+    }
+}
+
 #[cfg(feature = "parallel")]
 const MIN_FAER_REAL_GEMM_WORK: usize = 1 << 17;
 
@@ -336,6 +468,45 @@ mod tests {
                         (out_nt[i * n + j] - ref_val).abs() < 1e-12,
                         "gemm_nt_f64 ({m},{k},{n})[{i},{j}]"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_seq_variants_match_reference_across_threshold() {
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        for &(m, k, n) in &[(5, 7, 6), (20, 24, 18), (32, 32, 32)] {
+            let x = random_vec(&mut rng, m * k);
+            let y = random_vec(&mut rng, k * n);
+            let mut out = vec![ZERO; m * n];
+            gemm_nn_seq(&mut out, &x, &y, m, k, n);
+            for i in 0..m {
+                for j in 0..n {
+                    let ref_val: Complex64 = (0..k).map(|p| x[i * k + p] * y[p * n + j]).sum();
+                    assert!((out[i * n + j] - ref_val).norm() < 1e-12);
+                }
+            }
+
+            let y_nh = random_vec(&mut rng, n * k);
+            let mut out_nh = vec![ZERO; m * n];
+            gemm_nh_seq(&mut out_nh, &x, &y_nh, m, k, n);
+            for i in 0..m {
+                for j in 0..n {
+                    let ref_val: Complex64 =
+                        (0..k).map(|p| x[i * k + p] * y_nh[j * k + p].conj()).sum();
+                    assert!((out_nh[i * n + j] - ref_val).norm() < 1e-12);
+                }
+            }
+
+            let u_col = random_vec(&mut rng, k * m);
+            let mut out_ca = vec![ZERO; m * n];
+            gemm_col_adj_row_seq(&mut out_ca, &u_col, &y, k, m, n);
+            for i in 0..m {
+                for j in 0..n {
+                    let ref_val: Complex64 =
+                        (0..k).map(|p| u_col[i * k + p].conj() * y[p * n + j]).sum();
+                    assert!((out_ca[i * n + j] - ref_val).norm() < 1e-12);
                 }
             }
         }

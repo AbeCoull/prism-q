@@ -698,6 +698,181 @@ fn bench_braket_state_vector(c: &mut Criterion) {
     group.finish();
 }
 
+fn real_so4_mat_bench(a: f64, b: f64, c: f64) -> [[Complex64; 4]; 4] {
+    let rot = |i: usize, j: usize, th: f64| {
+        let mut m = [[0.0f64; 4]; 4];
+        for (k, row) in m.iter_mut().enumerate() {
+            row[k] = 1.0;
+        }
+        let cs = th.cos();
+        let sn = th.sin();
+        m[i][i] = cs;
+        m[i][j] = -sn;
+        m[j][i] = sn;
+        m[j][j] = cs;
+        m
+    };
+    let mul = |x: [[f64; 4]; 4], y: [[f64; 4]; 4]| {
+        let mut o = [[0.0f64; 4]; 4];
+        for r in 0..4 {
+            for col in 0..4 {
+                for k in 0..4 {
+                    o[r][col] += x[r][k] * y[k][col];
+                }
+            }
+        }
+        o
+    };
+    let m = mul(mul(rot(0, 1, a), rot(1, 2, b)), rot(2, 3, c));
+    m.map(|row| row.map(|v| Complex64::new(v, 0.0)))
+}
+
+fn real_sv_circuit(name: &str, n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    match name {
+        "hea_real" => {
+            for layer in 0..5 {
+                for q in 0..n {
+                    c.add_gate(Gate::Ry(0.17 * (q + 1) as f64 + 0.31 * layer as f64), &[q]);
+                }
+                for q in (layer % 2..n - 1).step_by(2) {
+                    c.add_gate(Gate::Cx, &[q, q + 1]);
+                }
+                for q in 0..n / 2 {
+                    c.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+                }
+            }
+        }
+        "so4_brickwork" => {
+            for q in 0..n {
+                c.add_gate(Gate::H, &[q]);
+            }
+            for layer in 0..6 {
+                for q in (layer % 2..n - 1).step_by(2) {
+                    let m = real_so4_mat_bench(
+                        0.13 * (q + 1) as f64,
+                        -0.21 * (layer + 1) as f64,
+                        0.09 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, q + 1]);
+                }
+                for q in 0..n / 2 {
+                    let m = real_so4_mat_bench(
+                        0.11 * (q + 1) as f64,
+                        0.17 * (layer + 1) as f64,
+                        -0.07 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, (q + 5 + layer) % n]);
+                }
+            }
+        }
+        "grover" => {
+            for q in 0..n {
+                c.add_gate(Gate::H, &[q]);
+            }
+            let z_mat = [
+                [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+                [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+            ];
+            let mcz = Gate::Mcu(Box::new(prism_q::McuData::new(z_mat, (n - 1) as u8)));
+            let targets: Vec<usize> = (0..n).collect();
+            for _ in 0..3 {
+                c.add_gate(mcz.clone(), &targets);
+                for q in 0..n {
+                    c.add_gate(Gate::H, &[q]);
+                    c.add_gate(Gate::X, &[q]);
+                }
+                c.add_gate(mcz.clone(), &targets);
+                for q in 0..n {
+                    c.add_gate(Gate::X, &[q]);
+                    c.add_gate(Gate::H, &[q]);
+                }
+            }
+        }
+        "mixed_1q_2q_diag" => {
+            for layer in 0..6 {
+                for q in 0..n {
+                    c.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.23 * layer as f64), &[q]);
+                }
+                for q in (layer % 2..n - 1).step_by(2) {
+                    c.add_gate(Gate::Cz, &[q, q + 1]);
+                }
+                for q in ((layer + 1) % 2..n - 1).step_by(2) {
+                    c.add_gate(Gate::Cx, &[q, q + 1]);
+                }
+                for q in 0..n / 4 {
+                    let m = real_so4_mat_bench(
+                        0.15 * (q + 1) as f64,
+                        -0.11 * (layer + 1) as f64,
+                        0.08 * (q + layer + 1) as f64,
+                    );
+                    c.add_gate(Gate::Fused2q(Box::new(m)), &[q, (q + 4 + layer) % n]);
+                }
+            }
+        }
+        _ => unreachable!("unknown real_sv benchmark circuit {name}"),
+    }
+    c
+}
+
+fn bench_real_statevector(c: &mut Criterion) {
+    use prism_q::backend::real_statevector::RealStatevectorBackend;
+    use prism_q::circuit::fusion::fuse_circuit_for_profile;
+
+    let families = ["hea_real", "so4_brickwork", "grover", "mixed_1q_2q_diag"];
+    for family in families {
+        let mut group = c.benchmark_group(format!("real_sv/{family}"));
+        configure_group(&mut group);
+        for &n in &[16usize, 20, 22, 24] {
+            let circuit = real_sv_circuit(family, n);
+            let mut backend = RealStatevectorBackend::new(42);
+            backend.init(n, 0).unwrap();
+            let fused = fuse_circuit_for_profile(
+                &circuit,
+                backend.supports_fused_gates(),
+                backend.fusion_state_qubits(n),
+                backend.fusion_profile(n),
+            )
+            .into_owned();
+            group.bench_function(BenchmarkId::from_parameter(n), |b| {
+                b.iter(|| {
+                    backend.init(n, 0).unwrap();
+                    backend
+                        .apply_instructions(black_box(&fused.instructions))
+                        .unwrap();
+                    black_box(backend.real_state_vector()[0]);
+                });
+            });
+        }
+        group.finish();
+
+        let mut ref_group = c.benchmark_group(format!("real_sv_complex_ref/{family}"));
+        configure_group(&mut ref_group);
+        for &n in &[20usize, 22, 24] {
+            let circuit = real_sv_circuit(family, n);
+            let mut backend = StatevectorBackend::new(42);
+            backend.init(n, 0).unwrap();
+            let fused = fuse_circuit_for_profile(
+                &circuit,
+                backend.supports_fused_gates(),
+                backend.fusion_state_qubits(n),
+                backend.fusion_profile(n),
+            )
+            .into_owned();
+            ref_group.bench_function(BenchmarkId::from_parameter(n), |b| {
+                b.iter(|| {
+                    backend.init(n, 0).unwrap();
+                    backend
+                        .apply_instructions(black_box(&fused.instructions))
+                        .unwrap();
+                    black_box(backend.state_vector()[0]);
+                });
+            });
+        }
+        ref_group.finish();
+    }
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_statevector_random(c);
     bench_statevector_qft(c);
@@ -723,5 +898,6 @@ pub(super) fn register(c: &mut Criterion) {
     bench_statevector_scalability(c);
     bench_statevector_marginals(c);
     bench_statevector_rdm(c);
+    bench_real_statevector(c);
     bench_braket_state_vector(c);
 }

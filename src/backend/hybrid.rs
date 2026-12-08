@@ -30,7 +30,7 @@ pub(crate) fn route_wants_narrow_pool(
     use crate::metadata::ResolvedBackend;
     match route {
         ResolvedBackend::Mps | ResolvedBackend::Mpo | ResolvedBackend::Camps => true,
-        ResolvedBackend::Statevector => {
+        ResolvedBackend::Statevector | ResolvedBackend::RealStatevector => {
             (super::PARALLEL_THRESHOLD_QUBITS..=MAX_NARROW_STATEVECTOR_QUBITS).contains(&width)
         }
         ResolvedBackend::DensityMatrix => (super::PARALLEL_THRESHOLD_QUBITS

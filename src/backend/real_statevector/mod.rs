@@ -34,6 +34,7 @@
 #[cfg(feature = "gpu")]
 mod gpu;
 mod kernels;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -483,6 +484,7 @@ pub struct RealStatevectorBackend {
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     limits: ResolvedLimits,
+    schedule: crate::backend::statevector::schedule::Schedule,
     #[cfg(feature = "gpu")]
     gpu_context: Option<Arc<GpuContext>>,
     #[cfg(feature = "gpu")]
@@ -506,6 +508,7 @@ impl RealStatevectorBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             limits: *limits,
+            schedule: crate::backend::statevector::schedule::Schedule::default(),
             #[cfg(feature = "gpu")]
             gpu_context: None,
             #[cfg(feature = "gpu")]
@@ -607,20 +610,7 @@ impl RealStatevectorBackend {
 
     #[inline]
     fn apply_1q_mat(&mut self, target: usize, rm: &[[f64; 2]; 2]) {
-        assert!(
-            target < self.num_qubits,
-            "real_statevector 1q gate target {target} out of bounds for {} qubits",
-            self.num_qubits
-        );
-        #[cfg(feature = "parallel")]
-        let use_low = target <= 1 && self.num_qubits < kernel_parallel_qubits();
-        #[cfg(not(feature = "parallel"))]
-        let use_low = target <= 1;
-        if use_low {
-            kernels::apply_1q_low_avx2(&mut self.amps, target, rm);
-        } else {
-            kernels::apply_1q_real(&mut self.amps, self.num_qubits, target, rm);
-        }
+        kernels::apply_1q_real(&mut self.amps, self.num_qubits, target, rm);
     }
 
     fn apply_1q_checked(
@@ -653,29 +643,7 @@ impl RealStatevectorBackend {
             "real_statevector mcu target {target} out of bounds for {} qubits",
             self.num_qubits
         );
-        let mut ctrl_mask = 0usize;
-        for &c in controls {
-            assert!(
-                c < self.num_qubits && c != target && (ctrl_mask & (1usize << c)) == 0,
-                "real_statevector mcu control {c} invalid for target {target} and {} qubits",
-                self.num_qubits
-            );
-            ctrl_mask |= 1usize << c;
-        }
-        let t_bit = 1usize << target;
-        let len = self.amps.len();
-        let m00 = m[0][0];
-        let m01 = m[0][1];
-        let m10 = m[1][0];
-        let m11 = m[1][1];
-        for i in 0..len {
-            if (i & ctrl_mask) == ctrl_mask && (i & t_bit) == 0 {
-                let a = self.amps[i];
-                let b = self.amps[i | t_bit];
-                self.amps[i] = m00 * a + m01 * b;
-                self.amps[i | t_bit] = m10 * a + m11 * b;
-            }
-        }
+        kernels::apply_mcu_real_fast(&mut self.amps, self.num_qubits, controls, target, m);
     }
 
     fn apply_dense_unitary_real(&mut self, targets: &[usize], mat: &[f64]) {
@@ -860,9 +828,7 @@ impl RealStatevectorBackend {
                     let rm = mat2_to_real(m).ok_or_else(|| self.reject_complex("multi_fused"))?;
                     real_gates.push((q, rm));
                 }
-                for (q, rm) in real_gates {
-                    self.apply_1q_mat(q, &rm);
-                }
+                kernels::apply_multi_1q_real(&mut self.amps, self.num_qubits, &real_gates);
                 Ok(())
             }
             Gate::Multi2q(data) => {
@@ -1155,6 +1121,7 @@ impl Backend for RealStatevectorBackend {
         check_state_allocation(self.name(), num_qubits, cap, LimitKnob::StatevectorQubits)?;
 
         let name = self.name();
+        self.num_qubits = 0;
         kernels::init_zero_state(&mut self.amps, num_qubits, name)?;
         self.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
@@ -1283,10 +1250,18 @@ impl Backend for RealStatevectorBackend {
         if self.gpu_state.is_some() {
             return self.apply_instructions_gpu(instructions);
         }
-        for instruction in instructions {
-            self.apply(instruction)?;
+        #[cfg(feature = "parallel")]
+        {
+            let narrow = crate::backend::hybrid::route_wants_narrow_pool(
+                crate::metadata::ResolvedBackend::RealStatevector,
+                self.num_qubits,
+            );
+            crate::backend::hybrid::on_narrow_pool(narrow, || self.apply_stream_cpu(instructions))
         }
-        Ok(())
+        #[cfg(not(feature = "parallel"))]
+        {
+            self.apply_stream_cpu(instructions)
+        }
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {

@@ -36,11 +36,13 @@ pub(super) fn one_gates(
     gates
 }
 
+pub(crate) const OPAQUE_KIND: u8 = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Shape {
-    touched: u64,
-    moved: u64,
-    kind: u8,
+pub(crate) struct Shape {
+    pub(crate) touched: u64,
+    pub(crate) moved: u64,
+    pub(crate) kind: u8,
 }
 
 impl Action {
@@ -210,15 +212,21 @@ pub(super) fn actions(instructions: &[Instruction], density_width: Option<usize>
 }
 
 #[derive(Default)]
-pub(super) struct Schedule {
+pub(crate) struct Schedule {
     width: usize,
+    low_bits: usize,
+    budget: usize,
     shapes: Vec<Shape>,
-    pub(super) stages: Vec<Vec<usize>>,
+    pub(crate) stages: Vec<Vec<usize>>,
 }
 
 impl Schedule {
     pub(super) fn update(&mut self, actions: &[Action], n: usize) {
+        let low_bits = multi_2q_low_bits();
+        let budget = multi_2q_high_budget_for(n);
         if self.width == n
+            && self.low_bits == low_bits
+            && self.budget == budget
             && self.shapes.len() == actions.len()
             && self
                 .shapes
@@ -228,13 +236,51 @@ impl Schedule {
         {
             return;
         }
+        let shapes: Vec<Shape> = actions.iter().map(Action::shape).collect();
+        self.update_with(&shapes, n, low_bits, budget);
+    }
+
+    /// True when the cached schedule already matches `shapes` and the tile geometry.
+    pub(crate) fn matches_iter(
+        &self,
+        shapes: impl ExactSizeIterator<Item = Shape>,
+        n: usize,
+        low_bits: usize,
+        budget: usize,
+    ) -> bool {
+        self.width == n
+            && self.low_bits == low_bits
+            && self.budget == budget
+            && self.shapes.len() == shapes.len()
+            && self.shapes.iter().copied().eq(shapes)
+    }
+
+    /// Recompute greedy tile stages when `shapes` or tile geometry changed since the
+    /// previous call. Pure bitmask scheduler shared by complex and real statevectors.
+    pub(crate) fn update_with(
+        &mut self,
+        shapes: &[Shape],
+        n: usize,
+        low_bits: usize,
+        budget: usize,
+    ) {
+        if self.width == n
+            && self.low_bits == low_bits
+            && self.budget == budget
+            && self.shapes == shapes
+        {
+            return;
+        }
         self.width = n;
-        self.shapes = actions.iter().map(Action::shape).collect();
+        self.low_bits = low_bits;
+        self.budget = budget;
+        self.shapes.clear();
+        self.shapes.extend_from_slice(shapes);
         self.stages.clear();
         let mut start = 0;
         for i in 0..=self.shapes.len() {
-            if i == self.shapes.len() || self.shapes[i].kind == 4 {
-                self.segment(start, i, n);
+            if i == self.shapes.len() || self.shapes[i].kind == OPAQUE_KIND {
+                self.segment(start, i, n, low_bits, budget);
                 if i < self.shapes.len() {
                     self.stages.push(vec![i]);
                 }
@@ -265,10 +311,10 @@ impl Schedule {
         }
     }
 
-    fn segment(&mut self, start: usize, end: usize, n: usize) {
-        let mask = (if n == 64 { u64::MAX } else { (1u64 << n) - 1 })
-            & !((1u64 << multi_2q_low_bits().min(n)) - 1);
-        let budget = multi_2q_high_budget_for(n) as u32;
+    fn segment(&mut self, start: usize, end: usize, n: usize, low_bits: usize, budget: usize) {
+        let mask =
+            (if n == 64 { u64::MAX } else { (1u64 << n) - 1 }) & !((1u64 << low_bits.min(n)) - 1);
+        let budget = budget as u32;
         let mut remaining: Vec<_> = (start..end).collect();
         let mut taken = Vec::new();
         while !remaining.is_empty() {

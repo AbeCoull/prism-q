@@ -586,3 +586,315 @@ fn real_statevector_single_pass_mixed_diag_and_offdiag_expectations() {
         assert!((g - e).abs() < 1e-13, "got={g}, expected={e}");
     }
 }
+
+fn non_symmetric_real_so4() -> [[Complex64; 4]; 4] {
+    // Asymmetric orthogonal 4x4 matrix so swapping q0 <-> q1 changes the action.
+    let a = 0.37f64;
+    let b = -0.61f64;
+    let c = 0.29f64;
+    let d = 0.53f64;
+    let rot = |i: usize, j: usize, th: f64| {
+        let mut m = [[0.0f64; 4]; 4];
+        for (k, row) in m.iter_mut().enumerate() {
+            row[k] = 1.0;
+        }
+        let cs = th.cos();
+        let sn = th.sin();
+        m[i][i] = cs;
+        m[i][j] = -sn;
+        m[j][i] = sn;
+        m[j][j] = cs;
+        m
+    };
+    let mul = |x: [[f64; 4]; 4], y: [[f64; 4]; 4]| {
+        let mut o = [[0.0f64; 4]; 4];
+        for r in 0..4 {
+            for col in 0..4 {
+                for k in 0..4 {
+                    o[r][col] += x[r][k] * y[k][col];
+                }
+            }
+        }
+        o
+    };
+    let m = mul(
+        mul(rot(0, 1, a), rot(1, 2, b)),
+        mul(rot(2, 3, c), rot(0, 3, d)),
+    );
+    m.map(|row| row.map(|v| Complex64::new(v, 0.0)))
+}
+
+#[test]
+fn real_2q_kernels_match_statevector_across_all_layouts_and_orientations() {
+    let mat = non_symmetric_real_so4();
+    let rm = mat4_to_real(&mat).unwrap();
+    for n in [2usize, 3, 4, 5, 15, 16] {
+        let pairs: Vec<(usize, usize)> = if n <= 5 {
+            (0..n)
+                .flat_map(|q0| (0..n).filter(move |&q1| q1 != q0).map(move |q1| (q0, q1)))
+                .collect()
+        } else {
+            vec![
+                (0, 1),
+                (1, 0),
+                (0, 2),
+                (2, 0),
+                (1, 2),
+                (2, 1),
+                (0, 3),
+                (3, 0),
+                (1, 4),
+                (4, 1),
+                (2, 5),
+                (5, 2),
+                (0, n - 1),
+                (n - 1, 0),
+                (n - 2, n - 1),
+                (n - 1, n - 2),
+            ]
+        };
+        let mut c = Circuit::new(n, 0);
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.17 * (q + 1) as f64), &[q]);
+        }
+        for &(q0, q1) in &pairs {
+            c.add_gate(Gate::Fused2q(Box::new(mat)), &[q0, q1]);
+        }
+        let mut rsv = RealStatevectorBackend::new(42);
+        rsv.init(n, 0).unwrap();
+        rsv.apply_instructions(&c.instructions).unwrap();
+
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(n, 0).unwrap();
+        for inst in &c.instructions {
+            sv.apply(inst).unwrap();
+        }
+        let expected = sv.state_vector();
+        for (i, (&r, e)) in rsv.real_state_vector().iter().zip(expected).enumerate() {
+            assert!(
+                (r - e.re).abs() < 1e-12 && e.im.abs() < 1e-12,
+                "n={n} idx={i}: real={r} sv={e}"
+            );
+        }
+
+        // Also test direct tile kernel on exact buffer across every pair.
+        let mut direct_rsv = rsv.real_state_vector().to_vec();
+        let mut sv2 = StatevectorBackend::new(42);
+        sv2.init_from_amplitudes(expected.to_vec(), 0).unwrap();
+        for &(q0, q1) in &pairs {
+            kernels::apply_2q_real_in_tile(&mut direct_rsv, q0, q1, &rm);
+            sv2.apply(&Instruction::Gate {
+                gate: Gate::Fused2q(Box::new(mat)),
+                targets: smallvec::smallvec![q0, q1],
+            })
+            .unwrap();
+        }
+        for (i, (&r, e)) in direct_rsv.iter().zip(sv2.state_vector()).enumerate() {
+            assert!(
+                (r - e.re).abs() < 1e-12,
+                "direct tile n={n} idx={i}: {r} vs {}",
+                e.re
+            );
+        }
+    }
+}
+
+#[test]
+fn real_1q_top_gates_multi_fused_and_fast_mcu_match_statevector_at_16q() {
+    let n = 16;
+    let mut c = Circuit::new(n, 0);
+    let mf_gates: Vec<(usize, [[Complex64; 2]; 2])> = (0..n)
+        .map(|q| (q, Gate::Ry(0.19 * (q + 1) as f64).matrix_2x2()))
+        .collect();
+    let targets: smallvec::SmallVec<[usize; 4]> = (0..n).collect();
+    c.instructions.push(Instruction::Gate {
+        gate: Gate::MultiFused(Box::new(crate::gates::MultiFusedData::new(mf_gates))),
+        targets: targets.clone(),
+    });
+    // High qubit X, Z, CX, CZ, SWAP (hi >= n - 3) plus low qubit 1q parallel AVX2.
+    c.add_gate(Gate::X, &[n - 1]);
+    c.add_gate(Gate::Z, &[n - 2]);
+    c.add_gate(Gate::Ry(0.41), &[0]);
+    c.add_gate(Gate::Ry(-0.33), &[1]);
+    c.add_gate(Gate::Cx, &[n - 1, 2]);
+    c.add_gate(Gate::Cx, &[1, n - 1]);
+    c.add_gate(Gate::Cz, &[n - 2, n - 1]);
+    c.add_gate(Gate::Swap, &[0, n - 1]);
+
+    // 15-control Grover MCZ (free_bits = 0) + 2-control Toffoli (free_bits = 13).
+    let z_mat = [
+        [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+    ];
+    let x_mat = Gate::X.matrix_2x2();
+    c.add_gate(
+        Gate::Mcu(Box::new(McuData::new(z_mat, (n - 1) as u8))),
+        &targets,
+    );
+    c.add_gate(
+        Gate::Mcu(Box::new(McuData::new(x_mat, 2))),
+        &[0, n - 1, n - 2],
+    );
+
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.init(n, 0).unwrap();
+    rsv.apply_instructions(&c.instructions).unwrap();
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    for inst in &c.instructions {
+        sv.apply(inst).unwrap();
+    }
+    for (i, (&r, e)) in rsv
+        .real_state_vector()
+        .iter()
+        .zip(sv.state_vector())
+        .enumerate()
+    {
+        assert!(
+            (r - e.re).abs() < 1e-12 && e.im.abs() < 1e-12,
+            "16q parity mismatch at {i}: real={r} sv={e}"
+        );
+    }
+}
+
+#[test]
+fn real_apply_stream_mixed_stages_pauli_barriers_and_errors() {
+    use crate::gates::PauliRotData;
+    use crate::pauli::PauliAxis;
+
+    let n = 16;
+    let mut c = Circuit::new(n, 2);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.13 * (q + 1) as f64), &[q]);
+    }
+    // Mix 1q, 2q, CX (both tile and outer controls), SWAP, CZ, DiagonalBatch, and PauliRot.
+    c.add_gate(Gate::Cx, &[n - 1, 0]);
+    c.add_gate(Gate::Cx, &[2, 5]);
+    c.add_gate(Gate::Swap, &[1, n - 2]);
+    c.add_gate(Gate::Cz, &[0, n - 1]);
+    c.add_gate(
+        Gate::Fused2q(Box::new(non_symmetric_real_so4())),
+        &[3, n - 1],
+    );
+    c.instructions.push(Instruction::Gate {
+        gate: Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(vec![
+            DiagEntry::Phase1q {
+                qubit: n - 1,
+                d0: Complex64::new(1.0, 0.0),
+                d1: Complex64::new(-1.0, 0.0),
+            },
+            DiagEntry::Phase2q {
+                q0: 0,
+                q1: n - 2,
+                phase: Complex64::new(-1.0, 0.0),
+            },
+            DiagEntry::Parity2q {
+                q0: 2,
+                q1: 4,
+                same: Complex64::new(1.0, 0.0),
+                diff: Complex64::new(-1.0, 0.0),
+            },
+        ]))),
+        targets: smallvec::smallvec![0, 2, 4, n - 2, n - 1],
+    });
+    // Odd Y narrow PauliRot (tiled) plus odd Y wide PauliRot (> high budget, opaque).
+    c.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 0.47,
+            axes: vec![PauliAxis::Y, PauliAxis::X, PauliAxis::Z],
+        })),
+        &[1, 3, n - 1],
+    );
+    let wide_targets: Vec<usize> = (6..n).collect();
+    let mut wide_axes = vec![PauliAxis::X; wide_targets.len()];
+    wide_axes[0] = PauliAxis::Y;
+    c.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: -0.29,
+            axes: wide_axes,
+        })),
+        &wide_targets,
+    );
+    // Even Y real PauliRot: identity (0.0) and global sign flip (2*pi).
+    c.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 0.0,
+            axes: vec![PauliAxis::Z, PauliAxis::Z],
+        })),
+        &[0, 1],
+    );
+    c.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 2.0 * std::f64::consts::PI,
+            axes: vec![PauliAxis::X, PauliAxis::X],
+        })),
+        &[2, 3],
+    );
+    c.instructions.push(Instruction::Barrier {
+        qubits: smallvec::smallvec![0, 1],
+    });
+    c.add_gate(Gate::Ry(0.25), &[0]);
+
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.init(n, 2).unwrap();
+    rsv.apply_instructions(&c.instructions).unwrap();
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 2).unwrap();
+    for inst in &c.instructions {
+        sv.apply(inst).unwrap();
+    }
+    for (i, (&r, e)) in rsv
+        .real_state_vector()
+        .iter()
+        .zip(sv.state_vector())
+        .enumerate()
+    {
+        assert!(
+            (r - e.re).abs() < 1e-12 && e.im.abs() < 1e-12,
+            "mixed stream mismatch at {i}: real={r} sv={e}"
+        );
+    }
+
+    // Even Y PauliRot with nonzero angle errors cleanly via opaque fallback.
+    let mut bad = Circuit::new(4, 0);
+    bad.add_gate(Gate::H, &[0]);
+    bad.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 0.5,
+            axes: vec![PauliAxis::Z, PauliAxis::Z],
+        })),
+        &[0, 1],
+    );
+    let mut rsv_bad = RealStatevectorBackend::new(42);
+    rsv_bad.init(4, 0).unwrap();
+    assert!(rsv_bad.apply_instructions(&bad.instructions).is_err());
+
+    // Small Ry(1e-13) is not elided as diagonal in stream lowering, and off-diagonal NaN is
+    // preserved rather than dropped by diagonal classification.
+    let mut tiny = Circuit::new(2, 0);
+    tiny.add_gate(Gate::Ry(1e-13), &[0]);
+    tiny.add_gate(Gate::Cx, &[0, 1]);
+    let mut rsv_tiny = RealStatevectorBackend::new(42);
+    rsv_tiny.init(2, 0).unwrap();
+    rsv_tiny.apply_instructions(&tiny.instructions).unwrap();
+    assert!(
+        (rsv_tiny.real_state_vector()[3] - (0.5e-13)).abs() < 1e-16,
+        "small Ry(1e-13) should not be elided: {:?}",
+        rsv_tiny.real_state_vector()
+    );
+
+    let mut nan_mat = Gate::Cz.matrix_4x4();
+    nan_mat[0][1] = Complex64::new(f64::NAN, 0.0);
+    let mut nan_c = Circuit::new(2, 0);
+    nan_c.add_gate(Gate::H, &[1]);
+    nan_c.add_gate(Gate::Fused2q(Box::new(nan_mat)), &[0, 1]);
+    let mut rsv_nan = RealStatevectorBackend::new(42);
+    rsv_nan.init(2, 0).unwrap();
+    rsv_nan.apply_instructions(&nan_c.instructions).unwrap();
+    assert!(
+        rsv_nan.real_state_vector()[0].is_nan(),
+        "off-diagonal NaN must propagate rather than be dropped as diagonal"
+    );
+}

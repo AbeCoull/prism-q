@@ -4,6 +4,7 @@
 //! Device statevectors are `2 * 2^n` interleaved (re, im) `f64` values, the layout of
 //! `num_complex::Complex64` and CUDA's `double2`, so neither side converts.
 
+pub(crate) mod cublas;
 pub(crate) mod cusolver;
 pub(crate) mod device;
 pub(crate) mod kernels;
@@ -47,6 +48,11 @@ pub fn nvrtc_available() -> bool {
 /// Whether a cuSOLVER shared library loads in this process for optional GPU SVD offload.
 pub fn cusolver_available() -> bool {
     cusolver::present()
+}
+
+/// Whether a cuBLAS shared library loads in this process for optional GPU GEMM offload.
+pub fn cublas_available() -> bool {
+    cublas::present()
 }
 
 /// Default for `PRISM_GPU_MPS_SVD_MIN_ELEMS`: complex matrices smaller than this stay on
@@ -155,12 +161,13 @@ pub(crate) const REAL_STATEVECTOR_BYTES_PER_AMPLITUDE: usize = 17;
 /// Device handle and compiled kernel module, shared across backends and simulations
 /// through an `Arc` so the device initializes once.
 ///
-/// `launcher_scratch` and `cusolver_session` are declared before `device` so their
-/// device allocations and cuSOLVER handles drop while the underlying `CudaContext`
-/// is still alive.
+/// `launcher_scratch`, `cusolver_session`, and `cublas_session` are declared before
+/// `device` so their device allocations and library handles drop while the underlying
+/// `CudaContext` is still alive.
 pub struct GpuContext {
     launcher_scratch: std::sync::Mutex<kernels::LauncherScratch>,
     cusolver_session: std::sync::Mutex<Option<Option<cusolver::CuSolverSession>>>,
+    cublas_session: std::sync::Mutex<Option<Option<cublas::CublasSession>>>,
     device: Arc<GpuDevice>,
 }
 
@@ -181,6 +188,7 @@ impl GpuContext {
         Ok(Arc::new(Self {
             launcher_scratch: std::sync::Mutex::new(kernels::LauncherScratch::default()),
             cusolver_session: std::sync::Mutex::new(None),
+            cublas_session: std::sync::Mutex::new(None),
             device,
         }))
     }
@@ -342,6 +350,25 @@ impl GpuContext {
         }
     }
 
+    /// Whether currently available VRAM holds a spectral density matrix of `num_qubits`
+    /// qubits and up to `max_rank` retained eigenkets plus sector scratch.
+    pub fn fits_spectral_dm(&self, num_qubits: usize, max_rank: usize) -> Result<bool> {
+        if max_rank == 0 || num_qubits == 0 || num_qubits >= usize::BITS as usize - 6 {
+            return Ok(false);
+        }
+        let Some(ket_bytes) = (1usize << num_qubits)
+            .checked_mul(max_rank)
+            .and_then(|n| n.checked_mul(16))
+        else {
+            return Ok(false);
+        };
+        // Primary ket slab plus packed input and output sector buffers (3x ket slab).
+        let Some(needed) = ket_bytes.checked_mul(3) else {
+            return Ok(false);
+        };
+        Ok(needed <= self.vram_available_for(needed)?)
+    }
+
     /// Block until every kernel queued on this context's stream has finished.
     ///
     /// Launches are asynchronous, so a caller timing device work must call
@@ -392,12 +419,104 @@ impl GpuContext {
         session.svd_complex_into(&self.device, a, m, n, u_out, s_out, vt_out)
     }
 
+    /// Run column-major complex GEMM on device pointers through cuBLAS when available.
+    ///
+    /// # Safety
+    /// Pointers and leading dimensions must satisfy [`cublas::CublasSession::zgemm_device`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn try_zgemm_device(
+        &self,
+        op_a: cublas::CublasOp,
+        op_b: cublas::CublasOp,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: Complex64,
+        a_ptr: u64,
+        lda: i32,
+        b_ptr: u64,
+        ldb: i32,
+        beta: Complex64,
+        c_ptr: u64,
+        ldc: i32,
+    ) -> Result<bool> {
+        let mut slot = self
+            .cublas_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = slot.get_or_insert_with(|| cublas::CublasSession::try_new(&self.device));
+        let Some(session) = session.as_ref() else {
+            return Ok(false);
+        };
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            session.zgemm_device(
+                op_a, op_b, m, n, k, alpha, a_ptr, lda, b_ptr, ldb, beta, c_ptr, ldc,
+            )
+        }
+    }
+
+    /// Run strided batched INT8->INT32 GEMM on device pointers through cuBLAS when available.
+    ///
+    /// # Safety
+    /// Pointers and leading dimensions must satisfy
+    /// [`cublas::CublasSession::igemm_strided_batched`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn try_igemm_strided_batched(
+        &self,
+        op_a: cublas::CublasOp,
+        op_b: cublas::CublasOp,
+        m: i32,
+        n: i32,
+        k: i32,
+        a_ptr: u64,
+        lda: i32,
+        stride_a: i64,
+        b_ptr: u64,
+        ldb: i32,
+        stride_b: i64,
+        c_ptr: u64,
+        ldc: i32,
+        stride_c: i64,
+        batch_count: i32,
+    ) -> Result<bool> {
+        let mut slot = self
+            .cublas_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = slot.get_or_insert_with(|| cublas::CublasSession::try_new(&self.device));
+        let Some(session) = session.as_ref() else {
+            return Ok(false);
+        };
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            session.igemm_strided_batched(
+                op_a,
+                op_b,
+                m,
+                n,
+                k,
+                a_ptr,
+                lda,
+                stride_a,
+                b_ptr,
+                ldb,
+                stride_b,
+                c_ptr,
+                ldc,
+                stride_c,
+                batch_count,
+            )
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn stub_for_tests() -> Arc<Self> {
         Arc::new(Self {
             device: Arc::new(GpuDevice::stub_for_tests()),
             launcher_scratch: std::sync::Mutex::new(kernels::LauncherScratch::default()),
             cusolver_session: std::sync::Mutex::new(None),
+            cublas_session: std::sync::Mutex::new(None),
         })
     }
 }

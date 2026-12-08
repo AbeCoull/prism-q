@@ -108,7 +108,7 @@ jobs:
           emit kani_index '(^src/backend/(mod\.rs|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/engines/compiled/(packed|propagation))'
           emit kani_neon '(^src/backend/(neon_model\.rs|word_ops|simd/|stabilizer/kernels/|statevector/kernels/qft/radix4\.rs)|^src/engines/compiled/propagation)'
           emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)\.rs$|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$)'
-          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/compiled/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|real_statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
+          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/(compiled|spectral_dm)/|^src/sim/(dispatch|noise)|^src/circuit/fusion|^src/backend/(statevector|real_statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
           emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$))'
           emit public_api '(^src/|^docs/architecture/public-api\.txt$)'
 
@@ -1138,8 +1138,8 @@ jobs:
   # is needed to build, link, or start a test binary. The job only compiles and runs
   # the device-free KERNEL_NAMES test, enforcing the exhaustive GPU dispatch matches
   # and the golden_gpu registry at compile time. The device suites
-  # (tests/golden_gpu.rs, tests/golden_gpu_density_matrix.rs) fail without a card
-  # unless PRISM_ALLOW_NO_GPU is set, and the filter below keeps them out;
+  # (tests/golden_gpu.rs, tests/golden_gpu_density_matrix.rs, tests/golden_gpu_spectral_dm.rs)
+  # fail without a card unless PRISM_ALLOW_NO_GPU is set, and the filter below keeps them out;
   # scripts/test-gpu.ps1 runs them on a host with a device.
   gpu-check:
     name: GPU compile-check (no device)
@@ -1175,6 +1175,7 @@ jobs:
         run: >-
           cargo nextest run --locked --features "parallel gpu bench-internal"
           -E 'test(kernel_names_match_source_entry_points) | test(/gpu::tiles::/)
+          | test(/gpu::kernels::spectral::tests::/)
           | test(/^qec::cut_selection::/) | test(/^bench_fixture_routing::register_split_/)
           | test(=qec_noisy_validation::qec_profiled_sampler_stages_match_public_runner_result)'
 

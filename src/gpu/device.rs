@@ -212,6 +212,7 @@ impl GpuDevice {
                         | "qft_dif_pass"
                         | "qft_bit_reverse_tiled"
                         | "apply_multi_fused_tiled"
+                        | "spectral_oz16_crt_recomb_chunk"
                 )
             {
                 let _ = func.set_attribute(
@@ -383,6 +384,11 @@ impl GpuDevice {
             } => major >= 8 && !matches!((major, minor), (8, 0) | (9, 0) | (10, 0) | (10, 3)),
             DeviceInner::Stub => false,
         }
+    }
+
+    /// Alias of [`Self::supports_ozaki_5q`] for batched INT8 Ozaki-II matrix paths.
+    pub(crate) fn supports_ozaki_int8(&self) -> bool {
+        self.supports_ozaki_5q()
     }
 
     /// Check out the pinned readback slots for exclusive use without holding a lock across

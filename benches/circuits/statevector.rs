@@ -727,7 +727,7 @@ fn real_so4_mat_bench(a: f64, b: f64, c: f64) -> [[Complex64; 4]; 4] {
     m.map(|row| row.map(|v| Complex64::new(v, 0.0)))
 }
 
-fn real_sv_circuit(name: &str, n: usize) -> Circuit {
+pub(super) fn real_sv_circuit(name: &str, n: usize) -> Circuit {
     let mut c = Circuit::new(n, 0);
     match name {
         "hea_real" => {

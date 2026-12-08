@@ -74,6 +74,86 @@ fn instructions_real_eligible(instructions: &[Instruction]) -> bool {
     true
 }
 
+/// Minimum qubit count for CPU `Auto` promotion to `RealStatevectorBackend` below the
+/// statevector cap.
+/// Bracketed by `auto/real_below_cap` (promoted side only).
+pub(super) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = 20;
+
+/// True when `Auto` should promote a dense circuit below the cap to CPU
+/// `RealStatevectorBackend`. Requires at least [`MIN_BELOW_CAP_CPU_REAL_QUBITS`], an
+/// entangling gate, a non-Clifford gate, strictly real gates with parallel CPU real
+/// kernels (excluding dense unitaries of 3 or more qubits and Pauli rotations whose CPU
+/// real path is serial), and no measurement, reset, conditional, region, or density matrix
+/// save instructions.
+pub(super) fn auto_below_cap_cpu_real_eligible(circuit: &Circuit) -> bool {
+    let n = circuit.num_qubits;
+    if n < MIN_BELOW_CAP_CPU_REAL_QUBITS || n >= usize::BITS as usize {
+        return false;
+    }
+    let mut has_entangling = false;
+    let mut has_non_clifford = false;
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Gate { gate, targets } => {
+                if !gate_is_structurally_real(gate) {
+                    return false;
+                }
+                match gate {
+                    Gate::Unitary(data) if data.num_qubits() >= 3 => return false,
+                    Gate::PauliRot(_) | Gate::MultiPauliRot(_) => return false,
+                    Gate::Id
+                    | Gate::H
+                    | Gate::X
+                    | Gate::Y
+                    | Gate::Z
+                    | Gate::S
+                    | Gate::Sdg
+                    | Gate::T
+                    | Gate::Tdg
+                    | Gate::SX
+                    | Gate::SXdg
+                    | Gate::Rx(_)
+                    | Gate::Ry(_)
+                    | Gate::Rz(_)
+                    | Gate::P(_)
+                    | Gate::Cx
+                    | Gate::Cz
+                    | Gate::Swap
+                    | Gate::Rzz(_)
+                    | Gate::Cu(_)
+                    | Gate::Mcu(_)
+                    | Gate::Fused(_)
+                    | Gate::Fused2q(_)
+                    | Gate::MultiFused(_)
+                    | Gate::Multi2q(_)
+                    | Gate::BatchPhase(_)
+                    | Gate::BatchRzz(_)
+                    | Gate::DiagonalBatch(_)
+                    | Gate::QftBlock { .. }
+                    | Gate::Unitary(_) => {}
+                }
+                if targets.len() >= 2 {
+                    has_entangling = true;
+                }
+                if !gate.is_clifford() {
+                    has_non_clifford = true;
+                }
+            }
+            Instruction::Barrier { .. } => {}
+            Instruction::Save {
+                spec: SaveSpec::DensityMatrix,
+                ..
+            } => return false,
+            Instruction::Save { .. } => {}
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Conditional { .. }
+            | Instruction::Region(_) => return false,
+        }
+    }
+    has_entangling && has_non_clifford
+}
+
 /// True when `Auto` should route a `cap + 1` circuit onto `RealStatevectorBackend` on CPU,
 /// winning exact simulation over approximate MPS by halving the amplitude footprint.
 /// Circuits with an exact low-bond 1D MPS bound keep MPS.

@@ -571,6 +571,60 @@ pub(super) fn sample_shots_from_state(
     )
 }
 
+pub(super) fn sample_shots_from_real_state(
+    amps: &[f64],
+    meas_map: &[(usize, usize)],
+    num_classical_bits: usize,
+    num_shots: usize,
+    seed: u64,
+) -> Vec<Vec<bool>> {
+    if meas_map.is_empty() {
+        return vec![vec![false; num_classical_bits]; num_shots];
+    }
+
+    let map = CompactMeasurementMap::new(meas_map, num_classical_bits);
+    if map.num_bits() == 0 {
+        return vec![vec![false; num_classical_bits]; num_shots];
+    }
+
+    streaming_shots(amps, |&a| a * a, &map, num_classical_bits, num_shots, seed)
+}
+
+pub(super) fn sample_counts_from_real_state(
+    amps: &[f64],
+    meas_map: &[(usize, usize)],
+    num_classical_bits: usize,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> HashMap<Vec<u64>, u64> {
+    if num_shots == 0 {
+        return HashMap::new();
+    }
+
+    let m_words = num_classical_bits.div_ceil(64).max(1);
+    if meas_map.is_empty() {
+        let mut counts = HashMap::with_capacity(1);
+        counts.insert(vec![0u64; m_words], num_shots as u64);
+        return counts;
+    }
+
+    let map = CompactMeasurementMap::new(meas_map, num_classical_bits);
+    if map.num_bits() == 0 {
+        let mut counts = HashMap::with_capacity(1);
+        counts.insert(vec![0u64; m_words], num_shots as u64);
+        return counts;
+    }
+
+    if let Some(probs) =
+        build_outcome_distribution(amps, |&a| a * a, &map, limits.dense_outcome_bits)
+    {
+        sample_counts_from_outcome_distribution(&probs, &map, num_classical_bits, num_shots, seed)
+    } else {
+        streaming_counts(amps, |&a| a * a, &map, num_classical_bits, num_shots, seed)
+    }
+}
+
 pub(super) fn sample_counts_from_state(
     state: &[Complex64],
     norm_sq: f64,

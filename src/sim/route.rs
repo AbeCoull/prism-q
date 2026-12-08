@@ -636,7 +636,10 @@ pub(super) fn decide_shots_with_probe(
                 ) else {
                     return Ok((ShotRoute::TerminalProbabilities(terminal), None));
                 };
-                if matches!(plan, BackendPlan::Statevector { .. }) {
+                if matches!(
+                    plan,
+                    BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. }
+                ) {
                     let n = terminal.circuit.num_qubits;
                     if !plan.is_gpu()
                         && n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
@@ -659,7 +662,9 @@ pub(super) fn decide_shots_with_probe(
                             None,
                         ));
                     }
-                    return Ok((ShotRoute::TerminalStatevector(terminal), None));
+                    if matches!(plan, BackendPlan::Statevector { .. }) {
+                        return Ok((ShotRoute::TerminalStatevector(terminal), None));
+                    }
                 }
                 if plan.supports_native_sampling() {
                     return Ok((ShotRoute::Native(plan, terminal), probe));
@@ -875,6 +880,16 @@ pub(super) fn decide_expectations(
                     dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits)
                 {
                     return Ok(ExpectationRoute::Native(real_plan));
+                }
+                if specialized::auto_below_cap_cpu_real_eligible(circuit)
+                    && matches!(
+                        dispatch::accel_for(kind, dispatch::Family::Statevector, n),
+                        dispatch::Accel::Cpu
+                    )
+                {
+                    return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector {
+                        accel: dispatch::Accel::Cpu,
+                    }));
                 }
                 return Ok(ExpectationRoute::Statevector);
             }

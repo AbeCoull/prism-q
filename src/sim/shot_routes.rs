@@ -431,9 +431,24 @@ pub(super) fn run_counts_for_route(
             expected_device,
             meas_map,
         } => {
-            let samples = backend.sample_basis_states(num_shots, seed)?;
-            metadata = native_metadata(&*backend, expected_device);
-            counts_from_basis_samples(&samples, &meas_map, bits)
+            if let Some(rsv) = backend.as_any().and_then(|any| {
+                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
+            }) && !rsv.is_gpu_resident()
+            {
+                metadata = native_metadata(&*backend, expected_device);
+                sample_counts_from_real_state(
+                    rsv.real_state_vector(),
+                    &meas_map,
+                    bits,
+                    num_shots,
+                    seed,
+                    limits,
+                )
+            } else {
+                let samples = backend.sample_basis_states(num_shots, seed)?;
+                metadata = native_metadata(&*backend, expected_device);
+                counts_from_basis_samples(&samples, &meas_map, bits)
+            }
         }
         ShotSource::TerminalProbabilities {
             probs, meas_map, ..
@@ -696,9 +711,26 @@ pub(super) fn run_shots_for_route(
             expected_device,
             meas_map,
         } => {
-            let samples = backend.sample_basis_states(num_shots, seed)?;
-            metadata = native_metadata(&*backend, expected_device);
-            ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
+            if let Some(rsv) = backend.as_any().and_then(|any| {
+                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
+            }) && !rsv.is_gpu_resident()
+            {
+                metadata = native_metadata(&*backend, expected_device);
+                ShotsResult::from_shots(
+                    sample_shots_from_real_state(
+                        rsv.real_state_vector(),
+                        &meas_map,
+                        bits,
+                        num_shots,
+                        seed,
+                    ),
+                    bits,
+                )
+            } else {
+                let samples = backend.sample_basis_states(num_shots, seed)?;
+                metadata = native_metadata(&*backend, expected_device);
+                ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
+            }
         }
         ShotSource::TerminalProbabilities {
             probs, meas_map, ..
@@ -866,10 +898,18 @@ pub(super) fn run_shots_per_shot(
             && !circuit.has_resets()
             && circuit.save_count() == 0
             && block_plans.iter().zip(comps).all(|(plan, comp)| {
-                plan.is_host_statevector() && comp.len() < limits.statevector_qubits.value
+                (plan.is_host_statevector()
+                    || matches!(
+                        plan,
+                        BackendPlan::RealStatevector {
+                            accel: dispatch::Accel::Cpu
+                        }
+                    ))
+                    && comp.len() < limits.statevector_qubits.value
             })
         {
             return decomposed::sample_terminal_blocks(
+                &block_plans,
                 comps,
                 &partitions,
                 &fused_blocks,

@@ -365,7 +365,25 @@ impl<'p> Prepared<'p> {
             ExecutionPlan::Backend(BackendPlan::Distributed(_)) => {
                 Err(decline(kind, DISTRIBUTED_LOCKSTEP))
             }
-            ExecutionPlan::Backend(plan) => Ok(plan),
+            ExecutionPlan::Backend(mut plan) => {
+                if kind.is_auto()
+                    && matches!(
+                        plan,
+                        BackendPlan::RealStatevector {
+                            accel: super::dispatch::Accel::Cpu
+                        }
+                    )
+                    && summary.num_qubits <= limits.statevector_qubits.value
+                {
+                    plan = super::plan_for_family(
+                        kind,
+                        super::Family::Statevector,
+                        summary.num_qubits,
+                        limits,
+                    );
+                }
+                Ok(plan)
+            }
             _ => Err(decline(
                 kind,
                 "this engine keeps no per-shot state to walk a control-flow graph on",

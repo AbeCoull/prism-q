@@ -4,7 +4,7 @@ use super::common::{
     two_local_z_observables, with_terminal_measurements,
 };
 use super::sparse_product::random_single_qubit_circuit;
-use super::statevector::qft_like_circuit;
+use super::statevector::{qft_like_circuit, real_sv_circuit};
 use criterion::{BenchmarkId, Criterion};
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
@@ -976,6 +976,117 @@ fn bench_auto_specialized(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_auto_real_below_cap(c: &mut Criterion) {
+    let mut group = c.benchmark_group("auto/real_below_cap");
+    configure_group(&mut group);
+
+    for (family, widths) in [
+        ("hea_real", &[20usize, 22, 24][..]),
+        ("so4_brickwork", &[20usize, 22][..]),
+        ("grover", &[22usize][..]),
+        ("mixed_1q_2q_diag", &[20usize, 22][..]),
+    ] {
+        for &n in widths {
+            let circuit = real_sv_circuit(family, n);
+            group.bench_with_input(
+                BenchmarkId::new(format!("run/{family}"), n),
+                &circuit,
+                |b, circ| {
+                    b.iter(|| {
+                        black_box(
+                            prism_q::simulate(black_box(circ))
+                                .backend(BackendKind::Auto)
+                                .seed(42)
+                                .run()
+                                .unwrap(),
+                        )
+                    });
+                },
+            );
+        }
+    }
+
+    for &(n, shots, label) in &[
+        (20usize, 10_000usize, "counts_10k/hea_real"),
+        (22usize, 10_000usize, "counts_10k/hea_real"),
+        (20usize, 100_000usize, "counts_100k/hea_real"),
+    ] {
+        let measured = with_terminal_measurements(real_sv_circuit("hea_real", n));
+        group.bench_with_input(BenchmarkId::new(label, n), &measured, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    prism_q::simulate(black_box(circ))
+                        .backend(BackendKind::Auto)
+                        .seed(42)
+                        .sample_counts(shots)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    for &n in &[20usize, 22] {
+        let circuit = real_sv_circuit("hea_real", n);
+        let z_obs: Vec<Vec<PauliTerm>> = (0..8)
+            .map(|k| {
+                let a = (k * n / 8) % n;
+                let b = (a + n / 3 + 1) % n;
+                vec![PauliTerm::z(a), PauliTerm::z(b)]
+            })
+            .collect();
+        group.bench_with_input(
+            BenchmarkId::new("expect_z8/hea_real", n),
+            &circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        prism_q::simulate(black_box(circ))
+                            .backend(BackendKind::Auto)
+                            .seed(42)
+                            .expectation_values(black_box(&z_obs))
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+    }
+
+    {
+        let n = 20usize;
+        let circuit = real_sv_circuit("hea_real", n);
+        let xy_obs: Vec<Vec<PauliTerm>> = (0..64)
+            .map(|k| {
+                let a = k % n;
+                let b = (k + 1 + (k / n) * 3) % n;
+                if k % 3 == 0 {
+                    vec![PauliTerm::x(a), PauliTerm::x(b)]
+                } else if k % 3 == 1 {
+                    vec![PauliTerm::y(a), PauliTerm::y(b)]
+                } else {
+                    vec![PauliTerm::x(a), PauliTerm::z(b)]
+                }
+            })
+            .collect();
+        group.bench_with_input(
+            BenchmarkId::new("expect_xy64/hea_real", n),
+            &circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        prism_q::simulate(black_box(circ))
+                            .backend(BackendKind::Auto)
+                            .seed(42)
+                            .expectation_values(black_box(&xy_obs))
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+    }
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_compare_clifford(c);
     bench_compare_single_qubit(c);
@@ -991,6 +1102,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_auto_scalability(c);
     bench_auto_sparse_support(c);
     bench_auto_specialized(c);
+    bench_auto_real_below_cap(c);
     bench_decomposition(c);
     bench_qasm_parse(c);
 }

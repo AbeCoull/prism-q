@@ -18,9 +18,9 @@ use rayon::prelude::*;
 #[cfg(feature = "parallel")]
 pub(super) const PARALLEL_INIT_QUBITS: usize = 20;
 
-/// Chunk size for parallel initialization (2 MiB of f64 = 2^18 amplitudes).
+/// Chunk size for parallel initialization (512 KiB of f64 = 2^16 amplitudes).
 #[cfg(feature = "parallel")]
-const INIT_ZERO_CHUNK: usize = 1 << 18;
+const INIT_ZERO_CHUNK: usize = 1 << 16;
 
 /// Widest real tile width supported (2^19 f64 = 4 MiB).
 pub(super) const REAL_MAX_TILE_BITS: usize = 19;

@@ -898,3 +898,80 @@ fn real_apply_stream_mixed_stages_pauli_barriers_and_errors() {
         "off-diagonal NaN must propagate rather than be dropped as diagonal"
     );
 }
+
+#[test]
+fn real_pauli_expectations_low_high_off_diag_and_overlap_parity_15q() {
+    let n = 15;
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..3 {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.17 * (q + 1) as f64 + 0.23 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        c.add_gate(Gate::Cx, &[0, n - 1]);
+    }
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.init(n, 0).unwrap();
+    rsv.apply_instructions(&c.instructions).unwrap();
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c.instructions).unwrap();
+
+    // Cover diagonal Z, low bit off-diagonal (xmask < 4096), high bit off-diagonal
+    // (xmask >= 4096), mixed low and high, even Y, and odd Y observables.
+    let obs = vec![
+        vec![],
+        vec![PauliTerm::z(0), PauliTerm::z(14)],
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::x(3), PauliTerm::x(11)],
+        vec![PauliTerm::x(12)],
+        vec![PauliTerm::x(1), PauliTerm::x(13), PauliTerm::z(14)],
+        vec![PauliTerm::y(2), PauliTerm::y(14)],
+        vec![PauliTerm::y(0), PauliTerm::y(5)],
+        vec![PauliTerm::y(13)],
+        vec![PauliTerm::y(0), PauliTerm::y(4), PauliTerm::y(12)],
+    ];
+    let got = rsv.pauli_expectations(&obs).unwrap();
+    let expected = sv.pauli_expectations(&obs).unwrap();
+    for (i, (&g, &e)) in got.iter().zip(&expected).enumerate() {
+        assert!((g - e).abs() < 1e-12, "pauli obs {i}: got {g} vs {e}");
+    }
+
+    // Fast path for all odd Y observables returns zeros.
+    let odd_only = vec![vec![PauliTerm::y(0)], vec![PauliTerm::y(14)]];
+    assert_eq!(rsv.pauli_expectations(&odd_only).unwrap(), vec![0.0, 0.0]);
+
+    // Parallel probabilities, statevector export, and direct overlap against complex state.
+    let probs_r = rsv.probabilities().unwrap();
+    let probs_c = sv.probabilities().unwrap();
+    for (i, (&pr, &pc)) in probs_r.iter().zip(&probs_c).enumerate() {
+        assert!((pr - pc).abs() < 1e-13, "prob {i}: {pr} vs {pc}");
+    }
+    let exported = rsv.export_statevector().unwrap();
+    for (i, (&er, &ec)) in exported.iter().zip(sv.state_vector()).enumerate() {
+        assert!((er - ec).norm() < 1e-12, "export {i}: {er:?} vs {ec:?}");
+    }
+    let ov_rc = rsv.overlap_sq(&sv).unwrap();
+    assert!(
+        (ov_rc - 1.0).abs() < 1e-12,
+        "real with complex overlap: {ov_rc}"
+    );
+    let ov_cr = sv.overlap_sq(&rsv).unwrap();
+    assert!(
+        (ov_cr - 1.0).abs() < 1e-12,
+        "complex with real overlap: {ov_cr}"
+    );
+    let ov_rr = rsv.overlap_sq(&rsv).unwrap();
+    assert!(
+        (ov_rr - 1.0).abs() < 1e-12,
+        "real with real overlap: {ov_rr}"
+    );
+
+    // Uninitialized backend returns empty output without reading uninitialized memory.
+    let uninit = RealStatevectorBackend::new(42);
+    assert!(uninit.probabilities().unwrap().is_empty());
+    assert!(uninit.export_statevector().unwrap().is_empty());
+}

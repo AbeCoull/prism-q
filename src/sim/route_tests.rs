@@ -636,3 +636,331 @@ fn auto_noisy_expectations_route_damped_circuits_to_pauli_path_with_l1_certifica
     assert_eq!(weak_plan.backend, ResolvedBackend::Statevector);
     assert_eq!(weak_plan.rule, RouteRule::PerShot);
 }
+
+#[test]
+fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
+    use crate::circuit::{Parameters, PreparedCircuit};
+    use crate::observable::PauliObservable;
+
+    fn dense_real_circuit(n: usize) -> Circuit {
+        let mut c = Circuit::new(n, 0);
+        for layer in 0..3 {
+            for q in 0..n {
+                c.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.27 * layer as f64), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                c.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+            for q in 0..n / 2 {
+                c.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+            }
+        }
+        c
+    }
+
+    let n = 20;
+    let c20 = dense_real_circuit(n);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1), PauliTerm::x(14)],
+        vec![PauliTerm::y(2), PauliTerm::y(17)],
+        vec![PauliTerm::x(3), PauliTerm::z(11)],
+        vec![PauliTerm::y(5)],
+    ];
+
+    // 1. Run: plan() and execution agree on RealStatevector and match Statevector probabilities.
+    let run_plan = simulate(&c20).plan(Query::Run).unwrap();
+    assert_eq!(run_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(run_plan.rule, RouteRule::RealStatevector);
+    assert_eq!(run_plan.exactness, PlannedExactness::Exact);
+    assert!(run_plan.would_fail.is_none());
+
+    let run_auto = simulate(&c20).require_exact().seed(42).run().unwrap();
+    assert_eq!(run_auto.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(run_auto.metadata.reason, RouteRule::RealStatevector);
+    let run_sv = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .run()
+        .unwrap();
+    let p_auto = run_auto.probabilities.unwrap().to_vec();
+    let p_sv = run_sv.probabilities.unwrap().to_vec();
+    assert_eq!(p_auto.len(), p_sv.len());
+    for (i, (&a, &b)) in p_auto.iter().zip(&p_sv).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-12,
+            "run prob mismatch at {i}: {a} vs {b}"
+        );
+    }
+
+    // 2. Expectations: plan() and execution agree and match Statevector across Z, XX, YY, XZ, odd Y.
+    let exp_plan = simulate(&c20).plan(Query::Expectation(&obs)).unwrap();
+    assert_eq!(exp_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp_plan.rule, RouteRule::RealStatevector);
+    let exp_auto = simulate(&c20)
+        .require_exact()
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(exp_auto.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp_auto.metadata.reason, RouteRule::RealStatevector);
+    let exp_sv = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (i, (&a, &b)) in exp_auto.values.iter().zip(&exp_sv).enumerate() {
+        assert!((a - b).abs() < 1e-12, "exp mismatch at {i}: {a} vs {b}");
+    }
+    assert_eq!(exp_auto.values[4], 0.0);
+
+    // 3. Marginals: plan() and execution agree and match Statevector.
+    let marg_plan = simulate(&c20).plan(Query::Marginals).unwrap();
+    assert_eq!(marg_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(marg_plan.rule, RouteRule::RealStatevector);
+    let marg_auto = simulate(&c20).seed(42).marginals().unwrap();
+    assert_eq!(marg_auto.metadata.backend, ResolvedBackend::RealStatevector);
+    let marg_sv = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .marginals()
+        .unwrap();
+    for (i, (&(a0, a1), &(b0, b1))) in marg_auto
+        .marginals
+        .iter()
+        .zip(&marg_sv.marginals)
+        .enumerate()
+    {
+        assert!(
+            (a0 - b0).abs() < 1e-12 && (a1 - b1).abs() < 1e-12,
+            "marginal mismatch at {i}: ({a0}, {a1}) vs ({b0}, {b1})"
+        );
+    }
+
+    // 4. Terminal shots and sample_counts: plan() and execution agree on RealStatevector + NativeSampling.
+    let mut measured = c20.clone();
+    measured.num_classical_bits = n;
+    for q in 0..n {
+        measured.add_measure(q, q);
+    }
+    let shots_plan = simulate(&measured).plan(Query::Shots(256)).unwrap();
+    assert_eq!(shots_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(shots_plan.rule, RouteRule::NativeSampling);
+    let counts_plan = simulate(&measured).plan(Query::Counts(1024)).unwrap();
+    assert_eq!(counts_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(counts_plan.rule, RouteRule::NativeSampling);
+
+    let shots_res = simulate(&measured).seed(42).shots(256).unwrap();
+    assert_eq!(shots_res.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(shots_res.metadata.reason, RouteRule::NativeSampling);
+    assert_eq!(shots_res.shots.len(), 256);
+
+    let counts_res = simulate(&measured).seed(42).sample_counts(1024).unwrap();
+    assert_eq!(
+        counts_res.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(counts_res.metadata.reason, RouteRule::NativeSampling);
+    assert_eq!(counts_res.counts.values().sum::<u64>(), 1024);
+
+    // 5. Observable expectation preserves GroupedStatevector variance contract.
+    let ham = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0)]),
+        (0.7, vec![PauliTerm::x(1), PauliTerm::x(14)]),
+    ])
+    .unwrap();
+    let obs_plan = simulate(&c20).plan(Query::Observable(&ham)).unwrap();
+    assert_eq!(obs_plan.backend, ResolvedBackend::Statevector);
+    let obs_res = simulate(&c20)
+        .seed(42)
+        .observable_expectation(&ham)
+        .unwrap();
+    assert_eq!(obs_res.metadata.backend, ResolvedBackend::Statevector);
+    assert!(obs_res.variance.is_some());
+
+    // 6. Diagnostics: StateVector uses RealStatevector; RDM/Entropy reroute to Statevector.
+    let sv_plan = simulate(&c20).plan(Query::StateVector).unwrap();
+    assert_eq!(sv_plan.backend, ResolvedBackend::RealStatevector);
+    let rdm_plan = simulate(&c20)
+        .plan(Query::ReducedDensityMatrix(&[0]))
+        .unwrap();
+    assert_eq!(rdm_plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(rdm_plan.rule, RouteRule::DiagnosticReroute);
+    let ent_plan = simulate(&c20).plan(Query::Entropy(&[0])).unwrap();
+    assert_eq!(ent_plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(ent_plan.rule, RouteRule::DiagnosticReroute);
+
+    // 7. Overlap: real with real and real with complex match in both orders past export_cap.
+    let mut complex20 = c20.clone();
+    complex20.add_gate(Gate::Rz(0.37), &[0]);
+    let tight_export = crate::Limits::new().max_export_qubits(16);
+    let ov_rr = simulate(&c20)
+        .limits(tight_export)
+        .seed(42)
+        .overlap(simulate(&c20).limits(tight_export).seed(42))
+        .unwrap();
+    assert!((ov_rr.fidelity - 1.0).abs() < 1e-12);
+    let ov_rc = simulate(&c20)
+        .limits(tight_export)
+        .seed(42)
+        .overlap(simulate(&complex20).limits(tight_export).seed(42))
+        .unwrap();
+    let ov_cr = simulate(&complex20)
+        .limits(tight_export)
+        .seed(42)
+        .overlap(simulate(&c20).limits(tight_export).seed(42))
+        .unwrap();
+    let ov_ref = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .overlap(
+            simulate(&complex20)
+                .backend(BackendKind::Statevector)
+                .seed(42),
+        )
+        .unwrap();
+    assert!((ov_rc.fidelity - ov_ref.fidelity).abs() < 1e-12);
+    assert!((ov_cr.fidelity - ov_ref.fidelity).abs() < 1e-12);
+
+    // 8. PreparedCircuit reuses RealStatevector across bindings.
+    let params = Parameters::all_rotations(&c20);
+    let values: Vec<f64> = (0..params.num_slots())
+        .map(|i| 0.25 + 0.01 * i as f64)
+        .collect();
+    let mut prep = PreparedCircuit::new(c20.clone(), params.clone()).unwrap();
+    let prep_vals = prep.expectation_values(&values, &obs, 42).unwrap();
+    let bound = params.bind(&c20, &values).unwrap();
+    let ref_vals = simulate(&bound)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (i, (&a, &b)) in prep_vals.iter().zip(&ref_vals).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-12,
+            "prepared mismatch at {i}: {a} vs {b}"
+        );
+    }
+
+    // 9. Negative controls stay on their existing routes.
+    // Below floor (19q): stays on Statevector.
+    let c19 = dense_real_circuit(19);
+    assert_eq!(
+        simulate(&c19).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // Complex gate (Rz): stays on Statevector.
+    assert_eq!(
+        simulate(&complex20).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // Measured run() and mid-circuit measurements: stay on Statevector.
+    assert_eq!(
+        simulate(&measured).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    let mut mid = c20.clone();
+    mid.num_classical_bits = 1;
+    mid.add_measure(0, 0);
+    mid.add_gate(Gate::Ry(0.2), &[1]);
+    assert_eq!(
+        simulate(&mid).plan(Query::Shots(16)).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // Reset: stays on Statevector.
+    let mut with_reset = c20.clone();
+    with_reset.add_reset(0);
+    assert_eq!(
+        simulate(&with_reset).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // SaveSpec::DensityMatrix: stays on Statevector.
+    let mut with_dm_save = c20.clone();
+    with_dm_save.instructions.push(Instruction::Save {
+        label: "dm".into(),
+        spec: SaveSpec::DensityMatrix,
+        qubits: crate::circuit::SmallVec::from_iter(0..n),
+    });
+    assert_eq!(
+        simulate(&with_dm_save).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // Shallow 1D real circuit (exact 1D MPS bond = 16, deep enough for TN to decline) keeps
+    // exact MPS on shots & expectations.
+    let mut chain20 = Circuit::new(20, 20);
+    for layer in 0..8 {
+        for q in 0..20 {
+            chain20.add_gate(Gate::Ry(0.2 + 0.05 * q as f64), &[q]);
+        }
+        for q in (layer % 2..19).step_by(2) {
+            chain20.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let chain20_unitary = chain20.clone();
+    for q in 0..20 {
+        chain20.add_measure(q, q);
+    }
+    let chain_shot_plan = simulate(&chain20).plan(Query::Shots(64)).unwrap();
+    assert_eq!(chain_shot_plan.backend, ResolvedBackend::Mps);
+    assert_eq!(chain_shot_plan.exactness, PlannedExactness::Exact);
+    let wide_z: Vec<Vec<PauliTerm>> = vec![
+        (0..20).step_by(2).map(PauliTerm::z).collect(),
+        vec![PauliTerm::x(0), PauliTerm::z(10), PauliTerm::x(19)],
+    ];
+    let chain_exp_plan = simulate(&chain20_unitary)
+        .plan(Query::Expectation(&wide_z))
+        .unwrap();
+    assert_eq!(chain_exp_plan.backend, ResolvedBackend::Mps);
+    assert_eq!(chain_exp_plan.exactness, PlannedExactness::Exact);
+    // Noisy trajectory stays on Statevector.
+    let noise20 = NoiseModel::uniform_depolarizing(&measured, 0.001);
+    assert_eq!(
+        simulate(&measured)
+            .noise(&noise20)
+            .plan(Query::Shots(8))
+            .unwrap()
+            .backend,
+        ResolvedBackend::Statevector
+    );
+    // Odd Y PauliRot stays on Statevector (serial real kernel).
+    let mut with_pauli_rot = c20.clone();
+    with_pauli_rot.add_gate(
+        Gate::PauliRot(Box::new(crate::gates::PauliRotData {
+            theta: 0.3,
+            axes: vec![
+                crate::pauli::PauliAxis::Y,
+                crate::pauli::PauliAxis::X,
+                crate::pauli::PauliAxis::Z,
+            ],
+        })),
+        &[0, 1, 2],
+    );
+    assert_eq!(
+        simulate(&with_pauli_rot).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::Statevector
+    );
+    // SaveSpec::Probabilities stays eligible for RealStatevector.
+    let mut with_prob_save = c20.clone();
+    with_prob_save.instructions.push(Instruction::Save {
+        label: "p".into(),
+        spec: SaveSpec::Probabilities,
+        qubits: crate::circuit::SmallVec::from_iter(0..n),
+    });
+    assert_eq!(
+        simulate(&with_prob_save).plan(Query::Run).unwrap().backend,
+        ResolvedBackend::RealStatevector
+    );
+    // Subset terminal measurement promotes to RealStatevector and returns exact shot count.
+    let mut subset_meas = c20.clone();
+    subset_meas.num_classical_bits = 4;
+    subset_meas.add_measure(17, 0);
+    subset_meas.add_measure(3, 1);
+    subset_meas.add_measure(11, 2);
+    subset_meas.add_measure(0, 3);
+    let sub_counts = simulate(&subset_meas).seed(42).sample_counts(512).unwrap();
+    assert_eq!(
+        sub_counts.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(sub_counts.counts.values().sum::<u64>(), 512);
+}

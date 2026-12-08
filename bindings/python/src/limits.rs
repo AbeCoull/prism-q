@@ -12,7 +12,7 @@ use crate::error::{PyPrismResult, invalid};
 /// `set_default_limits(l)` to every later call in the process; a request value beats
 /// the process default, which beats the `PRISM_MAX_*` environment variables. Setting
 /// `memory_budget_bytes` re-derives every memory cap below that layer.
-#[pyclass(name = "Limits", module = "prism_q", frozen, eq, skip_from_py_object)]
+#[pyclass(name = "Limits", module = "prism_q", frozen, eq)]
 #[derive(Clone, PartialEq)]
 pub struct PyLimits(pub(crate) Limits);
 

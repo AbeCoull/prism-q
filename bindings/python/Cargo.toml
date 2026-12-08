@@ -35,7 +35,7 @@ unstable-pulse = ["prism-q/unstable-pulse"]
 
 [dependencies]
 prism-q = { path = "../..", default-features = false, features = ["parallel"] }
-pyo3 = { version = "0.29", features = ["extension-module", "abi3-py311", "num-complex"] }
-numpy = "0.29"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311", "num-complex"] }
+numpy = "0.30"
 num-complex = "0.4"
 smallvec = "1"

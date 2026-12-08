@@ -42,8 +42,10 @@ commit_parsers = [
   { message = "^refactor", group = "Refactor" },
   { message = "^doc", group = "Documentation" },
   { message = "^test", group = "Testing" },
+  { message = "^bench", group = "Benchmarks" },
   { message = "^ci", group = "CI" },
   { message = "^chore", group = "Miscellaneous" },
   { message = "^build", group = "Build" },
+  { message = "^revert", group = "Reverts" },
   { body = ".*security", group = "Security" },
 ]

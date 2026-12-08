@@ -23,12 +23,7 @@ use crate::sim::{DEFAULT_SEED, PyCountsResult, PyShotsResult};
 
 /// A program whose instruction count can depend on measurement outcomes: basic
 /// blocks of circuits joined by branches on classical expressions.
-#[pyclass(
-    name = "DynamicProgram",
-    module = "prism_q",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "DynamicProgram", module = "prism_q", frozen)]
 pub struct PyDynamicProgram(DynamicProgram, Raised);
 
 #[pymethods]

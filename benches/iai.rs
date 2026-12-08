@@ -1,9 +1,9 @@
 //! Instruction-count rows under callgrind: one kernel per row on a single thread.
 //!
-//! Runs on Linux through `iai-callgrind-runner`; elsewhere the target only builds.
+//! Runs on Linux through `gungraun-runner`; elsewhere the target only builds.
 //! `benches/README.md` describes the CI gate these rows feed.
 
-use iai_callgrind::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
+use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use prism_q::BackendKind;
 use prism_q::circuit::Circuit;
 use prism_q::circuit::fusion::fuse_circuit;

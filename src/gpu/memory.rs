@@ -32,6 +32,19 @@ impl<T: DeviceRepr + ValidAsZeroBits> GpuBuffer<T> {
             .memset_zeros(&mut self.slice)
             .map_err(|e| driver_err("memset_zeros", e))
     }
+
+    /// Zero the first `len` elements in place on the device stream.
+    pub(crate) fn zero_prefix(&mut self, device: &GpuDevice, len: usize) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        assert!(len <= self.slice.len());
+        let stream = device.stream()?;
+        let mut view = self.slice.slice_mut(0..len);
+        stream
+            .memset_zeros(&mut view)
+            .map_err(|e| driver_err("memset_zeros", e))
+    }
 }
 
 impl<T: DeviceRepr> GpuBuffer<T> {
@@ -57,6 +70,21 @@ impl<T: DeviceRepr> GpuBuffer<T> {
         Ok(())
     }
 
+    /// Copy `host` into the first `host.len()` elements of this buffer.
+    pub(crate) fn copy_prefix_from_host(&mut self, device: &GpuDevice, host: &[T]) -> Result<()> {
+        if host.is_empty() {
+            return Ok(());
+        }
+        assert!(host.len() <= self.slice.len());
+        let stream = device.stream()?;
+        let mut view = self.slice.slice_mut(0..host.len());
+        stream
+            .memcpy_htod(host, &mut view)
+            .map_err(|e| driver_err("copy_prefix_from_host", e))?;
+        device.count_upload();
+        Ok(())
+    }
+
     /// Copy all of `src` into the start of this buffer on the device.
     pub(crate) fn copy_from_device(
         &mut self,
@@ -67,6 +95,40 @@ impl<T: DeviceRepr> GpuBuffer<T> {
         stream
             .memcpy_dtod(&src.slice, &mut self.slice)
             .map_err(|e| driver_err("copy_from_device", e))
+    }
+
+    /// Copy the first `len` elements of `src` into the start of this buffer on the device.
+    pub(crate) fn copy_prefix_from_device(
+        &mut self,
+        device: &GpuDevice,
+        src: &GpuBuffer<T>,
+        len: usize,
+    ) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        assert!(len <= src.slice.len() && len <= self.slice.len());
+        let stream = device.stream()?;
+        let src_view = src.slice.slice(0..len);
+        let mut dst_view = self.slice.slice_mut(0..len);
+        stream
+            .memcpy_dtod(&src_view, &mut dst_view)
+            .map_err(|e| driver_err("copy_prefix_from_device", e))
+    }
+
+    /// Copy the first `host.len()` elements from the device into `host`.
+    pub(crate) fn copy_prefix_to_host(&self, device: &GpuDevice, host: &mut [T]) -> Result<()> {
+        if host.is_empty() {
+            return Ok(());
+        }
+        assert!(host.len() <= self.slice.len());
+        let stream = device.stream()?;
+        let src_view = self.slice.slice(0..host.len());
+        stream
+            .memcpy_dtoh(&src_view, host)
+            .map_err(|e| driver_err("copy_prefix_to_host", e))?;
+        device.count_drain();
+        Ok(())
     }
 
     /// Copy the whole buffer from the device into the start of `host`, leaving the rest

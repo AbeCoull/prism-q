@@ -1517,6 +1517,139 @@ fn bench_gpu_auto_real(c: &mut Criterion) {
     ctrl_group.finish();
 }
 
+// ============================================================================
+// GPU SpectralDm forward evolution and noisy reverse-mode adjoint gradients
+// ============================================================================
+
+fn spectral_hea_circuit(n: usize, depth: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let mut state: u64 = SEED.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_angle = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        0.15 + 2.6 * u
+    };
+    for layer in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(next_angle()), &[q]);
+            c.add_gate(Gate::Rz(next_angle()), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    c
+}
+
+fn bench_gpu_spectral_dm(c: &mut Criterion) {
+    use prism_q::sim::spectral_dm::{
+        SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient_with_gpu,
+    };
+    use prism_q::{GateFilter, NoiseBuilder, Parameters, PauliObservable};
+
+    let Some(ctx) = shared_ctx() else { return };
+
+    // Warm up CUDA kernels and cuBLAS handle outside timed iterations.
+    {
+        let warm_c = spectral_hea_circuit(8, 1);
+        let warm_n = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 1e-3 },
+            )
+            .build(&warm_c)
+            .unwrap();
+        let mut warm =
+            SpectralDmState::new_with_gpu(8, SpectralDmOptions::default(), ctx.clone()).unwrap();
+        warm.evolve(&warm_c, Some(&warm_n)).unwrap();
+        let _ = ctx.synchronize();
+    }
+
+    let mut group = c.benchmark_group("gpu_spectral_dm");
+    group.sampling_mode(criterion::SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(4));
+
+    let fwd_sizes: &[usize] = if is_fast() { &[16] } else { &[16, 18] };
+    let opts = SpectralDmOptions {
+        max_rank: 32,
+        eigen_cutoff: 1e-14,
+        fuse_unitary_runs: true,
+    };
+    for &n in fwd_sizes {
+        if !ctx.fits_spectral_dm(n, opts.max_rank).unwrap_or(false) {
+            continue;
+        }
+        let circuit = spectral_hea_circuit(n, 3);
+        let noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&circuit)
+            .unwrap();
+        let obs = [PauliTerm::z(0)];
+        group.bench_function(BenchmarkId::new("hea_d3_r32", n), |b| {
+            b.iter(|| {
+                let mut st = SpectralDmState::new_with_gpu(n, opts, ctx.clone()).unwrap();
+                st.evolve(black_box(&circuit), Some(black_box(&noise)))
+                    .unwrap();
+                black_box(st.pauli_expectation(&obs).unwrap())
+            });
+        });
+    }
+
+    let grad_n = 16;
+    if ctx.fits_spectral_dm(grad_n, opts.max_rank).unwrap_or(false) {
+        let circuit = spectral_hea_circuit(grad_n, 2);
+        let noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&circuit)
+            .unwrap();
+        let params = Parameters::all_rotations(&circuit);
+        let ham = PauliObservable::from_terms([
+            (1.0, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+            (-0.5, vec![PauliTerm::x(4), PauliTerm::y(9)]),
+        ])
+        .unwrap();
+        let grad_opts = SpectralDmOptions {
+            max_rank: 32,
+            eigen_cutoff: 1e-14,
+            fuse_unitary_runs: false,
+        };
+        group.bench_function(BenchmarkId::new("gradient_d2_r32", grad_n), |b| {
+            b.iter(|| {
+                let out = run_spectral_dm_gradient_with_gpu(
+                    black_box(&circuit),
+                    Some(black_box(&noise)),
+                    black_box(&ham),
+                    black_box(&params),
+                    grad_opts,
+                    ctx.clone(),
+                )
+                .unwrap();
+                black_box(out.gradient)
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1533,6 +1666,7 @@ criterion_group! {
         bench_noisy_kraus_groups,
         bench_stab_groups,
         bench_stab_bts_groups,
-        bench_gpu_dm_groups
+        bench_gpu_dm_groups,
+        bench_gpu_spectral_dm
 }
 criterion_main!(benches);

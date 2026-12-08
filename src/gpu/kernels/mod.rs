@@ -6,6 +6,7 @@ pub(crate) mod bts;
 pub(crate) mod dense;
 pub(crate) mod density;
 pub(crate) mod real_dense;
+pub(crate) mod spectral;
 pub(crate) mod stabilizer;
 
 use std::sync::Arc;
@@ -345,6 +346,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(include_str!("ozaki.cu"));
     src.push('\n');
     src.push_str(&real_dense::kernel_source());
+    src.push('\n');
+    src.push_str(spectral::KERNEL_SOURCE);
     src
 }
 
@@ -468,6 +471,38 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "real_pauli_expect_finalize",
     "real_sample_block_sums",
     "real_sample_walk",
+    // Spectral density-matrix kernels.
+    "spectral_set_initial_state",
+    "spectral_apply_1q",
+    "spectral_apply_diag_1q",
+    "spectral_apply_ry",
+    "spectral_apply_cx",
+    "spectral_apply_cz",
+    "spectral_apply_swap",
+    "spectral_apply_rzz",
+    "spectral_apply_2q",
+    "spectral_apply_mcu",
+    "spectral_apply_pauli_rot",
+    "spectral_apply_unitary_nq",
+    "spectral_pack_1q",
+    "spectral_unpack_1q",
+    "spectral_pack_2q",
+    "spectral_unpack_2q",
+    "spectral_g16_col_exps",
+    "spectral_g16_pack_ri",
+    "spectral_g16_crt_herm",
+    "spectral_oz15_pack_c_3m",
+    "spectral_oz15_recomb_3m",
+    "spectral_oz16_pack_c_3m",
+    "spectral_oz16_pack_s_chunk_3m",
+    "spectral_oz16_crt_recomb_chunk",
+    "spectral_gram_fp64",
+    "spectral_recomb_fp64",
+    "spectral_trace_partials",
+    "spectral_probabilities",
+    "spectral_pauli_partials",
+    "spectral_build_lambda_and_value",
+    "spectral_accum_gen_grad",
 ];
 
 #[cfg(test)]

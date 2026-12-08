@@ -98,6 +98,7 @@ exclude = [
 "default_limits" = "default_limits"
 "density_matrix_expectation_values" = "Simulation.expectation"
 "gate_is_real" = { rust_only = "predicate for the Rust RealStatevectorBackend" }
+"gpu::cublas_available" = { rust_only = "cuBLAS availability check for optional GPU GEMM offload" }
 "gpu::cusolver_available" = { rust_only = "cuSOLVER availability check for optional GPU MPS SVD offload" }
 "gpu::is_available" = "GpuContext.is_available"
 "gpu::min_qubits" = { rust_only = "crossover read from PRISM_GPU_MIN_QUBITS, which Python sets directly" }
@@ -123,6 +124,7 @@ exclude = [
 "run_shots_compiled_with_gpu" = { rust_only = "Python selects BackendKind.stabilizer_gpu(context) for device shots" }
 "run_shots_noisy" = "Simulation.shots"
 "run_spectral_dm_gradient" = { rust_only = "low-rank spectral density-matrix adjoint gradient engine" }
+"run_spectral_dm_gradient_with_gpu" = { rust_only = "GPU low-rank spectral density-matrix adjoint gradient engine" }
 "run_spd" = "BackendKind.deterministic_pauli"
 "run_spd_observable" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli()" }
 "run_spd_observable_budgeted" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli_budget()" }

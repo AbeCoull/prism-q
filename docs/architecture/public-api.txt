@@ -2157,6 +2157,7 @@ impl prism_q::gpu::GpuContext
 pub fn prism_q::gpu::GpuContext::device_name(&self) -> prism_q::error::Result<alloc::string::String>
 pub fn prism_q::gpu::GpuContext::fits_real_statevector(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_real_statevector_with_scratch(&self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::gpu::GpuContext::fits_spectral_dm(&self, usize, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_statevector(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_statevector_with_scratch(&self, usize) -> prism_q::error::Result<bool>
 pub fn prism_q::gpu::GpuContext::fits_tableau(&self, usize) -> prism_q::error::Result<bool>
@@ -2175,6 +2176,7 @@ pub const prism_q::gpu::BTS_MIN_WEIGHT_FACTOR_DEFAULT: usize
 pub const prism_q::gpu::MIN_QUBITS_DEFAULT: usize
 pub const prism_q::gpu::MPS_SVD_MIN_ELEMS_DEFAULT: usize
 pub const prism_q::gpu::STABILIZER_MIN_QUBITS_DEFAULT: usize
+pub fn prism_q::gpu::cublas_available() -> bool
 pub fn prism_q::gpu::cusolver_available() -> bool
 pub fn prism_q::gpu::is_available() -> bool
 pub fn prism_q::gpu::min_qubits() -> usize
@@ -3156,7 +3158,9 @@ pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
 pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::from_pure_state_with_gpu(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
 pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::new_with_gpu(usize, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
 pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
 pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
 pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
@@ -3167,6 +3171,7 @@ pub fn prism_q::SpectralDmState::rank(&self) -> usize
 pub fn prism_q::SpectralDmState::report(&self) -> prism_q::SpectralDmReport
 pub fn prism_q::SpectralDmState::trace(&self) -> f64
 pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
+pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient_with_gpu(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub mod prism_q::sim::stabilizer_rank
 pub struct prism_q::sim::stabilizer_rank::StabRankResult
 pub prism_q::sim::stabilizer_rank::StabRankResult::discarded_weight: f64
@@ -5730,7 +5735,9 @@ pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
 pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::from_pure_state_with_gpu(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
 pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SpectralDmState::new_with_gpu(usize, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
 pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
 pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
 pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
@@ -6199,6 +6206,7 @@ pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_
 pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
+pub fn prism_q::run_spectral_dm_gradient_with_gpu(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
 pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>

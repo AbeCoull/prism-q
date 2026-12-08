@@ -26,6 +26,8 @@ use crate::observable::{
     validate_weighted_observable,
 };
 
+#[cfg(feature = "gpu")]
+mod gpu;
 mod linalg;
 #[cfg(test)]
 mod tests;
@@ -133,6 +135,8 @@ pub struct SpectralDmState {
     limits: ResolvedLimits,
     kets: Vec<StatevectorBackend>,
     ket_pool: Vec<StatevectorBackend>,
+    #[cfg(feature = "gpu")]
+    gpu: Option<gpu::GpuSpectralState>,
     scratch_s: Vec<Complex64>,
     scratch_out: Vec<Complex64>,
     scratch_a: Vec<Complex64>,
@@ -444,6 +448,42 @@ impl SpectralDmState {
             limits: *limits,
             kets: vec![new_ket_with_limits(num_qubits, state, limits)],
             ket_pool: Vec::new(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            scratch_s: Vec::new(),
+            scratch_out: Vec::new(),
+            scratch_a: Vec::new(),
+            scratch_g: Vec::new(),
+            scratch_c: Vec::new(),
+            scratch_evals: Vec::new(),
+            scratch_evecs: Vec::new(),
+            scratch_order: Vec::new(),
+            discarded_trace: 0.0,
+            max_rank_seen: 1,
+            compression_steps: 0,
+        })
+    }
+
+    /// Allocate a pure `|0...0>` spectral density matrix on `num_qubits` qubits on `ctx`.
+    #[cfg(feature = "gpu")]
+    pub fn new_with_gpu(
+        num_qubits: usize,
+        options: SpectralDmOptions,
+        ctx: std::sync::Arc<crate::gpu::GpuContext>,
+    ) -> Result<Self> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+        validate_qubit_count(num_qubits)?;
+        options.validate()?;
+        let limits = ResolvedLimits::process_default();
+        let gpu_state = gpu::GpuSpectralState::new(ctx, num_qubits, options)?;
+        Ok(Self {
+            num_qubits,
+            options,
+            limits,
+            kets: Vec::new(),
+            ket_pool: Vec::new(),
+            gpu: Some(gpu_state),
             scratch_s: Vec::new(),
             scratch_out: Vec::new(),
             scratch_a: Vec::new(),
@@ -488,6 +528,54 @@ impl SpectralDmState {
             limits,
             kets: vec![new_ket_with_limits(num_qubits, state, &limits)],
             ket_pool: Vec::new(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            scratch_s: Vec::new(),
+            scratch_out: Vec::new(),
+            scratch_a: Vec::new(),
+            scratch_g: Vec::new(),
+            scratch_c: Vec::new(),
+            scratch_evals: Vec::new(),
+            scratch_evecs: Vec::new(),
+            scratch_order: Vec::new(),
+            discarded_trace: 0.0,
+            max_rank_seen: 1,
+            compression_steps: 0,
+        })
+    }
+
+    /// Initialize a spectral density matrix on `ctx` from a normalized `2^n` pure state.
+    #[cfg(feature = "gpu")]
+    pub fn from_pure_state_with_gpu(
+        num_qubits: usize,
+        amplitudes: &[Complex64],
+        options: SpectralDmOptions,
+        ctx: std::sync::Arc<crate::gpu::GpuContext>,
+    ) -> Result<Self> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+        let limits = ResolvedLimits::process_default();
+        validate_qubit_count(num_qubits)?;
+        options.validate()?;
+        let dim = 1usize << num_qubits;
+        if amplitudes.len() != dim {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "expected {dim} amplitudes for {num_qubits} qubits, got {}",
+                    amplitudes.len()
+                ),
+            });
+        }
+        crate::backend::validate_initial_amplitudes(amplitudes)?;
+        let gpu_state =
+            gpu::GpuSpectralState::from_pure_state(ctx, num_qubits, amplitudes, options)?;
+        Ok(Self {
+            num_qubits,
+            options,
+            limits,
+            kets: Vec::new(),
+            ket_pool: Vec::new(),
+            gpu: Some(gpu_state),
             scratch_s: Vec::new(),
             scratch_out: Vec::new(),
             scratch_a: Vec::new(),
@@ -507,6 +595,10 @@ impl SpectralDmState {
     }
 
     pub fn rank(&self) -> usize {
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return g.rank();
+        }
         self.kets.len()
     }
 
@@ -515,6 +607,10 @@ impl SpectralDmState {
     }
 
     pub fn trace(&self) -> f64 {
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return g.trace().expect("GPU spectral trace readback failed");
+        }
         let mut tr = 0.0;
         for ket in &self.kets {
             tr += crate::backend::state_norm_sqr(ket.state_vector());
@@ -524,6 +620,10 @@ impl SpectralDmState {
 
     /// Unnormalized purity `Tr(rho_tilde^2) = ||Phi^H Phi||_F^2` of the retained state.
     pub fn purity(&self) -> f64 {
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return g.purity().expect("GPU spectral purity readback failed");
+        }
         let r = self.kets.len();
         if r == 1 {
             let tr = crate::backend::state_norm_sqr(self.kets[0].state_vector());
@@ -568,7 +668,7 @@ impl SpectralDmState {
 
     pub fn report(&self) -> SpectralDmReport {
         SpectralDmReport {
-            rank: self.kets.len(),
+            rank: self.rank(),
             max_rank_seen: self.max_rank_seen,
             trace: self.trace(),
             purity: self.purity(),
@@ -580,17 +680,25 @@ impl SpectralDmState {
     /// Apply a unitary gate to every spectral eigenket.
     pub fn apply_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
         gate.validate_targets(targets, self.num_qubits)?;
-        self.apply_gate_unchecked(gate, targets);
+        self.apply_gate_unchecked(gate, targets)
+    }
+
+    fn apply_gate_unchecked(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if let Some(ref mut g) = self.gpu {
+            return g.apply_gate_unchecked(gate, targets);
+        }
+        apply_gate_to_kets(&mut self.kets, self.num_qubits, gate, targets);
         Ok(())
     }
 
-    fn apply_gate_unchecked(&mut self, gate: &Gate, targets: &[usize]) {
-        apply_gate_to_kets(&mut self.kets, self.num_qubits, gate, targets);
-    }
-
-    fn apply_unitary_stretch(&mut self, instructions: &[Instruction]) {
+    fn apply_unitary_stretch(&mut self, instructions: &[Instruction]) -> Result<()> {
         if instructions.is_empty() {
-            return;
+            return Ok(());
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(ref mut g) = self.gpu {
+            return g.apply_unitary_stretch(instructions, self.options.fuse_unitary_runs);
         }
         let stream: Cow<'_, [Instruction]> =
             if self.options.fuse_unitary_runs && instructions.len() > 1 {
@@ -615,7 +723,7 @@ impl SpectralDmState {
                     }
                 }
             });
-            return;
+            return Ok(());
         }
 
         for ket in &mut self.kets {
@@ -625,6 +733,7 @@ impl SpectralDmState {
                 }
             }
         }
+        Ok(())
     }
 
     /// Apply a general single-qubit Kraus channel with matrix-free Gram compression.
@@ -639,6 +748,17 @@ impl SpectralDmState {
         kraus: &[[[Complex64; 2]; 2]],
         mut tape: Option<&mut Vec<RecordedCompression>>,
     ) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if let Some(ref mut g) = self.gpu {
+            let (r_new, dropped, compressed) =
+                g.apply_1q_kraus_recorded(qubit, kraus, self.options, tape)?;
+            self.discarded_trace += dropped;
+            self.max_rank_seen = self.max_rank_seen.max(r_new);
+            if compressed {
+                self.compression_steps += 1;
+            }
+            return Ok(());
+        }
         validate_target(qubit, self.num_qubits)?;
         if kraus.is_empty() {
             return Err(PrismError::InvalidParameter {
@@ -665,7 +785,7 @@ impl SpectralDmState {
                     c_mat,
                 });
             }
-            self.apply_gate_unchecked(&Gate::Fused(Box::new(op)), &[qubit]);
+            self.apply_gate_unchecked(&Gate::Fused(Box::new(op)), &[qubit])?;
             return Ok(());
         }
 
@@ -805,6 +925,17 @@ impl SpectralDmState {
         kraus: &[[[Complex64; 4]; 4]],
         mut tape: Option<&mut Vec<RecordedCompression>>,
     ) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if let Some(ref mut g) = self.gpu {
+            let (r_new, dropped, compressed) =
+                g.apply_2q_kraus_recorded(q0, q1, kraus, self.options, tape)?;
+            self.discarded_trace += dropped;
+            self.max_rank_seen = self.max_rank_seen.max(r_new);
+            if compressed {
+                self.compression_steps += 1;
+            }
+            return Ok(());
+        }
         validate_target(q0, self.num_qubits)?;
         validate_target(q1, self.num_qubits)?;
         if q0 == q1 {
@@ -842,7 +973,7 @@ impl SpectralDmState {
                     c_mat,
                 });
             }
-            self.apply_gate_unchecked(&Gate::Fused2q(Box::new(op)), &[q0, q1]);
+            self.apply_gate_unchecked(&Gate::Fused2q(Box::new(op)), &[q0, q1])?;
             return Ok(());
         }
 
@@ -1073,7 +1204,7 @@ impl SpectralDmState {
                     Instruction::Gate { .. } => {
                         pending.push(inst.clone());
                         if !events.is_empty() {
-                            self.apply_unitary_stretch(&pending);
+                            self.apply_unitary_stretch(&pending)?;
                             pending.clear();
                             for ev in events {
                                 self.apply_channel(&ev.qubits, &ev.channel)?;
@@ -1081,7 +1212,7 @@ impl SpectralDmState {
                         }
                     }
                     Instruction::Reset { qubit } => {
-                        self.apply_unitary_stretch(&pending);
+                        self.apply_unitary_stretch(&pending)?;
                         pending.clear();
                         self.apply_reset(*qubit)?;
                         for ev in events {
@@ -1089,7 +1220,7 @@ impl SpectralDmState {
                         }
                     }
                     Instruction::Barrier { .. } => {
-                        self.apply_unitary_stretch(&pending);
+                        self.apply_unitary_stretch(&pending)?;
                         pending.clear();
                         for ev in events {
                             self.apply_channel(&ev.qubits, &ev.channel)?;
@@ -1101,7 +1232,7 @@ impl SpectralDmState {
                     | Instruction::Save { .. } => unreachable!("validated above"),
                 }
             }
-            self.apply_unitary_stretch(&pending);
+            self.apply_unitary_stretch(&pending)?;
             Ok(())
         })
     }
@@ -1112,6 +1243,11 @@ impl SpectralDmState {
         let mut probs = Vec::new();
         reserve_dense_output(&mut probs, dim, "spectral_dm", "probabilities")?;
         probs.resize(dim, 0.0);
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            g.probabilities(&mut probs)?;
+            return Ok(probs);
+        }
         for ket in &self.kets {
             for (p, &z) in probs.iter_mut().zip(ket.state_vector().iter()) {
                 *p += z.norm_sqr();
@@ -1128,6 +1264,10 @@ impl SpectralDmState {
         validate_observable(terms, self.num_qubits)?;
         let (xmask, zmask, num_y) = pauli_masks(terms, self.num_qubits)?;
         let mask = [(xmask, zmask, num_y)];
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return Ok(g.pauli_expectations(&mask)?[0]);
+        }
         let mut total = 0.0;
         for ket in &self.kets {
             let s = ket.state_vector();
@@ -1143,6 +1283,10 @@ impl SpectralDmState {
             .iter()
             .map(|terms| pauli_masks(terms, self.num_qubits))
             .collect::<Result<_>>()?;
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return g.pauli_expectations(&masks);
+        }
         let mut totals = vec![0.0f64; observables.len()];
         for ket in &self.kets {
             let s = ket.state_vector();
@@ -1163,6 +1307,16 @@ impl SpectralDmState {
             .iter()
             .map(|(_, terms)| pauli_masks(terms, self.num_qubits))
             .collect::<Result<_>>()?;
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            let vals = g.pauli_expectations(&masks)?;
+            return Ok(observable
+                .terms()
+                .iter()
+                .zip(vals)
+                .map(|((coeff, _), v)| coeff * v)
+                .sum());
+        }
         let mut total = 0.0;
         for ket in &self.kets {
             let s = ket.state_vector();
@@ -1183,6 +1337,10 @@ impl SpectralDmState {
                     self.num_qubits
                 ),
             });
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(ref g) = self.gpu {
+            return g.export_density_matrix();
         }
         let dim = 1usize << self.num_qubits;
         let mut rho = alloc_complex_buf(dim * dim, "export_density_matrix")?;
@@ -1413,6 +1571,29 @@ pub fn run_spectral_dm_gradient(
     })
 }
 
+/// Device variant of [`run_spectral_dm_gradient`].
+///
+/// Keeps spectral eigenkets, adjoint states, and Kraus Gram and recombination steps on
+/// `ctx`, spilling checkpoints to host memory when free VRAM falls below headroom.
+#[cfg(feature = "gpu")]
+pub fn run_spectral_dm_gradient_with_gpu(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    hamiltonian: &PauliObservable,
+    params: &Parameters,
+    options: SpectralDmOptions,
+    ctx: std::sync::Arc<crate::gpu::GpuContext>,
+) -> Result<SpectralDmGradient> {
+    validate_qubit_count(circuit.num_qubits)?;
+    options.validate()?;
+    validate_evolution_inputs(circuit, noise, circuit.num_qubits, false)?;
+    validate_weighted_observable(hamiltonian.terms(), circuit.num_qubits)?;
+    params.validate(circuit)?;
+    #[cfg(feature = "parallel")]
+    crate::backend::init_thread_pool();
+    gpu::run_spectral_dm_gradient_gpu(circuit, noise, hamiltonian, params, options, ctx)
+}
+
 fn run_spectral_dm_gradient_inner(
     circuit: &Circuit,
     noise: Option<&NoiseModel>,
@@ -1461,7 +1642,7 @@ fn run_spectral_dm_gradient_inner(
         let t_start = tape.len();
         match inst {
             Instruction::Gate { gate, targets } => {
-                phi.apply_gate_unchecked(gate, targets);
+                phi.apply_gate_unchecked(gate, targets)?;
                 for ev in events {
                     phi.apply_channel_recorded(&ev.qubits, &ev.channel, Some(&mut tape))?;
                 }
@@ -1568,7 +1749,7 @@ fn run_spectral_dm_gradient_inner(
             let abs_idx = s_start + idx;
             let (t0, t1) = tape_range[abs_idx];
             if let Instruction::Gate { gate, targets } = inst {
-                phi.apply_gate_unchecked(gate, targets);
+                phi.apply_gate_unchecked(gate, targets)?;
             }
             if t0 < t1 {
                 post_gate_snaps.push((abs_idx, phi.snapshot_kets()?));
@@ -1647,7 +1828,7 @@ fn step_backward_gate(
         }
         if invert {
             let inv_g = gate.inverse();
-            phi.apply_gate_unchecked(&inv_g, targets);
+            let _ = phi.apply_gate_unchecked(&inv_g, targets);
             apply_gate_to_kets(lambda, phi.num_qubits, &inv_g, targets);
         }
     }

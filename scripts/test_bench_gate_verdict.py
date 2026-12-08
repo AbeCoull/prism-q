@@ -27,14 +27,15 @@ def write_twin(home, name, old, new):
     function, bench_id = name.split("/")
     directory = home / "prism-q" / verdict.TWIN_TARGET / "twins" / f"{function}.{bench_id}"
     directory.mkdir(parents=True)
-    metrics = {"Both": [{"Int": new}, {"Int": old}]} if old is not None else {"Left": {"Int": new}}
+    values = {"new": new, "old": old} if old is not None else {"new": new}
     summary = {
+        "version": "7",
         "function_name": function,
         "id": bench_id,
         "profiles": [
             {
                 "tool": "Callgrind",
-                "summaries": {"total": {"summary": {"Callgrind": {"Ir": {"metrics": metrics}}}, "regressions": []}},
+                "data": {"total": {"metrics": {"Ir": {"values": values}}, "regressions": []}},
             }
         ],
     }

@@ -4,7 +4,7 @@
 //! pairs them. The counts carry no limit of their own: `scripts/bench_gate_verdict.py` reads
 //! them to tell a change in executed work from a layout or host effect on the timing.
 
-use iai_callgrind::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
+use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use prism_q::circuit::Circuit;
 use prism_q::sim::{self, run_expectation_values};
 use prism_q::{BackendKind, NoiseModel, PauliTerm, circuits};

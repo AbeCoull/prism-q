@@ -1,12 +1,12 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "prism-q"
 description = "Quantum circuit simulator with a Rust core that picks a stabilizer, statevector, sparse or MPS representation from each circuit"
 readme = "README.md"
-license = { text = "MIT OR Apache-2.0" }
+license = "MIT OR Apache-2.0"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.23"]
 keywords = [
@@ -38,8 +38,6 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Software Development :: Libraries",
-    "License :: OSI Approved :: MIT License",
-    "License :: OSI Approved :: Apache Software License",
     "Typing :: Typed",
 ]
 dynamic = ["version"]

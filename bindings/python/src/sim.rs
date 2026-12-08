@@ -877,7 +877,7 @@ pub(crate) fn counts_to_dict<'py>(
 
 /// How a result was produced: which engine ran, whether the answer is exact,
 /// and where the state lived.
-#[pyclass(name = "RunMetadata", module = "prism_q", skip_from_py_object)]
+#[pyclass(name = "RunMetadata", module = "prism_q")]
 #[derive(Clone)]
 pub struct PyRunMetadata {
     inner: RunMetadata,

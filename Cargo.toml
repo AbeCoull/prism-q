@@ -15,6 +15,7 @@ categories = ["science", "science::quantum-computing", "simulation", "mathematic
 exclude = [
     ".github",
     "cliff.toml",
+    "clippy.toml",
     "comparison",
     "deny.toml",
     "docs/*.*",
@@ -27,6 +28,7 @@ exclude = [
     "docs/reference",
     "docs/theme",
     "fuzz",
+    "rust-toolchain.toml",
     "scripts",
 ]
 
@@ -51,8 +53,8 @@ stacker = "0.1"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
-# Pinned exactly: the `iai-callgrind-runner` binary the CI job installs must match.
-iai-callgrind = "=0.16.1"
+# Pinned exactly: the `gungraun-runner` binary the CI job installs must match.
+gungraun = "=0.20.1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(prism_lowered_thresholds)", "cfg(kani)"] }

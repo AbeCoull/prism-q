@@ -810,21 +810,21 @@ shared one cargo reads the base binary as fresh for the head), record it with
 past `REGRESSION_THRESHOLD`. The table lands in the job summary and the callgrind
 profiles upload as the `instruction-counts` artifact. A push to `main` records counts
 without comparing, and so does a pull request whose base lacks the target or pins
-another `iai-callgrind` version, since the one installed runner must match the crate.
+another `gungraun` version, since the one installed runner must match the crate.
 The job skips pull requests that change no Rust source or manifest.
 
 Locally, on Linux (valgrind does not run on Windows or macOS):
 
 ```bash
 sudo apt-get install valgrind
-cargo install --locked iai-callgrind-runner --version 0.16.1   # the Cargo.toml pin
+cargo install --locked gungraun-runner --version 0.20.1   # the Cargo.toml pin
 
 # Record main, then count a branch against it
 git checkout main && cargo bench --bench iai --features parallel -- --save-baseline=main
 git checkout my-branch && cargo bench --bench iai --features parallel -- --baseline=main --callgrind-limits='ir=5%'
 ```
 
-Profiles land under `target/iai/`; `callgrind_annotate` on a `callgrind.out` file there
+Profiles land under `target/gungraun/`; `callgrind_annotate` on a `callgrind.out` file there
 names the functions behind a changed count.
 
 ## Regression detection

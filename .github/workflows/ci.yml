@@ -1291,7 +1291,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      IAI_CALLGRIND_HOME: ${{ github.workspace }}/iai-home
+      GUNGRAUN_HOME: ${{ github.workspace }}/iai-home
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1323,7 +1323,7 @@ jobs:
               run=false
               echo "No Rust source, manifest, or toolchain change. Nothing to count." >> "$GITHUB_STEP_SUMMARY"
             fi
-            pin='^iai-callgrind = "=.*"$'
+            pin='^gungraun = "=.*"$'
             if [[ "$(git show "$sha:Cargo.toml" | grep -E "$pin")" == "$(grep -E "$pin" Cargo.toml)" ]] &&
                git cat-file -e "$sha:benches/iai.rs" 2>/dev/null; then
               compare=true
@@ -1345,24 +1345,24 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y valgrind
 
       # The runner must match the crate version pinned in Cargo.toml exactly.
-      - name: Read iai-callgrind pin
-        id: iai-pin
+      - name: Read gungraun pin
+        id: gungraun-pin
         if: steps.base.outputs.run == 'true'
-        run: echo "version=$(sed -n 's/^iai-callgrind = "=\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(sed -n 's/^gungraun = "=\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache iai-callgrind-runner
-        id: iai-runner-cache
+      - name: Cache gungraun-runner
+        id: gungraun-runner-cache
         if: steps.base.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: ~/.cargo/bin/iai-callgrind-runner
-          key: iai-callgrind-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.iai-pin.outputs.version }}
+          path: ~/.cargo/bin/gungraun-runner
+          key: gungraun-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.gungraun-pin.outputs.version }}
 
-      - name: Install the iai-callgrind runner
-        if: steps.base.outputs.run == 'true' && steps.iai-runner-cache.outputs.cache-hit != 'true'
+      - name: Install the gungraun runner
+        if: steps.base.outputs.run == 'true' && steps.gungraun-runner-cache.outputs.cache-hit != 'true'
         env:
-          IAI_VERSION: ${{ steps.iai-pin.outputs.version }}
-        run: cargo install --locked iai-callgrind-runner --version "$IAI_VERSION"
+          GUNGRAUN_VERSION: ${{ steps.gungraun-pin.outputs.version }}
+        run: cargo install --locked gungraun-runner --version "$GUNGRAUN_VERSION"
 
       # Its own target directory. Cargo keys the crate artifact on the path relative
       # to the workspace root, so in a shared one the head build reads the base
@@ -1396,7 +1396,7 @@ jobs:
           {
             echo "## Instruction counts"
             echo ""
-            python3 scripts/iai_summary.py "$IAI_CALLGRIND_HOME" --threshold "$REGRESSION_THRESHOLD"
+            python3 scripts/iai_summary.py "$GUNGRAUN_HOME" --threshold "$REGRESSION_THRESHOLD"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
 

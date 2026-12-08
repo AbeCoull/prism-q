@@ -1,4 +1,4 @@
-"""Render the iai-callgrind summary.json files under one home directory as a Markdown table.
+"""Render the gungraun summary.json files (schema v7) under one home directory as a Markdown table.
 
 Usage: python scripts/iai_summary.py <iai-home> [--threshold PCT]
 
@@ -12,22 +12,18 @@ import json
 from pathlib import Path
 
 
-def metric(value):
-    return value.get("Int", value.get("Float"))
-
-
 def read_row(path):
     summary = json.loads(path.read_text(encoding="utf-8"))
     name = f"{summary['function_name']}/{summary.get('id') or ''}".rstrip("/")
     for profile in summary["profiles"]:
         if profile["tool"] != "Callgrind":
             continue
-        total = profile["summaries"]["total"]
-        ir = total["summary"]["Callgrind"]["Ir"]["metrics"]
-        if "Both" in ir:
-            new, old = (metric(v) for v in ir["Both"])
+        total = profile["data"]["total"]
+        values = total["metrics"]["Ir"]["values"]
+        if "new" in values and "old" in values:
+            new, old = values["new"], values["old"]
         else:
-            new, old = metric(ir.get("Left", ir.get("Right"))), None
+            new, old = values.get("new", values.get("old")), None
         return name, old, new, bool(total["regressions"])
     raise ValueError(f"{path}: no callgrind profile")
 

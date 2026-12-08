@@ -1615,3 +1615,23 @@ fn mpo_bench_rows_resolve_to_mpo() {
         .unwrap();
     assert_eq!(result.metadata.backend, ResolvedBackend::Mpo);
 }
+
+#[test]
+fn mps_u1_xxz_bench_fixture_saturates_bond_cap_and_routes_to_mps() {
+    for &(n, layers, cap) in &[(32usize, 12usize, 128usize), (32, 14, 256)] {
+        let circuit = bench_fixtures::u1_xxz_brickwork_circuit(n, layers, SEED);
+        assert_resolves(
+            &format!("mps/u1_xxz/b{cap}/{n}"),
+            BackendKind::Mps { max_bond_dim: cap },
+            &circuit,
+        );
+        let mut mps = MpsBackend::new(SEED, cap);
+        mps.init(circuit.num_qubits, 0).unwrap();
+        mps.apply_instructions(&circuit.instructions).unwrap();
+        assert_eq!(
+            mps.current_max_bond_dim(),
+            cap,
+            "u1_xxz {n}q {layers}L fixture must saturate the chi={cap} cap"
+        );
+    }
+}

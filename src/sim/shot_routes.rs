@@ -931,6 +931,11 @@ pub(super) fn run_shots_per_shot(
             );
         }
         if let Some(lazy) = plan.host_stabilizer_lazy() {
+            if crate::engines::hyper_tableau::circuit_eligible(&fused, num_shots, limits) {
+                return crate::engines::hyper_tableau::run_circuit_shots(
+                    &fused, num_shots, seed, limits,
+                );
+            }
             use crate::backend::stabilizer::StabilizerBackend;
             let run_one = |backend: &mut Option<StabilizerBackend>, shot_seed: u64| {
                 let backend = backend

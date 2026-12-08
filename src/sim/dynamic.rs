@@ -435,6 +435,29 @@ impl<'p> Prepared<'p> {
     fn run_per_shot(&self, kind: &BackendKind, num_shots: usize, seed: u64) -> Result<ShotsResult> {
         let reuse_sv = self.plan.is_host_statevector();
         let stab_lazy = self.plan.host_stabilizer_lazy();
+        if self.noise.is_none() && stab_lazy.is_some() {
+            let block_instructions: Vec<&[Instruction]> = self
+                .blocks
+                .iter()
+                .map(|block| block.instructions.as_slice())
+                .collect();
+            if crate::engines::hyper_tableau::program_eligible(
+                self.program,
+                &block_instructions,
+                num_shots,
+                &self.limits,
+            ) {
+                return crate::engines::hyper_tableau::run_program_shots(
+                    self.program,
+                    &block_instructions,
+                    &self.initial,
+                    self.max_steps,
+                    num_shots,
+                    seed,
+                    &self.limits,
+                );
+            }
+        }
         let shot = |state: &mut ShotState, i: usize| -> Result<ShotRun> {
             let shot_seed = mix_seed(seed, i);
             if reuse_sv {

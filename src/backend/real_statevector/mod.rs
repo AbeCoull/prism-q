@@ -1078,7 +1078,7 @@ impl Backend for RealStatevectorBackend {
     }
 
     fn supports_native_sampling(&self) -> bool {
-        !self.is_gpu_resident()
+        true
     }
 
     fn sample_basis_states(
@@ -1087,7 +1087,14 @@ impl Backend for RealStatevectorBackend {
         seed: u64,
     ) -> Result<crate::backend::BasisSamples> {
         let mut samples = crate::backend::BasisSamples::new(num_shots, self.num_qubits);
-        if num_shots == 0 || self.amps.is_empty() {
+        if num_shots == 0 {
+            return Ok(samples);
+        }
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.sample_basis_states_gpu(num_shots, seed);
+        }
+        if self.amps.is_empty() {
             return Ok(samples);
         }
         #[cfg(feature = "parallel")]

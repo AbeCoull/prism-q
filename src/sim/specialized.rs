@@ -92,6 +92,17 @@ pub(super) fn auto_real_statevector_eligible(circuit: &Circuit, limits: &Resolve
     instructions_real_eligible(&circuit.instructions)
 }
 
+/// True when `AutoGpu` may promote `circuit` onto GPU `RealStatevectorBackend` in place of
+/// complex GPU `StatevectorBackend`.
+#[cfg(feature = "gpu")]
+pub(super) fn auto_gpu_real_statevector_eligible(circuit: &Circuit) -> bool {
+    let n = circuit.num_qubits;
+    if n == 0 || n >= usize::BITS as usize {
+        return false;
+    }
+    instructions_real_eligible(&circuit.instructions)
+}
+
 /// Linear filter for `HypergraphC3`: requires `n >= 3`, leading `H`, at least one
 /// two-control `Mcu`, and only gates in the hypergraph Clifford plus CCZ subset.
 fn fast_hypergraph_candidate(circuit: &Circuit) -> bool {

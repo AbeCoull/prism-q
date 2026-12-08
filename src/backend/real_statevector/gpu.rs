@@ -452,6 +452,67 @@ impl RealStatevectorBackend {
         }
         Ok(out)
     }
+
+    pub(super) fn sample_basis_states_gpu(
+        &self,
+        num_shots: usize,
+        seed: u64,
+    ) -> Result<crate::backend::BasisSamples> {
+        use rand::{RngExt, SeedableRng};
+        use rand_chacha::ChaCha8Rng;
+
+        let mut samples = crate::backend::BasisSamples::new(num_shots, self.num_qubits);
+        if num_shots == 0 {
+            return Ok(samples);
+        }
+        let state = self.gpu_state.as_ref().expect("gpu state active");
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut draws: Vec<(f64, usize)> = (0..num_shots)
+            .map(|shot| (rng.random::<f64>(), shot))
+            .collect();
+        draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+        if crate::gpu::kernels::dense::walk_moves_fewer_bytes(self.num_qubits, num_shots) {
+            let sorted: Vec<f64> = draws.iter().map(|&(u, _)| u).collect();
+            match rk::sample_sorted_real(state.context(), state, &sorted)? {
+                rk::RealSampleOutcome::Samples(indices) => {
+                    for (&(_, shot), idx) in draws.iter().zip(indices) {
+                        samples.set_index(shot, idx as usize);
+                    }
+                    return Ok(samples);
+                }
+                rk::RealSampleOutcome::NonFiniteOrZero => return Ok(samples),
+                rk::RealSampleOutcome::HostFallback => {}
+            }
+        }
+
+        let probs = self.probabilities()?;
+        let norm: f64 = probs.iter().sum();
+        if norm <= 0.0 || !norm.is_finite() {
+            return Ok(samples);
+        }
+        let mut acc = 0.0f64;
+        let mut cursor = 0usize;
+        let mut last_nonzero = 0usize;
+        for (idx, &p) in probs.iter().enumerate() {
+            if p > 0.0 {
+                last_nonzero = idx;
+                acc += p;
+                while cursor < draws.len() && draws[cursor].0 * norm < acc {
+                    samples.set_index(draws[cursor].1, idx);
+                    cursor += 1;
+                }
+                if cursor == draws.len() {
+                    break;
+                }
+            }
+        }
+        while cursor < draws.len() {
+            samples.set_index(draws[cursor].1, last_nonzero);
+            cursor += 1;
+        }
+        Ok(samples)
+    }
 }
 
 fn reject_complex_device(gate_name: &str) -> crate::error::PrismError {

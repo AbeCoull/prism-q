@@ -920,8 +920,9 @@ struct GpuCapability {
 /// Families with a `gpu_capability` row. Keep in sync with the match below;
 /// a new device family needs an entry in both.
 #[cfg(feature = "gpu")]
-const GPU_CAPABLE_FAMILIES: [Family; 3] = [
+const GPU_CAPABLE_FAMILIES: [Family; 4] = [
     Family::Statevector,
+    Family::RealStatevector,
     Family::Stabilizer,
     Family::DensityMatrix,
 ];
@@ -932,6 +933,10 @@ fn gpu_capability(family: Family) -> Option<GpuCapability> {
         Family::Statevector => Some(GpuCapability {
             min_qubits: crate::gpu::min_qubits,
             fits: |ctx, n| ctx.fits_statevector_with_scratch(n).unwrap_or(false),
+        }),
+        Family::RealStatevector => Some(GpuCapability {
+            min_qubits: crate::gpu::real_min_qubits,
+            fits: |ctx, n| ctx.fits_real_statevector_with_scratch(n).unwrap_or(false),
         }),
         Family::Stabilizer => Some(GpuCapability {
             min_qubits: crate::gpu::stabilizer_min_qubits,
@@ -949,7 +954,6 @@ fn gpu_capability(family: Family) -> Option<GpuCapability> {
         | Family::Mps
         | Family::Factored
         | Family::FactoredStabilizer
-        | Family::RealStatevector
         | Family::TensorNetwork => None,
     }
 }
@@ -1040,6 +1044,70 @@ pub(super) fn build_statevector(
             soft: false,
         } => sv.with_gpu(context.clone()),
     }
+}
+
+pub(super) fn build_real_statevector(
+    accel: &Accel,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> crate::backend::real_statevector::RealStatevectorBackend {
+    let rsv = crate::backend::real_statevector::RealStatevectorBackend::with_limits(seed, limits);
+    match accel {
+        Accel::Cpu => rsv,
+        #[cfg(feature = "gpu")]
+        Accel::Gpu {
+            context,
+            soft: true,
+        } => rsv.with_gpu_auto(context.clone()),
+        #[cfg(feature = "gpu")]
+        Accel::Gpu {
+            context,
+            soft: false,
+        } => rsv.with_gpu(context.clone()),
+    }
+}
+
+/// Promote `AutoGpu` onto GPU `RealStatevectorBackend` when `circuit` is structurally real,
+/// clears the GPU real crossover, and fits in VRAM with scratch.
+#[cfg(feature = "gpu")]
+pub(super) fn try_auto_gpu_real_plan(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    above_cap: bool,
+    limits: &ResolvedLimits,
+) -> Option<BackendPlan> {
+    if !matches!(kind, BackendKind::AutoGpu { .. }) {
+        return None;
+    }
+    let n = circuit.num_qubits;
+    if n < crate::gpu::real_min_qubits() {
+        return None;
+    }
+    if above_cap {
+        if limits.statevector_qubits.source != crate::limits::LimitSource::Detected {
+            return None;
+        }
+        if !super::specialized::auto_real_statevector_eligible(circuit, limits) {
+            return None;
+        }
+    } else if !super::specialized::auto_gpu_real_statevector_eligible(circuit) {
+        return None;
+    }
+    let accel = accel_for(kind, Family::RealStatevector, n);
+    if matches!(accel, Accel::Cpu) {
+        return None;
+    }
+    Some(BackendPlan::RealStatevector { accel })
+}
+
+#[cfg(not(feature = "gpu"))]
+pub(super) fn try_auto_gpu_real_plan(
+    _kind: &BackendKind,
+    _circuit: &Circuit,
+    _above_cap: bool,
+    _limits: &ResolvedLimits,
+) -> Option<BackendPlan> {
+    None
 }
 
 pub(super) fn build_density_matrix(
@@ -1158,7 +1226,9 @@ pub(super) enum BackendPlan {
     Statevector {
         accel: Accel,
     },
-    RealStatevector,
+    RealStatevector {
+        accel: Accel,
+    },
     DensityMatrix {
         accel: Accel,
     },
@@ -1199,8 +1269,7 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
         (BackendPlan::ProductState, BackendPlan::ProductState)
         | (BackendPlan::Sparse, BackendPlan::Sparse)
         | (BackendPlan::Factored, BackendPlan::Factored)
-        | (BackendPlan::FactoredStabilizer, BackendPlan::FactoredStabilizer)
-        | (BackendPlan::RealStatevector, BackendPlan::RealStatevector) => true,
+        | (BackendPlan::FactoredStabilizer, BackendPlan::FactoredStabilizer) => true,
         (
             BackendPlan::TensorNetwork { tolerance: x },
             BackendPlan::TensorNetwork { tolerance: y },
@@ -1232,6 +1301,7 @@ pub(super) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
             },
         ) => same_accel(ax, ay) && lx == ly,
         (BackendPlan::Statevector { accel: x }, BackendPlan::Statevector { accel: y })
+        | (BackendPlan::RealStatevector { accel: x }, BackendPlan::RealStatevector { accel: y })
         | (BackendPlan::DensityMatrix { accel: x }, BackendPlan::DensityMatrix { accel: y }) => {
             same_accel(x, y)
         }
@@ -1250,7 +1320,7 @@ impl BackendPlan {
             | Self::Mps { .. }
             | Self::Mpo { .. }
             | Self::Camps { .. }
-            | Self::RealStatevector => true,
+            | Self::RealStatevector { .. } => true,
             #[cfg(feature = "distributed")]
             Self::Distributed(_) => true,
             _ => false,
@@ -1272,7 +1342,7 @@ impl BackendPlan {
             BackendPlan::Camps { .. } => ResolvedBackend::Camps,
             BackendPlan::Stabilizer { .. } => ResolvedBackend::Stabilizer,
             BackendPlan::Statevector { .. } => ResolvedBackend::Statevector,
-            BackendPlan::RealStatevector => ResolvedBackend::RealStatevector,
+            BackendPlan::RealStatevector { .. } => ResolvedBackend::RealStatevector,
             BackendPlan::DensityMatrix { .. } => ResolvedBackend::DensityMatrix,
             #[cfg(feature = "distributed")]
             BackendPlan::Distributed(_) => ResolvedBackend::Distributed,
@@ -1317,9 +1387,9 @@ impl BackendPlan {
                 Box::new(build_stabilizer(accel, *lazy, seed, limits))
             }
             BackendPlan::Statevector { accel } => Box::new(build_statevector(accel, seed, limits)),
-            BackendPlan::RealStatevector => Box::new(
-                crate::backend::real_statevector::RealStatevectorBackend::with_limits(seed, limits),
-            ),
+            BackendPlan::RealStatevector { accel } => {
+                Box::new(build_real_statevector(accel, seed, limits))
+            }
             BackendPlan::DensityMatrix { accel } => {
                 Box::new(build_density_matrix(accel, seed, limits))
             }
@@ -1354,6 +1424,7 @@ impl BackendPlan {
         match self {
             BackendPlan::Stabilizer { accel, .. }
             | BackendPlan::Statevector { accel }
+            | BackendPlan::RealStatevector { accel }
             | BackendPlan::DensityMatrix { accel } => !matches!(accel, Accel::Cpu),
             _ => false,
         }
@@ -1372,7 +1443,7 @@ impl BackendPlan {
             BackendPlan::Mpo { .. } => Family::DensityMatrix,
             BackendPlan::Stabilizer { .. } => Family::Stabilizer,
             BackendPlan::Statevector { .. } => Family::Statevector,
-            BackendPlan::RealStatevector => Family::RealStatevector,
+            BackendPlan::RealStatevector { .. } => Family::RealStatevector,
             BackendPlan::DensityMatrix { .. } => Family::DensityMatrix,
             #[cfg(feature = "distributed")]
             BackendPlan::Distributed(_) => Family::Statevector,
@@ -1384,6 +1455,7 @@ impl BackendPlan {
         match self {
             BackendPlan::Stabilizer { accel, .. }
             | BackendPlan::Statevector { accel }
+            | BackendPlan::RealStatevector { accel }
             | BackendPlan::DensityMatrix { accel } => accel,
             _ => &Accel::Cpu,
         }
@@ -1430,7 +1502,9 @@ pub(super) fn plan_for_family(
         Family::Statevector => BackendPlan::Statevector {
             accel: accel_for(kind, Family::Statevector, num_qubits),
         },
-        Family::RealStatevector => BackendPlan::RealStatevector,
+        Family::RealStatevector => BackendPlan::RealStatevector {
+            accel: accel_for(kind, Family::RealStatevector, num_qubits),
+        },
         Family::DensityMatrix => BackendPlan::DensityMatrix {
             accel: accel_for(kind, Family::DensityMatrix, num_qubits),
         },
@@ -1472,16 +1546,22 @@ pub(super) fn resolve_with_probe(
         }
         #[cfg(feature = "gpu")]
         BackendKind::AutoGpu { .. } => {
-            let (mut family, sparse) =
+            let (family, sparse) =
                 select_auto_backend_choice_with_probe(circuit, has_partial_independence, limits);
-            if family == Family::RealStatevector
-                && circuit.num_qubits <= limits.statevector_qubits.value
-                && !matches!(
-                    accel_for(kind, Family::Statevector, circuit.num_qubits),
-                    Accel::Cpu
-                )
-            {
-                family = Family::Statevector;
+            if matches!(
+                family,
+                Family::Statevector | Family::Mps | Family::RealStatevector
+            ) {
+                let above_cap = circuit.num_qubits > limits.statevector_qubits.value;
+                if let Some(real_plan) = try_auto_gpu_real_plan(kind, circuit, above_cap, limits) {
+                    return (ExecutionPlan::Backend(real_plan), None);
+                }
+                if family == Family::RealStatevector {
+                    return (
+                        ExecutionPlan::Backend(BackendPlan::RealStatevector { accel: Accel::Cpu }),
+                        None,
+                    );
+                }
             }
             probe = sparse;
             family

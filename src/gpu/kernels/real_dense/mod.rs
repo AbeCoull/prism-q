@@ -12,8 +12,9 @@ pub(crate) use gates::{
     launch_apply_swap, launch_apply_unitary_nq, launch_scale_state, launch_set_initial_state,
 };
 pub(crate) use measure::{
-    MEASURE_LOG_MAX_BATCH, begin_measure_log, launch_compute_probabilities, measure_collapse,
-    measure_logged, measure_prob_one, read_measure_log, reduced_density_matrix_1q,
+    MEASURE_LOG_MAX_BATCH, RealSampleOutcome, begin_measure_log, launch_compute_probabilities,
+    measure_collapse, measure_logged, measure_prob_one, read_measure_log,
+    reduced_density_matrix_1q, sample_sorted_real,
 };
 pub(crate) use tiles::{RMIX_TILE_GEOMETRY, launch_apply_mixed_tile};
 

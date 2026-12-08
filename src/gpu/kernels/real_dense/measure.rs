@@ -443,3 +443,83 @@ pub(crate) fn read_measure_log(
     state.set_norm_in_log(false);
     Ok(host[1..].iter().map(|&v| v != 0.0).collect())
 }
+
+/// Outcome of device sorted CDF sampling on a real statevector.
+pub(crate) enum RealSampleOutcome {
+    Samples(Vec<u32>),
+    NonFiniteOrZero,
+    HostFallback,
+}
+
+/// Draw basis state indices for ascending uniforms `sorted` on the device real statevector.
+pub(crate) fn sample_sorted_real(
+    ctx: &GpuContext,
+    state: &GpuRealState,
+    sorted: &[f64],
+) -> Result<RealSampleOutcome> {
+    use super::super::dense::{SAMPLE_BLOCK_LOG, SAMPLE_THREADS, plan_walk};
+    use super::super::{ensure_exact, ensure_scratch};
+
+    let n = state.num_qubits();
+    if n > 32 || sorted.len() > (u32::MAX - SAMPLE_THREADS) as usize {
+        return Ok(RealSampleOutcome::HostFallback);
+    }
+    if sorted.is_empty() {
+        return Ok(RealSampleOutcome::Samples(Vec::new()));
+    }
+    let dim: u64 = 1u64 << n;
+    let num_blocks = dim.div_ceil(1u64 << SAMPLE_BLOCK_LOG) as usize;
+    let device = ctx.device();
+    let stream = device.stream()?;
+    let mut scratch = ctx.launcher_scratch();
+    let scratch = &mut *scratch;
+
+    let sums_buf = ensure_exact(&mut scratch.sample_sums, device, num_blocks)?;
+    {
+        let func = device.function("real_sample_block_sums")?;
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer().raw())
+            .arg(&dim)
+            .arg(sums_buf.raw_mut());
+        let cfg = LaunchConfig {
+            grid_dim: (num_blocks as u32, 1, 1),
+            block_dim: (SAMPLE_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        // SAFETY: signature matches; one CTA per block of 2^SAMPLE_BLOCK_LOG amplitudes,
+        // indices at or past `dim` read as zero weight, and `sums_buf` holds `num_blocks`
+        // values.
+        unsafe { launch_counted(builder, cfg, "real_sample_block_sums", device, 1) }?;
+    }
+    let mut sums = vec![0.0_f64; num_blocks];
+    sums_buf.copy_to_host(device, &mut sums)?;
+    let Some(plan) = plan_walk(&sums, sorted) else {
+        return Ok(RealSampleOutcome::NonFiniteOrZero);
+    };
+
+    let jobs = ensure_scratch(&mut scratch.sample_jobs, device, &plan.jobs)?;
+    let offsets = ensure_scratch(&mut scratch.sample_offsets, device, &plan.offsets)?;
+    let out = ensure_exact(&mut scratch.sample_out, device, sorted.len())?;
+    {
+        let func = device.function("real_sample_walk")?;
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer().raw())
+            .arg(&dim)
+            .arg(jobs.raw())
+            .arg(offsets.raw())
+            .arg(out.raw_mut());
+        let cfg = LaunchConfig {
+            grid_dim: ((plan.jobs.len() / 3) as u32, 1, 1),
+            block_dim: (SAMPLE_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        // SAFETY: signature matches; one CTA per `(block, lo, hi)` triple in `jobs`,
+        // every block below `num_blocks`, every `hi` at most `sorted.len()`.
+        unsafe { launch_counted(builder, cfg, "real_sample_walk", device, 1) }?;
+    }
+    let mut indices = vec![0_u32; sorted.len()];
+    out.copy_to_host(device, &mut indices)?;
+    Ok(RealSampleOutcome::Samples(indices))
+}

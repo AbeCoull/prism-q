@@ -1279,7 +1279,7 @@ fn backend_plan(
         BackendPlan::Statevector { .. } if !backend.is_gpu() => {
             Some((limits.statevector_qubits, LimitKnob::StatevectorQubits))
         }
-        BackendPlan::RealStatevector => {
+        BackendPlan::RealStatevector { .. } if !backend.is_gpu() => {
             let mut cap = limits.statevector_qubits;
             cap.value = cap.value.saturating_add(1);
             Some((cap, LimitKnob::StatevectorQubits))
@@ -1338,6 +1338,8 @@ fn backend_plan(
         backend,
         BackendPlan::Statevector {
             accel: dispatch::Accel::Gpu { soft: true, .. }
+        } | BackendPlan::RealStatevector {
+            accel: dispatch::Accel::Gpu { soft: true, .. }
         } | BackendPlan::Stabilizer {
             accel: dispatch::Accel::Gpu { soft: true, .. },
             ..
@@ -1345,12 +1347,25 @@ fn backend_plan(
             accel: dispatch::Accel::Gpu { soft: true, .. }
         }
     ) {
+        let fallback_would_fail = if matches!(backend, BackendPlan::RealStatevector { .. }) {
+            let mut cap = limits.statevector_qubits;
+            cap.value = cap.value.saturating_add(1);
+            crate::backend::check_state_allocation(
+                "RealStatevector",
+                circuit.num_qubits,
+                cap,
+                LimitKnob::StatevectorQubits,
+            )
+            .err()
+        } else {
+            None
+        };
         p.fallbacks.push(PlanFallback {
             backend: p.backend,
             rule: RouteRule::DeviceInitializationFallback,
             exactness: p.exactness,
             placement: Placement::Host,
-            would_fail: None,
+            would_fail: fallback_would_fail,
         });
     }
     p

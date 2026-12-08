@@ -68,6 +68,14 @@ pub fn min_qubits() -> usize {
         .get_or_init(|| crate::env_knobs::usize_knob("PRISM_GPU_MIN_QUBITS", MIN_QUBITS_DEFAULT, 0))
 }
 
+/// Real statevector GPU crossover in qubits (`AutoGpu` promotion floor). Honors
+/// `PRISM_GPU_MIN_QUBITS` when set, defaulting to `tiles::MIN_QUBITS` (18).
+pub(crate) fn real_min_qubits() -> usize {
+    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CACHED
+        .get_or_init(|| crate::env_knobs::usize_knob("PRISM_GPU_MIN_QUBITS", tiles::MIN_QUBITS, 0))
+}
+
 /// Default for `PRISM_GPU_BTS_MIN_SHOTS`: smaller batches stay on the CPU BTS sampler
 /// even with a GPU context attached, skipping the launch and transfer setup.
 pub const BTS_MIN_SHOTS_DEFAULT: usize = 131_072;

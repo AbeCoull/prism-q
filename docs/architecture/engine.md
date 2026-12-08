@@ -157,6 +157,10 @@ and an MPS gate about 2 us even at bond 2, so the MPS wins past that on a circui
 barely entangles. A circuit whose gates only permute or phase basis states stays on one
 entry and skips the probe.
 
+Under `BackendKind::AutoGpu`, structurally real dense circuits from 18 qubits up promote
+onto the device real statevector when the real buffer and scratch fit in VRAM, including
+native device sampling for terminal shots and counts.
+
 [Choosing a Backend](../getting-started/choosing-a-backend.md) is the user-facing version.
 
 ### Routes the tree does not show

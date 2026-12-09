@@ -1048,7 +1048,7 @@ pub(super) fn collect_shots(
         use rayon::prelude::*;
         let runs: Vec<Result<(Vec<bool>, RunMetadata)>> = (0..num_shots)
             .into_par_iter()
-            .map(|i| shot(mix_seed(seed, i)))
+            .map(|i| crate::backend::with_serial_kernels(|| shot(mix_seed(seed, i))))
             .collect();
         return fold_shots(circuit, route, runs);
     }

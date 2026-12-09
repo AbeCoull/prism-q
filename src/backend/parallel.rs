@@ -163,24 +163,48 @@ pub(crate) fn state_norm_sqr(state: &[Complex64]) -> f64 {
 }
 
 /// Whether independent runs of a `width`-qubit state on `family` should
-/// split across Rayon workers: only below the width where that family's own
-/// kernels go parallel, since each worker holds a state and a shot task nested
+/// split across Rayon workers: only where that family's own gate kernels do
+/// not go parallel, since each worker holds a state and a shot task nested
 /// inside kernel joins can pile stolen frames onto one worker stack.
 ///
 /// A tableau parallelizes its row loops only from `MIN_QUBITS_FOR_PAR_GATES`
-/// qubits, and a product state parallelizes no gate, measurement or reset. A
-/// density matrix counts at twice its width.
+/// qubits. Backends whose inner gate loops stay serial (`ProductState`,
+/// `Sparse`, `Mps`, `Mpo`, `Camps`, `Factored`, `TensorNetwork`, and
+/// `TensorNetworkBp`) keep outer shot and trajectory parallelism enabled at
+/// every width (with [`with_serial_kernels`] suppressing nested inner joins).
+/// A density matrix counts at twice its width.
 #[cfg(feature = "parallel")]
 pub(crate) fn state_splits_across_workers(
     family: crate::metadata::ResolvedBackend,
     width: usize,
 ) -> bool {
+    use crate::metadata::ResolvedBackend;
     match family {
-        crate::metadata::ResolvedBackend::Stabilizer
-        | crate::metadata::ResolvedBackend::FactoredStabilizer => width < MIN_QUBITS_FOR_PAR_GATES,
-        crate::metadata::ResolvedBackend::ProductState => true,
-        crate::metadata::ResolvedBackend::DensityMatrix => 2 * width < PARALLEL_THRESHOLD_QUBITS,
-        _ => width < PARALLEL_THRESHOLD_QUBITS,
+        ResolvedBackend::Stabilizer | ResolvedBackend::FactoredStabilizer => {
+            width < MIN_QUBITS_FOR_PAR_GATES
+        }
+        ResolvedBackend::ProductState
+        | ResolvedBackend::Sparse
+        | ResolvedBackend::Mps
+        | ResolvedBackend::Mpo
+        | ResolvedBackend::Camps
+        | ResolvedBackend::Factored
+        | ResolvedBackend::TensorNetwork
+        | ResolvedBackend::TensorNetworkBp => true,
+        ResolvedBackend::DensityMatrix => 2 * width < PARALLEL_THRESHOLD_QUBITS,
+        ResolvedBackend::Statevector | ResolvedBackend::RealStatevector => {
+            width < PARALLEL_THRESHOLD_QUBITS
+        }
+        ResolvedBackend::Distributed => false,
+        ResolvedBackend::CubicPhase
+        | ResolvedBackend::OrbitQuotient
+        | ResolvedBackend::StabilizerRank
+        | ResolvedBackend::StochasticPauli
+        | ResolvedBackend::DeterministicPauli
+        | ResolvedBackend::PauliPath
+        | ResolvedBackend::CompiledStabilizer
+        | ResolvedBackend::Decomposed
+        | ResolvedBackend::Other(_) => width < PARALLEL_THRESHOLD_QUBITS,
     }
 }
 
@@ -248,5 +272,51 @@ mod thread_pool_tests {
         super::init_thread_pool();
 
         assert_eq!(rayon::current_num_threads(), expected);
+    }
+
+    #[test]
+    fn state_splits_across_workers_enables_serial_gate_backends_above_15q() {
+        use crate::metadata::ResolvedBackend;
+
+        for family in [
+            ResolvedBackend::ProductState,
+            ResolvedBackend::Sparse,
+            ResolvedBackend::Mps,
+            ResolvedBackend::Mpo,
+            ResolvedBackend::Camps,
+            ResolvedBackend::Factored,
+            ResolvedBackend::TensorNetwork,
+            ResolvedBackend::TensorNetworkBp,
+        ] {
+            assert!(
+                super::state_splits_across_workers(family, 15),
+                "{family:?} should split across workers at 15q"
+            );
+            assert!(
+                super::state_splits_across_workers(family, 64),
+                "{family:?} should split across workers at 64q"
+            );
+        }
+
+        assert!(super::state_splits_across_workers(
+            ResolvedBackend::Statevector,
+            14
+        ));
+        assert!(!super::state_splits_across_workers(
+            ResolvedBackend::Statevector,
+            15
+        ));
+        assert!(!super::state_splits_across_workers(
+            ResolvedBackend::RealStatevector,
+            15
+        ));
+        assert!(!super::state_splits_across_workers(
+            ResolvedBackend::DensityMatrix,
+            8
+        ));
+        assert!(!super::state_splits_across_workers(
+            ResolvedBackend::Distributed,
+            8
+        ));
     }
 }

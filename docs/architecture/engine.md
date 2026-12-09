@@ -119,8 +119,8 @@ checks run in every terminal.
 ## Auto-dispatch decision tree
 
 `BackendKind::Auto` resolves in `src/sim/route.rs` and `src/sim/dispatch.rs`
-(`plan_probability_route`, then `select_auto_backend_choice`). Terminal routes come
-first; the rest of the tree is the state route every terminal falls back to.
+(`plan_probability_route`, then `select_auto_waterfall`). Terminal routes come
+first; the rest of the waterfall is the state route every terminal falls back to.
 
 ```mermaid
 flowchart TD
@@ -182,6 +182,7 @@ Each of these is tested before the state route, with its own constants in
 | Cubic phase hypergraph (`CubicPhase`) | An expectation or marginals terminal on a unitary circuit built from leading `H`, `CCZ` (or `H`-conjugated `CCX`), and trailing Cliffords, from 14 qubits under the statevector cap or at any width above it |
 | Orbit symmetry reduction (`OrbitQuotient`) | An expectation (weights at most 2 in `Z`), marginals, or terminal shots terminal on a non-Clifford circuit with exact permutation symmetry: `TwinBlocks` (`DickeEngine`) from 18 qubits under the cap when reduced dimension is at most `16,384` and compression is at least `64x`, or any supported symmetry (`TwinBlocks`, `Ring`, `Torus`) above the cap |
 | Bounded ZX phase teleportation (`ZxPhaseTeleport`) | Shots, expectations, or marginals on a discrete Clifford+T circuit (at most 2,000 instructions, at least 2 odd `pi/4` rotations, terminal measurements only) after the direct Clifford register declines; deterministic (`max_millis = 0`) and admitted only when T-count strictly drops and the rewritten circuit qualifies for the compiled Clifford sampler, deterministic Pauli expectations, or Clifford register |
+| Noisy Pauli path (`PauliPath`) | Analytic or sampled noisy expectation queries from 10 qubits (at most 64 observables, standard Pauli/damping/thermal/depolarizing channels) when channel damping outpaces non-Clifford rotations and the L1 truncation bound stays inside the target tolerance; sampled queries fall back to trajectories if the certificate does not hold |
 
 Each answers where the tree would have said statevector or stabilizer, so the backend a
 result reports
@@ -351,20 +352,23 @@ The `BackendKind` variants outside feature gates. `AutoGpu`, `StatevectorGpu`,
 | Variant | Backend | Selection |
 |---------|---------|-----------|
 | `Auto` | Decision tree (see above) | Default |
-| `Statevector` | Full state vector | Explicit |
+| `Statevector` | Full state vector | Explicit or auto (dense below cap) |
 | `Stabilizer` | Aaronson-Gottesman tableau | Explicit or auto (all Clifford) |
 | `FactoredStabilizer` | One tableau per cluster | Explicit or auto (large independent Clifford blocks) |
-| `Sparse` | Hash map state | Explicit or auto (above the cap, sparse friendly or at most 128 entries) |
-| `Mps { max_bond_dim }` | Matrix product state | Explicit or auto (above the cap) |
+| `Sparse` | Hash map state | Explicit or auto (below cap at 16 to 128 qubits with small support, or above cap within scaled support cap) |
+| `Mps { max_bond_dim }` | Matrix product state | Explicit or auto (above cap, or exact 1D bond at most 16 from 20 qubits for shots, expectations, and marginals) |
+| `Mpo { max_bond_dim }` | Matrix product operator mixed state | Explicit |
+| `Camps { max_bond_dim }` | Clifford-augmented MPS | Explicit |
 | `ProductState` | Product of qubit states | Explicit or auto (no entangling gates) |
 | `TensorNetwork` | Deferred contraction | Explicit, or auto for an expectation or marginals terminal (see the routes table) |
 | `TensorNetworkBounded { tolerance }` | Deferred contraction with truncation past the peak cap | Explicit |
+| `TensorNetworkBp { max_bond_dim }` | Graph-native tensor-network belief propagation | Explicit |
 | `Factored` | Dynamic split state | Explicit or auto (partial independence) |
 | `DensityMatrix` | Exact mixed state | Explicit |
-| `StabilizerRank` | Weighted stabilizer sum, or a Clifford tableau over a dense T register for terminal shots | Explicit, or auto for shots (see the routes table); never auto for probabilities |
+| `StabilizerRank` | Weighted stabilizer sum, or a Clifford tableau over a dense T register for terminal shots | Explicit, or auto for shots, expectations, and marginals (see the routes table); never auto for probabilities |
 | `StochasticPauli { num_samples }` | SPP | Explicit |
 | `DeterministicPauli { truncation }` | SPD | Explicit, or auto for marginals and expectations (see the routes table) |
-| `PauliPath { epsilon, max_terms }` | Noisy Heisenberg Pauli sum | Explicit |
+| `PauliPath { epsilon, max_terms }` | Noisy Heisenberg Pauli sum | Explicit, or auto for damped noisy expectations from 10 qubits (see the routes table) |
 
 ## Query route inspection
 

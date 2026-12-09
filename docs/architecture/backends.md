@@ -2,12 +2,12 @@
 
 PRISM-Q ships CPU backends for statevector, real statevector, stabilizer, factored
 stabilizer, sparse, MPS, CAMPS, product state, tensor network, tensor-network belief
-propagation (TN-BP), factored, density matrix and MPO. The statevector, stabilizer and
-density matrix also run on CUDA (with opt-in cuSOLVER SVD offload for MPS), and the `distributed` feature adds a
-statevector sharded across MPI ranks. Four Clifford+T engines (stabilizer rank, SPP, SPD
-and the Pauli path) hold no state and sit beside the backends. The
-[simulation engine](./engine.md) picks a backend unless the caller names one, and never
-picks CAMPS, the density matrix, MPO, TN-BP or the distributed backend.
+propagation (TN-BP), factored, density matrix and MPO. The statevector, real statevector,
+stabilizer and density matrix also run on CUDA (with opt-in cuSOLVER SVD offload for MPS),
+and the `distributed` feature adds a statevector sharded across MPI ranks. Four Clifford+T
+engines (stabilizer rank, SPP, SPD and the Pauli path) hold no state and sit beside the
+backends. The [simulation engine](./engine.md) picks a backend unless the caller names
+one, and never picks CAMPS, the density matrix, MPO, TN-BP or the distributed backend.
 [Choosing a Backend](../getting-started/choosing-a-backend.md) covers the same ground by
 task.
 
@@ -351,7 +351,7 @@ diagnostics (`state_vector`, `overlap`, `entanglement_entropy`).
 
 ## Stabilizer Rank
 
-`src/sim/stabilizer_rank.rs` expands each T gate as `T = αI + βZ`, so a circuit with `t`
+`src/engines/stabilizer_rank.rs` expands each T gate as `T = αI + βZ`, so a circuit with `t`
 T gates is a weighted sum of up to `2^t` stabilizer branches. One shared
 `StabilizerBackend` runs every Clifford once. Each branch is a weight and a signed Pauli
 string, the Zs earlier T positions chose, conjugated through the Cliffords that followed.
@@ -366,7 +366,7 @@ Clifford gates cost O(n²) for all branches together and each T gate doubles the
   exact state lies within `sum d_j` of the kept one, and `fidelity_bound()` turns that and
   the kept norm into a fidelity floor. A register past 20 qubits is refused.
 - Terminal shots run on the same tableau in the product gauge, split into parts
-  (`src/sim/clifford_split.rs`): qubits an excess rotation links, joined where the
+  (`src/engines/clifford_register/split.rs`): qubits an excess rotation links, joined where the
   measured rows fail to commute part by part. A part of up to 26 qubits is one dense
   table; a wider one, one past 20 that pays few row pairs, or one past 24 whose cut
   prices below its table, is cut in two sides of at most 20 that no rotation crosses.
@@ -377,7 +377,7 @@ Clifford gates cost O(n²) for all branches together and each T gate doubles the
   branches as MPS, project each outcome, and contract pairwise branch overlaps with no
   dense state.
 - Expectation values and marginals read the same tableau in the product gauge
-  (`src/sim/clifford_parts.rs`): a T gate that reaches a qubit in `|0>` adds it as a
+  (`src/engines/clifford_register/parts.rs`): a T gate that reaches a qubit in `|0>` adds it as a
   one-qubit state, every other T gate is an excess rotation, and qubits an excess rotation
   links form a part. The state is a product over parts, so a part past the width cap
   answers through its excess rotations and does not block the others.
@@ -390,7 +390,7 @@ are in
 ## SPP and SPD
 
 Both propagate an observable backward through a unitary circuit of Clifford gates and
-Pauli rotations (`src/sim/unified_pauli/`). Neither holds a state or is a `Backend`, and
+Pauli rotations (`src/engines/unified_pauli/`). Neither holds a state or is a `Backend`, and
 the dispatcher reaches them directly. A rotation at a non-Clifford angle splits each
 anticommuting string into two.
 
@@ -428,8 +428,8 @@ approximated at the channel. `Pauli`, `Depolarizing`, `PhaseDamping` and
 `TwoQubitDepolarizing` scale each letter by one eigenvalue. `AmplitudeDamping` and `ThermalRelaxation` are not unital: their adjoint sends `Z` to
 `(1 - gamma) Z + gamma I`, and a thermal channel with nonzero `excited_population` scales
 the identity branch by the steady-state polarization `1 - 2 p`. `Custom` and `Kraus2q`
-channels enter through their exact one- and two-qubit Pauli transfer matrices; only
-readout error is rejected naming the density matrix.
+channels enter through their exact one- and two-qubit Pauli transfer matrices; leakage,
+seepage and readout error have no computational Pauli-basis form and are rejected.
 
 With `max_terms = 0` the run is exact and errors at the shared term ceiling instead of
 truncating. With a budget set, terms below `epsilon` are dropped once the sum exceeds it.

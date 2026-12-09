@@ -16,15 +16,15 @@ outcome = sim.run()
 
 | Terminal | Returns | Honors `.noise()` | Honors `.initial_state()` |
 |----------|---------|-------------------|---------------------------|
-| `run()` | `RunOutcome`: classical bits and the full probability array | density matrix only | yes |
+| `run()` | `RunOutcome`: classical bits and the full probability array | density matrix or `mpo()` | yes |
 | `shots(n)` | `ShotsResult`: per-shot measurement records | yes | without `.noise()` |
 | `sample_counts(n)` | `CountsResult`: frequency histogram | yes | without `.noise()` |
-| `marginals()` | `MarginalsResult`: per-qubit `(p0, p1)` with `.metadata`; indexes and iterates as the list of pairs | density matrix only | yes |
+| `marginals()` | `MarginalsResult`: per-qubit `(p0, p1)` with `.metadata`; indexes and iterates as the list of pairs | density matrix or `mpo()` | yes |
 | `state_vector()` | `complex128` amplitudes | no | yes |
 | `probabilities_of(qubits)` | `float64` joint distribution over a subset, `qubits[0]` the lowest bit | density matrix only | yes |
-| `reduced_density_matrix(qubits)` | `ReducedDensityMatrix`: `.matrix` over a subset with `qubits[0]` the lowest bit, `.purity`, `.metadata` | density matrix only | yes |
-| `entanglement_entropy(subsystem)` | `EntropyResult`: von Neumann entropy of the cut in nats, with `.schmidt_values` | density matrix only | yes |
-| `expectation(obs)` | `ExpectationResult` for a list of observables: `.values` per observable, `.std_errors` from a sampling route, `.metadata` naming the backend; `ObservableExpectation` for a `PauliObservable`: the weighted mean with its variance, group variances and standard error | density matrix only | yes |
+| `reduced_density_matrix(qubits)` | `ReducedDensityMatrix`: `.matrix` over a subset with `qubits[0]` the lowest bit, `.purity`, `.metadata` | density matrix or `mpo()` | yes |
+| `entanglement_entropy(subsystem)` | `EntropyResult`: von Neumann entropy of the cut in nats, with `.schmidt_values` | no (pure states only) | yes |
+| `expectation(obs)` | `ExpectationResult` for a list of observables: `.values` per observable, `.std_errors` from a sampling route, `.metadata` naming the backend; `ObservableExpectation` for a `PauliObservable`: the weighted mean with its variance, group variances and standard error | density matrix, `mpo()`, `pauli_path()`, or `auto()` on damped circuits from 10q | yes |
 | `observable_variance(obs)` | `ObservableVariance`: `<H^2> - <H>^2` beside the mean | density matrix only | yes |
 | `expectation_gradient(h, params)` | `ExpectationGradient`: `.value` and `.gradient` via the adjoint method | no | no |
 | `expectation_gradient_shift(h, params)` | `ExpectationGradient` via the parameter-shift rule | density matrix or `pauli_path()` | yes |
@@ -238,12 +238,15 @@ one overrides it.
 | `factored()` | Partially independent subsystems |
 | `tensor_network()` | Contraction over a network |
 | `tensor_network_bounded(tolerance)` | The tensor network with bond truncation, discarding at most `tolerance` of each cut's squared weight; approximate |
+| `tensor_network_bp(max_bond_dim=16)` | Graph-native tensor-network belief propagation for sparse and heavy-hex graphs; never chosen by `auto()` |
 | `mps(max_bond_dim=256)` | Truncates at the bond dimension; `is_exact` says whether a cut dropped weight |
+| `mpo(max_bond_dim=64)` | Matrix product operator mixed state for noisy 1D circuits past the density-matrix cap; never chosen by `auto()` |
+| `camps(max_bond_dim=64)` | Clifford-augmented MPS for Clifford-heavy, moderate-magic circuits; never chosen by `auto()` |
 | `density_matrix()` | Exact mixed states, never chosen by `auto()` |
 | `stochastic_pauli(num_samples=1000)` | Sampled Pauli propagation |
 | `deterministic_pauli(epsilon=0.0, max_terms=65536)` | Truncated Pauli propagation |
 | `deterministic_pauli_budget(max_terms=65536)` | Pauli propagation holding a fixed term count |
-| `pauli_path(epsilon=1e-8, max_terms=65536)` | Heisenberg Pauli propagation through the attached noise model, for expectation values only; never chosen by `auto()`, and `max_terms=0` keeps every term |
+| `pauli_path(epsilon=1e-8, max_terms=65536)` | Heisenberg Pauli propagation through the attached noise model, for expectation values only; `auto()` also selects it for damped noisy expectations from 10 qubits when the L1 truncation bound holds, and `max_terms=0` keeps every term |
 | `auto_gpu(context)`, `statevector_gpu(context)`, `stabilizer_gpu(context)`, `density_matrix_gpu(context)` | CUDA device paths, see [GPU backends](#gpu-backends) |
 
 The density matrix backend stores `4^n` amplitudes, so its qubit ceiling is about half
@@ -285,7 +288,7 @@ kernel cache, and the crossover defaults with the environment variables that mov
 
 ```python
 info = prism_q.gpu_info()
-print(info)   # GpuInfo(available=True, device="NVIDIA GeForce GTX 1080 Ti")
+print(info)   # GpuInfo(available=True, device="NVIDIA GeForce RTX 5070 Ti")
 ```
 
 Two cheaper predicates stop short of compiling the kernels:

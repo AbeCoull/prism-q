@@ -4,16 +4,17 @@ How a noise model becomes events, and which engine samples them. The user-facing
 version is the [noise guide](../guides/noise.md), and the native QEC path is on
 [QEC programs](./qec-programs.md).
 
-## Noise models (`src/sim/noise/`)
+## Noise models (`src/engines/noise/`)
 
 `NoiseModel` holds one list of noise events per instruction slot. Every noisy engine
 supports Pauli and depolarizing channels, and every one but `noisy_marginals_analytical`
 supports two-qubit depolarizing. Amplitude damping, phase damping, thermal relaxation,
-and one- and two-qubit custom Kraus operators need the trajectory engine. Readout error
+and one- and two-qubit custom Kraus operators run on the trajectory engine, density
+matrix, MPO, and `PauliPath`. Readout error
 acts on the measurement record rather than the state, so the route is chosen on the
 channels alone and each engine applies readout itself.
 
-`NoiseBuilder` (`src/sim/noise/builder.rs`) compiles declarative rules into the same
+`NoiseBuilder` (`src/engines/noise/builder.rs`) compiles declarative rules into the same
 slot vector. The rules cover rates by gate type and by qubit, idle decoherence against
 circuit layers, crosstalk through a coupling map, and coherent over-rotation
 proportional to a rotation gate's angle. They also cover reset error, error before
@@ -69,7 +70,7 @@ Noisy sampling is reachable through `simulate(...).noise(...).shots(n)` and
 to the compiled family when the backend is `Auto` or a stabilizer kind and the
 measurements are terminal or rewrite to terminal (below). Every other accepted
 combination runs the trajectory engine over the resolved backend. Within the compiled
-family, `run_shots_noisy` (`src/sim/noise/mod.rs`) picks one engine per call:
+family, `run_shots_noisy` (`src/engines/noise/mod.rs`) picks one engine per call:
 
 | Engine | Selected when | Limitations |
 |---|---|---|
@@ -83,7 +84,7 @@ shots with matching marginals, correlators and histograms. The frame and compile
 engines and the noiseless compiled sampler all resolve to
 `ResolvedBackend::CompiledStabilizer`, and `RunMetadata::engine` names which one ran.
 
-`defer_noisy_circuit` (`src/sim/compiled/mod.rs`) rewrites a circuit with resets,
+`defer_noisy_circuit` (`src/engines/compiled/defer.rs`) rewrites a circuit with resets,
 mid-circuit measurements or guarded Pauli gates to terminal measurements. A reset moves
 its qubit to a fresh alias. A measurement whose qubit nothing touches before its next
 reset moves to the end unchanged; one whose qubit a later gate, guard or measurement
@@ -121,7 +122,7 @@ event, and the density matrix rejects any guard.
 
 ## Trajectories
 
-The trajectory engine (`src/sim/trajectory.rs`) covers everything the compiled family
+The trajectory engine (`src/engines/trajectory/`) covers everything the compiled family
 rejects (non-Pauli channels, non-Clifford gates, dynamic circuits the rewrite declines)
 at the cost of one state evolution per shot. On the distributed statevector the
 trajectories run serially in shot order on every rank, so the ranks issue their
@@ -178,7 +179,7 @@ before allocating state. It checks one event slot per instruction, channel param
 in range, distinct targets on a two-qubit channel, and every target inside the register.
 `noisy_marginals_analytical` is the exception, having no per-shot state to allocate.
 
-## Leakage and quasi-static drift (`src/sim/trajectory.rs`, `src/qec/leakage.rs`)
+## Leakage and quasi-static drift (`src/engines/trajectory/`, `src/qec/leakage.rs`)
 
 Two channel families carry state from one event to the next within a shot: leakage
 (`Leakage`, `Seepage`, `LeakageTransport`) keeps a leak flag per qubit, and
@@ -232,7 +233,7 @@ The result matches trajectory leakage in distribution on a Clifford program. `LE
 targets add herald columns, `QecSampleResult::heralds`. Forcing a bit is not a linear
 flip, so these programs bypass the record noise and parity projection samplers.
 
-## Error chain complex (`src/sim/homological.rs`)
+## Error chain complex (`src/engines/homological.rs`)
 
 `ErrorChainComplex` is a GF(2) chain complex over the circuit's noise locations. The
 kernel of its boundary map gives the error cycles syndrome measurements cannot detect.

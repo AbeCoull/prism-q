@@ -13,11 +13,11 @@ compile for cards older than Turing. A missing driver or NVRTC surfaces as a
 
 ```bash
 cargo build --release --features "parallel gpu"
-cargo nextest run --features "parallel gpu" --test golden_gpu --test golden_gpu_density_matrix
+cargo nextest run --features "parallel gpu" --test golden_gpu --test golden_gpu_real --test golden_gpu_density_matrix --test golden_gpu_spectral_dm
 ```
 
-Constructing a `GpuContext` compiles the CUDA kernels through NVRTC, one to three
-seconds on a GTX 1080 Ti. NVRTC emits a cubin for the device's exact architecture, which
+Constructing a `GpuContext` compiles the CUDA kernels through NVRTC (typically one to
+three seconds on a cold cache). NVRTC emits a cubin for the device's exact architecture, which
 loads on any CUDA 12 driver. An NVRTC older than the device compiles PTX for the newest
 architecture it knows, and the driver JITs it. That path needs a driver at least as new
 as the NVRTC, and `GpuContext::new` names both versions when it is not.
@@ -26,15 +26,16 @@ The compiled image is cached in `prism-q-ptx` under the user cache directory, ke
 device architecture, crate version and kernel source, so later processes skip the
 compile. A cached cubin loads without NVRTC. Delete the directory to force a recompile.
 
-The device runs statevector, stabilizer and density matrix execution and compiled BTS
-sampling. `BackendKind` has four device kinds, and the backends and samplers below opt in
-directly:
+The device runs complex statevector, real `f64` statevector, stabilizer, density matrix,
+spectral density-matrix adjoint gradients, and compiled BTS sampling, plus opt-in
+cuSOLVER SVD offload for MPS. `BackendKind` has four device kinds, and the backends and
+samplers below opt in directly:
 
 - `BackendKind::AutoGpu { context }` (`simulate(circuit).gpu_auto(ctx)`). The decision
-  tree runs unchanged, and a selected statevector or stabilizer workload that clears its
-  family's qubit crossover and fits in VRAM runs on the device. Everything else,
-  including a device allocation that fails at `init`, takes the identical CPU path.
-  `RunMetadata::placement` reports `Host` or `Device` for the run.
+  tree runs unchanged, and a selected statevector, real statevector, or stabilizer
+  workload that clears its family's qubit crossover and fits in VRAM runs on the device.
+  Everything else, including a device allocation that fails at `init`, takes the identical
+  CPU path. `RunMetadata::placement` reports `Host` or `Device` for the run.
 - `BackendKind::StatevectorGpu { context }` (`simulate(circuit).gpu(ctx)`). Keeps fusion
   and subsystem decomposition, and leaves sub-circuits below `crate::gpu::min_qubits()`
   (default 14, `PRISM_GPU_MIN_QUBITS` override) on the CPU. Measurements and resets in
@@ -111,15 +112,20 @@ feature, and `pip install "prism-q[cuda12]"` adds NVRTC from PyPI. See
 
 | File | Role |
 | ---- | ---- |
-| `mod.rs` | `GpuContext` public entry point, the `GpuState` and `GpuTableau` device buffers (private to the crate), crossover knobs, `GpuPassCensus` (`bench-internal`) |
-| `device.rs` | `GpuDevice`: cudarc wrapper, compiles the kernel image at device construction |
+| `mod.rs` | `GpuContext` public entry point, `GpuState` and `GpuTableau` device buffers, crossover knobs, `GpuPassCensus` (`bench-internal`) |
+| `device.rs` | `GpuDevice`: cudarc wrapper, compiles and caches the kernel image at device construction |
+| `nvrtc.rs` | Dynamic NVRTC loader (CUDA 12 preferred, CUDA 13 fallback) and disk cubin/PTX cache |
 | `memory.rs` | `GpuBuffer`: device `Complex64` storage |
-| `tiles.rs` | Lowering of a fused stream to mixed tile ops and the tile planner |
-| `kernels/mod.rs` | `KERNEL_NAMES`, `LauncherScratch`, composed `kernel_source()` concatenating dense, stabilizer, BTS and density |
-| `kernels/dense.rs` | Rust launchers for every `Gate` variant; CUDA C source in `kernels/dense.cu` |
-| `kernels/stabilizer.rs` | Launchers for tableau init, the batched Clifford kernel `stab_apply_word_grouped`, `stab_rowmul_words`, and measurement as pivot search, cascade, fixup and a deterministic branch; source in `kernels/stabilizer.cu` |
-| `kernels/bts.rs` | Launchers for compiled BTS shot sampling; source in `kernels/bts.cu` |
-| `kernels/density.rs` | Launchers for the density-matrix path: sandwiches, Kraus channels, projection and Pauli expectation; source in `kernels/density.cu` |
+| `real_state.rs` | `GpuRealState`: device `f64` real statevector storage and inverse-CDF sampling walk |
+| `tiles.rs`, `real_tiles.rs` | Lowering of a fused stream to mixed tile ops and tile planners for complex and real statevectors |
+| `cublas.rs`, `cusolver.rs` | Dynamic cuBLAS and cuSOLVER loaders (opt-in MPS SVD offload and device linear algebra) |
+| `kernels/mod.rs` | `KERNEL_NAMES`, `LauncherScratch`, composed `kernel_source()` concatenating dense, real dense, stabilizer, BTS, density, spectral and Ozaki kernels |
+| `kernels/dense/` and `dense.cu`, `ozaki.cu` | Rust launchers (`mod.rs`, `gates.rs`, `batch.rs`, `tiles.rs`, `measure.rs`, `sample.rs`, `expect.rs`, `noise.rs`, `ozaki.rs`) and CUDA C kernels for every complex `Gate` variant |
+| `kernels/real_dense/` and `real_dense.cu` | Rust launchers (`mod.rs`, `gates.rs`, `tiles.rs`, `measure.rs`, `expect.rs`) and CUDA C kernels for real `f64` statevector evolution and native sampling |
+| `kernels/stabilizer.rs` and `stabilizer.cu` | Launchers and kernels for tableau init, batched Clifford gates (`stab_apply_word_grouped`), row multiplication, and device measurement |
+| `kernels/bts.rs` and `bts.cu` | Launchers and kernels for compiled BTS shot sampling |
+| `kernels/density.rs` and `density.cu` | Launchers and kernels for the density-matrix path: sandwiches, Kraus channels, projection and Pauli expectation |
+| `kernels/spectral.rs` and `spectral.cu` | Launchers and kernels for GPU spectral density-matrix (`SpectralDmState`) adjoint gradients |
 
 Kernel design notes live in the module docstrings under `src/gpu/kernels/`. The
 statevector crossover measurement is on `MIN_QUBITS_DEFAULT` in `src/gpu/mod.rs`.
@@ -142,9 +148,9 @@ three sub-gates falls back to per gate launches. `Multi2q` launches once per sub
 sub-gate or `Fused2q` whose matrix is exactly a CX, swap, CZ or controlled phase runs on
 that gate's kernel, and one with a single nonzero per row (a permutation with phases, or
 a diagonal) on `apply_monomial_2q`. Only the rest pay the dense 4x4 multiply, which
-takes three real multiply-adds per complex product (the Gauss form). On a card with
-reduced FP64 rate such as the GTX 1080 Ti it costs about one sweep of the state instead
-of one and a half.
+takes three real multiply-adds per complex product (the Gauss form). On consumer cards
+with reduced FP64 throughput it costs about one sweep of the state instead of one and a
+half.
 
 From 18 qubits the statevector fuses for the device (`FusionProfile::Device`, see
 [Fusion Pipeline](../architecture/fusion.md#device-profile)) and `apply_instructions`
@@ -153,10 +159,10 @@ lowers the stream to tiles. One `apply_mixed_tile` block gathers the `2^11` ampl
 applies every op the tile holds, and writes them back: one pass for a run of 1q
 matrices, diagonals, CX, swap, CZ, controlled phases and `Rzz`. A real 1q matrix, or one
 shaped like `Rx`, takes half the multiplies of a general one. Dense 4x4 blocks, `Mcu`,
-`QftBlock` and the rest keep their kernels. On a GTX 1080 Ti a five-layer hardware
-efficient ansatz at 24 qubits drops from 115 dense passes to 7 tile passes, and a random
-depth-10 circuit from 73 to 7. The tiles are FP64 bound on that card, so a dense 1q gate
-still costs about half a sweep.
+`QftBlock` and the rest keep their kernels. A five-layer hardware efficient ansatz at 24
+qubits drops from 115 dense passes to 7 tile passes, and a random depth-10 circuit from
+73 to 7. On consumer cards with reduced FP64 throughput, dense single-qubit gates remain
+compute-bound inside tiles.
 
 The CUDA C source sits in `.cu` files beside the launchers and reaches
 `KERNEL_SOURCE_TEMPLATE` through `include_str!`. Placeholders in `kernels/dense.cu` are
@@ -166,12 +172,21 @@ one value; the tile width `{{TILE_Q}}` comes from the GPU tile constants.
 
 ## Correctness
 
-`tests/golden_gpu.rs` compares GPU amplitudes against the CPU statevector within
-1e-12 for every gate variant, the fusion paths, and the `BackendKind::StatevectorGpu`
-public dispatch path at the crossover boundary. `tests/golden_gpu_density_matrix.rs`
-does the same for the full density matrix buffer. Both suites fail when no device
-opens, unless `PRISM_ALLOW_NO_GPU=1` lets them skip on a host without a card. No CI job
-opens a device; `scripts/test-gpu.ps1` runs them on a host with one.
+Four golden suites compare device execution against host references across every gate,
+channel, and fusion shape:
+
+- `tests/golden_gpu.rs`: complex statevector, stabilizer, BTS sampling, fusion paths, and
+  `BackendKind::StatevectorGpu` / `AutoGpu` dispatch across the crossover boundary (within
+  `1e-12`).
+- `tests/golden_gpu_real.rs`: real `f64` statevector evolution, tiles, expectations, and
+  device inverse-CDF sampling walk.
+- `tests/golden_gpu_density_matrix.rs`: full density-matrix buffer, channels, and readout.
+- `tests/golden_gpu_spectral_dm.rs`: GPU spectral density-matrix adjoint gradients.
+
+`tests/gpu_pass_census.rs` verifies launch, sweep, and copy counters behind
+`bench-internal`. Every suite fails when no device opens, unless `PRISM_ALLOW_NO_GPU=1`
+lets them skip on a host without a card. No CI job opens a device; `scripts/test-gpu.ps1`
+runs all of them on a host with one.
 
 ### Shot reproducibility
 

@@ -14,7 +14,7 @@ them.
 - Expectation values under a noise model: Pauli path (`BackendKind::PauliPath`).
 ```
 
-`Auto` reaches three of them ahead of the
+`Auto` reaches three of the four engines ahead of the
 [dispatch tree](../architecture/engine.md#auto-dispatch-decision-tree):
 
 - Terminal shots go to stabilizer rank on a circuit of 16 qubits or more when the
@@ -31,8 +31,11 @@ them.
   go to the dispatch tree.
 - Marginals on a unitary Clifford+T circuit of 12 qubits or more go to SPD.
 - Expectation values on a Clifford circuit go to SPD.
+- Noisy expectation values on circuits of 10 qubits or more go to `PauliPath` when channel
+  damping outpaces non-Clifford rotations and the L1 truncation bound stays within the
+  target tolerance.
 
-SPP and Pauli path run only when selected.
+Only SPP runs exclusively when selected explicitly.
 [Routes the tree does not show](../architecture/engine.md#routes-the-tree-does-not-show)
 has the exact conditions.
 
@@ -49,7 +52,7 @@ engines take any rotation angle. Stabilizer rank needs every lowered Z rotation 
 pi/4 grid; `Rz(pi/4)`, `P(pi/4)` and their odd multiples count as one T each, so
 `is_clifford_plus_t` and the automatic route treat them like `T`.
 
-## Stabilizer rank (`src/sim/stabilizer_rank.rs`)
+## Stabilizer rank (`src/engines/stabilizer_rank.rs`)
 
 Exact probability output is capped because it returns a dense vector of 2^n entries.
 Shot sampling is not bound by the statevector cap and takes one of two forms.
@@ -118,7 +121,7 @@ On the 10-qubit benchmark circuits at budget 128 the floor is 0.880 at 16 T and 
 the exact expansion for probabilities: while the register fits, the exact route answers
 without error, and past it a statevector also fits.
 
-## Stochastic Pauli Propagation (`src/sim/unified_pauli/spp.rs`)
+## Stochastic Pauli Propagation (`src/engines/unified_pauli/spp.rs`)
 
 Backward-propagates measurement observables as Pauli strings. Clifford gates conjugate in
 O(1), and T gates branch stochastically into two weighted Pauli paths. A path costs
@@ -132,7 +135,7 @@ let result = run_spp(&circuit, num_samples, seed)?; // SppResult
 # Ok::<(), prism_q::PrismError>(())
 ```
 
-## Deterministic Sparse Pauli Dynamics (`src/sim/unified_pauli/spd.rs`)
+## Deterministic Sparse Pauli Dynamics (`src/engines/unified_pauli/spd.rs`)
 
 Backward-propagates a weighted sum of Pauli strings stored in a HashMap. T gates branch
 X and Y terms deterministically, and identical strings merge. The result is exact for
@@ -183,10 +186,11 @@ term's weight on its coefficient. `max_terms` caps that whole sum rather than ea
 whole), and the bound applies to the weighted value. The same holds on `PauliPath`. A
 merged sum past the internal ceiling falls back to one propagation per term.
 
-## Pauli path propagation under noise (`src/sim/unified_pauli/pauli_path.rs`)
+## Pauli path propagation under noise (`src/engines/unified_pauli/pauli_path.rs`)
 
 The same weighted Pauli sum, carried through a noise model. Select
-`BackendKind::PauliPath { epsilon, max_terms }` and attach a noise model; the engine
+`BackendKind::PauliPath { epsilon, max_terms }` and attach a noise model, or let `Auto`
+select it for damped noisy expectations from 10 qubits; the engine
 answers `expectation_values` and `observable_expectation` and nothing else.
 
 ```rust
@@ -204,11 +208,13 @@ let values = simulate(&circuit)
 ```
 
 Only the truncation is approximate. Each channel applies as its exact adjoint on the
-Pauli basis, not as a twirl, so depolarizing, dephasing, thermal relaxation and amplitude
-damping reproduce the density matrix to machine precision at `max_terms = 0`. Amplitude
-damping is not unital, and the identity term its adjoint produces from `Z` is carried. A
-channel with no Pauli-basis form (custom Kraus, two-qubit Kraus, readout error) is
-rejected rather than approximated.
+Pauli basis, not as a twirl, so depolarizing, dephasing, thermal relaxation, amplitude
+damping, `Custom` one-qubit Kraus, and `Kraus2q` two-qubit Kraus channels reproduce the
+density matrix to machine precision at `max_terms = 0`. Amplitude damping is not unital,
+and the identity term its adjoint produces from `Z` is carried; `Custom` and `Kraus2q`
+channels enter through their sparse adjoint Pauli transfer matrices. Channels with no
+computational Pauli-basis form (`Leakage`, `Seepage`, and readout error) are rejected
+rather than approximated.
 
 With a budget set, terms whose magnitude falls below `epsilon` are dropped once the sum
 exceeds the budget, and the total dropped magnitude bounds the error in the returned

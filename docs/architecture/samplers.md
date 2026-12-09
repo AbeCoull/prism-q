@@ -3,7 +3,7 @@
 Shot sampling that does not evolve a full statevector per shot. Noisy sampling, noise
 models and leakage are on [Noise Compilation](./noise.md).
 
-## Noiseless compiled sampler (`src/sim/compiled/`)
+## Noiseless compiled sampler (`src/engines/compiled/`)
 
 `compile_measurements` propagates Pauli Z observables backward through the circuit. Each
 measured qubit becomes a row of a GF(2) parity matrix M recording which input qubits it
@@ -109,7 +109,7 @@ MPS records each bit against the logical qubit hosted at a site, not the site in
 a layout permuted by SWAP routing needs no canonicalization pass.
 `tests/integration/native_sampling.rs` pins that case.
 `mps_conditional_path_probabilities_match_the_dense_vector`
-(`src/backend/mps/mps_tests.rs`) checks the conditional decomposition against the dense
+(`src/backend/mps/tests/measure_observables.rs`) checks the conditional decomposition against the dense
 vector to 1e-12, and the query matrix in `tests/integration/conformance_matrix.rs` is
 the corpus-wide comparison.
 

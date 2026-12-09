@@ -34,7 +34,7 @@ says what each release promises.
 | --- | --- |
 | Conversion from Python circuit frameworks, behind an optional dependency | Planned |
 | Checkpoint and resume across processes, which needs a state format first | Research |
-| OpenPulse input and Python bindings for pulse-level gate compilation. Closed-system unitary compilation, leakage rates, T1/T2 Lindblad channels and Pauli twirl rates ship behind the `unstable-pulse` feature (see [Noise Models](./guides/noise.md#gates-compiled-from-pulses)) | Needs a use case |
+| OpenPulse text import for pulse-level gate compilation. Closed-system unitary compilation, leakage rates, T1/T2 Lindblad channels, Pauli twirl rates and Python bindings (`prism_q.pulse`) ship behind the `unstable-pulse` feature (see [Noise Models](./guides/noise.md#gates-compiled-from-pulses)) | Needs a use case |
 
 ## GPU on one device
 
@@ -83,5 +83,6 @@ binary.
 ## Not planned
 
 - A command-line tool. PRISM-Q is a Rust library and a Python package.
-- Single-precision amplitudes. Every backend computes in `f64` complex.- A C ABI, WASM bindings or QIR, until someone needs one. A discussion with the use case
+- Single-precision statevector amplitudes. Complex backends compute in `f64` complex (`RealStatevector` and `Mpo` compute in real `f64`, and layered BP+OSD runs `f32` message passing).
+- A C ABI, WASM bindings or QIR, until someone needs one. A discussion with the use case
   reopens it.

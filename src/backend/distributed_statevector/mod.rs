@@ -1530,6 +1530,29 @@ impl crate::backend::sealed::Sealed for DistributedStatevectorBackend {
         self.inner.limits
     }
 
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        let inner = crate::backend::sealed::Sealed::capabilities(&self.inner);
+        crate::backend::BackendCapabilities {
+            initial_state: true,
+            fused_gates: true,
+            qft_block: self.is_single_rank() && inner.qft_block,
+            pauli_rotation: self.is_single_rank() && inner.pauli_rotation,
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn check_stream_agreement(
+        &self,
+        raw: &[Instruction],
+        fused: &[Instruction],
+        num_qubits: usize,
+    ) -> Result<()> {
+        DistributedStatevectorBackend::check_stream_agreement(self, raw, fused, num_qubits)
+    }
+
     fn prepare_window(&mut self, instructions: &[Instruction], start: usize) -> usize {
         if self.relabel && self.global_qubits > 0 {
             self.plan_window(instructions, start)
@@ -1558,21 +1581,6 @@ impl Backend for DistributedStatevectorBackend {
         crate::metadata::ResolvedBackend::Distributed
     }
 
-    fn supports_fused_gates(&self) -> bool {
-        // Fusion runs in every mode. Fully local fused gates dispatch to the
-        // inner backend's tiled SIMD kernels; fused or batched gates that span a
-        // rank bit are decomposed into primitives at apply time.
-        true
-    }
-
-    fn supports_qft_block(&self) -> bool {
-        self.is_single_rank() && self.inner.supports_qft_block()
-    }
-
-    fn supports_pauli_rotation(&self) -> bool {
-        self.is_single_rank() && self.inner.supports_pauli_rotation()
-    }
-
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
         if self.circuit_check_pending.replace(false) && self.context.size() > 1 {
             self.check_circuit_agreement(instructions)?;
@@ -1598,10 +1606,6 @@ impl Backend for DistributedStatevectorBackend {
             *amp = Complex64::new(0.0, 0.0);
         }
         Ok(())
-    }
-
-    fn supports_initial_state(&self) -> bool {
-        true
     }
 
     /// Load this rank's shard from the full `2^n` vector.
@@ -1723,10 +1727,6 @@ impl Backend for DistributedStatevectorBackend {
         Ok(self.prob_one_global(self.physical_qubit(qubit)))
     }
 
-    fn supports_native_sampling(&self) -> bool {
-        true
-    }
-
     /// Trait-level entry to [`DistributedStatevectorBackend::sample_state_indices`],
     /// so a caller holding a `dyn Backend` gets the same rank-local draw the
     /// shot route takes instead of falling back to the dense vector.
@@ -1740,10 +1740,6 @@ impl Backend for DistributedStatevectorBackend {
             samples.set_index(shot, index as usize);
         }
         Ok(samples)
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// Evaluate each observable on the sharded state with no dense gather.
@@ -1960,10 +1956,6 @@ impl Backend for DistributedStatevectorBackend {
 
     /// The pair's block reads through [`Backend::reduced_density_matrix`], and
     /// `Gate::Fused2q` runs at any rank split.
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
     fn reset(&mut self, qubit: usize) -> Result<()> {
         self.reset_dist(qubit)
     }

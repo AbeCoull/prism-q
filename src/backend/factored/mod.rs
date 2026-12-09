@@ -672,6 +672,19 @@ impl crate::backend::sealed::Sealed for FactoredBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Factored(self)
+    }
 }
 
 impl Backend for FactoredBackend {
@@ -770,10 +783,6 @@ impl Backend for FactoredBackend {
             [Complex64::new(p0, 0.0), r.conj()],
             [r, Complex64::new(p1, 0.0)],
         ])
-    }
-
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
     }
 
     /// Blocks are exactly unentangled, so the answer is the product of one
@@ -993,9 +1002,7 @@ impl Backend for FactoredBackend {
     /// Union connected components of the two sub-state partitions, dotted one
     /// component at a time so independent blocks never pay for a `2^n` export.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(rhs) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<FactoredBackend>())
+        if let crate::backend::BackendRef::Factored(rhs) = other.backend_ref()
             && rhs.num_qubits == self.num_qubits
         {
             return self.overlap_sq_factored(rhs);
@@ -1007,10 +1014,6 @@ impl Backend for FactoredBackend {
             other,
             &self.limits,
         )
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
     }
 
     /// Draws one local index per sub-state and concatenates them, so the cost
@@ -1062,10 +1065,6 @@ impl Backend for FactoredBackend {
             },
         );
         Ok(samples)
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// A joint Pauli factorizes across independent sub-states, so the value is

@@ -348,6 +348,15 @@ impl crate::backend::sealed::Sealed for TensorNetworkBpBackend {
     fn limits(&self) -> ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
 }
 
 impl Backend for TensorNetworkBpBackend {
@@ -467,10 +476,6 @@ impl Backend for TensorNetworkBpBackend {
         Ok(())
     }
 
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
     fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
         self.ensure_bp_const();
         let rho = self.site_rdm_1q_converged(qubit);
@@ -534,10 +539,6 @@ impl Backend for TensorNetworkBpBackend {
         })
     }
 
-    fn supports_pauli_expectation(&self) -> bool {
-        true
-    }
-
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         for obs in observables {
             crate::observable::validate_observable(obs, self.num_qubits)?;
@@ -585,10 +586,6 @@ impl Backend for TensorNetworkBpBackend {
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {
         self.contract_dense_statevector()
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
     }
 
     fn sample_basis_states(&mut self, num_shots: usize, seed: u64) -> Result<BasisSamples> {

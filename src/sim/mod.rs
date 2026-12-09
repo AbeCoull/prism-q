@@ -362,16 +362,11 @@ fn apply_fused_without_saves(
 fn apply_fused_circuit(backend: &mut dyn Backend, circuit: &Circuit) -> Result<Vec<SaveRecord>> {
     let expanded = expand_for_backend(&*backend, circuit);
     let fused = fuse_for_backend(&*backend, &expanded);
-    #[cfg(feature = "distributed")]
-    if let Some(dist) = backend.as_any().and_then(|any| {
-        any.downcast_ref::<crate::backend::distributed_statevector::DistributedStatevectorBackend>()
-    }) {
-        dist.check_stream_agreement(
-            &circuit.instructions,
-            &fused.instructions,
-            circuit.num_qubits,
-        )?;
-    }
+    backend.check_stream_agreement(
+        &circuit.instructions,
+        &fused.instructions,
+        circuit.num_qubits,
+    )?;
     apply_recording_saves(backend, &fused.instructions)
 }
 

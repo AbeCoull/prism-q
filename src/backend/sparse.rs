@@ -1262,6 +1262,19 @@ impl crate::backend::sealed::Sealed for SparseBackend {
     fn limits(&self) -> ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Sparse(self)
+    }
 }
 
 impl Backend for SparseBackend {
@@ -1359,10 +1372,6 @@ impl Backend for SparseBackend {
         Ok(with_storage!(&self.storage, s => s.reduced_density_matrix_1q(qubit)))
     }
 
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
     /// Nonzeros sorted by their traced index, then an outer product within
     /// each run: `O(nnz log nnz)` for the sort plus `O(nnz * g)` products,
     /// `g` the largest run. The sort fixes the summation order, so the answer
@@ -1378,9 +1387,7 @@ impl Backend for SparseBackend {
     /// width cap: only the basis states both hold carry weight into the inner
     /// product.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(sparse) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<SparseBackend>())
+        if let crate::backend::BackendRef::Sparse(sparse) = other.backend_ref()
             && sparse.num_qubits == self.num_qubits
         {
             return Ok(match (&self.storage, &sparse.storage) {
@@ -1420,10 +1427,6 @@ impl Backend for SparseBackend {
         self.num_qubits
     }
 
-    fn supports_native_sampling(&self) -> bool {
-        true
-    }
-
     /// Samples from a CDF over the `k` stored amplitudes instead of `2^n`.
     ///
     /// Entries are sorted by basis index so the draw is a deterministic
@@ -1436,10 +1439,6 @@ impl Backend for SparseBackend {
     /// count. The bitstrings differ from the dense route's single-stream draws.
     fn sample_basis_states(&mut self, num_shots: usize, seed: u64) -> Result<BasisSamples> {
         with_storage!(&self.storage, s => s.sample_basis_states(self.num_qubits, num_shots, seed))
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// Every observable is accumulated in one walk of the stored amplitudes.

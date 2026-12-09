@@ -1680,6 +1680,16 @@ impl crate::backend::sealed::Sealed for DensityMatrixBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            initial_state: true,
+            initial_density_matrix: true,
+            fused_gates: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
 }
 
 impl Backend for DensityMatrixBackend {
@@ -1747,14 +1757,6 @@ impl Backend for DensityMatrixBackend {
         self.num_qubits = num_qubits;
         self.classical_bits = vec![false; num_classical_bits];
         self.sv.init(2 * num_qubits, 0)
-    }
-
-    fn supports_initial_state(&self) -> bool {
-        true
-    }
-
-    fn supports_initial_density_matrix(&self) -> bool {
-        true
     }
 
     /// The buffer becomes `rho` itself: moved in on the host, uploaded in one
@@ -1879,13 +1881,6 @@ impl Backend for DensityMatrixBackend {
         self.num_qubits
     }
 
-    /// `Multi2q` cuts its doubled list into runs the tiled kernel applies in
-    /// order, since the ket register's shifted indices can push a batch past
-    /// one tier.
-    fn supports_fused_gates(&self) -> bool {
-        true
-    }
-
     /// The mixture is a `2n`-qubit statevector, so every fusion floor is
     /// reached at half the circuit width the statevector needs.
     fn fusion_state_qubits(&self, num_qubits: usize) -> usize {
@@ -1898,10 +1893,6 @@ impl Backend for DensityMatrixBackend {
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
         self.apply_reset(qubit)
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// `Tr(rho P_k)` per observable, the mixed-state reading of the trait's

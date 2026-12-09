@@ -949,6 +949,18 @@ impl crate::backend::sealed::Sealed for StabilizerBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            fused_gates: false,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Stabilizer(self)
+    }
 }
 
 impl Backend for StabilizerBackend {
@@ -1104,14 +1116,6 @@ impl Backend for StabilizerBackend {
         self.n
     }
 
-    fn supports_fused_gates(&self) -> bool {
-        false
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
-    }
-
     /// Zero when the string anticommutes with a generator, otherwise the sign
     /// that puts it in the stabilizer group. One pass over the rows per string,
     /// with both scratch rows allocated once for the whole request.
@@ -1175,9 +1179,7 @@ impl Backend for StabilizerBackend {
     /// `0` on a sign conflict, at any width (host or device tableau). Any other
     /// representation takes the dense route.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(tableau) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<StabilizerBackend>())
+        if let crate::backend::BackendRef::Stabilizer(tableau) = other.backend_ref()
             && tableau.n == self.n
         {
             let (xz1, phase1) = self.stabilizer_rows()?;
@@ -1188,9 +1190,8 @@ impl Backend for StabilizerBackend {
                 ),
             );
         }
-        if let Some(factored) = other.as_any().and_then(|any| {
-            any.downcast_ref::<crate::backend::factored_stabilizer::FactoredStabilizerBackend>()
-        }) && factored.num_qubits() == self.n
+        if let crate::backend::BackendRef::FactoredStabilizer(factored) = other.backend_ref()
+            && factored.num_qubits() == self.n
         {
             return factored.overlap_sq(self);
         }

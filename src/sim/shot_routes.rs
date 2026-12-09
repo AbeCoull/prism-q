@@ -431,9 +431,8 @@ pub(super) fn run_counts_for_route(
             expected_device,
             meas_map,
         } => {
-            if let Some(rsv) = backend.as_any().and_then(|any| {
-                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
-            }) && !rsv.is_gpu_resident()
+            if let crate::backend::BackendRef::RealStatevector(rsv) = backend.backend_ref()
+                && !rsv.is_gpu_resident()
             {
                 metadata = native_metadata(&*backend, expected_device);
                 sample_counts_from_real_state(
@@ -711,9 +710,8 @@ pub(super) fn run_shots_for_route(
             expected_device,
             meas_map,
         } => {
-            if let Some(rsv) = backend.as_any().and_then(|any| {
-                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
-            }) && !rsv.is_gpu_resident()
+            if let crate::backend::BackendRef::RealStatevector(rsv) = backend.backend_ref()
+                && !rsv.is_gpu_resident()
             {
                 metadata = native_metadata(&*backend, expected_device);
                 ShotsResult::from_shots(

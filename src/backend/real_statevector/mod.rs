@@ -997,6 +997,20 @@ impl crate::backend::sealed::Sealed for RealStatevectorBackend {
         self.limits
     }
 
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            initial_state: true,
+            pauli_rotation: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::RealStatevector(self)
+    }
+
     #[cfg(feature = "gpu")]
     fn begin_deferred_measurements(&mut self, capacity: usize) -> Result<()> {
         self.begin_deferred_measurements_gpu(capacity)
@@ -1041,10 +1055,6 @@ impl Backend for RealStatevectorBackend {
         }
         let _ = num_qubits;
         FusionProfile::Host
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
     }
 
     fn sample_basis_states(
@@ -1131,14 +1141,6 @@ impl Backend for RealStatevectorBackend {
         self.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
         Ok(())
-    }
-
-    fn supports_initial_state(&self) -> bool {
-        true
-    }
-
-    fn supports_pauli_rotation(&self) -> bool {
-        true
     }
 
     fn init_from_amplitudes(
@@ -1328,9 +1330,7 @@ impl Backend for RealStatevectorBackend {
 
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
         if !self.is_gpu_resident() {
-            if let Some(rhs) = other
-                .as_any()
-                .and_then(|any| any.downcast_ref::<RealStatevectorBackend>())
+            if let crate::backend::BackendRef::RealStatevector(rhs) = other.backend_ref()
                 && !rhs.is_gpu_resident()
                 && rhs.num_qubits == self.num_qubits
                 && rhs.amps.len() == self.amps.len()
@@ -1375,9 +1375,7 @@ impl Backend for RealStatevectorBackend {
                 };
                 return Ok(overlap::normalized(inner * inner, nl, nr));
             }
-            if let Some(rhs) = other
-                .as_any()
-                .and_then(|any| any.downcast_ref::<StatevectorBackend>())
+            if let crate::backend::BackendRef::Statevector(rhs) = other.backend_ref()
                 && !rhs.is_gpu_resident()
                 && rhs.num_qubits() == self.num_qubits
                 && rhs.state_vector().len() == self.amps.len()
@@ -1503,10 +1501,6 @@ impl Backend for RealStatevectorBackend {
 
     fn num_qubits(&self) -> usize {
         self.num_qubits
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {

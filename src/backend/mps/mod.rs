@@ -770,6 +770,19 @@ impl crate::backend::sealed::Sealed for MpsBackend {
         self.limits
     }
 
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Mps(self)
+    }
+
     fn damping_probability(&mut self, qubit: usize) -> Option<Result<f64>> {
         let site = self.site_for_logical(qubit);
         Some(self.born_weights(site).map(|[w0, w1]| w1 / (w0 + w1)))
@@ -974,10 +987,6 @@ impl Backend for MpsBackend {
         Ok(rho)
     }
 
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
     /// The one-SVD route when the subsystem is a run of sites at either end
     /// of the chain; otherwise the eigenvalues of the reduced density matrix
     /// over the smaller side of the cut, under the dense cap. The chain order
@@ -1013,9 +1022,7 @@ impl Backend for MpsBackend {
     /// virtual SWAPs left the two chains in different site orders, a clone of
     /// the narrower chain is aligned to the other's layout first.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(chain) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<MpsBackend>())
+        if let crate::backend::BackendRef::Mps(chain) = other.backend_ref()
             && chain.num_qubits == self.num_qubits
         {
             if chain.logical_to_site == self.logical_to_site {
@@ -1078,10 +1085,6 @@ impl Backend for MpsBackend {
 
     fn num_qubits(&self) -> usize {
         self.num_qubits
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
     }
 
     /// Sequential conditional sampling over the chain: `O(n·χ²)` per shot after
@@ -1174,10 +1177,6 @@ impl Backend for MpsBackend {
             );
         }
         Ok(samples)
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// With two or more observables, identity environments are swept once in

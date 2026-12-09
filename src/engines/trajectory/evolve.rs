@@ -7,7 +7,6 @@ use smallvec::smallvec;
 
 use crate::backend::Backend;
 use crate::backend::mps::MpsBackend;
-use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::noise::ReadoutError;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::Result;
@@ -292,9 +291,9 @@ pub(super) fn finish_trajectory(
 /// Fuse a unitary host statevector circuit once before a trajectory loop so
 /// clean shots reuse the fused stream without fusing on every shot.
 pub(super) fn pre_fuse_clean(backend: &dyn Backend, circuit: &Circuit) -> Option<Circuit> {
-    let sv = backend
-        .as_any()
-        .and_then(|any| any.downcast_ref::<StatevectorBackend>())?;
+    let crate::backend::BackendRef::Statevector(sv) = backend.backend_ref() else {
+        return None;
+    };
     if circuit.num_qubits < crate::circuit::fusion::MIN_QUBITS_FOR_FUSION
         || sv.is_gpu_configured()
         || !circuit
@@ -341,10 +340,10 @@ pub(super) fn evolve_noisy_with_clean(
     if readout.is_empty()
         && noise.num_slots() == circuit.instructions.len()
         && backend.placement() == crate::metadata::Placement::Device
-        && backend
-            .as_any()
-            .and_then(|any| any.downcast_ref::<StatevectorBackend>())
-            .is_some()
+        && matches!(
+            backend.backend_ref(),
+            crate::backend::BackendRef::Statevector(_)
+        )
     {
         let evolved = evolve_noisy_gpu_tiled(backend, circuit, noise, from, rng);
         return evolved.and(backend.end_deferred_measurements());
@@ -353,10 +352,10 @@ pub(super) fn evolve_noisy_with_clean(
         && noise.num_slots() == circuit.instructions.len()
         && (fused_clean.is_some() || circuit.num_qubits >= HOST_TRAJ_REFUSE_MIN_QUBITS)
         && backend.placement() == crate::metadata::Placement::Host
-        && backend
-            .as_any()
-            .and_then(|any| any.downcast_ref::<StatevectorBackend>())
-            .is_some()
+        && matches!(
+            backend.backend_ref(),
+            crate::backend::BackendRef::Statevector(_)
+        )
     {
         let evolved = evolve_noisy_host_fused(backend, circuit, noise, from, fused_clean, rng);
         return evolved.and(backend.end_deferred_measurements());

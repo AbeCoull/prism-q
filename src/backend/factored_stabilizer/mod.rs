@@ -861,6 +861,18 @@ impl crate::backend::sealed::Sealed for FactoredStabilizerBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            fused_gates: false,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::FactoredStabilizer(self)
+    }
 }
 
 impl Backend for FactoredStabilizerBackend {
@@ -1051,16 +1063,12 @@ impl Backend for FactoredStabilizerBackend {
     /// `FactoredStabilizerBackend`, or over the joint stabilizer rows against a
     /// `StabilizerBackend`, at any width.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(rhs) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<FactoredStabilizerBackend>())
+        if let crate::backend::BackendRef::FactoredStabilizer(rhs) = other.backend_ref()
             && rhs.num_qubits == self.num_qubits
         {
             return Ok(self.overlap_sq_factored(rhs));
         }
-        if let Some(tableau) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<crate::backend::stabilizer::StabilizerBackend>())
+        if let crate::backend::BackendRef::Stabilizer(tableau) = other.backend_ref()
             && tableau.num_qubits() == self.num_qubits
         {
             let active: Vec<usize> = self
@@ -1090,14 +1098,6 @@ impl Backend for FactoredStabilizerBackend {
             other,
             &self.limits,
         )
-    }
-
-    fn supports_fused_gates(&self) -> bool {
-        false
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// Clusters are mutually unentangled, so a joint string factors into one

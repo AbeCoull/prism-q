@@ -200,12 +200,12 @@ pub struct StatevectorBackend {
 
 /// Kill switch for the native `QftBlock` FFT path and the QFT recognition that feeds it.
 ///
-/// Set `PRISM_NO_QFT_BLOCK=1` to force textbook expansion for A/B runs.
+/// Set `PRISM_NO_QFT_BLOCK=1` (or `true`) to force textbook expansion for A/B runs.
 #[inline]
 fn qft_block_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("PRISM_NO_QFT_BLOCK").is_none())
+    *ENABLED.get_or_init(|| !crate::env_knobs::bool_knob("PRISM_NO_QFT_BLOCK", false))
 }
 
 impl StatevectorBackend {

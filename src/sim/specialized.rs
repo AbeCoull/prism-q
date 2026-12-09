@@ -77,7 +77,10 @@ fn instructions_real_eligible(instructions: &[Instruction]) -> bool {
 /// Minimum qubit count for CPU `Auto` promotion to `RealStatevectorBackend` below the
 /// statevector cap.
 /// Bracketed by `auto/real_below_cap` (promoted side only).
+#[cfg(not(prism_lowered_thresholds))]
 pub(super) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = 20;
+#[cfg(prism_lowered_thresholds)]
+pub(super) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = 4;
 
 /// True when `Auto` should promote a dense circuit below the cap to CPU
 /// `RealStatevectorBackend`. Requires at least [`MIN_BELOW_CAP_CPU_REAL_QUBITS`], an

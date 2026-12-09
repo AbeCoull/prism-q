@@ -69,13 +69,13 @@ const MIN_QUBITS_FOR_2Q_FUSION: usize = 12;
 #[cfg(any(miri, prism_lowered_thresholds))]
 const MIN_QUBITS_FOR_2Q_FUSION: usize = 8;
 
-/// A/B kill switch: setting `PRISM_NO_REORDER` disables `reorder_fused2q_into_tiles`. Read
-/// once per process.
+/// A/B kill switch: setting `PRISM_NO_REORDER=1` (or `true`) disables
+/// `reorder_fused2q_into_tiles`. Read once per process.
 #[inline]
 fn reorder_2q_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("PRISM_NO_REORDER").is_none())
+    *ENABLED.get_or_init(|| !crate::env_knobs::bool_knob("PRISM_NO_REORDER", false))
 }
 
 /// Equal to the 2q floor because `Multi2q` batches form only from `Fused2q` gates.

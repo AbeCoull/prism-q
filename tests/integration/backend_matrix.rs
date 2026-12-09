@@ -6,7 +6,7 @@ use crate::{backend_matrix_fused_tests, backend_matrix_sv_tests};
 use common::circuits::{
     BackendKind, CircuitCase, exact_small_cases, find_case, product_separable_cases,
 };
-use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, TN_EPS};
+use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, SV_EPS, TN_EPS};
 use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::backend::camps::CampsBackend;
@@ -14,6 +14,7 @@ use prism_q::backend::factored::FactoredBackend;
 use prism_q::backend::factored_stabilizer::FactoredStabilizerBackend;
 use prism_q::backend::mps::MpsBackend;
 use prism_q::backend::product::ProductStateBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
 use prism_q::backend::sparse::SparseBackend;
 use prism_q::backend::stabilizer::StabilizerBackend;
 use prism_q::backend::statevector::StatevectorBackend;
@@ -146,6 +147,38 @@ backend_matrix_fused_tests! {
     }
 }
 
+backend_matrix_sv_tests! {
+    backend: BackendKind::RealStatevector,
+    constructor: || RealStatevectorBackend::new(SEED),
+    eps: SV_EPS,
+    cases: exact_small_cases(),
+    coverage: matrix_real_statevector_corpus_is_complete,
+    tests: {
+        matrix_real_statevector_bell_matches_statevector => "bell",
+        matrix_real_statevector_ghz_3_matches_statevector => "ghz_3",
+        matrix_real_statevector_ghz_4_matches_statevector => "ghz_4",
+        matrix_real_statevector_ghz_5_matches_statevector => "ghz_5",
+        matrix_real_statevector_w_state_4_matches_statevector => "w_state_4",
+        matrix_real_statevector_basis_permutation_matches_statevector => "sparse_basis_permutation",
+    }
+}
+
+backend_matrix_fused_tests! {
+    backend: BackendKind::RealStatevector,
+    constructor: || RealStatevectorBackend::new(SEED),
+    eps: SV_EPS,
+    cases: exact_small_cases(),
+    coverage: matrix_real_statevector_fused_corpus_is_complete,
+    tests: {
+        matrix_real_statevector_bell_fused_matches_unfused => "bell",
+        matrix_real_statevector_ghz_3_fused_matches_unfused => "ghz_3",
+        matrix_real_statevector_ghz_4_fused_matches_unfused => "ghz_4",
+        matrix_real_statevector_ghz_5_fused_matches_unfused => "ghz_5",
+        matrix_real_statevector_w_state_4_fused_matches_unfused => "w_state_4",
+        matrix_real_statevector_basis_permutation_fused_matches_unfused => "sparse_basis_permutation",
+    }
+}
+
 fn run_on_new<B: Backend>(mut backend: B, circuit: &Circuit) -> B {
     sim::run_on(&mut backend, circuit).unwrap();
     backend
@@ -227,15 +260,80 @@ fn matrix_factored_stabilizer_diagnostics_match_the_statevector() {
     }
 }
 
-fn terminal_kind(backend: BackendKind) -> Kind {
+#[test]
+fn matrix_real_statevector_contracts_match_the_statevector() {
+    use prism_q::PauliTerm;
+
+    for case in exact_small_cases() {
+        if !case.support(BackendKind::RealStatevector).is_supported() {
+            continue;
+        }
+        let circuit = case.circuit();
+        let n = circuit.num_qubits;
+        let name = case.name;
+        let sv = run_on_new(StatevectorBackend::new(SEED), &circuit);
+        let real = run_on_new(RealStatevectorBackend::new(SEED), &circuit);
+
+        assert_entries(
+            &real.export_statevector().unwrap(),
+            &sv.export_statevector().unwrap(),
+            SV_EPS,
+            &format!("{name}: export_statevector"),
+        );
+
+        for q in 0..n {
+            let want = sv.reduced_density_matrix_1q(q).unwrap();
+            let got = real.reduced_density_matrix_1q(q).unwrap();
+            assert_entries(
+                got.as_flattened(),
+                want.as_flattened(),
+                SV_EPS,
+                &format!("{name}: reduced_density_matrix_1q({q})"),
+            );
+        }
+
+        let obs = vec![
+            vec![PauliTerm::z(0)],
+            vec![PauliTerm::x(0), PauliTerm::z(n - 1)],
+            vec![PauliTerm::y(0), PauliTerm::y(n - 1)],
+        ];
+        let want_exp = sv.pauli_expectations(&obs).unwrap();
+        let got_exp = real.pauli_expectations(&obs).unwrap();
+        for (i, (g, w)) in got_exp.iter().zip(&want_exp).enumerate() {
+            assert!(
+                (g - w).abs() < SV_EPS,
+                "{name}: pauli_expectations[{i}] reads {g} against {w}"
+            );
+        }
+
+        let mut shifted = circuit.clone();
+        shifted.add_gate(Gate::Z, &[0]);
+        let sv_shifted = run_on_new(StatevectorBackend::new(SEED), &shifted);
+        let real_shifted = run_on_new(RealStatevectorBackend::new(SEED), &shifted);
+        let want_ov = sv.overlap_sq(&sv_shifted).unwrap();
+        let got_ov = real.overlap_sq(&real_shifted).unwrap();
+        assert!(
+            (got_ov - want_ov).abs() < SV_EPS,
+            "{name}: overlap_sq reads {got_ov} against {want_ov}"
+        );
+        let self_ov = real.overlap_sq(&sv).unwrap();
+        assert!(
+            (self_ov - 1.0).abs() < SV_EPS,
+            "{name}: overlap_sq against statevector reads {self_ov}"
+        );
+    }
+}
+
+fn terminal_kind(backend: BackendKind) -> Option<Kind> {
     match backend {
-        BackendKind::Sparse => Kind::Sparse,
-        BackendKind::Mps => Kind::Mps { max_bond_dim: 64 },
-        BackendKind::Camps => Kind::Camps { max_bond_dim: 64 },
-        BackendKind::TensorNetwork => Kind::TensorNetwork,
-        BackendKind::Factored => Kind::Factored,
-        BackendKind::Stabilizer => Kind::Stabilizer,
-        BackendKind::Product => Kind::ProductState,
+        BackendKind::Sparse => Some(Kind::Sparse),
+        BackendKind::Mps => Some(Kind::Mps { max_bond_dim: 64 }),
+        BackendKind::Camps => Some(Kind::Camps { max_bond_dim: 64 }),
+        BackendKind::TensorNetwork => Some(Kind::TensorNetwork),
+        BackendKind::Factored => Some(Kind::Factored),
+        BackendKind::Stabilizer => Some(Kind::Stabilizer),
+        BackendKind::Product => Some(Kind::ProductState),
+        BackendKind::RealStatevector => None,
     }
 }
 
@@ -247,6 +345,7 @@ fn terminal_eps(backend: BackendKind) -> f64 {
         BackendKind::Factored => FACTORED_EPS,
         BackendKind::Stabilizer => STAB_EPS,
         BackendKind::Product => PRODUCT_EPS,
+        BackendKind::RealStatevector => SV_EPS,
     }
 }
 
@@ -285,7 +384,10 @@ fn matrix_overlap_agrees_with_the_statevector() {
             if !case.support(backend).is_supported() {
                 continue;
             }
-            let (kind, eps) = (terminal_kind(backend), terminal_eps(backend));
+            let Some(kind) = terminal_kind(backend) else {
+                continue;
+            };
+            let eps = terminal_eps(backend);
             let same = overlap_through(kind.clone(), &circuit, kind.clone(), &shifted);
             assert!(
                 (same - reference).abs() < eps,

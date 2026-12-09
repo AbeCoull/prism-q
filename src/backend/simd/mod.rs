@@ -183,7 +183,7 @@ pub(crate) fn simd_tier() -> SimdTier {
 
 /// Bench-only kill switch for the AVX2 paired-group and AVX-512 quad-group 2q kernels.
 ///
-/// Reads `PRISM_NO_AVX2_2Q` once and caches the result. Set the variable
+/// Reads `PRISM_NO_AVX2_2Q` once and caches the result. Set `=1` or `=true`
 /// to disable the kernel and exercise the 128-bit FMA fallback for A/B
 /// timing comparison without rebuilding.
 #[cfg(target_arch = "x86_64")]
@@ -191,12 +191,12 @@ pub(crate) fn simd_tier() -> SimdTier {
 fn avx2_2q_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("PRISM_NO_AVX2_2Q").is_none())
+    *ENABLED.get_or_init(|| !crate::env_knobs::bool_knob("PRISM_NO_AVX2_2Q", false))
 }
 
 /// Kill switch for the AVX2 and AVX-512 dense two-qubit Kraus kernels.
 ///
-/// Reads `PRISM_NO_AVX2_KRAUS` once and caches the result. Set the variable
+/// Reads `PRISM_NO_AVX2_KRAUS` once and caches the result. Set `=1` or `=true`
 /// to route the dense sweep through the blocked scalar path instead, for
 /// single-binary A/B timing and for exercising that path on SIMD hosts.
 #[cfg(target_arch = "x86_64")]
@@ -204,7 +204,7 @@ fn avx2_2q_enabled() -> bool {
 pub(crate) fn kraus_2q_wide_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("PRISM_NO_AVX2_KRAUS").is_none())
+    *ENABLED.get_or_init(|| !crate::env_knobs::bool_knob("PRISM_NO_AVX2_KRAUS", false))
 }
 
 #[cfg(target_arch = "x86_64")]

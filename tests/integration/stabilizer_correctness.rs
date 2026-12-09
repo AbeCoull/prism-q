@@ -305,3 +305,218 @@ fn factored_stabilizer_cross_word_batch_matches_stabilizer_320q() {
         stab_meas.classical_results()
     );
 }
+
+#[test]
+fn hyper_tableau_dynamic_clifford_circuits_match_stabilizer_backend() {
+    use common::mix_seed;
+    use prism_q::backend::Backend;
+    use prism_q::circuit::{ClassicalCondition, Instruction, SmallVec, guarded};
+    use prism_q::gates::Gate;
+    use prism_q::{BackendKind, Circuit, ResolvedBackend, simulate};
+
+    let build_dynamic_circuit = |n: usize| {
+        let mut c = Circuit::new(n, 8);
+        c.add_gate(Gate::Id, &[0]);
+        c.add_gate(Gate::H, &[0]);
+        c.add_gate(Gate::S, &[0]);
+        for q in 0..n - 1 {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        c.add_gate(Gate::SX, &[1]);
+        c.add_gate(Gate::SXdg, &[2]);
+        c.add_gate(Gate::Cz, &[1, 3]);
+        c.add_gate(Gate::Sdg, &[3]);
+        c.add_gate(Gate::Swap, &[0, n - 1]);
+        c.add_gate(Gate::Y, &[2]);
+        c.add_gate(Gate::Z, &[4]);
+        c.add_measure(0, 0);
+        c.add_measure(1, 1);
+        c.add_measure(2, 2);
+
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::BitIsOne(0),
+            gate: Gate::S,
+            targets: SmallVec::from_slice(&[3]),
+        });
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::BitIsZero(1),
+            gate: Gate::H,
+            targets: SmallVec::from_slice(&[4]),
+        });
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::RegisterEquals {
+                offset: 0,
+                size: 3,
+                value: 5,
+            },
+            gate: Gate::Cx,
+            targets: SmallVec::from_slice(&[3, 5]),
+        });
+        c.instructions.push(Instruction::Conditional {
+            condition: ClassicalCondition::RegisterNotEquals {
+                offset: 0,
+                size: 2,
+                value: 1,
+            },
+            gate: Gate::Cz,
+            targets: SmallVec::from_slice(&[4, 5]),
+        });
+        c.instructions.push(
+            guarded(
+                ClassicalCondition::Parity {
+                    bits: vec![0, 1, 2].into_boxed_slice(),
+                    expected: true,
+                },
+                vec![
+                    Instruction::Gate {
+                        gate: Gate::H,
+                        targets: SmallVec::from_slice(&[5]),
+                    },
+                    Instruction::Reset { qubit: 0 },
+                    Instruction::Gate {
+                        gate: Gate::X,
+                        targets: SmallVec::from_slice(&[0]),
+                    },
+                    Instruction::Measure {
+                        qubit: 0,
+                        classical_bit: 3,
+                    },
+                    guarded(
+                        ClassicalCondition::BitIsOne(3),
+                        vec![Instruction::Gate {
+                            gate: Gate::Cx,
+                            targets: SmallVec::from_slice(&[3, n - 1]),
+                        }],
+                    )
+                    .expect("inner guarded region"),
+                ],
+            )
+            .expect("outer guarded region"),
+        );
+
+        c.add_measure(3, 4);
+        c.add_measure(4, 5);
+        c.add_measure(5, 6);
+        c.add_measure(n - 1, 7);
+        c
+    };
+
+    for (n, num_shots) in [(6, 16), (6, 65), (32, 130)] {
+        let circuit = build_dynamic_circuit(n);
+        let expected: Vec<Vec<bool>> = (0..num_shots)
+            .map(|shot_idx| {
+                let mut stab = StabilizerBackend::new(mix_seed(SEED, shot_idx));
+                stab.init(circuit.num_qubits, circuit.num_classical_bits)
+                    .unwrap();
+                stab.apply_instructions(&circuit.instructions).unwrap();
+                stab.classical_results().to_vec()
+            })
+            .collect();
+
+        for kind in [BackendKind::Stabilizer, BackendKind::Auto] {
+            let result = simulate(&circuit)
+                .backend(kind.clone())
+                .seed(SEED)
+                .shots(num_shots)
+                .unwrap();
+            assert_eq!(result.metadata.backend, ResolvedBackend::Stabilizer);
+            assert_eq!(
+                result.shots, expected,
+                "hyper tableau circuit parity failed for n={n}, shots={num_shots}, kind={kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hyper_tableau_dynamic_clifford_program_matches_stabilizer_backend() {
+    use prism_q::circuit::dynamic::{
+        BinaryOp, ClassicalExpr, ClassicalType, ClassicalValue, DynamicProgramBuilder,
+    };
+    use prism_q::gates::Gate;
+    use prism_q::{BackendKind, ResolvedBackend, simulate_program};
+
+    let mut builder = DynamicProgramBuilder::new(8, 5);
+    let step = builder.declare(
+        "step",
+        ClassicalType::Int { width: 32 },
+        ClassicalValue::Int(0),
+    );
+    builder.add_gate(Gate::H, &[0]);
+    for q in 0..7 {
+        builder.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    builder.add_measure(0, 0);
+    builder.begin_if(ClassicalExpr::Bit(0));
+    builder.add_gate(Gate::S, &[1]);
+    builder.add_gate(Gate::H, &[2]);
+    builder.add_gate(Gate::Cz, &[2, 3]);
+    builder.end().unwrap();
+    builder.begin_else().unwrap();
+    builder.add_gate(Gate::SX, &[2]);
+    builder.add_gate(Gate::Swap, &[3, 4]);
+    builder.end().unwrap();
+
+    builder.begin_while(
+        "step_loop",
+        ClassicalExpr::binary(
+            BinaryOp::Lt,
+            ClassicalExpr::Var(step),
+            ClassicalExpr::Const(ClassicalValue::Int(3)),
+        ),
+    );
+    builder.add_gate(Gate::H, &[5]);
+    builder.add_gate(Gate::Cx, &[5, 6]);
+    builder.add_measure(5, 1);
+    builder.begin_if(ClassicalExpr::Bit(1));
+    builder.add_gate(Gate::X, &[7]);
+    builder.end().unwrap();
+    builder.add_reset(5);
+    builder.assign(
+        step,
+        ClassicalExpr::binary(
+            BinaryOp::Add,
+            ClassicalExpr::Var(step),
+            ClassicalExpr::Const(ClassicalValue::Int(1)),
+        ),
+    );
+    builder.end().unwrap();
+
+    builder.add_measure(2, 2);
+    builder.add_measure(6, 3);
+    builder.add_measure(7, 4);
+    let program = builder.build().unwrap();
+
+    // Below HyperTableau::MIN_SHOTS (16), shots(15) runs StabilizerBackend one shot at a time.
+    let single_shot_prefix = simulate_program(&program)
+        .backend(BackendKind::Stabilizer)
+        .seed(SEED)
+        .shots(15)
+        .unwrap();
+    assert_eq!(
+        single_shot_prefix.metadata.backend,
+        ResolvedBackend::Stabilizer
+    );
+
+    for num_shots in [16, 65, 130] {
+        let batched = simulate_program(&program)
+            .backend(BackendKind::Stabilizer)
+            .seed(SEED)
+            .shots(num_shots)
+            .unwrap();
+        assert_eq!(batched.metadata.backend, ResolvedBackend::Stabilizer);
+        assert_eq!(
+            &batched.shots[..15],
+            single_shot_prefix.shots.as_slice(),
+            "hyper tableau program prefix mismatch at shots={num_shots}"
+        );
+
+        let auto = simulate_program(&program)
+            .backend(BackendKind::Auto)
+            .seed(SEED)
+            .shots(num_shots)
+            .unwrap();
+        assert_eq!(auto.metadata.backend, ResolvedBackend::Stabilizer);
+        assert_eq!(auto.shots, batched.shots);
+    }
+}

@@ -8,8 +8,13 @@ mod common;
 
 use common::{SEED, count_gates, mix_seed};
 use num_complex::Complex64;
-use prism_q::circuit::SmallVec;
-use prism_q::circuit::dynamic::{ClassicalType, DynamicProgramBuilder};
+use prism_q::backend::Backend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
+use prism_q::backend::stabilizer::StabilizerBackend;
+use prism_q::circuit::dynamic::{
+    BinaryOp, ClassicalExpr, ClassicalType, ClassicalValue, DynamicProgramBuilder,
+};
+use prism_q::circuit::{SmallVec, guarded};
 use prism_q::circuits::qft_circuit;
 use prism_q::{
     BackendKind, Circuit, ClassicalCondition, Gate, Instruction, McuData, NoiseModel, Parameters,
@@ -1401,4 +1406,224 @@ fn noisy_compiled_fixed_units_identical_across_thread_counts() {
             "noisy compiled shots differed at {threads} threads"
         );
     }
+}
+
+#[cfg(not(miri))]
+const REAL_DENSE_SIZES: &[usize] = &[10, 16];
+#[cfg(miri)]
+const REAL_DENSE_SIZES: &[usize] = &[10];
+
+fn ry_matrix(theta: f64) -> [[Complex64; 2]; 2] {
+    let (s, c) = (theta / 2.0).sin_cos();
+    [
+        [Complex64::new(c, 0.0), Complex64::new(-s, 0.0)],
+        [Complex64::new(s, 0.0), Complex64::new(c, 0.0)],
+    ]
+}
+
+fn representative_real_circuit(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::Ry(0.29 + 0.06 * q as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+        c.add_gate(Gate::Ry(0.17 + 0.04 * q as f64), &[q + 1]);
+    }
+    for q in (0..n - 1).step_by(2) {
+        c.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    c.add_gate(Gate::X, &[0]);
+    c.add_gate(Gate::Z, &[n - 1]);
+    c.add_pauli_rotation(0.23, &[PauliTerm::y(0), PauliTerm::x(2), PauliTerm::z(4)]);
+    c.add_pauli_rotation(0.31, &[PauliTerm::z(1), PauliTerm::y(n - 1)]);
+    c.add_gate(Gate::Swap, &[0, n - 1]);
+    c.add_gate(Gate::Cu(Box::new(ry_matrix(0.45))), &[1, n - 2]);
+    c.add_gate(
+        Gate::Mcu(Box::new(McuData::new(ry_matrix(0.65), 2))),
+        &[0, 2, n - 3],
+    );
+    c.add_gate(Gate::Ry(0.37), &[n - 3]);
+    c.add_gate(Gate::H, &[n - 3]);
+    c
+}
+
+#[test]
+fn real_statevector_amplitudes_bitwise_equal_across_thread_counts() {
+    for &n in REAL_DENSE_SIZES {
+        let circuit = representative_real_circuit(n);
+        let run_real = |threads: usize| {
+            in_pool(threads, || {
+                let mut backend = RealStatevectorBackend::new(SEED);
+                run_on(&mut backend, &circuit).expect("real statevector run");
+                backend.real_state_vector().to_vec()
+            })
+        };
+        let single = run_real(1);
+        let wide = run_real(THREADS_HI);
+        assert_eq!(single.len(), wide.len());
+        for (idx, (a, b)) in single.iter().zip(&wide).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "real {n}q amplitude {idx} differs bitwise: {a} vs {b}"
+            );
+        }
+
+        let complex = amplitudes_with_threads(&circuit, 1);
+        for (idx, (&r, &z)) in single.iter().zip(&complex).enumerate() {
+            assert!(
+                z.im.abs() <= 1e-11 && (r - z.re).abs() <= 1e-11,
+                "real {n}q amplitude {idx} disagrees with statevector: {r} vs {z}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hyper_tableau_dynamic_clifford_shots_identical_across_thread_counts() {
+    #[cfg(not(miri))]
+    const N: usize = 8;
+    #[cfg(not(miri))]
+    const SHOTS: usize = 140;
+    #[cfg(miri)]
+    const N: usize = 4;
+    #[cfg(miri)]
+    const SHOTS: usize = 70;
+
+    let mut circuit = Circuit::new(N, N);
+    circuit.add_gate(Gate::Id, &[0]);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::S, &[0]);
+    for q in 0..N - 1 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    circuit.add_gate(Gate::SX, &[2]);
+    circuit.add_gate(Gate::Cz, &[1, 2]);
+    circuit.add_gate(Gate::Sdg, &[2]);
+    circuit.add_gate(Gate::SXdg, &[3]);
+    circuit.add_gate(Gate::Swap, &[0, N - 1]);
+    circuit.add_gate(Gate::Y, &[1]);
+    circuit.add_gate(Gate::Z, &[2]);
+    circuit.add_measure(0, 0);
+    circuit.add_measure(1, 1);
+    circuit.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::H,
+        targets: SmallVec::from_slice(&[2]),
+    });
+    circuit.instructions.push(
+        guarded(
+            ClassicalCondition::Parity {
+                bits: vec![0, 1].into_boxed_slice(),
+                expected: true,
+            },
+            vec![
+                Instruction::Gate {
+                    gate: Gate::Cx,
+                    targets: SmallVec::from_slice(&[2, 3]),
+                },
+                Instruction::Reset { qubit: 0 },
+                Instruction::Gate {
+                    gate: Gate::X,
+                    targets: SmallVec::from_slice(&[0]),
+                },
+            ],
+        )
+        .expect("guarded body"),
+    );
+    for q in 2..N {
+        circuit.add_measure(q, q);
+    }
+
+    let run_circuit = |threads: usize| {
+        in_pool(threads, || {
+            let res = simulate(&circuit)
+                .backend(BackendKind::Stabilizer)
+                .seed(SEED)
+                .shots(SHOTS)
+                .expect("hyper tableau circuit shots");
+            assert_eq!(res.metadata.backend, ResolvedBackend::Stabilizer);
+            res.shots
+        })
+    };
+    let single = run_circuit(1);
+    let wide = run_circuit(THREADS_HI);
+    assert_eq!(
+        single, wide,
+        "hyper tableau circuit shots differ across threads"
+    );
+
+    for (shot_idx, got) in single.iter().take(4).enumerate() {
+        let mut stab = StabilizerBackend::new(mix_seed(SEED, shot_idx));
+        stab.init(circuit.num_qubits, circuit.num_classical_bits)
+            .unwrap();
+        stab.apply_instructions(&circuit.instructions).unwrap();
+        assert_eq!(
+            got.as_slice(),
+            stab.classical_results(),
+            "hyper tableau circuit shot {shot_idx} disagrees with StabilizerBackend"
+        );
+    }
+
+    let mut builder = DynamicProgramBuilder::new(N, 3);
+    let count = builder.declare(
+        "count",
+        ClassicalType::Int { width: 32 },
+        ClassicalValue::Int(0),
+    );
+    builder.add_gate(Gate::H, &[0]);
+    for q in 0..N - 1 {
+        builder.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    builder.add_measure(0, 0);
+    builder.begin_if(ClassicalExpr::Bit(0));
+    builder.add_gate(Gate::S, &[1]);
+    builder.add_gate(Gate::H, &[2]);
+    builder.end().unwrap();
+    builder.begin_else().unwrap();
+    builder.add_gate(Gate::X, &[2]);
+    builder.add_gate(Gate::Cz, &[1, 2]);
+    builder.end().unwrap();
+    builder.begin_while(
+        "count_loop",
+        ClassicalExpr::binary(
+            BinaryOp::Lt,
+            ClassicalExpr::Var(count),
+            ClassicalExpr::Const(ClassicalValue::Int(2)),
+        ),
+    );
+    builder.add_gate(Gate::H, &[3]);
+    builder.add_measure(3, 1);
+    builder.add_reset(3);
+    builder.assign(
+        count,
+        ClassicalExpr::binary(
+            BinaryOp::Add,
+            ClassicalExpr::Var(count),
+            ClassicalExpr::Const(ClassicalValue::Int(1)),
+        ),
+    );
+    builder.end().unwrap();
+    builder.add_measure(2, 2);
+    let program = builder.build().unwrap();
+
+    let run_program = |threads: usize| {
+        in_pool(threads, || {
+            let res = simulate_program(&program)
+                .backend(BackendKind::Stabilizer)
+                .seed(SEED)
+                .shots(SHOTS)
+                .expect("hyper tableau program shots");
+            assert_eq!(res.metadata.backend, ResolvedBackend::Stabilizer);
+            res.shots
+        })
+    };
+    let prog_single = run_program(1);
+    let prog_wide = run_program(THREADS_HI);
+    assert_eq!(
+        prog_single, prog_wide,
+        "hyper tableau program shots differ across threads"
+    );
 }

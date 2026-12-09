@@ -430,6 +430,53 @@ fn auto_real_statevector_matches_the_unfused_statevector() {
 }
 
 #[test]
+#[cfg_attr(
+    not(prism_lowered_thresholds),
+    ignore = "reaches CPU real promotion below the cap at small width only under --cfg prism_lowered_thresholds"
+)]
+fn auto_below_cap_cpu_real_statevector_matches_the_unfused_statevector() {
+    let n = 6;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.27 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Cx, &[q, (q + 3) % n]);
+    }
+    circuit.add_gate(Gate::mcu(Gate::Ry(0.45).matrix_2x2(), 2), &[0, 2, 4]);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+        circuit.add_gate(Gate::Ry(-0.13 * (q + 2) as f64), &[q]);
+    }
+
+    let plan = simulate(&circuit).plan(Query::Run).unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(plan.rule, RouteRule::RealStatevector);
+
+    let result = simulate(&circuit).seed(SEED).run().unwrap();
+    assert_eq!(result.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(result.metadata.reason, RouteRule::RealStatevector);
+    assert_close(
+        "cpu real statevector run below the cap",
+        &result.probabilities.unwrap().to_vec(),
+        &unfused_probs(&circuit),
+        EPS,
+    );
+
+    let sv_plan = simulate(&circuit).plan(Query::StateVector).unwrap();
+    assert_eq!(sv_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(sv_plan.rule, RouteRule::RealStatevector);
+    let sv_out = simulate(&circuit).seed(SEED).state_vector().unwrap();
+    let want_state = unfused_state(&circuit);
+    for (i, (got, want)) in sv_out.iter().zip(&want_state).enumerate() {
+        assert!(
+            (got - want).norm() < EPS,
+            "cpu real statevector below the cap amp[{i}]: got {got}, want {want}"
+        );
+    }
+}
+
+#[test]
 fn auto_hypergraph_cubic_phase_matches_the_unfused_statevector() {
     let n = 5;
     let mut circuit = Circuit::new(n, 0);

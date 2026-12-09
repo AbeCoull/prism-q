@@ -18,6 +18,7 @@ use prism_q::PauliTerm;
 use prism_q::backend::Backend;
 use prism_q::backend::mps::MpsBackend;
 use prism_q::backend::product::ProductStateBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
 use prism_q::backend::sparse::SparseBackend;
 use prism_q::backend::stabilizer::StabilizerBackend;
 use prism_q::backend::statevector::StatevectorBackend;
@@ -1424,4 +1425,106 @@ fn sparse_explicit_fused_2q_shapes_sv() {
     }
     let mut backend = SparseBackend::new(SEED);
     common::assert_backend_matches_sv(&mut backend, &circuit, EPS, "explicit fused 2q shapes");
+}
+
+#[test]
+fn real_statevector_all_real_gates_match_statevector() {
+    let mut c = Circuit::new(5, 0);
+    for q in 0..5 {
+        c.add_gate(Gate::Id, &[q]);
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::Ry(0.37 + 0.19 * q as f64), &[q]);
+    }
+    c.add_gate(Gate::X, &[1]);
+    c.add_gate(Gate::Z, &[3]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Cz, &[1, 2]);
+    c.add_gate(Gate::Swap, &[0, 4]);
+    let ry_mat = Gate::Ry(0.55).matrix_2x2();
+    c.add_gate(Gate::Cu(Box::new(ry_mat)), &[2, 3]);
+    c.add_gate(
+        Gate::Mcu(Box::new(McuData::new(Gate::Ry(0.81).matrix_2x2(), 2))),
+        &[0, 2, 4],
+    );
+    c.add_pauli_rotation(0.43, &[PauliTerm::y(1), PauliTerm::x(3), PauliTerm::z(4)]);
+
+    let sv_ref = run_and_state(&c);
+    let mut real = RealStatevectorBackend::new(SEED);
+    sim::run_on(&mut real, &c).unwrap();
+    assert_probs(&real.probabilities().unwrap(), &run_and_probs(&c));
+
+    let exported = real.export_statevector().unwrap();
+    assert_eq!(exported.len(), sv_ref.len());
+    for (i, (a, e)) in exported.iter().zip(&sv_ref).enumerate() {
+        assert!(
+            (a - e).norm() < EPS,
+            "real export[{i}]: expected {e}, got {a}"
+        );
+    }
+
+    let mut promoted = real.promote_to_complex().unwrap();
+    let mut complex_tail = Circuit::new(5, 0);
+    complex_tail.add_gate(Gate::S, &[0]);
+    complex_tail.add_gate(Gate::T, &[2]);
+    complex_tail.add_gate(Gate::Rx(0.41), &[4]);
+    for instr in &complex_tail.instructions {
+        promoted.apply(instr).unwrap();
+    }
+    let mut combined = c;
+    combined.instructions.extend(complex_tail.instructions);
+    assert_probs(
+        &promoted.probabilities().unwrap(),
+        &run_and_probs(&combined),
+    );
+}
+
+#[test]
+fn real_statevector_rejects_complex_gates() {
+    for gate in [
+        Gate::S,
+        Gate::Sdg,
+        Gate::T,
+        Gate::Tdg,
+        Gate::Y,
+        Gate::Rx(0.5),
+        Gate::Rz(0.5),
+        Gate::P(0.5),
+    ] {
+        let mut c = Circuit::new(1, 0);
+        c.add_gate(gate.clone(), &[0]);
+        let mut real = RealStatevectorBackend::new(SEED);
+        let err = sim::run_on(&mut real, &c);
+        assert!(
+            err.is_err(),
+            "expected RealStatevectorBackend to reject {gate:?}"
+        );
+    }
+}
+
+#[test]
+fn real_statevector_parallel_crossover_16q_matches_statevector() {
+    let n = 16;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::Ry(0.23 + 0.05 * q as f64), &[q]);
+    }
+    for q in 0..n - 1 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    for q in (0..n - 1).step_by(2) {
+        c.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    for q in 0..n {
+        c.add_gate(Gate::Ry(-0.17 + 0.03 * q as f64), &[q]);
+    }
+    c.add_gate(Gate::Swap, &[0, n - 1]);
+
+    let mut real = RealStatevectorBackend::new(SEED);
+    sim::run_on(&mut real, &c).unwrap();
+    assert_probs_par(
+        &real.probabilities().unwrap(),
+        &run_and_probs(&c),
+        "real_statevector 16q",
+    );
 }

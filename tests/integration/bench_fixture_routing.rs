@@ -1635,3 +1635,68 @@ fn mps_u1_xxz_bench_fixture_saturates_bond_cap_and_routes_to_mps() {
         );
     }
 }
+
+#[test]
+fn auto_real_below_cap_rows_resolve_to_real_statevector() {
+    use prism_q::Gate;
+    let n = 20;
+    let mut hea = prism_q::Circuit::new(n, 0);
+    for layer in 0..5 {
+        for q in 0..n {
+            hea.add_gate(Gate::Ry(0.17 * (q + 1) as f64 + 0.31 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            hea.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        for q in 0..n / 2 {
+            hea.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+        }
+    }
+    let mut grover = prism_q::Circuit::new(n, 0);
+    for q in 0..n {
+        grover.add_gate(Gate::H, &[q]);
+    }
+    let mcz = Gate::mcu(Gate::Z.matrix_2x2(), (n - 1) as u8);
+    let all_targets: Vec<usize> = (0..n).collect();
+    grover.add_gate(mcz.clone(), &all_targets);
+    for q in 0..n {
+        grover.add_gate(Gate::H, &[q]);
+        grover.add_gate(Gate::X, &[q]);
+    }
+    grover.add_gate(mcz, &all_targets);
+
+    for (label, circuit) in [("hea_real/20", &hea), ("grover/20", &grover)] {
+        let plan = sim::simulate(circuit)
+            .backend(BackendKind::Auto)
+            .plan(sim::Query::Run)
+            .unwrap();
+        assert_eq!(plan.backend, ResolvedBackend::RealStatevector, "{label}");
+        assert_eq!(plan.rule, RouteRule::RealStatevector, "{label}");
+    }
+
+    let mut measured = hea.clone();
+    measured.num_classical_bits = n;
+    for q in 0..n {
+        measured.add_measure(q, q);
+    }
+    let counts_plan = sim::simulate(&measured)
+        .backend(BackendKind::Auto)
+        .plan(sim::Query::Counts(10_000))
+        .unwrap();
+    assert_eq!(counts_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(counts_plan.rule, RouteRule::NativeSampling);
+
+    let z_obs: Vec<Vec<prism_q::PauliTerm>> = (0..8)
+        .map(|k| {
+            let a = (k * n / 8) % n;
+            let b = (a + n / 3 + 1) % n;
+            vec![prism_q::PauliTerm::z(a), prism_q::PauliTerm::z(b)]
+        })
+        .collect();
+    let exp_plan = sim::simulate(&hea)
+        .backend(BackendKind::Auto)
+        .plan(sim::Query::Expectation(&z_obs))
+        .unwrap();
+    assert_eq!(exp_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(exp_plan.rule, RouteRule::RealStatevector);
+}

@@ -353,7 +353,9 @@ pub(super) fn run_decomposed_prefused(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sample_terminal_blocks(
+    block_plans: &[BackendPlan],
     components: &[Vec<usize>],
     partitions: &[(Circuit, Vec<usize>, Vec<usize>)],
     fused_blocks: &[std::borrow::Cow<'_, Circuit>],
@@ -374,12 +376,39 @@ pub(super) fn sample_terminal_blocks(
                 .iter()
                 .position(|inst| matches!(inst, Instruction::Measure { .. }))
                 .unwrap_or(fused.instructions.len());
+            let bits = fused.num_classical_bits;
+            if matches!(
+                block_plans[block],
+                BackendPlan::RealStatevector {
+                    accel: super::dispatch::Accel::Cpu
+                }
+            ) {
+                let mut state =
+                    crate::backend::real_statevector::RealStatevectorBackend::with_limits(
+                        block_seed, limits,
+                    );
+                state.init(fused.num_qubits, bits)?;
+                state.apply_instructions(&fused.instructions[..split])?;
+                let metadata = super::backend_metadata(&state);
+                let meas_map = fused.measurement_map();
+                let block_shots = super::sample_shots_from_real_state(
+                    state.real_state_vector(),
+                    &meas_map,
+                    bits,
+                    num_shots,
+                    super::mix_seed(seed, block),
+                );
+                let mut flat = vec![false; num_shots * bits];
+                for (shot_idx, row) in block_shots.iter().enumerate() {
+                    flat[shot_idx * bits..][..bits].copy_from_slice(row);
+                }
+                return Ok((flat, metadata));
+            }
             let mut state = StatevectorBackend::with_limits(block_seed, limits);
-            state.init(fused.num_qubits, fused.num_classical_bits)?;
+            state.init(fused.num_qubits, bits)?;
             state.apply_instructions(&fused.instructions[..split])?;
             let metadata = super::backend_metadata(&state);
             let mut scratch = StatevectorBackend::with_limits(block_seed, limits);
-            let bits = fused.num_classical_bits;
             let mut shots = vec![false; num_shots * bits];
             for shot in 0..num_shots {
                 scratch.copy_state_from(&state);

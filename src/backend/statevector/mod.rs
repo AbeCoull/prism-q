@@ -1336,6 +1336,25 @@ impl Backend for StatevectorBackend {
         self.num_qubits
     }
 
+    fn overlap_sq(&self, other: &dyn Backend) -> crate::error::Result<f64> {
+        if !self.is_gpu_resident()
+            && let Some(rhs) = other.as_any().and_then(|any| {
+                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
+            })
+            && !rhs.is_gpu_resident()
+            && rhs.num_qubits() == self.num_qubits
+        {
+            return rhs.overlap_sq(self);
+        }
+        crate::backend::overlap::export_overlap_sq(
+            self.name(),
+            self.num_qubits(),
+            || self.export_statevector(),
+            other,
+            &self.limits,
+        )
+    }
+
     fn export_statevector(&self) -> crate::error::Result<Vec<Complex64>> {
         dense_statevector_len(
             self.name(),

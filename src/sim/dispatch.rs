@@ -845,6 +845,9 @@ fn select_auto_backend_choice_with_probe(
                 return (Family::Sparse, Some(*probe));
             }
         }
+        if super::specialized::auto_below_cap_cpu_real_eligible(circuit) {
+            return (Family::RealStatevector, None);
+        }
         (Family::Statevector, None)
     }
 }
@@ -1557,6 +1560,17 @@ pub(super) fn resolve_with_probe(
                     return (ExecutionPlan::Backend(real_plan), None);
                 }
                 if family == Family::RealStatevector {
+                    if !above_cap {
+                        let sv_accel = accel_for(kind, Family::Statevector, circuit.num_qubits);
+                        if !matches!(sv_accel, Accel::Cpu) {
+                            return (
+                                ExecutionPlan::Backend(BackendPlan::Statevector {
+                                    accel: sv_accel,
+                                }),
+                                None,
+                            );
+                        }
+                    }
                     return (
                         ExecutionPlan::Backend(BackendPlan::RealStatevector { accel: Accel::Cpu }),
                         None,

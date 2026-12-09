@@ -3224,6 +3224,37 @@ pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_approx(&prism_q::circu
 pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_shots(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64
+pub mod prism_q::sim::supersite
+pub struct prism_q::sim::supersite::SuperSiteOptions
+pub prism_q::sim::supersite::SuperSiteOptions::max_bond_dim: usize
+pub prism_q::sim::supersite::SuperSiteOptions::max_memory_bytes: core::option::Option<usize>
+pub prism_q::sim::supersite::SuperSiteOptions::svd_epsilon: f64
+impl prism_q::SuperSiteOptions
+pub fn prism_q::SuperSiteOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::SuperSiteOptions::with_max_memory_bytes(self, core::option::Option<usize>) -> Self
+pub fn prism_q::SuperSiteOptions::with_svd_epsilon(self, f64) -> Self
+impl core::default::Default for prism_q::SuperSiteOptions
+pub fn prism_q::SuperSiteOptions::default() -> Self
+pub struct prism_q::sim::supersite::SuperSiteReport
+pub prism_q::sim::supersite::SuperSiteReport::fidelity_lower_bound: f64
+pub prism_q::sim::supersite::SuperSiteReport::num_patches: usize
+pub prism_q::sim::supersite::SuperSiteReport::num_qubits: usize
+pub prism_q::sim::supersite::SuperSiteReport::peak_bond_dim: usize
+pub prism_q::sim::supersite::SuperSiteReport::resting_bytes: usize
+pub prism_q::sim::supersite::SuperSiteReport::truncation_discarded: f64
+pub struct prism_q::sim::supersite::SuperSiteState
+impl prism_q::SuperSiteState
+pub fn prism_q::SuperSiteState::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::SuperSiteState::fidelity_lower_bound(&self) -> f64
+pub fn prism_q::SuperSiteState::new(&[usize], prism_q::SuperSiteOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SuperSiteState::num_patches(&self) -> usize
+pub fn prism_q::SuperSiteState::num_qubits(&self) -> usize
+pub fn prism_q::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::SuperSiteState::report(&self) -> prism_q::SuperSiteReport
+pub fn prism_q::SuperSiteState::truncation_discarded(&self) -> f64
+impl core::fmt::Debug for prism_q::SuperSiteState
+pub fn prism_q::SuperSiteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub mod prism_q::sim::surrogate
 pub struct prism_q::sim::surrogate::SurrogateOptions
 pub prism_q::sim::surrogate::SurrogateOptions::allow_unconverged: bool
@@ -5970,6 +6001,36 @@ pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_expecta
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_two_qubit_kraus(&self) -> bool
+pub struct prism_q::SuperSiteOptions
+pub prism_q::SuperSiteOptions::max_bond_dim: usize
+pub prism_q::SuperSiteOptions::max_memory_bytes: core::option::Option<usize>
+pub prism_q::SuperSiteOptions::svd_epsilon: f64
+impl prism_q::SuperSiteOptions
+pub fn prism_q::SuperSiteOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::SuperSiteOptions::with_max_memory_bytes(self, core::option::Option<usize>) -> Self
+pub fn prism_q::SuperSiteOptions::with_svd_epsilon(self, f64) -> Self
+impl core::default::Default for prism_q::SuperSiteOptions
+pub fn prism_q::SuperSiteOptions::default() -> Self
+pub struct prism_q::SuperSiteReport
+pub prism_q::SuperSiteReport::fidelity_lower_bound: f64
+pub prism_q::SuperSiteReport::num_patches: usize
+pub prism_q::SuperSiteReport::num_qubits: usize
+pub prism_q::SuperSiteReport::peak_bond_dim: usize
+pub prism_q::SuperSiteReport::resting_bytes: usize
+pub prism_q::SuperSiteReport::truncation_discarded: f64
+pub struct prism_q::SuperSiteState
+impl prism_q::SuperSiteState
+pub fn prism_q::SuperSiteState::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::SuperSiteState::fidelity_lower_bound(&self) -> f64
+pub fn prism_q::SuperSiteState::new(&[usize], prism_q::SuperSiteOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::SuperSiteState::num_patches(&self) -> usize
+pub fn prism_q::SuperSiteState::num_qubits(&self) -> usize
+pub fn prism_q::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::SuperSiteState::report(&self) -> prism_q::SuperSiteReport
+pub fn prism_q::SuperSiteState::truncation_discarded(&self) -> f64
+impl core::fmt::Debug for prism_q::SuperSiteState
+pub fn prism_q::SuperSiteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct prism_q::SurrogateOptions
 pub prism_q::SurrogateOptions::allow_unconverged: bool
 pub prism_q::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>

@@ -38,6 +38,7 @@ mod simulate;
 mod specialized;
 pub use crate::engines::spectral_dm;
 pub mod stabilizer_rank;
+pub use crate::engines::supersite;
 pub use crate::engines::surrogate;
 mod terminal_sampling;
 pub(crate) use crate::engines::trajectory;

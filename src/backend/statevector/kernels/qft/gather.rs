@@ -1,10 +1,10 @@
 //! Gathered high-stage QFT passes, phase tables, and row-oriented SIMD butterfly kernels.
 
 use super::radix2::radix2_butterfly_values;
-#[cfg(not(target_arch = "aarch64"))]
-use super::radix4::radix4_butterfly_quartet_scalar;
 #[cfg(target_arch = "aarch64")]
 use super::radix4::radix4_butterfly_slices_neon;
+#[cfg(not(target_arch = "aarch64"))]
+use super::radix4::{Radix4Twiddles, radix4_butterfly_quartet_scalar};
 use super::*;
 
 /// Smallest QFT the gathered high-stage passes run on, where a whole-register transform
@@ -391,7 +391,18 @@ fn radix4_rows(
 
     #[cfg(not(target_arch = "aarch64"))]
     for j in 0..n {
-        radix4_butterfly_quartet_scalar(qa, qb, qc, qd, j, w_outer, w_outer_s, w_inner);
+        radix4_butterfly_quartet_scalar(
+            qa,
+            qb,
+            qc,
+            qd,
+            j,
+            Radix4Twiddles {
+                w_2s_k: w_outer,
+                w_2s_kps: w_outer_s,
+                w_s_k: w_inner,
+            },
+        );
     }
 }
 

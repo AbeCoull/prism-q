@@ -36,16 +36,16 @@ use radix2::{
     radix2_groups_avx2fma, radix2_groups_avx512, radix2_span_avx2fma, radix2_span_avx512,
     radix2_stride1_avx2fma, radix2_stride1_avx512, radix2_stride2_avx2fma, radix2_stride2_avx512,
 };
-#[cfg(test)]
-use radix4::{apply_radix4_groups, radix4_butterfly_scalar};
 #[cfg(all(test, target_arch = "x86_64"))]
 use radix4::{
-    radix4_butterfly_pair_avx2fma, radix4_butterfly_pair_slices_avx2fma,
+    Radix4TwiddlePair, radix4_butterfly_pair_avx2fma, radix4_butterfly_pair_slices_avx2fma,
     radix4_butterfly_quad_avx512, radix4_butterfly_values, radix4_groups_avx2fma,
     radix4_groups_avx512,
 };
 #[cfg(all(test, feature = "parallel"))]
-use radix4::{radix4_butterfly_quartet_scalar, radix4_runs};
+use radix4::{Radix4Twiddles, radix4_butterfly_quartet_scalar, radix4_runs};
+#[cfg(test)]
+use radix4::{apply_radix4_groups, radix4_butterfly_scalar};
 
 type QftTwiddleTable = Arc<[Complex64]>;
 

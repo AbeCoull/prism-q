@@ -96,7 +96,7 @@ backend, a partition and a merge per block to rebuild what one native draw reads
 the state, and past 64 qubits the merged block distribution has no representation.
 Every other backend keeps the block split.
 `only_the_product_state_takes_the_native_sampler_past_decomposition`
-(`src/sim/tests.rs`) pins both sides.
+(`src/sim/tests/routing.rs`) pins both sides.
 
 For multiple shots of terminal measurements above 64 total qubits, decomposed host
 statevector blocks cache their states before the first measurement. Each shot copies

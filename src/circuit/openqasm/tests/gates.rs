@@ -1954,14 +1954,26 @@ fn gphase_power_overflow_is_rejected_without_nan() {
         "OPENQASM 3.0;\nqubit[1] q;\npow(0) @ pow(2) @ gphase(1e308);",
         "OPENQASM 3.0;\nqubit[1] q;\nctrl @ pow(2) @ gphase(1e308) q[0];",
         "OPENQASM 3.0;\nqubit[1] q;\npow(1e6) @ gphase(1e303);",
-        "OPENQASM 3.0;\nqubit[1] q;\npow(999999.5) @ pow(999999.5) @ gphase(1e297);",
     ] {
         let err = parse(source).unwrap_err();
         assert!(matches!(err, PrismError::Parse { .. }), "{source}: {err:?}");
     }
+    let reduced =
+        parse("OPENQASM 3.0;\nqubit[1] q;\npow(999999.5) @ pow(999999.5) @ gphase(1e297);")
+            .unwrap();
+    for instr in &reduced.instructions {
+        if let Instruction::Gate { gate, .. } = instr {
+            for row in gate.matrix_2x2() {
+                for entry in row {
+                    assert!(entry.re.is_finite() && entry.im.is_finite(), "{entry}");
+                }
+            }
+        }
+    }
     for source in [
         "OPENQASM 3.0;\ninput float t;\nqubit[1] q;\npow(2) @ gphase(t + 1e308);",
         "OPENQASM 3.0;\ninput float t;\nqubit[1] q;\npow(0) @ pow(2) @ gphase(t + 1e308);",
+        "OPENQASM 3.0;\ninput float t;\nqubit[1] q;\npow(999999.5) @ pow(999999.5) @ gphase(t + 1e297);",
     ] {
         let err = crate::circuit::openqasm::parse_parametric(source).unwrap_err();
         assert!(matches!(err, PrismError::Parse { .. }), "{source}: {err:?}");

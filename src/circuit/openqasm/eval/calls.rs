@@ -37,7 +37,7 @@ struct DefArguments<'a> {
 impl<'a> Parser<'a> {
     pub(super) fn exec_call(
         &mut self,
-        modifiers: &[ast::Modifier],
+        modifiers: &[ast::Modifier<'a>],
         name: &str,
         params: &[Argument<'a>],
         operands: &[Operand],
@@ -55,7 +55,7 @@ impl<'a> Parser<'a> {
         {
             return self.exec_runtime_rotation(modifiers, name, params, operands, line, out);
         }
-        let modifiers = self.fold_modifiers(modifiers, line)?;
+        let modifiers = self.fold_modifiers(modifiers, line, out)?;
 
         if self.def_defs.contains_key(name) {
             if !operands.is_empty() {
@@ -143,19 +143,23 @@ impl<'a> Parser<'a> {
     }
 
     fn fold_modifiers(
-        &self,
-        modifiers: &[ast::Modifier],
+        &mut self,
+        modifiers: &[ast::Modifier<'a>],
         line: usize,
+        out: &mut Vec<Instruction>,
     ) -> Result<Vec<super::Modifier>> {
-        let mut out = Vec::with_capacity(modifiers.len());
+        let mut folded = Vec::with_capacity(modifiers.len());
         let mut controls = 0usize;
         for modifier in modifiers {
             match modifier {
-                ast::Modifier::Inv => out.push(super::Modifier::Inv),
+                ast::Modifier::Inv => folded.push(super::Modifier::Inv),
                 ast::Modifier::Ctrl { negated, count } => {
                     let count = match count {
                         None => 1,
-                        Some(expr) => self.control_count(expr, line)?,
+                        Some(expr) => {
+                            let resolved = self.resolve_modifier_expr(expr, line, out)?;
+                            self.control_count(resolved.as_ref(), line)?
+                        }
                     };
                     // Checked over the whole chain before any entry is built, so
                     // a long run of `ctrl(255) @` costs nothing to refuse.
@@ -166,10 +170,11 @@ impl<'a> Parser<'a> {
                             format!("ctrl @ chain past {} controls", u8::MAX),
                         ));
                     }
-                    out.extend((0..count).map(|_| super::Modifier::Ctrl { negated: *negated }));
+                    folded.extend((0..count).map(|_| super::Modifier::Ctrl { negated: *negated }));
                 }
                 ast::Modifier::Pow(expr) => {
-                    let exponent = self.value_of(expr, line)?;
+                    let resolved = self.resolve_modifier_expr(expr, line, out)?;
+                    let exponent = self.value_of(resolved.as_ref(), line)?;
                     if !exponent.is_finite() {
                         return Err(parse_error(
                             line,
@@ -185,11 +190,27 @@ impl<'a> Parser<'a> {
                             ),
                         ));
                     }
-                    out.push(super::Modifier::Pow(exponent));
+                    folded.push(super::Modifier::Pow(exponent));
                 }
             }
         }
-        Ok(out)
+        Ok(folded)
+    }
+
+    fn resolve_modifier_expr<'e>(
+        &mut self,
+        expr: &'e Expr<'a>,
+        line: usize,
+        out: &mut Vec<Instruction>,
+    ) -> Result<Cow<'e, Expr<'a>>> {
+        if self.def_defs.is_empty()
+            || expr
+                .finds_call(&|name| self.def_defs.contains_key(name))
+                .is_none()
+        {
+            return Ok(Cow::Borrowed(expr));
+        }
+        self.resolve_calls(expr, line, out).map(Cow::Owned)
     }
 
     /// The `n` of `ctrl(n) @`: a positive integer, at most the widest control

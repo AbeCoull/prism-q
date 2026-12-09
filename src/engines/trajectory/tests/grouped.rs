@@ -10,8 +10,9 @@ use crate::limits::ResolvedLimits;
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 
 use super::super::grouped::{
-    Segment, collect_groups, evolve_error_free, evolve_pattern, fold_replayed, group_records,
-    inverse_cdf, run_replayed_chunk, run_statevector_chunk,
+    GroupReadout, GroupRunCtx, PatternSpan, Segment, collect_groups, evolve_error_free,
+    evolve_pattern, fold_replayed, group_records, inverse_cdf, run_replayed_chunk,
+    run_statevector_chunk,
 };
 #[cfg(feature = "parallel")]
 use super::super::grouped::{replay_chunks, work_chunks};
@@ -356,13 +357,18 @@ fn error_free_group_matches_the_raw_prefix_above_the_fusion_floors() {
         raw.init(n, n).unwrap();
         evolve_pattern(
             &mut raw,
-            &groups,
-            error_free,
-            &circuit,
-            &noise,
-            0,
-            groups.prefix,
-            0,
+            GroupRunCtx {
+                groups: &groups,
+                circuit: &circuit,
+                noise: &noise,
+                seed,
+            },
+            PatternSpan {
+                group: error_free,
+                from: 0,
+                to: groups.prefix,
+                ordinal: 0,
+            },
         )
         .unwrap();
         let raw_probs = raw.probabilities().unwrap();
@@ -425,13 +431,18 @@ fn records_from_scratch(
                 .unwrap();
             evolve_pattern(
                 &mut backend,
-                groups,
-                group,
-                circuit,
-                noise,
-                0,
-                groups.prefix,
-                0,
+                GroupRunCtx {
+                    groups,
+                    circuit,
+                    noise,
+                    seed,
+                },
+                PatternSpan {
+                    group,
+                    from: 0,
+                    to: groups.prefix,
+                    ordinal: 0,
+                },
             )
             .unwrap();
         }
@@ -492,13 +503,17 @@ fn checkpointed_groups_draw_the_records_of_groups_run_from_scratch() {
             let readout = written_readout(&circuit, &noise.readout);
             let run = |chunk: &[usize]| {
                 run_statevector_chunk(
-                    &groups,
+                    GroupRunCtx {
+                        groups: &groups,
+                        circuit: &circuit,
+                        noise: &noise,
+                        seed,
+                    },
+                    GroupReadout {
+                        meas_map: &meas_map,
+                        readout: &readout,
+                    },
                     chunk,
-                    &circuit,
-                    &noise,
-                    &meas_map,
-                    &readout,
-                    seed,
                     &ResolvedLimits::process_default(),
                 )
                 .unwrap()

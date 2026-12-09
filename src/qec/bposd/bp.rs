@@ -1,0 +1,691 @@
+//! Belief propagation decoders: flooding f64, check-layered f32, and 8-wide AVX2 min-sum.
+
+#[cfg(target_arch = "x86_64")]
+use super::SimdLanePatches;
+use super::scratch::{BpOsdScratch, BpOsdSimdScratch};
+use super::{BpMethod, BpOsdDecoder, TANH_CLAMP, Unexplained};
+use crate::error::{PrismError, Result};
+use crate::qec::decoder::ShotDecoder;
+use crate::sim::compiled::{PackedShots, ShotLayout};
+
+impl BpOsdDecoder {
+    pub(super) fn decode_packed_layered_min_sum(
+        &self,
+        detectors: &PackedShots,
+        scaling: f32,
+    ) -> Result<PackedShots> {
+        if detectors.num_measurements() != self.num_detectors {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "detector shots carry {} measurements, the model has {} detectors",
+                    detectors.num_measurements(),
+                    self.num_detectors
+                ),
+            });
+        }
+        let num_shots = detectors.num_shots();
+        let m_words = self.num_detectors.div_ceil(64);
+        let transposed;
+        let rows: &[u64] = match detectors.layout() {
+            ShotLayout::ShotMajor => detectors.raw_data(),
+            ShotLayout::MeasMajor => {
+                transposed = detectors.clone().into_shot_major_data();
+                &transposed
+            }
+        };
+        let out_words = self.obs_words;
+        let mut out = vec![0u64; num_shots * out_words];
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx2 = false;
+
+        #[cfg(feature = "parallel")]
+        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
+            use rayon::prelude::*;
+            let chunk_shots = if num_shots <= 512 { 8 } else { 16 };
+            let failure = out
+                .par_chunks_mut(chunk_shots * out_words)
+                .enumerate()
+                .map_init(
+                    || (self.scratch(), None::<BpOsdSimdScratch>),
+                    |(scratch, simd), (chunk, chunk_out)| {
+                        let start = chunk * chunk_shots;
+                        let count = chunk_out.len() / out_words;
+                        self.decode_chunk_layered_min_sum(
+                            rows, m_words, start, count, chunk_out, out_words, scaling, use_avx2,
+                            scratch, simd,
+                        )
+                    },
+                )
+                .reduce(
+                    || None,
+                    |a, b| match (a, b) {
+                        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                        (a, b) => a.or(b),
+                    },
+                );
+            if let Some((shot, failure)) = failure {
+                return Err(Self::failure_error(failure, shot));
+            }
+            return Ok(PackedShots::from_shot_major(
+                out,
+                num_shots,
+                self.num_observables,
+            ));
+        }
+
+        let mut scratch = self.scratch();
+        let mut simd = None;
+        if let Some((shot, failure)) = self.decode_chunk_layered_min_sum(
+            rows,
+            m_words,
+            0,
+            num_shots,
+            &mut out,
+            out_words,
+            scaling,
+            use_avx2,
+            &mut scratch,
+            &mut simd,
+        ) {
+            return Err(Self::failure_error(failure, shot));
+        }
+        Ok(PackedShots::from_shot_major(
+            out,
+            num_shots,
+            self.num_observables,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decode_chunk_layered_min_sum(
+        &self,
+        rows: &[u64],
+        m_words: usize,
+        chunk_start: usize,
+        chunk_len: usize,
+        chunk_out: &mut [u64],
+        out_words: usize,
+        scaling: f32,
+        use_avx2: bool,
+        s: &mut BpOsdScratch,
+        simd_slot: &mut Option<BpOsdSimdScratch>,
+    ) -> Option<(usize, Unexplained)> {
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = scaling;
+        if !use_avx2 {
+            for offset in 0..chunk_len {
+                let shot = chunk_start + offset;
+                let row = &rows[shot * m_words..(shot + 1) * m_words];
+                let shot_out = if out_words > 0 {
+                    &mut chunk_out[offset * out_words..(offset + 1) * out_words]
+                } else {
+                    &mut []
+                };
+                if let Err(failure) = self.solve_shot(row, shot_out, s) {
+                    return Some((shot, failure));
+                }
+            }
+            return None;
+        }
+
+        let mut pending_offsets = [0usize; 8];
+        let mut pending_any = [false; 8];
+        let mut pending = 0usize;
+
+        let flush = |pending: &mut usize,
+                     pending_offsets: &[usize; 8],
+                     pending_any: &[bool; 8],
+                     chunk_out: &mut [u64],
+                     s: &mut BpOsdScratch,
+                     simd_slot: &mut Option<BpOsdSimdScratch>|
+         -> Option<(usize, Unexplained)> {
+            let count = *pending;
+            *pending = 0;
+            if count == 0 {
+                return None;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if count >= 2 {
+                let simd = simd_slot.get_or_insert_with(|| BpOsdSimdScratch::new(self));
+                simd.syndrome_mask.fill(0);
+                for (lane, &offset) in pending_offsets.iter().enumerate().take(count) {
+                    let shot = chunk_start + offset;
+                    let row = &rows[shot * m_words..(shot + 1) * m_words];
+                    let bit_mask = 1u8 << lane;
+                    for (w, &word) in row.iter().enumerate() {
+                        let mut bits = word;
+                        let base = w * 64;
+                        while bits != 0 {
+                            let d = base + bits.trailing_zeros() as usize;
+                            if d < self.num_detectors {
+                                simd.syndrome_mask[d] |= bit_mask;
+                            }
+                            bits &= bits - 1;
+                        }
+                    }
+                }
+                // SAFETY: AVX2 detected.
+                let converged_mask = unsafe {
+                    self.belief_propagation_layered_f32_avx2_x8::<false>(scaling, count, simd, None)
+                };
+                for (lane, &offset) in pending_offsets.iter().enumerate().take(count) {
+                    let shot = chunk_start + offset;
+                    let bit_mask = 1u8 << lane;
+                    for (d, slot) in s.syndrome.iter_mut().enumerate() {
+                        *slot = u8::from(simd.syndrome_mask[d] & bit_mask != 0);
+                    }
+                    let saved = &simd.saved_posterior
+                        [lane * self.num_columns..(lane + 1) * self.num_columns];
+                    for (col, &llr) in saved.iter().enumerate() {
+                        s.posterior[col] = f64::from(llr);
+                        s.solution[col] = u8::from(llr < 0.0);
+                    }
+                    let shot_out = if out_words > 0 {
+                        &mut chunk_out[offset * out_words..(offset + 1) * out_words]
+                    } else {
+                        &mut []
+                    };
+                    let converged = (converged_mask & bit_mask) != 0;
+                    if let Err(failure) = self.finish_after_bp(
+                        &self.prior,
+                        converged,
+                        pending_any[lane],
+                        self.nonnegative_priors,
+                        shot_out,
+                        s,
+                    ) {
+                        return Some((shot, failure));
+                    }
+                }
+                return None;
+            }
+
+            let _ = (simd_slot, pending_any);
+            for &offset in pending_offsets.iter().take(count) {
+                let shot = chunk_start + offset;
+                let row = &rows[shot * m_words..(shot + 1) * m_words];
+                let shot_out = if out_words > 0 {
+                    &mut chunk_out[offset * out_words..(offset + 1) * out_words]
+                } else {
+                    &mut []
+                };
+                if let Err(failure) = self.solve_shot(row, shot_out, s) {
+                    return Some((shot, failure));
+                }
+            }
+            None
+        };
+
+        for offset in 0..chunk_len {
+            let shot = chunk_start + offset;
+            let row = &rows[shot * m_words..(shot + 1) * m_words];
+            let any = row.iter().any(|&w| w != 0);
+            if !any && self.nonnegative_priors {
+                continue;
+            }
+            pending_offsets[pending] = offset;
+            pending_any[pending] = any;
+            pending += 1;
+            if pending == 8
+                && let Some(err) = flush(
+                    &mut pending,
+                    &pending_offsets,
+                    &pending_any,
+                    chunk_out,
+                    s,
+                    simd_slot,
+                )
+            {
+                return Some(err);
+            }
+        }
+        flush(
+            &mut pending,
+            &pending_offsets,
+            &pending_any,
+            chunk_out,
+            s,
+            simd_slot,
+        )
+    }
+
+    /// Belief propagation front end. Runs check-layered `f32` min-sum for
+    /// [`BpMethod::MinSum`] and flooding `f64` sum-product for
+    /// [`BpMethod::ProductSum`]. Returns whether the hard decision left in
+    /// `s.solution` satisfies the syndrome; `s.posterior` holds the final LLRs
+    /// either way.
+    pub(super) fn belief_propagation(
+        &self,
+        prior: &[f64],
+        prior_f32: &[f32],
+        s: &mut BpOsdScratch,
+    ) -> bool {
+        if let BpMethod::MinSum { scaling } = self.options.bp_method
+            && self.use_layered_min_sum()
+        {
+            return self.belief_propagation_layered_f32(prior_f32, s, scaling as f32);
+        }
+        self.belief_propagation_flooding_f64(prior, s)
+    }
+
+    pub(super) fn belief_propagation_layered_f32(
+        &self,
+        prior_f32: &[f32],
+        s: &mut BpOsdScratch,
+        scaling: f32,
+    ) -> bool {
+        s.posterior_f32.copy_from_slice(prior_f32);
+        if self.satisfies_syndrome_f32(s) {
+            for (col, &llr) in s.posterior_f32.iter().enumerate() {
+                s.posterior[col] = f64::from(llr);
+                s.solution[col] = u8::from(llr < 0.0);
+            }
+            return true;
+        }
+        if self.options.max_iterations == 0 {
+            for (col, &llr) in s.posterior_f32.iter().enumerate() {
+                s.posterior[col] = f64::from(llr);
+                s.solution[col] = u8::from(llr < 0.0);
+            }
+            return false;
+        }
+        s.c2v_f32.fill(0.0);
+        for _ in 0..self.options.max_iterations {
+            for check in 0..self.num_detectors {
+                let begin = self.check_offsets[check] as usize;
+                let end = self.check_offsets[check + 1] as usize;
+                let degree = end - begin;
+                if degree == 0 {
+                    continue;
+                }
+                let mut negative = s.syndrome[check] != 0;
+                let mut min1 = f32::INFINITY;
+                let mut min2 = f32::INFINITY;
+                let mut arg = 0usize;
+                for k in 0..degree {
+                    let slot = begin + k;
+                    let col = self.slot_column[slot] as usize;
+                    let q = s.posterior_f32[col] - s.c2v_f32[slot];
+                    s.q_buf_f32[k] = q;
+                    negative ^= q < 0.0;
+                    let magnitude = q.abs();
+                    if magnitude < min1 {
+                        min2 = min1;
+                        min1 = magnitude;
+                        arg = k;
+                    } else if magnitude < min2 {
+                        min2 = magnitude;
+                    }
+                }
+                let s_min1 = scaling * min1;
+                let s_min2 = scaling * min2;
+                for k in 0..degree {
+                    let slot = begin + k;
+                    let col = self.slot_column[slot] as usize;
+                    let q = s.q_buf_f32[k];
+                    let magnitude = if k == arg { s_min2 } else { s_min1 };
+                    let sign_negative = negative ^ (q < 0.0);
+                    let new_c2v = if sign_negative { -magnitude } else { magnitude };
+                    s.c2v_f32[slot] = new_c2v;
+                    s.posterior_f32[col] = q + new_c2v;
+                }
+            }
+            if self.satisfies_syndrome_f32(s) {
+                for (col, &llr) in s.posterior_f32.iter().enumerate() {
+                    s.posterior[col] = f64::from(llr);
+                    s.solution[col] = u8::from(llr < 0.0);
+                }
+                return true;
+            }
+        }
+        for (col, &llr) in s.posterior_f32.iter().enumerate() {
+            s.posterior[col] = f64::from(llr);
+            s.solution[col] = u8::from(llr < 0.0);
+        }
+        false
+    }
+
+    pub(super) fn satisfies_syndrome_f32(&self, s: &BpOsdScratch) -> bool {
+        (0..self.num_detectors).all(|check| {
+            let begin = self.check_offsets[check] as usize;
+            let end = self.check_offsets[check + 1] as usize;
+            let parity = self.slot_column[begin..end].iter().fold(0u8, |acc, &col| {
+                acc ^ u8::from(s.posterior_f32[col as usize] < 0.0)
+            });
+            parity == s.syndrome[check]
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn belief_propagation_layered_f32_avx2_x8<const PATCHED: bool>(
+        &self,
+        scaling: f32,
+        count: usize,
+        simd: &mut BpOsdSimdScratch,
+        lane_patches: Option<SimdLanePatches<'_>>,
+    ) -> u8 {
+        use std::arch::x86_64::*;
+
+        debug_assert!((1..=8).contains(&count));
+        let num_detectors = self.num_detectors;
+        let num_columns = self.num_columns;
+        let nnz = self.slot_column.len();
+        assert_eq!(simd.posterior.len(), num_columns);
+        assert_eq!(simd.c2v.len(), nnz);
+        assert_eq!(simd.q_buf.len(), self.max_check_degree);
+        assert_eq!(simd.syndrome_mask.len(), num_detectors);
+        assert_eq!(simd.saved_posterior.len(), 8 * num_columns);
+
+        for (slot, &prior) in simd.posterior.iter_mut().zip(&self.prior_f32) {
+            *slot = [prior; 8];
+        }
+        if PATCHED && let Some((offsets, patches)) = lane_patches {
+            for lane in 0..count {
+                for &(col, llr) in &patches[offsets[lane]..offsets[lane + 1]] {
+                    simd.posterior[col as usize][lane] = llr as f32;
+                }
+            }
+        }
+
+        let mut active: u8 = ((1u16 << count) - 1) as u8;
+        let mut converged: u8 = 0;
+
+        let mut unsat = 0u8;
+        if !PATCHED {
+            for check in 0..num_detectors {
+                let begin = self.check_offsets[check] as usize;
+                let end = self.check_offsets[check + 1] as usize;
+                let parity_bit = self.slot_column[begin..end].iter().fold(0u8, |acc, &col| {
+                    acc ^ u8::from(self.prior_f32[col as usize] < 0.0)
+                });
+                let parity_mask = if parity_bit != 0 { 0xFF } else { 0x00 };
+                unsat |= parity_mask ^ simd.syndrome_mask[check];
+                if (active & !unsat) == 0 {
+                    break;
+                }
+            }
+        } else {
+            // SAFETY: AVX2 is required by the enclosing unsafe fn, and every slice
+            // length is asserted above to match the CSR graph bounds.
+            unsafe {
+                let v_zero = _mm256_setzero_ps();
+                for check in 0..num_detectors {
+                    let begin = *self.check_offsets.get_unchecked(check) as usize;
+                    let end = *self.check_offsets.get_unchecked(check + 1) as usize;
+                    let mut parity = 0u8;
+                    for slot in begin..end {
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let post = _mm256_loadu_ps(simd.posterior.get_unchecked(col).as_ptr());
+                        let neg = _mm256_cmp_ps(post, v_zero, _CMP_LT_OQ);
+                        parity ^= _mm256_movemask_ps(neg) as u8;
+                    }
+                    unsat |= parity ^ *simd.syndrome_mask.get_unchecked(check);
+                    if (active & !unsat) == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        let init_conv = active & !unsat;
+        if init_conv != 0 {
+            let mut bits = init_conv;
+            while bits != 0 {
+                let lane = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let dst = &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                if !PATCHED {
+                    dst.copy_from_slice(&self.prior_f32);
+                } else {
+                    for (col, out_val) in dst.iter_mut().enumerate() {
+                        *out_val = simd.posterior[col][lane];
+                    }
+                }
+            }
+            converged |= init_conv;
+            active &= !init_conv;
+        }
+        if active == 0 || self.options.max_iterations == 0 {
+            let mut bits = active;
+            while bits != 0 {
+                let lane = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let dst = &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                if !PATCHED {
+                    dst.copy_from_slice(&self.prior_f32);
+                } else {
+                    for (col, out_val) in dst.iter_mut().enumerate() {
+                        *out_val = simd.posterior[col][lane];
+                    }
+                }
+            }
+            return converged;
+        }
+
+        simd.c2v.fill([0.0; 8]);
+
+        // SAFETY: AVX2 is required by the enclosing unsafe fn, and every slice
+        // length is asserted above to match the CSR graph bounds.
+        unsafe {
+            let v_zero = _mm256_setzero_ps();
+            let v_inf = _mm256_set1_ps(f32::INFINITY);
+            let v_sign_bit = _mm256_set1_ps(-0.0f32);
+            let v_scale = _mm256_set1_ps(scaling);
+            let v_bit_masks = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+
+            for _ in 0..self.options.max_iterations {
+                for check in 0..num_detectors {
+                    let begin = *self.check_offsets.get_unchecked(check) as usize;
+                    let end = *self.check_offsets.get_unchecked(check + 1) as usize;
+                    let degree = end - begin;
+                    if degree == 0 {
+                        continue;
+                    }
+                    let syn_bits =
+                        _mm256_set1_epi32(i32::from(*simd.syndrome_mask.get_unchecked(check)));
+                    let syn_eq =
+                        _mm256_cmpeq_epi32(_mm256_and_si256(syn_bits, v_bit_masks), v_bit_masks);
+                    let mut v_neg = _mm256_and_ps(_mm256_castsi256_ps(syn_eq), v_sign_bit);
+                    let mut v_min1 = v_inf;
+                    let mut v_min2 = v_inf;
+                    let mut v_arg = _mm256_setzero_si256();
+
+                    for k in 0..degree {
+                        let slot = begin + k;
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let post = _mm256_loadu_ps(simd.posterior.get_unchecked(col).as_ptr());
+                        let old_c2v = _mm256_loadu_ps(simd.c2v.get_unchecked(slot).as_ptr());
+                        let q = _mm256_sub_ps(post, old_c2v);
+                        _mm256_storeu_ps(simd.q_buf.get_unchecked_mut(k).as_mut_ptr(), q);
+
+                        let q_lt_zero = _mm256_cmp_ps(q, v_zero, _CMP_LT_OQ);
+                        v_neg = _mm256_xor_ps(v_neg, _mm256_and_ps(q_lt_zero, v_sign_bit));
+                        let mag = _mm256_andnot_ps(v_sign_bit, q);
+                        let lt1 = _mm256_cmp_ps(mag, v_min1, _CMP_LT_OQ);
+                        let lt2 = _mm256_cmp_ps(mag, v_min2, _CMP_LT_OQ);
+                        let min2_else = _mm256_blendv_ps(v_min2, mag, lt2);
+                        v_min2 = _mm256_blendv_ps(min2_else, v_min1, lt1);
+                        v_min1 = _mm256_blendv_ps(v_min1, mag, lt1);
+                        let v_k = _mm256_set1_epi32(k as i32);
+                        v_arg = _mm256_blendv_epi8(v_arg, v_k, _mm256_castps_si256(lt1));
+                    }
+
+                    let s_min1 = _mm256_mul_ps(v_scale, v_min1);
+                    let s_min2 = _mm256_mul_ps(v_scale, v_min2);
+
+                    for k in 0..degree {
+                        let slot = begin + k;
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let q = _mm256_loadu_ps(simd.q_buf.get_unchecked(k).as_ptr());
+                        let q_lt_zero = _mm256_cmp_ps(q, v_zero, _CMP_LT_OQ);
+                        let sign = _mm256_xor_ps(v_neg, _mm256_and_ps(q_lt_zero, v_sign_bit));
+                        let v_k = _mm256_set1_epi32(k as i32);
+                        let is_arg = _mm256_castsi256_ps(_mm256_cmpeq_epi32(v_arg, v_k));
+                        let mag = _mm256_blendv_ps(s_min1, s_min2, is_arg);
+                        let new_c2v = _mm256_or_ps(mag, sign);
+                        let new_post = _mm256_add_ps(q, new_c2v);
+                        _mm256_storeu_ps(simd.c2v.get_unchecked_mut(slot).as_mut_ptr(), new_c2v);
+                        _mm256_storeu_ps(
+                            simd.posterior.get_unchecked_mut(col).as_mut_ptr(),
+                            new_post,
+                        );
+                    }
+                }
+
+                let mut unsat = 0u8;
+                for check in 0..num_detectors {
+                    let begin = *self.check_offsets.get_unchecked(check) as usize;
+                    let end = *self.check_offsets.get_unchecked(check + 1) as usize;
+                    let mut parity = 0u8;
+                    for slot in begin..end {
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let post = _mm256_loadu_ps(simd.posterior.get_unchecked(col).as_ptr());
+                        let neg = _mm256_cmp_ps(post, v_zero, _CMP_LT_OQ);
+                        parity ^= _mm256_movemask_ps(neg) as u8;
+                    }
+                    unsat |= parity ^ *simd.syndrome_mask.get_unchecked(check);
+                    if (active & !unsat) == 0 {
+                        break;
+                    }
+                }
+
+                let newly = active & !unsat;
+                if newly != 0 {
+                    let mut bits = newly;
+                    while bits != 0 {
+                        let lane = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let dst =
+                            &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                        for (col, out_val) in dst.iter_mut().enumerate() {
+                            *out_val = simd.posterior.get_unchecked(col)[lane];
+                        }
+                    }
+                    converged |= newly;
+                    active &= !newly;
+                    if active == 0 {
+                        return converged;
+                    }
+                }
+            }
+
+            let mut bits = active;
+            while bits != 0 {
+                let lane = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let dst = &mut simd.saved_posterior[lane * num_columns..(lane + 1) * num_columns];
+                for (col, out_val) in dst.iter_mut().enumerate() {
+                    *out_val = simd.posterior.get_unchecked(col)[lane];
+                }
+            }
+        }
+        converged
+    }
+
+    /// Flooding belief propagation in `f64`. Returns whether the hard decision,
+    /// left in `s.solution`, satisfies the syndrome; `s.posterior` holds the
+    /// final log-likelihood ratios either way.
+    pub(super) fn belief_propagation_flooding_f64(
+        &self,
+        prior: &[f64],
+        s: &mut BpOsdScratch,
+    ) -> bool {
+        let nnz = self.slot_column.len();
+        if s.v2c.len() != nnz {
+            s.v2c.resize(nnz, 0.0);
+            s.c2v.resize(nnz, 0.0);
+            s.partial.resize(self.max_check_degree, 0.0);
+        }
+        s.posterior.copy_from_slice(prior);
+        for (column, &llr) in prior.iter().enumerate() {
+            s.solution[column] = u8::from(llr < 0.0);
+        }
+        if self.satisfies_syndrome(s) {
+            return true;
+        }
+        for (slot, &column) in self.slot_column.iter().enumerate() {
+            s.v2c[slot] = prior[column as usize];
+        }
+        for _ in 0..self.options.max_iterations {
+            for check in 0..self.num_detectors {
+                let begin = self.check_offsets[check] as usize;
+                let end = self.check_offsets[check + 1] as usize;
+                let flip = s.syndrome[check] != 0;
+                match self.options.bp_method {
+                    BpMethod::MinSum { scaling } => {
+                        let mut negative = flip;
+                        let mut min1 = f64::INFINITY;
+                        let mut min2 = f64::INFINITY;
+                        let mut arg = begin;
+                        for slot in begin..end {
+                            let q = s.v2c[slot];
+                            negative ^= q < 0.0;
+                            let magnitude = q.abs();
+                            if magnitude < min1 {
+                                min2 = min1;
+                                min1 = magnitude;
+                                arg = slot;
+                            } else if magnitude < min2 {
+                                min2 = magnitude;
+                            }
+                        }
+                        for slot in begin..end {
+                            let magnitude = if slot == arg { min2 } else { min1 };
+                            let sign_negative = negative ^ (s.v2c[slot] < 0.0);
+                            s.c2v[slot] = if sign_negative {
+                                -scaling * magnitude
+                            } else {
+                                scaling * magnitude
+                            };
+                        }
+                    }
+                    BpMethod::ProductSum => {
+                        let degree = end - begin;
+                        let mut forward = 1.0;
+                        for at in 0..degree {
+                            s.partial[at] = forward;
+                            forward *= (0.5 * s.v2c[begin + at]).tanh();
+                        }
+                        let mut backward = 1.0;
+                        for at in (0..degree).rev() {
+                            let product = (s.partial[at] * backward).clamp(-TANH_CLAMP, TANH_CLAMP);
+                            let message = 2.0 * product.atanh();
+                            s.c2v[begin + at] = if flip { -message } else { message };
+                            backward *= (0.5 * s.v2c[begin + at]).tanh();
+                        }
+                    }
+                }
+            }
+            for (column, &llr) in prior.iter().enumerate().take(self.num_columns) {
+                let begin = self.column_offsets[column] as usize;
+                let end = self.column_offsets[column + 1] as usize;
+                let mut total = llr;
+                for &slot in &self.column_slots[begin..end] {
+                    total += s.c2v[slot as usize];
+                }
+                s.posterior[column] = total;
+                s.solution[column] = u8::from(total < 0.0);
+                for &slot in &self.column_slots[begin..end] {
+                    s.v2c[slot as usize] = total - s.c2v[slot as usize];
+                }
+            }
+            if self.satisfies_syndrome(s) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn satisfies_syndrome(&self, s: &BpOsdScratch) -> bool {
+        (0..self.num_detectors).all(|check| {
+            let begin = self.check_offsets[check] as usize;
+            let end = self.check_offsets[check + 1] as usize;
+            let parity = self.slot_column[begin..end]
+                .iter()
+                .fold(0u8, |acc, &column| acc ^ s.solution[column as usize]);
+            parity == s.syndrome[check]
+        })
+    }
+}

@@ -97,11 +97,6 @@ pub use backend::real_statevector::{RealStatevectorBackend, circuit_is_real, gat
 pub use backend::sparse::SparseBackend;
 pub use backend::stabilizer::StabilizerBackend;
 pub use backend::statevector::StatevectorBackend;
-#[cfg(feature = "bench-internal")]
-pub use backend::statevector::sweeps::{
-    SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
-    sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
-};
 pub use backend::tensornetwork::TensorNetworkBackend;
 pub use backend::tn_bp::TensorNetworkBpBackend;
 pub use circuit::builder::CircuitBuilder;
@@ -115,8 +110,6 @@ pub use circuit::{
 pub use distributed::MpiComm;
 #[cfg(feature = "distributed")]
 pub use distributed::{DistributedContext, RankComm, SerialComm};
-#[cfg(feature = "bench-internal")]
-pub use env_knobs::{bench_variant, bench_variant_b};
 pub use error::{PrismError, ResourceKind, ResourceLimit, Result};
 pub use gates::{Gate, GeneratorKind, McuData, UnitaryData};
 pub use limits::{LimitKnob, LimitSource, Limits, default_limits, set_default_limits};
@@ -133,8 +126,6 @@ pub use qec::{
     parse_stim_circuit, run_qec_program, run_qec_program_reference, run_qec_program_spd_rerouted,
     run_qec_program_with_strategy,
 };
-#[cfg(feature = "bench-internal")]
-pub use qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
 pub use sim::calibration::{DeviceCalibration, GateCalibration, GateTimes, QubitCalibration};
 pub use sim::compiled::{
     CompiledDetectorSampler, CompiledSampler, CorrelatorAccumulator, DetectorSampleBatch,
@@ -160,18 +151,11 @@ pub use sim::spectral_dm::{
     SpectralDmGradient, SpectralDmOptions, SpectralDmReport, SpectralDmState,
     run_spectral_dm_gradient,
 };
-#[cfg(feature = "bench-internal")]
-pub use sim::stabilizer_rank::{
-    CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
-};
 pub use sim::stabilizer_rank::{
     StabRankResult, run_stabilizer_rank, run_stabilizer_rank_approx, stabilizer_inner_product,
     stabilizer_overlap_sq,
 };
 pub use sim::surrogate::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
-#[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub use sim::trajectory::{apply_noise_sites, run_noisy_shot};
 pub use sim::unified_pauli::{
     MitmOptions, MitmResult, MitmScheduleMode, PauliAxis, PauliTerm, SpdObservableResult,
     SpdResult, SpdTruncation, SppObservableResult, SppResult, inverse_light_cone,
@@ -192,6 +176,29 @@ pub use threading::ThreadPool;
 
 #[cfg(feature = "gpu")]
 pub use sim::compiled::{DevicePackedShots, run_shots_compiled_with_gpu};
+
+// Internal benchmark and diagnostic hooks exposed only under `bench-internal`.
+// Kept out of rustdoc and excluded from public API stability guarantees.
+#[cfg(feature = "bench-internal")]
+#[doc(hidden)]
+pub use backend::statevector::sweeps::{
+    SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
+    sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
+};
+#[cfg(feature = "bench-internal")]
+#[doc(hidden)]
+pub use env_knobs::{bench_variant, bench_variant_b};
+#[cfg(feature = "bench-internal")]
+#[doc(hidden)]
+pub use qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
+#[cfg(feature = "bench-internal")]
+#[doc(hidden)]
+pub use sim::stabilizer_rank::{
+    CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
+};
+#[cfg(feature = "bench-internal")]
+#[doc(hidden)]
+pub use sim::trajectory::{apply_noise_sites, run_noisy_shot};
 
 // Runs the Rust code blocks of the README, the user guides and the tutorials under
 // `cargo test --doc`. Their Python blocks are executed by the bindings' test suite instead. mdbook-admonish blocks

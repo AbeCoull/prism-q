@@ -879,12 +879,8 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
     };
 
     let mut qr = linalg::RealThinQr::default();
-    let rhs: Vec<f64> = (0..cols * 20)
-        .map(|_| rng.random::<f64>() - 0.5)
-        .collect();
-    let lhs: Vec<f64> = (0..20 * cols)
-        .map(|_| rng.random::<f64>() - 0.5)
-        .collect();
+    let rhs: Vec<f64> = (0..cols * 20).map(|_| rng.random::<f64>() - 0.5).collect();
+    let lhs: Vec<f64> = (0..20 * cols).map(|_| rng.random::<f64>() - 0.5).collect();
 
     for min_scale in [0.9, 1e-4, 1e-9, 1e-12] {
         let a_right = make_graded(&mut rng, min_scale);
@@ -913,7 +909,14 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
         let mut r_rhs = vec![0.0f64; cols * 20];
         linalg::absorb_upper_right_f64(&mut r_rhs, &qr.r[..cols * cols], &rhs, cols, 20);
         let mut qr_rhs = vec![0.0f64; rows * 20];
-        crate::backend::gemm::gemm_nn_f64(&mut qr_rhs, &qr.q[..rows * cols], &r_rhs, rows, cols, 20);
+        crate::backend::gemm::gemm_nn_f64(
+            &mut qr_rhs,
+            &qr.q[..rows * cols],
+            &r_rhs,
+            rows,
+            cols,
+            20,
+        );
         let mut a_rhs = vec![0.0f64; rows * 20];
         crate::backend::gemm::gemm_nn_f64(&mut a_rhs, &a_right, &rhs, rows, cols, 20);
         let diff_r: f64 = qr_rhs
@@ -959,7 +962,14 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
         let mut lhs_l = vec![0.0f64; 20 * cols];
         linalg::absorb_lower_left_f64(&mut lhs_l, &lhs, &qr.r[..cols * cols], 20, cols);
         let mut lhs_lq = vec![0.0f64; 20 * rows];
-        crate::backend::gemm::gemm_nn_f64(&mut lhs_lq, &lhs_l, &qr.q[..cols * rows], 20, cols, rows);
+        crate::backend::gemm::gemm_nn_f64(
+            &mut lhs_lq,
+            &lhs_l,
+            &qr.q[..cols * rows],
+            20,
+            cols,
+            rows,
+        );
         let mut lhs_a = vec![0.0f64; 20 * rows];
         crate::backend::gemm::gemm_nn_f64(&mut lhs_a, &lhs, &a_left, 20, cols, rows);
         let diff_l: f64 = lhs_lq
@@ -973,6 +983,35 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
             diff_l / ref_l < 1e-13,
             "left product err {:.3e} at min_scale={min_scale}",
             diff_l / ref_l
+        );
+    }
+
+    // Adversarial equal-diagonal, strongly off-diagonal matrix (unit-diagonal upper
+    // triangular with large off-diagonals, Kahan-style): diag(L1) is nearly flat,
+    // so a diagonal-only 1-pass shortcut would lose orthogonality; the scaled Gram
+    // Frobenius guard forces Pass 2 / sCholQR3 and preserves O(u) orthogonality.
+    let mut kahan_like = vec![0.0f64; rows * cols];
+    for c in 0..cols {
+        kahan_like[c * cols + c] = 1.0;
+        for r in 0..c {
+            kahan_like[r * cols + c] = -0.35;
+        }
+    }
+    if qr.try_cholesky_qr_right(&kahan_like, rows, cols) {
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = 0.0f64;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1] * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { 1.0 } else { 0.0 };
+                max_orth = max_orth.max((sum - target).abs());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "kahan-like matrix orth err {max_orth:.3e} (1-pass guard failed)"
         );
     }
 

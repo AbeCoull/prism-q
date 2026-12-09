@@ -74,6 +74,34 @@ fn gram_trace_and_frob_f64(g_col_major: &[f64], n: usize) -> Option<(f64, f64)> 
     (trace.is_finite() && frob_sq.is_finite()).then_some((trace, frob_sq.sqrt()))
 }
 
+/// Frobenius distance `||G / (tr(G)/n) - I||_F` for a symmetric lower-triangular
+/// column-major Gram matrix `g`, certifying `kappa_2(A) <= sqrt((1+d)/(1-d))`
+/// (Yamamoto et al., ETNA 2015) before admitting the 1-pass CholeskyQR shortcut.
+#[cfg(feature = "parallel")]
+fn gram_scaled_dist_to_identity_frob_f64(g_col_major: &[f64], n: usize, trace: f64) -> Option<f64> {
+    if n == 0 || !trace.is_finite() || trace <= 0.0 {
+        return None;
+    }
+    let inv_scale = n as f64 / trace;
+    let mut dist_sq = 0.0f64;
+    for j in 0..n {
+        let d = g_col_major[j * n + j] * inv_scale;
+        if !d.is_finite() {
+            return None;
+        }
+        let diff = d - 1.0;
+        dist_sq += diff * diff;
+        for i in (j + 1)..n {
+            let v = g_col_major[j * n + i] * inv_scale;
+            if !v.is_finite() {
+                return None;
+            }
+            dist_sq += 2.0 * v * v;
+        }
+    }
+    dist_sq.is_finite().then_some(dist_sq.sqrt())
+}
+
 /// Frobenius distance `||G - I||_F` for a symmetric lower-triangular column-major Gram matrix `g`.
 #[cfg(feature = "parallel")]
 fn gram_dist_to_identity_frob_f64(g_col_major: &[f64], n: usize) -> Option<f64> {
@@ -223,13 +251,7 @@ impl RealThinQr {
 
     /// Unified adaptive real CholeskyQR1/2 -> sCholQR3 kernel.
     #[cfg(feature = "parallel")]
-    fn try_cholesky_qr_core(
-        &mut self,
-        a_row: &[f64],
-        k: usize,
-        m: usize,
-        row_major: bool,
-    ) -> bool {
+    fn try_cholesky_qr_core(&mut self, a_row: &[f64], k: usize, m: usize, row_major: bool) -> bool {
         use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
         use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
         use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
@@ -312,7 +334,10 @@ impl RealThinQr {
                 view_mut(q, k, m, row_major),
                 par,
             );
-            if ratio >= CHOL_QR_SINGLE_PASS_RATIO {
+            if ratio >= CHOL_QR_SINGLE_PASS_RATIO
+                && gram_scaled_dist_to_identity_frob_f64(g_save, k, g1_trace)
+                    .is_some_and(|d| d <= ORTHO_GUARD_TOL)
+            {
                 r_out.copy_from_slice(l1);
                 self.rank = k;
                 return true;

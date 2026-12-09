@@ -11,6 +11,7 @@ pub mod compiled;
 pub mod cubic_phase;
 pub(crate) mod fastnorm;
 pub mod homological;
+pub(crate) mod hyper_tableau;
 pub mod noise;
 pub mod orbit;
 pub(crate) mod pauli_folding;

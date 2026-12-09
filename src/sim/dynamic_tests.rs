@@ -311,3 +311,81 @@ fn a_reused_stabilizer_matches_a_fresh_one_per_shot() {
         ));
     }
 }
+
+#[test]
+fn hyper_tableau_dynamic_program_parity_and_step_limit() {
+    use crate::circuit::dynamic::{ClassicalExpr, ClassicalValue, DynamicProgramBuilder};
+
+    let build_program = |n: usize| {
+        let mut b = DynamicProgramBuilder::new(n, 2);
+        b.add_gate(Gate::H, &[0]);
+        for q in 1..n {
+            b.add_gate(Gate::Cx, &[q - 1, q]);
+        }
+        b.add_measure(0, 0);
+        b.begin_if(ClassicalExpr::Bit(0));
+        for q in 0..n {
+            b.add_gate(Gate::S, &[q]);
+        }
+        b.end().unwrap();
+        b.begin_else().unwrap();
+        for q in 0..n {
+            b.add_gate(Gate::H, &[q]);
+        }
+        b.end().unwrap();
+        b.add_measure(n - 1, 1);
+        b.build().unwrap().with_private_bits(1)
+    };
+
+    let limits = ResolvedLimits::resolve(None);
+    for (n, shots) in [(2, 65), (64, 130), (128, 64), (256, 70), (260, 20)] {
+        let program = build_program(n);
+        let got = simulate_program(&program)
+            .backend(BackendKind::Auto)
+            .seed(0xDEAD_BEEF)
+            .shots(shots)
+            .unwrap();
+        assert_eq!(got.num_classical_bits(), 1);
+        assert_eq!(got.metadata.backend, crate::ResolvedBackend::Stabilizer);
+
+        let prepared = Prepared::new(
+            &program,
+            &BackendKind::Stabilizer,
+            0xDEAD_BEEF,
+            DEFAULT_MAX_STEPS,
+            &limits,
+            None,
+        )
+        .unwrap();
+        let mut vars = Vec::new();
+        for i in 0..shots {
+            let shot_seed = mix_seed(0xDEAD_BEEF, i);
+            let mut backend = StabilizerBackend::new(shot_seed);
+            let (mut bits, _) = prepared
+                .run_shot(&mut backend, &mut vars, shot_seed)
+                .unwrap();
+            bits.truncate(program.num_classical_bits());
+            assert_eq!(got.shots[i], bits, "mismatch at n={n} shot={i}");
+        }
+    }
+
+    // Step limit enforcement on a diverging loop.
+    let mut lb = DynamicProgramBuilder::new(1, 1);
+    lb.begin_while("spin", ClassicalExpr::Const(ClassicalValue::Bool(true)));
+    lb.add_gate(Gate::H, &[0]).add_measure(0, 0);
+    lb.end().unwrap();
+    let spin_prog = lb.build().unwrap();
+    let err = simulate_program(&spin_prog)
+        .backend(BackendKind::Stabilizer)
+        .seed(42)
+        .max_steps(5)
+        .shots(32)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        PrismError::StepLimit {
+            ref region,
+            max_steps: 5
+        } if region == "loop `spin`"
+    ));
+}

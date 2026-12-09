@@ -8,7 +8,7 @@ use num_complex::Complex64;
 
 use crate::circuit::Instruction;
 use crate::error::Result;
-use crate::gates::{Gate, is_antidiagonal_2x2, is_diagonal_2x2};
+use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
 use crate::gpu::GpuState;
 use crate::gpu::kernels::dense::{self as k, Route2q, route_2q};
 use crate::gpu::kernels::{check_pair, check_qubit};
@@ -397,8 +397,29 @@ pub(crate) fn lower<'a>(ops: &mut Vec<TileOp<'a>>, gate: &'a Gate, targets: &'a 
                 ops.push(controlled_phase(targets[0], target, p));
             }
         }
+        Gate::DiagonalBatch(data) => {
+            for entry in &data.entries {
+                match *entry {
+                    DiagEntry::Phase1q { qubit, d0, d1 } => {
+                        ops.push(TileOp::Diag1 {
+                            q: qubit,
+                            d: [d0, d1],
+                        });
+                    }
+                    DiagEntry::Phase2q { q0, q1, phase } => {
+                        ops.push(controlled_phase(q0, q1, phase));
+                    }
+                    DiagEntry::Parity2q { q0, q1, same, diff } => {
+                        ops.push(TileOp::Diag2 {
+                            a: q0,
+                            b: q1,
+                            d: [same, diff, diff, same],
+                        });
+                    }
+                }
+            }
+        }
         Gate::Mcu(_)
-        | Gate::DiagonalBatch(_)
         | Gate::QftBlock { .. }
         | Gate::PauliRot(_)
         | Gate::MultiPauliRot(_)

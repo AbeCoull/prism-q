@@ -22,6 +22,26 @@ enum Prepared {
     Swap(usize, usize),
 }
 
+impl Prepared {
+    #[inline(always)]
+    fn is_noop_for(&self, base: usize) -> bool {
+        match *self {
+            Prepared::Cx { outer, .. } => outer != 0 && base & outer == 0,
+            Prepared::Diagonal {
+                a: 0,
+                b: 0,
+                outer_a,
+                outer_b,
+                phases,
+            } => {
+                let fixed = usize::from(base & outer_a != 0) * 2 + usize::from(base & outer_b != 0);
+                phases[fixed] == Complex64::new(1.0, 0.0)
+            }
+            _ => false,
+        }
+    }
+}
+
 #[inline(always)]
 fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], ops: &[Prepared]) {
     let virtual_base = rest
@@ -63,16 +83,46 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                 outer,
                 target,
             } => {
-                for i in 0..tile.len() {
-                    if i & target == 0 && (i & control != 0 || base & outer != 0) {
-                        tile.swap(i, i | target);
+                let control = *control;
+                let outer = *outer;
+                let target = *target;
+                if outer != 0 {
+                    if base & outer == 0 {
+                        continue;
+                    }
+                    for pair in tile.chunks_exact_mut(target << 1) {
+                        let (lo, hi) = pair.split_at_mut(target);
+                        lo.swap_with_slice(hi);
+                    }
+                } else if control > target {
+                    for blk in tile.chunks_exact_mut(control << 1) {
+                        for pair in blk[control..].chunks_exact_mut(target << 1) {
+                            let (lo, hi) = pair.split_at_mut(target);
+                            lo.swap_with_slice(hi);
+                        }
+                    }
+                } else {
+                    for pair in tile.chunks_exact_mut(target << 1) {
+                        let (t0, t1) = pair.split_at_mut(target);
+                        for (c0, c1) in t0
+                            .chunks_exact_mut(control << 1)
+                            .zip(t1.chunks_exact_mut(control << 1))
+                        {
+                            c0[control..].swap_with_slice(&mut c1[control..]);
+                        }
                     }
                 }
             }
-            Prepared::Swap(a, b) => {
-                for i in 0..tile.len() {
-                    if i & a == 0 && i & b != 0 {
-                        tile.swap(i, i ^ a ^ b);
+            Prepared::Swap(lo, hi) => {
+                let lo = *lo;
+                let hi = *hi;
+                for pair in tile.chunks_exact_mut(hi << 1) {
+                    let (h0, h1) = pair.split_at_mut(hi);
+                    for (c0, c1) in h0
+                        .chunks_exact_mut(lo << 1)
+                        .zip(h1.chunks_exact_mut(lo << 1))
+                    {
+                        c0[lo..].swap_with_slice(&mut c1[..lo]);
                     }
                 }
             }
@@ -84,6 +134,15 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                 phases,
             } => {
                 let fixed = usize::from(base & outer_a != 0) * 2 + usize::from(base & outer_b != 0);
+                if *a == 0 && *b == 0 {
+                    let phase = phases[fixed];
+                    if phase != Complex64::new(1.0, 0.0) {
+                        for value in tile.iter_mut() {
+                            *value *= phase;
+                        }
+                    }
+                    continue;
+                }
                 for (i, value) in tile.iter_mut().enumerate() {
                     let index = fixed | (usize::from(i & a != 0) * 2) | usize::from(i & b != 0);
                     *value *= phases[index];
@@ -106,6 +165,9 @@ unsafe fn apply_mixed_subcube(
         .iter()
         .enumerate()
         .fold(0, |base, (j, &q)| base | ((outer >> j & 1) << q));
+    if ops.iter().all(|op| op.is_noop_for(base)) {
+        return;
+    }
     let offset = |c: usize| {
         plan.high
             .iter()
@@ -299,7 +361,11 @@ impl StatevectorBackend {
                     outer: if bit(*a).is_none() { 1 << a } else { 0 },
                     target: 1 << plan.map[*b],
                 },
-                Action::Swap(a, b) => Prepared::Swap(1 << plan.map[*a], 1 << plan.map[*b]),
+                Action::Swap(a, b) => {
+                    let ma = 1 << plan.map[*a];
+                    let mb = 1 << plan.map[*b];
+                    Prepared::Swap(ma.min(mb), ma.max(mb))
+                }
                 Action::Opaque(_) => unreachable!(),
             });
             cursor += 1;
@@ -338,6 +404,105 @@ impl StatevectorBackend {
             unsafe {
                 apply_mixed_subcube(self.state.as_mut_ptr(), &plan, &rest, outer, &prepared);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::circuit::Instruction;
+    use crate::gates::Gate;
+    use smallvec::smallvec;
+
+    fn random_prepared_state(n: usize) -> StatevectorBackend {
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(n, 0).unwrap();
+        for q in 0..n {
+            sv.apply(&Instruction::Gate {
+                gate: Gate::Ry(0.21 * (q + 1) as f64),
+                targets: smallvec![q],
+            })
+            .unwrap();
+            sv.apply(&Instruction::Gate {
+                gate: Gate::Rz(0.17 * (q + 1) as f64),
+                targets: smallvec![q],
+            })
+            .unwrap();
+        }
+        sv
+    }
+
+    #[test]
+    fn mixed_cx_swap_and_outer_diagonal_match_gate_by_gate() {
+        let n = 12;
+        let cz_phases = [
+            Complex64::new(1.0, 0.0),
+            Complex64::new(1.0, 0.0),
+            Complex64::new(1.0, 0.0),
+            Complex64::new(-1.0, 0.0),
+        ];
+
+        // Case 1: flat low-qubit tile (`plan.high.is_empty()`), mixing outer Cx,
+        // inner Cx (`control > target` and `control < target`), Swap, and outer Diagonal.
+        let actions_flat = vec![
+            Action::Cx(n - 1, 1),
+            Action::Cx(3, 0),
+            Action::Cx(0, 2),
+            Action::Swap(1, 3),
+            Action::Swap(2, 0),
+            Action::Diagonal(n - 2, n - 1, cz_phases),
+            Action::One(1, Gate::H.matrix_2x2()),
+        ];
+        // Case 2: high-qubit subcube (`!plan.high.is_empty()`), with pure outer Cx
+        // exercising the `is_noop_for` skip path and another stage with Swap + Cx.
+        let actions_noop_subcube = vec![Action::Cx(n - 2, n - 1)];
+        let actions_high_mixed = vec![
+            Action::Cx(n - 1, 0),
+            Action::Cx(n - 2, n - 1),
+            Action::Cx(n - 1, n - 2),
+            Action::Swap(n - 1, n - 2),
+            Action::Swap(0, n - 1),
+            Action::Diagonal(n - 3, n - 4, cz_phases),
+        ];
+
+        for actions in [actions_flat, actions_noop_subcube, actions_high_mixed] {
+            let mut got = random_prepared_state(n);
+            let indices: Vec<usize> = (0..actions.len()).collect();
+            got.apply_mixed_stage(&actions, &indices);
+
+            let mut want = random_prepared_state(n);
+            for action in &actions {
+                match *action {
+                    Action::Cx(a, b) => want
+                        .apply(&Instruction::Gate {
+                            gate: Gate::Cx,
+                            targets: smallvec![a, b],
+                        })
+                        .unwrap(),
+                    Action::Swap(a, b) => want
+                        .apply(&Instruction::Gate {
+                            gate: Gate::Swap,
+                            targets: smallvec![a, b],
+                        })
+                        .unwrap(),
+                    Action::Diagonal(a, b, _) => want
+                        .apply(&Instruction::Gate {
+                            gate: Gate::Cz,
+                            targets: smallvec![a, b],
+                        })
+                        .unwrap(),
+                    Action::One(q, _) => want
+                        .apply(&Instruction::Gate {
+                            gate: Gate::H,
+                            targets: smallvec![q],
+                        })
+                        .unwrap(),
+                    _ => unreachable!(),
+                }
+            }
+            crate::test_support::assert_amps_close(got.state_vector(), want.state_vector(), 1e-12);
         }
     }
 }

@@ -431,18 +431,35 @@ pub(super) fn run_counts_for_route(
             expected_device,
             meas_map,
         } => {
-            if let crate::backend::BackendRef::RealStatevector(rsv) = backend.backend_ref()
-                && !rsv.is_gpu_resident()
-            {
+            if let crate::backend::BackendRef::RealStatevector(rsv) = backend.backend_ref() {
                 metadata = native_metadata(&*backend, expected_device);
-                sample_counts_from_real_state(
-                    rsv.real_state_vector(),
-                    &meas_map,
-                    bits,
-                    num_shots,
-                    seed,
-                    limits,
-                )
+                if rsv.is_gpu_resident() {
+                    let walked = if meas_map.is_empty() || rsv.walks_on_device(num_shots) {
+                        sample_counts_from_walk(&meas_map, bits, num_shots, seed, |sorted| {
+                            rsv.sample_sorted_on_device(sorted)
+                        })?
+                    } else {
+                        None
+                    };
+                    match walked {
+                        Some(counts) => counts,
+                        None => {
+                            let probs = backend.probabilities()?;
+                            sample_counts_from_probs(
+                                &probs, &meas_map, bits, num_shots, seed, limits,
+                            )
+                        }
+                    }
+                } else {
+                    sample_counts_from_real_state(
+                        rsv.real_state_vector(),
+                        &meas_map,
+                        bits,
+                        num_shots,
+                        seed,
+                        limits,
+                    )
+                }
             } else {
                 let samples = backend.sample_basis_states(num_shots, seed)?;
                 metadata = native_metadata(&*backend, expected_device);

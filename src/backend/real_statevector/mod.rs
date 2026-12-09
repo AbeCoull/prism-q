@@ -572,23 +572,33 @@ impl RealStatevectorBackend {
         let len = self.amps.len();
         let mut complex = Vec::new();
         reserve_dense_output(&mut complex, len, self.name(), "promote_to_complex")?;
-        complex.resize(len, Complex64::new(0.0, 0.0));
+        let dst = &mut complex.spare_capacity_mut()[..len];
 
         #[cfg(feature = "parallel")]
         if self.num_qubits >= kernel_parallel_qubits() {
             use rayon::prelude::*;
-            complex
-                .par_iter_mut()
-                .zip(self.amps.par_iter())
-                .for_each(|(dst, &re)| *dst = Complex64::new(re, 0.0));
+            dst.par_chunks_mut(4096)
+                .zip(self.amps.par_chunks(4096))
+                .for_each(|(out_chunk, amp_chunk)| {
+                    for (slot, &re) in out_chunk.iter_mut().zip(amp_chunk.iter()) {
+                        slot.write(Complex64::new(re, 0.0));
+                    }
+                });
         } else {
-            for (dst, &re) in complex.iter_mut().zip(self.amps.iter()) {
-                *dst = Complex64::new(re, 0.0);
+            for (slot, &re) in dst.iter_mut().zip(self.amps.iter()) {
+                slot.write(Complex64::new(re, 0.0));
             }
         }
         #[cfg(not(feature = "parallel"))]
-        for (dst, &re) in complex.iter_mut().zip(self.amps.iter()) {
-            *dst = Complex64::new(re, 0.0);
+        for (slot, &re) in dst.iter_mut().zip(self.amps.iter()) {
+            slot.write(Complex64::new(re, 0.0));
+        }
+
+        // SAFETY: `len == self.amps.len()`, every slot in `0..len` was initialized via
+        // `MaybeUninit::write`, and `reserve_dense_output` allocated at least `len` capacity;
+        // avoiding `resize` removes a serial zeroing and page fault pass before parallel writes.
+        unsafe {
+            complex.set_len(len);
         }
 
         let mut sv = StatevectorBackend::with_limits(0, &self.limits);
@@ -597,6 +607,16 @@ impl RealStatevectorBackend {
         sv.classical_bits = self.classical_bits.clone();
         sv.rng = self.rng.clone();
         Ok(sv)
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    pub(crate) fn walks_on_device(&self, _num_shots: usize) -> bool {
+        false
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    pub(crate) fn sample_sorted_on_device(&self, _sorted: &[f64]) -> Result<Option<Vec<u32>>> {
+        Ok(None)
     }
 
     fn reject_complex(&self, gate_name: &str) -> PrismError {
@@ -963,29 +983,102 @@ impl RealStatevectorBackend {
         }
     }
 
-    fn measure_qubit(&mut self, qubit: usize) -> bool {
+    fn prob_one_cpu(&self, qubit: usize) -> f64 {
         assert!(
             qubit < self.num_qubits,
-            "real_statevector measure target {qubit} out of bounds for {} qubits",
+            "real_statevector qubit {qubit} out of bounds for {} qubits",
             self.num_qubits
         );
-        let bit = 1usize << qubit;
-        let mut p1 = 0.0f64;
-        for (i, &a) in self.amps.iter().enumerate() {
-            if (i & bit) != 0 {
-                p1 += a * a;
-            }
+        let step = 1usize << qubit;
+        let block = step << 1;
+
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= kernel_parallel_qubits() {
+            use crate::backend::{MIN_PAR_ELEMS, chunk_min_len};
+            use rayon::prelude::*;
+            return if step < MIN_PAR_ELEMS {
+                self.amps
+                    .par_chunks_exact(block)
+                    .with_min_len(chunk_min_len(block))
+                    .map(|blk| blk[step..].iter().map(|&a| a * a).sum::<f64>())
+                    .sum()
+            } else {
+                self.amps
+                    .par_chunks_exact(MIN_PAR_ELEMS)
+                    .enumerate()
+                    .filter(|&(ci, _)| ((ci * MIN_PAR_ELEMS) & step) != 0)
+                    .map(|(_, chunk)| chunk.iter().map(|&a| a * a).sum::<f64>())
+                    .sum()
+            };
         }
+
+        self.amps
+            .chunks_exact(block)
+            .map(|blk| blk[step..].iter().map(|&a| a * a).sum::<f64>())
+            .sum()
+    }
+
+    fn measure_qubit(&mut self, qubit: usize) -> bool {
+        let p1 = self.prob_one_cpu(qubit);
         let outcome = self.rng.random::<f64>() < p1.clamp(0.0, 1.0);
         let norm = if outcome { p1 } else { 1.0 - p1 }
             .clamp(NORM_CLAMP_MIN, 1.0)
             .sqrt();
         let inv = 1.0 / norm;
-        for (i, a) in self.amps.iter_mut().enumerate() {
-            if ((i & bit) != 0) == outcome {
-                *a *= inv;
+        let step = 1usize << qubit;
+        let block = step << 1;
+
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= kernel_parallel_qubits() {
+            use crate::backend::{MIN_PAR_ELEMS, chunk_min_len};
+            use rayon::prelude::*;
+            if step < MIN_PAR_ELEMS {
+                self.amps
+                    .par_chunks_exact_mut(block)
+                    .with_min_len(chunk_min_len(block))
+                    .for_each(|blk| {
+                        let (lo, hi) = blk.split_at_mut(step);
+                        if outcome {
+                            lo.fill(0.0);
+                            for a in hi {
+                                *a *= inv;
+                            }
+                        } else {
+                            for a in lo {
+                                *a *= inv;
+                            }
+                            hi.fill(0.0);
+                        }
+                    });
             } else {
-                *a = 0.0;
+                self.amps
+                    .par_chunks_exact_mut(MIN_PAR_ELEMS)
+                    .enumerate()
+                    .for_each(|(ci, chunk)| {
+                        if (((ci * MIN_PAR_ELEMS) & step) != 0) == outcome {
+                            for a in chunk {
+                                *a *= inv;
+                            }
+                        } else {
+                            chunk.fill(0.0);
+                        }
+                    });
+            }
+            return outcome;
+        }
+
+        for blk in self.amps.chunks_exact_mut(block) {
+            let (lo, hi) = blk.split_at_mut(step);
+            if outcome {
+                lo.fill(0.0);
+                for a in hi {
+                    *a *= inv;
+                }
+            } else {
+                for a in lo {
+                    *a *= inv;
+                }
+                hi.fill(0.0);
             }
         }
         outcome
@@ -1324,8 +1417,7 @@ impl Backend for RealStatevectorBackend {
         if self.gpu_state.is_some() {
             return self.qubit_probability_gpu(qubit);
         }
-        let rho = self.reduced_density_matrix_1q(qubit)?;
-        Ok(rho[1][1].re.clamp(0.0, 1.0))
+        Ok(self.prob_one_cpu(qubit).clamp(0.0, 1.0))
     }
 
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {

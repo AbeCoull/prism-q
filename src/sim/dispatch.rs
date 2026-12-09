@@ -7,7 +7,7 @@ use crate::backend::camps::CampsBackend;
 use crate::backend::density_matrix::DensityMatrixBackend;
 use crate::backend::mps::MpsBackend;
 use crate::backend::product::ProductStateBackend;
-use crate::backend::sparse::{MAX_SPARSE_INDEX_QUBITS, SparseBackend};
+use crate::backend::sparse::SparseBackend;
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::backend::tensornetwork::TensorNetworkBackend;
@@ -270,33 +270,49 @@ pub(crate) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
 
 /// Backend selection for a simulation run.
 ///
-/// `Auto` resolves per call from circuit shape. Two routes run before the
-/// family tree: circuits that decompose into independent blocks run per block
-/// (Clifford-only circuits at 16 qubits and above with a block of 2 or more use
-/// FactoredStabilizer), and shot paths sample Clifford+T circuits through the
-/// StabilizerRank expansion: terminal shots when the Clifford register fits 20 qubits and
-/// is priced below the dense run or the dense run passes the statevector cap, and shots
-/// with a mid-circuit measurement, a guard or a reset on the same register once their
-/// measurements move to the end, the dense side priced per outcome history. Past the
-/// statevector cap, such a circuit whose measurements stay in place takes the weighted
-/// branches up to 6 T gates. A probability
-/// query never takes that expansion under `Auto`, since it is slower than the
-/// statevector at every width both can hold. The pruned expansion is reachable
-/// only through [`run_stabilizer_rank_approx`], never from `Auto`. Expectation and
-/// marginal queries on unitary Clifford+T circuits read the register exactly as one
-/// factor per set of qubits the T rotations link, when that costs less than the dense
-/// run or the circuit passes the statevector cap. Marginal queries it declines at 12
-/// qubits and above answer via Sparse Pauli Dynamics, which hands a circuit that fits
-/// the statevector back to the tree once its Pauli sum costs more than the dense run
-/// would. The remaining tree:
+/// `Auto` resolves per call from circuit shape and terminal. Structural
+/// pre-passes run before the main family waterfall: independent blocks run per
+/// block (Clifford-only circuits from 16 qubits with a block of 2 or more use
+/// `FactoredStabilizer`), unitary Clifford+T circuits use the Clifford register
+/// or `StabilizerRank` (with bounded ZX phase teleportation when it simplifies
+/// the circuit), hypergraph cubic-phase (`CCZ`) circuits route to `CubicPhase`
+/// for expectations and marginals, permutation-symmetric circuits route to
+/// `OrbitQuotient` for shots, Z/ZZ expectations, and marginals, and damped
+/// noisy expectations from 10 qubits route to `PauliPath` when channel damping
+/// outpaces non-Clifford rotations and the L1 truncation bound holds. Marginal
+/// queries on Clifford+T circuits from 12 qubits that the register declines try
+/// Sparse Pauli Dynamics with a work budget below the statevector cap.
 ///
-/// 1. No entangling gates        → ProductState (O(n))
-/// 2. All Clifford gates         → Stabilizer (O(n²))
+/// The pruned stabilizer-rank expansion is reachable only through
+/// [`run_stabilizer_rank_approx`], never from `Auto`.
+///
+/// Remaining circuits pass through one shared waterfall:
+///
+/// 1. No entangling gates -> `ProductState` (`O(n)`)
+/// 2. All Clifford gates -> `Stabilizer` (`O(n^2)`), or exact
+///    `DeterministicPauli` for unitary expectations
 /// 3. Above the statevector memory cap:
-///    a. Sparse-friendly         → Sparse (O(k) where k = non-zero amplitudes)
-///    b. Otherwise               → MPS (bounded bond dimension)
-/// 4. Partial independence       → Factored (per-group dense sub-states)
-/// 5. Otherwise                  → Statevector (exact, general-purpose)
+///    - `Sparse` when `n <= 128` and sparse-friendly, structurally bounded within
+///      the scaled support cap, or fitting the small-support probe
+///    - GPU `RealStatevector` under `AutoGpu` when structurally real and VRAM fits
+///    - Local scalar `TensorNetwork` for expectations and marginals when cheaper
+///      than MPS
+///    - `Sparse` when the scaled support probe fits
+///    - CPU `RealStatevector` at `cap + 1` for structurally real circuits without
+///      a low-bond exact 1D MPS bound
+///    - Otherwise -> `Mps` (bounded bond dimension)
+/// 4. At or below the statevector memory cap:
+///    - `Sparse` for `16..=128` qubits with exact small support or fitting the
+///      small-support probe
+///    - Local scalar `TensorNetwork` for expectations and marginals from 18 qubits
+///    - Partial independence -> `Factored`
+///    - GPU `RealStatevector` or GPU `Statevector` under `AutoGpu` when crossing
+///      the device threshold with VRAM to spare
+///    - Exact 1D `Mps` (from 20 qubits, nearest-neighbor exact bond at most 16)
+///      for shots, expectations, and marginals
+///    - CPU `RealStatevector` (from 20 qubits) for eligible dense real circuits
+///    - Otherwise -> `Statevector` (with temporal-Clifford prefix split when a
+///      long Clifford prefix precedes a non-Clifford tail)
 ///
 /// [`run_stabilizer_rank_approx`]: crate::run_stabilizer_rank_approx
 #[derive(Debug, Clone)]
@@ -403,8 +419,10 @@ pub enum BackendKind {
     /// rotations. Terms below `epsilon` are dropped once the sum exceeds
     /// `max_terms` (0 disables truncation and makes the run exact).
     ///
-    /// A channel with no Pauli-basis form (custom Kraus, two-qubit Kraus,
-    /// readout error) is rejected naming the density matrix.
+    /// All standard single-qubit and two-qubit noise channels are supported,
+    /// including `Custom` and `Kraus2q` (evaluated through sparse adjoint Pauli
+    /// transfer matrices). Channels with no computational Pauli-basis form
+    /// (`Leakage`, `Seepage`, and readout error) are rejected.
     PauliPath {
         epsilon: f64,
         max_terms: usize,
@@ -572,7 +590,10 @@ impl BackendKind {
     }
 
     pub(crate) fn general_noise_backend_names() -> String {
-        let mut names = vec!["Auto", "Statevector"];
+        let mut names = vec!["Auto"];
+        #[cfg(feature = "gpu")]
+        names.push("AutoGpu");
+        names.push("Statevector");
         #[cfg(feature = "gpu")]
         names.push("StatevectorGpu");
         #[cfg(feature = "distributed")]
@@ -580,9 +601,13 @@ impl BackendKind {
         names.extend([
             "Sparse",
             "Mps",
+            "Mpo",
+            "Camps",
             "ProductState",
             "Factored",
             "TensorNetwork",
+            "TensorNetworkBounded",
+            "TensorNetworkBp",
             "DensityMatrix",
         ]);
         #[cfg(feature = "gpu")]
@@ -633,16 +658,31 @@ pub(super) fn validate_kind_parameters(kind: &BackendKind) -> Result<()> {
     Ok(())
 }
 
+fn check_local_gate_arity(gate: &Gate, targets: &[usize], backend: &str) -> Result<()> {
+    if let Gate::Unitary(data) = gate
+        && data.num_qubits() > 2
+    {
+        return Err(PrismError::BackendUnsupported {
+            backend: backend.into(),
+            operation: format!("{}-qubit dense unitary gate", data.num_qubits()),
+        });
+    }
+    if matches!(gate, Gate::Mcu(_)) && targets.len() > 3 {
+        return Err(PrismError::BackendUnsupported {
+            backend: backend.into(),
+            operation: format!("{}-qubit multi-controlled gate", targets.len()),
+        });
+    }
+    Ok(())
+}
+
 /// Reject instructions that `MpoBackend` cannot execute so `plan()` and
 /// execution agree before contracting any site tensors.
 pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
     for inst in &circuit.instructions {
         match inst {
             Instruction::Conditional {
-                gate:
-                    crate::gates::Gate::PauliRot(_)
-                    | crate::gates::Gate::MultiPauliRot(_)
-                    | crate::gates::Gate::QftBlock { .. },
+                gate: Gate::PauliRot(_) | Gate::MultiPauliRot(_) | Gate::QftBlock { .. },
                 ..
             }
             | Instruction::Region(_) => {
@@ -653,20 +693,7 @@ pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
             }
             Instruction::Gate { gate, targets }
             | Instruction::Conditional { gate, targets, .. } => {
-                if let crate::gates::Gate::Unitary(data) = gate
-                    && data.num_qubits() > 2
-                {
-                    return Err(PrismError::BackendUnsupported {
-                        backend: "mpo".into(),
-                        operation: format!("{}-qubit dense unitary gate", data.num_qubits()),
-                    });
-                }
-                if matches!(gate, crate::gates::Gate::Mcu(_)) && targets.len() > 3 {
-                    return Err(PrismError::BackendUnsupported {
-                        backend: "mpo".into(),
-                        operation: format!("{}-qubit multi-controlled gate", targets.len()),
-                    });
-                }
+                check_local_gate_arity(gate, targets, "mpo")?;
             }
             _ => {}
         }
@@ -681,20 +708,7 @@ fn validate_tn_bp_circuit(circuit: &Circuit) -> Result<()> {
         if let Instruction::Gate { gate, targets }
         | Instruction::Conditional { gate, targets, .. } = inst
         {
-            if let crate::gates::Gate::Unitary(data) = gate
-                && data.num_qubits() > 2
-            {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "tn_bp".into(),
-                    operation: format!("{}-qubit dense unitary gate", data.num_qubits()),
-                });
-            }
-            if matches!(gate, crate::gates::Gate::Mcu(_)) && targets.len() > 3 {
-                return Err(PrismError::BackendUnsupported {
-                    backend: "tn_bp".into(),
-                    operation: format!("{}-qubit multi-controlled gate", targets.len()),
-                });
-            }
+            check_local_gate_arity(gate, targets, "tn_bp")?;
         }
     }
     Ok(())
@@ -760,6 +774,7 @@ pub(super) enum Family {
     FactoredStabilizer,
     TensorNetwork,
     Statevector,
+    #[cfg(any(feature = "gpu", test))]
     RealStatevector,
     DensityMatrix,
 }
@@ -769,87 +784,38 @@ thread_local! {
     pub(super) static SPARSE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn select_auto_backend_choice(
+pub(super) fn finalize_stabilizer_plan(
+    kind: &BackendKind,
     circuit: &Circuit,
-    has_partial_independence: bool,
     limits: &ResolvedLimits,
-) -> Family {
-    select_auto_backend_choice_with_probe(circuit, has_partial_independence, limits).0
+) -> BackendPlan {
+    let mut plan = plan_for_family(kind, Family::Stabilizer, circuit.num_qubits, limits);
+    if let BackendPlan::Stabilizer { lazy, accel } = &mut plan {
+        *lazy = stabilizer_can_run_lazy(circuit);
+        #[cfg(feature = "gpu")]
+        if matches!(accel, Accel::Gpu { .. }) && !stabilizer_measurements_stay_on_device(circuit) {
+            *accel = Accel::Cpu;
+        }
+        #[cfg(not(feature = "gpu"))]
+        let _ = accel;
+    }
+    plan
 }
 
+#[cfg(test)]
 fn select_auto_backend_choice_with_probe(
     circuit: &Circuit,
     has_partial_independence: bool,
     limits: &ResolvedLimits,
 ) -> (Family, Option<SparseBackend>) {
-    if !circuit.has_entangling_gates() {
-        (Family::ProductState, None)
-    } else if circuit.is_clifford_only() {
-        (Family::Stabilizer, None)
-    } else if circuit.num_qubits > limits.statevector_qubits.value {
-        if circuit.num_qubits <= MAX_SPARSE_INDEX_QUBITS {
-            let fp = super::fingerprint::CircuitFingerprint::analyze(circuit, 0);
-            if circuit.is_sparse_friendly() {
-                return (Family::Sparse, None);
-            }
-            let sparse_cap = auto_sparse_support_cap(circuit, limits);
-            if fp.exact_support_within(sparse_cap.min(super::fingerprint::SMALL_SPARSE_SUPPORT_CAP))
-            {
-                return (Family::Sparse, None);
-            }
-            match super::fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
-                super::fingerprint::SmallSparseProbe::Fits(probe) => {
-                    return (Family::Sparse, Some(*probe));
-                }
-                super::fingerprint::SmallSparseProbe::Exceeded
-                    if sparse_cap <= super::fingerprint::SMALL_SPARSE_SUPPORT_CAP =>
-                {
-                    if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
-                        && super::specialized::auto_real_statevector_eligible(circuit, limits)
-                    {
-                        return (Family::RealStatevector, None);
-                    }
-                    return (Family::Mps, None);
-                }
-                super::fingerprint::SmallSparseProbe::Exceeded
-                | super::fingerprint::SmallSparseProbe::Unsupported => {
-                    if let Some(probe) = sparse_support_probe(circuit, sparse_cap, limits) {
-                        return (Family::Sparse, Some(probe));
-                    }
-                }
-            }
-        }
-        if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
-            && super::specialized::auto_real_statevector_eligible(circuit, limits)
-        {
-            return (Family::RealStatevector, None);
-        }
-        (Family::Mps, None)
-    } else if has_partial_independence {
-        (Family::Factored, None)
-    } else {
-        if (super::fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS)
-            .contains(&circuit.num_qubits)
-        {
-            let fp = super::fingerprint::CircuitFingerprint::analyze(circuit, 0);
-            if fp.has_exact_small_support() {
-                return (Family::Sparse, None);
-            }
-            if let super::fingerprint::SmallSparseProbe::Fits(probe) =
-                super::fingerprint::probe_small_sparse(
-                    circuit,
-                    super::fingerprint::SMALL_SPARSE_SUPPORT_CAP,
-                    limits,
-                )
-            {
-                return (Family::Sparse, Some(*probe));
-            }
-        }
-        if super::specialized::auto_below_cap_cpu_real_eligible(circuit) {
-            return (Family::RealStatevector, None);
-        }
-        (Family::Statevector, None)
-    }
+    let (plan, probe) = super::route::select_auto_backend_plan_with_probe(
+        &BackendKind::Auto,
+        circuit,
+        has_partial_independence,
+        false,
+        limits,
+    );
+    (plan.family(), probe)
 }
 
 /// Run the circuit's gates on a sparse map and return the evolved backend when
@@ -892,8 +858,15 @@ pub(super) fn auto_selects_cpu_statevector(
         return false;
     }
     matches!(
-        select_auto_backend_choice(circuit, has_partial_independence, limits),
-        Family::Statevector
+        super::route::select_auto_backend_plan_with_probe(
+            &BackendKind::Auto,
+            circuit,
+            has_partial_independence,
+            false,
+            limits,
+        )
+        .0,
+        BackendPlan::Statevector { .. }
     )
 }
 
@@ -1505,6 +1478,7 @@ pub(super) fn plan_for_family(
         Family::Statevector => BackendPlan::Statevector {
             accel: accel_for(kind, Family::Statevector, num_qubits),
         },
+        #[cfg(any(feature = "gpu", test))]
         Family::RealStatevector => BackendPlan::RealStatevector {
             accel: accel_for(kind, Family::RealStatevector, num_qubits),
         },
@@ -1539,49 +1513,27 @@ pub(super) fn resolve_with_probe(
     has_partial_independence: bool,
     limits: &ResolvedLimits,
 ) -> (ExecutionPlan, Option<SparseBackend>) {
-    let mut probe = None;
+    if kind.is_auto() {
+        let (plan, sparse) = super::route::select_auto_backend_plan_with_probe(
+            kind,
+            circuit,
+            has_partial_independence,
+            false,
+            limits,
+        );
+        return (ExecutionPlan::Backend(plan), sparse);
+    }
     let family = match kind {
-        BackendKind::Auto => {
-            let (family, sparse) =
-                select_auto_backend_choice_with_probe(circuit, has_partial_independence, limits);
-            probe = sparse;
-            family
-        }
+        BackendKind::Auto => unreachable!("handled by is_auto"),
         #[cfg(feature = "gpu")]
-        BackendKind::AutoGpu { .. } => {
-            let (family, sparse) =
-                select_auto_backend_choice_with_probe(circuit, has_partial_independence, limits);
-            if matches!(
-                family,
-                Family::Statevector | Family::Mps | Family::RealStatevector
-            ) {
-                let above_cap = circuit.num_qubits > limits.statevector_qubits.value;
-                if let Some(real_plan) = try_auto_gpu_real_plan(kind, circuit, above_cap, limits) {
-                    return (ExecutionPlan::Backend(real_plan), None);
-                }
-                if family == Family::RealStatevector {
-                    if !above_cap {
-                        let sv_accel = accel_for(kind, Family::Statevector, circuit.num_qubits);
-                        if !matches!(sv_accel, Accel::Cpu) {
-                            return (
-                                ExecutionPlan::Backend(BackendPlan::Statevector {
-                                    accel: sv_accel,
-                                }),
-                                None,
-                            );
-                        }
-                    }
-                    return (
-                        ExecutionPlan::Backend(BackendPlan::RealStatevector { accel: Accel::Cpu }),
-                        None,
-                    );
-                }
-            }
-            probe = sparse;
-            family
-        }
+        BackendKind::AutoGpu { .. } => unreachable!("handled by is_auto"),
         BackendKind::Statevector => Family::Statevector,
-        BackendKind::Stabilizer => Family::Stabilizer,
+        BackendKind::Stabilizer => {
+            return (
+                ExecutionPlan::Backend(finalize_stabilizer_plan(kind, circuit, limits)),
+                None,
+            );
+        }
         BackendKind::Sparse => Family::Sparse,
         BackendKind::Mps { max_bond_dim } => {
             return (
@@ -1644,7 +1596,12 @@ pub(super) fn resolve_with_probe(
         #[cfg(feature = "gpu")]
         BackendKind::StatevectorGpu { .. } => Family::Statevector,
         #[cfg(feature = "gpu")]
-        BackendKind::StabilizerGpu { .. } => Family::Stabilizer,
+        BackendKind::StabilizerGpu { .. } => {
+            return (
+                ExecutionPlan::Backend(finalize_stabilizer_plan(kind, circuit, limits)),
+                None,
+            );
+        }
         #[cfg(feature = "gpu")]
         BackendKind::DensityMatrixGpu { .. } => Family::DensityMatrix,
         #[cfg(feature = "distributed")]
@@ -1655,17 +1612,8 @@ pub(super) fn resolve_with_probe(
             );
         }
     };
-    let mut plan = plan_for_family(kind, family, circuit.num_qubits, limits);
-    if let BackendPlan::Stabilizer { lazy, accel } = &mut plan {
-        *lazy = stabilizer_can_run_lazy(circuit);
-        #[cfg(feature = "gpu")]
-        if matches!(accel, Accel::Gpu { .. }) && !stabilizer_measurements_stay_on_device(circuit) {
-            *accel = Accel::Cpu;
-        }
-        #[cfg(not(feature = "gpu"))]
-        let _ = accel;
-    }
-    (ExecutionPlan::Backend(plan), probe)
+    let plan = plan_for_family(kind, family, circuit.num_qubits, limits);
+    (ExecutionPlan::Backend(plan), None)
 }
 
 /// Backend plan for a run that starts from a caller-supplied state.

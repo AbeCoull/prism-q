@@ -702,44 +702,20 @@ fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>
                     p.engine = Some(Engine::CompiledSampler);
                     Ok(p)
                 }
-                ShotRoute::TeleportedRegister(rewritten) => {
-                    let mut p =
-                        Plan::new(ResolvedBackend::StabilizerRank, RouteRule::ZxPhaseTeleport);
-                    if let Err(err) = stabilizer_rank::validate_shots_circuit(&rewritten) {
-                        p.would_fail = Some(err);
-                    } else {
-                        p.units_per_shot = stabilizer_rank::register_units_per_shot(&rewritten);
-                        if p.units_per_shot.is_none()
-                            && stabilizer_rank::would_use_fastnorm(&rewritten, req.limits)
-                        {
-                            p.exactness = PlannedExactness::Approximate {
-                                bound_reported: false,
-                            };
-                        }
-                    }
-                    Ok(p)
-                }
+                ShotRoute::TeleportedRegister(rewritten) => Ok(stabilizer_rank_shot_plan(
+                    &rewritten,
+                    RouteRule::ZxPhaseTeleport,
+                    req.limits,
+                )),
                 ShotRoute::OrbitQuotient(_) => Ok(Plan::new(
                     ResolvedBackend::OrbitQuotient,
                     RouteRule::OrbitSymmetry,
                 )),
-                ShotRoute::StabilizerRank => {
-                    let mut p =
-                        Plan::new(ResolvedBackend::StabilizerRank, RouteRule::CliffordRegister);
-                    if let Err(err) = stabilizer_rank::validate_shots_circuit(circuit) {
-                        p.would_fail = Some(err);
-                    } else {
-                        p.units_per_shot = stabilizer_rank::register_units_per_shot(circuit);
-                        if p.units_per_shot.is_none()
-                            && stabilizer_rank::would_use_fastnorm(circuit, req.limits)
-                        {
-                            p.exactness = PlannedExactness::Approximate {
-                                bound_reported: false,
-                            };
-                        }
-                    }
-                    Ok(p)
-                }
+                ShotRoute::StabilizerRank => Ok(stabilizer_rank_shot_plan(
+                    circuit,
+                    RouteRule::CliffordRegister,
+                    req.limits,
+                )),
                 ShotRoute::TerminalStatevector(_) => Ok(backend_plan(
                     &plan_for_family(req.kind, Family::Statevector, n, req.limits),
                     req.kind,
@@ -1371,6 +1347,34 @@ fn backend_plan(
     p
 }
 
+fn stabilizer_rank_shot_plan(circuit: &Circuit, rule: RouteRule, limits: &ResolvedLimits) -> Plan {
+    let mut p = Plan::new(ResolvedBackend::StabilizerRank, rule);
+    if let Err(err) = stabilizer_rank::validate_shots_circuit(circuit) {
+        p.would_fail = Some(err);
+    } else {
+        p.units_per_shot = stabilizer_rank::register_units_per_shot(circuit);
+        if p.units_per_shot.is_none() && stabilizer_rank::would_use_fastnorm(circuit, limits) {
+            p.exactness = PlannedExactness::Approximate {
+                bound_reported: false,
+            };
+        }
+    }
+    p
+}
+
+fn stochastic_pauli_plan(circuit: &Circuit, samples: usize, rule: RouteRule) -> Plan {
+    let mut p = Plan::new(ResolvedBackend::StochasticPauli, rule);
+    p.exactness = PlannedExactness::Estimated { samples };
+    p.would_fail = unified_pauli::validate_pauli_circuit(circuit, "StochasticPauli", false).err();
+    p
+}
+
+fn deterministic_pauli_plan(circuit: &Circuit, truncation: SpdTruncation, rule: RouteRule) -> Plan {
+    let mut p = pauli_plan(truncation, rule);
+    p.would_fail = unified_pauli::validate_pauli_circuit(circuit, "DeterministicPauli", true).err();
+    p
+}
+
 fn pauli_plan(truncation: SpdTruncation, rule: RouteRule) -> Plan {
     let mut p = Plan::new(ResolvedBackend::DeterministicPauli, rule);
     if truncation.can_discard() {
@@ -1389,18 +1393,9 @@ fn inspect_expectation(
 ) -> Result<Plan> {
     let rule = expectation_rule(&route, kind);
     Ok(match route {
-        ExpectationRoute::Stochastic(samples) => {
-            let mut p = Plan::new(ResolvedBackend::StochasticPauli, rule);
-            p.exactness = PlannedExactness::Estimated { samples };
-            p.would_fail =
-                unified_pauli::validate_pauli_circuit(circuit, "StochasticPauli", false).err();
-            p
-        }
+        ExpectationRoute::Stochastic(samples) => stochastic_pauli_plan(circuit, samples, rule),
         ExpectationRoute::Deterministic(truncation) => {
-            let mut p = pauli_plan(truncation, rule);
-            p.would_fail =
-                unified_pauli::validate_pauli_circuit(circuit, "DeterministicPauli", true).err();
-            p
+            deterministic_pauli_plan(circuit, truncation, rule)
         }
         ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
             Plan::new(ResolvedBackend::StabilizerRank, rule)
@@ -1433,19 +1428,16 @@ fn inspect_marginal(
     limits: &ResolvedLimits,
 ) -> Result<Plan> {
     match route {
-        MarginalRoute::Stochastic(samples) => {
-            let mut p = Plan::new(ResolvedBackend::StochasticPauli, RouteRule::ExplicitBackend);
-            p.exactness = PlannedExactness::Estimated { samples };
-            p.would_fail =
-                unified_pauli::validate_pauli_circuit(circuit, "StochasticPauli", false).err();
-            Ok(p)
-        }
-        MarginalRoute::Deterministic(truncation) => {
-            let mut p = pauli_plan(truncation, RouteRule::ExplicitBackend);
-            p.would_fail =
-                unified_pauli::validate_pauli_circuit(circuit, "DeterministicPauli", true).err();
-            Ok(p)
-        }
+        MarginalRoute::Stochastic(samples) => Ok(stochastic_pauli_plan(
+            circuit,
+            samples,
+            RouteRule::ExplicitBackend,
+        )),
+        MarginalRoute::Deterministic(truncation) => Ok(deterministic_pauli_plan(
+            circuit,
+            truncation,
+            RouteRule::ExplicitBackend,
+        )),
         MarginalRoute::Register(_) => Ok(Plan::new(
             ResolvedBackend::StabilizerRank,
             RouteRule::CliffordRegister,

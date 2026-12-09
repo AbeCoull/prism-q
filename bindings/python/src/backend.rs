@@ -130,7 +130,8 @@ impl PyBackendKind {
     /// Heisenberg Pauli propagation through the attached noise model, for
     /// expectation values and observable expectations. Terms below `epsilon`
     /// drop once the sum passes `max_terms`; `max_terms=0` keeps every term.
-    /// Never selected by `auto()`.
+    /// `auto()` also selects this engine for damped noisy expectations from
+    /// 10 qubits when the L1 truncation bound holds.
     #[staticmethod]
     #[pyo3(signature = (epsilon = 1e-8, max_terms = 65536))]
     fn pauli_path(epsilon: f64, max_terms: usize) -> Self {

@@ -482,6 +482,44 @@ fn below_cap_exact_low_bond_mps_routes_shots_and_expectations_with_zero_error() 
     for (g, w) in auto_exp.values.iter().zip(&sv_exp) {
         assert!((g - w).abs() < 1e-10, "got {g} vs statevector {w}");
     }
+
+    // Below-cap 20q 4-layer HEA ladder (exact 1D bond = 16) has a full-chain light cone so
+    // scalar tensor contraction declines; marginals promote to exact MPS matching Statevector.
+    let hea20 = crate::circuits::hardware_efficient_ansatz(20, 4, 42);
+    let marg_plan = simulate(&hea20)
+        .limits(lim)
+        .require_exact()
+        .plan(Query::Marginals)
+        .unwrap();
+    assert_eq!(marg_plan.backend, ResolvedBackend::Mps);
+    assert_eq!(marg_plan.exactness, PlannedExactness::Exact);
+    assert!(marg_plan.would_fail.is_none());
+
+    let auto_marg = simulate(&hea20)
+        .limits(lim)
+        .require_exact()
+        .seed(42)
+        .marginals()
+        .unwrap();
+    assert_eq!(auto_marg.metadata.backend, ResolvedBackend::Mps);
+    assert!(auto_marg.metadata.is_exact());
+    let sv_marg = simulate(&hea20)
+        .backend(BackendKind::Statevector)
+        .limits(lim)
+        .seed(42)
+        .marginals()
+        .unwrap();
+    for (q, (&(a0, a1), &(b0, b1))) in auto_marg
+        .marginals
+        .iter()
+        .zip(&sv_marg.marginals)
+        .enumerate()
+    {
+        assert!(
+            (a0 - b0).abs() < 1e-10 && (a1 - b1).abs() < 1e-10,
+            "marginal mismatch at qubit {q}: ({a0}, {a1}) vs ({b0}, {b1})"
+        );
+    }
 }
 
 #[test]

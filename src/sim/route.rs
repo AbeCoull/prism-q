@@ -164,7 +164,7 @@ const TENSOR_ELEMENT_MPS_COST: f64 = 1.5;
 /// the remaining MPS estimate or hold an intermediate over the tensor peak cap. The
 /// dry run stops as soon as the planned elements overspend, so a declined plan costs
 /// a fraction of the MPS run.
-fn decide_tensor_over_mps_for_plan(
+pub(super) fn decide_tensor_over_mps_for_plan(
     circuit: &Circuit,
     observables: &[Vec<PauliTerm>],
     plan: &BackendPlan,
@@ -567,6 +567,238 @@ pub(super) fn decide_native_with_probe(
     }
 }
 
+/// Options controlling terminal-specific hooks in the shared `Auto` / `AutoGpu`
+/// selection waterfall.
+pub(super) struct AutoWaterfallOptions<'a> {
+    pub(super) has_partial_independence: bool,
+    /// When true (decomposed marginal route), only `ProductState` or a tensor
+    /// contraction overrides subsystem decomposition; any other native backend
+    /// returns [`AutoWaterfallOutcome::DecomposedFallback`].
+    pub(super) decomposed: bool,
+    /// Permit exact low-bond 1D MPS promotion below the statevector cap (true
+    /// for shots, expectations, and marginals; false for dense probability or
+    /// statevector terminals).
+    pub(super) allow_below_cap_exact_mps: bool,
+    /// Observables offered to the bounded scalar tensor-network planner
+    /// (`decide_tensor_expectations` below cap and
+    /// `decide_tensor_over_mps_for_plan` above cap).
+    pub(super) tensor_observables: Option<&'a [Vec<PauliTerm>]>,
+}
+
+pub(super) enum AutoWaterfallOutcome {
+    Plan(
+        BackendPlan,
+        Option<Box<crate::backend::sparse::SparseBackend>>,
+    ),
+    Tensor(
+        crate::backend::tensornetwork::BoundedExpectations,
+        RouteRule,
+    ),
+    DecomposedFallback,
+}
+
+/// Shared `Auto` / `AutoGpu` selection waterfall used by direct dispatch,
+/// terminal shot sampling, expectation values, and marginals.
+pub(super) fn select_auto_waterfall(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+    opts: AutoWaterfallOptions<'_>,
+) -> Result<AutoWaterfallOutcome> {
+    if !circuit.has_entangling_gates() {
+        return Ok(AutoWaterfallOutcome::Plan(BackendPlan::ProductState, None));
+    }
+    if circuit.is_clifford_only() {
+        if opts.decomposed {
+            return Ok(AutoWaterfallOutcome::DecomposedFallback);
+        }
+        return Ok(AutoWaterfallOutcome::Plan(
+            dispatch::finalize_stabilizer_plan(kind, circuit, limits),
+            None,
+        ));
+    }
+    let n = circuit.num_qubits;
+    if n > limits.statevector_qubits.value {
+        let mps_plan = BackendPlan::Mps {
+            max_bond_dim: limits.auto_mps_bond_dim.value,
+            exact: false,
+        };
+        let mut try_scaled_sparse: Option<usize> = None;
+        if n <= MAX_SPARSE_INDEX_QUBITS {
+            if circuit.is_sparse_friendly() {
+                return Ok(if opts.decomposed {
+                    AutoWaterfallOutcome::DecomposedFallback
+                } else {
+                    AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
+                });
+            }
+            let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
+            let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
+            if fp.exact_support_within(sparse_cap) {
+                return Ok(if opts.decomposed {
+                    AutoWaterfallOutcome::DecomposedFallback
+                } else {
+                    AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
+                });
+            }
+            match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
+                fingerprint::SmallSparseProbe::Fits(probe) => {
+                    return Ok(if opts.decomposed {
+                        AutoWaterfallOutcome::DecomposedFallback
+                    } else {
+                        AutoWaterfallOutcome::Plan(BackendPlan::Sparse, Some(probe))
+                    });
+                }
+                fingerprint::SmallSparseProbe::Exceeded => {
+                    if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP {
+                        try_scaled_sparse = Some(sparse_cap);
+                    }
+                }
+                fingerprint::SmallSparseProbe::Unsupported => {
+                    try_scaled_sparse = Some(sparse_cap);
+                }
+            }
+        }
+        if !opts.decomposed
+            && let Some(real_plan) = dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Plan(real_plan, None));
+        }
+        if let Some(observables) = opts.tensor_observables
+            && let Some(planned) =
+                decide_tensor_over_mps_for_plan(circuit, observables, &mps_plan, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Tensor(
+                planned?,
+                RouteRule::TensorOverMps,
+            ));
+        }
+        if opts.decomposed {
+            return Ok(AutoWaterfallOutcome::DecomposedFallback);
+        }
+        if let Some(sparse_cap) = try_scaled_sparse
+            && let Some(probe) = dispatch::sparse_support_probe(circuit, sparse_cap, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Plan(
+                BackendPlan::Sparse,
+                Some(Box::new(probe)),
+            ));
+        }
+        if n == limits.statevector_qubits.value.saturating_add(1)
+            && specialized::auto_real_statevector_eligible(circuit, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Plan(
+                BackendPlan::RealStatevector {
+                    accel: dispatch::Accel::Cpu,
+                },
+                None,
+            ));
+        }
+        return Ok(AutoWaterfallOutcome::Plan(mps_plan, None));
+    }
+
+    let check_sparse = (fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS)
+        .contains(&n)
+        && !opts.has_partial_independence
+        && !opts.decomposed;
+    let exact_mps_cap = if opts.allow_below_cap_exact_mps
+        && !opts.has_partial_independence
+        && !opts.decomposed
+        && n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
+    {
+        fingerprint::AUTO_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value)
+    } else {
+        0
+    };
+    let fp = (check_sparse || exact_mps_cap > 0)
+        .then(|| fingerprint::CircuitFingerprint::analyze(circuit, exact_mps_cap));
+
+    if check_sparse {
+        if fp.expect("fingerprint analyzed").has_exact_small_support() {
+            return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None));
+        }
+        if let fingerprint::SmallSparseProbe::Fits(probe) =
+            fingerprint::probe_small_sparse(circuit, fingerprint::SMALL_SPARSE_SUPPORT_CAP, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Sparse, Some(probe)));
+        }
+    }
+    if let Some(observables) = opts.tensor_observables
+        && let Some(planned) = decide_tensor_expectations(circuit, observables, limits)
+    {
+        return Ok(AutoWaterfallOutcome::Tensor(
+            planned?,
+            RouteRule::TensorExpectation,
+        ));
+    }
+    if opts.decomposed {
+        return Ok(AutoWaterfallOutcome::DecomposedFallback);
+    }
+    if opts.has_partial_independence {
+        return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Factored, None));
+    }
+    if let Some(real_plan) = dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits) {
+        return Ok(AutoWaterfallOutcome::Plan(real_plan, None));
+    }
+    let sv_accel = dispatch::accel_for(kind, Family::Statevector, n);
+    if !matches!(sv_accel, dispatch::Accel::Cpu) {
+        return Ok(AutoWaterfallOutcome::Plan(
+            BackendPlan::Statevector { accel: sv_accel },
+            None,
+        ));
+    }
+    if let Some(bound) = fp.and_then(|f| f.exact_1d_mps_bond) {
+        return Ok(AutoWaterfallOutcome::Plan(
+            BackendPlan::Mps {
+                max_bond_dim: bound,
+                exact: true,
+            },
+            None,
+        ));
+    }
+    if specialized::auto_below_cap_cpu_real_eligible(circuit) {
+        return Ok(AutoWaterfallOutcome::Plan(
+            BackendPlan::RealStatevector {
+                accel: dispatch::Accel::Cpu,
+            },
+            None,
+        ));
+    }
+    Ok(AutoWaterfallOutcome::Plan(
+        BackendPlan::Statevector {
+            accel: dispatch::Accel::Cpu,
+        },
+        None,
+    ))
+}
+
+pub(super) fn select_auto_backend_plan_with_probe(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    has_partial_independence: bool,
+    allow_below_cap_exact_mps: bool,
+    limits: &ResolvedLimits,
+) -> (BackendPlan, Option<crate::backend::sparse::SparseBackend>) {
+    match select_auto_waterfall(
+        kind,
+        circuit,
+        limits,
+        AutoWaterfallOptions {
+            has_partial_independence,
+            decomposed: false,
+            allow_below_cap_exact_mps,
+            tensor_observables: None,
+        },
+    )
+    .expect("tensor_observables is None so waterfall is infallible")
+    {
+        AutoWaterfallOutcome::Plan(plan, probe) => (plan, probe.map(|p| *p)),
+        AutoWaterfallOutcome::Tensor(_, _) | AutoWaterfallOutcome::DecomposedFallback => {
+            unreachable!("disabled in options")
+        }
+    }
+}
+
 pub(super) fn decide_shots_with_probe(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -628,43 +860,15 @@ pub(super) fn decide_shots_with_probe(
                 {
                     return Ok((ShotRoute::OrbitQuotient(terminal), None));
                 }
-                let (ExecutionPlan::Backend(plan), probe) = super::dispatch::resolve_with_probe(
+                let (plan, probe) = select_auto_backend_plan_with_probe(
                     kind,
                     &terminal.circuit,
                     has_partial_independence,
+                    true,
                     limits,
-                ) else {
-                    return Ok((ShotRoute::TerminalProbabilities(terminal), None));
-                };
-                if matches!(
-                    plan,
-                    BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. }
-                ) {
-                    let n = terminal.circuit.num_qubits;
-                    if !plan.is_gpu()
-                        && n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
-                        && n <= limits.statevector_qubits.value
-                        && let Some(bound) = fingerprint::CircuitFingerprint::analyze(
-                            &terminal.circuit,
-                            fingerprint::AUTO_EXACT_MPS_MAX_BOND
-                                .min(limits.auto_mps_bond_dim.value),
-                        )
-                        .exact_1d_mps_bond
-                    {
-                        return Ok((
-                            ShotRoute::Native(
-                                BackendPlan::Mps {
-                                    max_bond_dim: bound,
-                                    exact: true,
-                                },
-                                terminal,
-                            ),
-                            None,
-                        ));
-                    }
-                    if matches!(plan, BackendPlan::Statevector { .. }) {
-                        return Ok((ShotRoute::TerminalStatevector(terminal), None));
-                    }
+                );
+                if matches!(plan, BackendPlan::Statevector { .. }) {
+                    return Ok((ShotRoute::TerminalStatevector(terminal), None));
                 }
                 if plan.supports_native_sampling() {
                     return Ok((ShotRoute::Native(plan, terminal), probe));
@@ -772,148 +976,28 @@ pub(super) fn decide_expectations(
             {
                 return Ok(ExpectationRoute::OrbitQuotient);
             }
-            let n = circuit.num_qubits;
-            let above_cap = n > limits.statevector_qubits.value;
-            if above_cap {
-                if !circuit.has_entangling_gates() {
-                    return Ok(ExpectationRoute::Native(BackendPlan::ProductState));
+            match select_auto_waterfall(
+                kind,
+                circuit,
+                limits,
+                AutoWaterfallOptions {
+                    has_partial_independence: false,
+                    decomposed: false,
+                    allow_below_cap_exact_mps: true,
+                    tensor_observables: Some(observables),
+                },
+            )? {
+                AutoWaterfallOutcome::Tensor(planned, rule) => {
+                    Ok(ExpectationRoute::Tensor(planned, rule))
                 }
-                let mps_plan = BackendPlan::Mps {
-                    max_bond_dim: limits.auto_mps_bond_dim.value,
-                    exact: false,
-                };
-                if n <= MAX_SPARSE_INDEX_QUBITS {
-                    if circuit.is_sparse_friendly() {
-                        return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                    }
-                    let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
-                    let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
-                    if fp.exact_support_within(sparse_cap) {
-                        return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                    }
-                    match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
-                        fingerprint::SmallSparseProbe::Fits(_) => {
-                            return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                        }
-                        fingerprint::SmallSparseProbe::Exceeded => {
-                            if let Some(real_plan) =
-                                dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
-                            {
-                                return Ok(ExpectationRoute::Native(real_plan));
-                            }
-                            if let Some(planned) = decide_tensor_over_mps_for_plan(
-                                circuit,
-                                observables,
-                                &mps_plan,
-                                limits,
-                            ) {
-                                return Ok(ExpectationRoute::Tensor(
-                                    planned?,
-                                    RouteRule::TensorOverMps,
-                                ));
-                            }
-                            if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP
-                                && dispatch::sparse_support_probe(circuit, sparse_cap, limits)
-                                    .is_some()
-                            {
-                                return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                            }
-                            if n == limits.statevector_qubits.value.saturating_add(1)
-                                && specialized::auto_real_statevector_eligible(circuit, limits)
-                            {
-                                return Ok(ExpectationRoute::Native(
-                                    BackendPlan::RealStatevector {
-                                        accel: dispatch::Accel::Cpu,
-                                    },
-                                ));
-                            }
-                            return Ok(ExpectationRoute::Native(mps_plan));
-                        }
-                        fingerprint::SmallSparseProbe::Unsupported => {}
-                    }
+                AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, _) => {
+                    Ok(ExpectationRoute::Statevector)
                 }
-                if let Some(real_plan) =
-                    dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
-                {
-                    return Ok(ExpectationRoute::Native(real_plan));
+                AutoWaterfallOutcome::Plan(plan, _) => Ok(ExpectationRoute::Native(plan)),
+                AutoWaterfallOutcome::DecomposedFallback => {
+                    unreachable!("decomposed is false")
                 }
-                if let Some(planned) =
-                    decide_tensor_over_mps_for_plan(circuit, observables, &mps_plan, limits)
-                {
-                    return Ok(ExpectationRoute::Tensor(planned?, RouteRule::TensorOverMps));
-                }
-                let plan = decide_native_expectations(kind, circuit, limits)?;
-                return Ok(ExpectationRoute::Native(plan));
             }
-            if (fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS).contains(&n)
-                && circuit.has_entangling_gates()
-            {
-                let fp = fingerprint::CircuitFingerprint::analyze(
-                    circuit,
-                    fingerprint::AUTO_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
-                );
-                if fp.has_exact_small_support() {
-                    return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                }
-                if let fingerprint::SmallSparseProbe::Fits(_) = fingerprint::probe_small_sparse(
-                    circuit,
-                    fingerprint::SMALL_SPARSE_SUPPORT_CAP,
-                    limits,
-                ) {
-                    return Ok(ExpectationRoute::Native(BackendPlan::Sparse));
-                }
-                if let Some(planned) = decide_tensor_expectations(circuit, observables, limits) {
-                    return Ok(ExpectationRoute::Tensor(
-                        planned?,
-                        RouteRule::TensorExpectation,
-                    ));
-                }
-                if n >= fingerprint::MIN_BELOW_CAP_EXACT_MPS_QUBITS
-                    && let Some(bound) = fp.exact_1d_mps_bond
-                {
-                    return Ok(ExpectationRoute::Native(BackendPlan::Mps {
-                        max_bond_dim: bound,
-                        exact: true,
-                    }));
-                }
-                if let Some(real_plan) =
-                    dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits)
-                {
-                    return Ok(ExpectationRoute::Native(real_plan));
-                }
-                if specialized::auto_below_cap_cpu_real_eligible(circuit)
-                    && matches!(
-                        dispatch::accel_for(kind, dispatch::Family::Statevector, n),
-                        dispatch::Accel::Cpu
-                    )
-                {
-                    return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector {
-                        accel: dispatch::Accel::Cpu,
-                    }));
-                }
-                return Ok(ExpectationRoute::Statevector);
-            }
-            if let Some(planned) = decide_tensor_expectations(circuit, observables, limits) {
-                return Ok(ExpectationRoute::Tensor(
-                    planned?,
-                    RouteRule::TensorExpectation,
-                ));
-            }
-            if let Some(real_plan) = dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits)
-            {
-                return Ok(ExpectationRoute::Native(real_plan));
-            }
-            if specialized::auto_below_cap_cpu_real_eligible(circuit)
-                && matches!(
-                    dispatch::accel_for(kind, dispatch::Family::Statevector, n),
-                    dispatch::Accel::Cpu
-                )
-            {
-                return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector {
-                    accel: dispatch::Accel::Cpu,
-                }));
-            }
-            Ok(ExpectationRoute::Statevector)
         }
         BackendKind::Statevector => Ok(ExpectationRoute::Statevector),
         #[cfg(feature = "gpu")]
@@ -1074,119 +1158,35 @@ pub(super) fn decide_marginals_after_spd(
         if specialized::probe_auto_orbit(circuit, limits).is_some() {
             return Ok(MarginalRoute::OrbitQuotient);
         }
-        let observables = (0..circuit.num_qubits)
-            .map(|q| vec![PauliTerm::z(q)])
-            .collect::<Vec<_>>();
-        let above = circuit.num_qubits > limits.statevector_qubits.value;
-        if above {
-            let (decomposed, partial) = match plan_probability_route(kind, circuit, limits) {
+        let (decomposed, has_partial_independence) =
+            match plan_probability_route(kind, circuit, limits) {
                 ProbabilityRoute::Direct {
                     has_partial_independence,
                 } => (false, has_partial_independence),
                 ProbabilityRoute::Decomposed(_) => (true, false),
-                _ => return Ok(MarginalRoute::Probabilities),
-            };
-            if !circuit.has_entangling_gates() {
-                return Ok(MarginalRoute::Native(BackendPlan::ProductState));
-            }
-            if circuit.is_clifford_only() {
-                let ExecutionPlan::Backend(plan) = resolve(kind, circuit, partial, limits) else {
-                    return Ok(MarginalRoute::Probabilities);
-                };
-                if decomposed {
+                ProbabilityRoute::FactoredStabilizer
+                | ProbabilityRoute::TemporalClifford { .. } => {
                     return Ok(MarginalRoute::Probabilities);
                 }
-                return Ok(MarginalRoute::Native(plan));
-            }
-            let mps_plan = BackendPlan::Mps {
-                max_bond_dim: limits.auto_mps_bond_dim.value,
-                exact: false,
             };
-            if circuit.num_qubits <= MAX_SPARSE_INDEX_QUBITS {
-                if circuit.is_sparse_friendly() {
-                    return Ok(if decomposed {
-                        MarginalRoute::Probabilities
-                    } else {
-                        MarginalRoute::Native(BackendPlan::Sparse)
-                    });
-                }
-                let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
-                let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
-                if fp.exact_support_within(sparse_cap) {
-                    return Ok(if decomposed {
-                        MarginalRoute::Probabilities
-                    } else {
-                        MarginalRoute::Native(BackendPlan::Sparse)
-                    });
-                }
-                match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
-                    fingerprint::SmallSparseProbe::Fits(_) => {
-                        return Ok(if decomposed {
-                            MarginalRoute::Probabilities
-                        } else {
-                            MarginalRoute::Native(BackendPlan::Sparse)
-                        });
-                    }
-                    fingerprint::SmallSparseProbe::Exceeded => {
-                        if !decomposed
-                            && let Some(real_plan) =
-                                dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
-                        {
-                            return Ok(MarginalRoute::Native(real_plan));
-                        }
-                        if let Some(planned) = decide_tensor_over_mps_for_plan(
-                            circuit,
-                            &observables,
-                            &mps_plan,
-                            limits,
-                        ) {
-                            return Ok(MarginalRoute::Tensor(planned?, RouteRule::TensorOverMps));
-                        }
-                        if decomposed {
-                            return Ok(MarginalRoute::Probabilities);
-                        }
-                        if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP
-                            && dispatch::sparse_support_probe(circuit, sparse_cap, limits).is_some()
-                        {
-                            return Ok(MarginalRoute::Native(BackendPlan::Sparse));
-                        }
-                        if circuit.num_qubits == limits.statevector_qubits.value.saturating_add(1)
-                            && specialized::auto_real_statevector_eligible(circuit, limits)
-                        {
-                            return Ok(MarginalRoute::Native(BackendPlan::RealStatevector {
-                                accel: dispatch::Accel::Cpu,
-                            }));
-                        }
-                        return Ok(MarginalRoute::Native(mps_plan));
-                    }
-                    fingerprint::SmallSparseProbe::Unsupported => {}
-                }
-            }
-            if !decomposed
-                && let Some(real_plan) =
-                    dispatch::try_auto_gpu_real_plan(kind, circuit, true, limits)
-            {
-                return Ok(MarginalRoute::Native(real_plan));
-            }
-            if let Some(planned) =
-                decide_tensor_over_mps_for_plan(circuit, &observables, &mps_plan, limits)
-            {
-                return Ok(MarginalRoute::Tensor(planned?, RouteRule::TensorOverMps));
-            }
-            let ExecutionPlan::Backend(plan) = resolve(kind, circuit, partial, limits) else {
-                return Ok(MarginalRoute::Probabilities);
-            };
-            if decomposed && !matches!(plan, BackendPlan::ProductState) {
-                return Ok(MarginalRoute::Probabilities);
-            }
-            return Ok(MarginalRoute::Native(plan));
-        }
-        if let Some(planned) = decide_tensor_expectations(circuit, &observables, limits) {
-            return Ok(MarginalRoute::Tensor(
-                planned?,
-                RouteRule::TensorExpectation,
-            ));
-        }
+        let observables = (0..circuit.num_qubits)
+            .map(|q| vec![PauliTerm::z(q)])
+            .collect::<Vec<_>>();
+        return match select_auto_waterfall(
+            kind,
+            circuit,
+            limits,
+            AutoWaterfallOptions {
+                has_partial_independence,
+                decomposed,
+                allow_below_cap_exact_mps: true,
+                tensor_observables: Some(&observables),
+            },
+        )? {
+            AutoWaterfallOutcome::Tensor(planned, rule) => Ok(MarginalRoute::Tensor(planned, rule)),
+            AutoWaterfallOutcome::Plan(plan, _) => Ok(MarginalRoute::Native(plan)),
+            AutoWaterfallOutcome::DecomposedFallback => Ok(MarginalRoute::Probabilities),
+        };
     }
     Ok(match decide_native(kind, circuit, false, limits)? {
         Some(plan) => MarginalRoute::Native(plan),

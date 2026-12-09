@@ -370,16 +370,15 @@ impl MpsBackend {
     /// At the default threshold a meaningful value means the bond cap discarded
     /// real weight; after [`Self::set_svd_epsilon`] both sources contribute.
     ///
-    /// A cut that can lose weight takes the orthogonality center onto its own
-    /// sites first, so what it books is the error it made rather than a figure
-    /// against a non-orthogonal environment: every cut that can reach the bond
-    /// cap, every threshold cut once the chain's bonds have reached
-    /// `GAUGE_RANK`, under that a two-site or block threshold cut that would
-    /// drop a value above `SVD_RESOLUTION` of its largest, and every cut on a
-    /// chain already carrying a center, which a measurement leaves behind on
-    /// any chain whose cuts can lose weight at all. The center is parked by
-    /// [`svd()`] rather than by the exact walk, so the environment is
-    /// orthonormal to that factorization's isometry.
+    /// A cut that can lose weight first moves the orthogonality center onto its
+    /// own sites via exact thin-QR gauge sweeps so what it books is the error
+    /// it made rather than a figure against a non-orthogonal environment. This
+    /// covers every cut that can reach the bond cap, every threshold cut once
+    /// chain bonds grow past the small-rank threshold, any smaller-rank
+    /// threshold cut that would drop a singular value resolvable above SVD
+    /// precision, and every cut on a chain already carrying a center (for
+    /// instance after a measurement). Because the gauge sweep uses exact QR
+    /// factorizations, moving the center never truncates or books discard.
     ///
     /// For a certified compositional bound across multiple SVDs, use
     /// [`Self::fidelity_lower_bound`] or [`Self::truncation_2norm_bound`].

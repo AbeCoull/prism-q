@@ -505,7 +505,34 @@ fn sparse_support_cap_scales_for_high_mps_cost_and_holds_low_cost_at_mps() {
         auto_sparse_support_cap(&sparse_walk, &limits) >= 1024,
         "high MPS cost should widen the sparse support probe cap"
     );
+    // Exact structural bound (2^10 = 1024 <= sparse_cap) resolves Sparse with zero probes.
+    SPARSE_PROBES.with(|c| c.set(0));
     let (family, probe) = select_auto_backend_choice_with_probe(&sparse_walk, false, &limits);
+    assert_eq!(family, Family::Sparse);
+    assert!(probe.is_none());
+    assert_eq!(SPARSE_PROBES.with(|c| c.get()), 0);
+
+    // When the structural branching bound exceeds sparse_cap (via cancelling H pairs)
+    // while active support stays within (256, sparse_cap], the scaled probe resolves Sparse
+    // and returns the evolved backend for reuse.
+    let mut probed_walk = sparse_walk.clone();
+    for q in 0..8 {
+        probed_walk.instructions.insert(
+            0,
+            Instruction::Gate {
+                gate: Gate::H,
+                targets: crate::circuit::smallvec![q],
+            },
+        );
+        probed_walk.instructions.insert(
+            1,
+            Instruction::Gate {
+                gate: Gate::H,
+                targets: crate::circuit::smallvec![q],
+            },
+        );
+    }
+    let (family, probe) = select_auto_backend_choice_with_probe(&probed_walk, false, &limits);
     assert_eq!(family, Family::Sparse);
     assert!(probe.is_some());
 
@@ -552,4 +579,108 @@ fn small_angle_rzz_trotter_keeps_mps_while_rcs_takes_tensor() {
             .is_some(),
         "4-layer random brickwork stays on tensor network"
     );
+}
+
+#[test]
+fn general_noise_backend_names_matches_supports_general_noise() {
+    let names = BackendKind::general_noise_backend_names();
+    let listed: Vec<&str> = names
+        .split(", ")
+        .map(|s| s.strip_prefix("or ").unwrap_or(s))
+        .collect();
+
+    #[allow(unused_mut)]
+    let mut variants: Vec<(&str, BackendKind)> = vec![
+        ("Auto", BackendKind::Auto),
+        ("Statevector", BackendKind::Statevector),
+        ("Stabilizer", BackendKind::Stabilizer),
+        ("Sparse", BackendKind::Sparse),
+        ("Mps", BackendKind::Mps { max_bond_dim: 16 }),
+        ("Mpo", BackendKind::Mpo { max_bond_dim: 16 }),
+        ("Camps", BackendKind::Camps { max_bond_dim: 16 }),
+        ("ProductState", BackendKind::ProductState),
+        ("TensorNetwork", BackendKind::TensorNetwork),
+        (
+            "TensorNetworkBounded",
+            BackendKind::TensorNetworkBounded { tolerance: 1e-4 },
+        ),
+        (
+            "TensorNetworkBp",
+            BackendKind::TensorNetworkBp { max_bond_dim: 8 },
+        ),
+        ("Factored", BackendKind::Factored),
+        ("FactoredStabilizer", BackendKind::FactoredStabilizer),
+        ("StabilizerRank", BackendKind::StabilizerRank),
+        ("DensityMatrix", BackendKind::DensityMatrix),
+        (
+            "StochasticPauli",
+            BackendKind::StochasticPauli { num_samples: 10 },
+        ),
+        (
+            "DeterministicPauli",
+            BackendKind::DeterministicPauli {
+                truncation: SpdTruncation::Threshold {
+                    epsilon: 0.0,
+                    max_terms: 0,
+                },
+            },
+        ),
+        (
+            "PauliPath",
+            BackendKind::PauliPath {
+                epsilon: 1e-6,
+                max_terms: 1024,
+            },
+        ),
+    ];
+    #[cfg(feature = "gpu")]
+    {
+        let ctx = GpuContext::stub_for_tests();
+        variants.push((
+            "AutoGpu",
+            BackendKind::AutoGpu {
+                context: ctx.clone(),
+            },
+        ));
+        variants.push((
+            "StatevectorGpu",
+            BackendKind::StatevectorGpu {
+                context: ctx.clone(),
+            },
+        ));
+        variants.push((
+            "DensityMatrixGpu",
+            BackendKind::DensityMatrixGpu {
+                context: ctx.clone(),
+            },
+        ));
+        variants.push(("StabilizerGpu", BackendKind::StabilizerGpu { context: ctx }));
+    }
+    #[cfg(feature = "distributed")]
+    {
+        let ctx = DistributedContext::serial();
+        variants.push((
+            "StatevectorDistributed",
+            BackendKind::StatevectorDistributed { context: ctx },
+        ));
+    }
+
+    let expected: Vec<&str> = variants
+        .iter()
+        .filter(|(_, kind)| kind.supports_general_noise())
+        .map(|(name, _)| *name)
+        .collect();
+    for name in &expected {
+        assert!(
+            listed.contains(name),
+            "general_noise_backend_names() is missing `{name}`: {names}"
+        );
+    }
+    for name in &listed {
+        assert!(
+            expected.contains(name),
+            "general_noise_backend_names() lists unsupported `{name}`: {names}"
+        );
+    }
+    assert_eq!(listed.len(), expected.len());
 }

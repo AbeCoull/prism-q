@@ -934,6 +934,22 @@ fn bench_auto_specialized(c: &mut Criterion) {
         },
     );
 
+    // 30q sparse-support walk (1024 active basis states) -> Sparse expectation route.
+    let sparse_walk = long_range_sparse_walk_circuit(30, 10);
+    let sparse_obs: Vec<Vec<PauliTerm>> = (0..4).map(|k| vec![PauliTerm::z(k * 7)]).collect();
+    group.bench_with_input(
+        BenchmarkId::new("sparse_walk_expect", 30),
+        &sparse_walk,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::run_expectation_values(black_box(circ), black_box(&sparse_obs), 42)
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
     // 14q Clifford+T circuit with terminal measurements (< 16q register floor) whose 24 T
     // gates teleport to all Clifford -> CompiledSampler vs TerminalStatevector.
     let n_zx = 14;

@@ -359,6 +359,14 @@ pub(super) fn validate_pauli_marginal_backend(kind: &BackendKind, circuit: &Circ
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static NATIVE_EXPECTATION_EXECUTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(super) static NATIVE_MARGINAL_EXECUTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn execute_marginals(
     route: MarginalRoute,
     kind: &BackendKind,
@@ -430,7 +438,13 @@ pub(super) fn execute_marginals(
                 .with_reason(RouteRule::ZxPhaseTeleport),
         }),
         MarginalRoute::HypergraphC3(hg) => specialized::execute_hypergraph_marginals(&hg),
-        MarginalRoute::OrbitQuotient => specialized::execute_orbit_marginals(circuit),
+        MarginalRoute::OrbitQuotient(probe) => specialized::execute_orbit_marginals(*probe),
+        MarginalRoute::SparseProbed(sparse) => {
+            let rule = backend_rule(kind, circuit, &BackendPlan::Sparse);
+            let mut result = marginals_from_pauli_expectations(&*sparse, circuit.num_qubits)?;
+            result.metadata.reason = route_metadata(&*sparse, false, rule).reason;
+            Ok(result)
+        }
         MarginalRoute::Tensor(planned, rule) => {
             let values = planned.contract(limits)?;
             Ok(MarginalsResult {
@@ -439,6 +453,8 @@ pub(super) fn execute_marginals(
             })
         }
         MarginalRoute::Native(plan) => {
+            #[cfg(test)]
+            NATIVE_MARGINAL_EXECUTIONS.with(|c| c.set(c.get() + 1));
             let rule = backend_rule(kind, circuit, &plan);
             let mut backend = plan.build(seed, limits);
             execute(&mut *backend, circuit, &SimOptions::classical_only())?;
@@ -581,14 +597,23 @@ pub(super) fn execute_expectations(
         ExpectationRoute::HypergraphC3(hg) => {
             specialized::execute_hypergraph_expectations(&hg, observables)
         }
-        ExpectationRoute::OrbitQuotient => {
-            specialized::execute_orbit_expectations(circuit, observables)
+        ExpectationRoute::OrbitQuotient(probe) => {
+            specialized::execute_orbit_expectations(*probe, observables)
+        }
+        ExpectationRoute::SparseProbed(sparse) => {
+            let values = sparse.pauli_expectations(observables)?;
+            Ok(analytic_expectations(
+                values,
+                route_metadata(&*sparse, false, rule),
+            ))
         }
         ExpectationRoute::Tensor(planned, _) => contract_tensor(planned, limits),
         ExpectationRoute::Statevector => {
             expectation_values_statevector(kind, circuit, observables, seed, limits)
         }
         ExpectationRoute::Native(plan) => {
+            #[cfg(test)]
+            NATIVE_EXPECTATION_EXECUTIONS.with(|c| c.set(c.get() + 1));
             let mut backend = plan.build(seed, limits);
             execute(&mut *backend, circuit, &SimOptions::classical_only())?;
             let values = backend.pauli_expectations(observables)?;

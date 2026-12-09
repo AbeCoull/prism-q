@@ -517,7 +517,7 @@ pub(super) enum ShotRoute {
     Guarded(Box<compiled::DeferredCircuit>),
     TeleportedCompiled(Box<Circuit>),
     TeleportedRegister(Box<Circuit>),
-    OrbitQuotient(TerminalCircuit),
+    OrbitQuotient(TerminalCircuit, Box<crate::engines::orbit::OrbitProbe>),
     TerminalStatevector(TerminalCircuit),
     Native(BackendPlan, TerminalCircuit),
     TerminalProbabilities(TerminalCircuit),
@@ -525,6 +525,7 @@ pub(super) enum ShotRoute {
     PerShot,
 }
 
+#[cfg(test)]
 pub(super) fn decide_native(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -856,9 +857,9 @@ pub(super) fn decide_shots_with_probe(
                 has_partial_independence,
             } => {
                 if terminal.circuit.save_points().next().is_none()
-                    && specialized::probe_auto_orbit(&terminal.circuit, limits).is_some()
+                    && let Some(probe) = specialized::probe_auto_orbit(&terminal.circuit, limits)
                 {
-                    return Ok((ShotRoute::OrbitQuotient(terminal), None));
+                    return Ok((ShotRoute::OrbitQuotient(terminal, Box::new(probe)), None));
                 }
                 let (plan, probe) = select_auto_backend_plan_with_probe(
                     kind,
@@ -923,7 +924,8 @@ pub(super) enum ExpectationRoute {
     TeleportedClifford(Box<Circuit>),
     TeleportedRegister(Box<RegisterExpectations>),
     HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
-    OrbitQuotient,
+    OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
+    SparseProbed(Box<crate::backend::sparse::SparseBackend>),
     Tensor(
         crate::backend::tensornetwork::BoundedExpectations,
         RouteRule,
@@ -972,9 +974,9 @@ pub(super) fn decide_expectations(
             }
             if !observables.is_empty()
                 && specialized::observables_are_orbit_supported(observables)
-                && specialized::probe_auto_orbit(circuit, limits).is_some()
+                && let Some(probe) = specialized::probe_auto_orbit(circuit, limits)
             {
-                return Ok(ExpectationRoute::OrbitQuotient);
+                return Ok(ExpectationRoute::OrbitQuotient(Box::new(probe)));
             }
             match select_auto_waterfall(
                 kind,
@@ -990,10 +992,13 @@ pub(super) fn decide_expectations(
                 AutoWaterfallOutcome::Tensor(planned, rule) => {
                     Ok(ExpectationRoute::Tensor(planned, rule))
                 }
-                AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, _) => {
+                AutoWaterfallOutcome::Plan(_, Some(sparse)) => {
+                    Ok(ExpectationRoute::SparseProbed(sparse))
+                }
+                AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, None) => {
                     Ok(ExpectationRoute::Statevector)
                 }
-                AutoWaterfallOutcome::Plan(plan, _) => Ok(ExpectationRoute::Native(plan)),
+                AutoWaterfallOutcome::Plan(plan, None) => Ok(ExpectationRoute::Native(plan)),
                 AutoWaterfallOutcome::DecomposedFallback => {
                     unreachable!("decomposed is false")
                 }
@@ -1054,7 +1059,7 @@ pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> 
             RouteRule::ZxPhaseTeleport
         }
         ExpectationRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
-        ExpectationRoute::OrbitQuotient => RouteRule::OrbitSymmetry,
+        ExpectationRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
         ExpectationRoute::Native(BackendPlan::RealStatevector { .. }) if kind.is_auto() => {
             RouteRule::RealStatevector
         }
@@ -1075,7 +1080,8 @@ pub(super) enum MarginalRoute {
     TeleportedClifford(Box<Circuit>),
     TeleportedRegister(Box<RegisterExpectations>),
     HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
-    OrbitQuotient,
+    OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
+    SparseProbed(Box<crate::backend::sparse::SparseBackend>),
     Spd {
         budget: Option<usize>,
     },
@@ -1155,8 +1161,8 @@ pub(super) fn decide_marginals_after_spd(
         {
             return Ok(MarginalRoute::HypergraphC3(Box::new(hg)));
         }
-        if specialized::probe_auto_orbit(circuit, limits).is_some() {
-            return Ok(MarginalRoute::OrbitQuotient);
+        if let Some(probe) = specialized::probe_auto_orbit(circuit, limits) {
+            return Ok(MarginalRoute::OrbitQuotient(Box::new(probe)));
         }
         let (decomposed, has_partial_independence) =
             match plan_probability_route(kind, circuit, limits) {
@@ -1184,14 +1190,18 @@ pub(super) fn decide_marginals_after_spd(
             },
         )? {
             AutoWaterfallOutcome::Tensor(planned, rule) => Ok(MarginalRoute::Tensor(planned, rule)),
-            AutoWaterfallOutcome::Plan(plan, _) => Ok(MarginalRoute::Native(plan)),
+            AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(MarginalRoute::SparseProbed(sparse)),
+            AutoWaterfallOutcome::Plan(plan, None) => Ok(MarginalRoute::Native(plan)),
             AutoWaterfallOutcome::DecomposedFallback => Ok(MarginalRoute::Probabilities),
         };
     }
-    Ok(match decide_native(kind, circuit, false, limits)? {
-        Some(plan) => MarginalRoute::Native(plan),
-        None => MarginalRoute::Probabilities,
-    })
+    Ok(
+        match decide_native_with_probe(kind, circuit, false, limits)? {
+            (Some(_), Some(sparse)) => MarginalRoute::SparseProbed(Box::new(sparse)),
+            (Some(plan), None) => MarginalRoute::Native(plan),
+            (None, _) => MarginalRoute::Probabilities,
+        },
+    )
 }
 
 pub(super) fn decide_diagnostic(

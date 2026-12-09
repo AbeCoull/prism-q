@@ -926,7 +926,7 @@ fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned
         .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
         .collect();
 
-    for min_scale in [0.9, 1e-4] {
+    for min_scale in [0.9, 1e-4, 1e-9, 1e-12] {
         let a_right = make_graded(&mut rng, min_scale);
         assert!(
             qr.try_cholesky_qr_right(&a_right, rows, cols),
@@ -1019,9 +1019,20 @@ fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned
         );
     }
 
-    // Ill-conditioned (cond ~ 1e9) and rank-deficient matrices must fall back cleanly.
-    let ill = make_graded(&mut rng, 1e-9);
-    assert!(!qr.try_cholesky_qr_right(&ill, rows, cols));
+    // Truly ill-conditioned near-dependent columns (kappa ~ 1e16), exact rank-deficient,
+    // and zero matrices must fall back cleanly to Householder QR.
+    let mut near_dep = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        let dep = near_dep[r * cols] + near_dep[r * cols + 1] * 1e-16;
+        near_dep[r * cols + (cols - 1)] = dep;
+    }
+    assert!(!qr.try_cholesky_qr_right(&near_dep, rows, cols));
+    let mut rank_def = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        let dep = rank_def[r * cols] + rank_def[r * cols + 1];
+        rank_def[r * cols + (cols - 1)] = dep;
+    }
+    assert!(!qr.try_cholesky_qr_right(&rank_def, rows, cols));
     let zero_mat = vec![ZERO; rows * cols];
     assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
     assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));

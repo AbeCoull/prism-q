@@ -237,12 +237,11 @@ fn avx512_row_kernels_match_avx2() {
                 pb.add(2 * j),
                 pc.add(2 * j),
                 pd.add(2 * j),
-                twiddles[0][j],
-                twiddles[0][j + 1],
-                twiddles[1][j],
-                twiddles[1][j + 1],
-                twiddles[2][j],
-                twiddles[2][j + 1],
+                Radix4TwiddlePair {
+                    w_2s_k: [twiddles[0][j], twiddles[0][j + 1]],
+                    w_2s_kps: [twiddles[1][j], twiddles[1][j + 1]],
+                    w_s_k: [twiddles[2][j], twiddles[2][j + 1]],
+                },
             );
         }
         let [pa, pb, pc, pd] = got.each_mut().map(|r| r.as_mut_ptr() as *mut f64);
@@ -291,12 +290,17 @@ fn avx512_radix4_groups_match_avx2_bitwise() {
                                 radix4_butterfly_pair_avx2fma(
                                     pw.add((g * 4 * s + k) * 2),
                                     s,
-                                    table[k * step_outer],
-                                    table[(k + 1) * step_outer],
-                                    table[(k + s) * step_outer],
-                                    table[(k + s + 1) * step_outer],
-                                    table[k * step_inner],
-                                    table[(k + 1) * step_inner],
+                                    Radix4TwiddlePair {
+                                        w_2s_k: [
+                                            table[k * step_outer],
+                                            table[(k + 1) * step_outer],
+                                        ],
+                                        w_2s_kps: [
+                                            table[(k + s) * step_outer],
+                                            table[(k + s + 1) * step_outer],
+                                        ],
+                                        w_s_k: [table[k * step_inner], table[(k + 1) * step_inner]],
+                                    },
                                 );
                             }
                         }
@@ -370,12 +374,17 @@ fn avx2_radix4_groups_match_reference_bitwise() {
                                 radix4_butterfly_pair_avx2fma(
                                     pw.add((g * 4 * s + k) * 2),
                                     s,
-                                    table[k * step_outer],
-                                    table[(k + 1) * step_outer],
-                                    table[(k + s) * step_outer],
-                                    table[(k + s + 1) * step_outer],
-                                    table[k * step_inner],
-                                    table[(k + 1) * step_inner],
+                                    Radix4TwiddlePair {
+                                        w_2s_k: [
+                                            table[k * step_outer],
+                                            table[(k + 1) * step_outer],
+                                        ],
+                                        w_2s_kps: [
+                                            table[(k + s) * step_outer],
+                                            table[(k + s + 1) * step_outer],
+                                        ],
+                                        w_s_k: [table[k * step_inner], table[(k + 1) * step_inner]],
+                                    },
                                 );
                             }
                         }
@@ -493,7 +502,18 @@ fn apply_radix4_groups_and_runs_match_scalar() {
             {
                 let [qa, qb, qc, qd] = want.each_mut().map(Vec::as_mut_slice);
                 for j in 0..len {
-                    radix4_butterfly_quartet_scalar(qa, qb, qc, qd, j, w0[j], w1[j], w2[j]);
+                    radix4_butterfly_quartet_scalar(
+                        qa,
+                        qb,
+                        qc,
+                        qd,
+                        j,
+                        Radix4Twiddles {
+                            w_2s_k: w0[j],
+                            w_2s_kps: w1[j],
+                            w_s_k: w2[j],
+                        },
+                    );
                 }
             }
             for (g, e) in got.iter().zip(&want) {

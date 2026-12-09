@@ -696,13 +696,18 @@ impl MpsBackend {
             );
 
             let mut acc = 0.0;
+            let ctx = K1DfsCtx {
+                trie: &sub.task.trie,
+                leaf_weights: &sub.task.leaf_weights,
+                right_id: &right_id,
+            };
             self.dfs_k1(
-                sub.child_node,
-                s0 + 1,
-                0,
-                &sub.task.trie,
-                &sub.task.leaf_weights,
-                &right_id,
+                DfsCursor {
+                    node: sub.child_node,
+                    site: s0 + 1,
+                    depth: 0,
+                },
+                &ctx,
                 &mut scratch,
                 &mut acc,
             );
@@ -721,59 +726,55 @@ impl MpsBackend {
         id_sum + acc_sum / norm
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn dfs_k1(
-        &self,
-        node: usize,
-        next_site: usize,
-        depth: usize,
-        trie: &PauliTrie,
-        leaf_weights: &[f64],
-        right_id: &[Vec<Complex64>],
-        scratch: &mut TrieScratch,
-        acc: &mut f64,
-    ) {
-        let lid = trie.nodes[node].leaf;
+    fn dfs_k1(&self, cur: DfsCursor, ctx: &K1DfsCtx<'_>, scratch: &mut TrieScratch, acc: &mut f64) {
+        let lid = ctx.trie.nodes[cur.node].leaf;
         if lid != u32::MAX {
-            let d = self.sites[next_site - 1].bond_right;
-            let val = trace_lr_re(&scratch.envs[depth], &right_id[next_site], d);
-            *acc += leaf_weights[lid as usize] * val;
+            let d = self.sites[cur.site - 1].bond_right;
+            let val = trace_lr_re(&scratch.envs[cur.depth], &ctx.right_id[cur.site], d);
+            *acc += ctx.leaf_weights[lid as usize] * val;
         }
-        let children = trie.nodes[node].children;
+        let children = ctx.trie.nodes[cur.node].children;
         if children.iter().all(|&c| c == u32::MAX) {
             return;
         }
-        let a = &self.sites[next_site];
+        let a = &self.sites[cur.site];
         let bl = a.bond_left;
         let br = a.bond_right;
         {
-            let bra_buf = &mut scratch.bra_half[depth + 1];
+            let bra_buf = &mut scratch.bra_half[cur.depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
-            gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
+            gemm_tn_seq::<true>(bra_buf, &scratch.envs[cur.depth], &a.data, bl, bl, 2 * br);
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
                 continue;
             }
-            let len = scratch.bra_half[depth + 1].len();
-            scratch.folded[depth + 1].resize(len, ZERO);
+            let len = scratch.bra_half[cur.depth + 1].len();
+            scratch.folded[cur.depth + 1].resize(len, ZERO);
             fold_left_pauli(
-                &scratch.bra_half[depth + 1],
-                &mut scratch.folded[depth + 1],
+                &scratch.bra_half[cur.depth + 1],
+                &mut scratch.folded[cur.depth + 1],
                 br,
                 li as u8,
             );
-            let out_env = &mut scratch.envs[depth + 1];
+            let out_env = &mut scratch.envs[cur.depth + 1];
             out_env.resize(br * br, ZERO);
-            gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
+            gemm_tn_seq::<false>(
+                out_env,
+                &scratch.folded[cur.depth + 1],
+                &a.data,
+                2 * bl,
+                br,
+                br,
+            );
 
             self.dfs_k1(
-                child as usize,
-                next_site + 1,
-                depth + 1,
-                trie,
-                leaf_weights,
-                right_id,
+                DfsCursor {
+                    node: child as usize,
+                    site: cur.site + 1,
+                    depth: cur.depth + 1,
+                },
+                ctx,
                 scratch,
                 acc,
             );
@@ -993,9 +994,11 @@ impl MpsBackend {
 
             let mut results: Vec<(u32, Vec<Complex64>)> = Vec::new();
             self.dfs_left_collect(
-                sub.node,
-                next_site,
-                depth,
+                DfsCursor {
+                    node: sub.node,
+                    site: next_site,
+                    depth,
+                },
                 m,
                 sub.trie,
                 &mut scratch,
@@ -1024,52 +1027,58 @@ impl MpsBackend {
         out_mats
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dfs_left_collect(
         &self,
-        node: usize,
-        next_site: usize,
-        depth: usize,
+        cur: DfsCursor,
         m: usize,
         trie: &PauliTrie,
         scratch: &mut TrieScratch,
         results: &mut Vec<(u32, Vec<Complex64>)>,
     ) {
-        if next_site == m {
-            let lid = trie.nodes[node].leaf;
+        if cur.site == m {
+            let lid = trie.nodes[cur.node].leaf;
             if lid != u32::MAX {
-                results.push((lid, scratch.envs[depth].clone()));
+                results.push((lid, scratch.envs[cur.depth].clone()));
             }
             return;
         }
-        let children = trie.nodes[node].children;
-        let a = &self.sites[next_site];
+        let children = trie.nodes[cur.node].children;
+        let a = &self.sites[cur.site];
         let bl = a.bond_left;
         let br = a.bond_right;
         {
-            let bra_buf = &mut scratch.bra_half[depth + 1];
+            let bra_buf = &mut scratch.bra_half[cur.depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
-            gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
+            gemm_tn_seq::<true>(bra_buf, &scratch.envs[cur.depth], &a.data, bl, bl, 2 * br);
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
                 continue;
             }
-            let len = scratch.bra_half[depth + 1].len();
-            scratch.folded[depth + 1].resize(len, ZERO);
+            let len = scratch.bra_half[cur.depth + 1].len();
+            scratch.folded[cur.depth + 1].resize(len, ZERO);
             fold_left_pauli(
-                &scratch.bra_half[depth + 1],
-                &mut scratch.folded[depth + 1],
+                &scratch.bra_half[cur.depth + 1],
+                &mut scratch.folded[cur.depth + 1],
                 br,
                 li as u8,
             );
-            let out_env = &mut scratch.envs[depth + 1];
+            let out_env = &mut scratch.envs[cur.depth + 1];
             out_env.resize(br * br, ZERO);
-            gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
+            gemm_tn_seq::<false>(
+                out_env,
+                &scratch.folded[cur.depth + 1],
+                &a.data,
+                2 * bl,
+                br,
+                br,
+            );
             self.dfs_left_collect(
-                child as usize,
-                next_site + 1,
-                depth + 1,
+                DfsCursor {
+                    node: child as usize,
+                    site: cur.site + 1,
+                    depth: cur.depth + 1,
+                },
                 m,
                 trie,
                 scratch,
@@ -1152,15 +1161,20 @@ impl MpsBackend {
             };
 
             let mut acc = 0.0;
-            self.dfs_right_close(
-                sub.node,
-                cur_site,
-                depth,
+            let ctx = CloseDfsCtx {
                 m,
-                sub.trie,
-                left_mats_t,
-                by_right,
+                trie: sub.trie,
+                opp_mats_t: left_mats_t,
+                by_side: by_right,
                 mat_elems,
+            };
+            self.dfs_right_close(
+                DfsCursor {
+                    node: sub.node,
+                    site: cur_site,
+                    depth,
+                },
+                &ctx,
                 &mut scratch,
                 &mut acc,
             );
@@ -1179,65 +1193,63 @@ impl MpsBackend {
         acc_empty + acc_sub
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dfs_right_close(
         &self,
-        node: usize,
-        cur_site: usize,
-        depth: usize,
-        m: usize,
-        trie: &PauliTrie,
-        left_mats_t: &[Complex64],
-        by_right: &[Vec<(u32, f64)>],
-        mat_elems: usize,
+        cur: DfsCursor,
+        ctx: &CloseDfsCtx<'_>,
         scratch: &mut TrieScratch,
         acc: &mut f64,
     ) {
-        if cur_site == m {
-            let rid = trie.nodes[node].leaf;
+        if cur.site == ctx.m {
+            let rid = ctx.trie.nodes[cur.node].leaf;
             if rid != u32::MAX {
-                let r_mat = &scratch.envs[depth];
-                for &(lid, w) in &by_right[rid as usize] {
-                    let base = lid as usize * mat_elems;
-                    *acc += w * dot_flat_re(&left_mats_t[base..base + mat_elems], r_mat);
+                let r_mat = &scratch.envs[cur.depth];
+                for &(lid, w) in &ctx.by_side[rid as usize] {
+                    let base = lid as usize * ctx.mat_elems;
+                    *acc += w * dot_flat_re(&ctx.opp_mats_t[base..base + ctx.mat_elems], r_mat);
                 }
             }
             return;
         }
-        let next_site = cur_site - 1;
-        let children = trie.nodes[node].children;
+        let next_site = cur.site - 1;
+        let children = ctx.trie.nodes[cur.node].children;
         let a = &self.sites[next_site];
         let bl = a.bond_left;
         let br = a.bond_right;
         {
-            let ket_buf = &mut scratch.bra_half[depth + 1];
+            let ket_buf = &mut scratch.bra_half[cur.depth + 1];
             ket_buf.resize(bl * 2 * br, ZERO);
-            gemm_nn_seq(ket_buf, &a.data, &scratch.envs[depth], 2 * bl, br, br);
+            gemm_nn_seq(ket_buf, &a.data, &scratch.envs[cur.depth], 2 * bl, br, br);
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
                 continue;
             }
-            let len = scratch.bra_half[depth + 1].len();
-            scratch.folded[depth + 1].resize(len, ZERO);
+            let len = scratch.bra_half[cur.depth + 1].len();
+            scratch.folded[cur.depth + 1].resize(len, ZERO);
             fold_right_pauli(
-                &scratch.bra_half[depth + 1],
-                &mut scratch.folded[depth + 1],
+                &scratch.bra_half[cur.depth + 1],
+                &mut scratch.folded[cur.depth + 1],
                 br,
                 li as u8,
             );
-            let out_env = &mut scratch.envs[depth + 1];
+            let out_env = &mut scratch.envs[cur.depth + 1];
             out_env.resize(bl * bl, ZERO);
-            gemm_nh_seq(out_env, &scratch.folded[depth + 1], &a.data, bl, 2 * br, bl);
+            gemm_nh_seq(
+                out_env,
+                &scratch.folded[cur.depth + 1],
+                &a.data,
+                bl,
+                2 * br,
+                bl,
+            );
             self.dfs_right_close(
-                child as usize,
-                next_site,
-                depth + 1,
-                m,
-                trie,
-                left_mats_t,
-                by_right,
-                mat_elems,
+                DfsCursor {
+                    node: child as usize,
+                    site: next_site,
+                    depth: cur.depth + 1,
+                },
+                ctx,
                 scratch,
                 acc,
             );
@@ -1314,9 +1326,11 @@ impl MpsBackend {
 
             let mut results = Vec::new();
             self.dfs_right_collect(
-                sub.node,
-                cur_site,
-                depth,
+                DfsCursor {
+                    node: sub.node,
+                    site: cur_site,
+                    depth,
+                },
                 m,
                 sub.trie,
                 &mut scratch,
@@ -1345,53 +1359,59 @@ impl MpsBackend {
         out_mats
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dfs_right_collect(
         &self,
-        node: usize,
-        cur_site: usize,
-        depth: usize,
+        cur: DfsCursor,
         m: usize,
         trie: &PauliTrie,
         scratch: &mut TrieScratch,
         results: &mut Vec<(u32, Vec<Complex64>)>,
     ) {
-        if cur_site == m {
-            let rid = trie.nodes[node].leaf;
+        if cur.site == m {
+            let rid = trie.nodes[cur.node].leaf;
             if rid != u32::MAX {
-                results.push((rid, scratch.envs[depth].clone()));
+                results.push((rid, scratch.envs[cur.depth].clone()));
             }
             return;
         }
-        let next_site = cur_site - 1;
-        let children = trie.nodes[node].children;
+        let next_site = cur.site - 1;
+        let children = trie.nodes[cur.node].children;
         let a = &self.sites[next_site];
         let bl = a.bond_left;
         let br = a.bond_right;
         {
-            let ket_buf = &mut scratch.bra_half[depth + 1];
+            let ket_buf = &mut scratch.bra_half[cur.depth + 1];
             ket_buf.resize(bl * 2 * br, ZERO);
-            gemm_nn_seq(ket_buf, &a.data, &scratch.envs[depth], 2 * bl, br, br);
+            gemm_nn_seq(ket_buf, &a.data, &scratch.envs[cur.depth], 2 * bl, br, br);
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
                 continue;
             }
-            let len = scratch.bra_half[depth + 1].len();
-            scratch.folded[depth + 1].resize(len, ZERO);
+            let len = scratch.bra_half[cur.depth + 1].len();
+            scratch.folded[cur.depth + 1].resize(len, ZERO);
             fold_right_pauli(
-                &scratch.bra_half[depth + 1],
-                &mut scratch.folded[depth + 1],
+                &scratch.bra_half[cur.depth + 1],
+                &mut scratch.folded[cur.depth + 1],
                 br,
                 li as u8,
             );
-            let out_env = &mut scratch.envs[depth + 1];
+            let out_env = &mut scratch.envs[cur.depth + 1];
             out_env.resize(bl * bl, ZERO);
-            gemm_nh_seq(out_env, &scratch.folded[depth + 1], &a.data, bl, 2 * br, bl);
+            gemm_nh_seq(
+                out_env,
+                &scratch.folded[cur.depth + 1],
+                &a.data,
+                bl,
+                2 * br,
+                bl,
+            );
             self.dfs_right_collect(
-                child as usize,
-                next_site,
-                depth + 1,
+                DfsCursor {
+                    node: child as usize,
+                    site: next_site,
+                    depth: cur.depth + 1,
+                },
                 m,
                 trie,
                 scratch,
@@ -1470,15 +1490,20 @@ impl MpsBackend {
             };
 
             let mut acc = 0.0;
-            self.dfs_left_close(
-                sub.node,
-                next_site,
-                depth,
+            let ctx = CloseDfsCtx {
                 m,
-                sub.trie,
-                right_mats_t,
-                by_left,
+                trie: sub.trie,
+                opp_mats_t: right_mats_t,
+                by_side: by_left,
                 mat_elems,
+            };
+            self.dfs_left_close(
+                DfsCursor {
+                    node: sub.node,
+                    site: next_site,
+                    depth,
+                },
+                &ctx,
                 &mut scratch,
                 &mut acc,
             );
@@ -1497,69 +1522,88 @@ impl MpsBackend {
         acc_empty + acc_sub
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dfs_left_close(
         &self,
-        node: usize,
-        next_site: usize,
-        depth: usize,
-        m: usize,
-        trie: &PauliTrie,
-        right_mats_t: &[Complex64],
-        by_left: &[Vec<(u32, f64)>],
-        mat_elems: usize,
+        cur: DfsCursor,
+        ctx: &CloseDfsCtx<'_>,
         scratch: &mut TrieScratch,
         acc: &mut f64,
     ) {
-        if next_site == m {
-            let lid = trie.nodes[node].leaf;
+        if cur.site == ctx.m {
+            let lid = ctx.trie.nodes[cur.node].leaf;
             if lid != u32::MAX {
-                let l_mat = &scratch.envs[depth];
-                for &(rid, w) in &by_left[lid as usize] {
-                    let base = rid as usize * mat_elems;
-                    *acc += w * dot_flat_re(l_mat, &right_mats_t[base..base + mat_elems]);
+                let l_mat = &scratch.envs[cur.depth];
+                for &(rid, w) in &ctx.by_side[lid as usize] {
+                    let base = rid as usize * ctx.mat_elems;
+                    *acc += w * dot_flat_re(l_mat, &ctx.opp_mats_t[base..base + ctx.mat_elems]);
                 }
             }
             return;
         }
-        let children = trie.nodes[node].children;
-        let a = &self.sites[next_site];
+        let children = ctx.trie.nodes[cur.node].children;
+        let a = &self.sites[cur.site];
         let bl = a.bond_left;
         let br = a.bond_right;
         {
-            let bra_buf = &mut scratch.bra_half[depth + 1];
+            let bra_buf = &mut scratch.bra_half[cur.depth + 1];
             bra_buf.resize(bl * 2 * br, ZERO);
-            gemm_tn_seq::<true>(bra_buf, &scratch.envs[depth], &a.data, bl, bl, 2 * br);
+            gemm_tn_seq::<true>(bra_buf, &scratch.envs[cur.depth], &a.data, bl, bl, 2 * br);
         }
         for (li, &child) in children.iter().enumerate() {
             if child == u32::MAX {
                 continue;
             }
-            let len = scratch.bra_half[depth + 1].len();
-            scratch.folded[depth + 1].resize(len, ZERO);
+            let len = scratch.bra_half[cur.depth + 1].len();
+            scratch.folded[cur.depth + 1].resize(len, ZERO);
             fold_left_pauli(
-                &scratch.bra_half[depth + 1],
-                &mut scratch.folded[depth + 1],
+                &scratch.bra_half[cur.depth + 1],
+                &mut scratch.folded[cur.depth + 1],
                 br,
                 li as u8,
             );
-            let out_env = &mut scratch.envs[depth + 1];
+            let out_env = &mut scratch.envs[cur.depth + 1];
             out_env.resize(br * br, ZERO);
-            gemm_tn_seq::<false>(out_env, &scratch.folded[depth + 1], &a.data, 2 * bl, br, br);
+            gemm_tn_seq::<false>(
+                out_env,
+                &scratch.folded[cur.depth + 1],
+                &a.data,
+                2 * bl,
+                br,
+                br,
+            );
             self.dfs_left_close(
-                child as usize,
-                next_site + 1,
-                depth + 1,
-                m,
-                trie,
-                right_mats_t,
-                by_left,
-                mat_elems,
+                DfsCursor {
+                    node: child as usize,
+                    site: cur.site + 1,
+                    depth: cur.depth + 1,
+                },
+                ctx,
                 scratch,
                 acc,
             );
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct DfsCursor {
+    node: usize,
+    site: usize,
+    depth: usize,
+}
+
+struct K1DfsCtx<'a> {
+    trie: &'a PauliTrie,
+    leaf_weights: &'a [f64],
+    right_id: &'a [Vec<Complex64>],
+}
+
+struct CloseDfsCtx<'a> {
+    m: usize,
+    trie: &'a PauliTrie,
+    opp_mats_t: &'a [Complex64],
+    by_side: &'a [Vec<(u32, f64)>],
+    mat_elems: usize,
 }
 
 #[cfg(kani)]

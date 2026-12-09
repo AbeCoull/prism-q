@@ -5,6 +5,21 @@ use super::*;
 /// A `mutable` array argument's source array and the offsets its elements came from.
 type ArrayWriteBack = (String, Vec<usize>);
 
+#[derive(Clone, Copy)]
+struct DefCallSite<'s> {
+    name: &'s str,
+    runtime: bool,
+    line: usize,
+}
+
+struct ArrayParamSpec<'p, 'a> {
+    name: &'a str,
+    mutable: bool,
+    ty: &'p str,
+    width: Option<&'p Expr<'a>>,
+    shape: &'p ArrayShape<'a>,
+}
+
 /// What the arguments of one inlined `def` call bind, gathered before its body runs.
 #[derive(Default)]
 struct DefArguments<'a> {
@@ -719,6 +734,11 @@ impl<'a> Parser<'a> {
                 None => {}
             }
         }
+        let call = DefCallSite {
+            name,
+            runtime,
+            line,
+        };
         let mut bound_qubits = HashSet::new();
         for (slot, argument) in def.args.iter().zip(args) {
             match slot {
@@ -726,43 +746,32 @@ impl<'a> Parser<'a> {
                     name: param_name,
                     width,
                 } => self.bind_qubit_param(
-                    name,
+                    call,
                     param_name,
                     width.as_ref(),
                     argument,
                     &mut bound_qubits,
                     &mut bound,
-                    line,
                 )?,
                 DefParam::Value {
                     name: param_name,
                     ty,
                     width,
                 } => self.bind_value_param(
-                    name,
+                    call,
                     param_name,
                     ty,
                     width.as_ref(),
                     argument,
-                    runtime,
                     &mut bound,
-                    line,
                 )?,
                 DefParam::Duration(param_name) => {
-                    self.bind_duration_param(name, param_name, argument, &mut bound, line)?
+                    self.bind_duration_param(call, param_name, argument, &mut bound)?
                 }
                 DefParam::Bit {
                     name: param_name,
                     width,
-                } => self.bind_bit_param(
-                    name,
-                    param_name,
-                    width.as_ref(),
-                    argument,
-                    runtime,
-                    &mut bound,
-                    line,
-                )?,
+                } => self.bind_bit_param(call, param_name, width.as_ref(), argument, &mut bound)?,
                 DefParam::Array {
                     name: param_name,
                     mutable,
@@ -770,33 +779,32 @@ impl<'a> Parser<'a> {
                     width,
                     shape,
                 } => self.bind_array_param(
-                    name,
-                    param_name,
-                    *mutable,
-                    ty,
-                    width.as_ref(),
-                    shape,
+                    call,
+                    ArrayParamSpec {
+                        name: param_name,
+                        mutable: *mutable,
+                        ty,
+                        width: width.as_ref(),
+                        shape,
+                    },
                     argument,
-                    runtime,
                     &mut bound,
-                    line,
                 )?,
             }
         }
         Ok(bound)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_qubit_param(
         &self,
-        name: &str,
+        call: DefCallSite<'_>,
         param_name: &'a str,
         width: Option<&Expr>,
         argument: &Argument,
         bound_qubits: &mut HashSet<usize>,
         bound: &mut DefArguments<'a>,
-        line: usize,
     ) -> Result<()> {
+        let DefCallSite { name, line, .. } = call;
         let operand = match argument {
             Argument::Operand(operand) => operand.clone(),
             Argument::Value(expr) => {
@@ -841,18 +849,20 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_value_param(
         &self,
-        name: &str,
+        call: DefCallSite<'_>,
         param_name: &'a str,
         ty: &str,
         width: Option<&Expr>,
         argument: &Argument,
-        runtime: bool,
         bound: &mut DefArguments<'a>,
-        line: usize,
     ) -> Result<()> {
+        let DefCallSite {
+            name,
+            runtime,
+            line,
+        } = call;
         let element = self.element_argument(argument);
         let expr = match (argument, &element) {
             (_, Some(element)) => element,
@@ -911,12 +921,12 @@ impl<'a> Parser<'a> {
 
     fn bind_duration_param(
         &self,
-        name: &str,
+        call: DefCallSite<'_>,
         param_name: &'a str,
         argument: &Argument,
         bound: &mut DefArguments<'a>,
-        line: usize,
     ) -> Result<()> {
+        let DefCallSite { name, line, .. } = call;
         let Argument::Value(expr) = argument else {
             return Err(parse_error(
                 line,
@@ -941,17 +951,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_bit_param(
         &self,
-        name: &str,
+        call: DefCallSite<'_>,
         param_name: &'a str,
         width: Option<&Expr>,
         argument: &Argument,
-        runtime: bool,
         bound: &mut DefArguments<'a>,
-        line: usize,
     ) -> Result<()> {
+        let DefCallSite {
+            name,
+            runtime,
+            line,
+        } = call;
         if runtime && let Some((size, value)) = self.runtime_bit_argument(argument, line)? {
             let wanted = width
                 .map(|width| self.integer_of(width, line))
@@ -1020,20 +1032,25 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_array_param(
         &self,
-        name: &str,
-        param_name: &'a str,
-        mutable: bool,
-        ty: &str,
-        width: Option<&Expr>,
-        shape: &ArrayShape,
+        call: DefCallSite<'_>,
+        spec: ArrayParamSpec<'_, 'a>,
         argument: &Argument,
-        runtime: bool,
         bound: &mut DefArguments<'a>,
-        line: usize,
     ) -> Result<()> {
+        let DefCallSite {
+            name,
+            runtime,
+            line,
+        } = call;
+        let ArrayParamSpec {
+            name: param_name,
+            mutable,
+            ty,
+            width,
+            shape,
+        } = spec;
         let reference = match argument {
             Argument::Value(expr) => expr.clone(),
             Argument::Operand(operand) => operand_reference(operand)?,

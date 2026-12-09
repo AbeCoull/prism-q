@@ -58,25 +58,34 @@ pub(super) fn radix4_butterfly_scalar(
     state[i + 3 * s] = od;
 }
 
+/// Three radix-4 butterfly twiddles for one offset.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    any(target_arch = "aarch64", not(feature = "parallel")),
+    allow(dead_code)
+)]
+pub(super) struct Radix4Twiddles {
+    pub(super) w_2s_k: Complex64,
+    pub(super) w_2s_kps: Complex64,
+    pub(super) w_s_k: Complex64,
+}
+
 /// Apply one radix-4 butterfly across four disjoint quarter slices.
 #[inline(always)]
 #[cfg_attr(
     any(target_arch = "aarch64", not(feature = "parallel")),
     allow(dead_code)
 )]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn radix4_butterfly_quartet_scalar(
     qa: &mut [Complex64],
     qb: &mut [Complex64],
     qc: &mut [Complex64],
     qd: &mut [Complex64],
     j: usize,
-    w_2s_k: Complex64,
-    w_2s_kps: Complex64,
-    w_s_k: Complex64,
+    w: Radix4Twiddles,
 ) {
     let (oa, ob, oc, od) =
-        radix4_butterfly_values(qa[j], qb[j], qc[j], qd[j], w_2s_k, w_2s_kps, w_s_k);
+        radix4_butterfly_values(qa[j], qb[j], qc[j], qd[j], w.w_2s_k, w.w_2s_kps, w.w_s_k);
     qa[j] = oa;
     qb[j] = ob;
     qc[j] = oc;
@@ -142,6 +151,15 @@ unsafe fn radix4_butterfly_fma(
     }
 }
 
+/// Twiddle pair for two adjacent radix-4 butterflies in AVX2 tests.
+#[cfg(all(target_arch = "x86_64", test))]
+#[derive(Clone, Copy)]
+pub(super) struct Radix4TwiddlePair {
+    pub(super) w_2s_k: [Complex64; 2],
+    pub(super) w_2s_kps: [Complex64; 2],
+    pub(super) w_s_k: [Complex64; 2],
+}
+
 /// AVX2-256 SIMD variant: processes TWO radix-4 butterflies per call (at
 /// consecutive `k` and `k+1`, four complex amplitudes each, eight elements
 /// total). Each load/store is one 256-bit op covering two adjacent complex
@@ -149,16 +167,10 @@ unsafe fn radix4_butterfly_fma(
 /// scalar-by-scalar since the inner twiddle step is 2.
 #[cfg(all(target_arch = "x86_64", test))]
 #[target_feature(enable = "avx2,fma")]
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn radix4_butterfly_pair_avx2fma(
     base_ptr: *mut f64,
     inner_stride: usize,
-    w_2s_k0: Complex64,
-    w_2s_k1: Complex64,
-    w_2s_kps0: Complex64,
-    w_2s_kps1: Complex64,
-    w_s_k0: Complex64,
-    w_s_k1: Complex64,
+    w: Radix4TwiddlePair,
 ) {
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
@@ -181,6 +193,9 @@ pub(super) unsafe fn radix4_butterfly_pair_avx2fma(
 
         // c_rr layout: [w0.re, w0.re, w1.re, w1.re], broadcasts each twiddle's
         // real part to the two lanes corresponding to that butterfly's complex.
+        let [w_2s_k0, w_2s_k1] = w.w_2s_k;
+        let [w_2s_kps0, w_2s_kps1] = w.w_2s_kps;
+        let [w_s_k0, w_s_k1] = w.w_s_k;
         let w_2s_k_rr = _mm256_set_pd(w_2s_k1.re, w_2s_k1.re, w_2s_k0.re, w_2s_k0.re);
         let w_2s_k_ii = _mm256_set_pd(w_2s_k1.im, w_2s_k1.im, w_2s_k0.im, w_2s_k0.im);
         let w_2s_kps_rr = _mm256_set_pd(w_2s_kps1.re, w_2s_kps1.re, w_2s_kps0.re, w_2s_kps0.re);
@@ -214,18 +229,12 @@ pub(super) unsafe fn radix4_butterfly_pair_avx2fma(
 
 #[cfg(all(target_arch = "x86_64", test))]
 #[target_feature(enable = "avx2,fma")]
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn radix4_butterfly_pair_slices_avx2fma(
     a_ptr: *mut f64,
     b_ptr: *mut f64,
     c_ptr: *mut f64,
     d_ptr: *mut f64,
-    w_2s_k0: Complex64,
-    w_2s_k1: Complex64,
-    w_2s_kps0: Complex64,
-    w_2s_kps1: Complex64,
-    w_s_k0: Complex64,
-    w_s_k1: Complex64,
+    w: Radix4TwiddlePair,
 ) {
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
@@ -240,6 +249,9 @@ pub(super) unsafe fn radix4_butterfly_pair_slices_avx2fma(
         let c = _mm256_loadu_pd(c_ptr);
         let d = _mm256_loadu_pd(d_ptr);
 
+        let [w_2s_k0, w_2s_k1] = w.w_2s_k;
+        let [w_2s_kps0, w_2s_kps1] = w.w_2s_kps;
+        let [w_s_k0, w_s_k1] = w.w_s_k;
         let w_2s_k_rr = _mm256_set_pd(w_2s_k1.re, w_2s_k1.re, w_2s_k0.re, w_2s_k0.re);
         let w_2s_k_ii = _mm256_set_pd(w_2s_k1.im, w_2s_k1.im, w_2s_k0.im, w_2s_k0.im);
         let w_2s_kps_rr = _mm256_set_pd(w_2s_kps1.re, w_2s_kps1.re, w_2s_kps0.re, w_2s_kps0.re);
@@ -574,7 +586,6 @@ unsafe fn neon_twiddle_parts(
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-#[allow(clippy::too_many_arguments)]
 unsafe fn radix4_butterfly_neon(
     base_ptr: *mut f64,
     inner_stride: usize,
@@ -667,7 +678,6 @@ mod radix4_butterfly_neon_proofs {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn radix4_butterfly_slices_neon(
     a_ptr: *mut f64,
     b_ptr: *mut f64,
@@ -922,31 +932,42 @@ unsafe fn fft_stage_pair_chunk(
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "parallel"))]
+#[derive(Clone, Copy)]
+struct Radix4QuarterPtrs {
+    a: *mut f64,
+    b: *mut f64,
+    c: *mut f64,
+    d: *mut f64,
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "parallel"))]
+#[derive(Clone, Copy)]
+struct Radix4TwiddlePtrs {
+    outer: *const Complex64,
+    outer_s: *const Complex64,
+    inner: *const Complex64,
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "parallel"))]
 #[target_feature(enable = "avx2,fma")]
-#[allow(clippy::too_many_arguments)]
 unsafe fn radix4_runs_avx2fma(
-    pa: *mut f64,
-    pb: *mut f64,
-    pc: *mut f64,
-    pd: *mut f64,
+    ptrs: Radix4QuarterPtrs,
     start: usize,
     end: usize,
-    w_outer: *const Complex64,
-    w_outer_s: *const Complex64,
-    w_inner: *const Complex64,
+    twiddles: Radix4TwiddlePtrs,
 ) {
     // SAFETY: same contract as the enclosing unsafe fn.
     unsafe {
         use std::arch::x86_64::_mm256_loadu_pd;
         for j in (start..end).step_by(2) {
             radix4_butterfly_pair_packed_avx2fma(
-                pa.add(j * 2),
-                pb.add(j * 2),
-                pc.add(j * 2),
-                pd.add(j * 2),
-                _mm256_loadu_pd(w_outer.add(j).cast()),
-                _mm256_loadu_pd(w_outer_s.add(j).cast()),
-                _mm256_loadu_pd(w_inner.add(j).cast()),
+                ptrs.a.add(j * 2),
+                ptrs.b.add(j * 2),
+                ptrs.c.add(j * 2),
+                ptrs.d.add(j * 2),
+                _mm256_loadu_pd(twiddles.outer.add(j).cast()),
+                _mm256_loadu_pd(twiddles.outer_s.add(j).cast()),
+                _mm256_loadu_pd(twiddles.inner.add(j).cast()),
             );
         }
     }
@@ -1007,15 +1028,19 @@ pub(super) fn radix4_runs(
             let end_pair = n & !1;
             if j < end_pair {
                 radix4_runs_avx2fma(
-                    pa,
-                    pb,
-                    pc,
-                    pd,
+                    Radix4QuarterPtrs {
+                        a: pa,
+                        b: pb,
+                        c: pc,
+                        d: pd,
+                    },
                     j,
                     end_pair,
-                    w_outer.as_ptr(),
-                    w_outer_s.as_ptr(),
-                    w_inner.as_ptr(),
+                    Radix4TwiddlePtrs {
+                        outer: w_outer.as_ptr(),
+                        outer_s: w_outer_s.as_ptr(),
+                        inner: w_inner.as_ptr(),
+                    },
                 );
                 j = end_pair;
             }
@@ -1027,9 +1052,11 @@ pub(super) fn radix4_runs(
                 qc,
                 qd,
                 j,
-                w_outer[j],
-                w_outer_s[j],
-                w_inner[j],
+                Radix4Twiddles {
+                    w_2s_k: w_outer[j],
+                    w_2s_kps: w_outer_s[j],
+                    w_s_k: w_inner[j],
+                },
             );
         }
         return;
@@ -1060,7 +1087,18 @@ pub(super) fn radix4_runs(
 
     #[cfg(not(target_arch = "aarch64"))]
     for j in 0..n {
-        radix4_butterfly_quartet_scalar(qa, qb, qc, qd, j, w_outer[j], w_outer_s[j], w_inner[j]);
+        radix4_butterfly_quartet_scalar(
+            qa,
+            qb,
+            qc,
+            qd,
+            j,
+            Radix4Twiddles {
+                w_2s_k: w_outer[j],
+                w_2s_kps: w_outer_s[j],
+                w_s_k: w_inner[j],
+            },
+        );
     }
 }
 

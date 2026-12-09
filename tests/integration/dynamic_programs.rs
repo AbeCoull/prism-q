@@ -1502,3 +1502,22 @@ fn run_qasm_dynamic_executes_while_and_logical_and() {
     assert_eq!(direct.shots, explicit.shots);
     assert!(direct.shots.iter().all(|bits| bits[0] && bits[1]));
 }
+
+#[test]
+fn runtime_non_finite_fractional_power_errors() {
+    let program = parse(
+        "OPENQASM 3.0;
+        qubit q;
+        bit c;
+        x q;
+        c = measure q;
+        float x = -1.0 - c;
+        float y = x ** 0.5;",
+    );
+    let err = simulate_program(&program).seed(42).shots(1).unwrap_err();
+    assert!(
+        matches!(err, PrismError::InvalidParameter { .. })
+            && err.to_string().contains("non-finite"),
+        "got {err}"
+    );
+}

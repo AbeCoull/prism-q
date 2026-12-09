@@ -182,6 +182,15 @@ fn parse_error(line: usize, message: impl Into<String>) -> PrismError {
     }
 }
 
+fn global_phase_gate(angle: f64, qubit: usize) -> Instruction {
+    let scale = Complex64::from_polar(1.0, angle);
+    let zero = Complex64::new(0.0, 0.0);
+    ig(
+        Gate::Fused(Box::new([[scale, zero], [zero, scale]])),
+        &[qubit],
+    )
+}
+
 pub(crate) fn unsupported(line: usize, construct: impl Into<String>) -> PrismError {
     PrismError::UnsupportedConstruct {
         construct: construct.into(),
@@ -1081,7 +1090,11 @@ impl<'a> Parser<'a> {
                             format!("pow({k}) exponent is not finite"),
                         ));
                     }
-                    angle *= k;
+                    if k.fract() != 0.0 {
+                        angle = crate::gates::principal_angle(angle) * k;
+                    } else {
+                        angle *= k;
+                    }
                 }
                 Modifier::Ctrl { .. } => {}
             }
@@ -1103,12 +1116,7 @@ impl<'a> Parser<'a> {
                     "`gphase` needs a qubit to carry the phase, and none is declared",
                 ));
             }
-            let scale = Complex64::from_polar(1.0, angle);
-            let zero = Complex64::new(0.0, 0.0);
-            return Ok(vec![ig(
-                Gate::Fused(Box::new([[scale, zero], [zero, scale]])),
-                &[self.phase_qubit],
-            )]);
+            return Ok(vec![global_phase_gate(angle, self.phase_qubit)]);
         }
 
         let negated: Vec<usize> = qubits
@@ -1667,7 +1675,20 @@ impl<'a> Parser<'a> {
         name: &str,
         line_num: usize,
     ) -> Result<Vec<Instruction>> {
+        if instrs.is_empty() {
+            return Ok(Vec::new());
+        }
         if k.fract() != 0.0 {
+            if let [Instruction::Gate { gate, targets }] = instrs.as_slice()
+                && let Some((powered, gphase)) = gate.power_real_direct(k)
+            {
+                let mut out: Vec<Instruction> =
+                    powered.into_iter().map(|g| ig(g, targets)).collect();
+                if (Complex64::from_polar(1.0, gphase) - Complex64::new(1.0, 0.0)).norm() > 1e-12 {
+                    out.push(global_phase_gate(gphase, targets[0]));
+                }
+                return Ok(out);
+            }
             // A fraction is a matrix power rather than a repetition, so the
             // whole expansion is composed into one matrix first, whether it
             // is a single gate or a lowering of several.

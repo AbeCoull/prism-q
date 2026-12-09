@@ -251,9 +251,14 @@ fn a_control_commutes_with_inverse_and_power() {
 // parse failure.
 #[test]
 fn unsupported_modifier_targets_are_named() {
-    // A fraction needs the whole lowering as one matrix, so a span wider than
-    // the composition cap declines rather than running out of memory.
-    let err = parse_err(6, "pow(0.5) @ mcx q[0], q[1], q[2], q[3], q[4], q[5];");
+    // A fraction on a general expansion needs the whole lowering as one matrix,
+    // so a span wider than the composition cap declines rather than running out
+    // of memory.
+    let err = parse_err(
+        5,
+        "gate wide a, b, c, d, e { cx a, b; cx b, c; cx c, d; cx d, e; }\n\
+         pow(0.5) @ wide q[0], q[1], q[2], q[3], q[4];",
+    );
     let text = format!("{err}");
     assert!(
         matches!(err, PrismError::UnsupportedConstruct { .. }) && text.contains("spans more than"),
@@ -572,7 +577,121 @@ fn a_global_phase_folds_its_modifiers() {
         ("pow(3) @ gphase(0.2);", "gphase(0.6);"),
         ("pow(0.5) @ gphase(0.8);", "gphase(0.4);"),
         ("inv @ ctrl @ gphase(0.7) q[0];", "p(-0.7) q[0];"),
+        ("pow(0.5) @ gphase(2*pi);", "id q[0];"),
+        ("ctrl @ pow(0.5) @ gphase(2*pi) q[0];", "id q[0];"),
+        ("pow(0.5) @ gphase(1.5*pi);", "gphase(-0.25*pi);"),
+        (
+            "ctrl @ pow(0.5) @ gphase(1.5*pi) q[0];",
+            "p(-0.25*pi) q[0];",
+        ),
+        ("ctrl @ pow(0.5) @ gphase(-pi) q[0];", "s q[0];"),
+        ("pow(0.5) @ pow(2) @ gphase(pi);", "id q[0];"),
+        ("pow(0.5) @ inv @ gphase(pi);", "gphase(0.5*pi);"),
+        ("inv @ pow(0.5) @ gphase(pi);", "gphase(-0.5*pi);"),
     ] {
         common::assert_unitary_close(&unitary(1, modified), &unitary(1, plain), SV_EPS, modified);
     }
+    common::assert_unitary_close(
+        &unitary(1, "pow(0.5) @ gphase(1.5*pi);"),
+        &unitary(1, "gate g a { gphase(1.5*pi); }\npow(0.5) @ g q[0];"),
+        SV_EPS,
+        "gphase agrees with gate-wrapped gphase",
+    );
+}
+
+#[test]
+fn fractional_pow_on_an_empty_expansion_is_identity() {
+    for (qubits, body) in [
+        (2usize, "pow(0.5) @ pow(0) @ cx q[0], q[1];"),
+        (1, "gate empty a {}\npow(0.5) @ empty q[0];"),
+        (
+            1,
+            "gate delayed a { delay[10ns] a; }\npow(0.5) @ delayed q[0];",
+        ),
+        (1, "def empty(qubit a) {}\npow(0.5) @ empty(q[0]);"),
+    ] {
+        common::assert_unitary_close(
+            &unitary(qubits, body),
+            &unitary(qubits, "id q[0];"),
+            SV_EPS,
+            body,
+        );
+    }
+}
+
+#[test]
+fn scalar_def_calls_resolve_inside_modifier_expressions() {
+    common::assert_unitary_close(
+        &unitary(
+            1,
+            "def half() -> float { return 0.5; }\npow(half()) @ x q[0];",
+        ),
+        &unitary(1, "sx q[0];"),
+        SV_EPS,
+        "pow(half())",
+    );
+    common::assert_unitary_close(
+        &unitary(
+            3,
+            "def two() -> int { return 2; }\nctrl(two()) @ x q[0], q[1], q[2];",
+        ),
+        &unitary(3, "ccx q[0], q[1], q[2];"),
+        SV_EPS,
+        "ctrl(two())",
+    );
+}
+
+#[test]
+fn closed_form_fractional_powers_reach_wide_controls_and_pauli_rotations() {
+    common::assert_unitary_close(
+        &unitary(5, "pow(0.5) @ c4x q[0], q[1], q[2], q[3], q[4];"),
+        &unitary(5, "pow(0.5) @ ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];"),
+        SV_EPS,
+        "pow(0.5) @ c4x",
+    );
+    common::assert_unitary_close(
+        &unitary(6, "pow(0.5) @ mcx q[0], q[1], q[2], q[3], q[4], q[5];"),
+        &unitary(
+            6,
+            "pow(0.5) @ ctrl(5) @ x q[0], q[1], q[2], q[3], q[4], q[5];",
+        ),
+        SV_EPS,
+        "pow(0.5) @ mcx",
+    );
+    let circuit = openqasm::parse(
+        "OPENQASM 3.0;\nqubit[5] q;\npow(0.5) @ rzzzzz(0.7) q[0], q[1], q[2], q[3], q[4];",
+    )
+    .unwrap();
+    assert_eq!(circuit.instructions.len(), 1);
+    common::assert_unitary_close(
+        &unitary(5, "pow(0.5) @ rzzzzz(0.7) q[0], q[1], q[2], q[3], q[4];"),
+        &unitary(5, "rzzzzz(0.35) q[0], q[1], q[2], q[3], q[4];"),
+        SV_EPS,
+        "pow(0.5) @ rzzzzz(0.7)",
+    );
+
+    common::assert_unitary_close(
+        &unitary(2, "pow(0.5) @ rzz(2*pi) q[0], q[1];"),
+        &unitary(2, "gphase(0.5*pi);"),
+        SV_EPS,
+        "pow(0.5) @ rzz(2*pi)",
+    );
+    common::assert_unitary_close(
+        &unitary(3, "ctrl @ pow(0.5) @ rzz(2*pi) q[0], q[1], q[2];"),
+        &unitary(3, "s q[0];"),
+        SV_EPS,
+        "ctrl @ pow(0.5) @ rzz(2*pi)",
+    );
+    common::assert_unitary_close(
+        &unitary(3, "pow(0.5) @ rxyz(2*pi) q[0], q[1], q[2];"),
+        &unitary(3, "gphase(0.5*pi);"),
+        SV_EPS,
+        "pow(0.5) @ rxyz(2*pi)",
+    );
+    common::assert_unitary_close(
+        &unitary(2, "pow(0.5) @ rzz(5*pi/2) q[0], q[1];"),
+        &unitary(2, "rzz(-3*pi/4) q[0], q[1];"),
+        SV_EPS,
+        "pow(0.5) @ rzz(5*pi/2)",
+    );
 }

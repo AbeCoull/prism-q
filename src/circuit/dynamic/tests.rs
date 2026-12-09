@@ -68,6 +68,24 @@ fn integer_division_by_zero_errors_rather_than_panicking() {
 }
 
 #[test]
+fn non_finite_power_results_error() {
+    let nan_pow = ClassicalExpr::binary(
+        BinaryOp::Pow,
+        ClassicalExpr::from(-2.0),
+        ClassicalExpr::from(0.5),
+    );
+    assert!(matches!(
+        nan_pow.eval(&[], &[]),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+    let inf_pow = ClassicalExpr::binary(BinaryOp::Pow, 0i64.into(), (-1i64).into());
+    assert!(matches!(
+        inf_pow.eval(&[], &[]),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+}
+
+#[test]
 fn logical_operators_short_circuit() {
     let failing = ClassicalExpr::binary(BinaryOp::Div, 1i64.into(), 0i64.into());
     let and = ClassicalExpr::binary(BinaryOp::And, false.into(), failing.clone());

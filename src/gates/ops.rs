@@ -44,6 +44,46 @@ fn special_unitary(m: &[[Complex64; 2]; 2], phase: f64) -> [[Complex64; 2]; 2] {
     ]
 }
 
+/// Principal power `U^t` of a 2x2 unitary matrix.
+fn matrix_power_2x2(m: &[[Complex64; 2]; 2], t: f64) -> [[Complex64; 2]; 2] {
+    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    let phase = det.arg() / 2.0;
+    let special = special_unitary(m, phase);
+    let cosine = (special[0][0].re + special[1][1].re) / 2.0;
+    let axis = [
+        (special[0][1].im + special[1][0].im) / 2.0,
+        (special[0][1].re - special[1][0].re) / 2.0,
+        (special[0][0].im - special[1][1].im) / 2.0,
+    ];
+    let norm = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let angle = norm.atan2(cosine);
+    let unit = if norm > 0.0 {
+        [axis[0] / norm, axis[1] / norm, axis[2] / norm]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let upper = Complex64::from_polar(1.0, t * principal_angle(phase + angle));
+    let lower = Complex64::from_polar(1.0, t * principal_angle(phase - angle));
+    let projected = [
+        [
+            Complex64::new(unit[2], 0.0),
+            Complex64::new(unit[0], -unit[1]),
+        ],
+        [
+            Complex64::new(unit[0], unit[1]),
+            Complex64::new(-unit[2], 0.0),
+        ],
+    ];
+    let mut powered = [[Complex64::new(0.0, 0.0); 2]; 2];
+    for (row, (target, source)) in powered.iter_mut().zip(projected).enumerate() {
+        for (column, (cell, entry)) in target.iter_mut().zip(source).enumerate() {
+            let identity = Complex64::new(f64::from(u8::from(row == column)), 0.0);
+            *cell = ((identity + entry) * upper + (identity - entry) * lower) * 0.5;
+        }
+    }
+    powered
+}
+
 impl Gate {
     /// The phase `e^{iθ}` when this is a `Cu` or `Mcu` of `[[1,0],[0,e^{iθ}]]`,
     /// which backends route to phase-only kernels.
@@ -636,43 +676,64 @@ impl Gate {
         if t.fract() == 0.0 && t.abs() <= i64::MAX as f64 {
             return self.matrix_power(t as i64);
         }
-        let m = self.matrix_2x2();
-        let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
-        let phase = det.arg() / 2.0;
-        let special = special_unitary(&m, phase);
-        let cosine = (special[0][0].re + special[1][1].re) / 2.0;
-        let axis = [
-            (special[0][1].im + special[1][0].im) / 2.0,
-            (special[0][1].re - special[1][0].re) / 2.0,
-            (special[0][0].im - special[1][1].im) / 2.0,
-        ];
-        let norm = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let angle = norm.atan2(cosine);
-        let unit = if norm > 0.0 {
-            [axis[0] / norm, axis[1] / norm, axis[2] / norm]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
-        let upper = Complex64::from_polar(1.0, t * principal_angle(phase + angle));
-        let lower = Complex64::from_polar(1.0, t * principal_angle(phase - angle));
-        let projected = [
-            [
-                Complex64::new(unit[2], 0.0),
-                Complex64::new(unit[0], -unit[1]),
-            ],
-            [
-                Complex64::new(unit[0], unit[1]),
-                Complex64::new(-unit[2], 0.0),
-            ],
-        ];
-        let mut powered = [[Complex64::new(0.0, 0.0); 2]; 2];
-        for (row, (target, source)) in powered.iter_mut().zip(projected).enumerate() {
-            for (column, (cell, entry)) in target.iter_mut().zip(source).enumerate() {
-                let identity = Complex64::new(f64::from(u8::from(row == column)), 0.0);
-                *cell = ((identity + entry) * upper + (identity - entry) * lower) * 0.5;
+        Gate::Fused(Box::new(matrix_power_2x2(&self.matrix_2x2(), t)))
+    }
+
+    /// Principal power `U^t` for gates that stay in the existing variants without dense
+    /// matrix synthesis: single-qubit gates, controlled 2x2 gates, and Pauli rotations.
+    ///
+    /// Returns `(gate, gphase)` where `gate` is omitted when the rotation part is the
+    /// identity and `gphase` carries any residual global phase from the `-I` branch cut.
+    pub(crate) fn power_real_direct(&self, t: f64) -> Option<(Option<Gate>, f64)> {
+        let controlled =
+            |mat, controls| Some((Some(Gate::mcu(matrix_power_2x2(&mat, t), controls)), 0.0));
+        match self {
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => Some((Some(self.matrix_power_real(t)), 0.0)),
+            Gate::Cx => controlled(Gate::X.matrix_2x2(), 1),
+            Gate::Cz => controlled(Gate::Z.matrix_2x2(), 1),
+            Gate::Cu(mat) => controlled(**mat, 1),
+            Gate::Mcu(data) => controlled(data.mat, data.num_controls),
+            Gate::Rzz(_) | Gate::PauliRot(_) => {
+                let half = self.angle().expect("Pauli rotation carries an angle") * 0.5;
+                let alpha_plus = principal_angle(-half);
+                let alpha_minus = principal_angle(half);
+                let rot = t * (alpha_minus - alpha_plus);
+                let gphase = t * (alpha_plus + alpha_minus) * 0.5;
+                let gate = (rot != 0.0).then(|| {
+                    let mut powered = self.clone();
+                    *powered
+                        .angle_mut()
+                        .expect("Pauli rotation carries an angle") = rot;
+                    powered
+                });
+                Some((gate, gphase))
             }
+            Gate::Swap
+            | Gate::Fused2q(_)
+            | Gate::Unitary(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. } => None,
         }
-        Gate::Fused(Box::new(powered))
     }
 
     pub fn cu(mat: [[Complex64; 2]; 2]) -> Gate {

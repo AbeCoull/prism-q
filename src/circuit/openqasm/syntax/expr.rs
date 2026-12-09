@@ -1339,16 +1339,10 @@ pub(crate) fn arithmetic(
         }
         _ => {}
     }
-    let value = dynamic::binary(op, left, right).map_err(|err| PrismError::Parse {
+    dynamic::binary(op, left, right).map_err(|err| PrismError::Parse {
         line,
         message: err.to_string(),
-    })?;
-    match value {
-        ClassicalValue::Float(value) if op == BinaryOp::Pow => {
-            Ok(ClassicalValue::Float(finite(line, spelling(op), value)?))
-        }
-        other => Ok(other),
-    }
+    })
 }
 
 /// An operand of a bitwise operator: an integer, or a float with no fractional

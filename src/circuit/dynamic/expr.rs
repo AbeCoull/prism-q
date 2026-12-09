@@ -678,6 +678,16 @@ pub(crate) fn unary(op: UnaryOp, value: ClassicalValue) -> Result<ClassicalValue
     })
 }
 
+fn finite_pow(base: f64, exponent: f64) -> Result<f64> {
+    let value = base.powf(exponent);
+    if !value.is_finite() {
+        return Err(PrismError::InvalidParameter {
+            message: format!("`**` produced a non-finite value ({value})"),
+        });
+    }
+    Ok(value)
+}
+
 /// `op` over two values, `&&` and `||` excepted: [`ClassicalExpr::eval`] short-circuits
 /// those before reaching here.
 pub(crate) fn binary(
@@ -733,7 +743,7 @@ pub(crate) fn binary(
             BinaryOp::Mul => a * b,
             BinaryOp::Div => a / b,
             BinaryOp::Rem => a % b,
-            _ => a.powf(b),
+            _ => finite_pow(a, b)?,
         }));
     }
     let (a, b) = (left.to_int(), right.to_int());
@@ -748,7 +758,7 @@ pub(crate) fn binary(
         BinaryOp::Rem => Int(a.checked_rem(b).ok_or_else(zero_divisor)?),
         _ => match u32::try_from(b) {
             Ok(exponent) => Int(a.wrapping_pow(exponent)),
-            Err(_) if b < 0 => Float((a as f64).powf(b as f64)),
+            Err(_) if b < 0 => Float(finite_pow(a as f64, b as f64)?),
             Err(_) => Int(a.wrapping_pow(u32::MAX)),
         },
     })

@@ -31,6 +31,7 @@ mod dem_text;
 mod generators;
 mod herald_dem;
 mod leakage;
+mod majorana_splitting;
 mod matching;
 mod noise;
 pub mod observable_reroute;
@@ -58,6 +59,10 @@ pub use decoder::UnionFindDecoder;
 pub use dem::{DetectorErrorModel, ErrorMechanism};
 pub use generators::QecCircuitNoise;
 pub use herald_dem::HeraldedDem;
+pub use majorana_splitting::{
+    MAX_MAJORANA_SURFACE_DISTANCE, MajoranaSplittingEstimate, MajoranaSplittingOptions,
+    MajoranaSurfaceOracle,
+};
 pub use matching::MatchingDecoder;
 pub use parse::{parse_qec_program, parse_stim_circuit};
 pub use reference_runner::run_qec_program_reference;

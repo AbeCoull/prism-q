@@ -2442,6 +2442,42 @@ pub fn prism_q::HeraldedDem::num_heralds(&self) -> usize
 pub fn prism_q::HeraldedDem::num_mechanisms(&self) -> usize
 pub fn prism_q::HeraldedDem::num_observables(&self) -> usize
 pub fn prism_q::HeraldedDem::static_model(&self) -> &prism_q::DetectorErrorModel
+pub struct prism_q::qec::MajoranaSplittingEstimate
+pub prism_q::qec::MajoranaSplittingEstimate::log10_error_rate: f64
+pub prism_q::qec::MajoranaSplittingEstimate::logical_error_rate: f64
+pub prism_q::qec::MajoranaSplittingEstimate::mean_acceptance: f64
+pub prism_q::qec::MajoranaSplittingEstimate::num_levels: usize
+pub prism_q::qec::MajoranaSplittingEstimate::relative_error: f64
+pub prism_q::qec::MajoranaSplittingEstimate::residual_logical_angle: f64
+pub prism_q::qec::MajoranaSplittingEstimate::standard_error: f64
+pub struct prism_q::qec::MajoranaSplittingOptions
+pub prism_q::qec::MajoranaSplittingOptions::burn_steps: usize
+pub prism_q::qec::MajoranaSplittingOptions::num_walkers: usize
+pub prism_q::qec::MajoranaSplittingOptions::refactor_period: usize
+pub prism_q::qec::MajoranaSplittingOptions::sample_steps: usize
+pub prism_q::qec::MajoranaSplittingOptions::seed: u64
+pub prism_q::qec::MajoranaSplittingOptions::theta_top: f64
+pub prism_q::qec::MajoranaSplittingOptions::thin: usize
+pub prism_q::qec::MajoranaSplittingOptions::top_level_steps: usize
+impl prism_q::MajoranaSplittingOptions
+pub fn prism_q::MajoranaSplittingOptions::with_burn_steps(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_num_walkers(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_sample_steps(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_seed(self, u64) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_theta_top(self, f64) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_thin(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_top_level_steps(self, usize) -> Self
+impl core::default::Default for prism_q::MajoranaSplittingOptions
+pub fn prism_q::MajoranaSplittingOptions::default() -> Self
+pub struct prism_q::qec::MajoranaSurfaceOracle
+impl prism_q::MajoranaSurfaceOracle
+pub fn prism_q::MajoranaSurfaceOracle::distance(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::estimate_logical_error_rate_splitting(&self, f64, &prism_q::MajoranaSplittingOptions) -> prism_q::error::Result<prism_q::MajoranaSplittingEstimate>
+pub fn prism_q::MajoranaSurfaceOracle::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::MajoranaSurfaceOracle::num_qubits(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::num_x_stabilizers(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::syndrome_amplitude(&self, &[bool], f64) -> prism_q::error::Result<num_complex::Complex64>
+pub fn prism_q::MajoranaSurfaceOracle::syndrome_probability(&self, &[bool], f64) -> prism_q::error::Result<f64>
 pub struct prism_q::qec::MatchingDecoder
 impl prism_q::MatchingDecoder
 pub fn prism_q::MatchingDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -2671,6 +2707,7 @@ pub fn prism_q::UnionFindDecoder::num_detectors(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_heralds(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_observables(&self) -> usize
 pub const prism_q::qec::MAX_COHERENT_SURFACE_DISTANCE: usize
+pub const prism_q::qec::MAX_MAJORANA_SURFACE_DISTANCE: usize
 pub fn prism_q::qec::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::qec::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::qec::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
@@ -4884,6 +4921,42 @@ pub fn prism_q::Limits::max_tn_slices(self, usize) -> Self
 pub fn prism_q::Limits::memory_budget_bytes(self, u64) -> Self
 pub fn prism_q::Limits::min_fidelity_estimate(self, f64) -> Self
 pub fn prism_q::Limits::new() -> Self
+pub struct prism_q::MajoranaSplittingEstimate
+pub prism_q::MajoranaSplittingEstimate::log10_error_rate: f64
+pub prism_q::MajoranaSplittingEstimate::logical_error_rate: f64
+pub prism_q::MajoranaSplittingEstimate::mean_acceptance: f64
+pub prism_q::MajoranaSplittingEstimate::num_levels: usize
+pub prism_q::MajoranaSplittingEstimate::relative_error: f64
+pub prism_q::MajoranaSplittingEstimate::residual_logical_angle: f64
+pub prism_q::MajoranaSplittingEstimate::standard_error: f64
+pub struct prism_q::MajoranaSplittingOptions
+pub prism_q::MajoranaSplittingOptions::burn_steps: usize
+pub prism_q::MajoranaSplittingOptions::num_walkers: usize
+pub prism_q::MajoranaSplittingOptions::refactor_period: usize
+pub prism_q::MajoranaSplittingOptions::sample_steps: usize
+pub prism_q::MajoranaSplittingOptions::seed: u64
+pub prism_q::MajoranaSplittingOptions::theta_top: f64
+pub prism_q::MajoranaSplittingOptions::thin: usize
+pub prism_q::MajoranaSplittingOptions::top_level_steps: usize
+impl prism_q::MajoranaSplittingOptions
+pub fn prism_q::MajoranaSplittingOptions::with_burn_steps(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_num_walkers(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_sample_steps(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_seed(self, u64) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_theta_top(self, f64) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_thin(self, usize) -> Self
+pub fn prism_q::MajoranaSplittingOptions::with_top_level_steps(self, usize) -> Self
+impl core::default::Default for prism_q::MajoranaSplittingOptions
+pub fn prism_q::MajoranaSplittingOptions::default() -> Self
+pub struct prism_q::MajoranaSurfaceOracle
+impl prism_q::MajoranaSurfaceOracle
+pub fn prism_q::MajoranaSurfaceOracle::distance(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::estimate_logical_error_rate_splitting(&self, f64, &prism_q::MajoranaSplittingOptions) -> prism_q::error::Result<prism_q::MajoranaSplittingEstimate>
+pub fn prism_q::MajoranaSurfaceOracle::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::MajoranaSurfaceOracle::num_qubits(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::num_x_stabilizers(&self) -> usize
+pub fn prism_q::MajoranaSurfaceOracle::syndrome_amplitude(&self, &[bool], f64) -> prism_q::error::Result<num_complex::Complex64>
+pub fn prism_q::MajoranaSurfaceOracle::syndrome_probability(&self, &[bool], f64) -> prism_q::error::Result<f64>
 pub struct prism_q::MarginalsAccumulator
 impl prism_q::MarginalsAccumulator
 pub fn prism_q::MarginalsAccumulator::marginals(&self) -> alloc::vec::Vec<f64>
@@ -6139,6 +6212,7 @@ pub prism_q::ZxTeleportReport::t_count_after: usize
 pub prism_q::ZxTeleportReport::t_count_before: usize
 pub prism_q::ZxTeleportReport::teleports: usize
 pub const prism_q::MAX_COHERENT_SURFACE_DISTANCE: usize
+pub const prism_q::MAX_MAJORANA_SURFACE_DISTANCE: usize
 pub trait prism_q::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn prism_q::RankComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::RankComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>

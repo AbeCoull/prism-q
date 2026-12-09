@@ -117,14 +117,15 @@ pub use qec::{
     BpMethod, BpOsdDecoder, BpOsdOptions, CoherentBmpsOptions, CoherentLogicalChannel,
     CoherentMultiRoundReport, CoherentSurfaceCode, CoherentSurfaceNoise, CoherentSurfaceSimulator,
     CoherentSyndromeSamples, DetectorErrorModel, ErrorMechanism, HeraldedDem,
-    MAX_COHERENT_SURFACE_DISTANCE, MatchingDecoder, OsdMethod, QecBasis, QecCircuitNoise,
-    QecCompiledRows, QecCompiledSampler, QecCorrelatedBranch, QecDetectorReference,
-    QecMeasurementRow, QecNoise, QecObservableEstimate, QecObservableReroute, QecOp, QecOptions,
-    QecPauli, QecProgram, QecRecordRef, QecSampleResult, QecTStrategy, SplittingEstimate,
-    SplittingLevel, SplittingOptions, TesseractDecodeReport, TesseractDecoder, TesseractFallback,
-    TesseractOptions, UnionFindDecoder, compile_qec_program_rows, parse_qec_program,
-    parse_stim_circuit, run_qec_program, run_qec_program_reference, run_qec_program_spd_rerouted,
-    run_qec_program_with_strategy,
+    MAX_COHERENT_SURFACE_DISTANCE, MAX_MAJORANA_SURFACE_DISTANCE, MajoranaSplittingEstimate,
+    MajoranaSplittingOptions, MajoranaSurfaceOracle, MatchingDecoder, OsdMethod, QecBasis,
+    QecCircuitNoise, QecCompiledRows, QecCompiledSampler, QecCorrelatedBranch,
+    QecDetectorReference, QecMeasurementRow, QecNoise, QecObservableEstimate, QecObservableReroute,
+    QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef, QecSampleResult, QecTStrategy,
+    SplittingEstimate, SplittingLevel, SplittingOptions, TesseractDecodeReport, TesseractDecoder,
+    TesseractFallback, TesseractOptions, UnionFindDecoder, compile_qec_program_rows,
+    parse_qec_program, parse_stim_circuit, run_qec_program, run_qec_program_reference,
+    run_qec_program_spd_rerouted, run_qec_program_with_strategy,
 };
 pub use sim::calibration::{DeviceCalibration, GateCalibration, GateTimes, QubitCalibration};
 pub use sim::compiled::{

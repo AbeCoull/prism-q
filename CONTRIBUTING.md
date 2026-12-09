@@ -165,22 +165,9 @@ back, and reports each row against its own same-code control:
 Two `cargo bench` runs minutes apart are not an A/B on a development host: the rebuild
 lands between them, and a byte-identical control group has read as much as +98%. Report
 every change with its control column, and say when a delta sits inside the noise floor.
-`benches/README.md` has the method and the rows the A/B cannot resolve.
-
-Stored baselines still serve for tracking a number over weeks. They are not a gate: the
-CI gate runs the same A/B through `scripts/bench_ci.sh`.
-
-```bash
-cargo bench --features parallel
-./scripts/bench_check.sh save --name "before"
-
-cargo bench --features parallel
-./scripts/bench_check.sh compare --baseline "before"
-./scripts/bench_check.sh table --baseline "before"
-```
-
-`compare` exits nonzero on regression and `table` emits a markdown summary for the PR
-description. Both need `jq` and `bc`; `bench_ab.sh` needs neither.
+`benches/README.md` has the method, the paired scripts (`bench_ab.sh`,
+`bench_interleave.sh`, `bench_batch.sh`), and the rows the A/B cannot resolve. The CI
+gate runs the same A/B through `scripts/bench_ci.sh`.
 
 ## PR guidelines
 

@@ -649,34 +649,6 @@ the Actions tab. Those are triage numbers: a shared runner resolves a 2x cliff, 
 move. A default changes only after a full-tier `bench_ab.sh` run on real hardware
 confirms the chosen value.
 
-## Stored baselines
-
-Point-in-time snapshots for tracking a number across weeks. They are not a gate: one job
-on one runner does not make two measurements comparable when a build sits between them,
-which is why the CI gate runs the A/B above.
-
-```bash
-# Save (Unix)
-./scripts/bench_baseline.sh
-
-# Save (Windows)
-.\scripts\bench_baseline.ps1
-
-# Compare (Unix)
-./scripts/bench_compare.sh
-
-# Compare (Windows)
-.\scripts\bench_compare.ps1
-
-# Custom threshold
-REGRESSION_THRESHOLD=10 ./scripts/bench_compare.sh
-```
-
-`scripts/bench_check.sh` (`save`, `compare`, `table`, `list`) reads
-`target/criterion/` and writes to `bench_results/baselines/`. It requires `jq` and
-`bc`, so it does not run on the Windows reference host. It is a local workflow; CI gates
-on `bench_ab.sh` alone.
-
 ## CI regression gate
 
 Pull requests run a focused benchmark gate after lint and tests pass.
@@ -832,10 +804,24 @@ names the functions behind a changed count.
 Default threshold: 5% per benchmark (configurable via `REGRESSION_THRESHOLD`).
 
 `bench_ab.sh` calls a row a regression only when it exceeds both the threshold and the
-row's own control spread. `bench_check.*` (shell and PowerShell) compares matching
-Criterion means and exits 1 when a benchmark exceeds the threshold and its confidence
-interval clears the baseline's. The older `bench_compare.*` wrappers still parse
-Criterion console output for quick baseline checks.
+row's own control spread. `bench_interleave.sh` and `bench_batch.sh` apply the same rule
+to variant switches inside one binary and combined branch gates.
+
+## Internal benchmark hooks (`bench-internal`)
+
+The `bench-internal` Cargo feature exposes diagnostic counters, census helpers, and
+A/B switch hooks used by `benches/`, `tests/`, and `tools/` without expanding the default
+public API:
+
+- Sweep profiling and stage timing (`backend::statevector::sweeps`)
+- Variant switches inside one binary (`bench_variant`, `bench_variant_b`)
+- QEC profiled sampler and phase breakdown (`qec::runner`)
+- Clifford register census (`sim::stabilizer_rank`)
+- Trajectory noise site helpers (`sim::trajectory`)
+- GPU pass counters, distributed exchange counters, and tensor network scalar hooks
+
+All root re-exports gated on `bench-internal` are marked `#[doc(hidden)]` in `src/lib.rs`
+and are excluded from semver guarantees.
 
 ### Rows this host cannot resolve
 

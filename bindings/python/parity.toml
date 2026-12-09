@@ -613,7 +613,9 @@ exclude = [
 # Detector error models and decoders
 "DetectorErrorModel::decompose_graphlike" = "DetectorErrorModel.decompose_graphlike"
 "DetectorErrorModel::detector_coords" = "DetectorErrorModel.detector_coords"
+"DetectorErrorModel::effective_distance" = { rust_only = "tropical (min, +) effective circuit distance and multiplicity analysis" }
 "DetectorErrorModel::from_text" = "DetectorErrorModel.from_text"
+"DetectorErrorModel::leading_logical_error_asymptote" = { rust_only = "leading-order low-p logical error asymptote for small-distance graphlike DEMs" }
 "DetectorErrorModel::mechanisms" = { rust_only = "Python reads mechanisms column-wise through probabilities, detector_matrix and observable_matrix" }
 "DetectorErrorModel::num_detectors" = "DetectorErrorModel.num_detectors"
 "DetectorErrorModel::num_mechanisms" = "DetectorErrorModel.num_mechanisms"

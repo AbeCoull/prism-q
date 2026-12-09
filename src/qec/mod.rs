@@ -47,6 +47,7 @@ mod splitting;
 mod t_sampler;
 mod tesseract;
 mod text;
+mod tropical;
 
 pub use bposd::{BpMethod, BpOsdDecoder, BpOsdOptions, OsdMethod};
 pub use coherent_bmps::{
@@ -76,6 +77,7 @@ pub use t_sampler::{
     QecObservableReroute, QecTStrategy, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
 };
 pub use tesseract::{TesseractDecodeReport, TesseractDecoder, TesseractFallback, TesseractOptions};
+pub use tropical::{EffectiveDistance, LeadingAsymptote};
 
 use crate::circuit::{
     GateSink, append_axis_to_z_rotation, append_parity_rotations, append_z_to_axis_rotation,

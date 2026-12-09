@@ -306,7 +306,7 @@ fn for_each_chunk(
     body: impl Fn(usize, &mut [Complex64]) + Sync,
 ) {
     #[cfg(feature = "parallel")]
-    if out.len() > chunk {
+    if out.len() > chunk && !crate::backend::serial_kernels() {
         out.par_chunks_mut(chunk)
             .enumerate()
             .for_each(|(index, dst)| body(index * chunk, dst));
@@ -424,7 +424,7 @@ pub(super) fn contract_with(a: &Tensor, b: &Tensor, pool: &mut BufferPool) -> Te
     let done = if faer {
         faer_gemm_nn(&mut c_data, &a_t.data, &b_t.data, m, k, n);
         true
-    } else if m * n >= MIN_PAR_ELEMS {
+    } else if m * n >= MIN_PAR_ELEMS && !crate::backend::serial_kernels() {
         let a_data = &a_t.data;
         let b_data = &b_t.data;
         c_data.par_chunks_mut(n).enumerate().for_each(|(i, c_row)| {

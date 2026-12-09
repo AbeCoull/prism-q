@@ -18,9 +18,13 @@ use super::LegId;
 use super::plan::{ContractionPlan, TensorMeta, plan_pairs, plan_with_restarts};
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
-    contract_within,
+    contract_within_with_pool,
 };
-use super::tensor::Tensor;
+use super::tensor::{BufferPool, Tensor};
+use crate::hash::FxHashMap;
+
+type PauliSlotList = SmallVec<[(usize, usize); 8]>;
+type SupportCache = FxHashMap<SmallVec<[usize; 8]>, (usize, PauliSlotList)>;
 
 /// Rank-`2k` tensor of a `k`-qubit gate on legs `[out.., in..]`, conjugated for
 /// the bra copy when `conjugate` is set.
@@ -62,16 +66,49 @@ pub(super) fn append_gate_tensor(
     }
 }
 
-/// The Pauli on `axis` as a tensor on legs `[bra, ket]`, identity for `None`.
-pub(super) fn pauli_tensor(axis: Option<PauliAxis>, bra_leg: LegId, ket_leg: LegId) -> Tensor {
+/// Row-major 2x2 data of the Pauli on `axis`, identity for `None`.
+pub(super) fn pauli_matrix_data(axis: Option<PauliAxis>) -> Vec<Complex64> {
     let gate = match axis {
         None => Gate::Id,
         Some(PauliAxis::X) => Gate::X,
         Some(PauliAxis::Y) => Gate::Y,
         Some(PauliAxis::Z) => Gate::Z,
     };
-    let data = gate.matrix_2x2().as_flattened().to_vec();
-    gate_tensor(data, &[bra_leg], &[ket_leg], false)
+    gate.matrix_2x2().as_flattened().to_vec()
+}
+
+/// The Pauli on `axis` as a tensor on legs `[bra, ket]`, identity for `None`.
+pub(super) fn pauli_tensor(axis: Option<PauliAxis>, bra_leg: LegId, ket_leg: LegId) -> Tensor {
+    gate_tensor(pauli_matrix_data(axis), &[bra_leg], &[ket_leg], false)
+}
+
+/// Reject any non-unitary instruction or save point in `circuit` once per batch.
+fn validate_scalar_circuit(circuit: &Circuit) -> Result<()> {
+    for instruction in &circuit.instructions {
+        match instruction {
+            Instruction::Gate { .. } | Instruction::Barrier { .. } => {}
+            Instruction::Save { label, .. } => {
+                return Err(crate::backend::save_not_applied("TensorNetwork", label));
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Conditional { .. }
+            | Instruction::Region(_) => {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "tensor_network_scalar".to_string(),
+                    operation: format!("non-unitary instruction {instruction:?}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sorted support qubits of `terms` (caller already validated uniqueness).
+pub(super) fn sorted_support(terms: &[PauliTerm]) -> SmallVec<[usize; 8]> {
+    let mut support: SmallVec<[usize; 8]> = terms.iter().map(|t| t.qubit).collect();
+    support.sort_unstable();
+    support
 }
 
 /// Reset `axes`, one slot per qubit, and fill it from a joint Pauli observable.
@@ -188,27 +225,35 @@ impl ScalarExpectationNetwork {
         let num_qubits = circuit.num_qubits;
         let mut axes = vec![None; num_qubits];
         observable_axes(terms, &mut axes, "tensor-network scalar")?;
-
-        for instruction in &circuit.instructions {
-            match instruction {
-                Instruction::Gate { .. } | Instruction::Barrier { .. } => {}
-                Instruction::Save { label, .. } => {
-                    return Err(crate::backend::save_not_applied("TensorNetwork", label));
-                }
-                Instruction::Measure { .. }
-                | Instruction::Reset { .. }
-                | Instruction::Conditional { .. }
-                | Instruction::Region(_) => {
-                    return Err(PrismError::BackendUnsupported {
-                        backend: "tensor_network_scalar".to_string(),
-                        operation: format!("non-unitary instruction {instruction:?}"),
-                    });
-                }
-            }
-        }
-
-        let mut in_cone: Vec<bool> = axes.iter().map(Option::is_some).collect();
+        validate_scalar_circuit(circuit)?;
+        let mut in_cone = vec![false; num_qubits];
         let mut reached = vec![false; circuit.instructions.len()];
+        Self::for_observable_validated(
+            circuit,
+            &axes,
+            max_gate_elements,
+            &mut in_cone,
+            &mut reached,
+        )
+        .map(|opt| opt.map(|(network, _)| network))
+    }
+
+    /// Build the backward-cone network for a pre-validated unitary `circuit`
+    /// and `axes`, reusing `in_cone` and `reached` scratch buffers. Also
+    /// returns `(qubit, tensor_slot)` for every non-identity Pauli tensor so
+    /// later observables with identical support can clone and patch in place.
+    fn for_observable_validated(
+        circuit: &Circuit,
+        axes: &[Option<PauliAxis>],
+        max_gate_elements: Option<usize>,
+        in_cone: &mut [bool],
+        reached: &mut [bool],
+    ) -> Result<Option<(Self, PauliSlotList)>> {
+        let num_qubits = circuit.num_qubits;
+        for (slot, axis) in in_cone.iter_mut().zip(axes) {
+            *slot = axis.is_some();
+        }
+        reached.fill(false);
         for (hit, instruction) in reached.iter_mut().zip(&circuit.instructions).rev() {
             let Instruction::Gate { gate, targets } = instruction else {
                 continue;
@@ -234,8 +279,8 @@ impl ScalarExpectationNetwork {
         }
 
         let mut ops = Vec::new();
-        for (instruction, reached) in circuit.instructions.iter().zip(reached) {
-            if let (true, Instruction::Gate { gate, targets }) = (reached, instruction) {
+        for (instruction, &is_reached) in circuit.instructions.iter().zip(reached.iter()) {
+            if let (true, Instruction::Gate { gate, targets }) = (is_reached, instruction) {
                 if let Some(bound) = max_gate_elements
                     && gate_tensor_exceeds_bound(gate, bound)
                 {
@@ -248,7 +293,9 @@ impl ScalarExpectationNetwork {
             }
         }
 
-        let mut in_cone: Vec<bool> = axes.iter().map(Option::is_some).collect();
+        for (slot, axis) in in_cone.iter_mut().zip(axes) {
+            *slot = axis.is_some();
+        }
         let mut keep = vec![false; ops.len()];
         for (kept, op) in keep.iter_mut().zip(&ops).rev() {
             let qubits = op.qubits();
@@ -260,14 +307,19 @@ impl ScalarExpectationNetwork {
             }
         }
 
-        let mut network = Self::new(num_qubits, &in_cone);
+        let mut network = Self::new(num_qubits, in_cone);
         for (op, kept) in ops.into_iter().zip(keep) {
             if kept {
                 network.append_op(op);
             }
         }
-        for (qubit, axis) in axes.into_iter().enumerate() {
+        let mut support_slots: SmallVec<[(usize, usize); 8]> = SmallVec::new();
+        for (qubit, &axis) in axes.iter().enumerate() {
             if in_cone[qubit] {
+                let slot = network.tensors.len();
+                if axis.is_some() {
+                    support_slots.push((qubit, slot));
+                }
                 network.tensors.push(pauli_tensor(
                     axis,
                     network.bra_legs[qubit],
@@ -275,7 +327,24 @@ impl ScalarExpectationNetwork {
                 ));
             }
         }
-        Ok(Some(network))
+        Ok(Some((network, support_slots)))
+    }
+
+    fn clone_with_pauli(&self, support_slots: &[(usize, usize)], terms: &[PauliTerm]) -> Self {
+        let mut tensors = self.tensors.clone();
+        for term in terms {
+            let (_, slot) = support_slots
+                .iter()
+                .find(|&&(q, _)| q == term.qubit)
+                .expect("cloned support template covers every observable qubit");
+            tensors[*slot].data = pauli_matrix_data(Some(term.axis));
+        }
+        Self {
+            tensors,
+            ket_legs: Vec::new(),
+            bra_legs: Vec::new(),
+            next_leg: self.next_leg,
+        }
     }
 
     pub(super) fn append_op(&mut self, op: GateTensorOp<'_>) {
@@ -296,14 +365,16 @@ impl ScalarExpectationNetwork {
     }
 
     fn contract_on(self, plan: &ContractionPlan, limits: ContractionLimits) -> Result<f64> {
-        self.contract_prepared(plan, None, limits)
+        let mut pool = BufferPool::default();
+        self.contract_prepared_with_pool(plan, None, limits, &mut pool)
     }
 
-    fn contract_prepared(
+    fn contract_prepared_with_pool(
         mut self,
         plan: &ContractionPlan,
         slice: Option<&SlicePlan>,
         limits: ContractionLimits,
+        pool: &mut BufferPool,
     ) -> Result<f64> {
         if self.tensors.is_empty() {
             return Ok(1.0);
@@ -313,12 +384,13 @@ impl ScalarExpectationNetwork {
             LAST_SLICE_COUNT.with(|count| count.set(slice.count));
             contract_slices(&self.tensors, plan, slice, limits.peak_cap)
         } else {
-            contract_within(
+            contract_within_with_pool(
                 &mut self.tensors,
                 plan,
                 limits,
                 "tensor_network_scalar",
                 "scalar expectation",
+                pool,
             )?
         };
         if result.data.len() != 1 || !result.legs.is_empty() {
@@ -438,11 +510,46 @@ impl BoundedExpectations {
             return Err(error);
         }
         let limits = ContractionLimits::new(limits, None);
+        #[cfg(feature = "parallel")]
+        if self.planned.len() >= 2
+            && self.planned.iter().all(|(_, plan, slice)| {
+                slice.is_none() && plan.peak < crate::backend::gemm::MIN_FAER_GEMM_WORK
+            })
+        {
+            let max_peak = self
+                .planned
+                .iter()
+                .map(|(_, plan, _)| plan.peak)
+                .max()
+                .unwrap_or(0);
+            let workers = rayon::current_num_threads().min(self.planned.len());
+            if max_peak.saturating_mul(workers) <= limits.peak_cap {
+                use rayon::prelude::*;
+                return self
+                    .planned
+                    .into_par_iter()
+                    .map_init(BufferPool::default, |pool, (network, plan, slice)| {
+                        crate::backend::with_serial_kernels(|| {
+                            network.contract_prepared_with_pool(&plan, slice.as_ref(), limits, pool)
+                        })
+                    })
+                    .collect();
+            }
+        }
+        let mut pool = BufferPool::default();
         self.planned
             .into_iter()
-            .map(|(network, plan, slice)| network.contract_prepared(&plan, slice.as_ref(), limits))
+            .map(|(network, plan, slice)| {
+                network.contract_prepared_with_pool(&plan, slice.as_ref(), limits, &mut pool)
+            })
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCALAR_PLAN_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Plan `<0| U^dag P U |0>` for every observable with no intermediate over
@@ -456,23 +563,58 @@ pub(crate) fn plan_bounded_expectations(
     budget: usize,
 ) -> Option<Result<BoundedExpectations>> {
     let circuit = crate::circuit::expand_qft_blocks(circuit);
-    let mut planned = Vec::with_capacity(observables.len());
+    let num_qubits = circuit.num_qubits;
+    let mut axes = vec![None; num_qubits];
+    if let Err(e) = validate_scalar_circuit(&circuit) {
+        // Validate any invalid observable first to preserve error precedence.
+        for observable in observables {
+            if let Err(obs_err) = observable_axes(observable, &mut axes, "tensor-network scalar") {
+                return Some(Err(obs_err));
+            }
+        }
+        let _ = e;
+        return None;
+    }
+
+    let mut in_cone = vec![false; num_qubits];
+    let mut reached = vec![false; circuit.instructions.len()];
+    let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
+        Vec::with_capacity(observables.len());
+    let mut support_cache: SupportCache = FxHashMap::default();
     let mut spent = 0usize;
+
     for observable in observables {
-        let mut axes = vec![None; circuit.num_qubits];
         if let Err(e) = observable_axes(observable, &mut axes, "tensor-network scalar") {
             return Some(Err(e));
         }
-        let network = ScalarExpectationNetwork::for_observable_bounded(
+        let key = sorted_support(observable);
+        if let Some((first_idx, slots)) = support_cache.get(&key) {
+            let (base_net, base_plan, _) = &planned[*first_idx];
+            if base_plan.total > budget - spent {
+                return None;
+            }
+            spent += base_plan.total;
+            let network = base_net.clone_with_pauli(slots, observable);
+            let plan = base_plan.clone();
+            planned.push((network, plan, None));
+            continue;
+        }
+        let (network, support_slots) = ScalarExpectationNetwork::for_observable_validated(
             &circuit,
-            observable,
+            &axes,
             Some(peak_bound),
+            &mut in_cone,
+            &mut reached,
         )
         .ok()??;
         let slots: Vec<TensorMeta> = network.tensors.iter().map(TensorMeta::of).collect();
+        #[cfg(test)]
+        SCALAR_PLAN_CALLS.with(|c| c.set(c.get() + 1));
         let plan = plan_pairs(slots, None, peak_bound, budget - spent)?;
         spent += plan.total;
+        let idx = planned.len();
         planned.push((network, plan, None));
+        support_cache.insert(key, (idx, support_slots));
     }
     Some(Ok(BoundedExpectations {
         planned,
@@ -532,13 +674,85 @@ pub(crate) fn plan_expectations(
     limits: &ResolvedLimits,
 ) -> Result<BoundedExpectations> {
     let circuit = crate::circuit::expand_qft_blocks(circuit);
-    let planned = observables
-        .iter()
-        .map(|observable| {
-            let (network, plan) = plan_scalar(&circuit, observable)?;
-            Ok((network, plan, None))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let num_qubits = circuit.num_qubits;
+    let mut axes = vec![None; num_qubits];
+    for observable in observables {
+        observable_axes(observable, &mut axes, "tensor-network scalar")?;
+    }
+    if !observables.is_empty() {
+        validate_scalar_circuit(&circuit)?;
+    }
+
+    let mut in_cone = vec![false; num_qubits];
+    let mut reached = vec![false; circuit.instructions.len()];
+    let mut fused_circuit: Option<Option<Circuit>> = None;
+    let mut fused_reached: Vec<bool> = Vec::new();
+    let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
+        Vec::with_capacity(observables.len());
+    let mut support_cache: SupportCache = FxHashMap::default();
+
+    for observable in observables {
+        observable_axes(observable, &mut axes, "tensor-network scalar")?;
+        let key = sorted_support(observable);
+        if let Some((first_idx, slots)) = support_cache.get(&key) {
+            let (base_net, base_plan, _) = &planned[*first_idx];
+            let network = base_net.clone_with_pauli(slots, observable);
+            let plan = base_plan.clone();
+            planned.push((network, plan, None));
+            continue;
+        }
+        let (mut network, mut support_slots) = ScalarExpectationNetwork::for_observable_validated(
+            &circuit,
+            &axes,
+            None,
+            &mut in_cone,
+            &mut reached,
+        )?
+        .ok_or_else(|| PrismError::InvalidParameter {
+            message: "unbounded observable network unexpectedly exceeded gate bound".into(),
+        })?;
+        let mut plan = if network.tensors.is_empty() {
+            ContractionPlan {
+                pairs: Vec::new(),
+                peak: 1,
+                total: 0,
+            }
+        } else {
+            #[cfg(test)]
+            SCALAR_PLAN_CALLS.with(|c| c.set(c.get() + 1));
+            plan_with_restarts(&network.tensors)
+        };
+        if plan.total >= FUSED_PLAN_TOTAL {
+            let fused_ref = fused_circuit.get_or_insert_with(|| {
+                match crate::circuit::fusion::fuse_circuit(&circuit, true) {
+                    Cow::Owned(fused) => Some(fused),
+                    Cow::Borrowed(_) => None,
+                }
+            });
+            if let Some(fused) = fused_ref {
+                fused_reached.resize(fused.instructions.len(), false);
+                if let Some((fused_net, fused_slots)) =
+                    ScalarExpectationNetwork::for_observable_validated(
+                        fused,
+                        &axes,
+                        None,
+                        &mut in_cone,
+                        &mut fused_reached,
+                    )?
+                {
+                    let fused_plan = plan_with_restarts(&fused_net.tensors);
+                    if (fused_plan.peak, fused_plan.total) < (plan.peak, plan.total) {
+                        network = fused_net;
+                        support_slots = fused_slots;
+                        plan = fused_plan;
+                    }
+                }
+            }
+        }
+        let idx = planned.len();
+        planned.push((network, plan, None));
+        support_cache.insert(key, (idx, support_slots));
+    }
     Ok(BoundedExpectations {
         planned,
         failure: None,
@@ -742,6 +956,79 @@ where
         _ => {
             check_arity(1)?;
             emit(GateTensorOp::OneQ(targets[0], gate.matrix_2x2()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::backend::statevector::StatevectorBackend;
+    use crate::backend::tensornetwork::TensorNetworkBackend;
+
+    #[test]
+    fn identical_support_observables_reuse_contraction_plan_and_match_sv() {
+        let circuit = crate::circuits::brickwork_circuit(12, 4, 42);
+        let observables = vec![
+            vec![PauliTerm::x(4)],
+            vec![PauliTerm::y(4)],
+            vec![PauliTerm::z(4)],
+            vec![PauliTerm::x(4), PauliTerm::z(5)],
+            vec![PauliTerm::y(4), PauliTerm::y(5)],
+            vec![PauliTerm::z(4), PauliTerm::x(5)],
+        ];
+        let limits = ResolvedLimits::process_default();
+
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(circuit.num_qubits, 0).unwrap();
+        sv.apply_instructions(&circuit.instructions).unwrap();
+        let expected = sv.pauli_expectations(&observables).unwrap();
+
+        SCALAR_PLAN_CALLS.with(|c| c.set(0));
+        let bounded = plan_bounded_expectations(&circuit, &observables, 1 << 16, usize::MAX)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            SCALAR_PLAN_CALLS.with(|c| c.get()),
+            2,
+            "6 observables over 2 unique supports should plan only twice"
+        );
+        let got_bounded = bounded.contract(&limits).unwrap();
+
+        SCALAR_PLAN_CALLS.with(|c| c.set(0));
+        let explicit = plan_expectations(&circuit, &observables, &limits).unwrap();
+        assert_eq!(
+            SCALAR_PLAN_CALLS.with(|c| c.get()),
+            2,
+            "plan_expectations should plan only once per unique support"
+        );
+        let got_explicit = explicit.contract(&limits).unwrap();
+
+        let mut tn = TensorNetworkBackend::new(42);
+        tn.init(circuit.num_qubits, 0).unwrap();
+        tn.apply_instructions(&circuit.instructions).unwrap();
+        let got_backend = tn.pauli_expectations(&observables).unwrap();
+
+        for i in 0..observables.len() {
+            assert!(
+                (got_bounded[i] - expected[i]).abs() < 1e-11,
+                "bounded[{i}]: got {} vs {}",
+                got_bounded[i],
+                expected[i]
+            );
+            assert!(
+                (got_explicit[i] - expected[i]).abs() < 1e-11,
+                "explicit[{i}]: got {} vs {}",
+                got_explicit[i],
+                expected[i]
+            );
+            assert!(
+                (got_backend[i] - expected[i]).abs() < 1e-11,
+                "backend[{i}]: got {} vs {}",
+                got_backend[i],
+                expected[i]
+            );
         }
     }
 }

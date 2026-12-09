@@ -377,6 +377,23 @@ pub(super) fn contract_within(
     backend: &str,
     operation: &str,
 ) -> Result<Tensor> {
+    let mut pool = BufferPool::default();
+    contract_within_with_pool(tensors, plan, limits, backend, operation, &mut pool)
+}
+
+pub(super) fn contract_within_with_pool(
+    tensors: &mut Vec<Tensor>,
+    plan: &ContractionPlan,
+    limits: ContractionLimits,
+    backend: &str,
+    operation: &str,
+    pool: &mut BufferPool,
+) -> Result<Tensor> {
+    if plan.peak <= limits.peak_cap {
+        LAST_DISCARDED.with(|weight| weight.set(0.0));
+        LAST_SLICE_COUNT.with(|count| count.set(1));
+        return Ok(replay_plan_with_pool(tensors, plan, pool));
+    }
     contract_reusing(tensors, plan, None, limits, backend, operation)
 }
 
@@ -695,8 +712,17 @@ pub(super) fn kept_rank(values: &[f64], budget: f64) -> usize {
 /// Contract `tensors` along `plan`. Pairs the plan leaves uncontracted share
 /// no leg and go to [`join_disjoint`].
 pub(super) fn replay_plan(tensors: &mut Vec<Tensor>, plan: &ContractionPlan) -> Tensor {
-    let mut slots: Vec<Option<Tensor>> = std::mem::take(tensors).into_iter().map(Some).collect();
     let mut pool = BufferPool::default();
+    replay_plan_with_pool(tensors, plan, &mut pool)
+}
+
+/// [`replay_plan`] reusing caller-owned `pool` across multiple contractions.
+pub(super) fn replay_plan_with_pool(
+    tensors: &mut Vec<Tensor>,
+    plan: &ContractionPlan,
+    pool: &mut BufferPool,
+) -> Tensor {
+    let mut slots: Vec<Option<Tensor>> = std::mem::take(tensors).into_iter().map(Some).collect();
     for &(i, j) in &plan.pairs {
         let a_tensor = slots[i].take().expect("planned pair is live");
         let b_tensor = slots[j].take().expect("planned pair is live");
@@ -704,12 +730,12 @@ pub(super) fn replay_plan(tensors: &mut Vec<Tensor>, plan: &ContractionPlan) -> 
             a_tensor.legs.iter().any(|leg| b_tensor.legs.contains(leg)),
             "planned pair shares a leg"
         );
-        slots.push(Some(contract_with(&a_tensor, &b_tensor, &mut pool)));
+        slots.push(Some(contract_with(&a_tensor, &b_tensor, pool)));
         pool.give(a_tensor.data);
         pool.give(b_tensor.data);
     }
 
-    join_disjoint(slots, &mut pool)
+    join_disjoint(slots, pool)
 }
 
 /// One sweep position's plan, with the fingerprint of the metadata it was

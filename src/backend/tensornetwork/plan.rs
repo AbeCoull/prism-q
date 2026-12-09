@@ -41,6 +41,7 @@ impl TensorMeta {
 /// `pairs` holds slot indices, inputs first, each result appended at the next
 /// index. `peak` is the largest result element count; `total` sums them and
 /// breaks peak ties.
+#[derive(Clone)]
 pub(super) struct ContractionPlan {
     pub(super) pairs: Vec<(usize, usize)>,
     pub(super) peak: usize,
@@ -397,8 +398,11 @@ pub(super) fn plan_with_restarts(tensors: &[Tensor]) -> ContractionPlan {
     };
     let passes = PLAN_NOISE_TEMPERATURES.len() as u64 * PLAN_RESTARTS_PER_TEMPERATURE;
     #[cfg(feature = "parallel")]
-    let candidates: Vec<Option<ContractionPlan>> =
-        (0..passes).into_par_iter().map(restart).collect();
+    let candidates: Vec<Option<ContractionPlan>> = if crate::backend::serial_kernels() {
+        (0..passes).map(restart).collect()
+    } else {
+        (0..passes).into_par_iter().map(restart).collect()
+    };
     #[cfg(not(feature = "parallel"))]
     let candidates: Vec<Option<ContractionPlan>> = (0..passes).map(restart).collect();
     candidates

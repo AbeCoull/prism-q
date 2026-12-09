@@ -926,7 +926,7 @@ fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned
         .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
         .collect();
 
-    for min_scale in [0.9, 1e-4] {
+    for min_scale in [0.9, 1e-4, 1e-9, 1e-12] {
         let a_right = make_graded(&mut rng, min_scale);
         assert!(
             qr.try_cholesky_qr_right(&a_right, rows, cols),
@@ -1019,9 +1019,48 @@ fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned
         );
     }
 
-    // Ill-conditioned (cond ~ 1e9) and rank-deficient matrices must fall back cleanly.
-    let ill = make_graded(&mut rng, 1e-9);
-    assert!(!qr.try_cholesky_qr_right(&ill, rows, cols));
+    // Adversarial equal-diagonal, strongly off-diagonal matrix (Kahan-style):
+    // diag(L1) is flat so a diagonal-only 1-pass shortcut would lose orthogonality;
+    // the scaled Gram Frobenius guard forces Pass 2 / sCholQR3 and preserves O(u).
+    let mut kahan_like = vec![ZERO; rows * cols];
+    for c in 0..cols {
+        kahan_like[c * cols + c] = ONE;
+        for r in 0..c {
+            kahan_like[r * cols + c] = Complex64::new(-0.35, 0.05);
+        }
+    }
+    if qr.try_cholesky_qr_right(&kahan_like, rows, cols) {
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = ZERO;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1].conj() * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { ONE } else { ZERO };
+                max_orth = max_orth.max((sum - target).norm());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "kahan-like matrix orth err {max_orth:.3e} (1-pass guard failed)"
+        );
+    }
+
+    // Truly ill-conditioned near-dependent columns (kappa ~ 1e16), exact rank-deficient,
+    // and zero matrices must fall back cleanly to Householder QR.
+    let mut near_dep = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        let dep = near_dep[r * cols] + near_dep[r * cols + 1] * 1e-16;
+        near_dep[r * cols + (cols - 1)] = dep;
+    }
+    assert!(!qr.try_cholesky_qr_right(&near_dep, rows, cols));
+    let mut rank_def = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        let dep = rank_def[r * cols] + rank_def[r * cols + 1];
+        rank_def[r * cols + (cols - 1)] = dep;
+    }
+    assert!(!qr.try_cholesky_qr_right(&rank_def, rows, cols));
     let zero_mat = vec![ZERO; rows * cols];
     assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
     assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));

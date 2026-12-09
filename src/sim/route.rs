@@ -903,6 +903,16 @@ pub(super) fn decide_expectations(
             {
                 return Ok(ExpectationRoute::Native(real_plan));
             }
+            if specialized::auto_below_cap_cpu_real_eligible(circuit)
+                && matches!(
+                    dispatch::accel_for(kind, dispatch::Family::Statevector, n),
+                    dispatch::Accel::Cpu
+                )
+            {
+                return Ok(ExpectationRoute::Native(BackendPlan::RealStatevector {
+                    accel: dispatch::Accel::Cpu,
+                }));
+            }
             Ok(ExpectationRoute::Statevector)
         }
         BackendKind::Statevector => Ok(ExpectationRoute::Statevector),

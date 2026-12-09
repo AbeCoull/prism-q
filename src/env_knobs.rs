@@ -17,7 +17,6 @@ pub(crate) fn usize_override(var: &str, min: usize) -> Option<usize> {
 
 /// A flag knob: `default` when unset or unrecognized, with a warning naming the
 /// variable. Accepts `0`/`false` and `1`/`true` in any case.
-#[cfg(feature = "distributed")]
 pub(crate) fn bool_knob(var: &str, default: bool) -> bool {
     parse_bool_knob(var, std::env::var(var).ok(), default)
 }
@@ -66,7 +65,6 @@ pub(crate) fn parse_usize_override(var: &str, raw: Option<String>, min: usize) -
     }
 }
 
-#[cfg(feature = "distributed")]
 pub(crate) fn parse_bool_knob(var: &str, raw: Option<String>, default: bool) -> bool {
     let Some(raw) = raw else {
         return default;
@@ -109,5 +107,50 @@ mod tests {
         assert_eq!(parse("abc"), None, "unparseable is absent, not zero");
         assert_eq!(parse("2e1"), None);
         assert_eq!(parse_usize_override("PRISM_TEST", None, 0), None);
+    }
+
+    #[test]
+    fn a_bool_knob_parses_explicit_flags_and_falls_back_on_unrecognized() {
+        for default in [false, true] {
+            assert_eq!(parse_bool_knob("PRISM_TEST_BOOL", None, default), default);
+            for raw in ["0", " 0 ", "false", "FALSE", "False", " false "] {
+                assert!(
+                    !parse_bool_knob("PRISM_TEST_BOOL", Some(raw.into()), default),
+                    "raw={raw:?} default={default}"
+                );
+            }
+            for raw in ["1", " 1 ", "true", "TRUE", "True", " true "] {
+                assert!(
+                    parse_bool_knob("PRISM_TEST_BOOL", Some(raw.into()), default),
+                    "raw={raw:?} default={default}"
+                );
+            }
+            for raw in ["", "yes", "no", "2", "on", "off", "abc"] {
+                assert_eq!(
+                    parse_bool_knob("PRISM_TEST_BOOL", Some(raw.into()), default),
+                    default,
+                    "unrecognized raw={raw:?} should fall back to default={default}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disable_knobs_treat_zero_and_false_as_enabled() {
+        for var in [
+            "PRISM_NO_AVX2_2Q",
+            "PRISM_NO_AVX2_KRAUS",
+            "PRISM_NO_QFT_BLOCK",
+            "PRISM_NO_REORDER",
+        ] {
+            let enabled = |raw: Option<&str>| !parse_bool_knob(var, raw.map(str::to_owned), false);
+            assert!(enabled(None), "{var} unset keeps feature enabled");
+            assert!(enabled(Some("0")), "{var}=0 keeps feature enabled");
+            assert!(enabled(Some("false")), "{var}=false keeps feature enabled");
+            assert!(enabled(Some("FALSE")), "{var}=FALSE keeps feature enabled");
+            assert!(!enabled(Some("1")), "{var}=1 disables feature");
+            assert!(!enabled(Some("true")), "{var}=true disables feature");
+            assert!(!enabled(Some("TRUE")), "{var}=TRUE disables feature");
+        }
     }
 }

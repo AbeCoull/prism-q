@@ -14,6 +14,7 @@ pub enum BackendKind {
     Factored,
     Stabilizer,
     Product,
+    RealStatevector,
 }
 
 impl BackendKind {
@@ -26,6 +27,7 @@ impl BackendKind {
             Self::Factored => "factored",
             Self::Stabilizer => "stabilizer",
             Self::Product => "product",
+            Self::RealStatevector => "real_statevector",
         }
     }
 }
@@ -51,6 +53,7 @@ impl BackendSupport {
 pub struct CircuitCapabilities {
     pub requires_non_clifford: bool,
     pub product_separable: bool,
+    pub requires_complex: bool,
 }
 
 impl CircuitCapabilities {
@@ -58,6 +61,7 @@ impl CircuitCapabilities {
         Self {
             requires_non_clifford: false,
             product_separable: false,
+            requires_complex: false,
         }
     }
 
@@ -68,6 +72,11 @@ impl CircuitCapabilities {
 
     pub const fn product_separable(mut self) -> Self {
         self.product_separable = true;
+        self
+    }
+
+    pub const fn requires_complex(mut self) -> Self {
+        self.requires_complex = true;
         self
     }
 }
@@ -107,6 +116,7 @@ impl CircuitCase {
             | BackendKind::TensorNetwork => supported,
             BackendKind::Stabilizer if !self.capabilities.requires_non_clifford => supported,
             BackendKind::Product if self.capabilities.product_separable => supported,
+            BackendKind::RealStatevector if !self.capabilities.requires_complex => supported,
             _ => rejected,
         }
     }
@@ -306,52 +316,72 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
         CircuitCase::new(
             "qft_4",
             qft_4,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "qft_8",
             qft_8,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "random_4",
             random_4,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "random_8",
             random_8,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "hea_4",
             hea_4,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "qaoa_4",
             qaoa_4,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "qaoa_4_l3",
             qaoa_4_l3,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "qpe_4",
             qpe_4,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "qpe_8",
             qpe_8,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "cz_chain_8",
             cz_chain_8,
-            CircuitCapabilities::new().requires_non_clifford(),
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "w_state_4",
@@ -363,12 +393,13 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
             single_qubit_rotations,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .product_separable(),
+                .product_separable()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "clifford_random_small",
             clifford_random_small,
-            CircuitCapabilities::new(),
+            CircuitCapabilities::new().requires_complex(),
         ),
         CircuitCase::new(
             "sparse_basis_permutation",
@@ -571,7 +602,9 @@ pub fn pauli_measurement_cases() -> [CircuitCase; 7] {
         CircuitCase::new(
             "measure_y_basis_on_plus_i",
             measure_y_basis_on_plus_i,
-            CircuitCapabilities::new().product_separable(),
+            CircuitCapabilities::new()
+                .product_separable()
+                .requires_complex(),
         ),
         CircuitCase::new(
             "parity_zz_on_bell",
@@ -586,7 +619,7 @@ pub fn pauli_measurement_cases() -> [CircuitCase; 7] {
         CircuitCase::new(
             "parity_yy_on_bell",
             parity_yy_on_bell,
-            CircuitCapabilities::new(),
+            CircuitCapabilities::new().requires_complex(),
         ),
         CircuitCase::new(
             "parity_xz_on_plus_one",

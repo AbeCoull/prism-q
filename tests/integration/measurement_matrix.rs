@@ -6,11 +6,12 @@ use crate::{backend_matrix_outcome_tests, backend_matrix_repeatability_tests};
 use common::circuits::{
     BackendKind, measurement_cases, pauli_measurement_cases, random_measurement_cases,
 };
-use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, TN_EPS};
+use common::{FACTORED_EPS, MPS_EPS, PRODUCT_EPS, SEED, SPARSE_EPS, STAB_EPS, SV_EPS, TN_EPS};
 use prism_q::backend::camps::CampsBackend;
 use prism_q::backend::factored::FactoredBackend;
 use prism_q::backend::mps::MpsBackend;
 use prism_q::backend::product::ProductStateBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
 use prism_q::backend::sparse::SparseBackend;
 use prism_q::backend::stabilizer::StabilizerBackend;
 use prism_q::backend::tensornetwork::TensorNetworkBackend;
@@ -130,5 +131,51 @@ mod product {
         eps: PRODUCT_EPS,
         regions: {},
         parity: {}
+    }
+}
+
+mod real_statevector {
+    use super::*;
+
+    backend_matrix_outcome_tests! {
+        backend: BackendKind::RealStatevector,
+        constructor: || RealStatevectorBackend::new(SEED),
+        eps: SV_EPS,
+        cases: measurement_cases(),
+        coverage: measurement_corpus_is_complete,
+        tests: {
+            deterministic => "deterministic_measurement",
+            reset_from_one => "reset_from_one",
+            reset_from_one_with_spectator => "reset_from_one_with_spectator",
+            reset_conditional => "measurement_reset_conditional",
+            reset_region => "measurement_reset_region",
+            parity_sibling_regions => "parity_sibling_regions",
+        }
+    }
+
+    backend_matrix_repeatability_tests! {
+        backend: BackendKind::RealStatevector,
+        constructor: || RealStatevectorBackend::new(SEED),
+        eps: SV_EPS,
+        cases: random_measurement_cases(),
+        coverage: repeatability_corpus_is_complete,
+        tests: {
+            superposition_repeatable => "superposition_measurement",
+        }
+    }
+
+    backend_matrix_outcome_tests! {
+        backend: BackendKind::RealStatevector,
+        constructor: || RealStatevectorBackend::new(SEED),
+        eps: SV_EPS,
+        cases: pauli_measurement_cases(),
+        coverage: pauli_corpus_is_complete,
+        tests: {
+            measure_x_basis_on_plus => "measure_x_basis_on_plus",
+            parity_zz_on_bell => "parity_zz_on_bell",
+            parity_xx_on_plus_plus => "parity_xx_on_plus_plus",
+            parity_xz_on_plus_one => "parity_xz_on_plus_one",
+            parity_xzxz_weight_4 => "parity_xzxz_weight_4",
+        }
     }
 }

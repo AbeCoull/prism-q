@@ -156,15 +156,11 @@ pub(crate) enum WordTier {
     Avx512,
 }
 
-/// Resolve the word SIMD tier from hardware feature flags and `PRISM_AVX512` (`"0"` disables
-/// AVX-512).
+/// Resolve the word SIMD tier from hardware feature flags and `PRISM_AVX512` (`0` or
+/// `false` disables AVX-512).
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn resolve_word_tier(
-    avx512_hw: bool,
-    avx2_hw: bool,
-    env_val: Option<&std::ffi::OsStr>,
-) -> WordTier {
-    if avx512_hw && avx2_hw && env_val != Some(std::ffi::OsStr::new("0")) {
+pub(crate) fn resolve_word_tier(avx512_hw: bool, avx2_hw: bool, avx512_enabled: bool) -> WordTier {
+    if avx512_hw && avx2_hw && avx512_enabled {
         WordTier::Avx512
     } else if avx2_hw {
         WordTier::Avx2
@@ -174,7 +170,7 @@ pub(crate) fn resolve_word_tier(
 }
 
 /// Return the cached [`WordTier`] for dispatch, enabling AVX-512 automatically when
-/// `avx512f` and `avx512vpopcntdq` are detected unless `PRISM_AVX512=0` is set.
+/// `avx512f` and `avx512vpopcntdq` are detected unless `PRISM_AVX512=0` or `false`.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn word_tier() -> WordTier {
     static CACHED: std::sync::OnceLock<WordTier> = std::sync::OnceLock::new();
@@ -182,18 +178,18 @@ pub(crate) fn word_tier() -> WordTier {
         resolve_word_tier(
             avx512_detected(),
             has_avx2(),
-            std::env::var_os("PRISM_AVX512").as_deref(),
+            crate::env_knobs::bool_knob("PRISM_AVX512", true),
         )
     })
 }
 
-/// Whether an AVX-512 test can run here. `PRISM_REQUIRE_AVX512=1` makes a host without
-/// the features fail rather than skip, for runs under an emulator meant to provide them.
+/// Whether an AVX-512 test can run here. `PRISM_REQUIRE_AVX512=1` (or `true`) makes a host
+/// without the features fail rather than skip, for runs under an emulator meant to provide them.
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn avx512_test_host() -> bool {
     let detected = avx512_detected();
     assert!(
-        detected || std::env::var_os("PRISM_REQUIRE_AVX512").is_none(),
+        detected || !crate::env_knobs::bool_knob("PRISM_REQUIRE_AVX512", false),
         "PRISM_REQUIRE_AVX512 is set but this CPU lacks avx512f with avx512vpopcntdq"
     );
     detected
@@ -256,22 +252,28 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn resolve_word_tier_covers_all_cases() {
-        use std::ffi::OsStr;
-
         let cases = [
             (true, true, None, WordTier::Avx512),
-            (true, true, Some(OsStr::new("1")), WordTier::Avx512),
-            (true, true, Some(OsStr::new("0")), WordTier::Avx2),
+            (true, true, Some("1"), WordTier::Avx512),
+            (true, true, Some("true"), WordTier::Avx512),
+            (true, true, Some("TRUE"), WordTier::Avx512),
+            (true, true, Some("0"), WordTier::Avx2),
+            (true, true, Some("false"), WordTier::Avx2),
+            (true, true, Some("FALSE"), WordTier::Avx2),
+            (true, true, Some("bogus"), WordTier::Avx512),
             (true, false, None, WordTier::Scalar),
             (false, true, None, WordTier::Avx2),
-            (false, true, Some(OsStr::new("1")), WordTier::Avx2),
-            (false, true, Some(OsStr::new("0")), WordTier::Avx2),
+            (false, true, Some("1"), WordTier::Avx2),
+            (false, true, Some("0"), WordTier::Avx2),
+            (false, true, Some("false"), WordTier::Avx2),
             (false, false, None, WordTier::Scalar),
         ];
 
         for (avx512_hw, avx2_hw, env_val, expected) in cases {
+            let enabled =
+                crate::env_knobs::parse_bool_knob("PRISM_AVX512", env_val.map(str::to_owned), true);
             assert_eq!(
-                resolve_word_tier(avx512_hw, avx2_hw, env_val),
+                resolve_word_tier(avx512_hw, avx2_hw, enabled),
                 expected,
                 "avx512_hw={avx512_hw}, avx2_hw={avx2_hw}, env_val={env_val:?}"
             );
@@ -282,8 +284,23 @@ mod tests {
             resolve_word_tier(
                 avx512_detected(),
                 has_avx2(),
-                std::env::var_os("PRISM_AVX512").as_deref(),
+                crate::env_knobs::bool_knob("PRISM_AVX512", true),
             )
         );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn require_avx512_knob_distinguishes_false_from_true() {
+        let required = |raw: Option<&str>| {
+            crate::env_knobs::parse_bool_knob("PRISM_REQUIRE_AVX512", raw.map(str::to_owned), false)
+        };
+        assert!(!required(None));
+        assert!(!required(Some("0")));
+        assert!(!required(Some("false")));
+        assert!(!required(Some("FALSE")));
+        assert!(required(Some("1")));
+        assert!(required(Some("true")));
+        assert!(required(Some("TRUE")));
     }
 }

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -129,6 +130,83 @@ class MutationTests(unittest.TestCase):
                     1,
                     f"{case.name}: expected 1 occurrence in {case.path}",
                 )
+
+
+class KaniWiringTests(unittest.TestCase):
+    def test_all_kani_proofs_wired_into_ci_and_path_filters(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        ci = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+        job_tokens = {}
+        for job in ("kani", "kani-index", "kani-neon"):
+            inside = False
+            tokens = []
+            for line in ci.splitlines():
+                if line == f"  {job}:":
+                    inside = True
+                    continue
+                if inside and re.match(r"^  [a-z]", line):
+                    break
+                if inside:
+                    m = re.search(r"harness(?:es)?: '([^']*)'", line)
+                    if m:
+                        tokens.extend(m.group(1).split())
+            self.assertTrue(tokens, f"parsed no harnesses for CI job {job}")
+            job_tokens[job] = tokens
+
+        filter_for_job = {}
+        for job, key in (
+            ("kani", "kani_simd"),
+            ("kani-index", "kani_index"),
+            ("kani-neon", "kani_neon"),
+        ):
+            m = re.search(rf"emit {key} '([^']+)'", ci)
+            self.assertIsNotNone(m, f"missing changes filter for {key}")
+            filter_for_job[job] = re.compile(m.group(1))
+
+        found = 0
+        for path in sorted((repo_root / "src").rglob("*.rs")):
+            rel = path.relative_to(repo_root).as_posix()
+            lines = path.read_text(encoding="utf-8").splitlines()
+            harnesses = []
+            for idx, line in enumerate(lines):
+                if "#[kani::proof]" in line:
+                    fn_name = None
+                    is_macro = False
+                    for probe in lines[idx + 1 : idx + 30]:
+                        if re.search(r"\bfn\s+\$", probe):
+                            is_macro = True
+                            break
+                        m = re.search(r"\bfn\s+([A-Za-z0-9_]+)", probe)
+                        if m:
+                            fn_name = m.group(1)
+                            break
+                    if is_macro:
+                        continue
+                    self.assertIsNotNone(fn_name, f"unparsed #[kani::proof] in {rel}:{idx + 1}")
+                    harnesses.append(fn_name)
+                else:
+                    m = re.match(r"^\s*(rowmul_words_(?:avx2|neon)_[A-Za-z0-9_]+):\s*\d+,", line)
+                    if m:
+                        harnesses.append(m.group(1))
+            for fn_name in harnesses:
+                found += 1
+                matched_jobs = [
+                    job
+                    for job, tokens in job_tokens.items()
+                    if any(token in fn_name for token in tokens)
+                ]
+                self.assertTrue(
+                    matched_jobs,
+                    f"orphaned Kani harness {fn_name} in {rel}",
+                )
+                for job in matched_jobs:
+                    self.assertRegex(
+                        rel,
+                        filter_for_job[job],
+                        f"{rel} ({fn_name}) runs in {job} without matching its changes filter",
+                    )
+        self.assertGreater(found, 0)
 
 
 if __name__ == "__main__":

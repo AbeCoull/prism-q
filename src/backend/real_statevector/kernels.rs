@@ -1370,16 +1370,28 @@ pub(super) fn plan_real_subcube(
     qubits: impl Iterator<Item = usize> + Clone,
     num_qubits: usize,
 ) -> Option<RealSubcubePlan> {
-    let tile_bits = real_tile_bits_for(num_qubits);
-    if num_qubits <= tile_bits {
+    plan_real_subcube_with(
+        qubits,
+        num_qubits,
+        real_tile_bits_for(num_qubits),
+        REAL_SUBCUBE_LOW_BITS,
+    )
+}
+
+fn plan_real_subcube_with(
+    qubits: impl Iterator<Item = usize> + Clone,
+    num_qubits: usize,
+    tile_bits: usize,
+    low_bits: usize,
+) -> Option<RealSubcubePlan> {
+    if num_qubits <= tile_bits || tile_bits <= low_bits {
         return None;
     }
     let max_q = qubits.clone().max()?;
     if max_q < tile_bits {
         return None;
     }
-    let low_bits = REAL_SUBCUBE_LOW_BITS;
-    let budget = tile_bits - low_bits;
+    let budget = (tile_bits - low_bits).min(REAL_MAX_HIGH_BUDGET);
     let mut high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]> = SmallVec::new();
     for q in qubits {
         if q >= low_bits && !high.contains(&q) {
@@ -1400,7 +1412,15 @@ pub(super) fn plan_real_subcube(
         }
         low = tile_bits - high.len();
     }
-    high.sort_unstable();
+    for i in 1..high.len() {
+        let key = high[i];
+        let mut j = i;
+        while j > 0 && high[j - 1] > key {
+            high[j] = high[j - 1];
+            j -= 1;
+        }
+        high[j] = key;
+    }
     let mut map = vec![usize::MAX; num_qubits];
     for (q, slot) in map.iter_mut().enumerate().take(low) {
         *slot = q;
@@ -1764,24 +1784,80 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(12)]
     fn real_subcube_offsets_in_bounds() {
         let n: usize = kani::any();
-        kani::assume((16..=20).contains(&n));
+        kani::assume((4..=8).contains(&n));
+        let low_bits: usize = kani::any();
+        kani::assume((1..=2).contains(&low_bits));
+        let tile_bits: usize = kani::any();
+        kani::assume(tile_bits >= low_bits + 2 && tile_bits < n);
+
         let dim = 1usize << n;
         let h0: usize = kani::any();
         let h1: usize = kani::any();
-        kani::assume(h0 >= REAL_SUBCUBE_LOW_BITS && h0 < n);
-        kani::assume(h1 > h0 && h1 < n);
+        kani::assume(h0 >= low_bits && h0 < n);
+        kani::assume(h1 > h0 && h1 < n && h1 >= tile_bits);
 
-        let plan = plan_real_subcube([0, h0, h1].into_iter(), n).unwrap();
+        let plan = plan_real_subcube_with([0, h0, h1].into_iter(), n, tile_bits, low_bits).unwrap();
+        kani::assert(
+            plan.low + plan.high.len() == plan.tile_bits,
+            "low run and high bits cover tile_bits",
+        );
         let rest = plan.rest(n);
         let outer: usize = kani::any();
         kani::assume(outer < (1usize << rest.len()));
         let c: usize = kani::any();
         kani::assume(c < plan.run_offsets.len());
 
-        let off = subcube_base(&rest, outer) | plan.run_offsets[c];
+        let base = subcube_base(&rest, outer);
+        let run_off = plan.run_offsets[c];
+        kani::assert(
+            (base & run_off) == 0,
+            "outer base and run offset occupy disjoint bit positions",
+        );
+        let off = base | run_off;
         let run = 1usize << plan.low;
+        kani::assert((off & (run - 1)) == 0, "subcube offset is run aligned");
         kani::assert(off + run <= dim, "subcube run stays within 2^n amps");
+    }
+}
+
+#[cfg(test)]
+mod subcube_plan_tests {
+    use super::*;
+
+    #[test]
+    fn real_subcube_offsets_in_bounds_exhaustive() {
+        for n in 4..=8 {
+            let dim = 1usize << n;
+            for low_bits in 1..=2 {
+                for tile_bits in (low_bits + 2)..n {
+                    for h0 in low_bits..n {
+                        for h1 in (h0 + 1).max(tile_bits)..n {
+                            let plan = plan_real_subcube_with(
+                                [0, h0, h1].into_iter(),
+                                n,
+                                tile_bits,
+                                low_bits,
+                            )
+                            .expect("valid subcube plan");
+                            assert_eq!(plan.low + plan.high.len(), plan.tile_bits);
+                            let rest = plan.rest(n);
+                            let run = 1usize << plan.low;
+                            for outer in 0..(1usize << rest.len()) {
+                                let base = subcube_base(&rest, outer);
+                                for &run_off in &plan.run_offsets {
+                                    assert_eq!(base & run_off, 0);
+                                    let off = base | run_off;
+                                    assert_eq!(off & (run - 1), 0);
+                                    assert!(off + run <= dim);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

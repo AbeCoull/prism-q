@@ -3,7 +3,7 @@
 Rewrites of the gate stream before execution, each pass gated on a qubit count. The count
 is the width of the buffer the backend sweeps: the density matrix holds `n` qubits as a
 `2n`-qubit statevector, so it reaches each floor at half the circuit width
-(`fuse_circuit_for_width` in `src/circuit/fusion.rs`). Every pass returns `Cow<Circuit>`
+(`fuse_circuit_for_width` in `src/circuit/fusion/mod.rs`). Every pass returns `Cow<Circuit>`
 and stays `Borrowed` when it changes nothing, so an untouched circuit is never cloned.
 
 ```mermaid
@@ -52,7 +52,7 @@ flowchart TD
 ## Stage planner
 
 Once the statevector outgrows the last-level cache every pass is a sweep of main memory,
-so `plan_stages` (`src/circuit/fusion_stage.rs`) replaces the batching passes from
+so `plan_stages` (`src/circuit/fusion/stage/mod.rs`) replaces the batching passes from
 `fuse_multi_1q_gates` on. It splits the stream at measurements, resets, conditionals,
 regions, barriers, saves and gates no batch carries, then schedules each segment as
 stages over the dependency frontier. A stage is one gathered tile: the low

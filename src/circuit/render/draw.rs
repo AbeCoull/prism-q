@@ -136,7 +136,7 @@ fn place_op(moments: &mut Vec<Vec<PlacedOp>>, moment: usize, op: PlacedOp) {
 pub(super) fn assign_moments(circuit: &Circuit) -> Vec<Vec<PlacedOp>> {
     let mut moments: Vec<Vec<PlacedOp>> = Vec::new();
 
-    super::for_each_placement(&circuit.instructions, circuit.num_qubits, |inst, d| {
+    crate::circuit::for_each_placement(&circuit.instructions, circuit.num_qubits, |inst, d| {
         let op = match inst {
             Instruction::Gate { gate, targets } => {
                 let (label, kind) = classify_op(gate, targets);

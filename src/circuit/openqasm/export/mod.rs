@@ -1,13 +1,13 @@
 //! OpenQASM 3.0 export from a [`Circuit`].
 //!
-//! Inverts [`openqasm::parse`](super::openqasm::parse): re-parsing an export yields
+//! Inverts [`openqasm::parse`](super::parse): parsing an export yields
 //! the same instruction stream, gate matrices agreeing to round-off and inline
 //! angles (`rx`, `rz`, `rzz`, `p`) exactly.
 //!
 //! [`Gate::QftBlock`] expands to its textbook sequence. [`Gate::PauliRot`] keeps
 //! its `r<letters>` spelling (`rxyz(0.7) q[0], q[1], q[2];`), a PRISM-Q
 //! extension; for output another toolchain reads, run
-//! [`expand_pauli_rotations`](super::expand_pauli_rotations) first. Gates with no
+//! [`expand_pauli_rotations`](crate::circuit::expand_pauli_rotations) first. Gates with no
 //! OpenQASM spelling are rejected: `MultiFused`, `Multi2q`, `BatchPhase`,
 //! `BatchRzz`, `DiagonalBatch`, a dense [`Gate::Unitary`], and a `Fused2q`
 //! outside the two-qubit families the parser builds. Single-qubit unitaries
@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write;
 
-use super::gate_library;
-use super::{Circuit, ClassicalCondition, Instruction, expand_qft_blocks};
+use crate::circuit::gate_library;
+use crate::circuit::{Circuit, ClassicalCondition, Instruction, expand_qft_blocks};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 
@@ -558,5 +558,4 @@ impl CregLayout {
 }
 
 #[cfg(test)]
-#[path = "qasm_export_tests.rs"]
 mod tests;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::circuit::qasm::{
+use crate::circuit::openqasm::syntax::{
     expr as qasm_expr, lexer,
     stream::{MAX_NESTING, Stream},
 };

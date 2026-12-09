@@ -352,7 +352,7 @@ impl DistributedStatevectorBackend {
         (
             crate::gates::multi_2q_tile_bits_for(num_qubits),
             crate::gates::multi_2q_low_bits(),
-            crate::circuit::fusion_stage::stages_at(num_qubits, num_qubits),
+            crate::circuit::fusion::stage::stages_at(num_qubits, num_qubits),
         )
             .hash(&mut hasher);
         hasher.finish()

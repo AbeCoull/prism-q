@@ -526,7 +526,7 @@ CROSS_UNBUILT="$(first_hit '^[+-]$' '^(examples|tools|tests|benches|bindings)/' 
 # the fusion passes the device profile runs, and the diagonal batch tables the
 # device kernels read.
 GPU_PATHS='^src/gpu/|^src/(.*/)?[^/]*gpu[^/]*\.rs$|^tests/(golden_gpu[^/]*\.rs|gpu_pass_census\.rs|gpu_device/)'
-GPU_PATHS+='|^src/gates/(mod|data)\.rs$|^src/circuit/fusion(_phase|_rzz|_stage)?\.rs$'
+GPU_PATHS+='|^src/gates/(mod|data)\.rs$|^src/circuit/fusion/(mod|phase|rzz|stage/mod)\.rs$'
 GPU_PATHS+='|^src/backend/statevector/kernels/batch_tables/mod\.rs$'
 DIST_PATHS='^src/(distributed|backend/distributed_statevector)/'
 GPU_DIST_HIT="$(first_file '^src/sim/dispatch\.rs$')"

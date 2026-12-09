@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::{Backend, statevector::StatevectorBackend};
+use crate::circuit::fusion::phase::fuse_controlled_phases;
 use crate::circuit::fusion::{FusionProfile, fuse_diagonal_batch};
-use crate::circuit::fusion_phase::fuse_controlled_phases;
 use crate::circuit::parameter::{Parameters, angle_mut};
 use std::borrow::Cow;
 
@@ -189,7 +189,7 @@ fn diagonal_projection_rebuilds_the_complete_pair_product() {
 
 #[test]
 fn staged_diagonal_subpasses_preserve_replay_sources() {
-    use crate::circuit::fusion_stage::{TileGeometry, plan_with};
+    use crate::circuit::fusion::stage::{TileGeometry, plan_with};
     let mut template = Circuit::new(4, 0);
     template.add_gate(Gate::Rz(0.2), &[0]);
     template.add_gate(Gate::P(0.3), &[1]);
@@ -519,7 +519,7 @@ fn subsumed_guards_are_dropped_while_site_bailouts_hold() {
 
 #[test]
 fn post_phase_1q_folding_handles_single_and_multi_qubit_runs() {
-    use crate::circuit::fusion_phase::batch_post_phase_1q;
+    use crate::circuit::fusion::phase::batch_post_phase_1q;
 
     // >= 2 distinct qubits with repeated qubit 0 and constant T on qubit 2.
     let mut multi = Circuit::new(4, 0);

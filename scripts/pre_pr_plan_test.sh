@@ -62,11 +62,11 @@ check gpu-noise-cache src/engines/noise/gpu_cache.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-golden tests/golden_gpu.rs \
     "nextest=run check-gpu-dist=run owed-gpu=owed doctest=skip"
-check fusion-pipeline src/circuit/fusion.rs \
+check fusion-pipeline src/circuit/fusion/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
-check fusion-phase-pass src/circuit/fusion_phase.rs \
+check fusion-phase-pass src/circuit/fusion/phase.rs \
     "check-gpu-dist=run owed-gpu=owed"
-check fusion-host-tests src/circuit/fusion_tests.rs \
+check fusion-host-tests src/circuit/fusion/tests.rs \
     "owed-gpu=-"
 check gate-set src/gates/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"

@@ -1,4 +1,4 @@
-//! OpenQASM lexer and syntax-tree parser. [`openqasm`](super::openqasm) holds the
+//! OpenQASM lexer and syntax tree parser. [`openqasm`](super) holds the
 //! public entry points and walks the tree into instructions.
 
 pub(crate) mod ast;

@@ -1686,5 +1686,4 @@ pub(super) fn write_angle(inst: &mut Instruction, entry: usize, theta: f64) -> b
 }
 
 #[cfg(test)]
-#[path = "plan_tests.rs"]
 mod tests;

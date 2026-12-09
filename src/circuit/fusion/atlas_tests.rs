@@ -167,7 +167,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     let mut tracer = Tracer::off();
     let mut snapshots = vec![Snapshot {
         name: "original",
-        path: "src/circuit/fusion_atlas_tests.rs",
+        path: "src/circuit/fusion/atlas_tests.rs",
         symbol: "family",
         enabled: true,
         floor: None,
@@ -191,7 +191,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     }
     pass!(
         "regions",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "fuse_region_bodies",
         true,
         None,
@@ -199,7 +199,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     );
     pass!(
         "cancel",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "cancel_self_inverse_pairs",
         true,
         None,
@@ -207,7 +207,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     );
     pass!(
         "recognize-rzz",
-        "src/circuit/fusion_rzz.rs",
+        "src/circuit/fusion/rzz.rs",
         "fuse_rzz",
         true,
         None,
@@ -216,7 +216,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     if profile == FusionProfile::Host {
         pass!(
             "batch-rzz",
-            "src/circuit/fusion_rzz.rs",
+            "src/circuit/fusion/rzz.rs",
             "fuse_batch_rzz",
             n >= MIN_QUBITS_FOR_DIAG_BATCH,
             Some(MIN_QUBITS_FOR_DIAG_BATCH),
@@ -226,7 +226,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     let active = n >= MIN_QUBITS_FOR_FUSION;
     pass!(
         "fuse-1q",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "fuse_single_qubit_gates",
         active,
         Some(MIN_QUBITS_FOR_FUSION),
@@ -234,7 +234,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     );
     pass!(
         "reorder-1q",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "reorder_1q_gates",
         active,
         Some(MIN_QUBITS_FOR_FUSION),
@@ -242,7 +242,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     );
     pass!(
         "cancel-after-reorder",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "cancel_self_inverse_pairs",
         active,
         Some(MIN_QUBITS_FOR_FUSION),
@@ -250,7 +250,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     );
     pass!(
         "refuse-1q",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "fuse_single_qubit_gates",
         active,
         Some(MIN_QUBITS_FOR_FUSION),
@@ -260,7 +260,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     if profile == FusionProfile::Device {
         pass!(
             "absorb-2q-same-pair-only",
-            "src/circuit/fusion.rs",
+            "src/circuit/fusion/mod.rs",
             "fuse_2q_gates_where",
             pair_active,
             Some(MIN_QUBITS_FOR_2Q_FUSION),
@@ -272,7 +272,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     } else {
         pass!(
             "absorb-2q",
-            "src/circuit/fusion.rs",
+            "src/circuit/fusion/mod.rs",
             "fuse_2q_gates",
             pair_active,
             Some(MIN_QUBITS_FOR_2Q_FUSION),
@@ -281,7 +281,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
     }
     pass!(
         "same-pair-2q",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "fuse_same_pair_2q_blocks",
         pair_active,
         Some(MIN_QUBITS_FOR_2Q_FUSION),
@@ -291,7 +291,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
         if active && stages_at(n, circuit.num_qubits) {
             pass!(
                 "stage-planner",
-                "src/circuit/fusion_stage.rs",
+                "src/circuit/fusion/stage/mod.rs",
                 "plan_stages",
                 true,
                 None,
@@ -300,7 +300,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
         } else {
             pass!(
                 "multi-1q",
-                "src/circuit/fusion.rs",
+                "src/circuit/fusion/mod.rs",
                 "fuse_multi_1q_gates",
                 active && n >= MIN_QUBITS_FOR_MULTI_FUSION,
                 Some(MIN_QUBITS_FOR_MULTI_FUSION),
@@ -308,7 +308,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "reorder-2q-tiles",
-                "src/circuit/fusion.rs",
+                "src/circuit/fusion/mod.rs",
                 "reorder_fused2q_into_tiles",
                 active && n >= MIN_QUBITS_FOR_MULTI_2Q_FUSION && reorder_2q_enabled(),
                 Some(MIN_QUBITS_FOR_MULTI_2Q_FUSION),
@@ -316,7 +316,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "multi-2q",
-                "src/circuit/fusion.rs",
+                "src/circuit/fusion/mod.rs",
                 "fuse_multi_2q_gates",
                 active && n >= MIN_QUBITS_FOR_MULTI_2Q_FUSION,
                 Some(MIN_QUBITS_FOR_MULTI_2Q_FUSION),
@@ -324,7 +324,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "pauli-rotation-batches",
-                "src/circuit/fusion.rs",
+                "src/circuit/fusion/mod.rs",
                 "fuse_pauli_rot_batches",
                 active && n >= MIN_QUBITS_FOR_PAULI_ROT_BATCH,
                 Some(MIN_QUBITS_FOR_PAULI_ROT_BATCH),
@@ -332,7 +332,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "controlled-phases",
-                "src/circuit/fusion_phase.rs",
+                "src/circuit/fusion/phase.rs",
                 "fuse_controlled_phases",
                 active && n >= MIN_QUBITS_FOR_DIAG_BATCH,
                 Some(MIN_QUBITS_FOR_DIAG_BATCH),
@@ -340,7 +340,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "diagonal-batch",
-                "src/circuit/fusion.rs",
+                "src/circuit/fusion/mod.rs",
                 "fuse_diagonal_batch",
                 active && n >= MIN_QUBITS_FOR_DIAG_BATCH,
                 Some(MIN_QUBITS_FOR_DIAG_BATCH),
@@ -348,7 +348,7 @@ fn pipeline(circuit: &Circuit, profile: FusionProfile) -> Vec<Snapshot> {
             );
             pass!(
                 "rebatch-1q",
-                "src/circuit/fusion_phase.rs",
+                "src/circuit/fusion/phase.rs",
                 "batch_post_phase_1q",
                 active && n >= MIN_QUBITS_FOR_DIAG_BATCH,
                 Some(MIN_QUBITS_FOR_DIAG_BATCH),
@@ -523,7 +523,7 @@ fn export_atlas_fusion_traces() {
         .map_or("null".to_owned(), |cache| cache.bytes.to_string());
     let stage_floor = (0..=64).find(|&n| stages_at(n, n)).unwrap();
     let mut output = format!(
-        "{{\"schemaVersion\":1,\"generator\":{{\"source\":\"src/circuit/fusion_atlas_tests.rs\",\"sourceRevision\":{:?},\"dirtyTree\":{dirty_tree},\"seed\":42,\"threads\":{threads},\"lastLevelCacheBytes\":{llc_bytes},\"stagePlannerFloor\":{stage_floor},\"execution\":\"native CPU statevector of every intermediate IR\",\"initialState\":\"normalized dense complex formula with seed offset 42\",\"counterSemantics\":\"Instrumented CPU full-state kernel entry ticks, checked against the static raw-stream sweep model; not measured bytes, time, cache misses, or GPU launches. Zero fill excluded.\",\"provenanceUnavailable\":\"Tracer recipe internals are private; stage indices do not claim fused source origins.\"}},\"records\":[",
+        "{{\"schemaVersion\":1,\"generator\":{{\"source\":\"src/circuit/fusion/atlas_tests.rs\",\"sourceRevision\":{:?},\"dirtyTree\":{dirty_tree},\"seed\":42,\"threads\":{threads},\"lastLevelCacheBytes\":{llc_bytes},\"stagePlannerFloor\":{stage_floor},\"execution\":\"native CPU statevector of every intermediate IR\",\"initialState\":\"normalized dense complex formula with seed offset 42\",\"counterSemantics\":\"Instrumented CPU full-state kernel entry ticks, checked against the static raw-stream sweep model; not measured bytes, time, cache misses, or GPU launches. Zero fill excluded.\",\"provenanceUnavailable\":\"Tracer recipe internals are private; stage indices do not claim fused source origins.\"}},\"records\":[",
         revision.trim()
     );
     let mut first = true;

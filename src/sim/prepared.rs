@@ -5,7 +5,7 @@ use crate::circuit::Circuit;
 use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
 use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{Parameters, angle_mut};
-use crate::circuit::plan::FusionPlan;
+use crate::circuit::replay::FusionPlan;
 use crate::error::Result;
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{

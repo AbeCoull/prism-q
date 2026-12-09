@@ -3,37 +3,35 @@
 //! Targets are `SmallVec<[usize; 4]>`, inline up to four qubits. Optimization passes
 //! rewrite the instruction stream through [`fusion::fuse_circuit`].
 
+pub mod braket;
 pub mod builder;
 pub(crate) mod clifford_t;
-mod draw;
-pub use draw::TextOptions;
-mod svg;
-pub use svg::SvgOptions;
-pub mod braket;
 pub mod dynamic;
 #[doc(hidden)]
 pub mod fusion;
-mod fusion_phase;
-mod fusion_rzz;
-pub(crate) mod fusion_stage;
 pub(crate) mod gate_library;
 pub(crate) mod noise;
 pub mod openqasm;
 pub mod parameter;
 pub(crate) mod parity_ancilla;
 mod pauli_lowering;
-pub(crate) mod plan;
 /// Prepared parameterized circuits, re-exported for path compatibility.
 pub mod prepared {
     pub use crate::sim::prepared::PreparedCircuit;
 }
-pub(crate) mod qasm;
-pub mod qasm_export;
+/// OpenQASM 3.0 export from a [`Circuit`].
+pub mod qasm_export {
+    pub use super::openqasm::export::to_qasm3;
+}
 mod qft_recognition;
 mod region;
+mod render;
+pub(crate) mod replay;
 pub(crate) mod synthesis;
 mod trotter;
 pub(crate) mod zx_teleport;
+
+pub use render::{SvgOptions, TextOptions};
 
 pub use parameter::{ParamLink, Parameters};
 pub use pauli_lowering::expand_pauli_rotations;

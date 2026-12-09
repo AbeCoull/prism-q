@@ -157,10 +157,10 @@ use crate::circuit::dynamic::{
 };
 use crate::circuit::gate_library::{self, ig};
 use crate::circuit::noise::{NoiseEvent, NoiseModel};
+use crate::circuit::openqasm::syntax::ast::{self, DefParam};
+use crate::circuit::openqasm::syntax::expr::{self as syntax_expr, Timed};
+use crate::circuit::openqasm::syntax::stream::with_stack;
 use crate::circuit::parameter::{angle_mut, angle_of};
-use crate::circuit::qasm::ast::{self, DefParam};
-use crate::circuit::qasm::expr::{self as syntax_expr, Timed};
-use crate::circuit::qasm::stream::with_stack;
 use crate::circuit::synthesis;
 use crate::circuit::{
     Circuit, ClassicalCondition, Instruction, MAX_REGION_DEPTH, ParamLink, Parameters, SmallVec,
@@ -1967,7 +1967,9 @@ impl<'a> Parser<'a> {
 
 mod dynamic;
 mod eval;
+pub(crate) mod export;
 mod runtime_analysis;
+pub(crate) mod syntax;
 mod timing;
 
 pub(crate) use dynamic::builder_expr;

@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::eval::replace_nodes;
 use super::*;
-use crate::circuit::qasm::ast::{Block, Operand, StmtKind};
-use crate::circuit::qasm::expr::{Duration, Expr, Stretched, Timed};
-use crate::circuit::qasm::parser as syntax;
-use crate::circuit::qasm::stream::Stream;
+use crate::circuit::openqasm::syntax::ast::{Block, Operand, StmtKind};
+use crate::circuit::openqasm::syntax::expr::{Duration, Expr, Stretched, Timed};
+use crate::circuit::openqasm::syntax::parser as syntax;
+use crate::circuit::openqasm::syntax::stream::Stream;
 
 /// Why a block has no length under the zero-duration model.
 enum Unscheduled {

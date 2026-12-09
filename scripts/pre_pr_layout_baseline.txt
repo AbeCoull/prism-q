@@ -1,12 +1,5 @@
 # Source files already over the pre_pr.sh line budget, with their line counts when
 # the budget was set. pre_pr.sh warns when one of these grows or a new file crosses
 # the budget. Lower a count, or drop a line, when a split shrinks the file.
-3077 src/sim/tests.rs
-3056 src/backend/distributed_statevector/tests.rs
-3009 src/sim/route_ledger_tests.rs
-2556 src/engines/noise/tests.rs
-2534 src/backend/statevector/tests.rs
-2403 src/engines/unified_pauli/tests.rs
-2349 src/engines/compiled/tests.rs
 2212 src/engines/compiled/mod.rs
 2122 src/circuit/svg.rs

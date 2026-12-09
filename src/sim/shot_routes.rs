@@ -1182,16 +1182,16 @@ pub(super) fn execute_noisy_shots(
     } = &plan
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
-        return trajectory::run_gpu_statevector_groups(
-            &groups,
+        return trajectory::run_gpu_statevector_groups(trajectory::GpuGroupRun {
+            groups: &groups,
             circuit,
-            noise_model,
+            noise: noise_model,
             seed,
-            context.clone(),
-            *soft,
-            plan.resolved(),
+            context: context.clone(),
+            soft: *soft,
+            route: plan.resolved(),
             limits,
-        )
+        })
         .map(|mut result| {
             result.metadata.reason = if result.metadata.placement == Placement::Host {
                 RouteRule::DeviceInitializationFallback

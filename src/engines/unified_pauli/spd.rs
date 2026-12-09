@@ -433,28 +433,24 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         basis: &BasisMasks,
     ) {
         self.branch_with_filtered(
-            sin,
-            cos,
+            RotTrig { sin, cos },
             anticommutes,
             flip,
             |_, c| Complex64::new(c.im * sin, -c.re * sin),
-            filter,
-            basis,
+            FilterCtx { filter, basis },
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn branch_with_filtered(
         &mut self,
-        sin: f64,
-        cos: f64,
+        trig: RotTrig,
         anticommutes: impl Fn(&K) -> bool,
         flip: impl Fn(&mut K),
         flipped_coeff: impl Fn(&K, Complex64) -> Complex64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
+        ctx: FilterCtx<'_>,
     ) {
-        let (sin, cos) = snap_trig_pair(sin, cos);
+        let FilterCtx { filter, basis } = ctx;
+        let (sin, cos) = snap_trig_pair(trig.sin, trig.cos);
         if sin == 0.0 {
             if cos != 1.0 {
                 for (pauli, coeff) in &mut self.terms {
@@ -642,8 +638,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         basis: &BasisMasks,
     ) {
         self.branch_with_filtered(
-            sin,
-            cos,
+            RotTrig { sin, cos },
             |p| get_bit(p.x(), qubit) != get_bit(p.z(), qubit),
             |p| {
                 let (x, z) = p.words_mut();
@@ -657,23 +652,19 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     sin
                 }
             },
-            filter,
-            basis,
+            FilterCtx { filter, basis },
         );
     }
 
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn branch_pauli_rotation_filtered(
-        &mut self,
-        px: &[u64],
-        pz: &[u64],
-        num_y: u32,
-        sin: f64,
-        cos: f64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
+    fn branch_pauli_rotation_filtered(&mut self, rot: PauliRotSpec<'_>, ctx: FilterCtx<'_>) {
+        let PauliRotSpec {
+            px,
+            pz,
+            num_y,
+            trig,
+        } = rot;
+        let sin = trig.sin;
         let flip_weight = match num_y & 3 {
             0 => Complex64::new(0.0, -sin),
             1 => Complex64::new(sin, 0.0),
@@ -681,8 +672,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
             _ => Complex64::new(-sin, 0.0),
         };
         self.branch_with_filtered(
-            sin,
-            cos,
+            trig,
             |pauli| {
                 let overlap = (pauli.x().iter().zip(pauli.z()))
                     .zip(px.iter().zip(pz))
@@ -706,8 +696,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     c * flip_weight
                 }
             },
-            filter,
-            basis,
+            ctx,
         );
     }
 
@@ -753,7 +742,15 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                 };
                 let (px, pz, num_y) = pauli_rotation_words(first.x().len(), targets, data.axes());
                 let (sin, cos) = snapped_sin_cos(data.theta());
-                self.branch_pauli_rotation_filtered(&px, &pz, num_y, sin, cos, filter, basis);
+                self.branch_pauli_rotation_filtered(
+                    PauliRotSpec {
+                        px: &px,
+                        pz: &pz,
+                        num_y,
+                        trig: RotTrig { sin, cos },
+                    },
+                    FilterCtx { filter, basis },
+                );
             }
             _ => {
                 self.conjugate_all_backward_phased(gate, targets);
@@ -1406,7 +1403,18 @@ fn apply_precomputed_backward_filtered<K: SpdKey>(
             sin,
             cos,
         }) => {
-            sum.branch_pauli_rotation_filtered(x, z, *num_y, *sin, *cos, filter, basis);
+            sum.branch_pauli_rotation_filtered(
+                PauliRotSpec {
+                    px: x,
+                    pz: z,
+                    num_y: *num_y,
+                    trig: RotTrig {
+                        sin: *sin,
+                        cos: *cos,
+                    },
+                },
+                FilterCtx { filter, basis },
+            );
         }
         None => {
             sum.conjugate_all_backward_phased(gate, targets);
@@ -1446,15 +1454,17 @@ impl<'c> PreparedSpd<'c> {
         let (obs, obs_coeff) = pauli_vec_from_terms(n, observable)?;
         let keep = inverse_light_cone(circuit, observable);
         with_spd_key!(n, K => propagate_light_cone(
-            circuit,
-            &self.rotations,
-            &self.fwd,
-            &keep,
+            &LightConeCtx {
+                circuit,
+                rotations: &self.rotations,
+                fwd_cell: &self.fwd,
+                keep: &keep,
+                epsilon,
+                max_terms,
+                t_count: self.t_count,
+            },
             K::from_words(&obs.x, &obs.z),
             obs_coeff,
-            epsilon,
-            max_terms,
-            self.t_count,
         ))
     }
 }
@@ -1510,16 +1520,20 @@ fn run_spd_lowered<K: SpdKey>(
                 pass_peak = len;
                 if len >= ASTAR_TRIGGER_TERMS && idx > 0 {
                     if !finish_spd_pass_with_astar(
-                        circuit,
-                        &rotations,
+                        &SpdAstarCtx {
+                            circuit,
+                            rotations: &rotations,
+                            truncation,
+                            work_budget,
+                        },
                         &mut fwd,
                         &mut sum,
                         idx,
-                        truncation,
-                        work_budget,
-                        &mut discard,
-                        &mut work,
-                        &mut pass_peak,
+                        &mut SpdAstarState {
+                            discard: &mut discard,
+                            work: &mut work,
+                            peak_terms: &mut pass_peak,
+                        },
                     )? {
                         return Ok((None, work));
                     }
@@ -1548,21 +1562,67 @@ fn run_spd_lowered<K: SpdKey>(
     ))
 }
 
+#[derive(Clone, Copy)]
+struct RotTrig {
+    sin: f64,
+    cos: f64,
+}
+
+#[derive(Clone, Copy)]
+struct FilterCtx<'a> {
+    filter: StepFilter<'a>,
+    basis: &'a BasisMasks,
+}
+
+#[derive(Clone, Copy)]
+struct PauliRotSpec<'a> {
+    px: &'a [u64],
+    pz: &'a [u64],
+    num_y: u32,
+    trig: RotTrig,
+}
+
+struct SpdAstarCtx<'a> {
+    circuit: &'a Circuit,
+    rotations: &'a [Option<PrecomputedRot>],
+    truncation: &'a SpdTruncation,
+    work_budget: Option<usize>,
+}
+
+struct SpdAstarState<'a> {
+    discard: &'a mut SpdDiscardStats,
+    work: &'a mut usize,
+    peak_terms: &'a mut usize,
+}
+
+struct LightConeCtx<'a> {
+    circuit: &'a Circuit,
+    rotations: &'a [Option<PrecomputedRot>],
+    fwd_cell: &'a OnceLock<ForwardReachability>,
+    keep: &'a [bool],
+    epsilon: f64,
+    max_terms: usize,
+    t_count: usize,
+}
+
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn finish_spd_pass_with_astar<K: SpdKey>(
-    circuit: &Circuit,
-    rotations: &[Option<PrecomputedRot>],
+    ctx: &SpdAstarCtx<'_>,
     fwd: &mut Option<Box<ForwardReachability>>,
     sum: &mut WeightedPauliSum<K>,
     limit: usize,
-    truncation: &SpdTruncation,
-    work_budget: Option<usize>,
-    discard: &mut SpdDiscardStats,
-    work: &mut usize,
-    peak_terms: &mut usize,
+    state: &mut SpdAstarState<'_>,
 ) -> Result<bool> {
+    let SpdAstarCtx {
+        circuit,
+        rotations,
+        truncation,
+        work_budget,
+    } = *ctx;
+    let discard = &mut *state.discard;
+    let work = &mut *state.work;
+    let peak_terms = &mut *state.peak_terms;
     let reach = fwd.get_or_insert_with(|| {
         Box::new(ForwardReachability::from_circuit(
             circuit,
@@ -1669,18 +1729,20 @@ pub fn run_spd_observable_light_cone(
         .eval_light_cone(observable, epsilon, max_terms)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn propagate_light_cone<K: SpdKey>(
-    circuit: &Circuit,
-    rotations: &[Option<PrecomputedRot>],
-    fwd_cell: &OnceLock<ForwardReachability>,
-    keep: &[bool],
+    ctx: &LightConeCtx<'_>,
     observable: K,
     coeff: Complex64,
-    epsilon: f64,
-    max_terms: usize,
-    t_count: usize,
 ) -> Result<SpdObservableResult> {
+    let LightConeCtx {
+        circuit,
+        rotations,
+        keep,
+        epsilon,
+        max_terms,
+        t_count,
+        ..
+    } = *ctx;
     let mut sum = WeightedPauliSum::new();
     sum.insert(observable, coeff);
     let mut peak_terms = sum.terms.len();
@@ -1700,18 +1762,7 @@ fn propagate_light_cone<K: SpdKey>(
         if sum.terms.len() > peak_terms {
             peak_terms = sum.terms.len();
             if peak_terms >= ASTAR_TRIGGER_TERMS && idx > 0 {
-                finish_light_cone_with_astar(
-                    circuit,
-                    rotations,
-                    fwd_cell,
-                    keep,
-                    &mut sum,
-                    idx,
-                    epsilon,
-                    max_terms,
-                    &mut discard,
-                    &mut peak_terms,
-                )?;
+                finish_light_cone_with_astar(ctx, &mut sum, idx, &mut discard, &mut peak_terms)?;
                 break;
             }
         }
@@ -1731,19 +1782,22 @@ fn propagate_light_cone<K: SpdKey>(
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn finish_light_cone_with_astar<K: SpdKey>(
-    circuit: &Circuit,
-    rotations: &[Option<PrecomputedRot>],
-    fwd_cell: &OnceLock<ForwardReachability>,
-    keep: &[bool],
+    ctx: &LightConeCtx<'_>,
     sum: &mut WeightedPauliSum<K>,
     limit: usize,
-    epsilon: f64,
-    max_terms: usize,
     discard: &mut SpdDiscardStats,
     peak_terms: &mut usize,
 ) -> Result<()> {
+    let LightConeCtx {
+        circuit,
+        rotations,
+        fwd_cell,
+        keep,
+        epsilon,
+        max_terms,
+        ..
+    } = *ctx;
     let reach = fwd_cell
         .get_or_init(|| ForwardReachability::from_circuit(circuit, circuit.instructions.len()));
     let plan = reach.plan_for_circuit(circuit, limit, Some(keep), &sum.terms);

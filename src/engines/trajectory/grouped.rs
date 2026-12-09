@@ -302,21 +302,57 @@ pub(super) fn group_records(
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct GroupRunCtx<'a> {
+    pub(super) groups: &'a PauliGroups,
+    pub(super) circuit: &'a Circuit,
+    pub(super) noise: &'a NoiseModel,
+    pub(super) seed: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GroupReadout<'a> {
+    pub(super) meas_map: &'a [(usize, usize)],
+    pub(super) readout: &'a [Option<ReadoutError>],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PatternSpan {
+    pub(super) group: usize,
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) ordinal: usize,
+}
+
+#[cfg(feature = "gpu")]
+pub(crate) struct GpuGroupRun<'a> {
+    pub(crate) groups: &'a PauliGroups,
+    pub(crate) circuit: &'a Circuit,
+    pub(crate) noise: &'a NoiseModel,
+    pub(crate) seed: u64,
+    pub(crate) context: std::sync::Arc<crate::gpu::GpuContext>,
+    pub(crate) soft: bool,
+    pub(crate) route: crate::metadata::ResolvedBackend,
+    pub(crate) limits: &'a ResolvedLimits,
+}
+
 /// Evolve one pattern's state on the backend `build` makes from the group's
 /// first member seed, then draw its members' records via native basis sampling
 /// when supported by MPS or from `probabilities()` otherwise.
-#[allow(clippy::too_many_arguments)]
 fn run_built_group(
-    groups: &PauliGroups,
+    ctx: GroupRunCtx<'_>,
+    readout_ctx: GroupReadout<'_>,
     group: usize,
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    meas_map: &[(usize, usize)],
-    readout: &[Option<ReadoutError>],
-    seed: u64,
     build: GroupBackendFactory<'_>,
     route: crate::metadata::ResolvedBackend,
 ) -> Result<GroupRun> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        noise: _,
+        seed,
+    } = ctx;
+    let GroupReadout { meas_map, readout } = readout_ctx;
     let members = groups.members(group);
     let mut backend = build(crate::rng::mix_seed(seed, members[0]));
     if groups.patterns[group].is_empty() {
@@ -325,13 +361,13 @@ fn run_built_group(
         backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
         evolve_pattern(
             backend.as_mut(),
-            groups,
-            group,
-            circuit,
-            noise,
-            0,
-            groups.prefix,
-            0,
+            ctx,
+            PatternSpan {
+                group,
+                from: 0,
+                to: groups.prefix,
+                ordinal: 0,
+            },
         )?;
     }
     let records = if matches!(route, crate::metadata::ResolvedBackend::Mps)
@@ -385,17 +421,18 @@ fn run_built_group(
 /// pass reads the amplitudes, so no `2^n` table is built. At the statevector
 /// cap, where a second state would not fit, every group starts from |0...0⟩ and
 /// runs raw instead.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_statevector_chunk(
-    groups: &PauliGroups,
+    ctx: GroupRunCtx<'_>,
+    readout_ctx: GroupReadout<'_>,
     chunk: &[usize],
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    meas_map: &[(usize, usize)],
-    readout: &[Option<ReadoutError>],
-    seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<Vec<GroupRun>> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        noise,
+        seed,
+    } = ctx;
     let checkpointed = circuit.num_qubits < limits.statevector_qubits.value;
     let mut checkpoint = StatevectorBackend::with_limits(seed, limits);
     if checkpointed {
@@ -416,13 +453,13 @@ pub(super) fn run_statevector_chunk(
             backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
             evolve_pattern(
                 &mut backend,
-                groups,
-                group,
-                circuit,
-                noise,
-                0,
-                groups.prefix,
-                0,
+                ctx,
+                PatternSpan {
+                    group,
+                    from: 0,
+                    to: groups.prefix,
+                    ordinal: 0,
+                },
             )?;
         } else {
             let start = groups.starts[group];
@@ -439,13 +476,13 @@ pub(super) fn run_statevector_chunk(
                 let tail = groups.lasts[group] + 1;
                 evolve_pattern_fused(
                     &mut backend,
-                    groups,
-                    group,
-                    circuit,
-                    noise,
-                    start,
-                    tail,
-                    ordinal,
+                    ctx,
+                    PatternSpan {
+                        group,
+                        from: start,
+                        to: tail,
+                        ordinal,
+                    },
                     &mut spans,
                 )?;
                 while let Some(entry) = tails.first_entry() {
@@ -462,35 +499,40 @@ pub(super) fn run_statevector_chunk(
             } else {
                 evolve_pattern(
                     &mut backend,
-                    groups,
-                    group,
-                    circuit,
-                    noise,
-                    start,
-                    groups.prefix,
-                    ordinal,
+                    ctx,
+                    PatternSpan {
+                        group,
+                        from: start,
+                        to: groups.prefix,
+                        ordinal,
+                    },
                 )?;
             }
         }
-        let records =
-            group_records_statevector(groups, group, circuit, meas_map, readout, seed, &backend);
+        let records = group_records_statevector(ctx, readout_ctx, group, &backend);
         runs.push((group, records, crate::backend::backend_metadata(&backend)));
     }
     Ok(runs)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evolve_pattern_fused(
     backend: &mut StatevectorBackend,
-    groups: &PauliGroups,
-    group: usize,
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    from: usize,
-    to: usize,
-    mut ordinal: usize,
+    ctx: GroupRunCtx<'_>,
+    span: PatternSpan,
     spans: &mut HashMap<(usize, usize), Circuit>,
 ) -> Result<()> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        noise,
+        ..
+    } = ctx;
+    let PatternSpan {
+        group,
+        from,
+        to,
+        mut ordinal,
+    } = span;
     let mut insertions = groups.patterns[group].iter().peekable();
     let mut idx = from;
     while idx < to {
@@ -615,16 +657,19 @@ pub(super) fn inverse_cdf_statevector(
     inverse_cdf(draws, state.iter().map(|amp| amp.norm_sqr() * scale))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn group_records_statevector(
-    groups: &PauliGroups,
+    ctx: GroupRunCtx<'_>,
+    readout_ctx: GroupReadout<'_>,
     group: usize,
-    circuit: &Circuit,
-    meas_map: &[(usize, usize)],
-    readout: &[Option<ReadoutError>],
-    seed: u64,
     backend: &StatevectorBackend,
 ) -> Vec<Vec<bool>> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        seed,
+        ..
+    } = ctx;
+    let GroupReadout { meas_map, readout } = readout_ctx;
     let members = groups.members(group);
     let mut draws: Vec<(f64, usize)> = members
         .iter()
@@ -683,17 +728,23 @@ fn fused_noiseless(
 /// Run instructions `from..to` of the circuit prefix with `group`'s Pauli errors
 /// inserted after the events that fired, on a `backend` holding the state
 /// before `from` and with `ordinal` events counted before it.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn evolve_pattern<B: Backend + ?Sized>(
     backend: &mut B,
-    groups: &PauliGroups,
-    group: usize,
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    from: usize,
-    to: usize,
-    mut ordinal: usize,
+    ctx: GroupRunCtx<'_>,
+    span: PatternSpan,
 ) -> Result<()> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        noise,
+        ..
+    } = ctx;
+    let PatternSpan {
+        group,
+        from,
+        to,
+        mut ordinal,
+    } = span;
     let mut insertions = groups.patterns[group].iter().peekable();
     for (instruction, events) in circuit.instructions[from..to]
         .iter()
@@ -787,17 +838,17 @@ pub(super) fn balanced_chunks<T>(
 /// Run Pauli grouped noisy shots on a GPU statevector backend using a device
 /// checkpoint, tiled group evolution, and sorted sampling on the device.
 #[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_gpu_statevector_groups(
-    groups: &PauliGroups,
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    seed: u64,
-    context: std::sync::Arc<crate::gpu::GpuContext>,
-    soft: bool,
-    route: crate::metadata::ResolvedBackend,
-    limits: &ResolvedLimits,
-) -> Result<ShotsResult> {
+pub(crate) fn run_gpu_statevector_groups(run: GpuGroupRun<'_>) -> Result<ShotsResult> {
+    let GpuGroupRun {
+        groups,
+        circuit,
+        noise,
+        seed,
+        context,
+        soft,
+        route,
+        limits,
+    } = run;
     let mut backend = if soft {
         StatevectorBackend::with_limits(seed, limits).with_gpu_auto(context.clone())
     } else {
@@ -969,17 +1020,23 @@ pub(crate) fn run_pauli_groups(
 ) -> Result<ShotsResult> {
     let meas_map = circuit.measurement_map();
     let readout = written_readout(circuit, &noise.readout);
+    let ctx = GroupRunCtx {
+        groups,
+        circuit,
+        noise,
+        seed,
+    };
+    let readout_ctx = GroupReadout {
+        meas_map: &meas_map,
+        readout: &readout,
+    };
     #[cfg(feature = "parallel")]
     let split = groups.num_groups() > 1 && trajectories_split(route, circuit.num_qubits);
 
     let Some(build) = build else {
         let mut order: Vec<usize> = (0..groups.num_groups()).collect();
         order.sort_by_key(|&group| groups.starts[group]);
-        let run = |chunk: &[usize]| {
-            run_statevector_chunk(
-                groups, chunk, circuit, noise, &meas_map, &readout, seed, limits,
-            )
-        };
+        let run = |chunk: &[usize]| run_statevector_chunk(ctx, readout_ctx, chunk, limits);
         #[cfg(feature = "parallel")]
         if split {
             let chunks = work_chunks(groups, &order, rayon::current_num_threads());
@@ -992,11 +1049,7 @@ pub(crate) fn run_pauli_groups(
         return collect_groups(groups, circuit, route, run(&order)?);
     };
 
-    let run = |group: usize| {
-        run_built_group(
-            groups, group, circuit, noise, &meas_map, &readout, seed, build, route,
-        )
-    };
+    let run = |group: usize| run_built_group(ctx, readout_ctx, group, build, route);
     #[cfg(feature = "parallel")]
     if split {
         let runs: Result<Vec<GroupRun>> = (0..groups.num_groups())
@@ -1127,13 +1180,18 @@ pub(super) fn run_replayed_chunk(
         state.copy_state_from(&checkpoint);
         evolve_pattern(
             &mut state,
-            groups,
-            *group,
-            circuit,
-            noise,
-            start,
-            groups.prefix,
-            ordinal,
+            GroupRunCtx {
+                groups,
+                circuit,
+                noise,
+                seed,
+            },
+            PatternSpan {
+                group: *group,
+                from: start,
+                to: groups.prefix,
+                ordinal,
+            },
         )?;
         for &shot in &groups.members(*group)[range.clone()] {
             let shot_seed = crate::rng::mix_seed(seed, shot);
@@ -1204,17 +1262,19 @@ fn init_statevector_for_expectation(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_statevector_expectation_chunk(
-    groups: &PauliGroups,
+    ctx: GroupRunCtx<'_>,
     chunk: &[usize],
-    circuit: &Circuit,
-    noise: &NoiseModel,
     initial_state: Option<&[Complex64]>,
     observables: &[Vec<crate::engines::unified_pauli::PauliTerm>],
-    seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<Vec<(usize, Vec<f64>)>> {
+    let GroupRunCtx {
+        groups,
+        circuit,
+        noise,
+        seed,
+    } = ctx;
     let checkpointed = circuit.num_qubits < limits.statevector_qubits.value;
     let mut checkpoint = StatevectorBackend::with_limits(seed, limits);
     let mut checkpoint_ready = false;
@@ -1236,13 +1296,13 @@ fn run_statevector_expectation_chunk(
             init_statevector_for_expectation(&mut backend, circuit, initial_state)?;
             evolve_pattern(
                 &mut backend,
-                groups,
-                group,
-                circuit,
-                noise,
-                0,
-                groups.prefix,
-                0,
+                ctx,
+                PatternSpan {
+                    group,
+                    from: 0,
+                    to: groups.prefix,
+                    ordinal: 0,
+                },
             )?;
         } else {
             if !checkpoint_ready {
@@ -1263,13 +1323,13 @@ fn run_statevector_expectation_chunk(
                 let tail = groups.lasts[group] + 1;
                 evolve_pattern_fused(
                     &mut backend,
-                    groups,
-                    group,
-                    circuit,
-                    noise,
-                    start,
-                    tail,
-                    ordinal,
+                    ctx,
+                    PatternSpan {
+                        group,
+                        from: start,
+                        to: tail,
+                        ordinal,
+                    },
                     &mut spans,
                 )?;
                 while let Some(entry) = tails.first_entry() {
@@ -1286,13 +1346,13 @@ fn run_statevector_expectation_chunk(
             } else {
                 evolve_pattern(
                     &mut backend,
-                    groups,
-                    group,
-                    circuit,
-                    noise,
-                    start,
-                    groups.prefix,
-                    ordinal,
+                    ctx,
+                    PatternSpan {
+                        group,
+                        from: start,
+                        to: groups.prefix,
+                        ordinal,
+                    },
                 )?;
             }
         }
@@ -1308,37 +1368,25 @@ fn run_statevector_expectation_chunk(
 
 /// Evaluate Pauli expectations across `groups` on the host statevector. Each distinct
 /// error pattern runs once, and Welford statistics accumulate in exact shot order.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_pauli_groups_expectations(
-    groups: &PauliGroups,
-    circuit: &Circuit,
-    noise: &NoiseModel,
+    ctx: GroupRunCtx<'_>,
     initial_state: Option<&[Complex64]>,
     observables: &[Vec<crate::engines::unified_pauli::PauliTerm>],
     trajectories: usize,
-    seed: u64,
     route: crate::metadata::ResolvedBackend,
     limits: &ResolvedLimits,
 ) -> Result<crate::metadata::ExpectationResult> {
+    let groups = ctx.groups;
     let mut order: Vec<usize> = (0..groups.num_groups()).collect();
     order.sort_by_key(|&group| groups.starts[group]);
 
     let run = |chunk: &[usize]| {
-        run_statevector_expectation_chunk(
-            groups,
-            chunk,
-            circuit,
-            noise,
-            initial_state,
-            observables,
-            seed,
-            limits,
-        )
+        run_statevector_expectation_chunk(ctx, chunk, initial_state, observables, limits)
     };
 
     #[cfg(feature = "parallel")]
     let group_runs: Vec<(usize, Vec<f64>)> =
-        if groups.num_groups() > 1 && trajectories_split(route, circuit.num_qubits) {
+        if groups.num_groups() > 1 && trajectories_split(route, ctx.circuit.num_qubits) {
             type GroupBatch = Vec<(usize, Vec<f64>)>;
             let chunks = work_chunks(groups, &order, rayon::current_num_threads());
             let runs: Result<Vec<GroupBatch>> = chunks
@@ -1348,7 +1396,7 @@ pub(super) fn run_pauli_groups_expectations(
             runs?.into_iter().flatten().collect()
         } else {
             crate::backend::hybrid::on_narrow_pool(
-                crate::backend::hybrid::route_wants_narrow_pool(route, circuit.num_qubits),
+                crate::backend::hybrid::route_wants_narrow_pool(route, ctx.circuit.num_qubits),
                 || run(&order),
             )?
         };

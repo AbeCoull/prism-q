@@ -37,9 +37,9 @@ pub(crate) use evolve::run_trajectory_shot;
 pub(crate) use evolve::{apply_and_fire, evolve_noisy, evolve_with_memory};
 use evolve::{evolve_noisy_eager, evolve_noisy_with_clean, pre_fuse_clean, run_shot};
 #[cfg(feature = "gpu")]
-pub(crate) use grouped::run_gpu_statevector_groups;
-use grouped::run_pauli_groups_expectations;
+pub(crate) use grouped::{GpuGroupRun, run_gpu_statevector_groups};
 pub(crate) use grouped::{GroupBackendFactory, PauliGroups, run_pauli_groups, run_replayed_groups};
+use grouped::{GroupRunCtx, run_pauli_groups_expectations};
 pub(crate) use prefix::run_shared_prefix;
 #[cfg(test)]
 pub(crate) use prepared::{Kraus1q, ThermalBranches};
@@ -248,13 +248,15 @@ pub(crate) fn run_trajectory_expectations(
     {
         let limits = probe.limits();
         return run_pauli_groups_expectations(
-            &groups,
-            circuit,
-            noise,
+            GroupRunCtx {
+                groups: &groups,
+                circuit,
+                noise,
+                seed,
+            },
             initial_state,
             observables,
             trajectories,
-            seed,
             route,
             &limits,
         );

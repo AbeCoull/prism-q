@@ -134,6 +134,18 @@ impl crate::backend::sealed::Sealed for ProductStateBackend {
     fn limits(&self) -> crate::limits::ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Product(self)
+    }
 }
 
 impl Backend for ProductStateBackend {
@@ -231,9 +243,7 @@ impl Backend for ProductStateBackend {
     /// Product of the per-qubit inner products, `O(n)` and no width cap: the
     /// state factorizes, so the overlap with another product state does.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
-        if let Some(product) = other
-            .as_any()
-            .and_then(|any| any.downcast_ref::<ProductStateBackend>())
+        if let crate::backend::BackendRef::Product(product) = other.backend_ref()
             && product.num_qubits == self.num_qubits
         {
             let (mut inner_sq, mut left, mut right) = (1.0, 1.0, 1.0);
@@ -341,10 +351,6 @@ impl Backend for ProductStateBackend {
         self.num_qubits
     }
 
-    fn supports_native_sampling(&self) -> bool {
-        true
-    }
-
     /// Qubits are independent, so a shot is `n` Bernoulli draws on the
     /// per-qubit `|β|²` rather than one draw from a `2^n` CDF: `O(shots·n)`
     /// with the probabilities computed once up front. Shots draw in blocks of
@@ -386,10 +392,6 @@ impl Backend for ProductStateBackend {
             },
         );
         Ok(samples)
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// A product state factorizes a joint Pauli into one single-qubit

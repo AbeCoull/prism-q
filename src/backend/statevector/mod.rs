@@ -998,6 +998,30 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         self.limits
     }
 
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            initial_state: true,
+            qft_block: qft_block_enabled(),
+            pauli_rotation: {
+                #[cfg(feature = "gpu")]
+                {
+                    self.gpu_context.is_none()
+                }
+                #[cfg(not(feature = "gpu"))]
+                {
+                    true
+                }
+            },
+            two_qubit_kraus: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::Statevector(self)
+    }
+
     /// Reads `p1` and scales the `|1>` half by `keep` in one pass over that half, and
     /// moves `1 / sqrt(1 - gamma p1)` into `pending_norm`.
     fn damp_no_jump(&mut self, qubit: usize, gamma: f64, keep: f64) -> Option<f64> {
@@ -1129,21 +1153,6 @@ impl Backend for StatevectorBackend {
         }
     }
 
-    fn supports_qft_block(&self) -> bool {
-        qft_block_enabled()
-    }
-
-    fn supports_pauli_rotation(&self) -> bool {
-        #[cfg(feature = "gpu")]
-        {
-            self.gpu_context.is_none()
-        }
-        #[cfg(not(feature = "gpu"))]
-        {
-            true
-        }
-    }
-
     #[cfg(feature = "gpu")]
     fn fusion_profile(&self, num_qubits: usize) -> crate::circuit::fusion::FusionProfile {
         if self.gpu_context.is_some() && crate::gpu::tiles::enabled(num_qubits) {
@@ -1265,10 +1274,6 @@ impl Backend for StatevectorBackend {
         Ok(())
     }
 
-    fn supports_initial_state(&self) -> bool {
-        true
-    }
-
     fn init_from_amplitudes(
         &mut self,
         amplitudes: Vec<Complex64>,
@@ -1338,9 +1343,7 @@ impl Backend for StatevectorBackend {
 
     fn overlap_sq(&self, other: &dyn Backend) -> crate::error::Result<f64> {
         if !self.is_gpu_resident()
-            && let Some(rhs) = other.as_any().and_then(|any| {
-                any.downcast_ref::<crate::backend::real_statevector::RealStatevectorBackend>()
-            })
+            && let crate::backend::BackendRef::RealStatevector(rhs) = other.backend_ref()
             && !rhs.is_gpu_resident()
             && rhs.num_qubits() == self.num_qubits
         {
@@ -1393,10 +1396,6 @@ impl Backend for StatevectorBackend {
         Ok(self.reduced_density_matrix_one(qubit))
     }
 
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
     fn reduced_density_matrix_2q(&mut self, q0: usize, q1: usize) -> Result<[[Complex64; 4]; 4]> {
         assert_ne!(q0, q1, "reduced_density_matrix_2q needs distinct qubits");
         #[cfg(feature = "gpu")]
@@ -1411,10 +1410,6 @@ impl Backend for StatevectorBackend {
             );
         }
         Ok(self.reduced_density_matrix_two(q0, q1))
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
     }
 
     /// One pass over the amplitudes per observable group, in place.

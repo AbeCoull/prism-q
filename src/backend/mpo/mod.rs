@@ -1179,6 +1179,14 @@ impl crate::backend::sealed::Sealed for MpoBackend {
     fn limits(&self) -> ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
 }
 
 impl Backend for MpoBackend {
@@ -1300,10 +1308,6 @@ impl Backend for MpoBackend {
         self.num_qubits
     }
 
-    fn supports_pauli_expectation(&self) -> bool {
-        true
-    }
-
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         for obs in observables {
             crate::observable::validate_observable(obs, self.num_qubits)?;
@@ -1383,10 +1387,6 @@ impl Backend for MpoBackend {
         }
         reduced_density::normalize_trace(&mut rho, dim);
         Ok(rho)
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
     }
 
     /// Conditional Born sampling over the MPO diagonal in `O(n * chi^2)` setup and

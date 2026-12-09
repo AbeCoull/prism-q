@@ -839,6 +839,16 @@ impl crate::backend::sealed::Sealed for TensorNetworkBackend {
         self.limits
     }
 
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            fused_gates: true,
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
+
     fn uses_statevector_batching(&self) -> bool {
         false
     }
@@ -974,10 +984,6 @@ impl Backend for TensorNetworkBackend {
         Ok(probs)
     }
 
-    fn supports_native_sampling(&self) -> bool {
-        true
-    }
-
     /// Draw shots from the dense distribution below the ceiling and from the
     /// qubit-by-qubit conditional sweep past it.
     ///
@@ -1079,14 +1085,6 @@ impl Backend for TensorNetworkBackend {
         Ok(data)
     }
 
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
-    }
-
     /// Contracts `<psi|P|psi>` directly, so no `2^n` vector is built and the
     /// dense query ceiling does not apply.
     ///
@@ -1115,10 +1113,6 @@ impl Backend for TensorNetworkBackend {
         }
 
         Ok(expectations)
-    }
-
-    fn supports_fused_gates(&self) -> bool {
-        true
     }
 
     fn export_statevector(&self) -> Result<Vec<Complex64>> {

@@ -223,10 +223,9 @@ impl PreparedRoute {
         validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
         let backend = self.held_backend(seed);
         execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
-        let statevector = backend
-            .as_any()
-            .and_then(|any| any.downcast_ref::<StatevectorBackend>())
-            .expect("a grouped answer is settled only on a statevector plan");
+        let crate::backend::BackendRef::Statevector(statevector) = backend.backend_ref() else {
+            panic!("a grouped answer is settled only on a statevector plan");
+        };
         grouped_expectation_on_state(statevector, observable)
     }
 }
@@ -320,9 +319,10 @@ pub(super) fn prepared_expectations(
         BackendKind::StatevectorGpu { .. } => true,
         _ => kind.is_auto() && fits_dense,
     };
-    let holds_statevector = probe
-        .as_any()
-        .is_some_and(|any| any.is::<StatevectorBackend>());
+    let holds_statevector = matches!(
+        probe.backend_ref(),
+        crate::backend::BackendRef::Statevector(_)
+    );
     let observable = match (grouped, holds_statevector) {
         (false, _) => PreparedObservable::Held,
         (true, true) => PreparedObservable::Grouped,

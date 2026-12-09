@@ -429,6 +429,17 @@ impl crate::backend::sealed::Sealed for CampsBackend {
     fn limits(&self) -> ResolvedLimits {
         self.limits
     }
+
+    fn capabilities(&self) -> crate::backend::BackendCapabilities {
+        crate::backend::BackendCapabilities {
+            fused_gates: false,
+            pauli_rotation: true,
+            two_qubit_kraus: true,
+            native_sampling: true,
+            pauli_expectation: true,
+            ..crate::backend::BackendCapabilities::DEFAULT
+        }
+    }
 }
 
 impl Backend for CampsBackend {
@@ -534,26 +545,6 @@ impl Backend for CampsBackend {
 
     fn num_qubits(&self) -> usize {
         self.num_qubits
-    }
-
-    fn supports_fused_gates(&self) -> bool {
-        false
-    }
-
-    fn supports_pauli_rotation(&self) -> bool {
-        true
-    }
-
-    fn supports_native_sampling(&self) -> bool {
-        true
-    }
-
-    fn supports_pauli_expectation(&self) -> bool {
-        true
-    }
-
-    fn supports_two_qubit_kraus(&self) -> bool {
-        true
     }
 
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {

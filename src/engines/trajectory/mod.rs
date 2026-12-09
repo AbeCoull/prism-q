@@ -240,10 +240,10 @@ pub(crate) fn run_trajectory_expectations(
     if !force_serial
         && memory.is_none()
         && matches!(route, crate::metadata::ResolvedBackend::Statevector)
-        && probe
-            .as_any()
-            .and_then(|any| any.downcast_ref::<crate::backend::statevector::StatevectorBackend>())
-            .is_some_and(|sv| !sv.is_gpu_configured())
+        && matches!(
+            probe.backend_ref(),
+            crate::backend::BackendRef::Statevector(sv) if !sv.is_gpu_configured()
+        )
         && let Some(groups) = PauliGroups::sample_unitary(circuit, noise, trajectories, seed)
     {
         let limits = probe.limits();

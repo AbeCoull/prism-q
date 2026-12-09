@@ -1038,7 +1038,7 @@ fn assert_plan_cache_transparent(circuit: &Circuit, shots: usize) {
     let mut tn = loaded_backend(circuit);
     let cached = tn.sample_native(shots, 42).unwrap();
     let uncached = tn.sample_sweep(shots, 42, None).unwrap();
-    assert_eq!(cached.words, uncached.words);
+    assert_eq!(cached.words(), uncached.words());
 }
 
 #[test]
@@ -1108,7 +1108,7 @@ fn test_clean_frontier_cache_skips_clean_pairs_on_sample_chain_40() {
     let mut plans: Vec<Option<CachedPlan>> = std::iter::repeat_with(|| None).take(n).collect();
     let cached = tn.sample_sweep(4, 42, Some(&mut plans)).unwrap();
     let uncached = tn.sample_sweep(4, 42, None).unwrap();
-    assert_eq!(cached.words, uncached.words);
+    assert_eq!(cached.words(), uncached.words());
 
     let (mut clean_total, mut dirty_total) = (0usize, 0usize);
     for (q, slot) in plans.iter().enumerate() {
@@ -1152,7 +1152,7 @@ fn sample_capped_with_and_without_cache(tolerance: Option<f64>, shots: usize) ->
 
     let before = slice_searches();
     let cached = tn.sample_native(shots, 42).unwrap();
-    assert_eq!(cached.words, uncached.words);
+    assert_eq!(cached.words(), uncached.words());
     (slice_searches() - before, uncached_searches)
 }
 

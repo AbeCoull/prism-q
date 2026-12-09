@@ -7,11 +7,11 @@ use std::sync::OnceLock;
 
 use num_complex::Complex64;
 
-use super::fusion::{fuse_diagonal_batch, push_unique};
-use super::fusion_phase::fuse_controlled_phases;
-use super::fusion_rzz::fuse_batch_rzz;
-use super::plan::{Place, Tracer, WHOLE};
-use super::{Circuit, Instruction, SmallVec, smallvec};
+use super::phase::fuse_controlled_phases;
+use super::rzz::fuse_batch_rzz;
+use super::{fuse_diagonal_batch, push_unique};
+use crate::circuit::replay::{Place, Tracer, WHOLE};
+use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::gates::{
     BatchRzzData, Gate, Multi2qData, MultiFusedData, MultiPauliRotData, is_diagonal_2x2,
     is_diagonal_4x4, kron_2x2, mat_mul_2x2, mat_mul_4x4, multi_2q_high_budget_for,
@@ -64,7 +64,7 @@ impl TileGeometry {
     }
 
     #[cfg(test)]
-    pub(super) fn new(n: usize, low: usize, budget: u32) -> Self {
+    pub(crate) fn new(n: usize, low: usize, budget: u32) -> Self {
         Self {
             high: mask_below(n) & !mask_below(low),
             budget,
@@ -140,7 +140,7 @@ pub(super) fn plan_stages<'a>(input: Cow<'a, Circuit>, t: &mut Tracer) -> Cow<'a
 /// else moves or when clearing them first lets the next stage move twice as much.
 /// The schedule reads only the stream and `geometry`. Returns the input when nothing
 /// moves or batches.
-pub(super) fn plan_with<'a>(
+pub(crate) fn plan_with<'a>(
     input: Cow<'a, Circuit>,
     geometry: TileGeometry,
     t: &mut Tracer,
@@ -905,5 +905,4 @@ fn bits(mut mask: u64) -> impl Iterator<Item = usize> {
 }
 
 #[cfg(test)]
-#[path = "fusion_stage_tests.rs"]
 mod tests;

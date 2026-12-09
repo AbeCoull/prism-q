@@ -22,7 +22,7 @@ class Mutation:
 MUTATIONS = (
     Mutation(
         "phase_sign",
-        "src/circuit/fusion_phase.rs",
+        "src/circuit/fusion/phase.rs",
         "entry.1 *= phase;",
         "entry.1 *= phase.conj();",
         "integration",
@@ -30,7 +30,7 @@ MUTATIONS = (
     ),
     Mutation(
         "target_order",
-        "src/circuit/fusion.rs",
+        "src/circuit/fusion/mod.rs",
         "        swap_qubit_order_4x4(mat)\n",
         "        *mat\n",
         "integration",
@@ -38,7 +38,7 @@ MUTATIONS = (
     ),
     Mutation(
         "parameter_replay",
-        "src/circuit/plan.rs",
+        "src/circuit/replay/mod.rs",
         "        *angle = theta;\n        return true;\n",
         "        let _ = (angle, theta);\n        return true;\n",
         "integration",

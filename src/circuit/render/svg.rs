@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use super::Circuit;
 use super::draw::{OpKind, PlacedOp, assign_moments, barrier_columns};
+use crate::circuit::Circuit;
 use crate::gates::Gate;
 
 const GATE_CORNER_RADIUS: f64 = 1.0;
@@ -968,10 +968,11 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                     let cat = classify_gate(op.gate.as_ref());
                     present_cats.insert(cat);
                     let cls = cat.css_class();
+                    let label = gate_label(op);
+                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
                     for &q in &op.qubits {
                         if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            emit_gate_box(svg, center_x, cy, &gate_label(op), opts, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
                         }
                     }
                 }
@@ -979,10 +980,11 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                 OpKind::MultiFused => {
                     present_cats.insert(GateCategory::Multi);
                     let cls = GateCategory::Multi.css_class();
+                    let label = gate_label(op);
+                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
                     for &q in &op.qubits {
                         if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            emit_gate_box(svg, center_x, cy, &gate_label(op), opts, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
                         }
                     }
                 }
@@ -1031,7 +1033,8 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                         } else {
                             let tgt_label = controlled_target_label(op);
                             let cls = GateCategory::Controlled.css_class();
-                            emit_gate_box(svg, center_x, cy, &tgt_label, opts, cls, &tip, &mc);
+                            let style = GateBoxStyle::solid(&tgt_label, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, cy, opts, style);
                         }
                     }
                 }
@@ -1062,10 +1065,11 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                     }
 
                     let cls = cat.css_class();
+                    let label = gate_label(op);
+                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
                     for &q in &op.qubits {
                         if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            emit_gate_box(svg, center_x, cy, &gate_label(op), opts, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
                         }
                     }
                 }
@@ -1124,8 +1128,8 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                     let cls = GateCategory::Measure.css_class();
                     for &q in &op.qubits {
                         if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            emit_gate_box(svg, center_x, cy, &op.label, opts, cls, &tip, &mc);
+                            let style = GateBoxStyle::solid(&op.label, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
                         }
                     }
                 }
@@ -1162,9 +1166,8 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
                             let cy = wire_y(row);
                             let lbl = conditional_label(op, cbit_label);
                             let cls = cat.css_class();
-                            emit_gate_box_inner(
-                                svg, center_x, cy, &lbl, opts, cls, &tip, &mc, true,
-                            );
+                            let style = GateBoxStyle::dashed(&lbl, cls, &tip, &mc);
+                            emit_gate_box(svg, center_x, cy, opts, style);
                             let cbit_idx = cbit_label
                                 .strip_prefix("c[")
                                 .and_then(|s| s.strip_suffix(']'))
@@ -1414,7 +1417,6 @@ fn legend_item_width(cat: &GateCategory, font_size: f64) -> f64 {
     swatch + gap + text_w + spacing
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_legend(
     svg: &mut String,
     opts: &SvgOptions,
@@ -1499,18 +1501,45 @@ fn emit_register_label(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_gate_box_inner(
-    svg: &mut String,
-    cx: f64,
-    cy: f64,
-    label: &str,
-    opts: &SvgOptions,
-    cat_class: &str,
-    tip: &str,
-    mc: &str,
+#[derive(Clone, Copy)]
+struct GateBoxStyle<'a> {
+    label: &'a str,
+    cat_class: &'a str,
+    tip: &'a str,
+    mc: &'a str,
     dashed: bool,
-) {
+}
+
+impl<'a> GateBoxStyle<'a> {
+    fn solid(label: &'a str, cat_class: &'a str, tip: &'a str, mc: &'a str) -> Self {
+        Self {
+            label,
+            cat_class,
+            tip,
+            mc,
+            dashed: false,
+        }
+    }
+
+    fn dashed(label: &'a str, cat_class: &'a str, tip: &'a str, mc: &'a str) -> Self {
+        Self {
+            label,
+            cat_class,
+            tip,
+            mc,
+            dashed: true,
+        }
+    }
+}
+
+fn emit_gate_box(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, style: GateBoxStyle<'_>) {
+    let GateBoxStyle {
+        label,
+        cat_class,
+        tip,
+        mc,
+        dashed,
+    } = style;
     let w = gate_width(label, opts);
     let h = opts.gate_height;
     let dash_attr = if dashed {
@@ -1578,20 +1607,6 @@ fn emit_gate_box_inner(
             escape_xml(label),
         );
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_gate_box(
-    svg: &mut String,
-    cx: f64,
-    cy: f64,
-    label: &str,
-    opts: &SvgOptions,
-    cat_class: &str,
-    tip: &str,
-    mc: &str,
-) {
-    emit_gate_box_inner(svg, cx, cy, label, opts, cat_class, tip, mc, false);
 }
 
 fn emit_cnot_target(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, tip: &str, mc: &str) {

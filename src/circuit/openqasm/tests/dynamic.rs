@@ -30,7 +30,7 @@ fn nesting_just_inside_the_limit_fits_a_small_stack() {
             assert_eq!(c.gate_count(), 1);
             let source = nested_ifs(depth);
             let tokens = lexer::tokenize(&source).unwrap();
-            crate::circuit::qasm::parser::parse_program(&tokens).unwrap();
+            crate::circuit::openqasm::syntax::parser::parse_program(&tokens).unwrap();
             let c = parse(&long_sum(depth)).unwrap();
             let Instruction::Gate {
                 gate: Gate::Rx(theta),

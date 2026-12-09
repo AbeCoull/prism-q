@@ -130,12 +130,7 @@ fn check_counts_match_shots(label: &str, kind: BackendKind, circuit: &Circuit) {
 }
 
 fn ghz(n: usize) -> Circuit {
-    let mut c = Circuit::new(n, 0);
-    c.add_gate(Gate::H, &[0]);
-    for q in 0..n - 1 {
-        c.add_gate(Gate::Cx, &[q, q + 1]);
-    }
-    c
+    prism_q::circuits::ghz_circuit(n)
 }
 
 /// Sparse-friendly: a permutation layer over a small superposition keeps the

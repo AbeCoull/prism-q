@@ -4,9 +4,9 @@
 
 use std::borrow::Cow;
 
-use super::fusion::push_unique;
-use super::plan::{Place, Tracer};
-use super::{Circuit, Instruction, SmallVec, smallvec};
+use super::push_unique;
+use crate::circuit::replay::{Place, Tracer};
+use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::gates::{BatchRzzData, Gate};
 
 pub(super) fn fuse_rzz<'a>(circuit: &'a Circuit, t: &mut Tracer) -> Cow<'a, Circuit> {

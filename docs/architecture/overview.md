@@ -30,7 +30,7 @@ flowchart TD
     DP["DynamicProgram: blocks of Circuit IR (src/circuit/dynamic/)"]
     QP["QecProgram (src/qec/)"]
     R["Route and plan: Auto dispatch, Simulate::plan (src/sim/route.rs, dispatch.rs)"]
-    F["Fusion pipeline and stage planner (src/circuit/fusion.rs, fusion_stage.rs)"]
+    F["Fusion pipeline and stage planner (src/circuit/fusion/)"]
     API --> P --> IR --> R
     API --> DP --> R
     R --> F --> B["CPU backends (src/backend/)"]

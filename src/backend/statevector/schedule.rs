@@ -367,7 +367,7 @@ fn single_batch_kind(actions: &[Action]) -> bool {
 }
 
 pub(crate) fn enabled(n: usize) -> bool {
-    crate::circuit::fusion_stage::stages_at(n, n)
+    crate::circuit::fusion::stage::stages_at(n, n)
 }
 
 impl super::StatevectorBackend {

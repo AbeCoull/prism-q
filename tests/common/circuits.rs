@@ -123,10 +123,7 @@ where
 }
 
 pub fn bell() -> Circuit {
-    let mut circuit = Circuit::new(2, 0);
-    circuit.add_gate(Gate::H, &[0]);
-    circuit.add_gate(Gate::Cx, &[0, 1]);
-    circuit
+    builtins::ghz_circuit(2)
 }
 
 pub fn ghz_3() -> Circuit {

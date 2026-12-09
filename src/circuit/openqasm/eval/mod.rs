@@ -9,13 +9,15 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::circuit::dynamic::{BinaryOp, ClassicalExpr, ExternFunction};
-use crate::circuit::qasm::ast::{
+use crate::circuit::openqasm::syntax::ast::{
     self, Argument, ArrayShape, AssignOp, Block, CmpOp, Condition, DefParam, ForRange, Index,
     Operand, OperandName, Stmt, StmtKind,
 };
-use crate::circuit::qasm::expr::{self as syntax_expr, Duration, Expr, Stretched, Timed};
-use crate::circuit::qasm::stream::{MAX_NESTING, with_stack};
-use crate::circuit::qasm::{lexer, parser as syntax};
+use crate::circuit::openqasm::syntax::expr::{
+    self as syntax_expr, Duration, Expr, Stretched, Timed,
+};
+use crate::circuit::openqasm::syntax::stream::{MAX_NESTING, with_stack};
+use crate::circuit::openqasm::syntax::{lexer, parser as syntax};
 
 mod calls;
 mod control_flow;

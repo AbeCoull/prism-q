@@ -3,6 +3,10 @@
 //! the last-level cache a stage planner schedules the batches instead.
 //! Fused matrices multiply on the left, so gates G1, G2, G3 fuse to G3 · G2 · G1.
 
+pub(crate) mod phase;
+pub(crate) mod rzz;
+pub(crate) mod stage;
+
 use std::borrow::Cow;
 
 use num_complex::Complex64;
@@ -14,11 +18,11 @@ use crate::gates::{
     mat_mul_4x4, multi_2q_join, pauli_rot_join, pauli_rot_masks, swap_qubit_order_4x4,
 };
 
-use super::fusion_phase::{batch_post_phase_1q, fuse_controlled_phases, split_batch_phases};
-use super::fusion_rzz::{fuse_batch_rzz, fuse_rzz};
-use super::fusion_stage::{plan_stages, stages_at};
+use phase::{batch_post_phase_1q, fuse_controlled_phases, split_batch_phases};
+use rzz::{fuse_batch_rzz, fuse_rzz};
+use stage::{plan_stages, stages_at};
 
-use super::plan::{Place, Tracer};
+use super::replay::{Place, Tracer};
 use crate::pauli::PauliAxis;
 
 // Under miri the fusion floors drop to the reduced parallel threshold (see
@@ -1875,16 +1879,13 @@ pub(crate) fn plan_stages_for(stream: &Circuit) -> Cow<'_, Circuit> {
 /// [`fuse_at_width`] with the stage planner at every width from the fusion floor, on
 /// tiles of `geometry`.
 #[cfg(test)]
-pub(crate) fn fuse_staged(
-    circuit: &Circuit,
-    geometry: super::fusion_stage::TileGeometry,
-) -> Cow<'_, Circuit> {
+pub(crate) fn fuse_staged(circuit: &Circuit, geometry: stage::TileGeometry) -> Cow<'_, Circuit> {
     let n = circuit.num_qubits;
     let stream = fuse_before_batching(circuit, n);
     if n < MIN_QUBITS_FOR_FUSION {
         return stream;
     }
-    super::fusion_stage::plan_with(stream, geometry, &mut Tracer::off())
+    stage::plan_with(stream, geometry, &mut Tracer::off())
 }
 
 /// The [`fuse_at_width`] stream as it leaves `fuse_same_pair_2q_blocks`, before the
@@ -1909,9 +1910,7 @@ pub(crate) fn fuse_before_batching(circuit: &Circuit, n: usize) -> Cow<'_, Circu
 }
 
 #[cfg(test)]
-#[path = "fusion_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "fusion_atlas_tests.rs"]
 mod atlas_tests;

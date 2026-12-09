@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend::Backend;
-use crate::circuit::plan::Tracer;
+use crate::circuit::replay::Tracer;
 use crate::gates::PauliRotData;
 use crate::pauli::PauliAxis;
 use crate::test_support::assert_mat_close;
@@ -1836,7 +1836,7 @@ fn device_profile_fuses_same_pair_runs_with_their_leading_1q_gates() {
 #[test]
 fn device_profile_plan_replays_like_independent_fusion() {
     use crate::circuit::Parameters;
-    use crate::circuit::plan::FusionPlan;
+    use crate::circuit::replay::FusionPlan;
     for template in [
         crate::circuits::hardware_efficient_ansatz(18, 2, 42),
         crate::circuits::qaoa_circuit(18, 2, 42),

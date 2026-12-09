@@ -7,10 +7,9 @@ use std::collections::HashMap;
 
 use num_complex::Complex64;
 
-use super::{Circuit, Instruction, SmallVec, smallvec};
+use crate::circuit::replay::{Place, Tracer};
+use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::gates::{BatchPhaseData, Gate, MultiFusedData};
-
-use super::plan::{Place, Tracer};
 
 const MIN_BATCH_PHASES: usize = 2;
 
@@ -421,7 +420,7 @@ fn is_batchable_1q(inst: &Instruction) -> bool {
     )
 }
 
-pub(super) fn batch_post_phase_1q<'a>(
+pub(crate) fn batch_post_phase_1q<'a>(
     circuit: Cow<'a, Circuit>,
     t: &mut Tracer,
 ) -> Cow<'a, Circuit> {

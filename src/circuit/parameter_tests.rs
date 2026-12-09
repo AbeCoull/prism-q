@@ -113,7 +113,7 @@ fn values_round_trip_through_bind() {
 // although the fused gate itself is not bindable.
 #[test]
 fn angle_sites_agree_on_every_gate() {
-    use crate::circuit::plan::write_angle;
+    use crate::circuit::replay::write_angle;
     use crate::gates::PauliRotData;
     use crate::pauli::PauliAxis;
 

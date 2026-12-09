@@ -26,7 +26,7 @@ carrying a rotation angle.
 ```admonish warning title="Adding a gate that carries an angle"
 A new `Gate` variant with an angle owes three sites beyond its kernel:
 `Gate::pauli_generator` for the gradients, `angle_of` and `angle_mut` in
-`src/circuit/parameter.rs` for binding, and an angle recipe in `src/circuit/plan.rs` for
+`src/circuit/parameter.rs` for binding, and an angle recipe in `src/circuit/replay/mod.rs` for
 replay. Miss the third and `PreparedCircuit::bind_fused` keeps the template's angle with
 no error, because replay patches only the sites it recorded.
 ```
@@ -34,7 +34,7 @@ no error, because replay patches only the sites it recorded.
 ## Plan capture and replay
 
 Fusion decides the same block structure at every point of a sweep. `PreparedCircuit`
-settles it once in a `FusionPlan` (`src/circuit/plan.rs`), along with the backend
+settles it once in a `FusionPlan` (`src/circuit/replay/mod.rs`), along with the backend
 choice, and rebinds against it. Capture gates the fusion floors on the buffer width of
 the backend the prepared circuit holds, so a prepared density matrix fuses at `2n` as a
 direct run does.

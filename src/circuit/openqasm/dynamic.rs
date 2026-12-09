@@ -16,10 +16,10 @@ use crate::circuit::dynamic::{
     DynamicProgram, DynamicProgramBuilder, ExternCall, ExternFunction, RotationKind, UnaryOp,
     VarId,
 };
-use crate::circuit::qasm::ast::{AssignOp, Block, Condition, Operand, Stmt};
-use crate::circuit::qasm::expr::{self as syntax_expr, Expr};
-use crate::circuit::qasm::stream::{Stream, with_stack};
-use crate::circuit::qasm::{lexer, parser as syntax};
+use crate::circuit::openqasm::syntax::ast::{AssignOp, Block, Condition, Operand, Stmt};
+use crate::circuit::openqasm::syntax::expr::{self as syntax_expr, Expr};
+use crate::circuit::openqasm::syntax::stream::{Stream, with_stack};
+use crate::circuit::openqasm::syntax::{lexer, parser as syntax};
 
 /// Budget units a block of an unrolled loop costs, sized so a pass of blocks
 /// holds about the memory per unit of an ordinary unrolled pass.

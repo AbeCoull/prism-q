@@ -22,7 +22,6 @@ parser:
   - changed-files:
     - any-glob-to-any-file:
       - 'src/circuit/openqasm/**'
-      - 'src/circuit/qasm/**'
 
 circuit:
   - changed-files:
@@ -30,7 +29,7 @@ circuit:
 
 fusion:
   - changed-files:
-    - any-glob-to-any-file: 'src/circuit/fusion*.rs'
+    - any-glob-to-any-file: 'src/circuit/fusion/**/*'
 
 gates:
   - changed-files:

@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use super::dynamic::{Decided, condition_expr, key, operand_expr};
 use super::*;
 use crate::circuit::dynamic;
-use crate::circuit::qasm::ast::{Condition, Stmt, StmtKind};
-use crate::circuit::qasm::expr::Expr;
+use crate::circuit::openqasm::syntax::ast::{Condition, Stmt, StmtKind};
+use crate::circuit::openqasm::syntax::expr::Expr;
 
 #[cfg(test)]
 thread_local! {

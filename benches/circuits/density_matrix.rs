@@ -616,6 +616,64 @@ fn bench_density_matrix_neutrality(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_density_matrix_native_conjugate(c: &mut Criterion) {
+    use prism_q::PauliAxis;
+
+    let mut group = c.benchmark_group("density_matrix/native_conj");
+    configure_group(&mut group);
+
+    let n = 11usize;
+    let mut pauli_circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        pauli_circuit.add_gate(Gate::H, &[q]);
+    }
+    let patterns = [
+        [PauliAxis::X, PauliAxis::X, PauliAxis::Z],
+        [PauliAxis::Y, PauliAxis::Z, PauliAxis::Z],
+        [PauliAxis::X, PauliAxis::Y, PauliAxis::X],
+        [PauliAxis::Y, PauliAxis::Y, PauliAxis::Z],
+    ];
+    for step in 0..8 {
+        let a = step % (n - 2);
+        let axes = patterns[step % patterns.len()];
+        let theta = 0.23 + 0.11 * step as f64;
+        let factors = [
+            PauliTerm::new(a, axes[0]),
+            PauliTerm::new(a + 1, axes[1]),
+            PauliTerm::new(a + 2, axes[2]),
+        ];
+        pauli_circuit.add_pauli_rotation(theta, &factors);
+    }
+    group.bench_with_input(
+        BenchmarkId::new("pauli_rot", n),
+        &pauli_circuit,
+        |b, circ| {
+            b.iter(|| run_dm_apply_only(circ));
+        },
+    );
+
+    let mut qft_circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        qft_circuit.add_gate(Gate::Ry(0.19 * (q + 1) as f64), &[q]);
+    }
+    let targets: Vec<usize> = (0..n).collect();
+    qft_circuit.add_gate(
+        Gate::QftBlock {
+            start: 0,
+            num: n as u8,
+            inverse: false,
+            swaps: true,
+            big_endian: false,
+        },
+        &targets,
+    );
+    group.bench_with_input(BenchmarkId::new("qft_block", n), &qft_circuit, |b, circ| {
+        b.iter(|| run_dm_apply_only(circ));
+    });
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_density_matrix_hardware_basis(c);
     bench_density_matrix_unitary_layers(c);
@@ -631,4 +689,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_density_matrix_noisy_shots(c);
     bench_density_matrix_shots_fused(c);
     bench_density_matrix_neutrality(c);
+    bench_density_matrix_native_conjugate(c);
 }

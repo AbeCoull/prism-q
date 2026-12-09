@@ -8,9 +8,10 @@ use crate::backend::statevector::kernels;
 use crate::backend::{insert_zero_bit, simd};
 #[cfg(feature = "gpu")]
 use crate::error::Result;
-use crate::gates::{DiagEntry, Gate, McuData};
+use crate::gates::{DiagEntry, Gate, McuData, MultiPauliRotData, PauliRotData};
 #[cfg(feature = "gpu")]
 use crate::gpu::GpuContext;
+use crate::pauli::PauliAxis;
 
 /// Collapse one tile of `rho` onto the `outcome` subspace of the qubit whose
 /// row and column bits in the buffer index are `rmask` and `cmask`, scaling the
@@ -132,8 +133,14 @@ pub(super) fn matrix_1q(gate: &Gate) -> Option<[[Complex64; 2]; 2]> {
 
 /// `conj(gate)` as a native gate variant, which is what the bra register of
 /// `rho -> U rho U^dagger` needs. `Cx`, `Cz`, and `Swap` are real, so they are
-/// their own conjugate. `None` means the variant has no native conjugate form
-/// and the caller falls back to conjugating the buffer around the gate.
+/// their own conjugate. `PauliRot` and `MultiPauliRot` conjugate by negating
+/// the rotation angle when the Y factor count is even and preserving it when
+/// odd (`conj(P) = (-1)^(#Y) P`). A `QftBlock` with `swaps` (or at most one
+/// qubit) is complex symmetric and unitary, so `conj(F) = F^dagger` flips
+/// `inverse`; a swap-free block of two or more qubits is not symmetric and
+/// falls back to buffer conjugation. `None` means the variant has no native
+/// conjugate form and the caller falls back to conjugating the buffer around
+/// the gate.
 pub(super) fn conjugate_gate(gate: &Gate) -> Option<Gate> {
     match gate {
         Gate::Cx | Gate::Cz | Gate::Swap => Some(gate.clone()),
@@ -144,38 +151,91 @@ pub(super) fn conjugate_gate(gate: &Gate) -> Option<Gate> {
             mat: conjugate_2x2(&data.mat),
             num_controls: data.num_controls,
         }))),
+        Gate::PauliRot(data) => {
+            let num_y = data
+                .axes
+                .iter()
+                .filter(|axis| matches!(axis, PauliAxis::Y))
+                .count();
+            let theta = if num_y.is_multiple_of(2) {
+                -data.theta
+            } else {
+                data.theta
+            };
+            Some(Gate::PauliRot(Box::new(PauliRotData {
+                axes: data.axes.clone(),
+                theta,
+            })))
+        }
+        Gate::MultiPauliRot(data) => Some(Gate::MultiPauliRot(Box::new(MultiPauliRotData {
+            rotations: data
+                .rotations
+                .iter()
+                .map(|&(xm, zm, theta)| {
+                    let conj_theta = if (xm & zm).count_ones().is_multiple_of(2) {
+                        -theta
+                    } else {
+                        theta
+                    };
+                    (xm, zm, conj_theta)
+                })
+                .collect(),
+        }))),
+        Gate::QftBlock {
+            start,
+            num,
+            inverse,
+            swaps,
+            big_endian,
+        } if *swaps || *num <= 1 => Some(Gate::QftBlock {
+            start: *start,
+            num: *num,
+            inverse: !*inverse,
+            swaps: *swaps,
+            big_endian: *big_endian,
+        }),
         Gate::Unitary(data) => Some(Gate::Unitary(Box::new(data.conjugated()))),
         _ => None,
     }
 }
 
-/// The batch payload as a flat [`DiagEntry`] list, or `None` for a gate that is
-/// not a diagonal batch. `BatchPhase` keeps its shared control in the
-/// instruction targets rather than in the payload, so it arrives separately.
-pub(super) fn diagonal_batch_entries(gate: &Gate, targets: &[usize]) -> Option<Vec<DiagEntry>> {
+/// Borrow or materialize the batch payload as a flat [`DiagEntry`] slice,
+/// reusing `scratch` for `BatchPhase` and `BatchRzz` and borrowing
+/// `DiagonalBatch` directly without cloning. Returns `None` for non-diagonal
+/// batch variants.
+pub(super) fn diagonal_batch_entries<'a>(
+    gate: &'a Gate,
+    targets: &[usize],
+    scratch: &'a mut Vec<DiagEntry>,
+) -> Option<&'a [DiagEntry]> {
     match gate {
-        Gate::BatchPhase(data) => Some(
-            data.phases
-                .iter()
-                .map(|&(target, phase)| DiagEntry::Phase2q {
-                    q0: targets[0],
-                    q1: target,
-                    phase,
-                })
-                .collect(),
-        ),
-        Gate::BatchRzz(data) => Some(
-            data.edges
-                .iter()
-                .map(|&(q0, q1, theta)| DiagEntry::Parity2q {
+        Gate::BatchPhase(data) => {
+            scratch.clear();
+            scratch.extend(
+                data.phases
+                    .iter()
+                    .map(|&(target, phase)| DiagEntry::Phase2q {
+                        q0: targets[0],
+                        q1: target,
+                        phase,
+                    }),
+            );
+            Some(scratch.as_slice())
+        }
+        Gate::BatchRzz(data) => {
+            scratch.clear();
+            scratch.extend(data.edges.iter().map(|&(q0, q1, theta)| {
+                let (sin_h, cos_h) = (theta / 2.0).sin_cos();
+                DiagEntry::Parity2q {
                     q0,
                     q1,
-                    same: Complex64::from_polar(1.0, -theta / 2.0),
-                    diff: Complex64::from_polar(1.0, theta / 2.0),
-                })
-                .collect(),
-        ),
-        Gate::DiagonalBatch(data) => Some(data.entries.clone()),
+                    same: Complex64::new(cos_h, -sin_h),
+                    diff: Complex64::new(cos_h, sin_h),
+                }
+            }));
+            Some(scratch.as_slice())
+        }
+        Gate::DiagonalBatch(data) => Some(data.entries.as_slice()),
         _ => None,
     }
 }
@@ -220,6 +280,13 @@ pub(super) fn ket_register_gate(gate: &Gate, n: usize) -> Cow<'_, Gate> {
             swaps: *swaps,
             big_endian: *big_endian,
         }),
+        Gate::MultiPauliRot(data) => Cow::Owned(Gate::MultiPauliRot(Box::new(MultiPauliRotData {
+            rotations: data
+                .rotations
+                .iter()
+                .map(|&(xm, zm, theta)| (xm << n, zm << n, theta))
+                .collect(),
+        }))),
         _ => Cow::Borrowed(gate),
     }
 }
@@ -242,4 +309,175 @@ pub(super) fn check_device_budget(context: &GpuContext, num_qubits: usize) -> Re
 #[cfg(feature = "gpu")]
 pub(super) fn launched<T>(result: Result<T>) -> T {
     result.unwrap_or_else(|e| panic!("density-matrix device kernel failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::backend::density_matrix::{CONJUGATE_BUFFER_CALLS, DensityMatrixBackend};
+    use crate::backend::statevector::StatevectorBackend;
+    use crate::circuit::Circuit;
+    use crate::gates::{DiagonalBatchData, pauli_rot_masks};
+
+    fn assert_dm_matches_sv(circuit: &Circuit) {
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(circuit.num_qubits, 0).unwrap();
+        sv.apply_instructions(&circuit.instructions).unwrap();
+        let psi = sv.state_vector();
+
+        let mut dm = DensityMatrixBackend::new(42);
+        dm.init(circuit.num_qubits, 0).unwrap();
+        dm.apply_instructions(&circuit.instructions).unwrap();
+        let rho = dm.density_matrix().unwrap();
+        let dim = 1usize << circuit.num_qubits;
+
+        for r in 0..dim {
+            for c in 0..dim {
+                let expected = psi[r] * psi[c].conj();
+                let got = rho[r * dim + c];
+                assert!(
+                    (got - expected).norm() < 1e-11,
+                    "rho[{r},{c}] mismatch: got {got:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+
+    fn prep_non_basis_3q() -> Circuit {
+        let mut c = Circuit::new(3, 0);
+        c.add_gate(Gate::Ry(0.7), &[0]);
+        c.add_gate(Gate::Rx(1.1), &[1]);
+        c.add_gate(Gate::Rz(0.4), &[1]);
+        c.add_gate(Gate::H, &[2]);
+        c.add_gate(Gate::T, &[2]);
+        c.add_gate(Gate::Cx, &[0, 1]);
+        c.add_gate(Gate::Cz, &[1, 2]);
+        c
+    }
+
+    #[test]
+    fn conjugate_pauli_rot_and_multi_pauli_rot_skip_buffer_conjugation() {
+        let cases: &[(&[PauliAxis], &[usize], f64)] = &[
+            (&[PauliAxis::X, PauliAxis::X], &[0, 1], 0.37),
+            (&[PauliAxis::Y, PauliAxis::Y], &[0, 2], 0.53),
+            (&[PauliAxis::X, PauliAxis::Y], &[0, 1], 0.61),
+            (&[PauliAxis::Z, PauliAxis::Y], &[1, 2], -0.42),
+            (
+                &[PauliAxis::X, PauliAxis::Y, PauliAxis::Z],
+                &[0, 1, 2],
+                0.29,
+            ),
+            (
+                &[PauliAxis::X, PauliAxis::Y, PauliAxis::Y],
+                &[0, 1, 2],
+                0.44,
+            ),
+            (
+                &[PauliAxis::Y, PauliAxis::Y, PauliAxis::Y],
+                &[0, 1, 2],
+                -0.33,
+            ),
+        ];
+
+        for &(axes, targets, theta) in cases {
+            let mut c = prep_non_basis_3q();
+            c.add_gate(
+                Gate::PauliRot(Box::new(PauliRotData {
+                    axes: axes.into(),
+                    theta,
+                })),
+                targets,
+            );
+            CONJUGATE_BUFFER_CALLS.with(|n| n.set(0));
+            assert_dm_matches_sv(&c);
+            assert_eq!(
+                CONJUGATE_BUFFER_CALLS.with(|n| n.get()),
+                0,
+                "PauliRot {axes:?} must not fall back to conjugate_buffer"
+            );
+        }
+
+        let mut c = prep_non_basis_3q();
+        let mut rots = Vec::new();
+        for &(axes, targets, theta) in cases {
+            let (xm, zm, _) = pauli_rot_masks(targets, axes);
+            rots.push((xm, zm, theta));
+        }
+        c.add_gate(
+            Gate::MultiPauliRot(Box::new(MultiPauliRotData { rotations: rots })),
+            &[0, 1, 2],
+        );
+        CONJUGATE_BUFFER_CALLS.with(|n| n.set(0));
+        assert_dm_matches_sv(&c);
+        assert_eq!(
+            CONJUGATE_BUFFER_CALLS.with(|n| n.get()),
+            0,
+            "MultiPauliRot must not fall back to conjugate_buffer"
+        );
+    }
+
+    #[test]
+    fn conjugate_qft_block_matches_statevector_across_all_flag_combinations() {
+        for swaps in [true, false] {
+            for inverse in [false, true] {
+                for big_endian in [false, true] {
+                    let mut c = prep_non_basis_3q();
+                    c.add_gate(
+                        Gate::QftBlock {
+                            start: 0,
+                            num: 3,
+                            inverse,
+                            swaps,
+                            big_endian,
+                        },
+                        &[0, 1, 2],
+                    );
+                    CONJUGATE_BUFFER_CALLS.with(|n| n.set(0));
+                    assert_dm_matches_sv(&c);
+                    let calls = CONJUGATE_BUFFER_CALLS.with(|n| n.get());
+                    if swaps {
+                        assert_eq!(
+                            calls, 0,
+                            "QftBlock(swaps=true, inverse={inverse}, big_endian={big_endian}) must skip conjugate_buffer"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagonal_batch_entries_borrows_without_cloning() {
+        let data = Box::new(DiagonalBatchData {
+            entries: vec![
+                DiagEntry::Phase1q {
+                    qubit: 0,
+                    d0: Complex64::new(1.0, 0.0),
+                    d1: Complex64::from_polar(1.0, 0.4),
+                },
+                DiagEntry::Phase2q {
+                    q0: 0,
+                    q1: 1,
+                    phase: Complex64::from_polar(1.0, -0.7),
+                },
+                DiagEntry::Parity2q {
+                    q0: 1,
+                    q1: 2,
+                    same: Complex64::from_polar(1.0, -0.2),
+                    diff: Complex64::from_polar(1.0, 0.2),
+                },
+            ],
+        });
+        let expected_ptr = data.entries.as_ptr();
+        let gate = Gate::DiagonalBatch(data);
+        let mut scratch = Vec::new();
+        let borrowed = diagonal_batch_entries(&gate, &[0, 1, 2], &mut scratch).unwrap();
+        assert!(std::ptr::eq(borrowed.as_ptr(), expected_ptr));
+        assert!(scratch.is_empty());
+
+        let mut c = prep_non_basis_3q();
+        c.add_gate(gate, &[0, 1, 2]);
+        assert_dm_matches_sv(&c);
+    }
 }

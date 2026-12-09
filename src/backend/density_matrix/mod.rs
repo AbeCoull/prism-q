@@ -94,9 +94,10 @@ pub struct DensityMatrixBackend {
     pub(super) rng: ChaCha8Rng,
     pub(super) sv: StatevectorBackend,
     /// The doubled constituent lists of a batched `MultiFused` and `Multi2q`,
-    /// kept between calls.
+    /// and flat diagonal entries for `BatchPhase`/`BatchRzz`, kept between calls.
     pub(super) multi_1q_scratch: Vec<(usize, [[Complex64; 2]; 2])>,
     pub(super) multi_2q_scratch: Vec<(usize, usize, [[Complex64; 4]; 4])>,
+    pub(super) diag_scratch: Vec<DiagEntry>,
     pub(super) limits: ResolvedLimits,
     #[cfg(feature = "gpu")]
     pub(super) gpu_context: Option<Arc<GpuContext>>,
@@ -117,6 +118,7 @@ impl DensityMatrixBackend {
             limits: *limits,
             multi_1q_scratch: Vec::new(),
             multi_2q_scratch: Vec::new(),
+            diag_scratch: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu_context: None,
         }
@@ -241,6 +243,8 @@ impl DensityMatrixBackend {
     }
 
     fn conjugate_buffer(&mut self) -> Result<()> {
+        #[cfg(test)]
+        CONJUGATE_BUFFER_CALLS.with(|c| c.set(c.get() + 1));
         #[cfg(feature = "gpu")]
         {
             let n = self.num_qubits;
@@ -349,8 +353,12 @@ impl DensityMatrixBackend {
             _ => {}
         }
 
-        if let Some(entries) = diagonal_batch_entries(gate, targets) {
-            return self.apply_diagonal_sandwich(&entries);
+        let mut diag_scratch = std::mem::take(&mut self.diag_scratch);
+        let handled = diagonal_batch_entries(gate, targets, &mut diag_scratch)
+            .map(|entries| self.apply_diagonal_sandwich(entries));
+        self.diag_scratch = diag_scratch;
+        if let Some(result) = handled {
+            return result;
         }
 
         let ket_targets: SmallVec<[usize; 4]> = targets.iter().map(|&t| t + n).collect();
@@ -452,15 +460,16 @@ impl DensityMatrixBackend {
         all_diagonal: bool,
     ) -> Result<()> {
         if all_diagonal && gates.len() > 1 {
-            let entries: Vec<DiagEntry> = gates
-                .iter()
-                .map(|&(qubit, m)| DiagEntry::Phase1q {
-                    qubit,
-                    d0: m[0][0],
-                    d1: m[1][1],
-                })
-                .collect();
-            return self.apply_diagonal_sandwich(&entries);
+            let mut scratch = std::mem::take(&mut self.diag_scratch);
+            scratch.clear();
+            scratch.extend(gates.iter().map(|&(qubit, m)| DiagEntry::Phase1q {
+                qubit,
+                d0: m[0][0],
+                d1: m[1][1],
+            }));
+            let result = self.apply_diagonal_sandwich(&scratch);
+            self.diag_scratch = scratch;
+            return result;
         }
         if !all_diagonal {
             let n = self.num_qubits;
@@ -1013,6 +1022,12 @@ impl Backend for DensityMatrixBackend {
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
         self.apply_1q_sandwich(qubit, matrix)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CONJUGATE_BUFFER_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

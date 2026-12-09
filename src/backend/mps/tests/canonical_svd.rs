@@ -1019,6 +1019,34 @@ fn cholesky_qr_right_and_left_match_householder_and_fall_back_on_ill_conditioned
         );
     }
 
+    // Adversarial equal-diagonal, strongly off-diagonal matrix (Kahan-style):
+    // diag(L1) is flat so a diagonal-only 1-pass shortcut would lose orthogonality;
+    // the scaled Gram Frobenius guard forces Pass 2 / sCholQR3 and preserves O(u).
+    let mut kahan_like = vec![ZERO; rows * cols];
+    for c in 0..cols {
+        kahan_like[c * cols + c] = ONE;
+        for r in 0..c {
+            kahan_like[r * cols + c] = Complex64::new(-0.35, 0.05);
+        }
+    }
+    if qr.try_cholesky_qr_right(&kahan_like, rows, cols) {
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = ZERO;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1].conj() * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { ONE } else { ZERO };
+                max_orth = max_orth.max((sum - target).norm());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "kahan-like matrix orth err {max_orth:.3e} (1-pass guard failed)"
+        );
+    }
+
     // Truly ill-conditioned near-dependent columns (kappa ~ 1e16), exact rank-deficient,
     // and zero matrices must fall back cleanly to Householder QR.
     let mut near_dep = make_graded(&mut rng, 0.5);

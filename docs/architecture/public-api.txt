@@ -2422,6 +2422,13 @@ pub fn prism_q::DetectorErrorModel::num_detectors(&self) -> usize
 pub fn prism_q::DetectorErrorModel::num_mechanisms(&self) -> usize
 pub fn prism_q::DetectorErrorModel::num_observables(&self) -> usize
 pub fn prism_q::DetectorErrorModel::to_text(&self) -> alloc::string::String
+impl prism_q::DetectorErrorModel
+pub fn prism_q::DetectorErrorModel::effective_distance(&self) -> prism_q::error::Result<prism_q::EffectiveDistance>
+pub fn prism_q::DetectorErrorModel::leading_logical_error_asymptote(&self, f64, &prism_q::MatchingDecoder) -> prism_q::error::Result<prism_q::LeadingAsymptote>
+pub struct prism_q::qec::EffectiveDistance
+pub prism_q::qec::EffectiveDistance::distance: usize
+pub prism_q::qec::EffectiveDistance::graphlike: bool
+pub prism_q::qec::EffectiveDistance::multiplicity: u64
 pub struct prism_q::qec::ErrorMechanism
 impl prism_q::ErrorMechanism
 pub fn prism_q::ErrorMechanism::detectors(&self) -> &[usize]
@@ -2442,6 +2449,14 @@ pub fn prism_q::HeraldedDem::num_heralds(&self) -> usize
 pub fn prism_q::HeraldedDem::num_mechanisms(&self) -> usize
 pub fn prism_q::HeraldedDem::num_observables(&self) -> usize
 pub fn prism_q::HeraldedDem::static_model(&self) -> &prism_q::DetectorErrorModel
+pub struct prism_q::qec::LeadingAsymptote
+pub prism_q::qec::LeadingAsymptote::chains_evaluated: usize
+pub prism_q::qec::LeadingAsymptote::coefficient: f64
+pub prism_q::qec::LeadingAsymptote::distance: usize
+pub prism_q::qec::LeadingAsymptote::failing_subsets: usize
+pub prism_q::qec::LeadingAsymptote::failing_weight: usize
+impl prism_q::LeadingAsymptote
+pub fn prism_q::LeadingAsymptote::evaluate(&self, f64) -> f64
 pub struct prism_q::qec::MajoranaSplittingEstimate
 pub prism_q::qec::MajoranaSplittingEstimate::log10_error_rate: f64
 pub prism_q::qec::MajoranaSplittingEstimate::logical_error_rate: f64
@@ -4634,6 +4649,9 @@ pub fn prism_q::DetectorErrorModel::num_detectors(&self) -> usize
 pub fn prism_q::DetectorErrorModel::num_mechanisms(&self) -> usize
 pub fn prism_q::DetectorErrorModel::num_observables(&self) -> usize
 pub fn prism_q::DetectorErrorModel::to_text(&self) -> alloc::string::String
+impl prism_q::DetectorErrorModel
+pub fn prism_q::DetectorErrorModel::effective_distance(&self) -> prism_q::error::Result<prism_q::EffectiveDistance>
+pub fn prism_q::DetectorErrorModel::leading_logical_error_asymptote(&self, f64, &prism_q::MatchingDecoder) -> prism_q::error::Result<prism_q::LeadingAsymptote>
 pub struct prism_q::DetectorSampleBatch
 pub prism_q::DetectorSampleBatch::detectors: prism_q::PackedShots
 pub prism_q::DetectorSampleBatch::measurements: prism_q::PackedShots
@@ -4757,6 +4775,10 @@ pub fn prism_q::DynamicProgramBuilder::num_classical_bits(&self) -> usize
 pub fn prism_q::DynamicProgramBuilder::num_qubits(&self) -> usize
 pub fn prism_q::DynamicProgramBuilder::variable(&self, &str) -> core::option::Option<prism_q::circuit::dynamic::VarId>
 pub fn prism_q::DynamicProgramBuilder::write_bits(&mut self, &[usize], prism_q::circuit::dynamic::ClassicalExpr) -> &mut Self
+pub struct prism_q::EffectiveDistance
+pub prism_q::EffectiveDistance::distance: usize
+pub prism_q::EffectiveDistance::graphlike: bool
+pub prism_q::EffectiveDistance::multiplicity: u64
 pub struct prism_q::EntropyResult
 pub prism_q::EntropyResult::entropy: f64
 pub prism_q::EntropyResult::metadata: prism_q::RunMetadata
@@ -4921,6 +4943,14 @@ pub fn prism_q::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> pris
 pub fn prism_q::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
 pub fn prism_q::HypergraphC3::new(usize) -> Self
 pub fn prism_q::HypergraphC3::num_qubits(&self) -> usize
+pub struct prism_q::LeadingAsymptote
+pub prism_q::LeadingAsymptote::chains_evaluated: usize
+pub prism_q::LeadingAsymptote::coefficient: f64
+pub prism_q::LeadingAsymptote::distance: usize
+pub prism_q::LeadingAsymptote::failing_subsets: usize
+pub prism_q::LeadingAsymptote::failing_weight: usize
+impl prism_q::LeadingAsymptote
+pub fn prism_q::LeadingAsymptote::evaluate(&self, f64) -> f64
 #[non_exhaustive] pub struct prism_q::Limits
 pub prism_q::Limits::auto_mps_bond_dim: core::option::Option<usize>
 pub prism_q::Limits::max_density_matrix_qubits: core::option::Option<usize>

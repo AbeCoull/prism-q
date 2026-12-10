@@ -125,15 +125,18 @@ mod plan;
 mod slice;
 mod tensor;
 
+use crate::hash::FxHashMap;
 use expectation::{
-    GateTensorOp, append_gate_tensor, for_each_gate_tensor, observable_axes, pauli_tensor,
+    GateTensorOp, append_gate_tensor, for_each_gate_tensor, observable_axes, pauli_matrix_data,
+    pauli_tensor, sorted_support,
 };
-use plan::greedy_contract;
+use plan::{ContractionPlan, greedy_contract, plan_with_restarts};
 use slice::{
     CachedPlan, ContractionLimits, contract_cached, contract_cached_with_frontier,
-    doubled_metadata_fingerprint, last_discarded, preflight_peak, try_contract_frontier,
+    contract_within_with_pool, doubled_metadata_fingerprint, last_discarded, preflight_peak,
+    try_contract_frontier,
 };
-use tensor::{Tensor, contract, transpose};
+use tensor::{BufferPool, Tensor, contract, transpose};
 
 pub(crate) use expectation::{
     AUTO_EXPECTATION_PEAK_BOUND, BoundedExpectations, cone_entangling_gates,
@@ -1095,8 +1098,17 @@ impl Backend for TensorNetworkBackend {
     /// [`PrismError::InvalidParameter`](crate::PrismError::InvalidParameter) for two
     /// factors on one qubit.
     fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+        if observables.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut axes: Vec<Option<PauliAxis>> = vec![None; self.num_qubits];
-        let mut expectations = Vec::with_capacity(observables.len());
+        let mut supports: Vec<SmallVec<[usize; 8]>> = Vec::with_capacity(observables.len());
+        for observable in observables {
+            observable_axes(observable, &mut axes, "tensor-network")?;
+            supports.push(sorted_support(observable));
+        }
+
+        axes.fill(None);
         let (norm_sq, norm_discarded) = if self.is_unitary.iter().all(|&u| u) {
             (1.0, 0.0)
         } else {
@@ -1104,9 +1116,135 @@ impl Backend for TensorNetworkBackend {
             (norm_sq, self.query_discarded.replace(0.0))
         };
 
-        for observable in observables {
-            observable_axes(observable, &mut axes, "tensor-network")?;
-            expectations.push(self.contract_pauli_sandwich(&axes)? / norm_sq);
+        struct SupportTemplate {
+            network: Vec<Tensor>,
+            support: SmallVec<[usize; 8]>,
+            pauli_start: usize,
+            plan: Option<ContractionPlan>,
+        }
+
+        let limits = self.contraction_limits();
+        let mut templates: Vec<SupportTemplate> = Vec::new();
+        let mut support_index: FxHashMap<SmallVec<[usize; 8]>, usize> = FxHashMap::default();
+        let mut obs_template: Vec<usize> = Vec::with_capacity(observables.len());
+
+        for support in supports {
+            if let Some(&idx) = support_index.get(&support) {
+                obs_template.push(idx);
+                continue;
+            }
+            let mut network = self.double_cone(|q| support.binary_search(&q).is_ok());
+            let pauli_start = network.len();
+            if !network.is_empty() {
+                for &q in &support {
+                    let ket_leg = self.output_legs[q];
+                    network.push(pauli_tensor(None, ket_leg + self.next_leg, ket_leg));
+                }
+            }
+            let plan = (!network.is_empty() && self.tolerance.is_none())
+                .then(|| plan_with_restarts(&network));
+            let idx = templates.len();
+            templates.push(SupportTemplate {
+                network,
+                support: support.clone(),
+                pauli_start,
+                plan,
+            });
+            support_index.insert(support, idx);
+            obs_template.push(idx);
+        }
+
+        let build_network = |tpl: &SupportTemplate, observable: &[PauliTerm]| -> Vec<Tensor> {
+            let mut net = tpl.network.clone();
+            if !net.is_empty() {
+                for term in observable {
+                    let pos = tpl
+                        .support
+                        .binary_search(&term.qubit)
+                        .expect("observable qubit is in its support");
+                    net[tpl.pauli_start + pos].data = pauli_matrix_data(Some(term.axis));
+                }
+            }
+            net
+        };
+
+        #[cfg(feature = "parallel")]
+        if observables.len() >= 2
+            && self.tolerance.is_none()
+            && templates.iter().all(|tpl| {
+                tpl.plan.as_ref().is_none_or(|p| {
+                    p.peak <= limits.peak_cap && p.peak < crate::backend::gemm::MIN_FAER_GEMM_WORK
+                })
+            })
+        {
+            let max_peak = templates
+                .iter()
+                .filter_map(|tpl| tpl.plan.as_ref().map(|p| p.peak))
+                .max()
+                .unwrap_or(0);
+            let workers = rayon::current_num_threads().min(observables.len());
+            if max_peak.saturating_mul(workers) <= limits.peak_cap {
+                let backend_name = self.name();
+                let values: Result<Vec<f64>> = observables
+                    .par_iter()
+                    .zip(obs_template.par_iter())
+                    .map_init(BufferPool::default, |pool, (observable, &tpl_idx)| {
+                        crate::backend::with_serial_kernels(|| {
+                            let tpl = &templates[tpl_idx];
+                            if tpl.network.is_empty() {
+                                return Ok(1.0 / norm_sq);
+                            }
+                            let mut net = build_network(tpl, observable);
+                            let plan = tpl.plan.as_ref().expect("exact template has plan");
+                            let result = contract_within_with_pool(
+                                &mut net,
+                                plan,
+                                limits,
+                                backend_name,
+                                "pauli expectation",
+                                pool,
+                            )?;
+                            debug_assert!(
+                                result.legs.is_empty(),
+                                "sandwich leaves every leg paired"
+                            );
+                            Ok(result.data[0].re / norm_sq)
+                        })
+                    })
+                    .collect();
+                let values = values?;
+                if norm_discarded > 0.0 {
+                    self.query_discarded.set(norm_discarded);
+                    self.close_query();
+                }
+                return Ok(values);
+            }
+        }
+
+        let mut expectations = Vec::with_capacity(observables.len());
+        let mut pool = BufferPool::default();
+        for (observable, &tpl_idx) in observables.iter().zip(&obs_template) {
+            let tpl = &templates[tpl_idx];
+            let val = if tpl.network.is_empty() {
+                1.0
+            } else {
+                let mut net = build_network(tpl, observable);
+                let result = match tpl.plan.as_ref() {
+                    Some(plan) => contract_within_with_pool(
+                        &mut net,
+                        plan,
+                        limits,
+                        self.name(),
+                        "pauli expectation",
+                        &mut pool,
+                    )?,
+                    None => greedy_contract(&mut net, limits, self.name(), "pauli expectation")?,
+                };
+                self.book_truncation();
+                debug_assert!(result.legs.is_empty(), "sandwich leaves every leg paired");
+                result.data[0].re
+            };
+            expectations.push(val / norm_sq);
             self.query_discarded
                 .set(self.query_discarded.get() + norm_discarded);
             self.close_query();

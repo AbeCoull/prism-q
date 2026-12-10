@@ -519,15 +519,18 @@ fn mpo_high_bond_blas3_qr_and_gram_evd_match_density_matrix_and_svd() {
 #[cfg(feature = "parallel")]
 #[test]
 fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
-    use crate::backend::mps::WeightSide;
+    use crate::backend::tensor_linalg::{
+        SvdWorkspace, WeightSide, fill_isometry_left, fill_scaled_u_left, fill_scaled_vt_right,
+        fill_vt_right, svd_with_workspace, try_gram_evd_factor, write_gram_evd_sites,
+    };
     use rand::RngExt;
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
     let mut rng = ChaCha8Rng::seed_from_u64(42);
     // Test square (both WeightSide directions) and rectangular (m > n and m < n)
-    // full-rank real matrices so both branches of try_gram_evd_factor_real and
-    // write_gram_evd_sites_real are pinned against faer SVD.
+    // full-rank real matrices so both branches of try_gram_evd_factor and
+    // write_gram_evd_sites are pinned against faer SVD.
     for (m, n, chi, preferred_weight) in [
         (96usize, 96usize, 24usize, WeightSide::Right),
         (96, 96, 24, WeightSide::Left),
@@ -541,8 +544,8 @@ fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
             }
         }
 
-        let mut ws_gram = linalg::RealSvdWorkspace::default();
-        let (chi_g, weight_g) = linalg::try_gram_evd_factor_real(
+        let mut ws_gram = SvdWorkspace::<f64>::default();
+        let (chi_g, weight_g) = try_gram_evd_factor::<f64, 4>(
             &mut ws_gram,
             &a,
             (m, n, chi),
@@ -554,7 +557,7 @@ fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
         assert_eq!(chi_g, chi);
         let mut left_g = Vec::new();
         let mut right_g = Vec::new();
-        linalg::write_gram_evd_sites_real(
+        write_gram_evd_sites(
             &ws_gram,
             &a,
             m,
@@ -564,18 +567,18 @@ fn mpo_gram_evd_matches_faer_svd_on_random_real_matrix() {
             (&mut left_g, &mut right_g),
         );
 
-        let mut ws_svd = linalg::RealSvdWorkspace::default();
-        linalg::svd_real_into(&mut ws_svd, &a, m, n);
+        let mut ws_svd = SvdWorkspace::<f64>::default();
+        svd_with_workspace(&mut ws_svd, &a, m, n);
         let mut left_s = Vec::new();
         let mut right_s = Vec::new();
         match weight_g {
             WeightSide::Right => {
-                fill_isometry_left(&mut left_s, &ws_svd.result.u, m, m / 4, chi);
-                fill_scaled_vt_right(&mut right_s, &ws_svd.result, chi, n / 4);
+                fill_isometry_left(&mut left_s, &ws_svd.result.u, m, m, chi);
+                fill_scaled_vt_right(&mut right_s, &ws_svd.result, chi, n);
             }
             WeightSide::Left => {
-                fill_scaled_u_left(&mut left_s, &ws_svd.result, m / 4, chi);
-                fill_vt_right(&mut right_s, &ws_svd.result, chi, n / 4);
+                fill_scaled_u_left(&mut left_s, &ws_svd.result, m, chi);
+                fill_vt_right(&mut right_s, &ws_svd.result, chi, n);
             }
         }
 

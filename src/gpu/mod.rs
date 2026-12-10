@@ -23,6 +23,52 @@ use crate::error::Result;
 pub(crate) use self::device::GpuDevice;
 pub(crate) use self::memory::GpuBuffer;
 
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+/// Discover and initialize a CUDA toolkit shared library (such as cuBLAS or cuSOLVER)
+/// from the default loader search path or, on Windows, from `%CUDA_PATH%\bin[\x64]`.
+pub(crate) fn load_cuda_library<T>(
+    names: &[&str],
+    init: impl Fn(libloading::Library) -> Option<T>,
+) -> Option<T> {
+    for &name in names {
+        // SAFETY: loading a CUDA toolkit shared library runs only its library
+        // initializers and asks nothing of this process.
+        if let Ok(lib) = unsafe { libloading::Library::new(name) }
+            && let Some(api) = init(lib)
+        {
+            return Some(api);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(cuda_path) = std::env::var_os("CUDA_PATH") {
+        let root = std::path::PathBuf::from(cuda_path);
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        for sub in ["bin\\x64", "bin"] {
+            for &name in names {
+                let candidate = root.join(sub).join(name);
+                if candidate.is_file()
+                    // SAFETY: loading from an explicit `CUDA_PATH` file uses DLL search
+                    // flags so sibling toolkit libraries resolve from the same directory.
+                    && let Ok(win_lib) = unsafe {
+                        libloading::os::windows::Library::load_with_flags(
+                            candidate.as_os_str(),
+                            flags,
+                        )
+                    }
+                    && let Some(api) = init(win_lib.into())
+                {
+                    return Some(api);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Default for `PRISM_GPU_MIN_QUBITS`: below this many qubits,
 /// [`crate::BackendKind::StatevectorGpu`] builds a host `StatevectorBackend` instead.
 ///

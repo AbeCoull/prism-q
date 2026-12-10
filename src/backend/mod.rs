@@ -70,6 +70,7 @@ pub(crate) mod simd;
 pub mod sparse;
 pub mod stabilizer;
 pub mod statevector;
+pub(crate) mod tensor_linalg;
 pub mod tensornetwork;
 pub mod tn_bp;
 mod validate;

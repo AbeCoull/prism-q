@@ -18,22 +18,36 @@ pub(super) enum Action {
     Opaque(usize),
 }
 
-pub(super) fn one_gates(
-    actions: &[Action],
-    indices: &[usize],
-) -> Vec<(usize, [[Complex64; 2]; 2])> {
-    let mut gates: Vec<(usize, [[Complex64; 2]; 2])> = Vec::new();
-    for &i in indices {
-        let Action::One(q, matrix) = actions[i] else {
-            unreachable!()
-        };
+/// Collapse a sequence of single-qubit gate matrices into one per distinct target qubit,
+/// composing repeat targets on the left through `compose(new, prior)`.
+pub(crate) fn collapse_one_gates<M: Copy>(
+    items: impl IntoIterator<Item = (usize, M)>,
+    compose: impl Fn(&M, &M) -> M,
+) -> Vec<(usize, M)> {
+    let mut gates: Vec<(usize, M)> = Vec::new();
+    for (q, matrix) in items {
         if let Some((_, prior)) = gates.iter_mut().find(|(target, _)| *target == q) {
-            *prior = crate::gates::mat_mul_2x2(&matrix, prior);
+            *prior = compose(&matrix, prior);
         } else {
             gates.push((q, matrix));
         }
     }
     gates
+}
+
+pub(super) fn one_gates(
+    actions: &[Action],
+    indices: &[usize],
+) -> Vec<(usize, [[Complex64; 2]; 2])> {
+    collapse_one_gates(
+        indices.iter().map(|&i| {
+            let Action::One(q, matrix) = actions[i] else {
+                unreachable!()
+            };
+            (q, matrix)
+        }),
+        crate::gates::mat_mul_2x2,
+    )
 }
 
 pub(crate) const OPAQUE_KIND: u8 = 4;
@@ -45,21 +59,85 @@ pub(crate) struct Shape {
     pub(crate) kind: u8,
 }
 
+impl Shape {
+    #[inline(always)]
+    pub(crate) const fn one(q: usize) -> Self {
+        let mask = 1u64 << q;
+        Self {
+            touched: mask,
+            moved: mask,
+            kind: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn two(a: usize, b: usize) -> Self {
+        let mask = (1u64 << a) | (1u64 << b);
+        Self {
+            touched: mask,
+            moved: mask,
+            kind: 1,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn diagonal(a: usize, b: usize) -> Self {
+        Self {
+            touched: (1u64 << a) | (1u64 << b),
+            moved: 0,
+            kind: 2,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn pauli(x: usize, z: usize) -> Self {
+        Self {
+            touched: (x | z) as u64,
+            moved: x as u64,
+            kind: 3,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn opaque(index: usize) -> Self {
+        Self {
+            touched: index as u64,
+            moved: 0,
+            kind: OPAQUE_KIND,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn cx(control: usize, target: usize) -> Self {
+        Self {
+            touched: (1u64 << control) | (1u64 << target),
+            moved: 1u64 << target,
+            kind: 5,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn swap(a: usize, b: usize) -> Self {
+        let mask = (1u64 << a) | (1u64 << b);
+        Self {
+            touched: mask,
+            moved: mask,
+            kind: 6,
+        }
+    }
+}
+
 impl Action {
+    #[inline]
     fn shape(&self) -> Shape {
-        let (touched, moved, kind) = match self {
-            Self::One(q, _) => (1 << q, 1 << q, 0),
-            Self::Two(a, b, _) => (1 << a | 1 << b, 1 << a | 1 << b, 1),
-            Self::Cx(a, b) => (1 << a | 1 << b, 1 << b, 5),
-            Self::Swap(a, b) => (1 << a | 1 << b, 1 << a | 1 << b, 6),
-            Self::Diagonal(a, b, _) => (1 << a | 1 << b, 0, 2),
-            Self::Pauli(x, z, _) => ((*x | *z) as u64, *x as u64, 3),
-            Self::Opaque(i) => (*i as u64, 0, 4),
-        };
-        Shape {
-            touched,
-            moved,
-            kind,
+        match *self {
+            Self::One(q, _) => Shape::one(q),
+            Self::Two(a, b, _) => Shape::two(a, b),
+            Self::Cx(a, b) => Shape::cx(a, b),
+            Self::Swap(a, b) => Shape::swap(a, b),
+            Self::Diagonal(a, b, _) => Shape::diagonal(a, b),
+            Self::Pauli(x, z, _) => Shape::pauli(x, z),
+            Self::Opaque(i) => Shape::opaque(i),
         }
     }
 
@@ -224,50 +302,25 @@ impl Schedule {
     pub(super) fn update(&mut self, actions: &[Action], n: usize) {
         let low_bits = multi_2q_low_bits();
         let budget = multi_2q_high_budget_for(n);
-        if self.width == n
-            && self.low_bits == low_bits
-            && self.budget == budget
-            && self.shapes.len() == actions.len()
-            && self
-                .shapes
-                .iter()
-                .zip(actions)
-                .all(|(shape, action)| *shape == action.shape())
-        {
-            return;
-        }
-        let shapes: Vec<Shape> = actions.iter().map(Action::shape).collect();
-        self.update_with(&shapes, n, low_bits, budget);
-    }
-
-    /// True when the cached schedule already matches `shapes` and the tile geometry.
-    pub(crate) fn matches_iter(
-        &self,
-        shapes: impl ExactSizeIterator<Item = Shape>,
-        n: usize,
-        low_bits: usize,
-        budget: usize,
-    ) -> bool {
-        self.width == n
-            && self.low_bits == low_bits
-            && self.budget == budget
-            && self.shapes.len() == shapes.len()
-            && self.shapes.iter().copied().eq(shapes)
+        self.update_from_iter(actions.iter().map(Action::shape), n, low_bits, budget);
     }
 
     /// Recompute greedy tile stages when `shapes` or tile geometry changed since the
-    /// previous call. Pure bitmask scheduler shared by complex and real statevectors.
-    pub(crate) fn update_with(
+    /// previous call, without allocating on a cache hit.
+    pub(crate) fn update_from_iter<I>(
         &mut self,
-        shapes: &[Shape],
+        shapes: I,
         n: usize,
         low_bits: usize,
         budget: usize,
-    ) {
+    ) where
+        I: ExactSizeIterator<Item = Shape> + Clone,
+    {
         if self.width == n
             && self.low_bits == low_bits
             && self.budget == budget
-            && self.shapes == shapes
+            && self.shapes.len() == shapes.len()
+            && self.shapes.iter().copied().eq(shapes.clone())
         {
             return;
         }
@@ -275,7 +328,7 @@ impl Schedule {
         self.low_bits = low_bits;
         self.budget = budget;
         self.shapes.clear();
-        self.shapes.extend_from_slice(shapes);
+        self.shapes.extend(shapes);
         self.stages.clear();
         let mut start = 0;
         for i in 0..=self.shapes.len() {

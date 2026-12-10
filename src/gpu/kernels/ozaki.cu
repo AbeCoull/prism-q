@@ -3,21 +3,25 @@
 // with per-column dynamic-range fallback to native FP64.
 
 #define OZAKI_NUM_MOD 15
+#define OZAKI_MAX_MOD 16
 
-__device__ __constant__ unsigned int OZAKI_MOD[OZAKI_NUM_MOD] = {
+// Shared 16-modulus tables: the 15-modulus 5q statevector kernels index 0..OZAKI_NUM_MOD,
+// and the 16-modulus spectral kernels in spectral.cu index 0..OZAKI_MAX_MOD.
+__device__ __constant__ unsigned int OZAKI_MOD[OZAKI_MAX_MOD] = {
     256U, 255U, 253U, 251U, 247U, 241U, 239U, 233U,
-    229U, 227U, 223U, 211U, 199U, 197U, 193U
+    229U, 227U, 223U, 211U, 199U, 197U, 193U, 191U
 };
 
-__device__ __constant__ float OZAKI_MOD_F[OZAKI_NUM_MOD] = {
+__device__ __constant__ float OZAKI_MOD_F[OZAKI_MAX_MOD] = {
     256.0f, 255.0f, 253.0f, 251.0f, 247.0f, 241.0f, 239.0f, 233.0f,
-    229.0f, 227.0f, 223.0f, 211.0f, 199.0f, 197.0f, 193.0f
+    229.0f, 227.0f, 223.0f, 211.0f, 199.0f, 197.0f, 193.0f, 191.0f
 };
 
-__device__ __constant__ float OZAKI_INV_M_F[OZAKI_NUM_MOD] = {
-    1.0f / 256.0f, 1.0f / 255.0f, 1.0f / 253.0f, 1.0f / 251.0f, 1.0f / 247.0f,
-    1.0f / 241.0f, 1.0f / 239.0f, 1.0f / 233.0f, 1.0f / 229.0f, 1.0f / 227.0f,
-    1.0f / 223.0f, 1.0f / 211.0f, 1.0f / 199.0f, 1.0f / 197.0f, 1.0f / 193.0f
+__device__ __constant__ float OZAKI_INV_M_F[OZAKI_MAX_MOD] = {
+    1.0f / 256.0f, 1.0f / 255.0f, 1.0f / 253.0f, 1.0f / 251.0f,
+    1.0f / 247.0f, 1.0f / 241.0f, 1.0f / 239.0f, 1.0f / 233.0f,
+    1.0f / 229.0f, 1.0f / 227.0f, 1.0f / 223.0f, 1.0f / 211.0f,
+    1.0f / 199.0f, 1.0f / 197.0f, 1.0f / 193.0f, 1.0f / 191.0f
 };
 
 __device__ __constant__ float OZAKI_INV_MS_F[OZAKI_NUM_MOD] = {
@@ -25,43 +29,47 @@ __device__ __constant__ float OZAKI_INV_MS_F[OZAKI_NUM_MOD] = {
     98.0f, 112.0f, 19.0f, 195.0f, 14.0f, 136.0f, 82.0f
 };
 
-__device__ __constant__ float OZAKI_B14_F[OZAKI_NUM_MOD] = {
+__device__ __constant__ float OZAKI_B14_F[OZAKI_MAX_MOD] = {
     0.0f, 64.0f, -61.0f, 69.0f, 82.0f, -4.0f, -107.0f, 74.0f,
-    -104.0f, 40.0f, 105.0f, -74.0f, 66.0f, 33.0f, -21.0f
+    -104.0f, 40.0f, 105.0f, -74.0f, 66.0f, 33.0f, -21.0f, -42.0f
 };
 
-__device__ __constant__ float OZAKI_B28_F[OZAKI_NUM_MOD] = {
+__device__ __constant__ float OZAKI_B28_F[OZAKI_MAX_MOD] = {
     0.0f, 16.0f, -74.0f, -8.0f, 55.0f, 16.0f, -23.0f, -116.0f,
-    53.0f, 11.0f, 98.0f, -10.0f, -22.0f, -93.0f, 55.0f
+    53.0f, 11.0f, 98.0f, -10.0f, -22.0f, -93.0f, 55.0f, 45.0f
 };
 
-__device__ __constant__ float OZAKI_B42_F[OZAKI_NUM_MOD] = {
+__device__ __constant__ float OZAKI_B42_F[OZAKI_MAX_MOD] = {
     0.0f, 4.0f, -40.0f, -50.0f, 64.0f, -64.0f, 71.0f, 37.0f,
-    -16.0f, -14.0f, 32.0f, -104.0f, -59.0f, 83.0f, 3.0f
+    -16.0f, -14.0f, 32.0f, -104.0f, -59.0f, 83.0f, 3.0f, 20.0f
 };
 
-__device__ __constant__ unsigned int OZAKI_W0[OZAKI_NUM_MOD] = {
-    0x00000000U, 0x01010101U, 0x8eac040cU, 0xd0105198U, 0xf3901095U,
-    0x010fef01U, 0x09a3e202U, 0x328a7012U, 0xef3b3fb8U, 0xa2657f70U,
-    0x89c2024cU, 0xad7f64b4U, 0x20292a74U, 0x3facd51eU, 0x01539095U
+__device__ __constant__ unsigned int OZAKI_W0[OZAKI_MAX_MOD] = {
+    0x00000000U, 0x01010101U, 0x8eac040cU, 0xd0105198U,
+    0xf3901095U, 0x010fef01U, 0x09a3e202U, 0x328a7012U,
+    0xef3b3fb8U, 0xa2657f70U, 0x89c2024cU, 0xad7f64b4U,
+    0x20292a74U, 0x3facd51eU, 0x01539095U, 0x02ae3da8U
 };
 
-__device__ __constant__ unsigned int OZAKI_W1[OZAKI_NUM_MOD] = {
-    0x00000000U, 0x01010101U, 0xeecc652fU, 0x465fdf5cU, 0x39010953U,
-    0xef010fefU, 0xa0ab6179U, 0x46514e02U, 0x313011e2U, 0x75494dd0U,
-    0x38404978U, 0x53b7342bU, 0xa21727e1U, 0x4f44df83U, 0x6f6b70bfU
+__device__ __constant__ unsigned int OZAKI_W1[OZAKI_MAX_MOD] = {
+    0x00000000U, 0x01010101U, 0xeecc652fU, 0x465fdf5cU,
+    0x39010953U, 0xef010fefU, 0xa0ab6179U, 0x46514e02U,
+    0x313011e2U, 0x75494dd0U, 0x38404978U, 0x53b7342bU,
+    0xa21727e1U, 0x4f44df83U, 0x6f6b70bfU, 0x22d92182U
 };
 
-__device__ __constant__ unsigned int OZAKI_W2[OZAKI_NUM_MOD] = {
-    0x00000000U, 0x01010101U, 0x51f5e1a4U, 0x7d734041U, 0x9010953fU,
-    0x0fef010fU, 0x75d30336U, 0x08ca29c0U, 0xb3fb8744U, 0xc67c0d88U,
-    0x08092f11U, 0x3de07479U, 0x3b2d066eU, 0x725af6e7U, 0x8f40feacU
+__device__ __constant__ unsigned int OZAKI_W2[OZAKI_MAX_MOD] = {
+    0x00000000U, 0x01010101U, 0x51f5e1a4U, 0x7d734041U,
+    0x9010953fU, 0x0fef010fU, 0x75d30336U, 0x08ca29c0U,
+    0xb3fb8744U, 0xc67c0d88U, 0x08092f11U, 0x3de07479U,
+    0x3b2d066eU, 0x725af6e7U, 0x8f40feacU, 0xc506b39aU
 };
 
-__device__ __constant__ unsigned int OZAKI_W3[OZAKI_NUM_MOD] = {
-    0x01000000U, 0x01010101U, 0x0103091bU, 0x0105197fU, 0x010953f3U,
-    0x010fef01U, 0x0112358eU, 0x01194538U, 0x011e2ef3U, 0x0120b470U,
-    0x0125e227U, 0x013698dfU, 0x0149539eU, 0x014cab88U, 0x01539094U
+__device__ __constant__ unsigned int OZAKI_W3[OZAKI_MAX_MOD] = {
+    0x01000000U, 0x01010101U, 0x0103091bU, 0x0105197fU,
+    0x010953f3U, 0x010fef01U, 0x0112358eU, 0x01194538U,
+    0x011e2ef3U, 0x0120b470U, 0x0125e227U, 0x013698dfU,
+    0x0149539eU, 0x014cab88U, 0x01539094U, 0x01571ed3U
 };
 
 #define OZAKI_M_MANT 0x1.87d48a7f37eafp-1
@@ -74,22 +82,14 @@ struct OzakiLimbs4 {
     float l3;
 };
 
-__device__ __forceinline__ unsigned long long ozaki_insert_zero_bit(
-    unsigned long long v, int pos)
-{
-    unsigned long long lo = v & ((1ULL << pos) - 1ULL);
-    unsigned long long hi = v >> pos;
-    return lo | (hi << (pos + 1));
-}
-
 __device__ __forceinline__ unsigned long long ozaki_5q_base(
     unsigned long long m, int q0, int q1, int q2, int q3, int q4)
 {
-    unsigned long long v = ozaki_insert_zero_bit(m, q0);
-    v = ozaki_insert_zero_bit(v, q1);
-    v = ozaki_insert_zero_bit(v, q2);
-    v = ozaki_insert_zero_bit(v, q3);
-    v = ozaki_insert_zero_bit(v, q4);
+    unsigned long long v = insert_zero_bit_u64(m, q0);
+    v = insert_zero_bit_u64(v, q1);
+    v = insert_zero_bit_u64(v, q2);
+    v = insert_zero_bit_u64(v, q3);
+    v = insert_zero_bit_u64(v, q4);
     return v;
 }
 
@@ -215,8 +215,9 @@ __device__ __forceinline__ void ozaki_crt_accum128(
     sum_hi += (((unsigned long long)u * w3) << 32) + p2;
 }
 
-__device__ __forceinline__ double ozaki_crt128_to_double(
-    unsigned long long hi, unsigned long long lo, int total_scale_exp)
+__device__ __forceinline__ double ozaki_crt128_to_double_scaled(
+    unsigned long long hi, unsigned long long lo, int total_scale_exp,
+    double m_mant, int m_exp)
 {
     bool neg = (hi >> 63) != 0ULL;
     if (neg) {
@@ -236,9 +237,15 @@ __device__ __forceinline__ double ozaki_crt128_to_double(
         top = lo << lz;
         shift = -lz;
     }
-    double val = __ull2double_rn(top) * OZAKI_M_MANT;
-    int exp_adj = OZAKI_M_EXP + shift - 128 + total_scale_exp;
+    double val = __ull2double_rn(top) * m_mant;
+    int exp_adj = m_exp + shift - 128 + total_scale_exp;
     return ldexp(neg ? -val : val, exp_adj);
+}
+
+__device__ __forceinline__ double ozaki_crt128_to_double(
+    unsigned long long hi, unsigned long long lo, int total_scale_exp)
+{
+    return ozaki_crt128_to_double_scaled(hi, lo, total_scale_exp, OZAKI_M_MANT, OZAKI_M_EXP);
 }
 
 extern "C" __global__ void ozaki_pack_5q_3m(

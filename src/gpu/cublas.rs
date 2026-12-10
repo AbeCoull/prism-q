@@ -5,8 +5,6 @@
 //! library is absent.
 
 use std::ffi::{c_int, c_longlong, c_void};
-#[cfg(windows)]
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use cudarc::driver::{CudaContext, CudaStream};
@@ -15,7 +13,7 @@ use num_complex::Complex64;
 use crate::error::Result;
 
 use super::device::GpuDevice;
-use super::driver_err;
+use super::{driver_err, load_cuda_library};
 
 type HandleRaw = *mut c_void;
 type Status = c_int;
@@ -45,11 +43,6 @@ const LIBRARY_NAMES: &[&str] = &[
     "libcublas.so.11",
     "libcublas.so",
 ];
-
-#[cfg(windows)]
-const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
-#[cfg(windows)]
-const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
 
 struct Api {
     _library: libloading::Library,
@@ -124,44 +117,8 @@ impl Api {
         })
     }
 
-    fn load_path(path: &std::ffi::OsStr) -> Option<Self> {
-        // SAFETY: loading cuBLAS runs only its library initializers and asks nothing of
-        // this process.
-        let library = unsafe { libloading::Library::new(path) }.ok()?;
-        Self::from_library(library)
-    }
-
-    #[cfg(windows)]
-    fn load_path_with_dir(path: &std::ffi::OsStr) -> Option<Self> {
-        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
-        // SAFETY: loading cuBLAS from an explicit `CUDA_PATH` file uses DLL search flags
-        // so sibling `cublasLt` resolves from the same directory.
-        let win_lib =
-            unsafe { libloading::os::windows::Library::load_with_flags(path, flags) }.ok()?;
-        Self::from_library(win_lib.into())
-    }
-
     fn discover() -> Option<Self> {
-        for &name in LIBRARY_NAMES {
-            if let Some(api) = Self::load_path(std::ffi::OsStr::new(name)) {
-                return Some(api);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(cuda_path) = std::env::var_os("CUDA_PATH") {
-            let root = PathBuf::from(cuda_path);
-            for sub in ["bin\\x64", "bin"] {
-                for &name in LIBRARY_NAMES {
-                    let candidate = root.join(sub).join(name);
-                    if candidate.is_file()
-                        && let Some(api) = Self::load_path_with_dir(candidate.as_os_str())
-                    {
-                        return Some(api);
-                    }
-                }
-            }
-        }
-        None
+        load_cuda_library(LIBRARY_NAMES, Self::from_library)
     }
 }
 

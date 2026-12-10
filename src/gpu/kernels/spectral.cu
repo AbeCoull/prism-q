@@ -1,71 +1,13 @@
 // Batched GPU kernels for low-rank spectral density-matrix evolution, hybrid Ozaki-II
 // INT8 Tensor Core Gram and recombination, readout, and reverse-mode noisy adjoint.
+// Compiled after dense.cu (`insert_zero_bit_u64`) and ozaki.cu (the shared 16-modulus
+// `OZAKI_*` tables and `ozaki_crt128_to_double_scaled`).
 
-#define SPECTRAL_G16_MOD_COUNT 16
-
-__device__ __constant__ unsigned int SPECTRAL_G16_MOD[SPECTRAL_G16_MOD_COUNT] = {
-    256U, 255U, 253U, 251U, 247U, 241U, 239U, 233U,
-    229U, 227U, 223U, 211U, 199U, 197U, 193U, 191U
-};
-
-__device__ __constant__ float SPECTRAL_G16_MOD_F[SPECTRAL_G16_MOD_COUNT] = {
-    256.0f, 255.0f, 253.0f, 251.0f, 247.0f, 241.0f, 239.0f, 233.0f,
-    229.0f, 227.0f, 223.0f, 211.0f, 199.0f, 197.0f, 193.0f, 191.0f
-};
-
-__device__ __constant__ float SPECTRAL_G16_INV_M_F[SPECTRAL_G16_MOD_COUNT] = {
-    1.0f / 256.0f, 1.0f / 255.0f, 1.0f / 253.0f, 1.0f / 251.0f,
-    1.0f / 247.0f, 1.0f / 241.0f, 1.0f / 239.0f, 1.0f / 233.0f,
-    1.0f / 229.0f, 1.0f / 227.0f, 1.0f / 223.0f, 1.0f / 211.0f,
-    1.0f / 199.0f, 1.0f / 197.0f, 1.0f / 193.0f, 1.0f / 191.0f
-};
+#define SPECTRAL_G16_MOD_COUNT OZAKI_MAX_MOD
 
 __device__ __constant__ unsigned int SPECTRAL_G16_INV_MS[SPECTRAL_G16_MOD_COUNT] = {
     71U, 133U, 203U, 181U, 187U, 147U, 164U, 88U,
     130U, 123U, 90U, 43U, 48U, 43U, 152U, 54U
-};
-
-__device__ __constant__ float SPECTRAL_G16_B14_F[SPECTRAL_G16_MOD_COUNT] = {
-    0.0f, 64.0f, -61.0f, 69.0f, 82.0f, -4.0f, -107.0f, 74.0f,
-    -104.0f, 40.0f, 105.0f, -74.0f, 66.0f, 33.0f, -21.0f, -42.0f
-};
-
-__device__ __constant__ float SPECTRAL_G16_B28_F[SPECTRAL_G16_MOD_COUNT] = {
-    0.0f, 16.0f, -74.0f, -8.0f, 55.0f, 16.0f, -23.0f, -116.0f,
-    53.0f, 11.0f, 98.0f, -10.0f, -22.0f, -93.0f, 55.0f, 45.0f
-};
-
-__device__ __constant__ float SPECTRAL_G16_B42_F[SPECTRAL_G16_MOD_COUNT] = {
-    0.0f, 4.0f, -40.0f, -50.0f, 64.0f, -64.0f, 71.0f, 37.0f,
-    -16.0f, -14.0f, 32.0f, -104.0f, -59.0f, 83.0f, 3.0f, 20.0f
-};
-
-__device__ __constant__ unsigned int SPECTRAL_G16_W0[SPECTRAL_G16_MOD_COUNT] = {
-    0x00000000U, 0x01010101U, 0x8eac040cU, 0xd0105198U,
-    0xf3901095U, 0x010fef01U, 0x09a3e202U, 0x328a7012U,
-    0xef3b3fb8U, 0xa2657f70U, 0x89c2024cU, 0xad7f64b4U,
-    0x20292a74U, 0x3facd51eU, 0x01539095U, 0x02ae3da8U
-};
-
-__device__ __constant__ unsigned int SPECTRAL_G16_W1[SPECTRAL_G16_MOD_COUNT] = {
-    0x00000000U, 0x01010101U, 0xeecc652fU, 0x465fdf5cU,
-    0x39010953U, 0xef010fefU, 0xa0ab6179U, 0x46514e02U,
-    0x313011e2U, 0x75494dd0U, 0x38404978U, 0x53b7342bU,
-    0xa21727e1U, 0x4f44df83U, 0x6f6b70bfU, 0x22d92182U
-};
-
-__device__ __constant__ unsigned int SPECTRAL_G16_W2[SPECTRAL_G16_MOD_COUNT] = {
-    0x00000000U, 0x01010101U, 0x51f5e1a4U, 0x7d734041U,
-    0x9010953fU, 0x0fef010fU, 0x75d30336U, 0x08ca29c0U,
-    0xb3fb8744U, 0xc67c0d88U, 0x08092f11U, 0x3de07479U,
-    0x3b2d066eU, 0x725af6e7U, 0x8f40feacU, 0xc506b39aU
-};
-
-__device__ __constant__ unsigned int SPECTRAL_G16_W3[SPECTRAL_G16_MOD_COUNT] = {
-    0x01000000U, 0x01010101U, 0x0103091bU, 0x0105197fU,
-    0x010953f3U, 0x010fef01U, 0x0112358eU, 0x01194538U,
-    0x011e2ef3U, 0x0120b470U, 0x0125e227U, 0x013698dfU,
-    0x0149539eU, 0x014cab88U, 0x01539094U, 0x01571ed3U
 };
 
 #define SPECTRAL_G16_M_MANT 0x1.24579354eab85p-1
@@ -81,14 +23,6 @@ struct SpectralUnitaryMeta {
     int k;
     int pad;
 };
-
-__device__ __forceinline__ unsigned long long spectral_insert_zero_bit(
-    unsigned long long v, int pos)
-{
-    unsigned long long lo = v & ((1ULL << pos) - 1ULL);
-    unsigned long long hi = v >> pos;
-    return lo | (hi << (pos + 1));
-}
 
 __device__ __forceinline__ bool spectral_is_subnormal(double x) {
     unsigned long long bits = (unsigned long long)__double_as_longlong(x);
@@ -113,18 +47,11 @@ __device__ __constant__ unsigned long long SPECTRAL_G16_BARRETT64[SPECTRAL_G16_M
     0x0149539e3b2d066eULL, 0x014cab88725af6e7ULL, 0x015390948f40feacULL, 0x01571ed3c506b39aULL
 };
 
-__device__ __constant__ unsigned int SPECTRAL_G16_BARRETT32[SPECTRAL_G16_MOD_COUNT] = {
-    0x01000000U, 0x01010101U, 0x0103091bU, 0x0105197fU,
-    0x010953f3U, 0x010fef01U, 0x0112358eU, 0x01194538U,
-    0x011e2ef3U, 0x0120b470U, 0x0125e227U, 0x013698dfU,
-    0x0149539eU, 0x014cab88U, 0x01539094U, 0x01571ed3U
-};
-
 __device__ __forceinline__ void spectral_g16_crt_accum128(
     unsigned long long &sum_hi, unsigned long long &sum_lo,
     long long c_val, int s)
 {
-    unsigned int mi = SPECTRAL_G16_MOD[s];
+    unsigned int mi = OZAKI_MOD[s];
     bool neg = c_val < 0LL;
     unsigned long long ac = neg ? (unsigned long long)(-c_val) : (unsigned long long)c_val;
     unsigned long long q = __umul64hi(ac, SPECTRAL_G16_BARRETT64[s]);
@@ -132,40 +59,21 @@ __device__ __forceinline__ void spectral_g16_crt_accum128(
     if (r >= mi) r -= mi;
     if (neg && r != 0U) r = mi - r;
     unsigned int prod = r * SPECTRAL_G16_INV_MS[s];
-    unsigned int q2 = __umulhi(prod, SPECTRAL_G16_BARRETT32[s]);
+    unsigned int q2 = __umulhi(prod, OZAKI_W3[s]);
     unsigned int u = prod - q2 * mi;
     if (u >= mi) u -= mi;
-    unsigned long long p0 = (unsigned long long)u * SPECTRAL_G16_W0[s] + (sum_lo & 0xFFFFFFFFULL);
-    unsigned long long p1 = (unsigned long long)u * SPECTRAL_G16_W1[s] + (sum_lo >> 32) + (p0 >> 32);
+    unsigned long long p0 = (unsigned long long)u * OZAKI_W0[s] + (sum_lo & 0xFFFFFFFFULL);
+    unsigned long long p1 = (unsigned long long)u * OZAKI_W1[s] + (sum_lo >> 32) + (p0 >> 32);
     sum_lo = (p1 << 32) | (p0 & 0xFFFFFFFFULL);
-    unsigned long long p2 = (unsigned long long)u * SPECTRAL_G16_W2[s] + (p1 >> 32);
-    sum_hi += (((unsigned long long)u * SPECTRAL_G16_W3[s]) << 32) + p2;
+    unsigned long long p2 = (unsigned long long)u * OZAKI_W2[s] + (p1 >> 32);
+    sum_hi += (((unsigned long long)u * OZAKI_W3[s]) << 32) + p2;
 }
 
 __device__ __forceinline__ double spectral_g16_crt128_to_double(
     unsigned long long hi, unsigned long long lo, int total_scale_exp)
 {
-    bool neg = (hi >> 63) != 0ULL;
-    if (neg) {
-        lo = ~lo + 1ULL;
-        hi = ~hi + (lo == 0ULL ? 1ULL : 0ULL);
-    }
-    if (hi == 0ULL && lo == 0ULL) return 0.0;
-
-    unsigned long long top;
-    int shift;
-    if (hi != 0ULL) {
-        int lz = __clzll((long long)hi);
-        top = (lz == 0) ? hi : ((hi << lz) | (lo >> (64 - lz)));
-        shift = 64 - lz;
-    } else {
-        int lz = __clzll((long long)lo);
-        top = lo << lz;
-        shift = -lz;
-    }
-    double val = __ull2double_rn(top) * SPECTRAL_G16_M_MANT;
-    int exp_adj = SPECTRAL_G16_M_EXP + shift - 128 + total_scale_exp;
-    return ldexp(neg ? -val : val, exp_adj);
+    return ozaki_crt128_to_double_scaled(
+        hi, lo, total_scale_exp, SPECTRAL_G16_M_MANT, SPECTRAL_G16_M_EXP);
 }
 
 // ---------- Initialization and batched unitary gate kernels ----------
@@ -191,7 +99,7 @@ extern "C" __global__ void spectral_apply_1q(
     if (m >= half) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
-    unsigned long long i0 = spectral_insert_zero_bit(m, q);
+    unsigned long long i0 = insert_zero_bit_u64(m, q);
     unsigned long long i1 = i0 | (1ULL << q);
     double2 a0 = s[i0];
     double2 a1 = s[i1];
@@ -216,7 +124,7 @@ extern "C" __global__ void spectral_apply_diag_1q(
     if (m >= half) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
-    unsigned long long i0 = spectral_insert_zero_bit(m, q);
+    unsigned long long i0 = insert_zero_bit_u64(m, q);
     unsigned long long i1 = i0 | (1ULL << q);
     double2 a0 = s[i0];
     double2 a1 = s[i1];
@@ -236,7 +144,7 @@ extern "C" __global__ void spectral_apply_ry(
     if (m >= half) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
-    unsigned long long i0 = spectral_insert_zero_bit(m, q);
+    unsigned long long i0 = insert_zero_bit_u64(m, q);
     unsigned long long i1 = i0 | (1ULL << q);
     double2 a0 = s[i0];
     double2 a1 = s[i1];
@@ -257,7 +165,7 @@ extern "C" __global__ void spectral_apply_cx(
     double2 *s = kets + k * dim;
     int lo = ctrl < tgt ? ctrl : tgt;
     int hi = ctrl < tgt ? tgt : ctrl;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long i0 = base | (1ULL << ctrl);
     unsigned long long i1 = i0 | (1ULL << tgt);
     double2 tmp = s[i0];
@@ -276,7 +184,7 @@ extern "C" __global__ void spectral_apply_cz(
     if (m >= quarter) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long idx = base | (1ULL << lo) | (1ULL << hi);
     double2 a = s[idx];
     s[idx] = make_double2(-a.x, -a.y);
@@ -293,7 +201,7 @@ extern "C" __global__ void spectral_apply_swap(
     if (m >= quarter) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long i01 = base | (1ULL << lo);
     unsigned long long i10 = base | (1ULL << hi);
     double2 tmp = s[i01];
@@ -332,7 +240,7 @@ extern "C" __global__ void spectral_apply_2q(
     double2 *s = kets + k * dim;
     int lo = q0 < q1 ? q0 : q1;
     int hi = q0 < q1 ? q1 : q0;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long bit0 = 1ULL << q0;
     unsigned long long bit1 = 1ULL << q1;
     unsigned long long idx[4] = { base, base | bit1, base | bit0, base | bit0 | bit1 };
@@ -376,7 +284,7 @@ extern "C" __global__ void spectral_apply_mcu(
 {
     unsigned long long m = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (m >= half) return;
-    unsigned long long i0 = spectral_insert_zero_bit(m, tgt);
+    unsigned long long i0 = insert_zero_bit_u64(m, tgt);
     if ((i0 & ctrl_mask) != ctrl_mask) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *s = kets + k * dim;
@@ -413,7 +321,7 @@ extern "C" __global__ void spectral_apply_pauli_rot(
         s[m] = make_double2(fma(c, a.x, -si * a.y), fma(c, a.y, si * a.x));
         return;
     }
-    unsigned long long i = spectral_insert_zero_bit(m, pivot);
+    unsigned long long i = insert_zero_bit_u64(m, pivot);
     unsigned long long j = i ^ xmask;
     double2 ai = s[i];
     double2 aj = s[j];
@@ -440,7 +348,7 @@ extern "C" __global__ void spectral_apply_unitary_nq(
     double2 *s = kets + k_idx * dim;
     unsigned long long base = m;
     for (int i = 0; i < meta.k; ++i) {
-        base = spectral_insert_zero_bit(base, meta.sorted[i]);
+        base = insert_zero_bit_u64(base, meta.sorted[i]);
     }
     int size = 1 << meta.k;
     double2 local[16];
@@ -475,7 +383,7 @@ extern "C" __global__ void spectral_pack_1q(
     if (m >= half) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     const double2 *src = kets + k * dim;
-    unsigned long long i0 = spectral_insert_zero_bit(m, q);
+    unsigned long long i0 = insert_zero_bit_u64(m, q);
     unsigned long long i1 = i0 | (1ULL << q);
     s_buf[k * half + m] = src[i0];
     s_buf[(k + (unsigned long long)r) * half + m] = src[i1];
@@ -493,7 +401,7 @@ extern "C" __global__ void spectral_unpack_1q(
     if (m >= half) return;
     unsigned long long k = (unsigned long long)(blockIdx.y + y_off);
     double2 *dst = kets + k * dim;
-    unsigned long long i0 = spectral_insert_zero_bit(m, q);
+    unsigned long long i0 = insert_zero_bit_u64(m, q);
     unsigned long long i1 = i0 | (1ULL << q);
     dst[i0] = out_buf[k * half + m];
     dst[i1] = out_buf[(k + (unsigned long long)r) * half + m];
@@ -513,7 +421,7 @@ extern "C" __global__ void spectral_pack_2q(
     const double2 *src = kets + k * dim;
     int lo = q0 < q1 ? q0 : q1;
     int hi = q0 < q1 ? q1 : q0;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long b0 = 1ULL << q0;
     unsigned long long b1 = 1ULL << q1;
     unsigned long long ur = (unsigned long long)r;
@@ -537,7 +445,7 @@ extern "C" __global__ void spectral_unpack_2q(
     double2 *dst = kets + k * dim;
     int lo = q0 < q1 ? q0 : q1;
     int hi = q0 < q1 ? q1 : q0;
-    unsigned long long base = spectral_insert_zero_bit(spectral_insert_zero_bit(m, lo), hi);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, lo), hi);
     unsigned long long b0 = 1ULL << q0;
     unsigned long long b1 = 1ULL << q1;
     unsigned long long ur = (unsigned long long)r;
@@ -634,12 +542,12 @@ extern "C" __global__ void spectral_g16_pack_ri(
 
     #pragma unroll
     for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
-        int mi = (int)SPECTRAL_G16_MOD[s];
-        float mf = SPECTRAL_G16_MOD_F[s];
-        float inv_mf = SPECTRAL_G16_INV_M_F[s];
-        float b14 = SPECTRAL_G16_B14_F[s];
-        float b28 = SPECTRAL_G16_B28_F[s];
-        float b42 = SPECTRAL_G16_B42_F[s];
+        int mi = (int)OZAKI_MOD[s];
+        float mf = OZAKI_MOD_F[s];
+        float inv_mf = OZAKI_INV_M_F[s];
+        float b14 = OZAKI_B14_F[s];
+        float b28 = OZAKI_B28_F[s];
+        float b42 = OZAKI_B42_F[s];
         int rr = ozaki_centered_mod_i32(lr, mf, inv_mf, b14, b28, b42, mi);
         int ri = ozaki_centered_mod_i32(li, mf, inv_mf, b14, b28, b42, mi);
         S_int8[(unsigned long long)s * slice_stride + elem_off] = (signed char)rr;
@@ -1077,13 +985,13 @@ extern "C" __global__ void spectral_oz16_pack_c_3m(
         OzakiLimbs4 li = ozaki_split_limbs4(ozaki_double_to_block_i64(u.y, e_col));
         #pragma unroll
         for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
-            int mi = (int)SPECTRAL_G16_MOD[s];
+            int mi = (int)OZAKI_MOD[s];
             int half_m = mi >> 1;
-            float mf = SPECTRAL_G16_MOD_F[s];
-            float inv_mf = SPECTRAL_G16_INV_M_F[s];
-            float b14 = SPECTRAL_G16_B14_F[s];
-            float b28 = SPECTRAL_G16_B28_F[s];
-            float b42 = SPECTRAL_G16_B42_F[s];
+            float mf = OZAKI_MOD_F[s];
+            float inv_mf = OZAKI_INV_M_F[s];
+            float b14 = OZAKI_B14_F[s];
+            float b28 = OZAKI_B28_F[s];
+            float b42 = OZAKI_B42_F[s];
             int rr = ozaki_centered_mod_i32(lr, mf, inv_mf, b14, b28, b42, mi);
             int ri = ozaki_centered_mod_i32(li, mf, inv_mf, b14, b28, b42, mi);
             int rs = rr + ri;
@@ -1174,13 +1082,13 @@ extern "C" __global__ void spectral_oz16_pack_s_chunk_3m(
             }
         }
         for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
-            int mi = (int)SPECTRAL_G16_MOD[s];
+            int mi = (int)OZAKI_MOD[s];
             int half_m = mi >> 1;
-            float mf = SPECTRAL_G16_MOD_F[s];
-            float inv_mf = SPECTRAL_G16_INV_M_F[s];
-            float b14 = SPECTRAL_G16_B14_F[s];
-            float b28 = SPECTRAL_G16_B28_F[s];
-            float b42 = SPECTRAL_G16_B42_F[s];
+            float mf = OZAKI_MOD_F[s];
+            float inv_mf = OZAKI_INV_M_F[s];
+            float b14 = OZAKI_B14_F[s];
+            float b28 = OZAKI_B28_F[s];
+            float b42 = OZAKI_B42_F[s];
 
             if (valid_row) {
                 #pragma unroll

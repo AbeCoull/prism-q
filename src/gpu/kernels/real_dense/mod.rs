@@ -20,7 +20,7 @@ pub(crate) use tiles::{RMIX_TILE_GEOMETRY, launch_apply_mixed_tile};
 
 use tiles::{RMIX_BLOCK_LOG, RMIX_MAX_COEFS, RMIX_MAX_OPS, RMIX_TILE_Q};
 
-const BLOCK_SIZE: u32 = 256;
+use super::common::{BLOCK_SIZE, QubitListArg, UnitaryMetaArg};
 
 /// Real 4x4 matrix by value, row-major; mirrors `struct RealFusedMat`.
 #[repr(C)]
@@ -33,29 +33,6 @@ struct RealFusedMatArg {
 unsafe impl cudarc::driver::DeviceRepr for RealFusedMatArg {}
 
 use super::dense::MAX_PARAM_QUBITS;
-
-/// Sorted MCU qubit list; mirrors `struct QubitList` in `dense.cu`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct QubitListArg {
-    q: [i32; MAX_PARAM_QUBITS],
-}
-
-// SAFETY: plain `repr(C)` i32 array matching `struct QubitList`.
-unsafe impl cudarc::driver::DeviceRepr for QubitListArg {}
-
-/// Dense k-qubit unitary index metadata; mirrors `struct UnitaryMeta` in `dense.cu`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UnitaryMetaArg {
-    offsets: [u64; 16],
-    sorted: [i32; 4],
-    k: i32,
-    _pad: i32,
-}
-
-// SAFETY: plain `repr(C)` u64/i32 fields matching `struct UnitaryMeta`.
-unsafe impl cudarc::driver::DeviceRepr for UnitaryMetaArg {}
 
 pub(crate) fn kernel_source() -> String {
     include_str!("../real_dense.cu")

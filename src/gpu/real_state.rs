@@ -115,8 +115,10 @@ impl GpuRealState {
         self.measure_log.as_ref()
     }
 
-    pub(crate) fn buffer_and_log_mut(&mut self) -> (&mut GpuBuffer<f64>, Option<&GpuBuffer<f64>>) {
-        (&mut self.buffer, self.measure_log.as_ref())
+    pub(crate) fn buffer_and_log_mut(
+        &mut self,
+    ) -> (&mut GpuBuffer<f64>, Option<&mut GpuBuffer<f64>>) {
+        (&mut self.buffer, self.measure_log.as_mut())
     }
 
     pub(crate) fn norm_in_log(&self) -> bool {

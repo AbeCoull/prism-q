@@ -47,8 +47,16 @@ use rand_chacha::ChaCha8Rng;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::backend::gemm::{gemm_nn_f64, gemm_nt_f64};
-use crate::backend::mps::{WeightSide, scratch_slice, truncated_svd_rank};
+use crate::backend::gemm::gemm_nn_f64;
+use crate::backend::tensor_linalg::{
+    self, CanonicalScratch, ChainSite, SvdWorkspace, ThinQr, WeightSide, fill_isometry_left,
+    fill_scaled_u_left, fill_scaled_vt_right, fill_vt_right, scratch_slice, svd_with_workspace,
+    truncated_svd_rank,
+};
+#[cfg(feature = "parallel")]
+use crate::backend::tensor_linalg::{
+    try_full_rank_no_svd, try_gram_evd_factor, write_gram_evd_sites,
+};
 use crate::backend::{
     Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, reduced_density,
     reserve_dense_output, schmidt,
@@ -62,21 +70,17 @@ use crate::metadata::{BondReport, Exactness, ResolvedBackend};
 use crate::pauli::{PauliAxis, PauliTerm};
 
 mod daoe;
-mod linalg;
 mod ptm;
 
 pub use daoe::{DaoeAutocorrelatorReport, DaoeOptions};
 
-use linalg::{RealSvdWorkspace, RealThinQr, svd_real_into};
-#[cfg(feature = "parallel")]
-use linalg::{
-    absorb_lower_left_f64, absorb_upper_right_f64, try_full_rank_no_svd_real,
-    try_gram_evd_factor_real, write_gram_evd_sites_real,
-};
 use ptm::{
     ChannelPtm, PAULI_1Q, RESET_PTM_1Q, channel_ptm, permute_ptm_2q_qubits, ptm_1q_from_unitary,
     ptm_2q_from_unitary, swap_ptm_2q_gate,
 };
+
+type RealThinQr = ThinQr<f64>;
+type RealSvdWorkspace = SvdWorkspace<f64>;
 
 const DEFAULT_SVD_EPSILON: f64 = 1e-12;
 const EXACT_DISCARD_BOUND: f64 = DEFAULT_SVD_EPSILON * DEFAULT_SVD_EPSILON;
@@ -95,12 +99,7 @@ fn with_narrow_pool<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     }
 }
 
-#[derive(Clone)]
-struct MpoSite {
-    bond_left: usize,
-    bond_right: usize,
-    data: Vec<f64>,
-}
+type MpoSite = ChainSite<f64>;
 
 impl MpoSite {
     fn new_zero_state() -> Self {
@@ -393,9 +392,7 @@ impl MpoBackend {
     }
 
     fn invalidate_center_unless(&mut self, site: usize) {
-        if self.center != Some(site) {
-            self.center = None;
-        }
+        tensor_linalg::invalidate_center_unless(&mut self.center, site);
     }
 
     fn apply_1q_ptm(&mut self, site: usize, r: &[[f64; 4]; 4]) {
@@ -421,167 +418,52 @@ impl MpoBackend {
     }
 
     fn move_center(&mut self, to: usize) {
-        let mut at = self.center.expect("move_center requires a recorded center");
-        while at < to {
-            self.shift_center_right(at);
-            at += 1;
-        }
-        while at > to {
-            self.shift_center_left(at);
-            at -= 1;
-        }
-        self.center = Some(to);
+        let mut scratch = CanonicalScratch {
+            qr: &mut self.qr,
+            mat: &mut self.scratch_mat,
+            absorb: &mut self.scratch_absorb,
+            #[cfg(test)]
+            qr_discarded: None,
+            #[cfg(test)]
+            center_steps: None,
+        };
+        tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut self.center, &mut scratch, to);
     }
 
     fn establish_center(&mut self, to: usize) {
-        if self.sites.is_empty() {
-            return;
-        }
-        let last = self.sites.len() - 1;
-        let (from, via) = if 2 * to <= last { (last, 0) } else { (0, last) };
-        self.center = Some(from);
-        self.move_center(via);
-        self.move_center(to);
+        let mut scratch = CanonicalScratch {
+            qr: &mut self.qr,
+            mat: &mut self.scratch_mat,
+            absorb: &mut self.scratch_absorb,
+            #[cfg(test)]
+            qr_discarded: None,
+            #[cfg(test)]
+            center_steps: None,
+        };
+        tensor_linalg::establish_center::<f64, 4>(
+            &mut self.sites,
+            &mut self.center,
+            &mut scratch,
+            to,
+        );
     }
 
     fn prepare_center(&mut self, left_site: usize) -> WeightSide {
-        match self.center {
-            Some(at) if at <= left_site => {
-                self.move_center(left_site);
-                WeightSide::Right
-            }
-            Some(_) => {
-                self.move_center(left_site + 1);
-                WeightSide::Left
-            }
-            None => {
-                self.establish_center(left_site);
-                WeightSide::Right
-            }
-        }
-    }
-
-    fn shift_center_right(&mut self, site: usize) {
-        let bl = self.sites[site].bond_left;
-        let bond = self.sites[site].bond_right;
-        let rows = bl * 4;
-
-        #[cfg(feature = "parallel")]
-        if self
-            .qr
-            .try_cholesky_qr_right(&self.sites[site].data, rows, bond)
-        {
-            let br = self.sites[site + 1].bond_right;
-            let width = 4 * br;
-            self.scratch_absorb.resize(bond * width, 0.0);
-            absorb_upper_right_f64(
-                &mut self.scratch_absorb,
-                &self.qr.r[..bond * bond],
-                &self.sites[site + 1].data,
-                bond,
-                width,
-            );
-            let right = &mut self.sites[site + 1];
-            right.bond_left = bond;
-            std::mem::swap(&mut right.data, &mut self.scratch_absorb);
-
-            self.sites[site].data.resize(rows * bond, 0.0);
-            self.sites[site]
-                .data
-                .copy_from_slice(&self.qr.q[..rows * bond]);
-            self.sites[site].bond_right = bond;
-            return;
-        }
-
-        let data = &self.sites[site].data;
-        let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
-        for alpha in 0..bl {
-            for p in 0..4 {
-                let row = alpha * 4 + p;
-                let src = &data[alpha * (4 * bond) + p * bond..alpha * (4 * bond) + (p + 1) * bond];
-                for (gamma, &val) in src.iter().enumerate() {
-                    mat[gamma * rows + row] = val;
-                }
-            }
-        }
-
-        self.qr.factorize(mat, rows, bond);
-        let chi = self.qr.rank;
-
-        let br = self.sites[site + 1].bond_right;
-        let width = 4 * br;
-        self.scratch_absorb.resize(chi * width, 0.0);
-        gemm_nn_f64(
-            &mut self.scratch_absorb,
-            &self.qr.r[..chi * bond],
-            &self.sites[site + 1].data,
-            chi,
-            bond,
-            width,
-        );
-        let right = &mut self.sites[site + 1];
-        right.bond_left = chi;
-        std::mem::swap(&mut right.data, &mut self.scratch_absorb);
-
-        fill_isometry_left(&mut self.sites[site].data, &self.qr.q, rows, bl, chi);
-        self.sites[site].bond_right = chi;
-    }
-
-    fn shift_center_left(&mut self, site: usize) {
-        let bond = self.sites[site].bond_left;
-        let br = self.sites[site].bond_right;
-        let rows = 4 * br;
-
-        #[cfg(feature = "parallel")]
-        if self
-            .qr
-            .try_cholesky_qr_left(&self.sites[site].data, bond, rows)
-        {
-            let bl = self.sites[site - 1].bond_left;
-            self.scratch_absorb.resize(bl * 4 * bond, 0.0);
-            absorb_lower_left_f64(
-                &mut self.scratch_absorb,
-                &self.sites[site - 1].data,
-                &self.qr.r[..bond * bond],
-                bl * 4,
-                bond,
-            );
-            let left = &mut self.sites[site - 1];
-            left.bond_right = bond;
-            std::mem::swap(&mut left.data, &mut self.scratch_absorb);
-
-            let t = &mut self.sites[site];
-            t.bond_left = bond;
-            t.data.resize(bond * rows, 0.0);
-            t.data.copy_from_slice(&self.qr.q[..bond * rows]);
-            return;
-        }
-
-        let data = &self.sites[site].data;
-        let mat = scratch_slice(&mut self.scratch_mat, rows * bond);
-        mat.copy_from_slice(&data[..rows * bond]);
-
-        self.qr.factorize(mat, rows, bond);
-        let chi = self.qr.rank;
-
-        let bl = self.sites[site - 1].bond_left;
-        self.scratch_absorb.resize(bl * 4 * chi, 0.0);
-        gemm_nt_f64(
-            &mut self.scratch_absorb,
-            &self.sites[site - 1].data,
-            &self.qr.r[..chi * bond],
-            bl * 4,
-            bond,
-            chi,
-        );
-        let left = &mut self.sites[site - 1];
-        left.bond_right = chi;
-        std::mem::swap(&mut left.data, &mut self.scratch_absorb);
-
-        let t = &mut self.sites[site];
-        t.bond_left = chi;
-        t.data.clear();
-        t.data.extend_from_slice(&self.qr.q[..rows * chi]);
+        let mut scratch = CanonicalScratch {
+            qr: &mut self.qr,
+            mat: &mut self.scratch_mat,
+            absorb: &mut self.scratch_absorb,
+            #[cfg(test)]
+            qr_discarded: None,
+            #[cfg(test)]
+            center_steps: None,
+        };
+        tensor_linalg::prepare_center::<f64, 4>(
+            &mut self.sites,
+            &mut self.center,
+            &mut scratch,
+            left_site,
+        )
     }
 
     fn apply_adjacent_2q_ptm(
@@ -661,7 +543,7 @@ impl MpoBackend {
         {
             let mut left_data = std::mem::take(&mut self.sites[left_site].data);
             let mut right_data = std::mem::take(&mut self.sites[right_site].data);
-            if let Some((chi_new, actual_weight)) = try_full_rank_no_svd_real(
+            if let Some((chi_new, actual_weight)) = try_full_rank_no_svd::<f64, 4>(
                 &mut self.svd,
                 &self.scratch_mat[..rows * cols],
                 (rows, cols, bond_mid),
@@ -678,7 +560,7 @@ impl MpoBackend {
                 );
                 return Ok(());
             }
-            if let Some((chi_new, actual_weight)) = try_gram_evd_factor_real(
+            if let Some((chi_new, actual_weight)) = try_gram_evd_factor::<f64, 4>(
                 &mut self.svd,
                 &self.scratch_mat[..rows * cols],
                 (rows, cols, bond_mid),
@@ -687,7 +569,7 @@ impl MpoBackend {
                 self.max_bond_dim,
             ) {
                 self.record_truncation(chi_new);
-                write_gram_evd_sites_real(
+                write_gram_evd_sites(
                     &self.svd,
                     &self.scratch_mat[..rows * cols],
                     rows,
@@ -709,7 +591,7 @@ impl MpoBackend {
             self.sites[right_site].data = right_data;
         }
 
-        svd_real_into(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+        svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
         let chi_new = truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
         self.record_truncation(chi_new);
 
@@ -718,12 +600,12 @@ impl MpoBackend {
         let svd = &self.svd.result;
         match weight {
             WeightSide::Right => {
-                fill_isometry_left(&mut left_data, &svd.u, svd.u_rows, bl, chi_new);
-                fill_scaled_vt_right(&mut right_data, svd, chi_new, br);
+                fill_isometry_left(&mut left_data, &svd.u, svd.u_rows, bl * 4, chi_new);
+                fill_scaled_vt_right(&mut right_data, svd, chi_new, 4 * br);
             }
             WeightSide::Left => {
-                fill_scaled_u_left(&mut left_data, svd, bl, chi_new);
-                fill_vt_right(&mut right_data, svd, chi_new, br);
+                fill_scaled_u_left(&mut left_data, svd, bl * 4, chi_new);
+                fill_vt_right(&mut right_data, svd, chi_new, 4 * br);
             }
         }
 
@@ -1100,52 +982,6 @@ impl MpoBackend {
         }
         self.expand_probabilities_rec(site_idx + 1, &v0, bitmask, out);
         self.expand_probabilities_rec(site_idx + 1, &v1, bitmask | (1usize << qubit), out);
-    }
-}
-
-fn fill_isometry_left(out: &mut Vec<f64>, q_col_major: &[f64], rows: usize, bl: usize, chi: usize) {
-    out.resize(bl * 4 * chi, 0.0);
-    for alpha in 0..bl {
-        for p in 0..4 {
-            let row = alpha * 4 + p;
-            let dst = &mut out[alpha * (4 * chi) + p * chi..alpha * (4 * chi) + (p + 1) * chi];
-            for (gamma, d) in dst.iter_mut().enumerate() {
-                *d = q_col_major[gamma * rows + row];
-            }
-        }
-    }
-}
-
-fn fill_scaled_u_left(out: &mut Vec<f64>, svd: &linalg::RealSvdResult, bl: usize, chi: usize) {
-    let rows = svd.u_rows;
-    out.resize(bl * 4 * chi, 0.0);
-    for alpha in 0..bl {
-        for p in 0..4 {
-            let row = alpha * 4 + p;
-            let dst = &mut out[alpha * (4 * chi) + p * chi..alpha * (4 * chi) + (p + 1) * chi];
-            for (gamma, d) in dst.iter_mut().enumerate() {
-                *d = svd.u[gamma * rows + row] * svd.s[gamma];
-            }
-        }
-    }
-}
-
-fn fill_vt_right(out: &mut Vec<f64>, svd: &linalg::RealSvdResult, chi: usize, br: usize) {
-    let cols = 4 * br;
-    out.resize(chi * cols, 0.0);
-    out.copy_from_slice(&svd.vt[..chi * cols]);
-}
-
-fn fill_scaled_vt_right(out: &mut Vec<f64>, svd: &linalg::RealSvdResult, chi: usize, br: usize) {
-    let cols = 4 * br;
-    out.resize(chi * cols, 0.0);
-    for gamma in 0..chi {
-        let s = svd.s[gamma];
-        let src = &svd.vt[gamma * cols..(gamma + 1) * cols];
-        let dst = &mut out[gamma * cols..(gamma + 1) * cols];
-        for (d, &v) in dst.iter_mut().zip(src) {
-            *d = v * s;
-        }
     }
 }
 

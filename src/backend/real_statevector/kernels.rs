@@ -1431,11 +1431,7 @@ fn plan_real_subcube_with(
     let runs = 1usize << high.len();
     let mut run_offsets: SmallVec<[usize; 256]> = SmallVec::with_capacity(runs);
     for c in 0..runs {
-        let mut off = 0usize;
-        for (j, &h) in high.iter().enumerate() {
-            off |= ((c >> j) & 1) << h;
-        }
-        run_offsets.push(off);
+        run_offsets.push(subcube_run_offset(&high, c));
     }
     Some(RealSubcubePlan {
         tile_bits,
@@ -1460,6 +1456,15 @@ pub(super) fn with_real_subcube_tile<R>(tile_bits: usize, f: impl FnOnce(&mut [f
         }
         f(&mut tile)
     })
+}
+
+#[inline(always)]
+fn subcube_run_offset(high: &[usize], c: usize) -> usize {
+    let mut off = 0usize;
+    for (j, &h) in high.iter().enumerate() {
+        off |= ((c >> j) & 1) << h;
+    }
+    off
 }
 
 #[inline(always)]
@@ -1784,40 +1789,57 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(10)]
     fn real_subcube_offsets_in_bounds() {
+        const MAX_QUBITS: usize = 8;
         let n: usize = kani::any();
-        kani::assume((4..=8).contains(&n));
-        let low_bits: usize = kani::any();
-        kani::assume((1..=2).contains(&low_bits));
-        let tile_bits: usize = kani::any();
-        kani::assume(tile_bits >= low_bits + 2 && tile_bits < n);
+        kani::assume((3..=MAX_QUBITS).contains(&n));
+        let low: usize = kani::any();
+        kani::assume((1..=(n - 2)).contains(&low));
 
-        let dim = 1usize << n;
-        let h0: usize = kani::any();
-        let h1: usize = kani::any();
-        kani::assume(h0 >= low_bits && h0 < n);
-        kani::assume(h1 > h0 && h1 < n && h1 >= tile_bits);
+        let low_mask = (1usize << low) - 1;
+        let upper_mask = ((1usize << n) - 1) & !low_mask;
+        let high_mask: usize = kani::any();
+        kani::assume((high_mask & !upper_mask) == 0);
+        kani::assume(high_mask != 0 && high_mask != upper_mask);
+        let rest_mask = upper_mask & !high_mask;
 
-        let plan = plan_real_subcube_with([0, h0, h1].into_iter(), n, tile_bits, low_bits).unwrap();
-        kani::assert(
-            plan.low + plan.high.len() == plan.tile_bits,
-            "low run and high bits cover tile_bits",
-        );
-        let rest = plan.rest(n);
+        let mut high_buf = [0usize; MAX_QUBITS];
+        let mut high_len = 0usize;
+        let mut rest_buf = [0usize; MAX_QUBITS];
+        let mut rest_len = 0usize;
+        for q in low..n {
+            if (high_mask >> q) & 1 != 0 {
+                high_buf[high_len] = q;
+                high_len += 1;
+            } else {
+                rest_buf[rest_len] = q;
+                rest_len += 1;
+            }
+        }
+
+        let high = &high_buf[..high_len];
+        let rest = &rest_buf[..rest_len];
         let outer: usize = kani::any();
-        kani::assume(outer < (1usize << rest.len()));
+        kani::assume(outer < (1usize << rest_len));
         let c: usize = kani::any();
-        kani::assume(c < plan.run_offsets.len());
+        kani::assume(c < (1usize << high_len));
 
-        let base = subcube_base(&rest, outer);
-        let run_off = plan.run_offsets[c];
+        let base = subcube_base(rest, outer);
+        let run_off = subcube_run_offset(high, c);
+        kani::assert((base & !rest_mask) == 0, "outer base uses only rest bits");
+        kani::assert(
+            (run_off & !high_mask) == 0,
+            "run offset uses only high bits",
+        );
         kani::assert(
             (base & run_off) == 0,
             "outer base and run offset occupy disjoint bit positions",
         );
+
         let off = base | run_off;
-        let run = 1usize << plan.low;
+        let run = 1usize << low;
+        let dim = 1usize << n;
         kani::assert((off & (run - 1)) == 0, "subcube offset is run aligned");
         kani::assert(off + run <= dim, "subcube run stays within 2^n amps");
     }

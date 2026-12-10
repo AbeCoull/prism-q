@@ -531,9 +531,9 @@ mod proofs {
         let sec_off = two_qubit_sector_base(q0, q1, sector);
 
         let h_idx: usize = kani::any();
-        kani::assume(h_idx < (dim / hi_block));
+        kani::assume(h_idx < (dim >> (hi + 1)));
         let m_idx: usize = kani::any();
-        kani::assume(m_idx < (hi_step / lo_block));
+        kani::assume(m_idx < (hi_step >> (lo + 1)));
 
         let start = h_idx * hi_block + m_idx * lo_block + sec_off;
         kani::assert(

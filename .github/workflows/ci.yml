@@ -1460,6 +1460,7 @@ jobs:
       # job reads them to tell a change in executed work from a timing-only move. A
       # failure here leaves those rows on the wall clock alone, never fails this job.
       - name: Count the wall-clock twins
+        id: twins
         if: always() && steps.base.outputs.run == 'true'
         continue-on-error: true
         env:
@@ -1475,7 +1476,7 @@ jobs:
           cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
 
       - name: Cache base counts for pull requests
-        if: github.event_name == 'push' && steps.base.outputs.run == 'true'
+        if: github.event_name == 'push' && steps.base.outputs.run == 'true' && steps.twins.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: iai-home

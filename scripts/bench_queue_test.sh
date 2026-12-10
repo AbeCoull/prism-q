@@ -247,6 +247,36 @@ else
     ls -la "$ptree/cache" "$ptree/runs"
 fi
 
+# Non-numeric pruning limits fail explicitly instead of silently disabling pruning.
+bad_out="$(bash "$SCRIPT_DIR/bench_queue.sh" --prune-only --cache "$ptree/cache" \
+    --cache-max-files abc 2>&1)"
+got=$?
+if [[ "$got" == 1 ]] && grep -q 'non-negative integer' <<< "$bad_out"; then
+    PASS=$((PASS + 1)); echo "ok    non-numeric --cache-max-files is rejected"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  non-numeric --cache-max-files exit $got: $bad_out"
+fi
+
+# --prune-only refuses to delete cached binaries while a live MEASURING lock exists.
+ltree="$SCRATCH/prune-locked"
+mkdir -p "$ltree/cache"
+: > "$ltree/cache/bin-1"
+: > "$ltree/cache/bin-2"
+sleep 300 &
+PRUNE_SLEEPER=$!
+printf 'pid: %s\nby: test\n' "$PRUNE_SLEEPER" > "$ltree/MEASURING"
+PRISM_BENCH_LOCK="$ltree/MEASURING" bash "$SCRIPT_DIR/bench_queue.sh" --prune-only \
+    --cache "$ltree/cache" --cache-max-files 1 > "$ltree/log" 2>&1
+got=$?
+kill "$PRUNE_SLEEPER" 2>/dev/null
+wait "$PRUNE_SLEEPER" 2>/dev/null
+if [[ "$got" == 1 ]] && (( $(find "$ltree/cache" -type f | wc -l) == 2 )); then
+    PASS=$((PASS + 1)); echo "ok    prune-only refuses to run while MEASURING lock is held"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  prune-only lock check exit $got"
+    sed 's/^/      /' "$ltree/log"
+fi
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

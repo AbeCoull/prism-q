@@ -178,7 +178,19 @@ prune_runs() {
 
 CACHE_DIR="${CACHE_DIR:-$PROJECT_DIR/bench_results/bin}"
 
+if [[ ! "$CACHE_MAX_FILES" =~ ^[0-9]+$ ]]; then
+    echo "Error: --cache-max-files must be a non-negative integer, got '$CACHE_MAX_FILES'." >&2
+    exit 1
+fi
+if [[ ! "$KEEP_RUNS" =~ ^[0-9]+$ ]]; then
+    echo "Error: --keep-runs must be a non-negative integer, got '$KEEP_RUNS'." >&2
+    exit 1
+fi
+
 if [[ -n "$PRUNE_ONLY" ]]; then
+    if [[ -z "$FORCE_LOCK" ]] && ! bench_lock_wait "$PROJECT_DIR" 0; then
+        exit 1
+    fi
     RUNS_ROOT="${OUT_DIR:-$PROJECT_DIR/bench_results}"
     [[ -d "$CACHE_DIR" ]] && CACHE_DIR="$(cd "$CACHE_DIR" && pwd)"
     [[ -d "$RUNS_ROOT" ]] && RUNS_ROOT="$(cd "$RUNS_ROOT" && pwd)"

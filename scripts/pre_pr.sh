@@ -464,9 +464,11 @@ check_owed_gpu() {
 
 check_owed_mpi() {
     if command -v powershell.exe >/dev/null 2>&1; then
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-mpi.ps1
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+            '$ErrorActionPreference = "Stop"; . .\scripts\mpi-env.ps1; cargo clippy --all-targets --all-features -- -D warnings -D clippy::undocumented_unsafe_blocks; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo nextest run --all-features -E "test(distributed)"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & .\scripts\test-mpi.ps1'
     elif [[ -f scripts/test-mpi.sh ]]; then
-        bash scripts/test-mpi.sh --require
+        cargo clippy --all-targets --features "parallel distributed-mpi" "${LINT[@]}" \
+            && bash scripts/test-mpi.sh --require
     else
         echo "Error: no MPI test runner available for this host" >&2
         return 1

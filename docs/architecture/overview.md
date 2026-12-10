@@ -29,18 +29,34 @@ flowchart TD
     IR["Circuit IR (src/circuit/mod.rs)"]
     DP["DynamicProgram: blocks of Circuit IR (src/circuit/dynamic/)"]
     QP["QecProgram (src/qec/)"]
+    PL["Pulse compilation (src/pulse/, feature unstable-pulse)"]
+    LIM["Memory caps and limits (src/limits/)"]
     R["Route and plan: Auto dispatch, Simulate::plan (src/sim/route.rs, dispatch.rs)"]
     F["Fusion pipeline and stage planner (src/circuit/fusion/)"]
     API --> P --> IR --> R
     API --> DP --> R
+    API --> PL --> IR
+    LIM --> R
     R --> F --> B["CPU backends (src/backend/)"]
-    R --> CT["Clifford+T engines: stabilizer rank, SPP, SPD, Pauli path (src/sim/)"]
-    R --> CS["Compiled samplers and noisy engines (src/sim/compiled/, src/sim/noise/)"]
-    F --> G["GPU statevector, stabilizer, density matrix (src/gpu/, feature gpu)"]
+    R --> EN["Specialized engines: stabilizer rank, Pauli, cubic phase, orbit, spectral DM, surrogate, supersite (src/engines/)"]
+    R --> CS["Compiled samplers, noise, and trajectories (src/engines/compiled/, src/engines/noise/, src/engines/trajectory/)"]
+    F --> G["GPU statevector, real statevector, stabilizer, density matrix, spectral DM (src/gpu/, feature gpu)"]
     F --> D["Distributed statevector (src/distributed/, feature distributed)"]
     API --> QP --> QS["QEC samplers, estimators, decoders (src/qec/)"]
     QS --> CS
 ```
+
+Beside `src/sim/` and `src/backend/`, three top-level module trees support specialized
+workflows:
+
+- `src/engines/`: non-`Backend` simulation engines (`stabilizer_rank`, `clifford_register`,
+  `fastnorm`, `unified_pauli` for SPP/SPD/PauliPath/MitM/PauliDagAd, `compiled`, `noise`,
+  `trajectory`, `homological`, `hyper_tableau`, `cubic_phase`, `orbit`, `spectral_dm`,
+  `surrogate`, `supersite`, `adjoint_gradient`, `calibration`).
+- `src/limits/`: physical memory detection and layered cap resolution (`Limits`,
+  `ResolvedLimits`, `PRISM_MAX_*`).
+- `src/pulse/`: closed-system and Lindblad pulse compilation behind `unstable-pulse`
+  (also exposed as `prism_q.pulse` in Python).
 
 The pages in this section follow that flow: the [parser and circuit IR](./ir.md),
 [dynamic programs](./dynamic-programs.md), the [fusion pipeline](./fusion.md), the

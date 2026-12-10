@@ -116,7 +116,7 @@ type FusionFixture = {
   schemaVersion: 1;
   generator: {
     // Shared recording fields as in the gate schema, plus:
-    source: "src/circuit/fusion_atlas_tests.rs";
+    source: "src/circuit/fusion/atlas_tests.rs";
     threads: number;
     lastLevelCacheBytes: number | null;
     stagePlannerFloor: number; // smallest width the cache stage planner takes

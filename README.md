@@ -65,22 +65,30 @@ without timing alternatives; `.backend(...)` overrides it. The
 [decision tree](https://abecoull.github.io/prism-q/architecture/engine.html#auto-dispatch-decision-tree)
 shows every route.
 
-| Backend | Best for | Scaling |
-| --- | --- | --- |
-| Statevector | General circuits | O(2ⁿ) |
-| Stabilizer | Clifford only | O(n²) |
-| Factored Stabilizer | Clifford with independent blocks | O(n²) per block |
-| Sparse | Few live amplitudes | O(k) |
-| MPS | Low entanglement or 1D | O(nχ²) |
-| Product State | No entanglement | O(n) |
-| Tensor Network | Low treewidth, expectation and marginal queries | Depends on contraction order |
-| Factored | Partial entanglement | O(2ᵏ) per block of k qubits |
-| Density Matrix | Exact noisy evolution, selected by name | O(4ⁿ) |
-| MPO | Noisy 1D or weakly entangled circuits past the density matrix cap, selected by name | O(nχ²) |
+| Backend | Best for | Selection | Scaling |
+| --- | --- | --- | --- |
+| Statevector | General circuits | Auto or explicit | O(2ⁿ) |
+| Real Statevector | Strictly real dense circuits (half memory, CPU and CUDA) | Auto or standalone | O(2ⁿ) (`f64`) |
+| Stabilizer | Clifford only | Auto or explicit | O(n²) |
+| Factored Stabilizer | Clifford with independent blocks | Auto or explicit | O(n²) per block |
+| Sparse | Few live amplitudes (up to 128 qubits) | Auto or explicit | O(k) |
+| MPS | Low entanglement or 1D (with automatic U(1) block-sparse prefix) | Auto or explicit | O(nχ²) |
+| CAMPS | Clifford-heavy, moderate-magic circuits | Explicit | O(n² + nχ²) |
+| Product State | No entanglement | Auto or explicit | O(n) |
+| Tensor Network / Bounded | Low treewidth, expectation and marginal queries | Auto (exact) or explicit | Contraction order |
+| TN-BP | 25 to 127+ qubit sparse and heavy-hex graphs | Explicit | O(n·χᵈᵉᵍ) |
+| Factored | Partial entanglement | Auto or explicit | O(2ᵏ) per block |
+| Density Matrix | Exact noisy evolution (CPU and CUDA) | Explicit | O(4ⁿ) |
+| MPO | Noisy 1D or weakly entangled circuits past the density matrix cap (plus DAOE) | Explicit | O(nχ²) real |
 
-Four Clifford+T engines (stabilizer rank, stochastic and deterministic Pauli
-propagation, Pauli path) sit beside these, with a CUDA path and an MPI-distributed
-statevector behind features.
+Beside the `Backend` implementations sit four Clifford+T / Pauli propagation engines
+(stabilizer rank, SPP, SPD, Pauli path), specialized exact and variational engines
+(`SpectralDmState`, `MitM`, `TrigonometricSurrogate`, `PauliDagAd`, `SuperSiteState`,
+`OrbitState`, `CubicPhaseState`/`HypergraphC3`, `CoherentSurfaceSimulator`,
+`MajoranaSurfaceOracle`, Bravyi-Vargo splitting, `HyperTableau`, `zx_phase_teleport`),
+plus optional CUDA (`gpu`) and MPI (`distributed`) paths. See
+[Choosing a Backend](https://abecoull.github.io/prism-q/getting-started/choosing-a-backend.html)
+for the full 3-tier decision guide.
 
 ## Features
 

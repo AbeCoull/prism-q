@@ -67,6 +67,48 @@ pub(super) fn backend_planned_exactness(
     }
 }
 
+fn spd_truncation_exactness(truncation: SpdTruncation) -> PlannedExactness {
+    if truncation.can_discard() {
+        PlannedExactness::Approximate {
+            bound_reported: false,
+        }
+    } else {
+        PlannedExactness::Exact
+    }
+}
+
+fn mpo_planned_exactness(
+    max_bond_dim: usize,
+    req: RouteRequest<'_>,
+) -> (ResolvedBackend, PlannedExactness) {
+    (
+        ResolvedBackend::Mpo,
+        backend_planned_exactness(
+            &BackendPlan::Mpo { max_bond_dim },
+            req.kind,
+            req.circuit,
+            req.limits,
+        ),
+    )
+}
+
+fn stabilizer_rank_shot_exactness(
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+) -> (ResolvedBackend, PlannedExactness) {
+    let exactness = if stabilizer_rank::validate_shots_circuit(circuit).is_ok()
+        && stabilizer_rank::register_units_per_shot(circuit).is_none()
+        && stabilizer_rank::would_use_fastnorm(circuit, limits)
+    {
+        PlannedExactness::Approximate {
+            bound_reported: false,
+        }
+    } else {
+        PlannedExactness::Exact
+    };
+    (ResolvedBackend::StabilizerRank, exactness)
+}
+
 pub(super) fn execution_planned_exactness(
     route: &ExecutionPlan,
     kind: &BackendKind,
@@ -87,13 +129,7 @@ pub(super) fn execution_planned_exactness(
         ),
         ExecutionPlan::DeterministicPauli { truncation } => (
             ResolvedBackend::DeterministicPauli,
-            if truncation.can_discard() {
-                PlannedExactness::Approximate {
-                    bound_reported: false,
-                }
-            } else {
-                PlannedExactness::Exact
-            },
+            spd_truncation_exactness(*truncation),
         ),
         ExecutionPlan::PauliPath => (ResolvedBackend::PauliPath, PlannedExactness::Exact),
     }
@@ -203,13 +239,7 @@ fn expectation_route_exactness(
         ),
         ExpectationRoute::Deterministic(truncation) => (
             ResolvedBackend::DeterministicPauli,
-            if truncation.can_discard() {
-                PlannedExactness::Approximate {
-                    bound_reported: false,
-                }
-            } else {
-                PlannedExactness::Exact
-            },
+            spd_truncation_exactness(*truncation),
         ),
         ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
             (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
@@ -243,13 +273,7 @@ fn marginal_route_exactness(
         ),
         MarginalRoute::Deterministic(truncation) => (
             ResolvedBackend::DeterministicPauli,
-            if truncation.can_discard() {
-                PlannedExactness::Approximate {
-                    bound_reported: false,
-                }
-            } else {
-                PlannedExactness::Exact
-            },
+            spd_truncation_exactness(*truncation),
         ),
         MarginalRoute::Register(_) | MarginalRoute::TeleportedRegister(_) => {
             (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
@@ -301,17 +325,7 @@ pub(super) enum RunDecision {
 impl RunDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
-            RunDecision::NoisyMpo { max_bond_dim } => (
-                ResolvedBackend::Mpo,
-                backend_planned_exactness(
-                    &BackendPlan::Mpo {
-                        max_bond_dim: *max_bond_dim,
-                    },
-                    req.kind,
-                    req.circuit,
-                    req.limits,
-                ),
-            ),
+            RunDecision::NoisyMpo { max_bond_dim } => mpo_planned_exactness(*max_bond_dim, req),
             RunDecision::ExactMixture => (ResolvedBackend::DensityMatrix, PlannedExactness::Exact),
             RunDecision::InitialState(backend) => (
                 backend.resolved(),
@@ -369,17 +383,7 @@ pub(super) enum ShotDecision {
 impl ShotDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
-            ShotDecision::NoisyMpo { max_bond_dim } => (
-                ResolvedBackend::Mpo,
-                backend_planned_exactness(
-                    &BackendPlan::Mpo {
-                        max_bond_dim: *max_bond_dim,
-                    },
-                    req.kind,
-                    req.circuit,
-                    req.limits,
-                ),
-            ),
+            ShotDecision::NoisyMpo { max_bond_dim } => mpo_planned_exactness(*max_bond_dim, req),
             #[cfg(feature = "distributed")]
             ShotDecision::NoisyDistributed => {
                 (ResolvedBackend::Distributed, PlannedExactness::Exact)
@@ -415,31 +419,10 @@ impl ShotDecision {
                         (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
                     }
                     ShotRoute::TeleportedRegister(rewritten) => {
-                        let exactness = if stabilizer_rank::validate_shots_circuit(rewritten)
-                            .is_ok()
-                            && stabilizer_rank::register_units_per_shot(rewritten).is_none()
-                            && stabilizer_rank::would_use_fastnorm(rewritten, req.limits)
-                        {
-                            PlannedExactness::Approximate {
-                                bound_reported: false,
-                            }
-                        } else {
-                            PlannedExactness::Exact
-                        };
-                        (ResolvedBackend::StabilizerRank, exactness)
+                        stabilizer_rank_shot_exactness(rewritten, req.limits)
                     }
                     ShotRoute::StabilizerRank => {
-                        let exactness = if stabilizer_rank::validate_shots_circuit(circuit).is_ok()
-                            && stabilizer_rank::register_units_per_shot(circuit).is_none()
-                            && stabilizer_rank::would_use_fastnorm(circuit, req.limits)
-                        {
-                            PlannedExactness::Approximate {
-                                bound_reported: false,
-                            }
-                        } else {
-                            PlannedExactness::Exact
-                        };
-                        (ResolvedBackend::StabilizerRank, exactness)
+                        stabilizer_rank_shot_exactness(circuit, req.limits)
                     }
                     ShotRoute::TerminalStatevector(_) => {
                         (ResolvedBackend::Statevector, PlannedExactness::Exact)
@@ -542,17 +525,9 @@ pub(super) enum MarginalDecision {
 impl MarginalDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
-            MarginalDecision::NoisyMpo { max_bond_dim } => (
-                ResolvedBackend::Mpo,
-                backend_planned_exactness(
-                    &BackendPlan::Mpo {
-                        max_bond_dim: *max_bond_dim,
-                    },
-                    req.kind,
-                    req.circuit,
-                    req.limits,
-                ),
-            ),
+            MarginalDecision::NoisyMpo { max_bond_dim } => {
+                mpo_planned_exactness(*max_bond_dim, req)
+            }
             MarginalDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
             }
@@ -607,32 +582,16 @@ pub(super) enum ExpectationDecision {
 impl ExpectationDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
-            ExpectationDecision::PauliPath { epsilon, max_terms } => {
-                let exactness = if (SpdTruncation::Threshold {
+            ExpectationDecision::PauliPath { epsilon, max_terms } => (
+                ResolvedBackend::PauliPath,
+                spd_truncation_exactness(SpdTruncation::Threshold {
                     epsilon: *epsilon,
                     max_terms: *max_terms,
-                })
-                .can_discard()
-                {
-                    PlannedExactness::Approximate {
-                        bound_reported: false,
-                    }
-                } else {
-                    PlannedExactness::Exact
-                };
-                (ResolvedBackend::PauliPath, exactness)
-            }
-            ExpectationDecision::NoisyMpo { max_bond_dim } => (
-                ResolvedBackend::Mpo,
-                backend_planned_exactness(
-                    &BackendPlan::Mpo {
-                        max_bond_dim: *max_bond_dim,
-                    },
-                    req.kind,
-                    req.circuit,
-                    req.limits,
-                ),
+                }),
             ),
+            ExpectationDecision::NoisyMpo { max_bond_dim } => {
+                mpo_planned_exactness(*max_bond_dim, req)
+            }
             ExpectationDecision::ResetChannelMixture | ExpectationDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
             }
@@ -834,17 +793,9 @@ pub(super) enum DiagnosticDecision {
 impl DiagnosticDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
-            DiagnosticDecision::NoisyMpo { max_bond_dim } => (
-                ResolvedBackend::Mpo,
-                backend_planned_exactness(
-                    &BackendPlan::Mpo {
-                        max_bond_dim: *max_bond_dim,
-                    },
-                    req.kind,
-                    req.circuit,
-                    req.limits,
-                ),
-            ),
+            DiagnosticDecision::NoisyMpo { max_bond_dim } => {
+                mpo_planned_exactness(*max_bond_dim, req)
+            }
             DiagnosticDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
             }

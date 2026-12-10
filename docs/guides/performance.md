@@ -10,8 +10,7 @@ Internals are in [Fusion Pipeline](../architecture/fusion.md) and
    when it does not apply.
 2. Cache tiling keeps batched gates on data that stays hot across a pass. At startup,
    the tile budget is `min(L2 per core, LLC per logical CPU / 4)`, clamped to 256 KB to
-   1 MB (256 KB on the i7-6700K reference host, where 1 MB tiles ran 2x slower at 22 and
-   24 qubits).
+   1 MB (256 KB on 8 MB LLC hosts where 1 MB tiles ran 2x slower at 22 and 24 qubits).
 
    `MultiFused` runs targets fitting the budget on budget tiles (bits 0 to 13 at 256 KB),
    bits 14 to 16 on 2 MB tiles when they fit the last level cache, and higher targets

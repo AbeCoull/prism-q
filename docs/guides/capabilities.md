@@ -27,26 +27,32 @@ but the statevector; multi-GPU and distributed GPU work is under
 | Backend | x86-64 | AVX2/FMA/BMI2 | ARM64 | NEON | CUDA (NVIDIA) | ROCm (AMD) | Distributed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Statevector | Yes | SIMD | Yes | SIMD | Yes | Roadmap | Yes |
+| Real Statevector | Yes | SIMD | Yes | SIMD | Yes | No | No |
 | Stabilizer | Yes | SIMD | Yes | SIMD | Yes | Roadmap | No |
 | Factored Stabilizer | Yes | SIMD | Yes | SIMD | No | No | No |
 | Sparse | Yes | Scalar | Yes | Scalar | No | No | No |
 | MPS | Yes | SIMD | Yes | SIMD | Optional SVD | No | No |
+| CAMPS | Yes | SIMD | Yes | SIMD | No | No | No |
 | Product State | Yes | Scalar | Yes | Scalar | No | No | No |
 | Tensor Network | Yes | Scalar | Yes | Scalar | No | No | No |
+| TN-BP | Yes | Scalar | Yes | Scalar | No | No | No |
 | Factored | Yes | SIMD | Yes | SIMD | No | No | No |
 | Density Matrix | Yes | SIMD | Yes | SIMD | Yes | No | No |
 | MPO | Yes | Scalar | Yes | Scalar | No | No | No |
 
-The four Clifford+T engines are not `Backend` implementations; they serve probability,
-shot and observable queries through their own routes (see
-[Clifford+T Simulation](./clifford-t.md)).
+The non-`Backend` engines serve probability, shot, observable, gradient, or QEC queries
+through their own routes or standalone APIs (see
+[Choosing a Backend](../getting-started/choosing-a-backend.md) and
+[Clifford+T Simulation](./clifford-t.md)):
 
 | Engine | x86-64 | AVX2/FMA/BMI2 | ARM64 | NEON | CUDA (NVIDIA) | ROCm (AMD) | Distributed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stabilizer Rank | Yes | SIMD | Yes | SIMD | No | No | No |
-| Stochastic Pauli | Yes | Scalar | Yes | Scalar | No | No | No |
-| Deterministic Pauli | Yes | Scalar | Yes | Scalar | No | No | No |
-| Pauli Path | Yes | Scalar | Yes | Scalar | No | No | No |
+| Stochastic Pauli (SPP) | Yes | Scalar | Yes | Scalar | No | No | No |
+| Deterministic Pauli (SPD) | Yes | Scalar | Yes | Scalar | No | No | No |
+| Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
+| Spectral DM | Yes | SIMD | Yes | SIMD | Yes (adjoint) | No | No |
+| Orbit / CubicPhase / SuperSite / HyperTableau / Coherent bMPS / Majorana | Yes | Scalar | Yes | Scalar | No | No | No |
 
 Notes:
 
@@ -55,11 +61,11 @@ Notes:
   AVX2+FMA, then FMA, then the SSE2 baseline. See
   [Threading, SIMD, and Memory Layout](../architecture/threading-simd.md).
 - **NEON**: a `SIMD` backend's NEON kernel mirrors its x86-64 path.
-- **CUDA**: the optional `gpu` feature. The statevector, stabilizer and density matrix
-  have device kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension,
-  and every other backend runs on CPU. The density matrix runs on
-  the device only when selected explicitly (`BackendKind::DensityMatrixGpu`). See the
-  [GPU Backend](./gpu.md) guide.
+- **CUDA**: the optional `gpu` feature. The complex statevector, real statevector,
+  stabilizer, density matrix, and spectral density-matrix adjoint gradient have device
+  kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension, and every
+  other backend runs on CPU. The density matrix runs on the device only when selected
+  explicitly (`BackendKind::DensityMatrixGpu`). See the [GPU Backend](./gpu.md) guide.
 - **Distributed**: the optional `distributed` and `distributed-mpi` features. The
   statevector splits the state across MPI ranks with exact results, gates, measurement,
   reset and multi-shot sampling included, without gathering the dense state. Noisy shots
@@ -78,11 +84,14 @@ becomes `Gate::Unitary`, and the table covers that form alone.
 | --- | --- |
 | Statevector (CPU) | Native, one gather-scatter pass over the state |
 | Statevector (CUDA) | Native, `apply_unitary_nq` kernel over the device buffer |
+| Real Statevector (CPU / CUDA) | Native for strictly real unitaries; declines complex entries |
 | Factored | Native, on the merged block holding the targets |
 | Density Matrix (CPU) | Native, `U rho U^dagger` on the doubled register |
 | Density Matrix (CUDA) | Native, `U rho U^dagger` via `apply_unitary_nq` on the doubled device register |
 | MPS | Native, through the same swap network a multi-controlled gate uses |
+| CAMPS | Native, localizing target qubits in the Clifford frame before applying to the MPS core |
 | Tensor Network | Native, as one `k`-leg tensor |
+| TN-BP | Declines 3+ qubit dense unitaries (`BackendUnsupported`) |
 | Sparse | Native, sparse block action on stored basis amplitudes up to 128 qubits |
 | MPO | Declines, 3+ qubit dense unitaries have no Pauli transfer kernel |
 | Product State | Declines, it entangles its targets |
@@ -106,13 +115,16 @@ their own representation. Which engine `Auto` picks for each terminal is in
 | --- | --- | --- |
 | Sparse | Native, CDF over the stored amplitudes | Native, `O(k)` over the amplitude map |
 | MPS | Native, sequential conditional sampling | Native, one contraction over each observable's span between shared identity environments |
+| CAMPS | Native, Clifford-frame sampling over the MPS core | Native, Pauli conjugated through the Clifford frame onto the MPS core |
 | Factored | Native, one draw per sub-state | Native, product over the blocks |
 | Product State | Native, one Bernoulli draw per qubit | Native, one closed-form factor per qubit |
 | Distributed Statevector | Native, a CDF on each rank plus one scalar per rank | Native, a sandwich on each rank plus one `Allreduce` |
 | Statevector | Dense (streams from amplitudes, no probability vector) | Dense |
+| Real Statevector | Native, inverse-CDF walk over real amplitudes (CPU and CUDA) | Native, real amplitude Pauli sweeps (odd Y returns 0) |
 | Stabilizer, Factored Stabilizer | Compiled Clifford sampler | Sparse Pauli Dynamics, exact |
 | Stochastic, Deterministic Pauli, Pauli Path | Not applicable | Native Pauli propagation |
 | Tensor Network | Dense below `PRISM_MAX_PROB_QUBITS`, then native conditional sampling, one doubled-network contraction per qubit per shot | Native, one doubled-network contraction per observable over its backward light cone |
+| TN-BP | Native, BFS conditional Born sampling with one-hop collapse propagation | Native, local BP environments (with 2x2 plaquette 1-loop readout) and Steiner-tree contraction |
 | Density Matrix | Dense | Native, `Tr(rho P)` per observable |
 | MPO | Native, sequential conditional Born sampling | Native, real Pauli basis contraction across the chain |
 

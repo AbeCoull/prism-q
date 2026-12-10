@@ -163,10 +163,9 @@ failures = (predicted[:, 0] != res.observables[:, 0]).sum()
 surface. Every decoder also has `logical_error_rate(detectors, observables)`, the
 fraction of shots with any observable mispredicted, on bool or packed arrays as long as
 both arguments match. `decode_packed` takes the `packed_detectors()` layout below and
-returns flips in that layout. `BpOsdDecoder` takes
-keyword options `max_iterations`, `bp_method` (`"min_sum"` or `"product_sum"`),
-`min_sum_scaling`, `osd_method` (`"osd0"`, `"cs"`, or `"exhaustive"`), and
-`osd_order`. `TesseractDecoder` takes keyword options `det_beam`, `pqlimit`,
+returns flips in that layout. `BpOsdDecoder` takes keyword options `max_iterations`, `bp_method` (`"min_sum"` or
+`"product_sum"`), `min_sum_scaling`, `osd_method` (`"osd0"`, `"cs"`, or `"exhaustive"`),
+`osd_order`, and `localized_statistics` (`bool`, enables BP+LSD). `TesseractDecoder` takes keyword options `det_beam`, `pqlimit`,
 `no_revisit_dets`, `num_det_orders`, and `fallback` (`"none"`, `"bposd"`, or `"bplsd"`),
 and adds `decode_detailed(detectors)` returning a `TesseractDecodeReport`:
 
@@ -184,9 +183,10 @@ rates = [
 
 Programs with `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` populate `res.heralds` and
 `res.packed_heralds()` even when `keep_measurements=False`.
-`heralded_detector_error_model()` returns a `HeraldedDem`, and all three decoders expose
-`from_heralded_model`, `decode_heralded`, `decode_packed_heralded`, and
-`logical_error_rate_heralded`:
+`heralded_detector_error_model()` returns a `HeraldedDem`. `UnionFindDecoder`,
+`MatchingDecoder`, and `BpOsdDecoder` expose `from_heralded_model`, `decode_heralded`,
+`decode_packed_heralded`, and `logical_error_rate_heralded` (`TesseractDecoder` operates
+on static `DetectorErrorModel` inputs):
 
 ```python
 heralded_qp = prism_q.QecProgram.from_text(

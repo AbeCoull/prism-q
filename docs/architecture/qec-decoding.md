@@ -1,7 +1,7 @@
 # QEC Decoding
 
 How a native QEC program becomes a detector error model, how that model is written and
-read as text, and the three decoders that consume it. Program execution is on
+read as text, and the four decoders that consume it. Program execution is on
 [QEC programs](./qec-programs.md), and workflow examples in the
 [QEC guide](../guides/qec.md).
 
@@ -131,7 +131,7 @@ with an error naming the first such shot.
 
 Mechanisms that flip no detector cannot enter any decoder's graph or check matrix.
 Their probability mass is a floor under the logical error rate over the model.
-Mechanisms sharing one detector set collapse to the most probable, in all three
+Mechanisms sharing one detector set collapse to the most probable, in all four
 decoders.
 
 ### Union-find
@@ -193,8 +193,11 @@ checks it touches, and keeps the lighter of the two, at `O(k * r)` for a decisio
 
 When belief propagation does not converge, ordered-statistics decoding (Panteleev and
 Kalachev, arXiv:1904.02703; Roffe et al., arXiv:2005.07016) sorts columns by posterior
-log-likelihood and reduces the check matrix in that order over GF(2). A nonzero
-right-hand side below the rank rejects the batch. Each candidate fixes the free
+log-likelihood and reduces the check matrix in that order over GF(2). Setting
+`with_localized_statistics(true)` (Python `localized_statistics=True`) replaces global
+OSD with localized statistics decoding (BP+LSD, Hillmann et al., arXiv:2406.18655), which
+grows clusters around unsatisfied checks and runs local Gaussian elimination per cluster.
+A nonzero right-hand side below the rank rejects the batch. Each candidate fixes the free
 (non-pivot) bits and reads the pivot bits from the reduced rows, and the candidate of
 least prior weight wins:
 
@@ -272,8 +275,10 @@ the shot probability combines via `p_m(h) = p_bg XOR q_1 XOR ...`.
 components while propagating background probabilities via independent XOR and summing
 mutually exclusive conditional contributions from the same herald.
 
-All three decoders support dynamic decoding on each shot with no graph rebuilds and zero
-overhead on static models:
+The three graph and check-matrix decoders (`BpOsdDecoder`, `MatchingDecoder`, and
+`UnionFindDecoder`) support dynamic heralded decoding on each shot with no graph rebuilds
+and zero overhead on static models (`TesseractDecoder` operates on static
+`DetectorErrorModel` inputs):
 
 - `BpOsdDecoder` (including layered `f32`, AVX2 8-wide SIMD BP, OSD, and BP+LSD) keeps
   pure erasure columns in the check matrix with a finite sentinel LLR (`50.0`) when

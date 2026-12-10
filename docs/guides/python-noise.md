@@ -102,12 +102,10 @@ factored, and MPS backends. The stabilizer samplers decline it.
 
 ### Leakage
 
-`leakage(p)`, `seepage(p)` and the two-qubit `leakage_transport(p)` give each trajectory
-a leak flag per qubit. A leaked qubit ignores gates, a gate pairing it with others
-applies a uniformly random Pauli to them, measuring it reports 1, and a reset or a
-seepage (to a uniformly random basis state) clears it. `ShotsResult.leaked`, the erasure
-herald, is a `(num_shots, num_qubits)` bool array marking qubits that leaked at any
-point of the shot, or `None` without leakage:
+`leakage(p)`, `seepage(p)` and the two-qubit `leakage_transport(p)` attach per-qubit
+leak flags to trajectory runs; `ShotsResult.leaked` returns a `(num_shots, num_qubits)`
+bool erasure herald array (or `None` without leakage). See [Leakage](noise.md#leakage)
+for gate and measurement semantics.
 
 ```python
 leaky = (
@@ -121,12 +119,9 @@ result = simulate(circuit).backend(BackendKind.statevector()).seed(42).noise(lea
 assert result.leaked.shape == (1000, circuit.num_qubits)
 ```
 
-Leakage needs a per-shot trajectory, so the density matrix backend rejects it. QEC
-programs take `QecNoise.leak(p)`, `seep(p)` and `leak_transport(p)` (text form
-`LEAK(p)`, `SEEP(p)`, `LEAK_TRANSPORT(p)`), sampled as heralded erasures with one
-`QecSampleResult.heralds` column per `LEAK` target. [Leakage](noise.md#leakage) and
-[Leakage as heralded erasure](qec.md#leakage-as-heralded-erasure) describe the two
-models.
+The density matrix rejects leakage. For QEC programs, use `QecNoise.leak(p)`, `seep(p)`,
+and `leak_transport(p)` (`QecSampleResult.heralds`, see
+[Leakage as heralded erasure](qec.md#leakage-as-heralded-erasure)).
 
 ### Timed and correlated noise
 

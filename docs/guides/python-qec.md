@@ -247,13 +247,10 @@ print(split_est.logical_error_rate, split_est.log10_error_rate, len(split_est.le
 
 ## Feedforward
 
-`feedforward(records, expected, body)` applies the gates and resets of `body`, a
-second `QecProgram` holding the correction, only in shots where the parity over
-`records` equals `expected`. A body of only Pauli gates (`X`, `Y`, `Z`, identity) runs
-on the compiled path of `run()`, where the correction becomes a fixed set of record
-flips. Any other body breaks the single affine map that sampler applies to every shot,
-so the program runs through `run_reference()`, the per-shot statevector path, at
-`O(shots * 2^n)`. That suits small programs.
+`feedforward(records, expected, body)` runs `body` (a `QecProgram`) when the parity over
+`records` equals `expected`. Pauli-only bodies run on the compiled path of `run()`;
+non-Pauli bodies fall back to `run_reference()` (`O(shots * 2^n)`). See
+[QEC programs](../architecture/qec-programs.md#feed-forward) for details.
 
 ```python
 from prism_q import Gate, QecProgram, QecRecordRef

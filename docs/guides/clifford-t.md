@@ -17,27 +17,18 @@ them.
 `Auto` reaches three of the four engines ahead of the
 [dispatch tree](../architecture/engine.md#auto-dispatch-decision-tree):
 
-- Terminal shots go to stabilizer rank on a circuit of 16 qubits or more when the
-  Clifford register (the form below) splits into parts the sampler takes and costs less
-  than the dense run.
-  The T count sets no limit of its own: 24 T gates on a 14-qubit register at 26 qubits
-  take about 1 ms for 1024 shots against 1.5 s on the statevector. Past the statevector
-  cap, a lowered one included, a register that splits takes the shots ahead of the MPS;
-  one that does not goes to the dispatch tree. Shots with a mid-circuit
-  measurement, a classical guard or a reset move their measurements to the end when they
-  can and take the register under the same tests, the dense side priced as one run per
-  outcome history the shots can reach. Past the statevector cap, a circuit whose
-  measurements stay in place takes the weighted branches below up to 6 T gates; the rest
-  go to the dispatch tree.
-- Marginals on a unitary Clifford+T circuit of 12 qubits or more go to SPD.
-- Expectation values on a Clifford circuit go to SPD.
-- Noisy expectation values on circuits of 10 qubits or more go to `PauliPath` when channel
-  damping outpaces non-Clifford rotations and the L1 truncation bound stays within the
-  target tolerance.
+- **Stabilizer rank**: terminal Clifford+T shots from 16 qubits (or above the statevector
+  cap) when the Clifford register splits and beats the dense cost; deferred mid-circuit
+  shots under the same test; non-deferrable mid-circuit branches up to 6 T gates above
+  the cap; and unitary expectations/marginals from 12 qubits.
+- **SPD**: unitary Clifford expectations, and Clifford+T marginals from 12 qubits when
+  the register parts decline.
+- **`PauliPath`**: damped noisy expectations from 10 qubits when channel damping outpaces
+  non-Clifford rotations and the L1 truncation bound holds.
 
-Only SPP runs exclusively when selected explicitly.
-[Routes the tree does not show](../architecture/engine.md#routes-the-tree-does-not-show)
-has the exact conditions.
+Only SPP requires explicit selection. See
+[routes the tree does not show](../architecture/engine.md#routes-the-tree-does-not-show)
+for exact cost formulas and cut caps.
 
 ## Accepted gate forms
 

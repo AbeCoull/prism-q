@@ -170,19 +170,19 @@ Each of these is tested before the state route, with its own constants in
 
 | Route | Taken when |
 | --- | --- |
-| Compiled Clifford sampler | Shots on a Clifford circuit whose measurements are terminal or rewrite to terminal; see [Compiled Samplers](./samplers.md) |
-| Clifford register (stabilizer rank) | Shots on a Clifford+T circuit with terminal measurements only and no reset, at least 16 qubits, when the register splits into parts the sampler takes (each part at most 26 qubits whole, or cut in two sides of at most 20, up to 64 register qubits) and the work to build their tables is below the dense run's. A register pass over `2^k` amplitudes costs 25 statevector instruction-amplitudes per amplitude, against the instruction count times `2^n`, summed over independent blocks. When a block passes the statevector cap, a register that splits is taken whatever the cap, as long as its parts hold no more amplitudes than a statevector at the process cap. A bound from the T count decides circuits whose register fits 20 qubits; the rest take a tableau dry run that plans the split |
-| Deferred Clifford register (stabilizer rank) | Shots on a Clifford+T circuit with a mid-circuit measurement, a guard or a reset whose measurements move to the end: every guard applies a Pauli and reads a parity of measured bits, and a measured qubit used again copies its record onto a fresh qubit. The register tests above apply to the rewritten circuit, with the dense side priced as one run per outcome history the statevector walk can reach, at most the shot count |
-| Stabilizer rank branches | The same shots past the statevector cap when the measurements stay in place, up to 6 T gates. Under the cap such a circuit takes the statevector walk, and past 6 T gates the tree |
-| Clifford register parts (stabilizer rank) | An expectation or marginals terminal, or `probabilities_of` on at most 10 qubits, on a unitary Clifford+T circuit. Each observable pulled through the Clifford is a product of one factor per part, the register qubits that excess T rotations link: a lone qubit's Bloch vector, a dense array of the part up to 20 qubits, or the observable propagated back through up to 20 excess rotations of the part, whichever costs less. From 12 qubits under the statevector cap when the tableau, priced at `(instructions + t n) n` letter updates, plus the parts cost less than the dense run, at the register's 25 statevector instruction-amplitudes per unit; above the cap whenever every touched part has an exact engine |
-| Deterministic Pauli marginals | A marginals terminal on a unitary Clifford+T circuit of at least 12 qubits that the register parts decline. The propagation is exact, and at or below the statevector cap it hands over to the tree once its summed term count passes the dense run's amplitude updates divided by 64 |
-| Deterministic Pauli expectations | An expectation terminal on a Clifford circuit |
-| Scalar tensor contraction | An expectation or marginals terminal on a unitary circuit whose bounded greedy plan for every observable stays under a peak bound. From 18 qubits under the statevector cap the bound is `2^12` elements. Above the cap it is the tensor network peak cap (`PRISM_MAX_TN_PEAK_QUBITS`), and the plan must also cost less than an estimate of the MPS run `Auto` would take |
-| Real statevector (`RealStatevector`) | At `cap + 1` qubits above the complex statevector cap on CPU, any structurally real circuit without density matrix saves or an exact low-bond 1D MPS bound runs exact instead of falling back to approximate MPS. Below the cap on CPU from 20 qubits, entangled non-Clifford structurally real circuits without measurements (terminal measurements on `shots` and `sample_counts` are stripped first), resets, conditionals, regions, density matrix saves, dense unitaries of 3 or more qubits, or Pauli rotations also promote to `RealStatevector`. `ProductState`, `Stabilizer`, `Factored`, `Sparse`, `TensorNetwork`, and exact 1D MPS keep precedence; `observable_expectation`, noisy trajectories, custom start states, dynamic programs, and `ReducedDensityMatrix`/`Entropy` stay on complex `Statevector` |
-| Cubic phase hypergraph (`CubicPhase`) | An expectation or marginals terminal on a unitary circuit built from leading `H`, `CCZ` (or `H`-conjugated `CCX`), and trailing Cliffords, from 14 qubits under the statevector cap or at any width above it |
-| Orbit symmetry reduction (`OrbitQuotient`) | An expectation (weights at most 2 in `Z`), marginals, or terminal shots terminal on a non-Clifford circuit with exact permutation symmetry: `TwinBlocks` (`DickeEngine`) from 18 qubits under the cap when reduced dimension is at most `16,384` and compression is at least `64x`, or any supported symmetry (`TwinBlocks`, `Ring`, `Torus`) above the cap |
-| Bounded ZX phase teleportation (`ZxPhaseTeleport`) | Shots, expectations, or marginals on a discrete Clifford+T circuit (at most 2,000 instructions, at least 2 odd `pi/4` rotations, terminal measurements only) after the direct Clifford register declines; deterministic (`max_millis = 0`) and admitted only when T-count strictly drops and the rewritten circuit qualifies for the compiled Clifford sampler, deterministic Pauli expectations, or Clifford register |
-| Noisy Pauli path (`PauliPath`) | Analytic or sampled noisy expectation queries from 10 qubits (at most 64 observables, standard Pauli/damping/thermal/depolarizing channels) when channel damping outpaces non-Clifford rotations and the L1 truncation bound stays inside the target tolerance; sampled queries fall back to trajectories if the certificate does not hold |
+| Compiled Clifford sampler | Shots on a Clifford circuit whose measurements are terminal or defer to terminal; see [Compiled Samplers](./samplers.md) |
+| Clifford register (stabilizer rank) | Terminal Clifford+T shots with no reset from 16 qubits (or above the statevector cap when parts fit the process cap): register splits into parts of at most 26 qubits (or 20+20 cut, 64 total) and table work (`25 * 2^k` instruction-amplitudes) beats the dense cost `instructions * 2^n`. Circuits with register width `<= 20` decide from T count; wider ones dry-run the tableau |
+| Deferred Clifford register (stabilizer rank) | Clifford+T shots with mid-circuit measurements, Pauli guards over bit parities, or resets that defer to terminal measurements; same register test against dense walk cost (at most `shots` histories) |
+| Stabilizer rank branches | Above the statevector cap for non-deferrable mid-circuit Clifford+T shots up to 6 T gates |
+| Clifford register parts (stabilizer rank) | Expectations, marginals, or `probabilities_of` (`<= 10` qubits) on unitary Clifford+T circuits. Per-part cost picks the cheapest of a 1q Bloch vector, dense array (`<= 20` qubits), or backward propagation (`<= 20` excess rotations). Runs from 12 qubits under the cap when tableau `(instructions + t*n)*n` plus parts beat dense cost at 25 units each, or above the cap whenever every touched part fits |
+| Deterministic Pauli marginals | Unitary Clifford+T marginals from 12 qubits after register parts decline; exact, handing back to the tree under the cap if summed terms pass dense updates / 64 |
+| Deterministic Pauli expectations | Expectations on a Clifford circuit |
+| Scalar tensor contraction | Unitary expectations or marginals whose greedy plan stays under `2^12` elements (from 18 qubits below cap) or `PRISM_MAX_TN_PEAK_QUBITS` (above cap, when cheaper than the MPS estimate) |
+| Real statevector (`RealStatevector`) | On CPU at `cap + 1` for structurally real circuits without density-matrix saves or an exact 1D MPS bound; below cap from 20 qubits for entangled non-Clifford real circuits without mid-circuit ops, density-matrix saves, 3+ qubit dense unitaries, or Pauli rotations (`ProductState`, `Stabilizer`, `Factored`, `Sparse`, `TensorNetwork`, and exact 1D MPS take precedence; `observable_expectation`, noisy trajectories, custom start states, dynamic programs, and RDM/entropy stay complex) |
+| Cubic phase hypergraph (`CubicPhase`) | Unitary expectations or marginals on leading `H`, `CCZ` (or `H`-conjugated `CCX`), and trailing Cliffords (from 14 qubits below cap; any width above) |
+| Orbit symmetry reduction (`OrbitQuotient`) | Non-Clifford `Z`/`ZZ` expectations, marginals, or terminal shots with exact permutation symmetry: `TwinBlocks` from 18 qubits below cap (`reduced_dim <= 16,384`, `>= 64x` compression), or `TwinBlocks`/`Ring`/`Torus` above cap |
+| Bounded ZX phase teleportation (`ZxPhaseTeleport`) | Terminal Clifford+T shots, expectations, or marginals (`<= 2,000` ops, `>= 2` odd `pi/4` angles) after the direct register declines; deterministic (`max_millis = 0`), admitted only when T count strictly drops and unlocks compiled Clifford, SPD, or register execution |
+| Noisy Pauli path (`PauliPath`) | Analytic or sampled noisy expectations from 10 qubits (`<= 64` observables) when channel damping outpaces non-Clifford rotations and the L1 bound holds; sampled queries fall back to trajectories if uncertified |
 
 Each answers where the tree would have said statevector or stabilizer, so the backend a
 result reports
@@ -345,32 +345,13 @@ and the binding they share are on [Parameters, Binding and Gradients](./paramete
 
 ## Backend dispatch variants
 
-The `BackendKind` variants outside feature gates. `RealStatevectorBackend` has no
-`BackendKind` variant of its own: `Auto` and `AutoGpu` select it automatically on
-eligible real circuits, and callers can also construct it directly. `AutoGpu`,
-`StatevectorGpu`, `DensityMatrixGpu` and `StabilizerGpu` sit behind `gpu` (see the
-[GPU guide](../guides/gpu.md)), and `StatevectorDistributed` behind `distributed`.
-
-| Variant | Backend | Selection |
-|---------|---------|-----------|
-| `Auto` | Decision tree (see above) | Default |
-| `Statevector` | Full state vector | Explicit or auto (dense below cap) |
-| `Stabilizer` | Aaronson-Gottesman tableau | Explicit or auto (all Clifford) |
-| `FactoredStabilizer` | One tableau per cluster | Explicit or auto (large independent Clifford blocks) |
-| `Sparse` | Hash map state | Explicit or auto (below cap at 16 to 128 qubits with small support, or above cap within scaled support cap) |
-| `Mps { max_bond_dim }` | Matrix product state | Explicit or auto (above cap, or exact 1D bond at most 16 from 20 qubits for shots, expectations, and marginals) |
-| `Mpo { max_bond_dim }` | Matrix product operator mixed state | Explicit |
-| `Camps { max_bond_dim }` | Clifford-augmented MPS | Explicit |
-| `ProductState` | Product of qubit states | Explicit or auto (no entangling gates) |
-| `TensorNetwork` | Deferred contraction | Explicit, or auto for an expectation or marginals terminal (see the routes table) |
-| `TensorNetworkBounded { tolerance }` | Deferred contraction with truncation past the peak cap | Explicit |
-| `TensorNetworkBp { max_bond_dim }` | Graph-native tensor-network belief propagation | Explicit |
-| `Factored` | Dynamic split state | Explicit or auto (partial independence) |
-| `DensityMatrix` | Exact mixed state | Explicit |
-| `StabilizerRank` | Weighted stabilizer sum, or a Clifford tableau over a dense T register for terminal shots | Explicit, or auto for shots, expectations, and marginals (see the routes table); never auto for probabilities |
-| `StochasticPauli { num_samples }` | SPP | Explicit |
-| `DeterministicPauli { truncation }` | SPD | Explicit, or auto for marginals and expectations (see the routes table) |
-| `PauliPath { epsilon, max_terms }` | Noisy Heisenberg Pauli sum | Explicit, or auto for damped noisy expectations from 10 qubits (see the routes table) |
+[Choosing a Backend](../getting-started/choosing-a-backend.md) tabulates every
+`BackendKind` variant, which ones `Auto` selects, and the standalone engines outside
+`BackendKind` (including `RealStatevectorBackend`, which `Auto` and `AutoGpu` pick
+automatically on eligible real circuits). `AutoGpu`, `StatevectorGpu`,
+`DensityMatrixGpu`, and `StabilizerGpu` sit behind `gpu` ([GPU guide](../guides/gpu.md)),
+and `StatevectorDistributed` sits behind `distributed`
+([Distributed guide](../guides/distributed.md)).
 
 ## Query route inspection
 

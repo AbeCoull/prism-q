@@ -65,6 +65,15 @@
 #                   same binaries on a later attempt answer it without a rebuild.
 #   --out DIR      reports, logs, and the status file (default bench_results/queue-<stamp>)
 #   --cache DIR     binary cache (default bench_results/bin)
+#   --cache-max-files N
+#                   maximum cached binaries to retain in --cache after builds
+#                   (default 20, 0 disables pruning). Active binaries for the
+#                   current queue are touched and never evicted.
+#   --keep-runs N   maximum queue-* output directories to retain beside --out
+#                   (default 20, 0 disables pruning). Applies only when --out
+#                   is a queue-* directory.
+#   --prune-only    prune --cache and old queue-* directories, then exit
+#                   without running a queue file
 #   --ref-root DIR  where reference worktrees live (default: next to the repository)
 #   --wait-idle S   seconds each A/B waits for an idle host (default 3600)
 #   --task-name N   scheduled task name for --schedule on Windows (default
@@ -96,6 +105,9 @@ BUILD_ONLY=""
 RETRIES=2
 OUT_DIR=""
 CACHE_DIR=""
+CACHE_MAX_FILES=20
+KEEP_RUNS=20
+PRUNE_ONLY=""
 REF_ROOT=""
 WAIT_IDLE=3600
 TASK_NAME="PrismBenchQueue"
@@ -104,21 +116,88 @@ QUEUE_FILE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --schedule)  SCHEDULE=1; shift ;;
-        --dry-run)   DRY_RUN=1; shift ;;
-        --build-only) BUILD_ONLY=1; shift ;;
-        --retries)   RETRIES="$2"; shift 2 ;;
-        --out)      OUT_DIR="$2"; shift 2 ;;
-        --cache)     CACHE_DIR="$2"; shift 2 ;;
-        --ref-root)  REF_ROOT="$2"; shift 2 ;;
-        --wait-idle) WAIT_IDLE="$2"; shift 2 ;;
-        --task-name) TASK_NAME="$2"; shift 2 ;;
-        --force-lock) FORCE_LOCK=1; shift ;;
-        -h|--help)   awk 'NR > 1 && !/^#/ { exit } NR > 1' "${BASH_SOURCE[0]}"; exit 0 ;;
-        -*)          echo "Unknown option: $1" >&2; exit 1 ;;
-        *)           QUEUE_FILE="$1"; shift ;;
+        --schedule)        SCHEDULE=1; shift ;;
+        --dry-run)         DRY_RUN=1; shift ;;
+        --build-only)      BUILD_ONLY=1; shift ;;
+        --retries)         RETRIES="$2"; shift 2 ;;
+        --out)             OUT_DIR="$2"; shift 2 ;;
+        --cache)           CACHE_DIR="$2"; shift 2 ;;
+        --cache-max-files) CACHE_MAX_FILES="$2"; shift 2 ;;
+        --keep-runs)       KEEP_RUNS="$2"; shift 2 ;;
+        --prune-only)      PRUNE_ONLY=1; shift ;;
+        --ref-root)        REF_ROOT="$2"; shift 2 ;;
+        --wait-idle)       WAIT_IDLE="$2"; shift 2 ;;
+        --task-name)       TASK_NAME="$2"; shift 2 ;;
+        --force-lock)      FORCE_LOCK=1; shift ;;
+        -h|--help)         awk 'NR > 1 && !/^#/ { exit } NR > 1' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -*)                echo "Unknown option: $1" >&2; exit 1 ;;
+        *)                 QUEUE_FILE="$1"; shift ;;
     esac
 done
+
+# Prune cached binaries beyond CACHE_MAX_FILES, keeping newest mtimes and any
+# paths passed as protected arguments.
+prune_cache() {
+    (( CACHE_MAX_FILES > 0 )) || return 0
+    [[ -d "$CACHE_DIR" ]] || return 0
+    local keep_list="|" arg f count=0 to_remove=()
+    for arg in "$@"; do
+        [[ -n "$arg" ]] && keep_list+="$(basename "$arg")|"
+    done
+    while IFS= read -r f; do
+        [[ -n "$f" && -f "$CACHE_DIR/$f" ]] || continue
+        [[ "$f" == *.tmp ]] && continue
+        count=$((count + 1))
+        if (( count > CACHE_MAX_FILES )) && [[ "$keep_list" != *"|$f|"* ]]; then
+            to_remove+=("$CACHE_DIR/$f")
+        fi
+    done < <(ls -1t "$CACHE_DIR" 2>/dev/null)
+    if (( ${#to_remove[@]} > 0 )); then
+        rm -f "${to_remove[@]}"
+        echo "Pruned ${#to_remove[@]} cached binary file(s) from $CACHE_DIR (limit $CACHE_MAX_FILES)."
+    fi
+}
+
+# Prune old queue-* run directories in $1 beyond KEEP_RUNS, skipping $2 if set.
+prune_runs() {
+    (( KEEP_RUNS > 0 )) || return 0
+    local root="$1" active="${2:-}" d count=0 to_remove=()
+    [[ -d "$root" ]] || return 0
+    while IFS= read -r d; do
+        [[ -n "$d" && -d "$d" ]] || continue
+        count=$((count + 1))
+        if (( count > KEEP_RUNS )) && [[ "$d" != "$active" ]]; then
+            to_remove+=("$d")
+        fi
+    done < <(ls -1dt "$root"/queue-* 2>/dev/null)
+    if (( ${#to_remove[@]} > 0 )); then
+        rm -rf "${to_remove[@]}"
+        echo "Pruned ${#to_remove[@]} old queue run(s) from $root (limit $KEEP_RUNS)."
+    fi
+}
+
+CACHE_DIR="${CACHE_DIR:-$PROJECT_DIR/bench_results/bin}"
+
+if [[ ! "$CACHE_MAX_FILES" =~ ^[0-9]+$ ]]; then
+    echo "Error: --cache-max-files must be a non-negative integer, got '$CACHE_MAX_FILES'." >&2
+    exit 1
+fi
+if [[ ! "$KEEP_RUNS" =~ ^[0-9]+$ ]]; then
+    echo "Error: --keep-runs must be a non-negative integer, got '$KEEP_RUNS'." >&2
+    exit 1
+fi
+
+if [[ -n "$PRUNE_ONLY" ]]; then
+    if [[ -z "$FORCE_LOCK" ]] && ! bench_lock_wait "$PROJECT_DIR" 0; then
+        exit 1
+    fi
+    RUNS_ROOT="${OUT_DIR:-$PROJECT_DIR/bench_results}"
+    [[ -d "$CACHE_DIR" ]] && CACHE_DIR="$(cd "$CACHE_DIR" && pwd)"
+    [[ -d "$RUNS_ROOT" ]] && RUNS_ROOT="$(cd "$RUNS_ROOT" && pwd)"
+    prune_cache
+    prune_runs "$RUNS_ROOT"
+    exit 0
+fi
 
 if [[ -z "$QUEUE_FILE" || ! -f "$QUEUE_FILE" ]]; then
     echo "Error: name a queue file. See --help for its format." >&2
@@ -126,7 +205,6 @@ if [[ -z "$QUEUE_FILE" || ! -f "$QUEUE_FILE" ]]; then
 fi
 QUEUE_FILE="$(cd "$(dirname "$QUEUE_FILE")" && pwd)/$(basename "$QUEUE_FILE")"
 OUT_DIR="${OUT_DIR:-$PROJECT_DIR/bench_results/queue-$(date +%Y-%m-%d_%H%M%S)}"
-CACHE_DIR="${CACHE_DIR:-$PROJECT_DIR/bench_results/bin}"
 REF_ROOT="${REF_ROOT:-$(dirname "$PROJECT_DIR")}"
 mkdir -p "$OUT_DIR" "$CACHE_DIR" "$REF_ROOT"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
@@ -141,7 +219,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # --- Detach ---
 
 if [[ -n "$SCHEDULE" ]]; then
-    args=(--out "$OUT_DIR" --cache "$CACHE_DIR" --ref-root "$REF_ROOT" --wait-idle "$WAIT_IDLE"
+    args=(--out "$OUT_DIR" --cache "$CACHE_DIR" --cache-max-files "$CACHE_MAX_FILES"
+          --keep-runs "$KEEP_RUNS" --ref-root "$REF_ROOT" --wait-idle "$WAIT_IDLE"
           --retries "$RETRIES" --task-name "$TASK_NAME" ${FORCE_LOCK:+--force-lock}
           ${BUILD_ONLY:+--build-only} "$QUEUE_FILE")
     if command -v schtasks >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
@@ -405,6 +484,14 @@ for (( s = 0; s < ${#STEP_NAME[@]}; s++ )); do
     fi
 done
 mark "END build failed=$build_failed"
+
+for exe in "${NEW_EXE_OF[@]}" "${REF_EXE_OF[@]}"; do
+    [[ -n "$exe" && -f "$exe" ]] && touch "$exe" 2>/dev/null
+done
+prune_cache "${NEW_EXE_OF[@]}" "${REF_EXE_OF[@]}"
+if [[ "$(basename "$OUT_DIR")" == queue-* ]]; then
+    prune_runs "$(dirname "$OUT_DIR")" "$OUT_DIR"
+fi
 
 if [[ -n "$BUILD_ONLY" ]]; then
     mark "ALLDONE"

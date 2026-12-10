@@ -204,6 +204,79 @@ else
     sed 's/^/      /' "$tree/log" "$tree/out/status.txt" 2>/dev/null
 fi
 
+# Pruning keeps the newest cached binaries up to --cache-max-files and protects
+# binaries belonging to the active queue even when older entries fill the dir.
+setup prune-active "0"
+tree="$SCRATCH/prune-active"
+mkdir -p "$tree/cache"
+for name in old1 old2 old3; do
+    : > "$tree/cache/$name"
+    touch -d "2025-01-01 00:00:00" "$tree/cache/$name"
+done
+check prune-active 0 1 '^END step exit=0' --cache-max-files 2
+if (( $(find "$tree/cache" -type f | wc -l) == 2 )) &&
+   [[ ! -e "$tree/cache/old1" && ! -e "$tree/cache/old2" && ! -e "$tree/cache/old3" ]]; then
+    PASS=$((PASS + 1)); echo "ok    cache pruning evicts old binaries and preserves active ones"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  cache pruning left unexpected files in $tree/cache"
+    ls -la "$tree/cache"
+fi
+
+# --prune-only trims both cached binaries and old queue-* directories without
+# requiring a queue file.
+ptree="$SCRATCH/prune-only"
+mkdir -p "$ptree/cache" "$ptree/runs/queue-2025-01-01_000000" \
+    "$ptree/runs/queue-2025-01-02_000000" "$ptree/runs/queue-2025-01-03_000000" \
+    "$ptree/runs/keep-custom"
+for i in 1 2 3; do
+    : > "$ptree/cache/bin-$i"
+    touch -d "2025-01-0$i 00:00:00" "$ptree/cache/bin-$i"
+    touch -d "2025-01-0$i 00:00:00" "$ptree/runs/queue-2025-01-0${i}_000000"
+done
+bash "$SCRIPT_DIR/bench_queue.sh" --prune-only --cache "$ptree/cache" \
+    --out "$ptree/runs" --cache-max-files 1 --keep-runs 1 > "$ptree/log" 2>&1
+got=$?
+if [[ "$got" == 0 ]] &&
+   [[ -f "$ptree/cache/bin-3" && ! -e "$ptree/cache/bin-1" && ! -e "$ptree/cache/bin-2" ]] &&
+   [[ -d "$ptree/runs/queue-2025-01-03_000000" && -d "$ptree/runs/keep-custom" ]] &&
+   [[ ! -e "$ptree/runs/queue-2025-01-01_000000" && ! -e "$ptree/runs/queue-2025-01-02_000000" ]]; then
+    PASS=$((PASS + 1)); echo "ok    prune-only trims cache and queue-* directories"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  prune-only exit $got"
+    sed 's/^/      /' "$ptree/log"
+    ls -la "$ptree/cache" "$ptree/runs"
+fi
+
+# Non-numeric pruning limits fail explicitly instead of silently disabling pruning.
+bad_out="$(bash "$SCRIPT_DIR/bench_queue.sh" --prune-only --cache "$ptree/cache" \
+    --cache-max-files abc 2>&1)"
+got=$?
+if [[ "$got" == 1 ]] && grep -q 'non-negative integer' <<< "$bad_out"; then
+    PASS=$((PASS + 1)); echo "ok    non-numeric --cache-max-files is rejected"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  non-numeric --cache-max-files exit $got: $bad_out"
+fi
+
+# --prune-only refuses to delete cached binaries while a live MEASURING lock exists.
+ltree="$SCRATCH/prune-locked"
+mkdir -p "$ltree/cache"
+: > "$ltree/cache/bin-1"
+: > "$ltree/cache/bin-2"
+sleep 300 &
+PRUNE_SLEEPER=$!
+printf 'pid: %s\nby: test\n' "$PRUNE_SLEEPER" > "$ltree/MEASURING"
+PRISM_BENCH_LOCK="$ltree/MEASURING" bash "$SCRIPT_DIR/bench_queue.sh" --prune-only \
+    --cache "$ltree/cache" --cache-max-files 1 > "$ltree/log" 2>&1
+got=$?
+kill "$PRUNE_SLEEPER" 2>/dev/null
+wait "$PRUNE_SLEEPER" 2>/dev/null
+if [[ "$got" == 1 ]] && (( $(find "$ltree/cache" -type f | wc -l) == 2 )); then
+    PASS=$((PASS + 1)); echo "ok    prune-only refuses to run while MEASURING lock is held"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL  prune-only lock check exit $got"
+    sed 's/^/      /' "$ltree/log"
+fi
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

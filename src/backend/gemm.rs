@@ -15,6 +15,16 @@ const ONE: Complex64 = Complex64::new(1.0, 0.0);
 #[cfg(feature = "parallel")]
 pub(crate) const MIN_FAER_GEMM_WORK: usize = 1 << 18;
 
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn gemm_par() -> faer::Par {
+    if crate::backend::serial_kernels() {
+        faer::Par::Seq
+    } else {
+        faer::Par::rayon(0)
+    }
+}
+
 /// `out = xᵀ · y` over row-major `x` (`r` by `m`), `y` (`r` by `n`) and
 /// `out` (`m` by `n`), with `y` conjugated when `CONJ_Y`.
 pub(crate) fn gemm_tn<const CONJ_Y: bool>(
@@ -36,14 +46,14 @@ pub(crate) fn gemm_tn<const CONJ_Y: bool>(
     #[cfg(feature = "parallel")]
     if r * m * n >= MIN_FAER_GEMM_WORK {
         use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
+        use faer::{Accum, MatMut, MatRef};
         let out = MatMut::from_column_major_slice_mut(out, n, m);
         let y = MatRef::from_column_major_slice(y, n, r);
         let x = MatRef::from_column_major_slice(x, m, r).transpose();
         if CONJ_Y {
-            matmul(out, Accum::Replace, y.conjugate(), x, ONE, Par::rayon(0));
+            matmul(out, Accum::Replace, y.conjugate(), x, ONE, gemm_par());
         } else {
-            matmul(out, Accum::Replace, y, x, ONE, Par::rayon(0));
+            matmul(out, Accum::Replace, y, x, ONE, gemm_par());
         }
         return;
     }
@@ -104,14 +114,14 @@ pub(crate) fn faer_gemm_nn(
     n: usize,
 ) {
     use faer::linalg::matmul::matmul;
-    use faer::{Accum, MatMut, MatRef, Par};
+    use faer::{Accum, MatMut, MatRef};
     matmul(
         MatMut::from_column_major_slice_mut(out, n, m),
         Accum::Replace,
         MatRef::from_column_major_slice(y, n, k),
         MatRef::from_column_major_slice(x, k, m),
         ONE,
-        Par::rayon(0),
+        gemm_par(),
     );
 }
 
@@ -136,14 +146,14 @@ pub(crate) fn gemm_nh(
     #[cfg(feature = "parallel")]
     if m * k * n >= MIN_FAER_GEMM_WORK {
         use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
+        use faer::{Accum, MatMut, MatRef};
         matmul(
             MatMut::from_column_major_slice_mut(out, n, m),
             Accum::Replace,
             MatRef::from_column_major_slice(y, k, n).adjoint(),
             MatRef::from_column_major_slice(x, k, m),
             ONE,
-            Par::rayon(0),
+            gemm_par(),
         );
         return;
     }
@@ -306,14 +316,14 @@ pub(crate) fn gemm_nn_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: us
     #[cfg(feature = "parallel")]
     if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
         use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
+        use faer::{Accum, MatMut, MatRef};
         matmul(
             MatMut::from_column_major_slice_mut(out, n, m),
             Accum::Replace,
             MatRef::from_column_major_slice(y, n, k),
             MatRef::from_column_major_slice(x, k, m),
             1.0,
-            Par::rayon(0),
+            gemm_par(),
         );
         return;
     }
@@ -341,14 +351,14 @@ pub(crate) fn gemm_nt_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: us
     #[cfg(feature = "parallel")]
     if m * k * n >= MIN_FAER_REAL_GEMM_WORK {
         use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
+        use faer::{Accum, MatMut, MatRef};
         matmul(
             MatMut::from_column_major_slice_mut(out, n, m),
             Accum::Replace,
             MatRef::from_column_major_slice(y, k, n).transpose(),
             MatRef::from_column_major_slice(x, k, m),
             1.0,
-            Par::rayon(0),
+            gemm_par(),
         );
         return;
     }

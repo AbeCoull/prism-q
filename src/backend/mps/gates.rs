@@ -128,7 +128,8 @@ impl MpsBackend {
         let mat = scratch_slice(&mut self.scratch_mat, rows * cols);
 
         #[cfg(feature = "parallel")]
-        let parallel = bl >= MIN_BOND_FOR_PAR && br >= MIN_BOND_FOR_PAR;
+        let parallel =
+            !crate::backend::serial_kernels() && bl >= MIN_BOND_FOR_PAR && br >= MIN_BOND_FOR_PAR;
         #[cfg(not(feature = "parallel"))]
         let parallel = false;
 

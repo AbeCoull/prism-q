@@ -72,7 +72,12 @@ pub fn svd(a: &[Complex64], m: usize, n: usize) -> SvdResult {
 pub(crate) fn svd_with_workspace(ws: &mut SvdWorkspace, a: &[Complex64], m: usize, n: usize) {
     #[cfg(feature = "parallel")]
     if m * n >= 256 {
-        svd_faer_into_par(ws, a, m, n, faer::get_global_parallelism());
+        let par = if crate::backend::serial_kernels() {
+            faer::Par::Seq
+        } else {
+            faer::get_global_parallelism()
+        };
+        svd_faer_into_par(ws, a, m, n, par);
         return;
     }
     svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, true);
@@ -103,8 +108,15 @@ pub(crate) fn svd_singular_values_with_workspace<'a>(
     n: usize,
 ) -> &'a [f64] {
     #[cfg(feature = "parallel")]
-    if m * n >= 256 && faer_svd_core(ws, a, m, n, false, false, faer::get_global_parallelism()) {
-        return &ws.result.s;
+    if m * n >= 256 {
+        let par = if crate::backend::serial_kernels() {
+            faer::Par::Seq
+        } else {
+            faer::get_global_parallelism()
+        };
+        if faer_svd_core(ws, a, m, n, false, false, par) {
+            return &ws.result.s;
+        }
     }
     svd_jacobi_into(&mut ws.jacobi, &mut ws.result, a, m, n, false);
     &ws.result.s

@@ -524,14 +524,12 @@ pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
 pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
 
 /// Whether trajectory runs of `width` qubits on `route` split across workers: below
-/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, on MPS trajectories (whose
-/// small bond states run serial inside each worker), and by
+/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, and by
 /// [`crate::backend::state_splits_across_workers`] on every other route.
 #[cfg(feature = "parallel")]
 fn trajectories_split(route: crate::metadata::ResolvedBackend, width: usize) -> bool {
     match route {
         crate::metadata::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
-        crate::metadata::ResolvedBackend::Mps => true,
         _ => crate::backend::state_splits_across_workers(route, width),
     }
 }

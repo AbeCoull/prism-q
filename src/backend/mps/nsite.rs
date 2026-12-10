@@ -74,7 +74,7 @@ impl MpsBackend {
         let mut out = vec![ZERO; bl * gate_chunk];
 
         #[cfg(feature = "parallel")]
-        if bl >= MIN_BOND_FOR_PAR {
+        if !crate::backend::serial_kernels() && bl >= MIN_BOND_FOR_PAR {
             out.par_chunks_mut(gate_chunk)
                 .enumerate()
                 .for_each(|(alpha, chunk)| {
@@ -137,7 +137,7 @@ impl MpsBackend {
             mat.clear();
             mat.resize(rows * cols, ZERO);
             #[cfg(feature = "parallel")]
-            if cur_bl >= MIN_BOND_FOR_PAR * 2 {
+            if !crate::backend::serial_kernels() && cur_bl >= MIN_BOND_FOR_PAR * 2 {
                 let rem = &remaining;
                 let rd = remaining_dim;
                 mat.par_iter_mut().enumerate().for_each(|(out_idx, elem)| {

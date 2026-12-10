@@ -217,15 +217,40 @@ mwpm_rate = dyn_mwpm.logical_error_rate_heralded(
 )
 ```
 
+### Rare logical error rates (multilevel splitting)
+
+All four decoders (`UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`, and
+`TesseractDecoder`) expose `estimate_logical_error_rate_splitting(model, options=None)`,
+implementing Bravyi-Vargo Metropolis-Hastings multilevel splitting for deep sub-threshold
+logical error rates (`10^-8` to `10^-15`). `SplittingOptions` configures `seed` (`42`),
+`top_level_shots` (`8000`), `num_walkers` (`8`), `burn_steps` (`1500`), `sample_steps`
+(`4000`), `thin` (`10`), and `initial_scale` (`None` for automatic calibration). The
+returned `SplittingEstimate` holds `logical_error_rate`, `log10_error_rate`,
+`standard_error`, `relative_error`, `total_decoder_calls`, and `levels`
+(`list[SplittingLevel]`):
+
+```python
+from prism_q import SplittingOptions
+
+split_opts = SplittingOptions(
+    seed=42,
+    top_level_shots=500,
+    num_walkers=2,
+    burn_steps=100,
+    sample_steps=300,
+)
+split_est = decoder.estimate_logical_error_rate_splitting(
+    dem.decompose_graphlike(), split_opts
+)
+print(split_est.logical_error_rate, split_est.log10_error_rate, len(split_est.levels))
+```
+
 ## Feedforward
 
-`feedforward(records, expected, body)` applies the gates and resets of `body`, a
-second `QecProgram` holding the correction, only in shots where the parity over
-`records` equals `expected`. A body of only Pauli gates (`X`, `Y`, `Z`, identity) runs
-on the compiled path of `run()`, where the correction becomes a fixed set of record
-flips. Any other body breaks the single affine map that sampler applies to every shot,
-so the program runs through `run_reference()`, the per-shot statevector path, at
-`O(shots * 2^n)`. That suits small programs.
+`feedforward(records, expected, body)` runs `body` (a `QecProgram`) when the parity over
+`records` equals `expected`. Pauli-only bodies run on the compiled path of `run()`;
+non-Pauli bodies fall back to `run_reference()` (`O(shots * 2^n)`). See
+[QEC programs](../architecture/qec-programs.md#feed-forward) for details.
 
 ```python
 from prism_q import Gate, QecProgram, QecRecordRef

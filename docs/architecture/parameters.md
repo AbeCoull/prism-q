@@ -165,5 +165,41 @@ Cost is `1 + 2 * links` evaluations against the adjoint's one, with no light con
 pruning: a trainable gate with a zero gradient is still evaluated twice. Evaluations run
 in sequence, because each already drives a Rayon parallel backend run and several in
 flight would multiply peak state memory by the parameter count, the resource this path
-exists to stay under. With a noise model, only the density matrix kinds accept the pair
-([noise across the terminals](./engine.md#noise-across-the-terminals)).
+exists to stay under. With a noise model, only the density matrix kinds and `PauliPath`
+accept the pair ([noise across the terminals](./engine.md#noise-across-the-terminals)).
+
+## Noisy reverse-mode gradients
+
+Two standalone engines avoid the `1 + 2 * links` forward evaluations of parameter shift
+on noisy variational circuits:
+
+- **`PauliDagAd`** (`src/engines/unified_pauli/dag_ad.rs`) compiles a circuit,
+  `PauliObservable`, `Parameters`, and optional `NoiseModel` once into a flat arena of
+  static and rotation edges. `PauliDagAd::evaluate` runs one forward and one backward
+  pass over the arena for any parameter vector; `run_noisy_expectation_gradient` compiles
+  and evaluates at the template angles. `PauliDagOptions` caps `max_terms` (default
+  `4096`; `0` for exact compilation up to the internal ceiling) and `prune_threshold`
+  (`1e-12`). Both Rust and Python expose this API.
+- **`SpectralDmState`** (`src/engines/spectral_dm/`) represents a mixed state up to 26
+  qubits as `r <= max_rank` orthonormal eigenkets and evaluates noisy reverse-mode
+  adjoint gradients through `run_spectral_dm_gradient` (CPU) and
+  `run_spectral_dm_gradient_with_gpu` (`gpu` feature). Checkpoints spill to host memory
+  when device VRAM falls below headroom, and `SpectralDmReport::discarded_trace` bounds
+  the L1 trace distance lost to rank compression.
+
+## Trigonometric TCI surrogate
+
+`PreparedCircuit::compile_surrogate(&observable, &options, seed)` (`src/engines/surrogate/`)
+builds a `TrigonometricSurrogate` that approximates `E(theta)` as a tensor train over
+equidistant Dirichlet nodes in parameter space via two-site tensor cross interpolation
+(TCI). Exact harmonic degrees per parameter slot are inferred from the causal cone of
+the observable unless overridden by `SurrogateOptions::degrees` (default
+`max_degree_per_param = 8`, `tolerance = 1e-6`, `max_bond_dim = 24`, `max_sweeps = 6`,
+`max_oracle_calls = 50_000`).
+
+Once compiled, `eval`, `eval_many`, `eval_and_grad`, and `eval_and_grad_into` evaluate
+`E(theta)` and exact analytic derivatives of the trigonometric interpolant in
+microseconds without invoking the quantum backend again. Compilation requires a
+deterministic expectation oracle (`StochasticPauli` is rejected), and
+`SurrogateOptions::allow_unconverged` (default `false`) controls whether stopping at
+`max_bond_dim` or `max_sweeps` returns a warning report or an error.

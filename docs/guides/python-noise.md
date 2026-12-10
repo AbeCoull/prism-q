@@ -102,12 +102,10 @@ factored, and MPS backends. The stabilizer samplers decline it.
 
 ### Leakage
 
-`leakage(p)`, `seepage(p)` and the two-qubit `leakage_transport(p)` give each trajectory
-a leak flag per qubit. A leaked qubit ignores gates, a gate pairing it with others
-applies a uniformly random Pauli to them, measuring it reports 1, and a reset or a
-seepage (to a uniformly random basis state) clears it. `ShotsResult.leaked`, the erasure
-herald, is a `(num_shots, num_qubits)` bool array marking qubits that leaked at any
-point of the shot, or `None` without leakage:
+`leakage(p)`, `seepage(p)` and the two-qubit `leakage_transport(p)` attach per-qubit
+leak flags to trajectory runs; `ShotsResult.leaked` returns a `(num_shots, num_qubits)`
+bool erasure herald array (or `None` without leakage). See [Leakage](noise.md#leakage)
+for gate and measurement semantics.
 
 ```python
 leaky = (
@@ -121,12 +119,9 @@ result = simulate(circuit).backend(BackendKind.statevector()).seed(42).noise(lea
 assert result.leaked.shape == (1000, circuit.num_qubits)
 ```
 
-Leakage needs a per-shot trajectory, so the density matrix backend rejects it. QEC
-programs take `QecNoise.leak(p)`, `seep(p)` and `leak_transport(p)` (text form
-`LEAK(p)`, `SEEP(p)`, `LEAK_TRANSPORT(p)`), sampled as heralded erasures with one
-`QecSampleResult.heralds` column per `LEAK` target. [Leakage](noise.md#leakage) and
-[Leakage as heralded erasure](qec.md#leakage-as-heralded-erasure) describe the two
-models.
+The density matrix rejects leakage. For QEC programs, use `QecNoise.leak(p)`, `seep(p)`,
+and `leak_transport(p)` (`QecSampleResult.heralds`, see
+[Leakage as heralded erasure](qec.md#leakage-as-heralded-erasure)).
 
 ### Timed and correlated noise
 
@@ -219,3 +214,31 @@ classical bit reads 1 under Pauli noise, without sampling or a rank limit.
 independent errors that leave the state unchanged and that no final measurement
 detects, and `noisy_marginals(noiseless)` maps noiseless record marginals to noisy
 ones.
+
+For noisy expectation values and gradients past the density-matrix cap, see
+`expectation_sampled` and `PauliDagAd` in
+[Observables and Gradients](python-observables.md).
+
+## Gates compiled from pulses (`prism_q.pulse`)
+
+The `prism_q.pulse` submodule wraps the `unstable-pulse` transmon integrator for one to
+three coupled transmons (`MAX_DIMENSION = 512`), compiling a `Schedule` into a nearest
+computational unitary, leakage probabilities, a residual Kraus channel (`error_after`),
+and Pauli twirl rates (`pauli_rates`). The submodule is registered in every build; check
+`pulse.is_supported()` to see whether the extension was compiled with `unstable-pulse`
+(without it, constructors and `compile` / `evolve` raise `PrismError`):
+
+```python,ignore
+import math
+from prism_q import Gate, pulse
+
+device = pulse.Device([pulse.Transmon(5e9, -300e6, levels=3)]).relaxation(0, 50e-6, 30e-6)
+schedule = pulse.Schedule(1e-9)
+drag = pulse.Envelope.drag(amp=50e6, sigma=5e-9, beta=1.0 / (2.0 * math.pi * 300e6))
+schedule.play(0, 0.0, 20e-9, drag)
+
+compiled = pulse.compile(device, schedule, substeps=16)
+unitary = compiled.unitary()
+residual = compiled.error_after(Gate.x())
+pauli_rates = compiled.pauli_rates(Gate.x())
+```

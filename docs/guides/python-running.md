@@ -25,6 +25,7 @@ outcome = sim.run()
 | `reduced_density_matrix(qubits)` | `ReducedDensityMatrix`: `.matrix` over a subset with `qubits[0]` the lowest bit, `.purity`, `.metadata` | density matrix or `mpo()` | yes |
 | `entanglement_entropy(subsystem)` | `EntropyResult`: von Neumann entropy of the cut in nats, with `.schmidt_values` | no (pure states only) | yes |
 | `expectation(obs)` | `ExpectationResult` for a list of observables: `.values` per observable, `.std_errors` from a sampling route, `.metadata` naming the backend; `ObservableExpectation` for a `PauliObservable`: the weighted mean with its variance, group variances and standard error | density matrix, `mpo()`, `pauli_path()`, or `auto()` on damped circuits from 10q | yes |
+| `expectation_sampled(obs, trajectories)` | `ExpectationResult`: sample means and `.std_errors` averaged over `trajectories` pure-state noise trajectories | yes (pure-state backends, no readout error) | yes |
 | `observable_variance(obs)` | `ObservableVariance`: `<H^2> - <H>^2` beside the mean | density matrix only | yes |
 | `expectation_gradient(h, params)` | `ExpectationGradient`: `.value` and `.gradient` via the adjoint method | no | no |
 | `expectation_gradient_shift(h, params)` | `ExpectationGradient` via the parameter-shift rule | density matrix or `pauli_path()` | yes |
@@ -106,17 +107,15 @@ set_default_limits(Limits(max_statevector_qubits=26))
 set_default_limits(Limits())  # back to the environment and detection
 ```
 
-Every `Limits` field is a keyword argument that defaults to `None`, meaning the layer
-below decides: `memory_budget_bytes`; the qubit caps `max_statevector_qubits`,
-`max_density_matrix_qubits`, `max_probability_qubits` (a dense probability array),
-`max_export_qubits` (a dense state vector export), `max_sparse_qubits`,
-`max_factored_merge_qubits`, `max_stabilizer_cluster_qubits`,
-`max_mps_workspace_qubits` and `max_tn_peak_qubits`; `max_tn_slices` (default 1024),
-the slices a tensor network contraction may sum over; `auto_mps_bond_dim` (default
-256), the bond cap of the MPS that automatic dispatch falls back to; and
-`max_qec_reference_qubits` (default 20), the widest `EXP_VAL` program the analytical
-ladder cannot lower that `run_qec_program` runs on the reference runner.
-`default_limits()` returns the process default.
+Every `Limits` field is an optional keyword argument defaulting to `None` (inherit from
+the layer below): `memory_budget_bytes`, the per-cap qubit limits (`max_statevector_qubits`,
+`max_density_matrix_qubits`, `max_probability_qubits`, `max_export_qubits`,
+`max_sparse_qubits`, `max_factored_merge_qubits`, `max_stabilizer_cluster_qubits`,
+`max_mps_workspace_qubits`, `max_tn_peak_qubits`), plus `max_tn_slices`,
+`auto_mps_bond_dim`, `max_qec_reference_qubits`, and `min_fidelity_estimate` (optional
+MPS fidelity floor in `[0.0, 1.0]`). [Performance and SIMD](performance.md#limits-also-settable-in-code)
+lists every default and environment variable. `default_limits()` returns the process
+default.
 
 ### Distributions too wide to write down
 
@@ -158,18 +157,11 @@ print(result.metadata.bond)                  # None unless the MPS ran
 print(result.metadata.blocks)                # per-block engines when 'Decomposed'
 ```
 
-`is_exact` is False when the engine can discard state weight or estimate by sampling. An
-MPS reports the run instead: one whose cuts discarded nothing past rounding reports
-`is_exact == True` at any bond cap.
-
-An MPS run also reports `bond`, a `BondReport`: `peak` (the widest bond any cut kept),
-`cap` (the configured maximum), and `saturated` (`peak >= cap`). A run whose peak stayed
-under the cap truncated nothing on the cap's account.
-
-Automatic dispatch sends a circuit past the statevector cap to the sparse map when its
-state never holds more than 128 basis states, and to an MPS with a bounded bond otherwise.
-The MPS route is the default and the result says so; `.require_exact()` rejects it with a
-`PrismError` naming the engine it would have used.
+`is_exact` is `False` when the engine can discard state weight or estimate by sampling;
+`bond` is a `BondReport` (`peak`, `cap`, `saturated`) on MPS/MPO runs (see
+[Capability and Support Matrix](capabilities.md#what-kind-of-answer-a-result-is) for the
+exactness contract). Add `.require_exact()` to reject approximate fallbacks past the
+statevector cap with a `PrismError` naming the rejected engine:
 
 ```python
 big_circuit = circuits.hardware_efficient_ansatz(40, 2)
@@ -250,8 +242,10 @@ one overrides it.
 | `auto_gpu(context)`, `statevector_gpu(context)`, `stabilizer_gpu(context)`, `density_matrix_gpu(context)` | CUDA device paths, see [GPU backends](#gpu-backends) |
 
 The density matrix backend stores `4^n` amplitudes, so its qubit ceiling is about half
-the statevector cap. Exceeding it raises `PrismError` naming the cap.
-`statevector_distributed(context)` reaches the sharded backend
+the statevector cap. Exceeding it raises `PrismError` naming the cap. Backends excluded
+from `auto()` (`BackendKind.mpo()`, `BackendKind.camps()`,
+`BackendKind.tensor_network_bp()`, and `BackendKind.density_matrix()`) must be passed
+to `.backend(...)`. `statevector_distributed(context)` reaches the sharded backend
 ([Distributed backend](#distributed-backend)).
 
 ## GPU backends

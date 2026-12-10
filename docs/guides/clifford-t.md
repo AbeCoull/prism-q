@@ -17,27 +17,18 @@ them.
 `Auto` reaches three of the four engines ahead of the
 [dispatch tree](../architecture/engine.md#auto-dispatch-decision-tree):
 
-- Terminal shots go to stabilizer rank on a circuit of 16 qubits or more when the
-  Clifford register (the form below) splits into parts the sampler takes and costs less
-  than the dense run.
-  The T count sets no limit of its own: 24 T gates on a 14-qubit register at 26 qubits
-  take about 1 ms for 1024 shots against 1.5 s on the statevector. Past the statevector
-  cap, a lowered one included, a register that splits takes the shots ahead of the MPS;
-  one that does not goes to the dispatch tree. Shots with a mid-circuit
-  measurement, a classical guard or a reset move their measurements to the end when they
-  can and take the register under the same tests, the dense side priced as one run per
-  outcome history the shots can reach. Past the statevector cap, a circuit whose
-  measurements stay in place takes the weighted branches below up to 6 T gates; the rest
-  go to the dispatch tree.
-- Marginals on a unitary Clifford+T circuit of 12 qubits or more go to SPD.
-- Expectation values on a Clifford circuit go to SPD.
-- Noisy expectation values on circuits of 10 qubits or more go to `PauliPath` when channel
-  damping outpaces non-Clifford rotations and the L1 truncation bound stays within the
-  target tolerance.
+- **Stabilizer rank**: terminal Clifford+T shots from 16 qubits (or above the statevector
+  cap) when the Clifford register splits and beats the dense cost; deferred mid-circuit
+  shots under the same test; non-deferrable mid-circuit branches up to 6 T gates above
+  the cap; and unitary expectations/marginals from 12 qubits.
+- **SPD**: unitary Clifford expectations, and Clifford+T marginals from 12 qubits when
+  the register parts decline.
+- **`PauliPath`**: damped noisy expectations from 10 qubits when channel damping outpaces
+  non-Clifford rotations and the L1 truncation bound holds.
 
-Only SPP runs exclusively when selected explicitly.
-[Routes the tree does not show](../architecture/engine.md#routes-the-tree-does-not-show)
-has the exact conditions.
+Only SPP requires explicit selection. See
+[routes the tree does not show](../architecture/engine.md#routes-the-tree-does-not-show)
+for exact cost formulas and cut caps.
 
 ## Accepted gate forms
 
@@ -75,7 +66,11 @@ with `E` such pairs costs each shot `(E + 3) 2^E` amplitude units, which
 `Simulate::plan` reports as `units_per_shot` before any table is built. A
 register that does not split that way, or holds more than 64 qubits, returns
 `BackendUnsupported`, and `Auto` plans the split from the tableau alone and sends such a
-circuit to the dispatch tree instead.
+circuit to the dispatch tree instead. For terminal Clifford+T circuits past the split
+register cap with up to 32 active T gates (at most `16,384` stabilizer terms), the
+internal Chained-Cat `FastNorm` sampler (`src/engines/fastnorm/`) provides a sequential
+Born sampling fallback using equatorial stabilizer samples (`L = 64`) down to an exact
+8-qubit tail contraction.
 
 A circuit with mid-circuit measurements, guards or resets first moves its measurements to
 the end: a reset hands the qubit's later gates to a fresh qubit in `|0>`, a measured qubit
@@ -186,6 +181,12 @@ term's weight on its coefficient. `max_terms` caps that whole sum rather than ea
 whole), and the bound applies to the weighted value. The same holds on `PauliPath`. A
 merged sum past the internal ceiling falls back to one propagation per term.
 
+Both SPD and `PauliPath` engage lazy exact A* pruning (`src/engines/unified_pauli/astar.rs`)
+once the active sum reaches 128 terms: the planner tracks Pauli letters reachable from
+`|0^n>` and an upper bound on how many letters outside the initial stabilizer basis the
+remaining prefix can clear, discarding branches whose terminal expectation on `|0^n>` is
+provably zero without introducing approximation error.
+
 ## Pauli path propagation under noise (`src/engines/unified_pauli/pauli_path.rs`)
 
 The same weighted Pauli sum, carried through a noise model. Select
@@ -234,5 +235,80 @@ on two adjacent qubits fills a 16384-term budget by 30 qubits; a `Z` on every qu
 it at 20 and returns a discarded mass larger than the observable's own norm, which flags
 the answer as unusable instead of returning a wrong one quietly. Check the reported
 discarded mass against the precision needed before trusting a truncated run.
+
+## MitM MPS x SPD
+
+For unitary circuits where forward entanglement growth saturates MPS and backward Pauli
+branching fills SPD, the meet in the middle engine (`src/engines/unified_pauli/mitm/`)
+evolves the leading layers forward on an `MpsBackend`, propagates the observable
+backward on SPD, and contracts the two at a meeting slice:
+
+- `run_mitm_observable(&circuit, &terms, options)`: single Pauli string expectation.
+- `run_mitm_weighted_observable(&circuit, &observable, options)`: combined propagation
+  for a weighted `PauliObservable`.
+- `run_mitm_hamiltonian_parallel(&circuit, &observable, split_layer, per_term_truncation, options)`:
+  shares one forward MPS up to `split_layer`, runs each term's backward light-cone SPD
+  pass in parallel, merges the Pauli strings, and contracts once against the shared MPS.
+
+`MitmOptions` configures `mps_max_bond_dim` (default `128`), `mps_svd_epsilon` (`1e-12`),
+`spd_truncation` (`Budget { max_terms: 16_384 }`), `target_error` (`1e-2`),
+`enable_light_cone` (`true`), and `schedule` (`MitmScheduleMode::OnlinePingPong`,
+`FixedFraction(f64)`, or `FixedLayer(usize)`). `MitmResult` reports `value` alongside
+`certified_error_bound`, combining backward L1 Pauli discard with the forward Fubini-Study
+MPS truncation angle.
+
+```rust
+use prism_q::{CircuitBuilder, MitmOptions, PauliTerm, run_mitm_observable};
+
+let circuit = CircuitBuilder::new(4)
+    .h(0)
+    .rx(0.4, 1)
+    .cx(0, 1)
+    .cx(1, 2)
+    .rz(0.3, 2)
+    .cx(2, 3)
+    .build();
+let res = run_mitm_observable(&circuit, &[PauliTerm::z(3)], MitmOptions::default())?;
+assert!(res.certified_error_bound < 1e-10);
+# Ok::<(), prism_q::PrismError>(())
+```
+
+## ZX phase teleportation and cubic phase states
+
+Two standalone Rust APIs target non-Clifford simplification and third-level Clifford
+hierarchy circuits (both are also reachable automatically through `BackendKind::Auto`
+when a circuit matches their routing predicates):
+
+- **`Circuit::zx_phase_teleport(&options)`** reduces non-Clifford rotation counts by
+  budgeted ZX phase teleportation while preserving the unitary up to global phase and
+  never increasing two-qubit gate count. `ZxTeleportOptions` sets `max_millis`, `max_ops`,
+  and `angle_tolerance`; `ZxTeleportReport` reports `t_count_before`, `t_count_after`,
+  `teleports`, and `budget_reached`.
+- **`CubicPhaseState` and `HypergraphC3`** (`src/engines/cubic_phase/`) lift GF(2)
+  stabilizer arithmetic natively to the third level of the Clifford hierarchy (`CCZ`,
+  `Toffoli`, `CS`, `T`, `CZ`, `S`, `Z`, `CNOT`, `X`, `H`) without expanding `CCZ` or
+  `Toffoli` into T gates. `CubicPhaseOptions` caps `max_rank` (default `1024`) and
+  `max_cubic_terms` (default `16_384`); `HypergraphC3::from_circuit` evaluates exact
+  Pauli expectations via hypergraph Arf-Gauss reduction.
+
+```rust
+use prism_q::{
+    CircuitBuilder, CubicPhaseOptions, CubicPhaseState, HypergraphC3, PauliTerm,
+    ZxTeleportOptions,
+};
+
+let circuit = CircuitBuilder::new(3).h(0).h(1).h(2).ccx(0, 1, 2).build();
+let state = CubicPhaseState::from_circuit(&circuit, CubicPhaseOptions::default())?;
+assert_eq!(state.num_qubits(), 3);
+
+if let Some(hg) = HypergraphC3::from_circuit(&circuit) {
+    let _z2 = hg.expect_pauli(&[PauliTerm::z(2)])?;
+}
+
+let t_circuit = CircuitBuilder::new(2).t(0).cx(0, 1).t(0).cx(0, 1).build();
+let (_reduced, report) = t_circuit.zx_phase_teleport(&ZxTeleportOptions::default())?;
+assert!(report.t_count_after <= report.t_count_before);
+# Ok::<(), prism_q::PrismError>(())
+```
 
 [`clifford_t_circuit`](../reference/builders.md) builds random Clifford+T test circuits.

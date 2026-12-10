@@ -80,6 +80,7 @@ shows every route.
 | Factored | Partial entanglement | Auto or explicit | O(2ᵏ) per block |
 | Density Matrix | Exact noisy evolution (CPU and CUDA) | Explicit | O(4ⁿ) |
 | MPO | Noisy 1D or weakly entangled circuits past the density matrix cap (plus DAOE) | Explicit | O(nχ²) real |
+| Distributed Statevector | Exact dense states wider than one machine's RAM (`distributed` feature) | Explicit | O(2ⁿ / ranks) per rank |
 
 Beside the `Backend` implementations sit four Clifford+T / Pauli propagation engines
 (stabilizer rank, SPP, SPD, Pauli path), specialized exact and variational engines
@@ -99,8 +100,9 @@ for the full 3-tier decision guide.
   parameter-shift gradients.
 - Noise models with leakage and drift; QEC programs with detector sampling and
   decoding ([QEC guide](https://abecoull.github.io/prism-q/guides/qec.html)).
-- `gpu`: CUDA statevector, density-matrix and stabilizer backends, driver and NVRTC
-  loaded at run time ([GPU guide](https://abecoull.github.io/prism-q/guides/gpu.html)).
+- `gpu`: CUDA complex and real statevector, density-matrix, stabilizer, and spectral
+  DM adjoint backends, plus opt-in cuSOLVER MPS SVD offload; driver and NVRTC loaded at
+  run time ([GPU guide](https://abecoull.github.io/prism-q/guides/gpu.html)).
 - `distributed`: one exact statevector sharded over MPI ranks
   ([distributed guide](https://abecoull.github.io/prism-q/guides/distributed.html)).
 

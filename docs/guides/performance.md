@@ -76,6 +76,7 @@ caps. `auto_mps_bond_dim` (default 256) has no variable.
 | `max_tn_slices` | `PRISM_MAX_TN_SLICES` | `1024` | Max tensor-network slices to fit the peak cap (`1` disables slicing) |
 | `max_stabilizer_cluster_qubits` | `PRISM_MAX_STABILIZER_CLUSTER_QUBITS` | detected | Factored stabilizer merged cluster width |
 | `max_qec_reference_qubits` | `PRISM_MAX_QEC_REFERENCE_QUBITS` | `20` | Widest `EXP_VAL` program sent to the reference runner (not a memory cap) |
+| `min_fidelity_estimate` | none | `None` | Certified Fubini-Study fidelity lower bound floor for MPS runs; aborts mid-circuit if truncation drops below it (not a memory cap) |
 
 ### Tuning (environment only)
 
@@ -86,6 +87,8 @@ caps. `auto_mps_bond_dim` (default 256) has no variable.
 | `PRISM_AVX512` | auto | AVX-512 kernels (statevector, QFT, density-matrix 2q Kraus, stabilizer rows, compiled sampler) are enabled automatically where `avx512f` and `avx512vpopcntdq` are detected; set `0` to disable (`1` is accepted as a no-op) |
 | `PRISM_GPU_MIN_QUBITS` | `14` | Auto GPU crossover qubit count (`gpu` feature) |
 | `PRISM_STABILIZER_GPU_MIN_QUBITS` | `1000` | Stabilizer GPU crossover qubit count |
+| `PRISM_GPU_MPS_SVD_MIN_ELEMS` | `65536` | Minimum complex element count (`256 * 256`) before `MpsBackend::with_gpu` offloads a two-site SVD to cuSOLVER |
+| `PRISM_PTX_CACHE_DIR` | user cache | Directory for cached NVRTC cubin and PTX images; empty string disables disk caching |
 | `PRISM_GPU_BTS_MIN_SHOTS` | `131072` | Shot threshold for compiled BTS sampling on device |
 | `PRISM_GPU_BTS_MIN_RANK` | `4` | Compiled sampler rank threshold for device BTS sampling (min 1) |
 | `PRISM_GPU_BTS_MIN_WEIGHT_FACTOR` | `2` | Parity weight factor for device BTS route (min 1) |

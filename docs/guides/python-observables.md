@@ -46,6 +46,23 @@ dm = BackendKind.density_matrix()
 exact = simulate(circuit).seed(42).noise(model).backend(dm).expectation([[(0, "Z")]]).values
 ```
 
+Past the density-matrix qubit ceiling, `expectation_sampled(observables, trajectories)`
+averages per-trajectory expectations over pure-state backends and returns sample means
+and `.std_errors` (`PreparedCircuit.expectation_sampled` and `expectation_sampled_many`
+expose the same estimator across parameter bindings). For damped circuits from 10 qubits,
+`BackendKind.pauli_path()` (and `BackendKind.auto()` when the L1 truncation bound holds)
+evaluates noisy expectations directly in the Heisenberg picture without trajectories:
+
+```python
+sampled = (
+    simulate(circuit)
+    .seed(42)
+    .noise(model)
+    .expectation_sampled([[(0, "Z")]], trajectories=256)
+)
+mean, stderr = sampled.values[0], sampled.std_errors[0]
+```
+
 ```admonish note title="Compare with a tolerance"
 Analytic means are not bit-stable across separate invocations. Hash-ordered term
 accumulation can move the last ulp, so compare against `1e-12` rather than
@@ -82,3 +99,33 @@ one entry per slot. It unpacks, indexes and slices as the pair `(value, gradient
 pickles. A Hamiltonian term is `(coefficient, observable)`. Gates sharing a slot accumulate
 their gradients. `param()` accepts only differentiable gates (`rx`, `ry`, `rz`, `rzz`, `p`,
 `pauli_rotation`), and the circuit must be unitary.
+
+### Noisy gradients (`PauliDagAd` and parameter shift)
+
+`expectation_gradient_shift(hamiltonian, params)` evaluates exact noisy gradients on
+`BackendKind.density_matrix()` (or `BackendKind.pauli_path()`) using `1 + 2 * links`
+forward evaluations.
+
+For reverse-mode noisy gradients in a single DAG pass, compile the circuit, Hamiltonian,
+parameters, and optional noise model with `PauliDagAd.compile(...)` and evaluate repeated
+parameter vectors via `dag.evaluate(values)`, or call `run_noisy_expectation_gradient`
+once at the circuit's current angles. `PauliDagOptions(max_terms=4096, prune_threshold=1e-12)`
+controls truncation (`max_terms=0` compiles exact up to the internal term ceiling).
+`PauliDagGradient` exposes `value`, `gradient`, `peak_terms`, `l1_discarded`,
+`l2_discarded`, and `exact`:
+
+```python
+from prism_q import (
+    NoiseModel,
+    PauliDagAd,
+    PauliDagOptions,
+    run_noisy_expectation_gradient,
+)
+
+noise = NoiseModel.uniform_depolarizing(circuit, 0.01)
+opts = PauliDagOptions(max_terms=0)
+dag = PauliDagAd.compile(circuit, hamiltonian, params, noise=noise, options=opts)
+grad = dag.evaluate([0.3, 0.7])
+one_shot = run_noisy_expectation_gradient(circuit, hamiltonian, params, noise, opts)
+assert grad.exact and abs(grad.value - one_shot.value) < 1e-12
+```

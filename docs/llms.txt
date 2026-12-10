@@ -7,34 +7,20 @@
 > statevector. Input is OpenQASM 3.0 with backward-compatible 2.0 syntax, and
 > circuits export back to OpenQASM 3.0.
 
-PRISM-Q picks the state representation from the circuit: a product state with
-no entangling gates, a stabilizer tableau for Clifford circuits, one
-backend per block for circuits that split into independent registers, real
-`f64` statevectors for eligible real dense circuits, and a complex dense
-statevector otherwise. Past the statevector memory cap, a circuit that keeps
-few basis states goes to a sparse map, a real `cap + 1` circuit goes to the
-real statevector, and the rest to matrix product states. Shots on a Clifford+T
-circuit with few T gates can take the stabilizer-rank sampler, its marginals
-deterministic Pauli propagation, and damped noisy expectations from 10 qubits
-take `PauliPath` when the L1 truncation bound holds. Expectation and marginal
-queries go to the tensor network when its contraction plan fits, or to exact
-1D MPS below the cap from 20 qubits when the nearest-neighbor bond stays at
-most 16. `BackendKind::Auto` is the default; every backend can also be named,
-and the run metadata reports which one ran. The rules read circuit structure
-and the memory cap, with cost estimates only on a few expectation and marginal
-routes, so `Auto` does not promise the fastest backend.
+PRISM-Q routes each circuit by structure and memory caps under `BackendKind::Auto`
+(product state, stabilizer, factored, sparse, real `f64` or complex statevector, MPS,
+tensor network, stabilizer rank, SPD, or `PauliPath`), with every backend also selectable
+explicitly and reported in `RunMetadata`.
 
-Backend kinds: Statevector, Stabilizer, Sparse, Mps, Mpo, Camps, ProductState,
-TensorNetwork, TensorNetworkBounded, TensorNetworkBp, Factored,
-FactoredStabilizer, DensityMatrix, and the Clifford+T engines StabilizerRank,
-StochasticPauli, DeterministicPauli and PauliPath, plus GPU variants
-(StatevectorGpu, StabilizerGpu, DensityMatrixGpu, AutoGpu) behind the `gpu`
-feature and StatevectorDistributed behind the `distributed` feature.
-Specialized standalone engines include RealStatevectorBackend, SpectralDmState
-(with GPU adjoint), MitM, TrigonometricSurrogate, PauliDagAd,
-CoherentSurfaceSimulator (bMPS), MajoranaSurfaceOracle, Bravyi-Vargo Splitting,
-SuperSiteState, HyperTableau, OrbitState, CubicPhaseState / HypergraphC3, and
-zx_phase_teleport.
+Backend kinds: `Statevector`, `Stabilizer`, `FactoredStabilizer`, `Sparse`, `Mps`, `Mpo`,
+`Camps`, `ProductState`, `TensorNetwork`, `TensorNetworkBounded`, `TensorNetworkBp`,
+`Factored`, `DensityMatrix`, `StabilizerRank`, `StochasticPauli`, `DeterministicPauli`,
+`PauliPath`, plus CUDA (`AutoGpu`, `StatevectorGpu`, `StabilizerGpu`, `DensityMatrixGpu`)
+behind `gpu` and `StatevectorDistributed` behind `distributed`. Standalone engines:
+`RealStatevectorBackend`, `SpectralDmState` (CPU/GPU adjoint), `MitM`,
+`TrigonometricSurrogate`, `PauliDagAd`, `CoherentSurfaceSimulator` (bMPS),
+`MajoranaSurfaceOracle`, Bravyi-Vargo splitting, `SuperSiteState`, `HyperTableau`,
+`OrbitState`, `CubicPhaseState` / `HypergraphC3`, and `zx_phase_teleport`.
 
 Noise models come from rules (`NoiseBuilder`) or a device calibration table
 (`DeviceCalibration`), and cover Kraus channels, readout error, leakage with
@@ -95,6 +81,7 @@ Licensed MIT or Apache-2.0. Source at https://github.com/AbeCoull/prism-q.
 
 - [Overview and layered design](https://abecoull.github.io/prism-q/architecture/overview.html)
 - [Parser and circuit IR](https://abecoull.github.io/prism-q/architecture/ir.html)
+- [Dynamic programs](https://abecoull.github.io/prism-q/architecture/dynamic-programs.html): control-flow graphs over circuit blocks, loops, and subroutines.
 - [Fusion pipeline](https://abecoull.github.io/prism-q/architecture/fusion.html): the multi-pass gate fusion chain and its width thresholds.
 - [Simulation engine and dispatch](https://abecoull.github.io/prism-q/architecture/engine.html): how `BackendKind::Auto` resolves a circuit to a backend.
 - [Backends](https://abecoull.github.io/prism-q/architecture/backends.html): memory layout, gate support, and applicability per backend.
@@ -125,7 +112,7 @@ Licensed MIT or Apache-2.0. Source at https://github.com/AbeCoull/prism-q.
 - `DensityMatrix`, `Mpo`, `Camps`, `TensorNetworkBp`, and
   `StatevectorDistributed` are never selected automatically.
 - A GPU context binds one device; there is no multi-GPU or distributed GPU
-  execution. The stabilizer GPU path is experimental. ROCm is not implemented.
+  execution. ROCm is not implemented.
 - The distributed backend is CPU only and needs a power-of-two rank count. Noisy
   shots run as serial trajectories in lockstep across ranks.
 - Complex statevector, sparse, factored, MPS, CAMPS, tensor-network, and

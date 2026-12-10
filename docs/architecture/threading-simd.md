@@ -8,14 +8,18 @@ architectures each backend supports.
 | Backend | State representation | Memory | Access pattern |
 |---------|---------------------|--------|----------------|
 | Statevector | `Vec<Complex64>` (2^n) | $O(2^n)$ | Strided pair iteration |
-| Stabilizer | Bit-packed `Vec<u64>` tableau | $O(n^2/2)$ bytes | Sequential row iteration |
+| Real Statevector | `Vec<f64>` (2^n) | $O(2^n)$ (`8 * 2^n` bytes) | Strided pair iteration and 256 KiB L2 subcube tiles |
+| Stabilizer | Bit-packed `Vec<u64>` tableau | $O(n^2/2)$ bytes | Sequential row iteration (or column-major transpose at 256+ qubits) |
 | Factored Stabilizer | One bit-packed tableau per cluster | $O(\sum_i n_i^2)$ bits | Merge on a bridging gate, split on measurement |
-| Sparse | `FxHashMap<usize, Complex64>` | $O(k)$, $k$ = nonzero | Hashed random access |
-| MPS | Chain of rank-3 tensors | $O(n\chi^2)$ | Sequential site access |
+| Sparse | `FxHashMap` (`u64` / `u128` keys) | $O(k)$, $k$ = nonzero | Hashed random access |
+| MPS | Chain of rank-3 `Complex64` tensors (plus `U(1)` block-sparse prefix) | $O(n\chi^2)$ | Sequential site access |
+| CAMPS | Inverse Clifford tableau plus `MpsBackend` magic core | $O(n^2/64 + n\chi^2)$ | Tableau word updates plus MPS site access |
 | Product | `Vec<[Complex64; 2]>` | $O(n)$ | Each qubit independent |
 | Tensor Network | Network of dense tensors | $O(\text{gates} \times \text{local dim})$ | Set by the contraction order |
+| TN-BP | Per-qubit local tensors `[2, d_0, ...]` plus bond messages on interaction graph | $O(n \cdot 2\chi^{\text{deg}})$ | Local graph edges and message sweeps |
 | Factored | `Vec<Option<SubState>>` | $O(2^n)$ worst case | Dispatch per block state |
 | Density Matrix | `Vec<Complex64>` ($4^n$), a $2n$-qubit statevector | $O(4^n)$ | Strided pairs on the ket and bra registers |
+| MPO | Chain of rank-3 real `f64` Pauli-basis tensors `(bond_left, 4, bond_right)` | $O(n\chi^2)$ real | Sequential site sweeps |
 | Distributed statevector | $2^{n-p}$ amplitudes on each of $2^p$ ranks | $O(2^{n-p})$ per rank | Local pairs; a pairwise exchange on a rank qubit |
 
 ## Threading

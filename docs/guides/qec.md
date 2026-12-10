@@ -361,7 +361,9 @@ fails no more often than union-find on hard noise, at a higher per-shot cost.
 `BpOsdDecoder` runs belief propagation with ordered statistics decoding on the check
 matrix and accepts hypergraph models directly, which color codes and qLDPC codes need.
 `BpOsdOptions` picks the BP rule (`MinSum { scaling }` or `ProductSum`), the iteration
-cap, and the OSD search (`Zero`, `CombinationSweep { order }`, or `Exhaustive { order }`).
+cap, the OSD search (`Zero`, `CombinationSweep { order }`, or `Exhaustive { order }`),
+and localized statistics decoding via `with_localized_statistics(true)` (BP+LSD), which
+grows clusters around unsatisfied checks and solves local linear systems per cluster.
 
 `TesseractDecoder` runs A* shortest-path search over the error hypergraph directly, with
 no graphlike decomposition. It achieves lower logical error rates than BP+OSD on color
@@ -455,5 +457,90 @@ let bposd = BpOsdDecoder::from_heralded_model(&dem)?;
 let mwpm = MatchingDecoder::from_heralded_model(&dem.decompose_graphlike()?)?;
 let _bp_rate = bposd.logical_error_rate_heralded(&result.detectors, heralds, &result.observables)?;
 let _mwpm_rate = mwpm.logical_error_rate_heralded(&result.detectors, heralds, &result.observables)?;
+# Ok::<(), prism_q::PrismError>(())
+```
+
+### Rare logical error rates (multilevel splitting)
+
+At deep sub-threshold error rates (`10^-8` to `10^-15`), direct Monte Carlo sampling
+cannot observe enough logical failures. `UnionFindDecoder`, `MatchingDecoder`,
+`BpOsdDecoder`, and `TesseractDecoder` expose
+`estimate_logical_error_rate_splitting(&model, &options)`, implementing Bravyi-Vargo
+Metropolis-Hastings multilevel splitting (`src/qec/splitting.rs`). The estimator scales
+mechanism odds from an elevated noise level down to `s = 1` and combines adjacent ratios
+with Bennett's acceptance ratio estimator.
+
+`SplittingOptions` configures `seed` (default `42`), `top_level_shots` (`8_000`),
+`num_walkers` (`8`, at least 2 for jackknife uncertainty), `burn_steps` (`1_500`),
+`sample_steps` (`4_000`), `thin` (`10`), and `initial_scale` (`None` for automatic
+calibration targeting a `[0.04, 0.25]` top-level failure rate). `SplittingEstimate`
+returns `logical_error_rate`, `log10_error_rate`, `standard_error`, `relative_error`,
+`total_decoder_calls`, and the level ladder (`Vec<SplittingLevel>`).
+
+For analytical low-`p` scaling on a `DetectorErrorModel`, `effective_distance()` computes
+the exact minimum-weight undetectable logical fault distance and multiplicity over the
+tropical `(min, +)` semiring (`EffectiveDistance`), and
+`leading_logical_error_asymptote(p_phys)` evaluates the leading power law
+`c_t * p^t` (`LeadingAsymptote`).
+
+```rust
+use prism_q::{
+    QecCircuitNoise, QecProgram, SplittingOptions, UnionFindDecoder,
+};
+
+let program = QecProgram::repetition_memory(5, 3, &QecCircuitNoise::uniform(0.01))?;
+let dem = program.detector_error_model()?.decompose_graphlike()?;
+let decoder = UnionFindDecoder::from_model(&dem)?;
+let opts = SplittingOptions::default()
+    .with_top_level_shots(500)
+    .with_num_walkers(2)
+    .with_burn_steps(100)
+    .with_sample_steps(300);
+let est = decoder.estimate_logical_error_rate_splitting(&dem, &opts)?;
+assert!(est.logical_error_rate >= 0.0);
+let dist = dem.effective_distance()?;
+assert_eq!(dist.distance, 5);
+# Ok::<(), prism_q::PrismError>(())
+```
+
+## Coherent surface-code simulation
+
+Pauli-frame sampling cannot model coherent over-rotations or non-unital amplitude
+damping across code blocks. Two standalone Rust simulators cover rotated planar surface
+codes under coherent noise:
+
+- **`CoherentSurfaceSimulator`** (`src/qec/coherent_bmps/`) contracts the dual-plaquette
+  tensor network across the four CSS logical cosets using boundary MPS (`CoherentBmpsOptions`:
+  `max_bond_dim = 16`, `svd_cutoff = 1e-26`, `seed = 42`, `mh_burn_in = 200`).
+  `CoherentSurfaceCode::new(distance)` accepts odd distances from `3` up to
+  `MAX_COHERENT_SURFACE_DISTANCE` (`15`, `d^2` data qubits). `CoherentSurfaceNoise`
+  supports arbitrary single-qubit rotations (`Unitary { rx, ry, rz }`, `UnitaryMatrix`)
+  and exact CPTP amplitude damping composed with `Rz` (`AmplitudeDampingRz { rz, gamma }`).
+  `logical_channel` returns the logical 2x2 density matrix after syndrome measurement and
+  its Born probability; `sample_syndromes_mh` draws coherent syndromes via a four Pauli
+  twirl Metropolis-Hastings walk; `simulate_memory_rounds` runs multi-round memory
+  trajectories with `MatchingDecoder`.
+- **`MajoranaSurfaceOracle`** (`src/qec/majorana_splitting.rs`) evaluates exact `2n x 2n`
+  Kasteleyn-Pfaffian Majorana logical Kraus operators for odd distances up to
+  `MAX_MAJORANA_SURFACE_DISTANCE` (`25`) under coherent `Rz(theta)` data noise, paired
+  with continuous weight Bravyi-Vargo multilevel splitting (`MajoranaSplittingOptions`).
+
+```rust
+use num_complex::Complex64;
+use prism_q::{
+    CoherentBmpsOptions, CoherentSurfaceCode, CoherentSurfaceNoise,
+    CoherentSurfaceSimulator, MAX_COHERENT_SURFACE_DISTANCE,
+};
+
+assert_eq!(MAX_COHERENT_SURFACE_DISTANCE, 15);
+let code = CoherentSurfaceCode::new(3)?;
+let noise = CoherentSurfaceNoise::Unitary { rx: 0.0, ry: 0.0, rz: 0.1 };
+let sim = CoherentSurfaceSimulator::new(code, noise, CoherentBmpsOptions::default())?;
+let s_x = vec![false; sim.code().num_x_stabilizers()];
+let s_z = vec![false; sim.code().num_z_stabilizers()];
+let zero = Complex64::new(0.0, 0.0);
+let rho_in = [[Complex64::new(1.0, 0.0), zero], [zero, zero]];
+let channel = sim.logical_channel(&s_x, &s_z, &rho_in)?;
+assert!(channel.syndrome_probability > 0.0);
 # Ok::<(), prism_q::PrismError>(())
 ```

@@ -251,6 +251,59 @@ sample means and standard errors for each observable, rejects `require_exact()` 
 readout error, and leaves exact mixture evaluation to `BackendKind::DensityMatrix` with
 `expectation_values_reported`.
 
+## Low-rank spectral density matrix and noisy gradients
+
+Two standalone engines evaluate noisy expectations and gradients past the 14-qubit
+dense density matrix ceiling without sampling noise trajectories:
+
+- **`SpectralDmState`** represents a mixed state as a weighted sum of `r <= max_rank`
+  orthonormal eigenkets (`rho = sum_k |phi_k><phi_k|`) up to 26 qubits (exporting a full
+  density matrix is capped at 12 qubits). `SpectralDmOptions` sets `max_rank` (default
+  `32`), `eigen_cutoff` (default `1e-14`), and `fuse_unitary_runs` (`true`).
+  `SpectralDmReport::discarded_trace` sums dropped eigenvalues across Kraus compressions
+  and bounds the trace distance `||rho - rho_tilde||_1`. `run_spectral_dm_gradient`
+  (and `run_spectral_dm_gradient_with_gpu` under the `gpu` feature) computes noisy
+  reverse-mode adjoint gradients in one forward and one backward pass.
+- **`PauliDagAd`** compiles a parameterized circuit, Hamiltonian, and optional
+  `NoiseModel` once into a flat Pauli propagation DAG arena for reverse-mode automatic
+  differentiation. `PauliDagOptions` configures `max_terms` (default `4096`; `0` runs
+  exact up to the internal ceiling) and `prune_threshold` (default `1e-12`).
+  `PauliDagAd::evaluate` reuses the compiled arena across parameter vectors;
+  `run_noisy_expectation_gradient` compiles and evaluates once at the circuit's current
+  angles. `PauliDagGradient` reports `value`, `gradient`, `peak_terms`, `l1_discarded`,
+  `l2_discarded`, and `exact`.
+
+```rust
+use prism_q::{
+    CircuitBuilder, NoiseModel, PauliDagOptions, PauliObservable, PauliTerm,
+    SpectralDmOptions, run_noisy_expectation_gradient, run_spectral_dm_gradient,
+};
+
+let mut b = CircuitBuilder::new(2);
+b.ry(0.4, 0).param(0).cx(0, 1);
+let (circuit, params) = b.build_parametric();
+let noise = NoiseModel::uniform_depolarizing(&circuit, 0.02);
+let ham = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])])?;
+
+let spec = run_spectral_dm_gradient(
+    &circuit,
+    Some(&noise),
+    &ham,
+    &params,
+    SpectralDmOptions::default(),
+)?;
+let dag = run_noisy_expectation_gradient(
+    &circuit,
+    &ham,
+    &params,
+    &noise,
+    &PauliDagOptions::default().with_max_terms(0),
+)?;
+assert!((spec.value - dag.value).abs() < 1e-12);
+assert!((spec.gradient[0] - dag.gradient[0]).abs() < 1e-12);
+# Ok::<(), prism_q::PrismError>(())
+```
+
 ## Gates compiled from pulses
 
 The `unstable-pulse` feature adds `prism_q::pulse`, which integrates a pulse schedule on

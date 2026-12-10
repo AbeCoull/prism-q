@@ -76,14 +76,22 @@ the rules misjudge. `metadata.reason` names the rule that fired.
   branch) and measurement in a Pauli basis or of a Pauli product.
 - Circuit generators in `prism_q.circuits`: QFT, GHZ, QAOA, hardware-efficient ansatz,
   quantum volume and more.
-- Parameter sweeps without a rebuild (`Parameters`, `PreparedCircuit`) and adjoint
-  gradients.
-- Noise models (`NoiseModel`, `NoiseChannel`, two-qubit Kraus channels included) for
-  shot sampling.
+- Parameter sweeps without a rebuild (`Parameters`, `PreparedCircuit`), adjoint and
+  parameter-shift gradients, and reverse-mode noisy Pauli-DAG gradients (`PauliDagAd`,
+  `run_noisy_expectation_gradient`).
+- Explicit and automatic backends: statevector, stabilizer, sparse, MPS, MPO
+  (`BackendKind.mpo()`), CAMPS (`BackendKind.camps()`), tensor networks and belief
+  propagation (`BackendKind.tensor_network_bp()`), density matrix, and Pauli propagation
+  (`BackendKind.pauli_path()`).
+- Noise models (`NoiseModel`, `NoiseChannel`, two-qubit Kraus channels, leakage, and
+  drift), exact and sampled noisy expectations (`expectation_sampled()`), and pulse-level
+  gate compilation (`prism_q.pulse` when built with `unstable-pulse`).
 - Compiled Clifford samplers (`CompiledSampler`) with streamed marginals, parities and
   correlators, plus analytic noisy marginals (`noisy_marginals_analytical`).
-- QEC programs (`QecProgram`) with detector and observable sampling and feed-forward
-  corrections.
+- QEC programs (`QecProgram`) with detector and observable sampling, feed-forward
+  corrections, built-in decoders (`UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`
+  with BP+LSD, `TesseractDecoder`), heralded erasure decoding, and Bravyi-Vargo
+  multilevel splitting (`SplittingOptions`, `estimate_logical_error_rate_splitting`).
 - NumPy output for probabilities, statevectors and QEC bit matrices. Circuits,
   parameters, noise models and QEC programs pickle, so they cross `multiprocessing`, Ray
   and Dask boundaries.
@@ -117,7 +125,7 @@ Measuring `q[i]` into `c[i]`, the state with only `q[0]` set reads `"10..."`, no
   [example scripts](https://github.com/AbeCoull/prism-q/tree/main/bindings/python/examples)
 - [Choosing a backend](https://abecoull.github.io/prism-q/getting-started/choosing-a-backend.html)
 - [Capability matrix](https://abecoull.github.io/prism-q/guides/capabilities.html), for
-  what runs where and what is experimental
+  what runs where and declared limits
 - [Performance](https://abecoull.github.io/prism-q/performance/index.html) and the
   [method behind them](https://abecoull.github.io/prism-q/guides/benchmarking.html)
 - [Changelog](https://github.com/AbeCoull/prism-q/blob/main/CHANGELOG.md)

@@ -21,6 +21,43 @@ pub(crate) fn bool_knob(var: &str, default: bool) -> bool {
     parse_bool_knob(var, std::env::var(var).ok(), default)
 }
 
+/// Optional thread count override from `RAYON_NUM_THREADS`, parsed once per process.
+///
+/// Unset, zero, or unparseable values yield `None` (with a stderr warning on invalid
+/// values) so Rayon and the hybrid narrow pool stay on their default sizing.
+#[cfg(feature = "parallel")]
+pub(crate) fn rayon_num_threads() -> Option<usize> {
+    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| usize_override("RAYON_NUM_THREADS", 1))
+}
+
+/// Parsed state of an optional path environment variable.
+#[cfg(any(feature = "gpu", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PathKnob {
+    /// Variable is unset; callers use their fallback directory.
+    Unset,
+    /// Variable is set to an empty string; callers disable disk caching.
+    Disabled,
+    /// Variable is set to a directory path.
+    Path(std::path::PathBuf),
+}
+
+/// Read an optional path override, distinguishing unset from an explicit empty value.
+#[cfg(feature = "gpu")]
+pub(crate) fn path_knob(var: &str) -> PathKnob {
+    parse_path_knob(std::env::var_os(var))
+}
+
+#[cfg(any(feature = "gpu", test))]
+pub(crate) fn parse_path_knob(raw: Option<std::ffi::OsString>) -> PathKnob {
+    match raw {
+        None => PathKnob::Unset,
+        Some(val) if val.is_empty() => PathKnob::Disabled,
+        Some(val) => PathKnob::Path(std::path::PathBuf::from(val)),
+    }
+}
+
 /// `PRISM_BENCH_VARIANT=<letter>`, read once. `a` is the base; each switched change in one
 /// interleaved run claims its own letter. Branch on it coarsely, never in a gate inner loop.
 #[cfg(feature = "bench-internal")]
@@ -152,5 +189,35 @@ mod tests {
             assert!(!enabled(Some("true")), "{var}=true disables feature");
             assert!(!enabled(Some("TRUE")), "{var}=TRUE disables feature");
         }
+    }
+
+    #[test]
+    fn rayon_num_threads_rejects_zero_empty_and_invalid() {
+        let parse = |raw: Option<&str>| {
+            parse_usize_override("RAYON_NUM_THREADS", raw.map(str::to_owned), 1)
+        };
+        assert_eq!(parse(None), None);
+        assert_eq!(parse(Some("1")), Some(1));
+        assert_eq!(parse(Some(" 8 ")), Some(8));
+        assert_eq!(parse(Some("0")), None);
+        assert_eq!(parse(Some("")), None);
+        assert_eq!(parse(Some("-2")), None);
+        assert_eq!(parse(Some("abc")), None);
+    }
+
+    #[test]
+    fn path_knob_distinguishes_unset_empty_and_non_empty() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        assert_eq!(parse_path_knob(None), PathKnob::Unset);
+        assert_eq!(
+            parse_path_knob(Some(OsString::from(""))),
+            PathKnob::Disabled
+        );
+        assert_eq!(
+            parse_path_knob(Some(OsString::from("/custom/ptx"))),
+            PathKnob::Path(PathBuf::from("/custom/ptx"))
+        );
     }
 }

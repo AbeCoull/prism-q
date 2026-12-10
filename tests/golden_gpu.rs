@@ -4965,7 +4965,7 @@ fn device_noise_trajectory(
                 })
                 .unwrap();
         }
-        prism_q::apply_noise_sites(&mut backend, sites, 7 + round, host_decided).unwrap();
+        prism_q::__bench::apply_noise_sites(&mut backend, sites, 7 + round, host_decided).unwrap();
     }
     let state = backend.export_statevector().unwrap();
     for q in 0..n {
@@ -5154,7 +5154,8 @@ fn deferred_trajectory_shots_match_immediate_readbacks_bit_for_bit() {
             let run = |defer: bool| {
                 let mut backend = StatevectorBackend::new(seed).with_gpu(f.ctx.clone());
                 let bits =
-                    prism_q::run_noisy_shot(&mut backend, &circuit, &noise, seed, defer).unwrap();
+                    prism_q::__bench::run_noisy_shot(&mut backend, &circuit, &noise, seed, defer)
+                        .unwrap();
                 (bits, backend.export_statevector().unwrap())
             };
             let (deferred_bits, deferred_state) = run(true);

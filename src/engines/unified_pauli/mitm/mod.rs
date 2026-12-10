@@ -15,7 +15,7 @@ use super::{
     validate_and_lower,
 };
 use crate::backend::Backend;
-#[cfg(any(test, feature = "bench-internal"))]
+#[cfg(test)]
 use crate::backend::mps::MitmContractKernel;
 use crate::backend::mps::{MpsBackend, PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
 use crate::circuit::{Circuit, Instruction};
@@ -501,11 +501,10 @@ fn run_hamiltonian_parallel_typed<K: SpdKey + Send>(
     })
 }
 
-/// Bench-internal entry point returning `(result, forward_secs, backward_secs, contract_secs)`
+/// Test entry point returning `(result, forward_secs, backward_secs, contract_secs)`
 /// for an explicit contraction kernel variant.
-#[cfg(any(test, feature = "bench-internal"))]
-#[doc(hidden)]
-pub fn run_mitm_observable_profiled(
+#[cfg(test)]
+pub(crate) fn run_mitm_observable_profiled(
     circuit: &Circuit,
     observable: &[PauliTerm],
     options: MitmOptions,
@@ -518,9 +517,9 @@ pub fn run_mitm_observable_profiled(
     run_mitm_weighted_internal(circuit, &terms, spec_span, options, Some(kernel))
 }
 
-#[cfg(any(test, feature = "bench-internal"))]
+#[cfg(test)]
 type KernelOverride = Option<MitmContractKernel>;
-#[cfg(not(any(test, feature = "bench-internal")))]
+#[cfg(not(test))]
 type KernelOverride = Option<()>;
 
 fn run_mitm_weighted_internal(
@@ -745,14 +744,14 @@ fn run_mitm_typed<K: SpdKey>(
     } else {
         let (site_terms, non_id) = to_site_pauli_terms(&sum, &mps, n);
         let val = {
-            #[cfg(any(test, feature = "bench-internal"))]
+            #[cfg(test)]
             {
                 match kernel_override {
                     Some(k) => mps.contract_pauli_sum(&site_terms, k),
                     None => mps.contract_pauli_sum_default(&site_terms),
                 }
             }
-            #[cfg(not(any(test, feature = "bench-internal")))]
+            #[cfg(not(test))]
             {
                 let _ = kernel_override;
                 mps.contract_pauli_sum_default(&site_terms)

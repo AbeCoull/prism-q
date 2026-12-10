@@ -11,10 +11,10 @@ use criterion::BatchSize;
 use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
+#[cfg(feature = "bench-internal")]
+use prism_q::__bench::compile_qec_profiled_sampler;
 use prism_q::BackendKind;
 use prism_q::circuit::Circuit;
-#[cfg(feature = "bench-internal")]
-use prism_q::compile_qec_profiled_sampler;
 use prism_q::gates::Gate;
 use prism_q::sim;
 use prism_q::sim::noise::NoiseModel;

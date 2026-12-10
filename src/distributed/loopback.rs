@@ -265,7 +265,7 @@ where
 
 /// [`run_ranks`] plus the largest block any rank passed to an allgather, which
 /// distinguishes a dense gather from a scalar reduction.
-pub fn run_ranks_max_gather<T, F>(size: usize, f: F) -> (Vec<T>, usize)
+pub(crate) fn run_ranks_max_gather<T, F>(size: usize, f: F) -> (Vec<T>, usize)
 where
     F: Fn(Arc<DistributedContext>) -> T + Sync,
     T: Send,

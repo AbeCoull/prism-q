@@ -15,7 +15,7 @@ libfuzzer-sys = "0.4"
 num-complex = "0.4"
 prism-q = { path = ".." }
 
-# Its own workspace, so the root crate's commands and CI never build it.
+# Its own workspace, so root cargo commands skip it; CI checks the targets.
 [workspace]
 members = ["."]
 

@@ -1426,7 +1426,7 @@ fn register_split_covers_the_register_width() {
     for (name, make) in shapes {
         for i in 0..4 {
             let circuit = make(SEED.wrapping_add(i));
-            let census = prism_q::clifford_register_census(&circuit).unwrap();
+            let census = prism_q::__bench::clifford_register_census(&circuit).unwrap();
             let k = census.width;
             let Some(split) = census.split else {
                 assert!(k > 64, "{name} seed {i}: split declined at width {k}");
@@ -1459,7 +1459,7 @@ fn register_split_declines_past_64_anchors() {
             circuit.add_gate(Gate::T, &[q]);
         }
         circuit.measure_all();
-        let census = prism_q::clifford_register_census(&circuit).unwrap();
+        let census = prism_q::__bench::clifford_register_census(&circuit).unwrap();
         assert_eq!(census.width, n);
         assert_eq!(census.split.is_some(), splits, "{n} anchors");
     }
@@ -1474,8 +1474,9 @@ fn register_split_declines_past_64_anchors() {
 #[cfg(feature = "bench-internal")]
 #[test]
 fn register_split_cuts_hand_built_registers() {
+    use prism_q::__bench::{RegisterCut, RegisterPart};
+    use prism_q::Gate;
     use prism_q::circuit::Circuit;
-    use prism_q::{Gate, RegisterCut, RegisterPart};
 
     let anchored = |n: usize, chain: (usize, usize)| {
         let mut circuit = Circuit::new(n, 2);
@@ -1498,7 +1499,7 @@ fn register_split_cuts_hand_built_registers() {
         circuit.add_gate(Gate::H, &[h]);
         circuit.add_measure(read[0], 0);
         circuit.add_measure(read[1], 1);
-        prism_q::clifford_register_census(&circuit)
+        prism_q::__bench::clifford_register_census(&circuit)
             .unwrap()
             .split
             .expect("a handful of anchors")
@@ -1565,7 +1566,7 @@ fn register_split_cuts_hand_built_registers() {
 #[test]
 fn register_split_pins_the_seeded_fixtures() {
     let split = |circuit: &prism_q::circuit::Circuit| {
-        let split = prism_q::clifford_register_census(circuit)
+        let split = prism_q::__bench::clifford_register_census(circuit)
             .unwrap()
             .split
             .unwrap();

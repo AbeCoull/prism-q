@@ -156,7 +156,7 @@ fn price_census() {
     );
     let mut split_lines = Vec::new();
     for (label, circuit) in &terminal {
-        let census = prism_q::clifford_register_census(circuit).unwrap();
+        let census = prism_q::__bench::clifford_register_census(circuit).unwrap();
         let parts = census
             .split
             .as_ref()
@@ -421,7 +421,7 @@ fn split_seed_census() {
         let mut declined = 0;
         for i in 0..SEEDS {
             let circuit = make(SEED.wrapping_add(i));
-            let census = prism_q::clifford_register_census(&circuit).unwrap();
+            let census = prism_q::__bench::clifford_register_census(&circuit).unwrap();
             let k = census.width;
             let Some(split) = census.split else {
                 assert!(k > 64, "{name} seed {i}: split declined at width {k}");

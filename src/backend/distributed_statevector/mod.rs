@@ -131,8 +131,8 @@ mod plan;
 mod shard;
 #[cfg(test)]
 mod tests;
-#[cfg(any(test, feature = "bench-internal"))]
-pub mod tiled;
+#[cfg(test)]
+mod tiled;
 
 use std::sync::Arc;
 
@@ -149,7 +149,7 @@ use crate::error::{PrismError, Result};
 use crate::gates::is_diagonal_2x2;
 use crate::pauli::PauliTerm;
 
-#[cfg(any(test, feature = "bench-internal"))]
+#[cfg(test)]
 use shard::for_each_gate_qubit;
 use shard::{add_shard, pair_rdm_sums, required_local_qubits};
 

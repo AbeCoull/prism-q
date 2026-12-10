@@ -29,8 +29,6 @@ mod spd;
 mod spp;
 
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
-#[cfg(any(test, feature = "bench-internal"))]
-pub use mitm::run_mitm_observable_profiled;
 pub use mitm::{
     MitmOptions, MitmResult, MitmScheduleMode, run_mitm_hamiltonian_parallel, run_mitm_observable,
     run_mitm_weighted_observable,

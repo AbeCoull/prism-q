@@ -67,19 +67,20 @@ pub(crate) fn mps_svd_min_elems() -> usize {
     })
 }
 
+fn min_qubits_override() -> Option<usize> {
+    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| crate::env_knobs::usize_override("PRISM_GPU_MIN_QUBITS", 0))
+}
+
 /// Statevector GPU crossover in qubits, read from `PRISM_GPU_MIN_QUBITS` once per process.
 pub fn min_qubits() -> usize {
-    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CACHED
-        .get_or_init(|| crate::env_knobs::usize_knob("PRISM_GPU_MIN_QUBITS", MIN_QUBITS_DEFAULT, 0))
+    min_qubits_override().unwrap_or(MIN_QUBITS_DEFAULT)
 }
 
 /// Real statevector GPU crossover in qubits (`AutoGpu` promotion floor). Honors
 /// `PRISM_GPU_MIN_QUBITS` when set, defaulting to `tiles::MIN_QUBITS` (18).
 pub(crate) fn real_min_qubits() -> usize {
-    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CACHED
-        .get_or_init(|| crate::env_knobs::usize_knob("PRISM_GPU_MIN_QUBITS", tiles::MIN_QUBITS, 0))
+    min_qubits_override().unwrap_or(tiles::MIN_QUBITS)
 }
 
 /// Default for `PRISM_GPU_BTS_MIN_SHOTS`: smaller batches stay on the CPU BTS sampler

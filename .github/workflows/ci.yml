@@ -102,7 +102,7 @@ jobs:
             fi
           }
 
-          emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
+          emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|^fuzz/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
           emit backend_or_sim '(^src/(backend|engines|sim|gates|circuit|distributed|gpu|lib\.rs)|^tests/(determinism|backend_equivalence)\.rs$)'
           emit kani_simd '(^src/backend/(avx2_model\.rs|word_ops|simd/|stabilizer/kernels/)|^src/engines/compiled/propagation)'
           emit kani_index '(^src/backend/(mod\.rs|proofs\.rs|validate\.rs|probability/|mpo/daoe\.rs$|mps/mitm_contract\.rs$|real_statevector/kernels\.rs$|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/engines/(compiled/(packed|propagation)|cubic_phase/|spectral_dm/linalg\.rs$)|^src/qec/coherent_bmps/)'
@@ -182,6 +182,11 @@ jobs:
 
       - name: Clippy dev tools
         run: cargo clippy --locked -p prism-q-tools --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+
+      # `fuzz/` is its own workspace, so the commands above never reach it.
+      # Checking its targets catches API drift before the weekly fuzz run.
+      - name: Check fuzz targets
+        run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins
 
       # The tile budget is pinned to the development host's so the fused circuits
       # under test match a local run; the macOS and Windows jobs leave it detected.

@@ -650,7 +650,7 @@ fn nvrtc_sass_archs() -> Result<Vec<i32>> {
 /// other local user can seed the file another process will load.
 fn ptx_cache_dir() -> Option<PathBuf> {
     ptx_cache_dir_from(
-        std::env::var_os("PRISM_PTX_CACHE_DIR"),
+        crate::env_knobs::path_knob("PRISM_PTX_CACHE_DIR"),
         std::env::var_os("XDG_CACHE_HOME"),
         std::env::var_os("LOCALAPPDATA"),
         std::env::var_os("HOME"),
@@ -658,16 +658,15 @@ fn ptx_cache_dir() -> Option<PathBuf> {
 }
 
 fn ptx_cache_dir_from(
-    override_dir: Option<std::ffi::OsString>,
+    override_dir: crate::env_knobs::PathKnob,
     xdg: Option<std::ffi::OsString>,
     local_app_data: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
-    if let Some(val) = override_dir {
-        if val.is_empty() {
-            return None;
-        }
-        return Some(PathBuf::from(val));
+    match override_dir {
+        crate::env_knobs::PathKnob::Disabled => return None,
+        crate::env_knobs::PathKnob::Path(path) => return Some(path),
+        crate::env_knobs::PathKnob::Unset => {}
     }
     let base = xdg
         .map(PathBuf::from)

@@ -24,10 +24,10 @@ const MAX_K2_CACHE_BYTES: usize = 128 * 1024 * 1024;
 #[cfg(feature = "parallel")]
 const MIN_TRIE_PAR_TASKS: usize = 12;
 
-/// Contraction kernel choice for benchmarking and differential tests.
-#[cfg(any(test, feature = "bench-internal"))]
+/// Contraction kernel choice for differential tests.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MitmContractKernel {
+pub(crate) enum MitmContractKernel {
     /// Baseline `MpsBackend::windowed_pauli_expectations`.
     K0Windowed,
     /// Left Pauli-trie with shared bra-half GEMM, identity-env jumps, and `Par::Seq`.
@@ -550,7 +550,7 @@ impl MpsBackend {
     }
 
     /// Evaluate `sum_k weight_k <psi|P_k|psi> / <psi|psi>` using an explicit kernel variant.
-    #[cfg(any(test, feature = "bench-internal"))]
+    #[cfg(test)]
     pub(crate) fn contract_pauli_sum(
         &self,
         terms: &[SitePauliTerm],
@@ -566,7 +566,7 @@ impl MpsBackend {
         }
     }
 
-    #[cfg(any(test, feature = "bench-internal"))]
+    #[cfg(test)]
     fn contract_pauli_sum_k0(&self, terms: &[SitePauliTerm]) -> f64 {
         use crate::pauli::{PauliAxis, PauliTerm};
         let mut obs_list: Vec<Vec<PauliTerm>> = Vec::with_capacity(terms.len());

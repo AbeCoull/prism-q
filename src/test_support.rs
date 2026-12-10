@@ -158,7 +158,7 @@ pub(crate) fn gpu_context_or_skip() -> Option<std::sync::Arc<crate::gpu::GpuCont
         Ok(ctx) => Some(ctx),
         Err(e) => {
             assert!(
-                std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+                crate::env_knobs::bool_knob("PRISM_ALLOW_NO_GPU", false),
                 "no usable GPU ({e}). Set PRISM_ALLOW_NO_GPU=1 to let the GPU suites \
                  skip on a host without one."
             );

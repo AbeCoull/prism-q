@@ -70,7 +70,7 @@ fn require_gpu(need_nvrtc: bool) -> bool {
     if !ok {
         let what = if need_nvrtc { " or NVRTC" } else { "" };
         assert!(
-            std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+            crate::env_knobs::bool_knob("PRISM_ALLOW_NO_GPU", false),
             "no usable GPU{what}. Set PRISM_ALLOW_NO_GPU=1 to let the GPU suites \
              skip on a host without one."
         );
@@ -173,19 +173,15 @@ fn corrupt_disk_cache_falls_back_to_a_recompile() {
 
 #[test]
 fn ptx_cache_dir_override_and_disable() {
+    use crate::env_knobs::PathKnob;
     use std::ffi::OsString;
     assert_eq!(
-        ptx_cache_dir_from(
-            Some(OsString::from("")),
-            Some(OsString::from("/xdg")),
-            None,
-            None
-        ),
+        ptx_cache_dir_from(PathKnob::Disabled, Some(OsString::from("/xdg")), None, None),
         None
     );
     assert_eq!(
         ptx_cache_dir_from(
-            Some(OsString::from("/custom/ptx")),
+            PathKnob::Path(PathBuf::from("/custom/ptx")),
             Some(OsString::from("/xdg")),
             None,
             None,
@@ -193,7 +189,7 @@ fn ptx_cache_dir_override_and_disable() {
         Some(PathBuf::from("/custom/ptx"))
     );
     assert_eq!(
-        ptx_cache_dir_from(None, Some(OsString::from("/xdg")), None, None),
+        ptx_cache_dir_from(PathKnob::Unset, Some(OsString::from("/xdg")), None, None),
         Some(PathBuf::from("/xdg").join("prism-q-ptx"))
     );
 }

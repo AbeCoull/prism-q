@@ -51,7 +51,7 @@ pub(crate) fn on_narrow_pool<R: Send>(wanted: bool, f: impl FnOnce() -> R + Send
 }
 
 fn narrow_pool() -> Option<&'static rayon::ThreadPool> {
-    if rayon::current_thread_index().is_some() || std::env::var_os("RAYON_NUM_THREADS").is_some() {
+    if rayon::current_thread_index().is_some() || crate::env_knobs::rayon_num_threads().is_some() {
         return None;
     }
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();

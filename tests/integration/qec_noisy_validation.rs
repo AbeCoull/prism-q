@@ -3,7 +3,7 @@
 //! statistical shot count.
 
 #[cfg(feature = "bench-internal")]
-use prism_q::compile_qec_profiled_sampler;
+use prism_q::__bench::compile_qec_profiled_sampler;
 use prism_q::{
     Gate, PackedShots, QecNoise, QecOptions, QecProgram, QecRecordRef, parse_qec_program,
     run_qec_program, run_qec_program_reference,

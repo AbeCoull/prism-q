@@ -135,7 +135,6 @@ pub fn sweep_profile_for(circuit: &Circuit, threads: usize) -> SweepProfile {
 ///
 /// # Panics
 /// Panics when a density-matrix stream contains operations outside the private schedule.
-#[cfg(any(test, feature = "bench-internal"))]
 pub fn scheduled_sweep_count(circuit: &Circuit, threads: usize, density_matrix: bool) -> usize {
     use super::schedule::{self, Action, Schedule};
     let width = circuit.num_qubits * if density_matrix { 2 } else { 1 };

@@ -968,7 +968,7 @@ fn gpu_configured_statevector_declines_pre_init_reseed_and_host_pre_fuse() {
     use crate::backend::sealed::Sealed;
 
     let Ok(ctx) = crate::gpu::GpuContext::new(0) else {
-        if std::env::var_os("PRISM_REQUIRE_GPU").is_some() {
+        if crate::env_knobs::bool_knob("PRISM_REQUIRE_GPU", false) {
             panic!("GPU required for pre-init reseed regression test");
         }
         return;

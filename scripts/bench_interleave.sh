@@ -3,7 +3,7 @@
 #
 # For a change that can be switched at a coarse point (a fusion pass, a routing
 # decision, a kernel choice), build one binary holding both implementations behind
-# `prism_q::bench_variant_b()` and measure the two variants from that one binary.
+# `prism_q::__bench::bench_variant_b()` and measure the two variants from that one binary.
 # There is one build instead of two and one copy of the executable, so a copy that
 # lands in a slow layout slows both variants alike instead of one lane.
 #
@@ -80,7 +80,7 @@
 #                   millisecond rows (`statevector/random_d10/20`,
 #                   `stabilizer/scaling/500`) over sub-millisecond ones.
 #   --variants      comma-separated letters compared with a, each a change behind
-#                   `prism_q::bench_variant(letter)` (default b). One build carries
+#                   `prism_q::__bench::bench_variant(letter)` (default b). One build carries
 #                   them all; each extra variant adds two invocations per round.
 #                   Read from the table under --from-tsv.
 #   --bench,    -b  bench target (default: circuits)

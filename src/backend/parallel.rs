@@ -225,7 +225,7 @@ pub(crate) fn init_thread_pool() {
     use std::sync::Once;
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        if std::env::var("RAYON_NUM_THREADS").is_err() {
+        if crate::env_knobs::rayon_num_threads().is_none() {
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -264,10 +264,8 @@ mod thread_pool_tests {
     // `tests/thread_pool.rs`.
     #[test]
     fn init_thread_pool_sizes_the_global_pool() {
-        let expected: usize = match std::env::var("RAYON_NUM_THREADS") {
-            Ok(requested) => requested.parse().expect("RAYON_NUM_THREADS is a count"),
-            Err(_) => std::thread::available_parallelism().map_or(1, |n| n.get()),
-        };
+        let expected: usize = crate::env_knobs::rayon_num_threads()
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
 
         super::init_thread_pool();
 

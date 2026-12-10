@@ -10,13 +10,13 @@
 //! cargo run -p prism-q-tools --release --features bench-internal --bin sweep_census
 //! ```
 
-use prism_q::circuit::Circuit;
-use prism_q::circuits;
-use prism_q::gates::Gate;
-use prism_q::{
+use prism_q::__bench::{
     SweepKind, scheduled_sweep_count, stage_planning_time, sweep_lower_bound, sweep_profile_for,
     sweep_profile_unstaged,
 };
+use prism_q::circuit::Circuit;
+use prism_q::circuits;
+use prism_q::gates::Gate;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 

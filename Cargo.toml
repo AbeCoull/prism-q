@@ -90,8 +90,11 @@ strip = "symbols"
 # qubits) fell from 44.7s to 5.5s. Debug assertions and overflow checks stay on:
 # the `debug_assert_eq!` guards in the backend kernels are load-bearing, and
 # opt-level 2 rather than 3 keeps the incremental rebuild penalty to about 14s.
+# Line tables keep file and line numbers in test backtraces while cutting the
+# `prism-q` test rlib from 569 MB to 170 MB and its cold build from 141s to 84s.
 [profile.test]
 opt-level = 2
+debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
 

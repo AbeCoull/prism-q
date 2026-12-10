@@ -34,6 +34,35 @@ fn min_qubits_default_when_env_unset() {
         (1..=32).contains(&n),
         "implausible gpu crossover threshold: {n}"
     );
+    let real_n = real_min_qubits();
+    assert!(
+        (1..=32).contains(&real_n),
+        "implausible real gpu crossover threshold: {real_n}"
+    );
+}
+
+#[test]
+fn gpu_min_qubits_override_resolves_for_complex_and_real_defaults() {
+    let resolve = |raw: Option<&str>| {
+        let parsed = crate::env_knobs::parse_usize_override(
+            "PRISM_GPU_MIN_QUBITS",
+            raw.map(str::to_owned),
+            0,
+        );
+        (
+            parsed.unwrap_or(MIN_QUBITS_DEFAULT),
+            parsed.unwrap_or(tiles::MIN_QUBITS),
+        )
+    };
+    assert_eq!(resolve(None), (MIN_QUBITS_DEFAULT, tiles::MIN_QUBITS));
+    assert_eq!(resolve(Some("0")), (0, 0));
+    assert_eq!(resolve(Some("16")), (16, 16));
+    assert_eq!(resolve(Some("")), (MIN_QUBITS_DEFAULT, tiles::MIN_QUBITS));
+    assert_eq!(
+        resolve(Some("abc")),
+        (MIN_QUBITS_DEFAULT, tiles::MIN_QUBITS)
+    );
+    assert_eq!(resolve(Some("-1")), (MIN_QUBITS_DEFAULT, tiles::MIN_QUBITS));
 }
 
 #[test]
@@ -132,7 +161,7 @@ fn try_svd_complex_returns_false_on_stub_context() {
 fn cusolver_svd_matches_cpu_across_square_tall_and_wide_shapes() {
     if !GpuContext::is_available() || !cusolver_available() {
         assert!(
-            std::env::var_os("PRISM_ALLOW_NO_GPU").is_some(),
+            crate::env_knobs::bool_knob("PRISM_ALLOW_NO_GPU", false),
             "CUDA device or cuSOLVER is unavailable. Set PRISM_ALLOW_NO_GPU=1 to let \
              the GPU suites skip on a host without one."
         );

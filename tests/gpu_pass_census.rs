@@ -304,7 +304,7 @@ fn trajectory_noise_sites_decide_on_the_device_without_a_readback() {
             }])
             .unwrap();
         let before = ctx.pass_census();
-        prism_q::apply_noise_sites(&mut backend, &[(3, channel)], 42, false).unwrap();
+        prism_q::__bench::apply_noise_sites(&mut backend, &[(3, channel)], 42, false).unwrap();
         assert_eq!(
             ctx.pass_census() - before,
             GpuPassCensus {
@@ -360,7 +360,7 @@ fn noisy_trajectory_shot_reads_outcomes_back_at_guards_and_the_end() {
         };
         let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
         let before = ctx.pass_census();
-        prism_q::run_noisy_shot(&mut backend, &circuit, &noise, 42, true).unwrap();
+        prism_q::__bench::run_noisy_shot(&mut backend, &circuit, &noise, 42, true).unwrap();
         let census = ctx.pass_census() - before;
         assert_eq!((census.drains, census.uploads), (drains, drains));
     }

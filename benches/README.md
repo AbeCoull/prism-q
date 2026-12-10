@@ -529,14 +529,14 @@ slower than A as a regression:
 
 ```rust
 #[cfg(feature = "bench-internal")]
-if crate::bench_variant_b() {
+if crate::__bench::bench_variant_b() {
     return new_path(..);
 }
 ```
 
 `bench_variant_b()` reads `PRISM_BENCH_VARIANT` once per process, so branch on it where
 a circuit or a pass is chosen, never inside a gate kernel's loop. Bench code can call
-`prism_q::bench_variant_b()` too.
+`prism_q::__bench::bench_variant_b()` too.
 
 Several changes can share one build. Give each its own letter through
 `bench_variant('c')`, `bench_variant('d')`, and so on, and pass `--variants b,c,d`.
@@ -820,8 +820,8 @@ public API:
 - Trajectory noise site helpers (`sim::trajectory`)
 - GPU pass counters, distributed exchange counters, and tensor network scalar hooks
 
-All root re-exports gated on `bench-internal` are marked `#[doc(hidden)]` in `src/lib.rs`
-and are excluded from semver guarantees.
+All root `bench-internal` hooks live under `#[doc(hidden)] pub mod __bench` in
+`src/lib.rs` and are excluded from semver guarantees.
 
 ### Rows this host cannot resolve
 

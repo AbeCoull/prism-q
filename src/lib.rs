@@ -134,6 +134,8 @@ pub use sim::compiled::{
     PauliExpectationAccumulator, ShotAccumulator, ShotLayout, compile_detector_sampler,
     compile_forward, compile_measurements, run_shots_compiled,
 };
+#[cfg(feature = "gpu")]
+pub use sim::compiled::{DevicePackedShots, run_shots_compiled_with_gpu};
 pub use sim::cubic_phase::{CubicPhaseOptions, CubicPhaseState, HypergraphC3};
 pub use sim::gradient::{
     ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions,
@@ -176,31 +178,22 @@ pub use sim::{
 #[cfg(feature = "parallel")]
 pub use threading::ThreadPool;
 
-#[cfg(feature = "gpu")]
-pub use sim::compiled::{DevicePackedShots, run_shots_compiled_with_gpu};
-
 // Internal benchmark and diagnostic hooks exposed only under `bench-internal`.
 // Kept out of rustdoc and excluded from public API stability guarantees.
 #[cfg(feature = "bench-internal")]
 #[doc(hidden)]
-pub use backend::statevector::sweeps::{
-    SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
-    sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
-};
-#[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub use env_knobs::{bench_variant, bench_variant_b};
-#[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub use qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
-#[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub use sim::stabilizer_rank::{
-    CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
-};
-#[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub use sim::trajectory::{apply_noise_sites, run_noisy_shot};
+pub mod __bench {
+    pub use crate::backend::statevector::sweeps::{
+        SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
+        sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
+    };
+    pub use crate::env_knobs::{bench_variant, bench_variant_b};
+    pub use crate::qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
+    pub use crate::sim::stabilizer_rank::{
+        CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
+    };
+    pub use crate::sim::trajectory::{apply_noise_sites, run_noisy_shot};
+}
 
 // Runs the Rust code blocks of the README, the user guides and the tutorials under
 // `cargo test --doc`. Their Python blocks are executed by the bindings' test suite instead. mdbook-admonish blocks

@@ -279,14 +279,26 @@ jobs:
         with:
           cache-key: avx512-sde
 
+      - name: Cache Intel SDE
+        id: sde-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/intel-sde
+          key: intel-sde-${{ runner.os }}-${{ runner.arch }}-${{ env.SDE_SHA256 }}
+
       - name: Install Intel SDE
+        if: steps.sde-cache.outputs.cache-hit != 'true'
         run: |
           curl -sSfL "$SDE_URL" -o "$RUNNER_TEMP/sde.tar.xz"
           echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/sde"
-          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde" --strip-components=1
+          rm -rf "$HOME/.cache/intel-sde"
+          mkdir -p "$HOME/.cache/intel-sde"
+          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$HOME/.cache/intel-sde" --strip-components=1
+
+      - name: Configure Intel SDE runner
+        run: |
           sudo sysctl -w kernel.yama.ptrace_scope=0
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$RUNNER_TEMP/sde/sde64 -spr --" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$HOME/.cache/intel-sde/sde64 -spr --" >> "$GITHUB_ENV"
 
       - name: Kernel suites through the AVX-512 dispatch
         env:
@@ -435,17 +447,34 @@ jobs:
 
       # mpi-sys runs bindgen over mpi.h, so it needs libclang beside the MPI headers.
       - name: Install Open MPI and libclang
-        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
+        id: ompi
+        run: |
+          sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
+          echo "version=$(dpkg-query -W -f='${Version}' libopenmpi-dev)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache mpi4py wheel
+        id: mpi4py-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/mpi4py-wheels
+          key: mpi4py-wheel-${{ runner.os }}-${{ runner.arch }}-py312-${{ steps.ompi.outputs.version }}-${{ hashFiles('.github/requirements/mpi4py.txt') }}
 
       # maturin develop installs only into a virtualenv. mpi4py builds from source
-      # so it compiles against the same Open MPI as the extension and the launcher.
+      # so it compiles against the same Open MPI as the extension and the launcher,
+      # and the resulting wheel is cached per Open MPI and requirement pin.
       - name: Python environment
+        env:
+          MPI4PY_CACHED: ${{ steps.mpi4py-cache.outputs.cache-hit }}
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r .github/requirements/maturin.txt -r .github/requirements/test.txt
-          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-binary mpi4py -r .github/requirements/mpi4py.txt
+          if [[ "$MPI4PY_CACHED" != "true" ]]; then
+            mkdir -p "$HOME/.cache/mpi4py-wheels"
+            "$RUNNER_TEMP/venv/bin/pip" wheel --require-hashes --no-binary mpi4py -r .github/requirements/mpi4py.txt -w "$HOME/.cache/mpi4py-wheels"
+          fi
+          "$RUNNER_TEMP/venv/bin/pip" install --no-index --find-links "$HOME/.cache/mpi4py-wheels" mpi4py
 
       - name: Compile and lint against Open MPI
         run: cargo clippy --locked --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
@@ -1315,6 +1344,7 @@ jobs:
           esac
           run=true
           compare=false
+          has_twins=false
           sha=""
           if [[ -n "$ref" ]]; then
             git fetch --no-tags --depth=1 origin "$ref"
@@ -1329,6 +1359,9 @@ jobs:
             if [[ "$(git show "$sha:Cargo.toml" | grep -E "$pin")" == "$(grep -E "$pin" Cargo.toml)" ]] &&
                git cat-file -e "$sha:benches/iai.rs" 2>/dev/null; then
               compare=true
+              if git cat-file -e "$sha:benches/iai_twins.rs" 2>/dev/null; then
+                has_twins=true
+              fi
             else
               echo "Base $sha has no matching iai bench target; counts recorded without a comparison." >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -1336,11 +1369,16 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "compare=$compare" >> "$GITHUB_OUTPUT"
+          echo "has_twins=$has_twins" >> "$GITHUB_OUTPUT"
 
       - uses: $/.github/actions/setup-rust
         if: steps.base.outputs.run == 'true'
         with:
           cache-key: iai
+
+      - id: toolchain
+        if: steps.base.outputs.run == 'true'
+        run: echo "version=$(rustc -V | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Install valgrind
         if: steps.base.outputs.run == 'true'
@@ -1366,11 +1404,25 @@ jobs:
           GUNGRAUN_VERSION: ${{ steps.gungraun-pin.outputs.version }}
         run: cargo install --locked gungraun-runner --version "$GUNGRAUN_VERSION"
 
+      # A hit means main already recorded its base baseline for this commit, toolchain,
+      # and runner pin, so the base worktree build and callgrind pass are skipped.
+      - name: Restore cached base counts
+        id: iai-base
+        if: steps.base.outputs.run == 'true' && steps.base.outputs.compare == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: iai-home
+          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ steps.base.outputs.sha }}
+
+      - name: Drop stale summaries from cached base
+        if: steps.base.outputs.run == 'true' && steps.iai-base.outputs.cache-hit == 'true'
+        run: find "$GUNGRAUN_HOME" -name 'summary.json' -delete
+
       # Its own target directory. Cargo keys the crate artifact on the path relative
       # to the workspace root, so in a shared one the head build reads the base
       # binary as fresh and never compiles.
       - name: Record the base counts
-        if: steps.base.outputs.run == 'true' && steps.base.outputs.compare == 'true'
+        if: steps.base.outputs.run == 'true' && steps.base.outputs.compare == 'true' && steps.iai-base.outputs.cache-hit != 'true'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/base-target
           BASE_SHA: ${{ steps.base.outputs.sha }}
@@ -1391,6 +1443,8 @@ jobs:
           args=(--save-summary=json)
           if [[ "$COMPARE" == true ]]; then
             args+=(--baseline=base "--callgrind-limits=ir=${REGRESSION_THRESHOLD}%")
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            args+=(--save-baseline=base)
           fi
           set +e
           cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}"
@@ -1408,12 +1462,24 @@ jobs:
       - name: Count the wall-clock twins
         if: always() && steps.base.outputs.run == 'true'
         continue-on-error: true
+        env:
+          COMPARE: ${{ steps.base.outputs.compare }}
+          HAS_TWINS: ${{ steps.base.outputs.has_twins }}
         run: |
           args=(--save-summary=json)
-          if [[ -d "$RUNNER_TEMP/base" && -f "$RUNNER_TEMP/base/benches/iai_twins.rs" ]]; then
+          if [[ "$COMPARE" == true && "$HAS_TWINS" == true ]]; then
             args+=(--baseline=base)
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            args+=(--save-baseline=base)
           fi
           cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
+
+      - name: Cache base counts for pull requests
+        if: github.event_name == 'push' && steps.base.outputs.run == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: iai-home
+          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ github.sha }}
 
       - name: Upload the callgrind profiles
         if: always() && steps.base.outputs.run == 'true'

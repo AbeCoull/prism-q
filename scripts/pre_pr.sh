@@ -70,6 +70,7 @@
 #   --plan         list every check, whether it runs, and what triggered it, then stop
 #   --skip-gate    run the audits and the extras, not fmt, clippy, nextest or doctest
 #   --fail-fast    stop at the first failing check
+#   --run-owed     run owed-gpu and owed-mpi checks when triggered instead of only printing them
 #   --title TEXT   the pull request title, counted with the commit subjects when
 #                  semver-checks resolves the release type, as CI does
 #
@@ -87,6 +88,7 @@ BASE=""
 PLAN=""
 SKIP_GATE=""
 FAIL_FAST=""
+RUN_OWED=""
 TITLE=""
 
 while [[ $# -gt 0 ]]; do
@@ -95,6 +97,7 @@ while [[ $# -gt 0 ]]; do
         --plan)      PLAN=1; shift ;;
         --skip-gate) SKIP_GATE=1; shift ;;
         --fail-fast) FAIL_FAST=1; shift ;;
+        --run-owed)  RUN_OWED=1; shift ;;
         --title)     TITLE="$2"; shift 2 ;;
         -h|--help)   awk 'NR > 1 && !/^#/ { exit } NR > 1' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)           echo "Unknown option: $1" >&2; exit 1 ;;
@@ -448,6 +451,37 @@ check_sh_syntax() {
     return "$status"
 }
 
+check_owed_gpu() {
+    if command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-gpu.ps1
+    elif command -v pwsh >/dev/null 2>&1; then
+        pwsh -NoProfile -File scripts/test-gpu.ps1
+    else
+        echo "Error: powershell.exe or pwsh is required to run scripts/test-gpu.ps1" >&2
+        return 1
+    fi
+}
+
+check_owed_mpi() {
+    if command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-mpi.ps1
+    elif [[ -f scripts/test-mpi.sh ]]; then
+        bash scripts/test-mpi.sh --require
+    else
+        echo "Error: no MPI test runner available for this host" >&2
+        return 1
+    fi
+}
+
+# Checks that never invoke Cargo can run concurrently without target directory contention.
+is_parallel_safe() {
+    case "$1" in
+        local-hook|audit-bench-switch|audit-changelog|parity|py-tools|sh-syntax|test:*)
+            return 0 ;;
+        *)  return 1 ;;
+    esac
+}
+
 # --- Plan ---
 
 NAMES=()
@@ -616,12 +650,24 @@ run_if sh-syntax "${SH_FILES[0]:-}" "no shell script changed" check_sh_syntax
 
 GPU_HIT="$(first_file "$GPU_PATHS")"
 GPU_HIT="${GPU_HIT:-$(gpu_line_hit)}"
-[[ -n "$GPU_HIT" ]] && add owed-gpu owed "$GPU_HIT" \
-    "scripts/test-gpu.ps1 on a host with a card; the GPU goldens fail without one"
+if [[ -n "$GPU_HIT" ]]; then
+    if [[ -n "$RUN_OWED" ]]; then
+        add owed-gpu run "$GPU_HIT" check_owed_gpu
+    else
+        add owed-gpu owed "$GPU_HIT" \
+            "scripts/test-gpu.ps1 on a host with a card; the GPU goldens fail without one"
+    fi
+fi
 MPI_HIT="$(first_file '^src/(.*/)?([^/]*_)?mpi[^/]*$|^src/distributed/comm\.rs$|^tools/dist_mpi_check\.rs$')"
 MPI_HIT="${MPI_HIT:-$(first_hit '^[+-]$' '\.(rs|toml)$' 'MpiComm|distributed-mpi')}"
-[[ -n "$MPI_HIT" ]] && add owed-mpi owed "$MPI_HIT" \
-    "--all-features clippy and nextest after . scripts/mpi-env.ps1, then scripts/test-mpi.ps1"
+if [[ -n "$MPI_HIT" ]]; then
+    if [[ -n "$RUN_OWED" ]]; then
+        add owed-mpi run "$MPI_HIT" check_owed_mpi
+    else
+        add owed-mpi owed "$MPI_HIT" \
+            "--all-features clippy and nextest after . scripts/mpi-env.ps1, then scripts/test-mpi.ps1"
+    fi
+fi
 
 echo "=== pre-PR checks: $(git rev-parse --short HEAD) against $(git rev-parse --short "$BASE_SHA") ==="
 echo "  rustc: $RUSTC_VERSION"
@@ -653,6 +699,35 @@ STATUS=()
 TIMES=()
 any_failed=0
 stopped=""
+
+# Overlap independent checks outside Cargo (audits, script tests, parity, shell syntax)
+# when --fail-fast is unset so they complete in one short wave before Cargo runs.
+PAR_INDICES=()
+PAR_PIDS=()
+if [[ -z "$FAIL_FAST" ]]; then
+    for (( i = 0; i < ${#NAMES[@]}; i++ )); do
+        [[ "${ACTIONS[i]}" == run ]] && is_parallel_safe "${NAMES[i]}" && PAR_INDICES+=("$i")
+    done
+    if (( ${#PAR_INDICES[@]} > 1 )); then
+        for i in "${PAR_INDICES[@]}"; do
+            (
+                read -r -a command <<< "${COMMANDS[i]}"
+                t0=$SECONDS
+                "${command[@]}" > "$SCRATCH/par-$i.log" 2>&1
+                rc=$?
+                printf '%d\n' "$rc" > "$SCRATCH/par-$i.rc"
+                printf '%d\n' "$(( SECONDS - t0 ))" > "$SCRATCH/par-$i.sec"
+            ) &
+            PAR_PIDS+=("$!")
+        done
+        for pid in "${PAR_PIDS[@]}"; do
+            wait "$pid"
+        done
+    else
+        PAR_INDICES=()
+    fi
+fi
+
 for (( i = 0; i < ${#NAMES[@]}; i++ )); do
     if [[ -n "$stopped" || "${ACTIONS[i]}" != run ]]; then
         STATUS+=("$([[ -n "$stopped" && "${ACTIONS[i]}" == run ]] && echo "-" || echo "${ACTIONS[i]^^}")")
@@ -661,6 +736,19 @@ for (( i = 0; i < ${#NAMES[@]}; i++ )); do
     fi
     echo ""
     echo "=== ${NAMES[i]} (${REASONS[i]})"
+    if [[ -f "$SCRATCH/par-$i.rc" ]]; then
+        cat "$SCRATCH/par-$i.log"
+        rc="$(cat "$SCRATCH/par-$i.rc")"
+        elapsed="$(cat "$SCRATCH/par-$i.sec")"
+        if (( rc == 0 )); then
+            STATUS+=(PASS)
+        else
+            STATUS+=(FAIL)
+            any_failed=1
+        fi
+        TIMES+=("$(fmt_time "$elapsed")")
+        continue
+    fi
     read -r -a command <<< "${COMMANDS[i]}"
     start=$SECONDS
     if "${command[@]}"; then

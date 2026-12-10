@@ -28,12 +28,13 @@ for tool in rustc rustup cargo; do
 done
 export PATH="$SCRATCH/bin:$PATH"
 
-# check LABEL "PATH [PATH ...]" "CHECK=ACTION [CHECK=ACTION ...]"
+# check LABEL "PATH [PATH ...]" "CHECK=ACTION [CHECK=ACTION ...]" [EXTRA_FLAG ...]
 check() {
     local label="$1" paths="$2" wants="$3"
+    shift 3
     local list="$SCRATCH/$label.paths" log="$SCRATCH/$label.log"
     tr ' ' '\n' <<< "$paths" > "$list"
-    PRE_PR_CHANGED_FILES="$list" bash "$SCRIPT_DIR/pre_pr.sh" --plan --base HEAD > "$log" 2>&1
+    PRE_PR_CHANGED_FILES="$list" bash "$SCRIPT_DIR/pre_pr.sh" --plan --base HEAD "$@" > "$log" 2>&1
     local status=$? want name action got bad=""
     [[ "$status" -eq 0 ]] || bad=" exit $status"
     for want in $wants; do
@@ -100,6 +101,10 @@ check gate-script scripts/pre_pr.sh \
     "test:pre_pr_plan=run sh-syntax=run clippy=skip"
 check bench-ci-script scripts/bench_ci.sh \
     "test:bench_ci=run test:pre_pr_plan=-"
+check gpu-run-owed src/gpu/kernels/x.rs \
+    "check-gpu-dist=run owed-gpu=run" --run-owed
+check mpi-run-owed src/distributed/comm.rs \
+    "nextest-dist=run owed-mpi=run owed-gpu=-" --run-owed
 
 if [[ -s "$SCRATCH/toolchain-calls" ]]; then
     FAIL=$((FAIL + 1))

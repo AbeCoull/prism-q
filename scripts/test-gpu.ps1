@@ -21,6 +21,35 @@
 $ErrorActionPreference = 'Stop'
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
+function Resolve-Nvrtc12Bin {
+    $dll = 'nvrtc64_120_0.dll'
+    foreach ($dir in ($env:PATH -split ';')) {
+        if ($dir -and (Test-Path (Join-Path $dir $dll) -ErrorAction SilentlyContinue)) {
+            return $null
+        }
+    }
+    $globs = @(
+        (Join-Path $env:APPDATA 'Python\Python*\site-packages\nvidia\cuda_nvrtc\bin'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\Lib\site-packages\nvidia\cuda_nvrtc\bin'),
+        'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.*\bin'
+    )
+    foreach ($glob in $globs) {
+        $matches = Get-Item -Path $glob -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
+        foreach ($dir in $matches) {
+            if (Test-Path (Join-Path $dir.FullName $dll) -ErrorAction SilentlyContinue) {
+                return $dir.FullName
+            }
+        }
+    }
+    return $null
+}
+
+$nvrtcBin = Resolve-Nvrtc12Bin
+if ($nvrtcBin) {
+    Write-Host "Prepending CUDA 12 NVRTC bin to PATH: $nvrtcBin"
+    $env:PATH = "$nvrtcBin;$env:PATH"
+}
+
 Remove-Item Env:PRISM_ALLOW_NO_GPU -ErrorAction SilentlyContinue
 $features = 'parallel gpu bench-internal'
 $suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'golden_gpu_spectral_dm', '--test', 'gpu_pass_census', '--test', 'integration')

@@ -11,6 +11,53 @@ use crate::gates::Gate;
 use crate::observable::{PauliObservable, validate_observable};
 use crate::pauli::{PauliAxis, PauliTerm};
 
+#[inline(always)]
+pub(super) fn bit_words_len(n: usize) -> usize {
+    n.div_ceil(64)
+}
+
+#[inline(always)]
+pub(super) fn bit_words_get(words: &[u64], i: usize) -> bool {
+    (words[i >> 6] >> (i & 63)) & 1 != 0
+}
+
+#[inline(always)]
+pub(super) fn bit_words_set(words: &mut [u64], i: usize) {
+    words[i >> 6] |= 1u64 << (i & 63);
+}
+
+#[inline(always)]
+pub(super) fn bit_words_clear(words: &mut [u64], i: usize) {
+    words[i >> 6] &= !(1u64 << (i & 63));
+}
+
+#[inline(always)]
+pub(super) fn bit_words_flip(words: &mut [u64], i: usize) {
+    words[i >> 6] ^= 1u64 << (i & 63);
+}
+
+#[inline(always)]
+pub(super) fn bit_words_xor(dst: &mut [u64], src: &[u64]) {
+    for (a, &b) in dst.iter_mut().zip(src) {
+        *a ^= b;
+    }
+}
+
+#[inline(always)]
+pub(super) fn bit_words_is_zero(words: &[u64]) -> bool {
+    words.iter().all(|&w| w == 0)
+}
+
+#[inline(always)]
+pub(super) fn bit_words_first_one(words: &[u64]) -> Option<usize> {
+    for (wi, &w) in words.iter().enumerate() {
+        if w != 0 {
+            return Some((wi << 6) + w.trailing_zeros() as usize);
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BitRow {
     pub(super) words: Vec<u64>,
@@ -19,50 +66,43 @@ pub(super) struct BitRow {
 impl BitRow {
     pub(super) fn zeros(n: usize) -> Self {
         Self {
-            words: vec![0u64; n.div_ceil(64)],
+            words: vec![0u64; bit_words_len(n)],
         }
     }
 
     #[inline]
     pub(super) fn get(&self, i: usize) -> bool {
-        (self.words[i >> 6] >> (i & 63)) & 1 != 0
+        bit_words_get(&self.words, i)
     }
 
     #[inline]
     pub(super) fn set(&mut self, i: usize) {
-        self.words[i >> 6] |= 1u64 << (i & 63);
+        bit_words_set(&mut self.words, i);
     }
 
     #[inline]
     pub(super) fn clear(&mut self, i: usize) {
-        self.words[i >> 6] &= !(1u64 << (i & 63));
+        bit_words_clear(&mut self.words, i);
     }
 
     #[inline]
     pub(super) fn flip(&mut self, i: usize) {
-        self.words[i >> 6] ^= 1u64 << (i & 63);
+        bit_words_flip(&mut self.words, i);
     }
 
     #[inline]
     pub(super) fn xor_with(&mut self, other: &Self) {
-        for (a, &b) in self.words.iter_mut().zip(&other.words) {
-            *a ^= b;
-        }
+        bit_words_xor(&mut self.words, &other.words);
     }
 
     #[inline]
     pub(super) fn is_zero(&self) -> bool {
-        self.words.iter().all(|&w| w == 0)
+        bit_words_is_zero(&self.words)
     }
 
     #[inline]
     pub(super) fn first_one(&self) -> Option<usize> {
-        for (wi, &w) in self.words.iter().enumerate() {
-            if w != 0 {
-                return Some((wi << 6) + w.trailing_zeros() as usize);
-            }
-        }
-        None
+        bit_words_first_one(&self.words)
     }
 
     pub(super) fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {

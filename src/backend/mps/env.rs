@@ -202,6 +202,33 @@ impl MpsBackend {
 
         let site_axis = self.pauli_site_axes(pauli_factors)?;
 
+        if let Some(center) = self.center {
+            let Some(first) = site_axis.iter().position(Option::is_some) else {
+                let norm: f64 = self.sites[center]
+                    .data
+                    .iter()
+                    .map(Complex64::norm_sqr)
+                    .sum();
+                return Ok(Complex64::new(norm, 0.0));
+            };
+            let last = site_axis.iter().rposition(Option::is_some).unwrap();
+            let from = first.min(center);
+            let to = last.max(center);
+            let mut env = identity_env(self.sites[from].bond_left);
+            let mut next = Vec::new();
+            let mut tmp = Vec::new();
+            for (site, &axis) in site_axis.iter().enumerate().take(to + 1).skip(from) {
+                self.contract_pauli_env(site, &env, axis, &mut tmp, &mut next);
+                std::mem::swap(&mut env, &mut next);
+            }
+            let br = self.sites[to].bond_right;
+            let mut trace = ZERO;
+            for i in 0..br {
+                trace += env[i * br + i];
+            }
+            return Ok(trace);
+        }
+
         let mut env: Vec<Complex64> = vec![ONE; 1];
         let mut next = Vec::new();
         let mut tmp = Vec::new();
@@ -323,6 +350,110 @@ impl MpsBackend {
             });
         }
 
+        let mut values = vec![1.0; observables.len()];
+        if let Some(center) = self.center {
+            let norm: f64 = self.sites[center]
+                .data
+                .iter()
+                .map(Complex64::norm_sqr)
+                .sum();
+            if norm == 0.0 {
+                return Ok(vec![0.0; observables.len()]);
+            }
+            if windows.is_empty() {
+                return Ok(values);
+            }
+
+            let max_first = windows.iter().map(|w| w.first).max().unwrap();
+            let mut opened: Vec<Vec<Complex64>> = vec![Vec::new(); n];
+            for (site, slot) in opened.iter_mut().enumerate().take(center + 1) {
+                if opens[site] {
+                    *slot = self.sites[site].data.iter().map(Complex64::conj).collect();
+                }
+            }
+            let mut env = Vec::new();
+            let mut next = Vec::new();
+            let mut tmp = Vec::new();
+            if max_first > center {
+                env = identity_env(self.sites[center].bond_left);
+                for site in center..max_first {
+                    self.contract_pauli_env(site, &env, None, &mut tmp, &mut next);
+                    std::mem::swap(&mut env, &mut next);
+                    if site > center && opens[site] {
+                        opened[site] = std::mem::take(&mut tmp);
+                    }
+                }
+                self.pauli_env_bra_half(max_first, &env, &mut tmp);
+                opened[max_first] = std::mem::take(&mut tmp);
+            }
+
+            windows.sort_unstable_by_key(|w| std::cmp::Reverse(w.last));
+            let mut pending = windows.iter().peekable();
+            while let Some(w) = pending.next_if(|w| w.last >= center) {
+                let site = w.last;
+                let br = self.sites[site].bond_right;
+                let close_axis = w.axes[w.axes.len() - 1];
+                let closing_slice = &self.sites[site].data;
+                let value = if w.first == site {
+                    pauli_dot(&opened[site], closing_slice, br, close_axis)
+                } else {
+                    tmp.clear();
+                    tmp.extend_from_slice(&opened[w.first]);
+                    fold_pauli_into_rows(&mut tmp, self.sites[w.first].bond_right, w.axes[0]);
+                    self.pauli_env_ket_half(w.first, &tmp, &mut env);
+                    for (s, &axis) in (w.first + 1..site).zip(&w.axes[1..w.axes.len() - 1]) {
+                        self.contract_pauli_env(s, &env, axis, &mut tmp, &mut next);
+                        std::mem::swap(&mut env, &mut next);
+                    }
+                    self.pauli_env_bra_half(site, &env, &mut tmp);
+                    pauli_dot(&tmp, closing_slice, br, close_axis)
+                };
+                values[w.index] = value.re / norm;
+            }
+
+            if pending.peek().is_some() {
+                let stop = windows.last().unwrap().last;
+                let mut right = identity_env(self.sites[center].bond_right);
+                let mut right_next = Vec::new();
+                let mut closing = Vec::new();
+                self.contract_right_env(center, &right, &mut closing, &mut right_next);
+                std::mem::swap(&mut right, &mut right_next);
+                for site in (stop..center).rev() {
+                    if site > stop {
+                        self.contract_right_env(site, &right, &mut closing, &mut right_next);
+                        std::mem::swap(&mut right, &mut right_next);
+                    } else {
+                        self.pauli_env_right_half(site, &right, &mut closing);
+                    }
+                    let br = self.sites[site].bond_right;
+                    while let Some(w) = pending.next_if(|w| w.last == site) {
+                        let close_axis = w.axes[w.axes.len() - 1];
+                        let value = if w.first == site {
+                            pauli_dot(&opened[site], &closing, br, close_axis)
+                        } else {
+                            tmp.clear();
+                            tmp.extend_from_slice(&opened[w.first]);
+                            fold_pauli_into_rows(
+                                &mut tmp,
+                                self.sites[w.first].bond_right,
+                                w.axes[0],
+                            );
+                            self.pauli_env_ket_half(w.first, &tmp, &mut env);
+                            for (s, &axis) in (w.first + 1..site).zip(&w.axes[1..w.axes.len() - 1])
+                            {
+                                self.contract_pauli_env(s, &env, axis, &mut tmp, &mut next);
+                                std::mem::swap(&mut env, &mut next);
+                            }
+                            self.pauli_env_bra_half(site, &env, &mut tmp);
+                            pauli_dot(&tmp, &closing, br, close_axis)
+                        };
+                        values[w.index] = value.re / norm;
+                    }
+                }
+            }
+            return Ok(values);
+        }
+
         let mut opened: Vec<Vec<Complex64>> = vec![Vec::new(); n];
         let mut env = vec![ONE; 1];
         let mut next = Vec::new();
@@ -339,7 +470,6 @@ impl MpsBackend {
             return Ok(vec![0.0; observables.len()]);
         }
 
-        let mut values = vec![1.0; observables.len()];
         windows.sort_unstable_by_key(|w| std::cmp::Reverse(w.last));
         let Some(stop) = windows.last().map(|w| w.last) else {
             return Ok(values);
@@ -349,8 +479,12 @@ impl MpsBackend {
         let mut right_next = Vec::new();
         let mut closing = Vec::new();
         for site in (stop..n).rev() {
-            self.contract_right_env(site, &right, &mut closing, &mut right_next);
-            std::mem::swap(&mut right, &mut right_next);
+            if site > stop {
+                self.contract_right_env(site, &right, &mut closing, &mut right_next);
+                std::mem::swap(&mut right, &mut right_next);
+            } else {
+                self.pauli_env_right_half(site, &right, &mut closing);
+            }
             let br = self.sites[site].bond_right;
             while let Some(w) = pending.next_if(|w| w.last == site) {
                 let close_axis = w.axes[w.axes.len() - 1];
@@ -499,6 +633,16 @@ impl MpsBackend {
     /// carry zeros, and the four-index form's `env_val == ZERO` skip beat dense
     /// `O(χ³)` arithmetic by 14% on `mps/hotspots/measure_reset_32q_r3` (496 µs
     /// against 574 µs) while that row still went through the environments.
+    /// First product of [`Self::contract_right_env`]: `tmp[α, i, β'] = Σ_β A[α, i, β] · env[β, β']`.
+    fn pauli_env_right_half(&self, site: usize, env: &[Complex64], tmp: &mut Vec<Complex64>) {
+        let t = &self.sites[site];
+        let bl = t.bond_left;
+        let br = t.bond_right;
+        debug_assert_eq!(env.len(), br * br);
+        tmp.resize(bl * 2 * br, ZERO);
+        gemm_nn(tmp, &t.data, env, 2 * bl, br, br);
+    }
+
     pub(super) fn contract_right_env(
         &self,
         site: usize,
@@ -592,5 +736,87 @@ impl MpsBackend {
         }
         envs.reverse();
         envs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::circuit::Circuit;
+    use crate::gates::Gate;
+    use crate::pauli::PauliTerm;
+
+    fn sample_mps_chain(n: usize) -> MpsBackend {
+        let mut c = Circuit::new(n, 0);
+        for layer in 0..3 {
+            for q in 0..n {
+                c.add_gate(Gate::Ry(0.27 * (q + 1) as f64 + 0.19 * layer as f64), &[q]);
+                c.add_gate(Gate::Rz(0.13 * (q + 1) as f64 - 0.11 * layer as f64), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                c.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+        let mut mps = MpsBackend::new(42, 64);
+        mps.init(n, 0).unwrap();
+        mps.apply_instructions(&c.instructions).unwrap();
+        mps
+    }
+
+    #[test]
+    fn center_fast_paths_match_full_sweep_expectations() {
+        let n = 10;
+        let base = sample_mps_chain(n);
+        let observables = vec![
+            vec![],
+            vec![PauliTerm::z(0)],
+            vec![PauliTerm::x(4)],
+            vec![PauliTerm::y(9)],
+            vec![PauliTerm::x(0), PauliTerm::z(2)],
+            vec![PauliTerm::z(1), PauliTerm::y(5), PauliTerm::x(8)],
+            vec![PauliTerm::x(6), PauliTerm::y(9)],
+            vec![PauliTerm::z(3), PauliTerm::z(4)],
+            vec![PauliTerm::y(5), PauliTerm::x(5 + 1)],
+        ];
+
+        for center in [0, 4, 5, n - 1] {
+            let mut canonical = base.clone();
+            if canonical.center.is_some() {
+                canonical.move_center(center);
+            } else {
+                canonical.establish_center(center);
+            }
+            assert_eq!(canonical.center, Some(center));
+
+            // Scale center tensor so unnormalized chains are exercised as well.
+            for z in &mut canonical.sites[center].data {
+                *z *= Complex64::new(0.75, 0.25);
+            }
+
+            let mut uncentered = canonical.clone();
+            uncentered.center = None;
+
+            let got_windowed = canonical.windowed_pauli_expectations(&observables).unwrap();
+            let want_windowed = uncentered
+                .windowed_pauli_expectations(&observables)
+                .unwrap();
+            for (i, (&g, &w)) in got_windowed.iter().zip(&want_windowed).enumerate() {
+                assert!(
+                    (g - w).abs() < 1e-11,
+                    "center={center} windowed obs {i}: got {g} want {w}"
+                );
+            }
+
+            for (i, obs) in observables.iter().enumerate() {
+                let factors = mps_pauli_factors(obs);
+                let got = canonical.pauli_expectation(&factors).unwrap();
+                let want = uncentered.pauli_expectation(&factors).unwrap();
+                assert!(
+                    (got - want).norm() < 1e-11,
+                    "center={center} single obs {i}: got {got:?} want {want:?}"
+                );
+            }
+        }
     }
 }

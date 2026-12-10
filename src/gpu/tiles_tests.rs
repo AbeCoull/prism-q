@@ -634,3 +634,61 @@ fn push_1q_factors_diag_real_and_classifies_axis_forms() {
     assert!(factor_diag_real(&perturbed).is_none());
     assert!(factor_real_diag(&perturbed).is_none());
 }
+
+#[test]
+fn lowering_diagonal_batch_stays_inside_tiles_and_matches_host() {
+    use crate::gates::{DiagEntry, DiagonalBatchData};
+
+    let n = 5;
+    let mut insts = Vec::new();
+    let g = |gate: Gate, targets: &[usize]| Instruction::Gate {
+        gate,
+        targets: targets.iter().copied().collect(),
+    };
+    for q in 0..n {
+        insts.push(g(Gate::H, &[q]));
+        insts.push(g(Gate::Ry(0.25 * (q + 1) as f64), &[q]));
+    }
+    let diag = Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(vec![
+        DiagEntry::Phase1q {
+            qubit: 0,
+            d0: Complex64::from_polar(1.0, 0.2),
+            d1: Complex64::from_polar(1.0, -0.7),
+        },
+        DiagEntry::Phase2q {
+            q0: 1,
+            q1: 4,
+            phase: Complex64::from_polar(1.0, 1.3),
+        },
+        DiagEntry::Parity2q {
+            q0: 2,
+            q1: 3,
+            same: Complex64::from_polar(1.0, -0.4),
+            diff: Complex64::from_polar(1.0, 0.4),
+        },
+    ])));
+    insts.push(g(diag, &[0, 1, 2, 3, 4]));
+
+    let mut ops = Vec::new();
+    for inst in &insts {
+        if let Instruction::Gate { gate, targets } = inst {
+            lower(&mut ops, gate, targets);
+        }
+    }
+    assert!(
+        ops.iter().all(|op| !matches!(op, TileOp::Gate { .. })),
+        "DiagonalBatch should lower to tileable diagonal ops"
+    );
+
+    let mut host = StatevectorBackend::new(42);
+    host.init(n, 0).unwrap();
+    for inst in &insts {
+        host.apply(inst).unwrap();
+    }
+    let mut got = vec![Complex64::new(0.0, 0.0); 1 << n];
+    got[0] = Complex64::new(1.0, 0.0);
+    for op in &ops {
+        apply_op(&mut got, op);
+    }
+    assert_close(&got, &host.export_statevector().unwrap());
+}

@@ -975,3 +975,54 @@ fn real_pauli_expectations_low_high_off_diag_and_overlap_parity_15q() {
     assert!(uninit.probabilities().unwrap().is_empty());
     assert!(uninit.export_statevector().unwrap().is_empty());
 }
+
+#[test]
+fn real_parallel_prob_measure_and_promote_match_statevector_16q() {
+    let n = 16;
+    let mut c = Circuit::new(n, 2);
+    for layer in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.31 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.init(n, 2).unwrap();
+    rsv.apply_instructions(&c.instructions).unwrap();
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 2).unwrap();
+    sv.apply_instructions(&c.instructions).unwrap();
+
+    // Check `qubit_probability` across both low (`step < MIN_PAR_ELEMS`) and high
+    // (`step >= MIN_PAR_ELEMS`) qubits.
+    for q in [0, 2, 11, 12, 14, 15] {
+        let pr = rsv.qubit_probability(q).unwrap();
+        let pc = sv.qubit_probability(q).unwrap();
+        assert!((pr - pc).abs() < 1e-12, "qubit {q} prob: {pr} vs {pc}");
+    }
+
+    // Check `promote_to_complex` initializes every amplitude accurately.
+    let mut rsv_promote = RealStatevectorBackend::new(42);
+    rsv_promote.init(n, 2).unwrap();
+    rsv_promote.apply_instructions(&c.instructions).unwrap();
+    let promoted = rsv_promote.promote_to_complex().unwrap();
+    crate::test_support::assert_amps_close(promoted.state_vector(), sv.state_vector(), 1e-12);
+
+    // Check parallel `measure_qubit` on both a low qubit (`q = 2`) and a high qubit (`q = 14`).
+    for (q, cbit) in [(2usize, 0usize), (14usize, 1usize)] {
+        let meas = Instruction::Measure {
+            qubit: q,
+            classical_bit: cbit,
+        };
+        rsv.apply(&meas).unwrap();
+        sv.apply(&meas).unwrap();
+        assert_eq!(rsv.classical_results()[cbit], sv.classical_results()[cbit]);
+        let exported = rsv.export_statevector().unwrap();
+        let expected = sv.export_statevector().unwrap();
+        crate::test_support::assert_amps_close(&exported, &expected, 1e-12);
+    }
+}

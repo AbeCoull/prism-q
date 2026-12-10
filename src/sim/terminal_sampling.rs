@@ -507,10 +507,29 @@ pub(super) fn sample_counts_from_walk(
     let Some(indices) = walk(&uniforms)? else {
         return Ok(None);
     };
-    let mut counts = HashMap::new();
-    for run in indices.chunk_by(|a, b| a == b) {
-        let packed = map.packed_key_from_state_index(run[0] as usize, m_words);
-        *counts.entry(packed).or_insert(0) += run.len() as u64;
+    let in_place_mask = (map.qubits.iter().zip(&map.cbits).all(|(&q, &c)| q == c)
+        && map.cbits.iter().all(|&c| c < u64::BITS as usize))
+    .then(|| map.qubits.iter().fold(0u64, |m, &q| m | (1u64 << q)));
+    let run_count = indices.chunk_by(|a, b| a == b).count();
+    let cap = run_count.min(1usize << map.num_bits().min(30));
+    let mut counts = HashMap::with_capacity(cap);
+    if let Some(mask) = in_place_mask {
+        if m_words == 1 {
+            for run in indices.chunk_by(|a, b| a == b) {
+                *counts.entry(vec![(run[0] as u64) & mask]).or_insert(0) += run.len() as u64;
+            }
+        } else {
+            for run in indices.chunk_by(|a, b| a == b) {
+                let mut packed = vec![0u64; m_words];
+                packed[0] = (run[0] as u64) & mask;
+                *counts.entry(packed).or_insert(0) += run.len() as u64;
+            }
+        }
+    } else {
+        for run in indices.chunk_by(|a, b| a == b) {
+            let packed = map.packed_key_from_state_index(run[0] as usize, m_words);
+            *counts.entry(packed).or_insert(0) += run.len() as u64;
+        }
     }
     Ok(Some(counts))
 }

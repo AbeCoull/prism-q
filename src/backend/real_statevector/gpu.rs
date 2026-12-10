@@ -444,13 +444,41 @@ impl RealStatevectorBackend {
         )?;
         let state = self.gpu_state.as_ref().expect("gpu state active");
         let real = state.download_amplitudes()?;
+        assert_eq!(real.len(), dim);
         let mut out = Vec::new();
         reserve_dense_output(&mut out, dim, self.name(), "statevector export")?;
-        out.resize(dim, Complex64::new(0.0, 0.0));
-        for (dst, &re) in out.iter_mut().zip(real.iter()) {
-            *dst = Complex64::new(re, 0.0);
+        let dst = &mut out.spare_capacity_mut()[..dim];
+        for (slot, &re) in dst.iter_mut().zip(real.iter()) {
+            slot.write(Complex64::new(re, 0.0));
+        }
+        // SAFETY: `real.len() == dim` is asserted above, so every slot in `0..dim` was
+        // written via `MaybeUninit::write` and `reserve_dense_output` allocated capacity
+        // for at least `dim` elements.
+        unsafe {
+            out.set_len(dim);
         }
         Ok(out)
+    }
+
+    /// Whether terminal sampling of `num_shots` takes the device walk.
+    pub(crate) fn walks_on_device(&self, num_shots: usize) -> bool {
+        self.gpu_state.as_ref().is_some_and(|gpu| {
+            crate::gpu::kernels::dense::walk_moves_fewer_bytes(gpu.num_qubits(), num_shots)
+        })
+    }
+
+    /// Draw basis indices for ascending uniforms `sorted` on the device real statevector,
+    /// returning `None` to fall back to host probabilities.
+    pub(crate) fn sample_sorted_on_device(&self, sorted: &[f64]) -> Result<Option<Vec<u32>>> {
+        let Some(state) = self.gpu_state.as_ref() else {
+            return Ok(None);
+        };
+        match rk::sample_sorted_real(state.context(), state, sorted)? {
+            rk::RealSampleOutcome::Samples(indices) => Ok(Some(indices)),
+            rk::RealSampleOutcome::NonFiniteOrZero | rk::RealSampleOutcome::HostFallback => {
+                Ok(None)
+            }
+        }
     }
 
     pub(super) fn sample_basis_states_gpu(

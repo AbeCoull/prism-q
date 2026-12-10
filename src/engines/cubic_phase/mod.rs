@@ -50,7 +50,10 @@ impl Default for CubicPhaseOptions {
 
 #[cfg(kani)]
 mod kani_proofs {
-    use super::hypergraph::BitRow;
+    use super::hypergraph::{
+        bit_words_clear, bit_words_first_one, bit_words_flip, bit_words_get, bit_words_is_zero,
+        bit_words_len, bit_words_set, bit_words_xor,
+    };
 
     #[kani::proof]
     #[kani::unwind(4)]
@@ -61,26 +64,30 @@ mod kani_proofs {
         let j: usize = kani::any();
         kani::assume(i < n && j < n);
 
-        let mut row = BitRow::zeros(n);
-        assert!(row.is_zero());
-        assert_eq!(row.first_one(), None);
+        let word_len = bit_words_len(n);
+        assert!(word_len == 1 || word_len == 2);
+        let mut buf = [0u64; 2];
+        let row = &mut buf[..word_len];
 
-        row.set(i);
-        assert!(row.get(i));
-        assert!(!row.is_zero());
-        assert_eq!(row.first_one(), Some(i));
+        assert!(bit_words_is_zero(row));
+        assert_eq!(bit_words_first_one(row), None);
 
-        row.set(j);
-        assert!(row.get(j));
-        assert_eq!(row.first_one(), Some(i.min(j)));
+        bit_words_set(row, i);
+        assert!(bit_words_get(row, i));
+        assert!(!bit_words_is_zero(row));
+        assert_eq!(bit_words_first_one(row), Some(i));
 
-        let saved = row.clone();
-        row.xor_with(&saved);
-        assert!(row.is_zero());
+        bit_words_set(row, j);
+        assert!(bit_words_get(row, j));
+        assert_eq!(bit_words_first_one(row), Some(i.min(j)));
 
-        row.flip(i);
-        assert!(row.get(i));
-        row.clear(i);
-        assert!(!row.get(i));
+        let saved = [row[0], if word_len == 2 { row[1] } else { 0 }];
+        bit_words_xor(row, &saved[..word_len]);
+        assert!(bit_words_is_zero(row));
+
+        bit_words_flip(row, i);
+        assert!(bit_words_get(row, i));
+        bit_words_clear(row, i);
+        assert!(!bit_words_get(row, i));
     }
 }

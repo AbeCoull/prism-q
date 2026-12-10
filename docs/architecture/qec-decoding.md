@@ -295,3 +295,21 @@ and zero overhead on static models (`TesseractDecoder` operates on static
 On the parity sampling route (`keep_measurements: false`), herald records enter
 `QecParityProjection` as locally recycled columns alongside detectors, populating
 `QecSampleResult::heralds` directly in one pass without keeping raw measurements.
+
+## Multilevel splitting, tropical distance, and coherent QEC
+
+- **Bravyi-Vargo multilevel splitting (`src/qec/splitting.rs`)**:
+  `estimate_logical_error_rate_splitting` on `UnionFindDecoder`, `MatchingDecoder`,
+  `BpOsdDecoder`, and `TesseractDecoder` scales mechanism odds from an elevated noise
+  level down to `s = 1` and combines adjacent ratios through Bennett's estimator,
+  reaching sub-threshold logical error rates (`10^-8` to `10^-15`).
+- **Tropical `(min, +)` analysis (`src/qec/tropical.rs`)**:
+  `DetectorErrorModel::effective_distance` computes exact minimum-weight undetectable
+  logical fault distance and multiplicity, and `leading_logical_error_asymptote` computes
+  the leading low-`p` power law `c_t * p^t`.
+- **Coherent rotated surface codes (`src/qec/coherent_bmps/`, `src/qec/majorana_splitting.rs`)**:
+  `CoherentSurfaceSimulator` contracts the dual-plaquette boundary MPS across the four
+  CSS logical cosets up to `MAX_COHERENT_SURFACE_DISTANCE` (`15`) under unitary and CPTP
+  amplitude damping noise; `MajoranaSurfaceOracle` evaluates exact `2n x 2n`
+  Kasteleyn-Pfaffian logical Kraus operators up to `MAX_MAJORANA_SURFACE_DISTANCE` (`25`)
+  under coherent `Rz` noise with continuous-weight multilevel splitting.

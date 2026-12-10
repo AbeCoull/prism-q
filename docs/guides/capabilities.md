@@ -47,7 +47,7 @@ through their own routes or standalone APIs (see
 
 | Engine | x86-64 | AVX2/FMA/BMI2 | ARM64 | NEON | CUDA (NVIDIA) | ROCm (AMD) | Distributed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stabilizer Rank | Yes | SIMD | Yes | SIMD | No | No | No |
+| Stabilizer Rank / FastNorm | Yes | SIMD | Yes | SIMD | No | No | No |
 | Stochastic Pauli (SPP) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Deterministic Pauli (SPD) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |

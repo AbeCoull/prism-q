@@ -215,7 +215,7 @@ impl PyBackendKind {
     }
 
     /// Stabilizer tableau on the supplied device. Clifford-only circuits, and
-    /// below the crossover (`PRISM_STABILIZER_GPU_MIN_QUBITS`, default 100000)
+    /// below the crossover (`PRISM_STABILIZER_GPU_MIN_QUBITS`, default 1000)
     /// the host tableau runs instead.
     #[staticmethod]
     fn stabilizer_gpu(context: &PyGpuContext) -> PyPrismResult<Self> {

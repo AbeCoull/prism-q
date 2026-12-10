@@ -95,6 +95,7 @@ Licensed MIT or Apache-2.0. Source at https://github.com/AbeCoull/prism-q.
 
 - [Overview and layered design](https://abecoull.github.io/prism-q/architecture/overview.html)
 - [Parser and circuit IR](https://abecoull.github.io/prism-q/architecture/ir.html)
+- [Dynamic programs](https://abecoull.github.io/prism-q/architecture/dynamic-programs.html): control-flow graphs over circuit blocks, loops, and subroutines.
 - [Fusion pipeline](https://abecoull.github.io/prism-q/architecture/fusion.html): the multi-pass gate fusion chain and its width thresholds.
 - [Simulation engine and dispatch](https://abecoull.github.io/prism-q/architecture/engine.html): how `BackendKind::Auto` resolves a circuit to a backend.
 - [Backends](https://abecoull.github.io/prism-q/architecture/backends.html): memory layout, gate support, and applicability per backend.
@@ -125,7 +126,7 @@ Licensed MIT or Apache-2.0. Source at https://github.com/AbeCoull/prism-q.
 - `DensityMatrix`, `Mpo`, `Camps`, `TensorNetworkBp`, and
   `StatevectorDistributed` are never selected automatically.
 - A GPU context binds one device; there is no multi-GPU or distributed GPU
-  execution. The stabilizer GPU path is experimental. ROCm is not implemented.
+  execution. ROCm is not implemented.
 - The distributed backend is CPU only and needs a power-of-two rank count. Noisy
   shots run as serial trajectories in lockstep across ranks.
 - Complex statevector, sparse, factored, MPS, CAMPS, tensor-network, and

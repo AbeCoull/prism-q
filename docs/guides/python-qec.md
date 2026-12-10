@@ -217,6 +217,34 @@ mwpm_rate = dyn_mwpm.logical_error_rate_heralded(
 )
 ```
 
+### Rare logical error rates (multilevel splitting)
+
+All four decoders (`UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`, and
+`TesseractDecoder`) expose `estimate_logical_error_rate_splitting(model, options=None)`,
+implementing Bravyi-Vargo Metropolis-Hastings multilevel splitting for deep sub-threshold
+logical error rates (`10^-8` to `10^-15`). `SplittingOptions` configures `seed` (`42`),
+`top_level_shots` (`8000`), `num_walkers` (`8`), `burn_steps` (`1500`), `sample_steps`
+(`4000`), `thin` (`10`), and `initial_scale` (`None` for automatic calibration). The
+returned `SplittingEstimate` holds `logical_error_rate`, `log10_error_rate`,
+`standard_error`, `relative_error`, `total_decoder_calls`, and `levels`
+(`list[SplittingLevel]`):
+
+```python
+from prism_q import SplittingOptions
+
+split_opts = SplittingOptions(
+    seed=42,
+    top_level_shots=500,
+    num_walkers=2,
+    burn_steps=100,
+    sample_steps=300,
+)
+split_est = decoder.estimate_logical_error_rate_splitting(
+    dem.decompose_graphlike(), split_opts
+)
+print(split_est.logical_error_rate, split_est.log10_error_rate, len(split_est.levels))
+```
+
 ## Feedforward
 
 `feedforward(records, expected, body)` applies the gates and resets of `body`, a

@@ -25,6 +25,7 @@ outcome = sim.run()
 | `reduced_density_matrix(qubits)` | `ReducedDensityMatrix`: `.matrix` over a subset with `qubits[0]` the lowest bit, `.purity`, `.metadata` | density matrix or `mpo()` | yes |
 | `entanglement_entropy(subsystem)` | `EntropyResult`: von Neumann entropy of the cut in nats, with `.schmidt_values` | no (pure states only) | yes |
 | `expectation(obs)` | `ExpectationResult` for a list of observables: `.values` per observable, `.std_errors` from a sampling route, `.metadata` naming the backend; `ObservableExpectation` for a `PauliObservable`: the weighted mean with its variance, group variances and standard error | density matrix, `mpo()`, `pauli_path()`, or `auto()` on damped circuits from 10q | yes |
+| `expectation_sampled(obs, trajectories)` | `ExpectationResult`: sample means and `.std_errors` averaged over `trajectories` pure-state noise trajectories | yes (pure-state backends, no readout error) | yes |
 | `observable_variance(obs)` | `ObservableVariance`: `<H^2> - <H>^2` beside the mean | density matrix only | yes |
 | `expectation_gradient(h, params)` | `ExpectationGradient`: `.value` and `.gradient` via the adjoint method | no | no |
 | `expectation_gradient_shift(h, params)` | `ExpectationGradient` via the parameter-shift rule | density matrix or `pauli_path()` | yes |
@@ -113,10 +114,12 @@ below decides: `memory_budget_bytes`; the qubit caps `max_statevector_qubits`,
 `max_factored_merge_qubits`, `max_stabilizer_cluster_qubits`,
 `max_mps_workspace_qubits` and `max_tn_peak_qubits`; `max_tn_slices` (default 1024),
 the slices a tensor network contraction may sum over; `auto_mps_bond_dim` (default
-256), the bond cap of the MPS that automatic dispatch falls back to; and
+256), the bond cap of the MPS that automatic dispatch falls back to;
 `max_qec_reference_qubits` (default 20), the widest `EXP_VAL` program the analytical
-ladder cannot lower that `run_qec_program` runs on the reference runner.
-`default_limits()` returns the process default.
+ladder cannot lower that `run_qec_program` runs on the reference runner; and
+`min_fidelity_estimate` (optional float in `[0.0, 1.0]`, no default), which aborts an
+MPS run mid-circuit if its certified Fubini-Study fidelity lower bound falls below the
+floor. `default_limits()` returns the process default.
 
 ### Distributions too wide to write down
 
@@ -250,8 +253,10 @@ one overrides it.
 | `auto_gpu(context)`, `statevector_gpu(context)`, `stabilizer_gpu(context)`, `density_matrix_gpu(context)` | CUDA device paths, see [GPU backends](#gpu-backends) |
 
 The density matrix backend stores `4^n` amplitudes, so its qubit ceiling is about half
-the statevector cap. Exceeding it raises `PrismError` naming the cap.
-`statevector_distributed(context)` reaches the sharded backend
+the statevector cap. Exceeding it raises `PrismError` naming the cap. Backends excluded
+from `auto()` (`BackendKind.mpo()`, `BackendKind.camps()`,
+`BackendKind.tensor_network_bp()`, and `BackendKind.density_matrix()`) must be passed
+to `.backend(...)`. `statevector_distributed(context)` reaches the sharded backend
 ([Distributed backend](#distributed-backend)).
 
 ## GPU backends

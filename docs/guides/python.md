@@ -61,9 +61,9 @@ A Bell pair gives `'00'` and `'11'`, which look the same either way, but
 |------|--------|
 | [Circuits and Parameters](python-circuits.md) | `CircuitBuilder`, classical control, OpenQASM export and drawing, parameter sweeps, dynamic programs |
 | [Running Simulations](python-running.md) | the terminal methods, result metadata, route inspection, memory caps, backend selection, GPU and MPI backends, batches |
-| [Observables and Gradients](python-observables.md) | expectation values, exact noisy expectations, adjoint gradients |
-| [Noise and Shots](python-noise.md) | noise models and rules, leakage, timed and drifting noise, compiled samplers |
-| [Quantum Error Correction](python-qec.md) | `QecProgram`, memory experiments, detector error models, decoders, feedforward, packed records |
+| [Observables and Gradients](python-observables.md) | expectation values, exact and sampled noisy expectations, adjoint, parameter-shift, and `PauliDagAd` gradients |
+| [Noise and Shots](python-noise.md) | noise models and rules, leakage, timed and drifting noise, compiled samplers, `prism_q.pulse` |
+| [Quantum Error Correction](python-qec.md) | `QecProgram`, memory experiments, detector error models, decoders, multilevel splitting, feedforward, packed records |
 | [Advanced State Handling](python-state.md) | start states and mixtures, entropy and overlap, Clifford tableau hand-off, mid-circuit saves |
 | [Errors, Typing and Names](python-names.md) | `PrismError`, type stubs, how Python names map to the Rust API |
 

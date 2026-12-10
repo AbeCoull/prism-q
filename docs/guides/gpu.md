@@ -90,6 +90,12 @@ samplers below opt in directly:
   shot. Readout error keeps materialized shots on the CPU.
 - `CompiledDetectorSampler::with_gpu(ctx)`. Detector and observable sampling over the
   device measurement sampler, with parity rows derived as on the CPU.
+- `MpsBackend::with_gpu(ctx)`. Offloads large two-site SVDs to cuSOLVER when the library
+  loads and the matrix exceeds `PRISM_GPU_MPS_SVD_MIN_ELEMS` complex elements (default
+  `65536`, `256 * 256`); smaller cuts and hosts without cuSOLVER stay on CPU.
+- `SpectralDmState::new_with_gpu` and `run_spectral_dm_gradient_with_gpu`. Keep spectral
+  eigenkets, adjoint states, and Kraus recombination on the device, spilling checkpoints
+  to host memory when free VRAM falls below headroom.
 
 On the hard statevector path (`StatevectorGpu`, `with_gpu`), a state that does not fit
 the free VRAM is rejected at `init` with an error naming the requested and free device

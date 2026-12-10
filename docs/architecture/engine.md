@@ -125,7 +125,7 @@ first; the rest of the waterfall is the state route every terminal falls back to
 ```mermaid
 flowchart TD
     A[BackendKind::Auto] --> Q{"Terminal route applies?<br/>(table below)"}
-    Q -- yes --> QR["Compiled Clifford sampler, stabilizer rank,<br/>SPD or tensor contraction"]
+    Q -- yes --> QR["Compiled Clifford sampler, stabilizer rank,<br/>SPD, PauliPath, CubicPhase, OrbitQuotient,<br/>ZX teleport, or tensor contraction"]
     Q -- no --> D{"Independent blocks, 8+ qubits,<br/>largest block 3+ below n?"}
     D -- "Clifford, 16+ qubits, a block of 2+" --> FS[FactoredStabilizer]
     D -- yes --> DEC["Decomposed: each block re-enters the tree"]
@@ -345,8 +345,10 @@ and the binding they share are on [Parameters, Binding and Gradients](./paramete
 
 ## Backend dispatch variants
 
-The `BackendKind` variants outside feature gates. `AutoGpu`, `StatevectorGpu`,
-`DensityMatrixGpu` and `StabilizerGpu` sit behind `gpu` (see the
+The `BackendKind` variants outside feature gates. `RealStatevectorBackend` has no
+`BackendKind` variant of its own: `Auto` and `AutoGpu` select it automatically on
+eligible real circuits, and callers can also construct it directly. `AutoGpu`,
+`StatevectorGpu`, `DensityMatrixGpu` and `StabilizerGpu` sit behind `gpu` (see the
 [GPU guide](../guides/gpu.md)), and `StatevectorDistributed` behind `distributed`.
 
 | Variant | Backend | Selection |

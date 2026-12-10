@@ -18,7 +18,17 @@
 //! - Bond dimension capped at `max_bond_dim`, which has no default: `MpsBackend::new`
 //!   takes it, and automatic dispatch passes 256.
 //! - SVD truncation applies both a relative tolerance (default 1e-12) and the
-//!   bond cap.
+//!   bond cap, tracking certified Fubini-Study truncation bounds
+//!   ([`MpsBackend::truncation_angle`], [`MpsBackend::truncation_2norm_bound`],
+//!   [`MpsBackend::fidelity_lower_bound`]). Setting
+//!   [`Limits::min_fidelity_estimate`](crate::Limits::min_fidelity_estimate) aborts
+//!   mid-circuit if the certified lower bound drops below the floor.
+//! - Leading `U(1)` (`Sz`) conserving prefixes from `|0...0>` run automatically
+//!   through a block-sparse parallel TEBD accelerator before handing off to the
+//!   dense chain when symmetry breaks.
+//! - With the `gpu` feature and a `GpuContext` attached via `with_gpu`, large
+//!   two-site SVDs offload to cuSOLVER above `PRISM_GPU_MPS_SVD_MIN_ELEMS`
+//!   (default `65536` complex elements).
 //!
 //! # Gate support
 //!

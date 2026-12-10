@@ -69,8 +69,9 @@ Each cap resolves through four layers, highest first: the request's `Limits`
 (`Simulate::limits`), the process default (`set_default_limits`), the environment, and
 detection. A layer that sets `memory_budget_bytes` re-derives every cap from that budget
 and discards the per-cap values below it, so a wide `PRISM_MAX_SV_QUBITS` cannot lift a
-cap past a tenant budget. Caps resolve once per request and travel with the backend. No
-gate kernel reads them.
+cap past a tenant budget. Other controls (`max_tn_slices`, `auto_mps_bond_dim`,
+`max_qec_reference_qubits`, and `min_fidelity_estimate`) survive a budget. Caps resolve
+once per request and travel with the backend. No gate kernel reads them.
 
 The five growth caps (sparse, factored, MPS, tensor network, factored stabilizer) are
 independent of `PRISM_MAX_SV_QUBITS`. Those backends exist to run above the statevector
@@ -159,10 +160,15 @@ same pair, for a warm start or a checkpoint. Packing: `2n + 1` rows of `2 * ceil
 importer ignores. Each row is its X words then its Z words, with qubit `q` at bit `q % 64`
 of word `q / 64`, and `phases[r]` is true when row `r` carries sign -1. The import checks
 lengths and that destabilizer `i` anticommutes with stabilizer `i`, nothing more: rows
-that break the rest of the commutation structure give wrong outcomes silently. The random
-stream restarts from the importing backend's seed. The factored stabilizer imports the
-pair as one cluster, held to the merged-cluster cap, and exports every cluster into the
-joint layout.
+that break the rest of the commutation structure give wrong outcomes silently. The random stream restarts from the importing backend's seed. The factored stabilizer
+imports the pair as one cluster, held to the merged-cluster cap, and exports every
+cluster into the joint layout.
+
+For multi-shot dynamic Clifford circuits and `DynamicProgram` runs of 1 to 256 qubits
+and at least 16 shots, the runtime automatically dispatches to `HyperTableau`
+(`src/engines/hyper_tableau.rs`): a qubit-major predicated tableau that packs 64
+independent shots per `u64` word and evaluates conditional gates, guarded regions, and
+dynamic branches branchlessly with exact RNG parity against `StabilizerBackend`.
 
 ## Factored Stabilizer
 
@@ -207,6 +213,16 @@ the same once any bond reaches 128. Below that, a threshold cut runs ungauged an
 drops under four machine epsilons of the largest value as rounding; one that would drop a
 larger value is thrown away and made again in gauge. Once a center is recorded, every
 later two-qubit gate keeps it.
+
+Setting `Limits::min_fidelity_estimate` (opt-in, no default) aborts an MPS run
+mid-circuit with `IncompatibleBackend` if `fidelity_lower_bound()` drops below the
+configured floor. When a freshly initialized `|0...0>` chain of at least 4 qubits starts
+with a `U(1)` (`Sz`) conserving prefix containing at least two entangling gates,
+`MpsBackend` automatically runs that prefix through a block-sparse parallel TEBD
+accelerator (`src/backend/mps/u1/`) before materializing the dense chain if a later gate
+breaks `U(1)` conservation. With the `gpu` feature and `MpsBackend::with_gpu(ctx)`,
+two-site SVDs of at least `PRISM_GPU_MPS_SVD_MIN_ELEMS` complex elements (default
+`65536`) offload to cuSOLVER when available.
 
 ## CAMPS (Clifford-Augmented MPS)
 
@@ -349,6 +365,13 @@ natively without forming a `4^n` buffer, and declines dense 3+ qubit unitaries, 
 channels (`Leakage`, `Seepage`, `LeakageTransport`, `QuasiStatic`), and pure-state
 diagnostics (`state_vector`, `overlap`, `entanglement_entropy`).
 
+For infinite-temperature autocorrelators `C_{BA}(t) = 2^{-n} Tr(B(t) A(0))` of low-weight
+observables, `MpoBackend::infinite_temp_autocorrelator_daoe` (`src/backend/mpo/daoe.rs`)
+adds opt-in Dissipation Assisted Operator Evolution (DAOE), damping Pauli strings of
+weight above `l_star` through an exact bond `l_star + 1` zip-up weight automaton. DAOE is
+valid strictly for infinite-temperature autocorrelators and must not be applied to
+pure-state quenches `<0^n|O(t)|0^n>`.
+
 ## Stabilizer Rank
 
 `src/engines/stabilizer_rank.rs` expands each T gate as `T = αI + βZ`, so a circuit with `t`
@@ -373,9 +396,11 @@ Clifford gates cost O(n²) for all branches together and each T gate doubles the
   The sides are drawn apart, then each shot corrects the
   draw over the row pairs across the cut, at most 12. Up to 64 register qubits in all. Small tables are packed, each shot
   reads a fixed count of words from one ChaCha8 stream per 256 shots, and every drawn bit
-  carries a precomputed classical key. Shots with mid-circuit measurement keep coherent
-  branches as MPS, project each outcome, and contract pairwise branch overlaps with no
-  dense state.
+  carries a precomputed classical key. Past the split register cap, circuits with up to
+  32 active T gates (at most `16,384` terms) can take the Chained-Cat `FastNorm`
+  sequential Born sampler (`src/engines/fastnorm/`). Shots with mid-circuit measurement
+  keep coherent branches as MPS, project each outcome, and contract pairwise branch
+  overlaps with no dense state.
 - Expectation values and marginals read the same tableau in the product gauge
   (`src/engines/clifford_register/parts.rs`): a T gate that reaches a qubit in `|0>` adds it as a
   one-qubit state, every other T gate is an excess rotation, and qubits an excess rotation
@@ -403,8 +428,17 @@ SPD (`DeterministicPauli { truncation }`, `run_spd`) carries the whole weighted 
 passes `max_terms`, and `Budget { max_terms }` drops the smallest surplus to hold the sum
 at the budget. With nothing to drop the run is exact and errors at a fixed term ceiling
 rather than truncating. Either way the discarded coefficient mass bounds the error,
-`|error| <= sum |discarded|`. `Auto` sends marginals on Clifford+T circuits from 12 qubits
-here when the register parts decline, and expectation values on Clifford circuits.
+`|error| <= sum |discarded|`. Once the active sum reaches 128 terms, both SPD and
+`PauliPath` engage lazy exact A* reachability and flip budget pruning
+(`src/engines/unified_pauli/astar.rs`), discarding strings whose expectation on `|0^n>` is
+provably zero. `Auto` sends marginals on Clifford+T circuits from 12 qubits here when the
+register parts decline, and expectation values on Clifford circuits.
+
+For circuits where neither pure forward MPS nor pure backward SPD suffices, the MitM
+(meet in the middle) `MPS x SPD` engine (`src/engines/unified_pauli/mitm/`,
+`run_mitm_observable`, `run_mitm_weighted_observable`, `run_mitm_hamiltonian_parallel`)
+evolves leading layers on an `MpsBackend` and contracts against backward SPD propagation
+at an adaptive or fixed layer cut with a certified composite error bound.
 
 ## Pauli Path
 

@@ -40,13 +40,14 @@ flowchart TD
     R --> F --> B["CPU backends (src/backend/)"]
     R --> EN["Specialized engines: stabilizer rank, Pauli, cubic phase, orbit, spectral DM, surrogate, supersite (src/engines/)"]
     R --> CS["Compiled samplers, noise, and trajectories (src/engines/compiled/, src/engines/noise/, src/engines/trajectory/)"]
+    CS --> PAR["Sparse GF(2) parity maps (src/parity/)"]
     F --> G["GPU statevector, real statevector, stabilizer, density matrix, spectral DM (src/gpu/, feature gpu)"]
     F --> D["Distributed statevector (src/distributed/, feature distributed)"]
     API --> QP --> QS["QEC samplers, estimators, decoders (src/qec/)"]
     QS --> CS
 ```
 
-Beside `src/sim/` and `src/backend/`, three top-level module trees support specialized
+Beside `src/sim/` and `src/backend/`, four top-level module trees support specialized
 workflows:
 
 - `src/engines/`: non-`Backend` simulation engines (`stabilizer_rank`, `clifford_register`,
@@ -55,6 +56,8 @@ workflows:
   `surrogate`, `supersite`, `adjoint_gradient`, `calibration`).
 - `src/limits/`: physical memory detection and layered cap resolution (`Limits`,
   `ResolvedLimits`, `PRISM_MAX_*`).
+- `src/parity/`: sparse GF(2) parity matrix structures (`SparseParity`) and evaluation
+  orders shared by compiled Clifford and QEC samplers.
 - `src/pulse/`: closed-system and Lindblad pulse compilation behind `unstable-pulse`
   (also exposed as `prism_q.pulse` in Python).
 

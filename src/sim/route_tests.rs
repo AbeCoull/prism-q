@@ -298,10 +298,7 @@ fn decide_expectations_above_cap_probes_sparse_at_most_once() {
 
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     let route = decide_expectations(&BackendKind::Auto, &w_state, &obs, &limits).unwrap();
-    assert!(matches!(
-        route,
-        ExpectationRoute::Native(BackendPlan::Sparse)
-    ));
+    assert!(matches!(route, ExpectationRoute::SparseProbed(_)));
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
 
     let hea = crate::circuits::hardware_efficient_ansatz(32, 2, 42);
@@ -316,11 +313,144 @@ fn decide_expectations_above_cap_probes_sparse_at_most_once() {
 
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     let marginal = decide_marginals_after_spd(&BackendKind::Auto, &w_state, &limits).unwrap();
-    assert!(matches!(
-        marginal,
-        MarginalRoute::Native(BackendPlan::Sparse)
-    ));
+    assert!(matches!(marginal, MarginalRoute::SparseProbed(_)));
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
+}
+
+#[test]
+fn auto_sparse_expectations_and_marginals_reuse_probe_state() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(16)));
+    let circuit = crate::circuits::w_state_circuit(32);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+    ];
+
+    super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+    super::expectation::NATIVE_EXPECTATION_EXECUTIONS.with(|c| c.set(0));
+    let auto_exp = super::expectation::run_expectation_values_reported(
+        BackendKind::Auto,
+        &circuit,
+        &obs,
+        42,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(auto_exp.metadata.backend, ResolvedBackend::Sparse);
+    assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
+    assert_eq!(
+        super::expectation::NATIVE_EXPECTATION_EXECUTIONS.with(|c| c.get()),
+        0
+    );
+
+    let sparse_exp = super::expectation::run_expectation_values_reported(
+        BackendKind::Sparse,
+        &circuit,
+        &obs,
+        42,
+        &limits,
+    )
+    .unwrap();
+    for (a, b) in auto_exp.values.iter().zip(&sparse_exp.values) {
+        assert!((a - b).abs() < 1e-12, "mismatch {a} vs {b}");
+    }
+
+    super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+    super::expectation::NATIVE_MARGINAL_EXECUTIONS.with(|c| c.set(0));
+    let route = decide_marginals(&BackendKind::Auto, &circuit, &limits).unwrap();
+    let auto_marg = super::expectation::execute_marginals(
+        route,
+        &BackendKind::Auto,
+        &circuit,
+        42,
+        &limits,
+        false,
+    )
+    .unwrap();
+    assert_eq!(auto_marg.metadata.backend, ResolvedBackend::Sparse);
+    assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
+    assert_eq!(
+        super::expectation::NATIVE_MARGINAL_EXECUTIONS.with(|c| c.get()),
+        0
+    );
+
+    let sparse_route = decide_marginals(&BackendKind::Sparse, &circuit, &limits).unwrap();
+    let sparse_marg = super::expectation::execute_marginals(
+        sparse_route,
+        &BackendKind::Sparse,
+        &circuit,
+        42,
+        &limits,
+        false,
+    )
+    .unwrap();
+    for ((a0, a1), (b0, b1)) in auto_marg.marginals.iter().zip(&sparse_marg.marginals) {
+        assert!((a0 - b0).abs() < 1e-12 && (a1 - b1).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn auto_orbit_reuses_planned_symmetry_once_across_terminals() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(16)));
+    let n = 20;
+    let mut circ = Circuit::new(n, 0);
+    for q in 0..n {
+        circ.add_gate(Gate::H, &[q]);
+    }
+    for b0 in 0..4 {
+        for b1 in (b0 + 1)..4 {
+            for i in 0..5 {
+                for j in 0..5 {
+                    circ.add_gate(Gate::Rzz(0.31), &[b0 * 5 + i, b1 * 5 + j]);
+                }
+            }
+        }
+    }
+    for q in 0..n {
+        circ.add_gate(Gate::Rx(0.43), &[q]);
+    }
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(5)],
+    ];
+
+    crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(0));
+    let exp = super::expectation::run_expectation_values_reported(
+        BackendKind::Auto,
+        &circ,
+        &obs,
+        42,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(exp.metadata.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(
+        crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.get()),
+        1
+    );
+
+    crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(0));
+    let route = decide_marginals(&BackendKind::Auto, &circ, &limits).unwrap();
+    let marg =
+        super::expectation::execute_marginals(route, &BackendKind::Auto, &circ, 42, &limits, false)
+            .unwrap();
+    assert_eq!(marg.metadata.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(
+        crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.get()),
+        1
+    );
+
+    let mut measured = circ.clone();
+    measured.num_classical_bits = n;
+    measured.measure_all();
+    crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(0));
+    let (_, meta) =
+        super::shot_routes::run_counts_with(BackendKind::Auto, &measured, 16, 42, &limits).unwrap();
+    assert_eq!(meta.backend, ResolvedBackend::OrbitQuotient);
+    assert_eq!(
+        crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.get()),
+        1
+    );
 }
 
 #[test]

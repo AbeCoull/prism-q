@@ -251,9 +251,9 @@ pub(super) fn prepare_shot_source_for_route(
         (ShotRoute::TeleportedRegister(rewritten), _) => {
             Ok(ShotSource::StabilizerRank(Some(rewritten)))
         }
-        (ShotRoute::OrbitQuotient(terminal), _) => {
-            let state = crate::engines::orbit::OrbitState::simulate(
-                &terminal.circuit,
+        (ShotRoute::OrbitQuotient(terminal, probe), _) => {
+            let state = crate::engines::orbit::OrbitState::simulate_from_probe(
+                *probe,
                 &crate::engines::orbit::OrbitOptions::default(),
             )?;
             Ok(ShotSource::OrbitQuotient {

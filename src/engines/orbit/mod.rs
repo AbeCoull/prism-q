@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use dicke::DickeEngine;
 use quotient::{GroupAction, QuotientEngine};
-use symmetry::{DetectedSymmetry, burnside_orbit_count, detect_symmetry, extract_layers};
+use symmetry::{DetectedSymmetry, LayerOp, burnside_orbit_count, detect_symmetry, extract_layers};
 
 use crate::circuit::Circuit;
 use crate::error::{PrismError, Result};
@@ -88,11 +88,20 @@ enum OrbitEngine {
     Quotient(QuotientEngine),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ORBIT_SYMMETRY_DETECTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Lightweight symmetry probe for planning without building the reduced state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct OrbitProbe {
     pub(crate) symmetry: OrbitSymmetryKind,
     pub(crate) reduced_dim: usize,
+    num_qubits: usize,
+    layers: Vec<LayerOp>,
+    sym: DetectedSymmetry,
 }
 
 /// Probe `circuit` for exact symmetry and exact reduced dimension via Burnside's lemma,
@@ -106,26 +115,35 @@ pub(crate) fn probe_orbit_plan(circuit: &Circuit, options: &OrbitOptions) -> Opt
     }
     let n = circuit.num_qubits;
     let layers = extract_layers(circuit, options.angle_tolerance).ok()?;
+    #[cfg(test)]
+    ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(c.get() + 1));
     let sym = detect_symmetry(n, &layers, options.angle_tolerance)?;
     let reduced_dim = burnside_orbit_count(&sym, n)?;
     if reduced_dim == 0 || reduced_dim > options.max_dimension {
         return None;
     }
-    let symmetry = match sym {
+    let symmetry = match &sym {
         DetectedSymmetry::TwinBlocks(decomp) => OrbitSymmetryKind::TwinBlocks {
             block_sizes: decomp.blocks.iter().map(Vec::len).collect(),
         },
         DetectedSymmetry::Ring { z2_flip, .. } => OrbitSymmetryKind::Ring {
             num_qubits: n,
-            z2_flip,
+            z2_flip: *z2_flip,
         },
         DetectedSymmetry::Torus {
             lx, ly, z2_flip, ..
-        } => OrbitSymmetryKind::Torus { lx, ly, z2_flip },
+        } => OrbitSymmetryKind::Torus {
+            lx: *lx,
+            ly: *ly,
+            z2_flip: *z2_flip,
+        },
     };
     Some(OrbitProbe {
         symmetry,
         reduced_dim,
+        num_qubits: n,
+        layers,
+        sym,
     })
 }
 
@@ -158,6 +176,8 @@ impl OrbitState {
         }
         let n = circuit.num_qubits;
         let layers = extract_layers(circuit, options.angle_tolerance)?;
+        #[cfg(test)]
+        ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(c.get() + 1));
         let Some(sym) = detect_symmetry(n, &layers, options.angle_tolerance) else {
             return Err(PrismError::IncompatibleBackend {
                 backend: "OrbitQuotient".into(),
@@ -165,11 +185,36 @@ impl OrbitState {
             });
         };
 
+        Self::simulate_detected(n, &layers, sym, options)
+    }
+
+    /// Evolve `|0...0>` using the layers and symmetry already discovered by
+    /// [`probe_orbit_plan`], avoiding a second 1-WL symmetry pass.
+    pub(crate) fn simulate_from_probe(probe: OrbitProbe, options: &OrbitOptions) -> Result<Self> {
+        if !options.angle_tolerance.is_finite() || options.angle_tolerance <= 0.0 {
+            return Err(PrismError::InvalidParameter {
+                message: "angle_tolerance must be finite and positive".into(),
+            });
+        }
+        if options.max_dimension == 0 {
+            return Err(PrismError::InvalidParameter {
+                message: "max_dimension must be positive".into(),
+            });
+        }
+        Self::simulate_detected(probe.num_qubits, &probe.layers, probe.sym, options)
+    }
+
+    fn simulate_detected(
+        n: usize,
+        layers: &[LayerOp],
+        sym: DetectedSymmetry,
+        options: &OrbitOptions,
+    ) -> Result<Self> {
         let full_dim = 2.0f64.powi(n.min(1020) as i32);
         match sym {
             DetectedSymmetry::TwinBlocks(decomp) => {
                 let block_sizes: Vec<usize> = decomp.blocks.iter().map(Vec::len).collect();
-                let eng = DickeEngine::run(n, decomp, &layers, options.max_dimension)?;
+                let eng = DickeEngine::run(n, decomp, layers, options.max_dimension)?;
                 let reduced_dim = eng.dim();
                 let report = OrbitReport {
                     symmetry: OrbitSymmetryKind::TwinBlocks { block_sizes },
@@ -193,7 +238,7 @@ impl OrbitState {
                     action,
                     order,
                     pos_of,
-                    &layers,
+                    layers,
                     options.max_dimension,
                     options.max_csr_bytes,
                 )?;
@@ -225,7 +270,7 @@ impl OrbitState {
                     action,
                     order,
                     pos_of,
-                    &layers,
+                    layers,
                     options.max_dimension,
                     options.max_csr_bytes,
                 )?;

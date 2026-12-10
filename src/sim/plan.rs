@@ -707,7 +707,7 @@ fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>
                     RouteRule::ZxPhaseTeleport,
                     req.limits,
                 )),
-                ShotRoute::OrbitQuotient(_) => Ok(Plan::new(
+                ShotRoute::OrbitQuotient(_, _) => Ok(Plan::new(
                     ResolvedBackend::OrbitQuotient,
                     RouteRule::OrbitSymmetry,
                 )),
@@ -1404,7 +1404,10 @@ fn inspect_expectation(
             Plan::new(ResolvedBackend::DeterministicPauli, rule)
         }
         ExpectationRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
-        ExpectationRoute::OrbitQuotient => Plan::new(ResolvedBackend::OrbitQuotient, rule),
+        ExpectationRoute::OrbitQuotient(_) => Plan::new(ResolvedBackend::OrbitQuotient, rule),
+        ExpectationRoute::SparseProbed(_) => {
+            backend_plan(&BackendPlan::Sparse, kind, circuit, limits, rule)
+        }
         ExpectationRoute::Tensor(planned, _) => {
             let mut plan = Plan::new(ResolvedBackend::TensorNetwork, rule);
             plan.would_fail = planned.failure().cloned();
@@ -1454,9 +1457,16 @@ fn inspect_marginal(
             ResolvedBackend::CubicPhase,
             RouteRule::CubicPhaseHypergraph,
         )),
-        MarginalRoute::OrbitQuotient => Ok(Plan::new(
+        MarginalRoute::OrbitQuotient(_) => Ok(Plan::new(
             ResolvedBackend::OrbitQuotient,
             RouteRule::OrbitSymmetry,
+        )),
+        MarginalRoute::SparseProbed(_) => Ok(backend_plan(
+            &BackendPlan::Sparse,
+            kind,
+            circuit,
+            limits,
+            backend_rule(kind, circuit, &BackendPlan::Sparse),
         )),
         MarginalRoute::Spd { budget } => {
             let mut p = Plan::new(ResolvedBackend::DeterministicPauli, RouteRule::SpdExact);

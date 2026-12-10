@@ -402,10 +402,10 @@ pub(super) fn probe_auto_orbit(circuit: &Circuit, limits: &ResolvedLimits) -> Op
 }
 
 pub(super) fn execute_orbit_expectations(
-    circuit: &Circuit,
+    probe: OrbitProbe,
     observables: &[Vec<PauliTerm>],
 ) -> Result<ExpectationResult> {
-    let state = OrbitState::simulate(circuit, &OrbitOptions::default())?;
+    let state = OrbitState::simulate_from_probe(probe, &OrbitOptions::default())?;
     let mut values = Vec::with_capacity(observables.len());
     for obs in observables {
         let v = match obs.as_slice() {
@@ -422,10 +422,10 @@ pub(super) fn execute_orbit_expectations(
     ))
 }
 
-pub(super) fn execute_orbit_marginals(circuit: &Circuit) -> Result<MarginalsResult> {
-    let state = OrbitState::simulate(circuit, &OrbitOptions::default())?;
-    let mut z_vals = Vec::with_capacity(circuit.num_qubits);
-    for q in 0..circuit.num_qubits {
+pub(super) fn execute_orbit_marginals(probe: OrbitProbe) -> Result<MarginalsResult> {
+    let state = OrbitState::simulate_from_probe(probe, &OrbitOptions::default())?;
+    let mut z_vals = Vec::with_capacity(state.num_qubits());
+    for q in 0..state.num_qubits() {
         z_vals.push(state.expect_z(q)?);
     }
     Ok(MarginalsResult {

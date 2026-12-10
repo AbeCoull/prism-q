@@ -2,14 +2,8 @@
 // ============================================================================
 // Density-matrix sweeps. `n` is the circuit width; the buffer holds 4^n
 // amplitudes indexed (ket << n) | bra. Compiled after dense.cu, whose `cmul`
-// these kernels share.
+// and `insert_zero_bit_u64` these kernels share.
 // ============================================================================
-
-__device__ __forceinline__ unsigned long long dm_insert_zero(unsigned long long m, int pos)
-{
-    unsigned long long low = (1ULL << pos) - 1ULL;
-    return ((m & ~low) << 1) | (m & low);
-}
 
 // Base of the (q0, q1) block for compacted index m: a zero bit inserted at
 // each of the four block positions in ascending order.
@@ -24,7 +18,7 @@ __device__ __forceinline__ unsigned long long dm_block_base(
         p[j + 1] = v;
     }
     unsigned long long base = m;
-    for (int i = 0; i < 4; ++i) base = dm_insert_zero(base, p[i]);
+    for (int i = 0; i < 4; ++i) base = insert_zero_bit_u64(base, p[i]);
     return base;
 }
 
@@ -94,7 +88,7 @@ extern "C" __global__ void dm_reset(
 {
     unsigned long long m = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (m >= groups) return;
-    unsigned long long base = dm_insert_zero(dm_insert_zero(m, qubit), qubit + n);
+    unsigned long long base = insert_zero_bit_u64(insert_zero_bit_u64(m, qubit), qubit + n);
     unsigned long long rmask = 1ULL << (qubit + n);
     unsigned long long cmask = 1ULL << qubit;
     double2 a = state[base];

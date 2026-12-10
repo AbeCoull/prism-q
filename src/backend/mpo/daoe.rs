@@ -15,7 +15,8 @@ use crate::observable::validate_observable;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::{
-    DEFAULT_SVD_EPSILON, MpoBackend, MpoSite, fill_isometry_left, svd_real_into, truncated_svd_rank,
+    DEFAULT_SVD_EPSILON, MpoBackend, MpoSite, fill_isometry_left, svd_with_workspace,
+    truncated_svd_rank,
 };
 
 /// Settings for [`MpoBackend::infinite_temp_autocorrelator_daoe`].
@@ -333,7 +334,7 @@ impl MpoBackend {
                 }
             }
 
-            svd_real_into(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+            svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
             let keep = truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
             self.record_truncation(keep);
 
@@ -342,7 +343,7 @@ impl MpoBackend {
                 &mut u_data,
                 &self.svd.result.u,
                 self.svd.result.u_rows,
-                chi_l_new,
+                chi_l_new * 4,
                 keep,
             );
             self.sites[i] = MpoSite {

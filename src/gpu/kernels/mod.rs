@@ -3,6 +3,7 @@
 //! pre-resolves every name in `KERNEL_NAMES`.
 
 pub(crate) mod bts;
+mod common;
 pub(crate) mod dense;
 pub(crate) mod density;
 pub(crate) mod real_dense;

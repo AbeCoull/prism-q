@@ -5,43 +5,12 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use num_complex::Complex64;
-
 use crate::error::{PrismError, Result};
-use crate::gates::{DiagEntry, Gate};
+use crate::gates::{DiagEntry, Gate, SPECIALIZE_EPS, c_to_real, mat2_to_real, mat4_to_real};
 use crate::gpu::kernels::real_dense as rk;
 use crate::gpu::kernels::{check_pair, check_qubit};
 use crate::gpu::real_state::GpuRealState;
 use crate::gpu::tiles::{Plan, Shape, Step, plan_shapes};
-
-/// Imaginary tolerance matching `backend::real_statevector::REAL_EPS`.
-const REAL_EPS: f64 = 1e-13;
-
-/// Tighter tolerance for eliding identities or specializing real diagonal/anti-diagonal
-/// ops so small real rotations such as `Ry(1e-13)` are not silently dropped.
-const SPECIALIZE_EPS: f64 = 1e-15;
-
-#[inline]
-fn c_to_real(z: Complex64) -> Option<f64> {
-    (z.im.abs() <= REAL_EPS).then_some(z.re)
-}
-
-fn mat2_to_real(m: &[[Complex64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
-    Some([
-        [c_to_real(m[0][0])?, c_to_real(m[0][1])?],
-        [c_to_real(m[1][0])?, c_to_real(m[1][1])?],
-    ])
-}
-
-fn mat4_to_real(m: &[[Complex64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
-    let mut out = [[0.0_f64; 4]; 4];
-    for r in 0..4 {
-        for c in 0..4 {
-            out[r][c] = c_to_real(m[r][c])?;
-        }
-    }
-    Some(out)
-}
 
 fn reject_complex(name: &str) -> PrismError {
     PrismError::BackendUnsupported {

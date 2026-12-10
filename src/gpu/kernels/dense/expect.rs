@@ -1,14 +1,14 @@
 //! Pauli and operator expectation reductions over the device state.
 
-use cudarc::driver::{CudaViewMut, LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaViewMut, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::Result;
 use crate::gpu::{GpuBuffer, GpuContext, GpuState};
 
+use super::super::common::{launch_pauli_expect_stage1, pauli_blocks_per_mask_common};
 use super::super::{
-    ensure_capacity, ensure_exact, ensure_scratch, finalize_pauli_sums, grid_y_tiles,
-    launch_counted, linear_cfg, require_u32,
+    ensure_exact, ensure_scratch, finalize_pauli_sums, launch_counted, linear_cfg, require_u32,
 };
 use super::BLOCK_SIZE;
 use super::tiles::launch_apply_multi_fused_nondiag;
@@ -16,19 +16,18 @@ use super::tiles::launch_apply_multi_fused_nondiag;
 /// Grid block count per mask for `sv_pauli_expect`, capped by `PAULI_MAX_BLOCKS`
 /// and the `PAULI_MAX_PARTIAL_BYTES` scratch budget.
 pub(super) fn pauli_blocks_per_mask(dim: u64, num_masks: usize) -> u32 {
-    let pairs = (dim >> 1).max(1);
-    let elems_per_block = (PAULI_AMPS_PER_THREAD * BLOCK_SIZE as usize) as u64;
-    let bytes_per_block = 2 * size_of::<f64>() * num_masks.max(1);
-    let budget_blocks = (PAULI_MAX_PARTIAL_BYTES / bytes_per_block).max(1) as u64;
-    pairs
-        .div_ceil(elems_per_block)
-        .min(PAULI_MAX_BLOCKS)
-        .min(budget_blocks)
-        .max(1) as u32
+    pauli_blocks_per_mask_common(
+        dim,
+        num_masks,
+        PAULI_AMPS_PER_THREAD,
+        PAULI_MAX_BLOCKS,
+        2,
+        PAULI_MAX_PARTIAL_BYTES,
+    )
 }
 
 /// `sum_j conj(psi[j ^ xmask]) psi[j] (-1)^{popcount(j & zmask)}` per
-/// `(xmask, zmask)` pair with `pending_norm²` applied: the complex accumulator
+/// `(xmask, zmask)` pair with `pending_norm^2` applied: the complex accumulator
 /// behind `<P>` before the `i^{num_y}` factor and the norm. Two launches and a
 /// `16 * masks.len()` byte readback replace a full-state export. Masks sharing an
 /// `xmask` run in groups of up to [`PAULI_GROUP_MASKS`], one grid-stride pass
@@ -43,82 +42,21 @@ pub(crate) fn pauli_sums(
     }
     let dim: u64 = 1u64 << state.num_qubits();
     let blocks_per_mask = pauli_blocks_per_mask(dim, masks.len());
-    let num_masks = require_u32("sv_pauli_expect", "masks", masks.len())?;
-    let device = ctx.device();
-    let stream = device.stream()?;
-    let stage1 = device.function("sv_pauli_expect")?;
-
-    let mut order: Vec<usize> = (0..masks.len()).collect();
-    order.sort_by_key(|&k| masks[k].0);
-    let mut group_x = Vec::new();
-    let mut group_start = Vec::new();
-    for (position, &k) in order.iter().enumerate() {
-        let opens = match group_start.last() {
-            Some(&start) => {
-                group_x.last() != Some(&masks[k].0)
-                    || position - start as usize == PAULI_GROUP_MASKS
-            }
-            None => true,
-        };
-        if opens {
-            group_x.push(masks[k].0);
-            group_start.push(position as u64);
-        }
-    }
-    let num_groups = require_u32("sv_pauli_expect", "groups", group_x.len())?;
-    let mut groups = group_x;
-    groups.extend(group_start);
-    groups.push(masks.len() as u64);
-    let members: Vec<u64> = order
-        .iter()
-        .map(|&k| masks[k].1)
-        .chain(order.iter().map(|&k| k as u64))
-        .collect();
-
     let mut scratch = ctx.launcher_scratch();
     let scratch = &mut *scratch;
-    let partial_len = 2 * masks.len() * blocks_per_mask as usize;
-    ensure_capacity(&mut scratch.measure_partials, device, partial_len)?;
-    ensure_scratch(&mut scratch.u64_a, device, &groups)?;
-    ensure_scratch(&mut scratch.u64_b, device, &members)?;
-    let partials = scratch.measure_partials.as_mut().unwrap();
-    for (group_base, launch_groups) in grid_y_tiles(num_groups) {
-        let cfg = LaunchConfig {
-            grid_dim: (blocks_per_mask, launch_groups, 1),
-            block_dim: (BLOCK_SIZE, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        let mut builder = stream.launch_builder(&stage1);
-        builder
-            .arg(state.buffer().raw())
-            .arg(&dim)
-            .arg(scratch.u64_a.as_ref().unwrap().raw())
-            .arg(&num_groups)
-            .arg(&group_base)
-            .arg(scratch.u64_b.as_ref().unwrap().raw())
-            .arg(&num_masks)
-            .arg(partials.raw_mut());
-        // SAFETY: signature matches the kernel. For `x == 0`, `blocks_per_mask` blocks of
-        // `BLOCK_SIZE` threads grid-stride over all `dim` amplitudes; for `x != 0`, they
-        // grid-stride over `dim / 2` pairs mapped via `insert_zero_bit_u64(k, tz(x))` so
-        // `i0 < dim` and `i1 = i0 ^ x < dim` because `0 < x < dim` (masks are built from
-        // validated qubit indices). Each of the `launch_groups` groups from `group_base`
-        // ends at or below `num_groups` and holds at most `PAULI_GROUP_MASKS` members, and
-        // every member slot is a distinct mask index, so `partials` holds two f64s per
-        // (slot, block) within `partial_len`. All buffers are held by the scratch guard.
-        unsafe {
-            launch_counted(
-                builder,
-                cfg,
-                "sv_pauli_expect",
-                device,
-                u64::from(launch_groups),
-            )
-        }?;
-    }
+    let num_masks = launch_pauli_expect_stage1(
+        ctx,
+        scratch,
+        state.num_qubits(),
+        state.buffer().raw(),
+        masks,
+        blocks_per_mask,
+        2,
+        "sv_pauli_expect",
+    )?;
     let norm_sq = state.pending_norm() * state.pending_norm();
     finalize_pauli_sums(
-        device,
+        ctx.device(),
         scratch,
         num_masks,
         blocks_per_mask,

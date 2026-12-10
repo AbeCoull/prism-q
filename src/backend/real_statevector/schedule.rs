@@ -3,7 +3,7 @@
 //! Shares the pure bitmask greedy stage planner from [`crate::backend::statevector::schedule`]
 //! and executes each stage inside L2 real `f64` tiles without generic tile bodies.
 
-use crate::backend::statevector::schedule::{OPAQUE_KIND, Shape};
+use crate::backend::statevector::schedule::{Shape, collapse_one_gates as collapse_one_gates_with};
 use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::{DiagEntry, Gate, pauli_rot_masks};
@@ -14,11 +14,9 @@ use super::kernels::{
     apply_pauli_real_in_tile, apply_swap_real_in_tile, canonicalize_2q_matrix, plan_real_subcube,
     real_high_budget_for, real_tile_bits_for, subcube_base, with_real_subcube_tile,
 };
-use super::{REAL_EPS, RealStatevectorBackend, c_to_real, mat2_to_real, mat4_to_real};
-
-/// Tolerance for classifying a real gate matrix as diagonal (matches GPU `SPECIALIZE_EPS` so
-/// small rotations near `REAL_EPS` are never silently elided).
-const DIAG_SPECIALIZE_EPS: f64 = 1e-15;
+use super::{
+    REAL_EPS, RealStatevectorBackend, SPECIALIZE_EPS, c_to_real, mat2_to_real, mat4_to_real,
+};
 
 #[cfg(feature = "parallel")]
 use crate::backend::{SendMutPtr, kernel_parallel_qubits};
@@ -40,19 +38,14 @@ enum RealAction {
 impl RealAction {
     #[inline]
     fn shape(&self) -> Shape {
-        let (touched, moved, kind) = match *self {
-            Self::One(q, _) => (1u64 << q, 1u64 << q, 0),
-            Self::Two(a, b, _) => ((1u64 << a) | (1u64 << b), (1u64 << a) | (1u64 << b), 1),
-            Self::Diagonal(a, b, _) => ((1u64 << a) | (1u64 << b), 0, 2),
-            Self::Pauli(x, z, _) => ((x | z) as u64, x as u64, 3),
-            Self::Opaque(i) => (i as u64, 0, OPAQUE_KIND),
-            Self::Cx(a, b) => ((1u64 << a) | (1u64 << b), 1u64 << b, 5),
-            Self::Swap(a, b) => ((1u64 << a) | (1u64 << b), (1u64 << a) | (1u64 << b), 6),
-        };
-        Shape {
-            touched,
-            moved,
-            kind,
+        match *self {
+            Self::One(q, _) => Shape::one(q),
+            Self::Two(a, b, _) => Shape::two(a, b),
+            Self::Diagonal(a, b, _) => Shape::diagonal(a, b),
+            Self::Pauli(x, z, _) => Shape::pauli(x, z),
+            Self::Opaque(i) => Shape::opaque(i),
+            Self::Cx(a, b) => Shape::cx(a, b),
+            Self::Swap(a, b) => Shape::swap(a, b),
         }
     }
 }
@@ -73,7 +66,7 @@ fn mat_mul_2x2_real(a: &[[f64; 2]; 2], b: &[[f64; 2]; 2]) -> [[f64; 2]; 2] {
 
 #[inline]
 fn push_real_one(out: &mut Vec<RealAction>, q: usize, m: [[f64; 2]; 2]) {
-    if m[0][1].abs() <= DIAG_SPECIALIZE_EPS && m[1][0].abs() <= DIAG_SPECIALIZE_EPS {
+    if m[0][1].abs() <= SPECIALIZE_EPS && m[1][0].abs() <= SPECIALIZE_EPS {
         out.push(RealAction::Diagonal(
             q,
             q,
@@ -89,7 +82,7 @@ fn push_real_two(out: &mut Vec<RealAction>, a: usize, b: usize, m: [[f64; 4]; 4]
     let mut is_diag = true;
     for (r, row) in m.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            if r != c && (v.is_nan() || v.abs() > DIAG_SPECIALIZE_EPS) {
+            if r != c && (v.is_nan() || v.abs() > SPECIALIZE_EPS) {
                 is_diag = false;
                 break;
             }
@@ -466,18 +459,15 @@ fn apply_prepared_ops(tile: &mut [f64], base: usize, ops: &[RealPrepared]) {
 }
 
 fn collapse_one_gates(actions: &[RealAction], indices: &[usize]) -> Vec<(usize, [[f64; 2]; 2])> {
-    let mut gates: Vec<(usize, [[f64; 2]; 2])> = Vec::new();
-    for &i in indices {
-        let RealAction::One(q, m) = actions[i] else {
-            unreachable!()
-        };
-        if let Some((_, prior)) = gates.iter_mut().find(|(target, _)| *target == q) {
-            *prior = mat_mul_2x2_real(&m, prior);
-        } else {
-            gates.push((q, m));
-        }
-    }
-    gates
+    collapse_one_gates_with(
+        indices.iter().map(|&i| {
+            let RealAction::One(q, m) = actions[i] else {
+                unreachable!()
+            };
+            (q, m)
+        }),
+        mat_mul_2x2_real,
+    )
 }
 
 impl RealStatevectorBackend {
@@ -501,10 +491,7 @@ impl RealStatevectorBackend {
         }
 
         let mut schedule = std::mem::take(&mut self.schedule);
-        if !schedule.matches_iter(actions.iter().map(RealAction::shape), n, low_bits, budget) {
-            let shapes: Vec<Shape> = actions.iter().map(RealAction::shape).collect();
-            schedule.update_with(&shapes, n, low_bits, budget);
-        }
+        schedule.update_from_iter(actions.iter().map(RealAction::shape), n, low_bits, budget);
         let result = (|| {
             for stage in &schedule.stages {
                 if let RealAction::Opaque(i) = actions[stage[0]] {

@@ -133,6 +133,35 @@ pub(crate) fn is_diagonal_4x4(mat: &[[Complex64; 4]; 4]) -> bool {
     true
 }
 
+/// Tolerance below which imaginary matrix entries are treated as real.
+pub(crate) const REAL_EPS: f64 = 1e-13;
+
+/// Tighter tolerance for eliding identities or specializing real diagonal or
+/// antidiagonal ops so small real rotations near `REAL_EPS` are not dropped.
+pub(crate) const SPECIALIZE_EPS: f64 = 1e-15;
+
+#[inline]
+pub(crate) fn c_to_real(z: Complex64) -> Option<f64> {
+    (z.im.abs() <= REAL_EPS).then_some(z.re)
+}
+
+pub(crate) fn mat2_to_real(m: &[[Complex64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+    Some([
+        [c_to_real(m[0][0])?, c_to_real(m[0][1])?],
+        [c_to_real(m[1][0])?, c_to_real(m[1][1])?],
+    ])
+}
+
+pub(crate) fn mat4_to_real(m: &[[Complex64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+    let mut out = [[0.0f64; 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[r][c] = c_to_real(m[r][c])?;
+        }
+    }
+    Some(out)
+}
+
 pub(super) fn matrices_equal(a: &[[Complex64; 2]; 2], b: &[[Complex64; 2]; 2], eps: f64) -> bool {
     (0..2).all(|i| (0..2).all(|j| (a[i][j] - b[i][j]).norm() <= eps))
 }

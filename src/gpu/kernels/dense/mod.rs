@@ -54,7 +54,7 @@ use tiles::{
     MULTI_FUSED_TILE_SIZE, QFT_TILE_Q,
 };
 
-const BLOCK_SIZE: u32 = 256;
+use super::common::{BLOCK_SIZE, QubitListArg, UnitaryMetaArg};
 
 /// The fused 2q matrix as a by-value kernel parameter, `(re, im - re, re + im)` per
 /// entry, row-major. Mirrors `struct FusedMat` in the CUDA template byte for byte.
@@ -69,29 +69,6 @@ unsafe impl cudarc::driver::DeviceRepr for FusedMatArg {}
 
 /// Widest qubit list a by-value kernel parameter carries; `1 << n` bounds `n` below it.
 pub(in crate::gpu::kernels) const MAX_PARAM_QUBITS: usize = 64;
-
-/// Sorted MCU qubit list; mirrors `struct QubitList`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct QubitListArg {
-    q: [i32; MAX_PARAM_QUBITS],
-}
-
-// SAFETY: a plain `repr(C)` array of i32 with the layout the kernel declares.
-unsafe impl cudarc::driver::DeviceRepr for QubitListArg {}
-
-/// Dense k-qubit unitary index metadata; mirrors `struct UnitaryMeta`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UnitaryMetaArg {
-    offsets: [u64; 16],
-    sorted: [i32; 4],
-    k: i32,
-    _pad: i32,
-}
-
-// SAFETY: plain `repr(C)` arrays of u64 and i32 matching `struct UnitaryMeta`.
-unsafe impl cudarc::driver::DeviceRepr for UnitaryMetaArg {}
 
 /// Diagonal `MultiFused` sub-gates, `d[4g..4g + 4]` = (d0, d1) re/im pairs and `t[g]`
 /// the target; mirrors `struct DiagList`.

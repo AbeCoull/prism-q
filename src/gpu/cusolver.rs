@@ -5,8 +5,6 @@
 //! CPU SVD path whenever the library is absent or a call fails.
 
 use std::ffi::{c_char, c_int, c_void};
-#[cfg(windows)]
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use cudarc::driver::{CudaContext, DevicePtrMut};
@@ -15,8 +13,8 @@ use num_complex::Complex64;
 use crate::error::Result;
 
 use super::device::GpuDevice;
-use super::driver_err;
 use super::memory::GpuBuffer;
+use super::{driver_err, load_cuda_library};
 
 type HandleRaw = *mut c_void;
 type Status = c_int;
@@ -70,10 +68,7 @@ unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
 impl Api {
-    fn load_path(path: &std::ffi::OsStr) -> Option<Self> {
-        // SAFETY: loading cuSOLVER runs only its library initializers and asks nothing
-        // of this process.
-        let library = unsafe { libloading::Library::new(path) }.ok()?;
+    fn from_library(library: libloading::Library) -> Option<Self> {
         macro_rules! symbol {
             ($name:literal) => {
                 // SAFETY: each symbol matches the documented cuSOLVER C ABI across CUDA
@@ -92,26 +87,7 @@ impl Api {
     }
 
     fn discover() -> Option<Self> {
-        for &name in LIBRARY_NAMES {
-            if let Some(api) = Self::load_path(std::ffi::OsStr::new(name)) {
-                return Some(api);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(cuda_path) = std::env::var_os("CUDA_PATH") {
-            let root = PathBuf::from(cuda_path);
-            for sub in ["bin\\x64", "bin"] {
-                for &name in LIBRARY_NAMES {
-                    let candidate = root.join(sub).join(name);
-                    if candidate.is_file()
-                        && let Some(api) = Self::load_path(candidate.as_os_str())
-                    {
-                        return Some(api);
-                    }
-                }
-            }
-        }
-        None
+        load_cuda_library(LIBRARY_NAMES, Self::from_library)
     }
 }
 

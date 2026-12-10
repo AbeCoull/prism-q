@@ -18,11 +18,9 @@ use crate::observable::pauli_masks;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::{
-    REAL_EPS, RealStatevectorBackend, c_to_real, count_y_axes, mat2_to_real, mat4_to_real,
+    REAL_EPS, RealStatevectorBackend, SPECIALIZE_EPS, c_to_real, count_y_axes, mat2_to_real,
+    mat4_to_real,
 };
-
-/// Tolerance for specializing real diagonal entries without eliding small real rotations.
-const SPECIALIZE_EPS: f64 = 1e-15;
 
 /// Active deferred measurement batch on the device.
 pub(super) struct MeasureDefer {

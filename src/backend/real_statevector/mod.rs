@@ -70,86 +70,21 @@ use crate::metadata::Placement;
 use crate::observable::pauli_masks;
 use crate::pauli::{PauliAxis, PauliTerm};
 
-/// Tolerance below which imaginary matrix entries are treated as real.
-const REAL_EPS: f64 = 1e-13;
+pub(crate) use crate::gates::{REAL_EPS, SPECIALIZE_EPS, c_to_real, mat2_to_real, mat4_to_real};
 
-#[inline]
-fn c_to_real(z: Complex64) -> Option<f64> {
-    (z.im.abs() <= REAL_EPS).then_some(z.re)
-}
-
-fn mat2_to_real(m: &[[Complex64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
-    Some([
-        [c_to_real(m[0][0])?, c_to_real(m[0][1])?],
-        [c_to_real(m[1][0])?, c_to_real(m[1][1])?],
-    ])
-}
-
-fn mat4_to_real(m: &[[Complex64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
-    let mut out = [[0.0f64; 4]; 4];
-    for r in 0..4 {
-        for c in 0..4 {
-            out[r][c] = c_to_real(m[r][c])?;
-        }
-    }
-    Some(out)
-}
-
-/// Return true if `gate` has a real matrix in the computational basis (up to `1e-13`).
-pub fn gate_is_real(gate: &Gate) -> bool {
-    match gate {
-        Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Ry(_) | Gate::Cx | Gate::Cz | Gate::Swap => {
-            true
-        }
-        Gate::Y | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg | Gate::SX | Gate::SXdg => false,
-        Gate::Rx(theta) | Gate::Rz(theta) | Gate::Rzz(theta) => {
-            (theta / 2.0).sin().abs() <= REAL_EPS
-        }
-        Gate::P(theta) => theta.sin().abs() <= REAL_EPS,
-        Gate::QftBlock { .. } => false,
-        Gate::Cu(m) => mat2_to_real(m).is_some(),
-        Gate::Mcu(data) => mat2_to_real(&data.mat).is_some(),
-        Gate::Fused(m) => mat2_to_real(m).is_some(),
-        Gate::Fused2q(m) => mat4_to_real(m).is_some(),
-        Gate::MultiFused(data) => data.gates.iter().all(|(_, m)| mat2_to_real(m).is_some()),
-        Gate::Multi2q(data) => data
-            .gates()
-            .iter()
-            .all(|(_, _, m)| mat4_to_real(m).is_some()),
-        Gate::Unitary(data) => data.matrix().iter().all(|&z| z.im.abs() <= REAL_EPS),
-        Gate::BatchPhase(data) => data
-            .phases
-            .iter()
-            .all(|&(_, phase)| phase.im.abs() <= REAL_EPS),
-        Gate::BatchRzz(data) => data
-            .edges
-            .iter()
-            .all(|&(_, _, theta)| (theta / 2.0).sin().abs() <= REAL_EPS),
-        Gate::DiagonalBatch(data) => data.entries.iter().all(|e| match e {
-            DiagEntry::Phase1q { d0, d1, .. } => d0.im.abs() <= REAL_EPS && d1.im.abs() <= REAL_EPS,
-            DiagEntry::Phase2q { phase, .. } => phase.im.abs() <= REAL_EPS,
-            DiagEntry::Parity2q { same, diff, .. } => {
-                same.im.abs() <= REAL_EPS && diff.im.abs() <= REAL_EPS
-            }
-        }),
-        Gate::PauliRot(data) => {
-            data.theta.is_finite()
-                && (count_y_axes(&data.axes) % 2 == 1 || (data.theta / 2.0).sin().abs() <= REAL_EPS)
-        }
-        Gate::MultiPauliRot(data) => data.rotations.iter().all(|&(xm, zm, theta)| {
-            theta.is_finite()
-                && ((xm & zm).count_ones() % 2 == 1 || (theta / 2.0).sin().abs() <= REAL_EPS)
-        }),
+#[inline(always)]
+fn entry_is_real<const STRUCTURAL: bool>(z: Complex64) -> bool {
+    if STRUCTURAL {
+        z.im == 0.0 && z.re.is_finite()
+    } else {
+        z.im.abs() <= REAL_EPS
     }
 }
 
-/// Structural real check for automatic dispatch independent of rotation angles.
-/// Disqualifies `Rx`/`Rz`/`P`/`Rzz` families so parameter binding or fusion cannot turn
-/// a circuit routed to the real statevector complex.
-pub(crate) fn gate_is_structurally_real(gate: &Gate) -> bool {
+fn gate_is_real_impl<const STRUCTURAL: bool>(gate: &Gate) -> bool {
     match gate {
         Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Cx | Gate::Cz | Gate::Swap => true,
-        Gate::Ry(theta) => theta.is_finite(),
+        Gate::Ry(theta) => !STRUCTURAL || theta.is_finite(),
         Gate::Y
         | Gate::S
         | Gate::Sdg
@@ -157,51 +92,73 @@ pub(crate) fn gate_is_structurally_real(gate: &Gate) -> bool {
         | Gate::Tdg
         | Gate::SX
         | Gate::SXdg
-        | Gate::Rx(_)
-        | Gate::Rz(_)
-        | Gate::Rzz(_)
-        | Gate::P(_)
-        | Gate::BatchRzz(_)
         | Gate::QftBlock { .. } => false,
-        Gate::Cu(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
+        Gate::Rx(theta) | Gate::Rz(theta) | Gate::Rzz(theta) => {
+            !STRUCTURAL && (theta / 2.0).sin().abs() <= REAL_EPS
+        }
+        Gate::P(theta) => !STRUCTURAL && theta.sin().abs() <= REAL_EPS,
+        Gate::Cu(m) | Gate::Fused(m) => m.iter().flatten().all(|&z| entry_is_real::<STRUCTURAL>(z)),
         Gate::Mcu(data) => data
             .mat
             .iter()
             .flatten()
-            .all(|z| z.im == 0.0 && z.re.is_finite()),
-        Gate::Fused(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
-        Gate::Fused2q(m) => m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite()),
+            .all(|&z| entry_is_real::<STRUCTURAL>(z)),
+        Gate::Fused2q(m) => m.iter().flatten().all(|&z| entry_is_real::<STRUCTURAL>(z)),
         Gate::MultiFused(data) => data
             .gates
             .iter()
-            .all(|(_, m)| m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite())),
+            .all(|(_, m)| m.iter().flatten().all(|&z| entry_is_real::<STRUCTURAL>(z))),
         Gate::Multi2q(data) => data
             .gates()
             .iter()
-            .all(|(_, _, m)| m.iter().flatten().all(|z| z.im == 0.0 && z.re.is_finite())),
+            .all(|(_, _, m)| m.iter().flatten().all(|&z| entry_is_real::<STRUCTURAL>(z))),
         Gate::Unitary(data) => data
             .matrix()
             .iter()
-            .all(|z| z.im == 0.0 && z.re.is_finite()),
+            .all(|&z| entry_is_real::<STRUCTURAL>(z)),
         Gate::BatchPhase(data) => data
             .phases
             .iter()
-            .all(|&(_, p)| p.im == 0.0 && p.re.is_finite()),
+            .all(|&(_, phase)| entry_is_real::<STRUCTURAL>(phase)),
+        Gate::BatchRzz(data) => {
+            !STRUCTURAL
+                && data
+                    .edges
+                    .iter()
+                    .all(|&(_, _, theta)| (theta / 2.0).sin().abs() <= REAL_EPS)
+        }
         Gate::DiagonalBatch(data) => data.entries.iter().all(|e| match e {
             DiagEntry::Phase1q { d0, d1, .. } => {
-                d0.im == 0.0 && d0.re.is_finite() && d1.im == 0.0 && d1.re.is_finite()
+                entry_is_real::<STRUCTURAL>(*d0) && entry_is_real::<STRUCTURAL>(*d1)
             }
-            DiagEntry::Phase2q { phase, .. } => phase.im == 0.0 && phase.re.is_finite(),
+            DiagEntry::Phase2q { phase, .. } => entry_is_real::<STRUCTURAL>(*phase),
             DiagEntry::Parity2q { same, diff, .. } => {
-                same.im == 0.0 && same.re.is_finite() && diff.im == 0.0 && diff.re.is_finite()
+                entry_is_real::<STRUCTURAL>(*same) && entry_is_real::<STRUCTURAL>(*diff)
             }
         }),
-        Gate::PauliRot(data) => data.theta.is_finite() && count_y_axes(&data.axes) % 2 == 1,
-        Gate::MultiPauliRot(data) => data
-            .rotations
-            .iter()
-            .all(|&(xm, zm, theta)| theta.is_finite() && (xm & zm).count_ones() % 2 == 1),
+        Gate::PauliRot(data) => {
+            data.theta.is_finite()
+                && (count_y_axes(&data.axes) % 2 == 1
+                    || (!STRUCTURAL && (data.theta / 2.0).sin().abs() <= REAL_EPS))
+        }
+        Gate::MultiPauliRot(data) => data.rotations.iter().all(|&(xm, zm, theta)| {
+            theta.is_finite()
+                && ((xm & zm).count_ones() % 2 == 1
+                    || (!STRUCTURAL && (theta / 2.0).sin().abs() <= REAL_EPS))
+        }),
     }
+}
+
+/// Return true if `gate` has a real matrix in the computational basis (up to `1e-13`).
+pub fn gate_is_real(gate: &Gate) -> bool {
+    gate_is_real_impl::<false>(gate)
+}
+
+/// Structural real check for automatic dispatch independent of rotation angles.
+/// Disqualifies `Rx`/`Rz`/`P`/`Rzz` families so parameter binding or fusion cannot turn
+/// a circuit routed to the real statevector complex.
+pub(crate) fn gate_is_structurally_real(gate: &Gate) -> bool {
+    gate_is_real_impl::<true>(gate)
 }
 
 /// Return true if every gate in `circuit` (including inside conditionals and regions) is

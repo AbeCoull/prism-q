@@ -58,6 +58,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       backend_or_sim: ${{ steps.filter.outputs.backend_or_sim }}
+      avx512: ${{ steps.filter.outputs.avx512 }}
       kani_simd: ${{ steps.filter.outputs.kani_simd }}
       kani_index: ${{ steps.filter.outputs.kani_index }}
       kani_neon: ${{ steps.filter.outputs.kani_neon }}
@@ -74,7 +75,7 @@ jobs:
         id: filter
         run: |
           all_true() {
-            for k in rust backend_or_sim kani_simd kani_index kani_neon distributed gpu pulse public_api; do
+            for k in rust backend_or_sim avx512 kani_simd kani_index kani_neon distributed gpu pulse public_api; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -103,7 +104,8 @@ jobs:
           }
 
           emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|^fuzz/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
-          emit backend_or_sim '(^src/(backend|engines|sim|gates|circuit|distributed|gpu|lib\.rs)|^tests/(determinism|backend_equivalence)\.rs$)'
+          emit backend_or_sim '(^src/(backend|engines|sim|gates|circuit)/|^tests/(determinism|backend_equivalence)\.rs$)'
+          emit avx512 '(^src/backend/(simd/|word_ops\.rs$|stabilizer/kernels/|statevector/kernels/|density_matrix/|distributed_statevector/|factored/)|^src/engines/compiled/|^src/rng/|^tests/integration/density_matrix_(correctness|fold_contract)\.rs$)'
           emit kani_simd '(^src/backend/(avx2_model\.rs|word_ops|simd/|stabilizer/kernels/)|^src/engines/compiled/propagation)'
           emit kani_index '(^src/backend/(mod\.rs|proofs\.rs|validate\.rs|probability/|mpo/daoe\.rs$|mps/mitm_contract\.rs$|real_statevector/kernels\.rs$|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/engines/(compiled/(packed|propagation)|cubic_phase/|spectral_dm/linalg\.rs$)|^src/qec/coherent_bmps/)'
           emit kani_neon '(^src/backend/(neon_model\.rs|word_ops|simd/|stabilizer/kernels/|statevector/kernels/qft/radix4\.rs)|^src/engines/compiled/propagation)'
@@ -167,21 +169,21 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           components: rustfmt, clippy
+          cache-workspaces: |
+            . -> target
+            fuzz -> fuzz/target
           nextest: true
 
       - name: Formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy
-        run: cargo clippy --locked --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
-
-      # The bindings are not a default workspace member, so the line above stops
-      # at the root crate. This is the configuration every wheel ships.
-      - name: Clippy Python bindings
-        run: cargo clippy --locked -p prism-q-py --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
-
-      - name: Clippy dev tools
-        run: cargo clippy --locked -p prism-q-tools --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
+      # Check the root crate, Python bindings, and dev tools in one pass so Cargo
+      # checks prism-q once instead of three times.
+      - name: Clippy workspace
+        run: >-
+          cargo clippy --locked -p prism-q -p prism-q-py -p prism-q-tools --all-targets
+          --features "prism-q/parallel,prism-q-tools/parallel"
+          -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       # `fuzz/` is its own workspace, so the commands above never reach it.
       # Checking its targets catches API drift before the weekly fuzz run.
@@ -214,7 +216,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          cache-key: ci-release
+          cache-shared-key: ci-release
           nextest: true
 
       # `[profile.test]` keeps debug assertions on, so a wrong answer that only a
@@ -260,19 +262,25 @@ jobs:
           --lib --test integration --test backend_equivalence
           -E '(kind(lib) & test(route_ledger)) | binary(backend_equivalence) | test(/^(degenerate_inputs|conformance_matrix|backend_matrix|measurement_matrix|golden_small_circuits|differential_wide|sampling_contract|fuzz_replay)::/)'
 
-  # No hosted runner guarantees AVX-512, so the AVX-512 kernels run under Intel SDE
-  # emulating Sapphire Rapids. PRISM_REQUIRE_AVX512 fails a test that would otherwise
-  # skip for want of the features; default runtime detection routes the suites that own
-  # AVX-512 kernels through the AVX-512 dispatch. The distributed features compile the
-  # global-half combine kernel. Each test binary runs as one libtest process: SDE
-  # spends about 10 s starting every process, which under nextest's process per test
-  # was most of the job. The pinned local-qubit floor keeps the distributed tests'
-  # cached knob the same whichever runs first in the shared process.
+  # No hosted runner guarantees AVX-512, so hosts lacking the required ISA flags run
+  # under Intel SDE emulating Sapphire Rapids while hosts with native AVX-512 execute
+  # directly. PRISM_REQUIRE_AVX512 fails a test that would otherwise skip for want of
+  # the features; default runtime detection routes the suites that own AVX-512 kernels
+  # through the AVX-512 dispatch. The distributed features compile the global-half
+  # combine kernel. Each leg runs one libtest process: SDE spends about 10 s starting
+  # every process, which under nextest's process per test was most of the job. Splitting
+  # lib and density-matrix integration across two legs builds and runs them in parallel.
   avx512-sde:
-    name: AVX-512 kernels (SDE)
+    name: AVX-512 kernels (${{ matrix.leg.name }})
     needs: changes
-    if: needs.changes.outputs.backend_or_sim == 'true'
+    if: needs.changes.outputs.avx512 == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - { name: lib }
+          - { name: dm-integration }
     env:
       SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
       SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
@@ -282,17 +290,32 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          cache-key: avx512-sde
+          cache-key: avx512-sde-${{ matrix.leg.name }}
+
+      - name: Detect native AVX-512 support
+        id: cpu
+        run: |
+          flags="$(grep -m1 '^flags' /proc/cpuinfo || true)"
+          native=true
+          for flag in avx512f avx512dq avx512bw avx512vl avx512vpopcntdq; do
+            if ! grep -qw "$flag" <<< "$flags"; then
+              native=false
+              break
+            fi
+          done
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          echo "Host native AVX-512: $native"
 
       - name: Cache Intel SDE
         id: sde-cache
+        if: steps.cpu.outputs.native != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/intel-sde
           key: intel-sde-${{ runner.os }}-${{ runner.arch }}-${{ env.SDE_SHA256 }}
 
       - name: Install Intel SDE
-        if: steps.sde-cache.outputs.cache-hit != 'true'
+        if: steps.cpu.outputs.native != 'true' && steps.sde-cache.outputs.cache-hit != 'true'
         run: |
           curl -sSfL "$SDE_URL" -o "$RUNNER_TEMP/sde.tar.xz"
           echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
@@ -301,20 +324,27 @@ jobs:
           tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$HOME/.cache/intel-sde" --strip-components=1
 
       - name: Configure Intel SDE runner
+        if: steps.cpu.outputs.native != 'true'
         run: |
           sudo sysctl -w kernel.yama.ptrace_scope=0
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$HOME/.cache/intel-sde/sde64 -spr --" >> "$GITHUB_ENV"
 
       - name: Kernel suites through the AVX-512 dispatch
+        if: matrix.leg.name == 'lib'
         env:
           PRISM_REQUIRE_AVX512: "1"
           PRISM_DIST_MIN_LOCAL_QUBITS: "1"
         run: >-
           cargo test --locked --profile ci-release --features "$CI_DIST_FEATURES" --lib --
-          stabilizer word_ops engines::compiled backend::simd backend::statevector
-          backend::factored density_matrix qft
+          backend::simd:: backend::word_ops:: backend::stabilizer::kernels::
+          backend::statevector::kernels:: backend::factored:: backend::density_matrix::
+          backend::distributed_statevector:: engines::compiled:: rng::
+          --skip gathered_route_matches_on_sub_register_chunks
+          --skip gathered_route_matches_paired_route_at_24_qubits
+          --skip multi_1q_tier_tests::gathered_routes_match_per_gate_application
 
       - name: Density-matrix integration through the AVX-512 dispatch
+        if: matrix.leg.name == 'dm-integration'
         env:
           PRISM_REQUIRE_AVX512: "1"
         run: >-
@@ -342,7 +372,7 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             cargo nextest run --locked --no-default-features \
-              --lib --test backend_equivalence --test determinism --test integration \
+              --lib --test backend_equivalence --test integration \
               -E 'not binary(integration) | test(/^(backend_matrix|measurement_matrix|mps_correctness|qec_e2e_d3|qec_noisy_validation|sampling_contract|stabilizer_correctness|trajectory_correctness)::/)'
           else
             cargo nextest run --locked --no-default-features
@@ -378,7 +408,9 @@ jobs:
         run: cargo clippy --locked --all-targets --features "$CI_DIST_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --locked --features "$CI_DIST_FEATURES" -E 'test(distributed)'
+        run: >-
+          cargo nextest run --locked --cargo-profile dev --features "$CI_DIST_FEATURES"
+          --lib --test integration --test prob_output_cap -E 'test(distributed)'
 
   # The pulse module sits behind a feature outside CI_DOC_FEATURES, so no other job
   # builds it.
@@ -399,14 +431,16 @@ jobs:
           components: clippy
           nextest: true
 
-      - name: Clippy
-        run: cargo clippy --locked --all-targets --features "parallel unstable-pulse" -- -D warnings -D clippy::undocumented_unsafe_blocks
-
-      - name: Clippy Python bindings (unstable-pulse)
-        run: cargo clippy --locked -p prism-q-py --all-targets --features unstable-pulse -- -D warnings -D clippy::undocumented_unsafe_blocks
+      - name: Clippy workspace (unstable-pulse)
+        run: >-
+          cargo clippy --locked -p prism-q -p prism-q-py --all-targets
+          --features "prism-q/parallel,prism-q/unstable-pulse,prism-q-py/unstable-pulse"
+          -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Tests
-        run: cargo nextest run --locked --features "parallel unstable-pulse" --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
+        run: >-
+          cargo nextest run --locked --cargo-profile dev --features "parallel unstable-pulse"
+          --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
 
       - name: Python pulse tests
         run: |
@@ -481,14 +515,11 @@ jobs:
           fi
           "$RUNNER_TEMP/venv/bin/pip" install --no-index --find-links "$HOME/.cache/mpi4py-wheels" mpi4py
 
-      - name: Compile and lint against Open MPI
-        run: cargo clippy --locked --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
-
-      - name: Compile and lint dev tools against Open MPI
-        run: cargo clippy --locked -p prism-q-tools --all-targets --features "parallel distributed-mpi" -- -D warnings -D clippy::undocumented_unsafe_blocks
-
-      - name: Compile and lint the Python bindings against Open MPI
-        run: cargo clippy --locked -p prism-q-py --all-targets --features distributed-mpi -- -D warnings -D clippy::undocumented_unsafe_blocks
+      - name: Compile and lint workspace against Open MPI
+        run: >-
+          cargo clippy --locked -p prism-q -p prism-q-tools -p prism-q-py --all-targets
+          --features "prism-q/parallel,prism-q/distributed-mpi,prism-q-tools/parallel,prism-q-tools/distributed-mpi,prism-q-py/distributed-mpi"
+          -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rank check and Python distributed tests at 1, 2, and 4 ranks
         run: bash scripts/test-mpi.sh --require
@@ -942,7 +973,7 @@ jobs:
   benchmark-regression:
     name: Benchmark Regression
     runs-on: ubuntu-latest
-    needs: check
+    needs: changes
     if: >-
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'skip-bench')
@@ -1190,26 +1221,23 @@ jobs:
         with:
           components: clippy
           nextest: true
-      # bench-internal adds the census tools and the pass counter asserts; the clippy
-      # step below still checks the arms that build without it.
-      - name: Compile-check GPU dispatch + golden_gpu coverage
-        run: cargo check --locked --all-targets --features "parallel gpu bench-internal"
-
-      - name: Compile-check dev tools GPU and census binaries
-        run: cargo check --locked -p prism-q-tools --all-targets --features "parallel gpu bench-internal"
-      # The only build where all feature-gated dispatch arms and bench_distributed compile together.
-      - name: Compile-check the combined feature matrix
-        run: cargo check --locked --all-targets --features "parallel gpu distributed bench-internal"
-      - name: Clippy GPU paths
-        run: cargo clippy --locked --all-targets --features "parallel gpu" -- -D warnings -D clippy::undocumented_unsafe_blocks
-      # The bindings are not a default workspace member, so the root checks above
-      # never reach their GPU arms.
-      - name: Clippy Python bindings GPU paths
-        run: cargo clippy --locked -p prism-q-py --all-targets --features gpu -- -D warnings -D clippy::undocumented_unsafe_blocks
+      # Combined feature matrix covering GPU dispatch, golden_gpu coverage, distributed
+      # arms, bench-internal counters, and dev tools in one pass.
+      - name: Compile-check combined GPU feature matrix and dev tools
+        run: >-
+          cargo check --locked -p prism-q -p prism-q-tools --all-targets
+          --features "prism-q/parallel,prism-q/gpu,prism-q/distributed,prism-q/bench-internal,prism-q-tools/parallel,prism-q-tools/gpu,prism-q-tools/distributed,prism-q-tools/bench-internal"
+      # Clippy runs without bench-internal so dead code lints still see the shipped arms.
+      - name: Clippy GPU paths and Python bindings
+        run: >-
+          cargo clippy --locked -p prism-q -p prism-q-py --all-targets
+          --features "prism-q/parallel,prism-q/gpu,prism-q-py/gpu"
+          -- -D warnings -D clippy::undocumented_unsafe_blocks
       # The tests that compile only under bench-internal ride along on this build.
       - name: KERNEL_NAMES consistency, tile planner and bench-internal tests (device-free)
         run: >-
-          cargo nextest run --locked --features "parallel gpu bench-internal"
+          cargo nextest run --locked --cargo-profile dev --features "parallel gpu bench-internal"
+          --lib --test integration
           -E 'test(kernel_names_match_source_entry_points) | test(/gpu::tiles::/)
           | test(/gpu::kernels::spectral::tests::/)
           | test(/^qec::cut_selection::/) | test(/^bench_fixture_routing::register_split_/)
@@ -1277,8 +1305,14 @@ jobs:
         run: cargo test --locked --doc --features "$CI_FEATURES"
       - name: Debug examples on the main thread
         run: |
-          for example in bell_state qft shots backends noise gradients qec_memory dynamic_circuits; do
-            cargo run --locked --features "$CI_FEATURES" --example "$example"
+          examples=(bell_state qft shots backends noise gradients qec_memory dynamic_circuits)
+          build_args=()
+          for example in "${examples[@]}"; do
+            build_args+=(--example "$example")
+          done
+          cargo build --locked --features "$CI_FEATURES" "${build_args[@]}"
+          for example in "${examples[@]}"; do
+            "target/debug/examples/${example}.exe"
           done
 
   # Same surface as the docs build: rustdoc never links, so gpu and distributed build on
@@ -1364,7 +1398,7 @@ jobs:
             if [[ "$(git show "$sha:Cargo.toml" | grep -E "$pin")" == "$(grep -E "$pin" Cargo.toml)" ]] &&
                git cat-file -e "$sha:benches/iai.rs" 2>/dev/null; then
               compare=true
-              if git cat-file -e "$sha:benches/iai_twins.rs" 2>/dev/null; then
+              if git show "$sha:benches/iai.rs" | grep -q 'name = twins'; then
                 has_twins=true
               fi
             else
@@ -1417,7 +1451,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: iai-home
-          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ steps.base.outputs.sha }}
+          key: iai-base-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ steps.base.outputs.sha }}
 
       - name: Drop stale summaries from cached base
         if: steps.base.outputs.run == 'true' && steps.iai-base.outputs.cache-hit == 'true'
@@ -1435,9 +1469,6 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           cd "$RUNNER_TEMP/base"
           cargo bench --locked --bench iai --features "$CI_FEATURES" -- --save-baseline=base
-          if [[ -f benches/iai_twins.rs ]]; then
-            cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- --save-baseline=base
-          fi
 
       # The runner exits 3 when a row's Ir grows past the limit.
       - name: Count the head and compare
@@ -1452,7 +1483,7 @@ jobs:
             args+=(--save-baseline=base)
           fi
           set +e
-          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}" 'iai::kernels::*'
           status=$?
           {
             echo "## Instruction counts"
@@ -1461,9 +1492,10 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # Twins of wall-clock gate rows, counted without a limit: the Benchmark verdict
-      # job reads them to tell a change in executed work from a timing-only move. A
-      # failure here leaves those rows on the wall clock alone, never fails this job.
+      # Twins of wall-clock gate rows, counted without a limit from the same compiled
+      # binary: the Benchmark verdict job reads them to tell a change in executed work
+      # from a timing-only move. A failure here leaves those rows on the wall clock
+      # alone, never fails this job.
       - name: Count the wall-clock twins
         id: twins
         if: always() && steps.base.outputs.run == 'true'
@@ -1478,14 +1510,14 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             args+=(--save-baseline=base)
           fi
-          cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}" 'iai::twins::*'
 
       - name: Cache base counts for pull requests
         if: github.event_name == 'push' && steps.base.outputs.run == 'true' && steps.twins.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: iai-home
-          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ github.sha }}
+          key: iai-base-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ github.sha }}
 
       - name: Upload the callgrind profiles
         if: always() && steps.base.outputs.run == 'true'

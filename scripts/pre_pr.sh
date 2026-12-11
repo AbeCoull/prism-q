@@ -385,11 +385,14 @@ check_bench_internal() {
 }
 check_clippy_py()    { cargo clippy -p prism-q-py --all-targets "${LINT[@]}"; }
 check_clippy_tools() { cargo clippy -p prism-q-tools --all-targets --features parallel "${LINT[@]}"; }
-check_nextest_dist() { cargo nextest run --features "parallel distributed" -E 'test(distributed)'; }
+check_nextest_dist() {
+    cargo nextest run --cargo-profile dev --features "parallel distributed" \
+        --lib --test integration --test prob_output_cap -E 'test(distributed)'
+}
 check_clippy_pulse() { cargo clippy --all-targets --features "parallel unstable-pulse" "${LINT[@]}"; }
 check_nextest_pulse() {
-    cargo nextest run --features "parallel unstable-pulse" --lib --test pulse_compile \
-        -E 'not kind(lib) or test(/^pulse::/)'
+    cargo nextest run --cargo-profile dev --features "parallel unstable-pulse" \
+        --lib --test pulse_compile -E 'not kind(lib) or test(/^pulse::/)'
 }
 
 check_doc_build() {

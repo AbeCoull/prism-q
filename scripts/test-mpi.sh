@@ -91,7 +91,11 @@ fi
 
 if [ "$lib_tests" = 1 ]; then
     echo; echo "== Running SerialComm lib tests =="
-    cargo test --features "$features" --lib distributed
+    if [ "$profile" = release ]; then
+        cargo test --features "$features" --lib distributed
+    else
+        cargo test --profile dev --features "$features" --lib distributed
+    fi
 fi
 
 echo; echo "== Building check binary ($profile) =="
@@ -142,7 +146,9 @@ echo "Rejected as expected."
 
 echo; echo "== Python distributed checks =="
 if python3 -c "import mpi4py" 2>/dev/null; then
-    python3 -m maturin develop --manifest-path bindings/python/Cargo.toml --features distributed-mpi
+    maturin_profile="dev"
+    [ "$profile" != release ] || maturin_profile="python-release"
+    python3 -m maturin develop --profile "$maturin_profile" --manifest-path bindings/python/Cargo.toml --features distributed-mpi
     cmd=(python3 -m pytest bindings/python/tests/test_distributed.py -q -rs -p no:cacheprovider)
     required() { [ "$require" = 0 ] || echo "PRISM_REQUIRE_MPI_RANKS=$1"; }
     env $(required 1) "${cmd[@]}"

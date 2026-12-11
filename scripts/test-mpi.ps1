@@ -47,11 +47,11 @@ if ($Timed) {
 }
 
 Write-Host "`n== Building lib tests (distributed-mpi) =="
-cargo test --features "parallel distributed-mpi" --lib distributed --no-run
+cargo test --profile dev --features "parallel distributed-mpi" --lib distributed --no-run
 if ($LASTEXITCODE -ne 0) { throw "lib test build failed" }
 
 Write-Host "`n== Running SerialComm lib tests =="
-cargo test --features "parallel distributed-mpi" --lib distributed
+cargo test --profile dev --features "parallel distributed-mpi" --lib distributed
 if ($LASTEXITCODE -ne 0) { throw "lib tests failed" }
 
 Write-Host "`n== Building mpiexec check binary =="
@@ -132,7 +132,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "mpi4py is not installed; skipping the Python checks."
 } else {
     Write-Host "mpi4py $py"
-    & python -m maturin develop --manifest-path bindings/python/Cargo.toml --features distributed-mpi
+    & python -m maturin develop --profile dev --manifest-path bindings/python/Cargo.toml --features distributed-mpi
     if ($LASTEXITCODE -ne 0) { throw "python extension build failed" }
     & python -m pytest bindings/python/tests/test_distributed.py -q
     if ($LASTEXITCODE -ne 0) { throw "python distributed tests failed at one rank" }

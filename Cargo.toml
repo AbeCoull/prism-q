@@ -145,6 +145,46 @@ tag-name = "v{{version}}"
 tag-message = "{{version}}"
 tag = true
 
+[[test]]
+name = "determinism"
+required-features = ["parallel"]
+
+[[test]]
+name = "thread_pool"
+required-features = ["parallel"]
+
+[[test]]
+name = "golden_gpu"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_adjoint"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_density_matrix"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_pauli_path"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_real"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_spectral_dm"
+required-features = ["gpu"]
+
+[[test]]
+name = "gpu_pass_census"
+required-features = ["gpu", "bench-internal"]
+
+[[test]]
+name = "pulse_compile"
+required-features = ["unstable-pulse"]
+
 [[bench]]
 name = "bench_driver"
 harness = false
@@ -186,8 +226,4 @@ harness = false
 
 [[bench]]
 name = "iai"
-harness = false
-
-[[bench]]
-name = "iai_twins"
 harness = false

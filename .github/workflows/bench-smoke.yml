@@ -33,6 +33,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          cache-key: bench-smoke
+          cache-shared-key: ci-release
       - name: Run every bench row once
         run: bash scripts/bench_smoke.sh

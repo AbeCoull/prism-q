@@ -63,6 +63,10 @@ RATIO_BASE = {
     "dm": "prismq:density-matrix",
     "mpo": "prismq:mpo-64",
 }
+# Per-(group, comparator) overrides where a peer should pair with a matching PRISM-Q device path.
+RATIO_BASE_OVERRIDE = {
+    ("dm", "quest-dm-gpu"): "prismq:dm-gpu",
+}
 PRISMQ_PY_PEER_GROUPS = frozenset({"pybind", "grad", "sweep"})
 FAMILY_ORDER = (
     "rcs",
@@ -94,6 +98,16 @@ FAMILY_ORDER = (
     "sparse_walk",
 )
 _FAMILY_RANK = {fam: i for i, fam in enumerate(FAMILY_ORDER)}
+
+
+def ratio_base(group: str, comparator: str | None = None) -> str:
+    if comparator is not None and (group, comparator) in RATIO_BASE_OVERRIDE:
+        return RATIO_BASE_OVERRIDE[(group, comparator)]
+    return RATIO_BASE.get(group, "prismq")
+
+
+def is_external_peer(name: str) -> bool:
+    return not name.partition("@")[0].startswith("prismq")
 
 
 def is_peer(name: str, group: str) -> bool:
@@ -358,12 +372,14 @@ def ratios(records: list[dict]) -> list[dict]:
             by_key[(r["group"], r["workload"]["workload_id"], r["threads"])][r["simulator"]] = r
     out = []
     for (group, wid, threads), sims in sorted(by_key.items()):
-        base_name = RATIO_BASE.get(group, "prismq")
-        base = sims.get(base_name)
-        if base is None:
-            continue
         for name, r in sorted(sims.items()):
-            if name == base_name or not is_peer(name, group):
+            if not is_peer(name, group):
+                continue
+            base_name = ratio_base(group, name)
+            if name == base_name:
+                continue
+            base = sims.get(base_name)
+            if base is None:
                 continue
             ratio = stats.ratio(r["samples_ms"], base["samples_ms"])
             out.append(
@@ -374,6 +390,7 @@ def ratios(records: list[dict]) -> list[dict]:
                     "group": group,
                     "run_id": r["run_id"],
                     "prismq_run_id": base["run_id"],
+                    "prismq_simulator": base_name,
                     "threads": threads,
                     "comparator": name,
                     "validated": validated(r) and validated(base),

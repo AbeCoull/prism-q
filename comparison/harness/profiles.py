@@ -44,9 +44,9 @@ class Cell:
     workload: w.Workload
     simulators: list[str]
     threads: list[int] = field(default_factory=lambda: [8])
-    iterations: int = 5
+    iterations: int = 3
     min_iterations: int = 2
-    budget_s: float = 30.0
+    budget_s: float = 10.0
     timeout_s: float = 600.0
     sim_threads: dict[str, list[int]] = field(default_factory=dict)
     excluded: dict[str, str] = field(default_factory=dict)
@@ -166,9 +166,9 @@ AER_STABILIZER_SLOW = (
     "one Aer stabilizer call on a 1,000-qubit GHZ circuit took about 14 s on the 24-thread host; the "
     "stabilizer ladder times its wider rows instead"
 )
-LADDER_POLICY = {"iterations": 3, "min_iterations": 1, "budget_s": 15.0, "timeout_s": 120.0, "ceiling_s": 60.0}
-# Dense and MPS ladders let a rung over the 60 s budget finish, so its time is plotted beside the ceiling.
-LONG_LADDER = {"timeout_s": 300.0}
+LADDER_POLICY = {"iterations": 3, "min_iterations": 1, "budget_s": 10.0, "timeout_s": 120.0, "ceiling_s": 60.0}
+# Dense and MPS ladders let a rung over the 60 s budget finish up to 3x ceiling.
+LONG_LADDER = {"timeout_s": 180.0}
 GPU_PEERS = ["prismq:gpu", "quest-gpu", "prismq:statevector", "aer-statevector"]
 DENSE_LADDER_SIMS = ["prismq:statevector", "prismq:gpu", "quest-gpu", "aer-statevector", "qsim", "quest"]
 STABILIZER_LADDER_SIMS = ["prismq", "stim", "aer-stabilizer"]
@@ -261,7 +261,7 @@ def _zoo_cells(
             [w.ghz(n, shots), w.bv(n, shots)],
             STABILIZER_LADDER_SIMS,
             t,
-            timeout_s=300.0,
+            timeout_s=120.0,
             sim_threads=_with_one_thread(threads),
             excluded=slow,
         )
@@ -295,7 +295,7 @@ def _midcircuit_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
     else:
         non_cliff = [w.midcircuit(12, SAMPLED_SHOTS), w.midcircuit(12, 100_000), w.midcircuit(18, SAMPLED_SHOTS)]
         cliff = [w.midcircuit_clifford(n, SAMPLED_SHOTS) for n in (18, 60, 150)]
-    return _cells("midcircuit", non_cliff, mid, t) + _cells(
+    return _cells("midcircuit", non_cliff, mid, t, timeout_s=300.0) + _cells(
         "midcircuit", cliff, STABILIZER_LADDER_SIMS, t, timeout_s=300.0, sim_threads=_with_one_thread(threads)
     )
 
@@ -398,7 +398,7 @@ def _noisy_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
     ]
     mpo_wide = [w.noisy_tfim(n, 4, channel="depol", mode="expval", observables=4) for n in (20, 40)]
     return (
-        _cells("noisy", traj, NOISY_TRAJ_PEERS, t)
+        _cells("noisy", traj, NOISY_TRAJ_PEERS, t, timeout_s=300.0)
         + _cells("mpo", mpo_small, mpo_ref, t)
         + _cells("mpo", mpo_wide, ["prismq:mpo-64"], t)
     )
@@ -633,6 +633,7 @@ def reference(runner: str, threads: int) -> Profile:
         SCALING_SIMS,
         _thread_counts((1, 4, 12), threads),
     )
+    cells += _zoo_cells(runner, threads, (20, 24, 26), 24, 28)
     for wl in (
         w.rcs(20, 10),
         w.qft(runner, 20),
@@ -644,7 +645,7 @@ def reference(runner: str, threads: int) -> Profile:
         w.qaoa(20),
         w.ghz(1000, 1000),
     ):
-        cells.append(Cell("dispatch", wl, _dispatch_sims(wl), t, budget_s=15.0, timeout_s=180.0))
+        cells.append(Cell("dispatch", wl, _dispatch_sims(wl), t, budget_s=10.0, timeout_s=180.0))
     bonds = (2, 4, 8, 16, 32)
     acc = (
         ["aer-statevector", "prismq:statevector"] + [f"prismq:mps-{b}" for b in bonds] + [f"aer-mps:{b}" for b in bonds]
@@ -654,7 +655,6 @@ def reference(runner: str, threads: int) -> Profile:
     cells += _cells("seeds", seed_wls, ["prismq", "aer-statevector", "qsim"], t)
     cells += _wide_cells(threads)
     cells += _cells("tn", [w.tfim(n, 4, "expval", observables=4) for n in (32, 64, 128, 256)], TN_PEERS, t)
-    cells += _zoo_cells(runner, threads, (20, 24, 26), 24, 28)
     cells += _scaling_cells(runner, threads)
     return Profile(
         "reference",

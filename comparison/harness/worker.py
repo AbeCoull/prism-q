@@ -48,7 +48,18 @@ SINGLE_FIXED = frozenset({"h", "x", "z", "s", "sdg", "t", "tdg"})
 TWO_FIXED = frozenset({"cx", "cz", "swap"})
 ROTATION_GATES = frozenset({"rx", "ry", "rz", "rzz"})
 VALID_FLAGS = frozenset(
-    {"--mode", "--shots", "--iterations", "--threads", "--out", "--budget-ms", "--min-iterations", "--keys"}
+    {
+        "--mode",
+        "--shots",
+        "--iterations",
+        "--threads",
+        "--out",
+        "--budget-ms",
+        "--min-iterations",
+        "--min-window-ms",
+        "--max-iterations",
+        "--keys",
+    }
 )
 
 
@@ -567,7 +578,7 @@ class Stim(_Adapter):
 class Quimb(_Adapter):
     """quimb's exact tensor network (`quimb-tn`) or its CircuitMPS under a bond cap (`quimb-mps:<cap>`)."""
 
-    MPS_CUTOFF = 1e-16
+    MPS_CUTOFF = 1e-12
 
     def __init__(self, name: str, threads: int) -> None:
         super().__init__()
@@ -787,41 +798,47 @@ class PrismQPy(_Adapter):
 
     def execute(self, circuit, mode: str, shots: int):
         if mode == "grad":
-            return circuit.expectation_gradient(self.initial_angles, self.hamiltonian, SIM_SEED)
+            res = circuit.expectation_gradient(self.initial_angles, self.hamiltonian, SIM_SEED)
+            return res, (float(res.value), res.gradient)
         if mode == "sweep":
-            return circuit.expectation_many(self.sweep_points, self.hamiltonian, SIM_SEED)
+            res = circuit.expectation_many(self.sweep_points, self.hamiltonian, SIM_SEED)
+            return res, [r.mean for r in res]
         sim = self.pq.simulate(circuit).backend(self.backend).seed(SIM_SEED)
         if self.noise_model is not None:
             sim = sim.noise(self.noise_model)
         if mode == "probs":
-            return sim.run()
+            res = sim.run()
+            probs = res.probabilities
+            if probs is None:
+                raise RuntimeError("prismq-py backend exposed no probability distribution")
+            return res, probs
         if mode == "expval":
-            return sim.expectation(self.observables)
-        return sim.sample_counts(shots)
+            res = sim.expectation(self.observables)
+            return res, list(res.values)
+        res = sim.sample_counts(shots)
+        return res, res.counts()
 
     def _probs_array(self, result):
-        if result.probabilities is None:
-            raise RuntimeError("prismq-py backend exposed no probability distribution")
-        return result.probabilities
+        return result[1]
 
     def output(self, result, mode: str) -> bytes:
+        _, payload = result
         if mode == "grad":
-            return grad_text(float(result.value), result.gradient)
+            return grad_text(payload[0], payload[1])
         if mode == "sweep":
-            return sweep_text([r.mean for r in result])
+            return sweep_text(payload)
         if mode == "probs":
-            if result.probabilities is None:
-                raise RuntimeError("prismq-py backend exposed no probability distribution")
-            return probs_bytes(result.probabilities)
+            return probs_bytes(payload)
         if mode == "expval":
-            return values_text(self.keys, result.values)
-        pairs = [(int(k[::-1], 2), int(c)) for k, c in result.counts().items()]
+            return values_text(self.keys, payload)
+        pairs = [(int(k[::-1], 2), int(c)) for k, c in payload.items()]
         return counts_text_from_ints(pairs, self.num_bits).encode()
 
     def details(self, result) -> dict:
-        if not hasattr(result, "metadata"):
+        raw = result[0]
+        if not hasattr(raw, "metadata"):
             return {"resolved_backend": "PreparedCircuit", "exactness": "Exact", "placement": "Host"}
-        meta = result.metadata
+        meta = raw.metadata
         out: dict = {
             "resolved_backend": meta.backend,
             "route": meta.reason,
@@ -1063,6 +1080,8 @@ def main() -> int:
     out_path = args.get("--out")
     budget_ms = float(args.get("--budget-ms", "inf"))
     min_iterations = int(args.get("--min-iterations", "1"))
+    min_window_ms = float(args.get("--min-window-ms", "0.0"))
+    max_iterations = max(iterations, int(args.get("--max-iterations", str(iterations))))
 
     import_start = time.perf_counter()
     sim = make(name, threads)
@@ -1083,12 +1102,17 @@ def main() -> int:
     hashes = [sim.write_output(result, mode, out_path) if out_path else sim.output_hash(result, mode)]
     del result
 
+    effective_min = min(min_iterations, 1) if first_ms >= budget_ms else min_iterations
     times_ms: list[float] = []
     internal_ms: list[float] = []
-    for i in range(iterations):
-        if i >= min_iterations and sum(times_ms) >= budget_ms:
+    elapsed_ms = 0.0
+    for i in range(max_iterations):
+        if i >= effective_min and elapsed_ms >= budget_ms:
+            break
+        if i >= iterations and elapsed_ms >= min_window_ms:
             break
         result, ms = _timed(sim, prepared, mode, shots)
+        elapsed_ms += ms
         times_ms.append(ms)
         info = sim.details(result)
         if "internal_ms" in info:

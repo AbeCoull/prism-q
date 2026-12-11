@@ -225,7 +225,7 @@ fn render(rows: &[Row], skipped: &[Skipped], threads: usize) -> String {
         .unwrap_or(0);
 
     let mut s = String::from("{\n");
-    let _ = writeln!(s, "  \"version\": {},", json_str(env!("CARGO_PKG_VERSION")));
+    let _ = writeln!(s, "  \"version\": {},", json_str(env!("PRISM_Q_VERSION")));
     let _ = writeln!(s, "  \"date\": {},", json_str(&utc_date(now)));
     let _ = writeln!(s, "  \"cpu\": {},", json_str(cpu_model().trim()));
     let _ = writeln!(s, "  \"logical_cores\": {threads},");

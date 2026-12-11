@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut output = format!(
         "{{\"schemaVersion\":1,\"provenance\":{{\"sourceRevision\":\"{revision}\",\"crateVersion\":\"{}\",\"backend\":\"StatevectorBackend\",\"execution\":\"native\",\"precision\":\"complex128\",\"seed\":42,\"features\":[\"parallel\"],\"exporter\":\"tools/atlas_trace.rs\",\"instruction\":\"Gate::Fused\",\"timing\":null}},\"traces\":[",
-        env!("CARGO_PKG_VERSION")
+        env!("PRISM_Q_VERSION")
     );
     let mut first = true;
     for n in 2..=6 {

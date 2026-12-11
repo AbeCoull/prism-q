@@ -8,7 +8,7 @@
 `run` writes `observations.jsonl` (one record per simulator, workload and
 thread count, failures included), `manifest.json` (host, toolchain, versions,
 profile, code hashes) and `circuits.jsonl.gz` (every gate list with its SHA-256). The
-outputs (up to 64 MiB each) of the simulators a row can validate against are kept gzipped under `outputs/`,
+outputs (up to 128 MiB each) of the simulators a row can validate against are kept gzipped under `outputs/`,
 so a later rerun of part of the row can still be checked. A rerun with `--append
 --replace` moves the records it re-measures to `superseded.jsonl` once each row's new
 records are written, and records its own provenance under `supplementary_runs`. The
@@ -62,7 +62,7 @@ NOT_PASS_FAIL = ("accuracy", "bondsweep")
 NO_REFERENCE = "no fp64 reference ran on this row"
 PRISMQ_PAIR = ("prismq:statevector", "prismq:gpu")
 OUTPUTS = "outputs"
-MAX_STORED_BYTES = 1 << 26
+MAX_STORED_BYTES = 1 << 27
 OUTPUT_SUFFIX = {
     "probs": ".f64",
     "counts": ".counts",
@@ -74,7 +74,15 @@ OUTPUT_SUFFIX = {
     "sweep": ".values",
 }
 FRESH_RUN_REMOVES = ("superseded.jsonl", "fusion.json", "samples.csv", "summary.csv", "derived.json", OUTPUTS)
-RUN_PROVENANCE_KEYS = ("memory_method", "timed_region", "repetition_policy", "validation", "provenance", "simulators")
+RUN_PROVENANCE_KEYS = (
+    "affinity_policy",
+    "memory_method",
+    "timed_region",
+    "repetition_policy",
+    "validation",
+    "provenance",
+    "simulators",
+)
 
 
 def build_runner(gpu: bool = False) -> None:
@@ -85,7 +93,7 @@ def build_runner(gpu: bool = False) -> None:
     for flags in builds:
         print(f"building compare_runner {' '.join(flags)} ...", flush=True)
         proc = subprocess.run(
-            ["cargo", "build", "--release", *flags, "--example", "compare_runner"],
+            ["cargo", "build", "-p", "prism-q-tools", "--release", *flags, "--bin", "compare_runner"],
             cwd=runners.REPO_ROOT,
             check=False,
         )
@@ -234,8 +242,10 @@ def _manifest(args: argparse.Namespace, profile: profiles.Profile, run_id: str, 
         "memory_method": runners.MEMORY_METHOD,
         "timed_region": dict(TIMED_REGION),
         "repetition_policy": (
-            "one cold call, then up to `iterations` warm calls in the same process; stop early once the "
-            "warm calls have used `budget_s`, never below `min_iterations`"
+            "one cold call, then at least `iterations` warm calls in the same process (extended up to "
+            f"{runners.FAST_MAX_ITERATIONS} warm calls until {runners.FAST_WINDOW_MS:.0f} ms of warm time "
+            "elapses on fast circuits); stop early once warm calls exceed `budget_s`, keeping at least "
+            "`min_iterations` (or 1 warm call when the cold call alone already meets `budget_s`)"
         ),
         "validation": {
             "probs": (
@@ -752,8 +762,41 @@ def _reuse_allowed(cached: dict, cell: profiles.Cell) -> bool:
     )
 
 
+def _strict_errors(manifest: dict, names: list[str]) -> list[str]:
+    """Strict checks enforced by `--strict` before any observation is recorded."""
+    errors: list[str] = []
+    prov = manifest.get("provenance") or {}
+    if (prov.get("toolchain") or {}).get("git_dirty"):
+        errors.append("git working tree has uncommitted changes")
+    errors.extend(manifest.get("machine_warnings") or [])
+    if "stim" in names:
+        simd = provenance.stim_simd_warning(
+            (prov.get("python") or {}).get("stim_build"),
+            (prov.get("host") or {}).get("cpu_flags"),
+        )
+        if simd:
+            errors.append(simd)
+    return errors
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     profile = load_profile(args)
+    lock = provenance.BenchLock(
+        task=profile.name,
+        out=str(getattr(args, "out", "")),
+        force=getattr(args, "force_lock", False) is True,
+    )
+    ok, err = lock.acquire()
+    if not ok:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    try:
+        return _cmd_run_locked(args, profile)
+    finally:
+        lock.release()
+
+
+def _cmd_run_locked(args: argparse.Namespace, profile: profiles.Profile) -> int:
     if not args.no_build:
         build_runner(gpu=any(name in ("prismq:gpu", "prismq:dm-gpu") for c in profile.cells for name in c.simulators))
     checks = smoke_check(profile)
@@ -765,7 +808,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         return 1
     out_dir = args.out
-    os.makedirs(out_dir, exist_ok=True)
     run_id = f"{dt.datetime.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
 
     names = sorted({n for c in profile.cells for n in c.simulators})
@@ -778,6 +820,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     manifest["smoke"] = checks
     for warning in manifest["machine_warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
+    if getattr(args, "strict", False) is True:
+        strict_errors = _strict_errors(manifest, names)
+        if strict_errors:
+            for item in strict_errors:
+                print(f"strict check failed: {item}", file=sys.stderr)
+            return 1
+    if args.append and args.replace and isinstance(getattr(args, "simulators", None), str):
+        print(
+            "warning: --append --replace with --simulators replaces only part of each row; "
+            "ratios may pair records from different runs and cross-checks may be dropped",
+            file=sys.stderr,
+        )
+    os.makedirs(out_dir, exist_ok=True)
     manifest_path = os.path.join(out_dir, "manifest.json")
     obs_path = os.path.join(out_dir, "observations.jsonl")
     base_manifest = None
@@ -954,7 +1009,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                         note = f"(reused from {record['reused_from']})" if reused else (record.get("reason") or "")
                         print(f"      {key:30s} {shown}  {note}"[:160], flush=True)
                         if args.cooldown_s and not reused:
-                            time.sleep(args.cooldown_s)
+                            wall_s = ((record.get("phases") or {}).get("process_wall_ms") or 0.0) / 1000.0
+                            if wall_s >= 1.0:
+                                time.sleep(args.cooldown_s)
                     record["timestamp_utc"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
                     records.append(record)
                 at_top = [r for r in records if r["threads"] == top[r["simulator"]]]
@@ -1091,7 +1148,7 @@ def gate_smoke_text(gate: str | None) -> str:
 
 def _gate_smoke(sim: runners.Simulator) -> list[str | None]:
     """The gates a dense probability peer declares, each smoked on its own, after the bare preparation."""
-    if sim.density_matrix or "probs" not in sim.modes or not {"ry", "rz"} <= sim.gates:
+    if sim.name.startswith("prismq") or sim.density_matrix or "probs" not in sim.modes or not {"ry", "rz"} <= sim.gates:
         return []
     return [None] + [g for g in sorted(runners.UNITARY) if g in sim.gates]
 
@@ -1236,6 +1293,10 @@ def smoke_check(profile: profiles.Profile, quiet: bool = False) -> dict[str, dic
             if versions[ver_key] is None:
                 entry.update({"ok": False, "reason": "not installed or does not start (no version reported)"})
                 continue
+            if name == "stim":
+                simd_warn = provenance.stim_simd_warning()
+                if simd_warn:
+                    entry["checks"]["simd"] = {"result": "fail", "detail": simd_warn}
             for mode in sorted(modes[name]):
                 wl = _smoke_workload(mode, sim)
                 reason = runners.applicable(sim, wl)
@@ -1340,6 +1401,15 @@ def main() -> int:
         help="CPU affinity policy: auto (pin low-thread runs to P-cores), p-cores, none, or comma-separated CPUs",
     )
     p.add_argument("--no-build", action="store_true")
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "refuse to measure on a dirty git tree, busy host, "
+            "power plan other than High performance, or scalar Stim build"
+        ),
+    )
+    p.add_argument("--force-lock", action="store_true", help="take the measurement lock from a live holder")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("smoke", help="check every peer a profile names is installed and agrees with PRISM-Q")

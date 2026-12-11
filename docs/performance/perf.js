@@ -55,8 +55,8 @@ O.forEach(o => {
   if (o.threads === top[g]) idx[g] = o;
 });
 const get = (g, w, s) => s.indexOf('@') > 0 ? at[g + '|' + w + '|' + s] : idx[g + '|' + w + '|' + s];
-const BASE = M.ratio_base || {}, PY_PEER = M.py_peer_groups || ['pybind', 'grad', 'sweep'];
-const baseOf = g => BASE[g] || 'prismq';
+const BASE = M.ratio_base || {}, BASE_OVR = M.ratio_base_overrides || {}, PY_PEER = M.py_peer_groups || ['pybind', 'grad', 'sweep'];
+const baseOf = (g, s) => (s && BASE_OVR[g + '|' + s]) || BASE[g] || 'prismq';
 const isTop = o => o.threads === top[o.group + '|' + o.workload + '|' + o.simulator];
 const ok = o => !!o && o.status === 'ok' && o.median_ms != null;
 // `validated` and `valid` come from comparison/harness/aggregate.py: a ratio needs both sides
@@ -66,10 +66,11 @@ const usable = o => ok(o) && o.valid === true;
 const mate = (o, pq) => pq && (at[o.group + '|' + o.workload + '|' + pq.simulator + '@' + o.threads] || pq);
 // `o.ratio` is the harness's ratio against the group's base PRISM-Q record at the same thread
 // count, so the charts print the digits the static tables print; dividing rounded medians can differ.
-const pairRatio = (o, q) => o.ratio != null && q.threads === o.threads && q.simulator === baseOf(o.group) ? o.ratio
+const pairRatio = (o, q) => o.ratio != null && q.threads === o.threads && q.simulator === baseOf(o.group, o.simulator) ? o.ratio
   : o.median_ms / q.median_ms;
 const ratio = (p, q) => { q = p && mate(p, q); return valid(p) && valid(q) ? pairRatio(p, q) : null; };
-const peerOf = (s, g) => (PY_PEER.indexOf(g) >= 0 && s === 'prismq-py') || s.indexOf('prismq') !== 0;
+const externalPeer = s => s.split('@')[0].indexOf('prismq') !== 0;
+const peerOf = (s, g) => (PY_PEER.indexOf(g) >= 0 && s === 'prismq-py') || externalPeer(s);
 
 // Section, family and simulator metadata come from comparison/harness/pages.py via D.meta.
 const SEC = M.sections || [], SECM = {}, FAM = M.families || [];
@@ -250,7 +251,7 @@ function tipHTML(o) {
   else if (o.method) meta.push(esc(o.method));
   if (o.placement === 'Device') meta.push('on the GPU');
   const G = [];
-  const pq = peerOf(o.simulator, o.group) && mate(o, get(o.group, o.workload, baseOf(o.group))), r = pq && ratio(o, pq);
+  const pq = peerOf(o.simulator, o.group) && mate(o, get(o.group, o.workload, baseOf(o.group, o.simulator))), r = pq && ratio(o, pq);
   if (r) G.push(['x ' + (NAME[pq.simulator] || pq.name) + ' (' + fms(pq.median_ms) +
     (pq.threads !== o.threads ? ', ' + plural(pq.threads, 'thread') : '') + ')', fx(r)]);
   if (o.median_ms != null) G.push(['median', fms(o.median_ms)]);
@@ -599,8 +600,11 @@ function summary(fig) {
   const box = H('div', 'pq-box', plot);
   const groups = SEC.map(sec => {
     const rows = secRows(sec);
-    return {sec: sec, peers: sec.sims.slice(1).filter(s => peerOf(s, sec.g)).map(s => {
-      const pts = rows.map(r => ({r: r, x: ratio(get(sec.g, r.w, s), r.pq)})).filter(p => p.x != null);
+    return {sec: sec, peers: sec.sims.slice(1).filter(s => externalPeer(s)).map(s => {
+      const pts = rows.map(r => {
+        const p = get(sec.g, r.w, s), base = get(sec.g, r.w, baseOf(sec.g, s)) || r.pq;
+        return {r: r, x: ratio(p, base)};
+      }).filter(p => p.x != null);
       const xs = pts.map(p => p.x);
       return {s: s, pts: pts, ref: s === sec.ref, lo: Math.min.apply(null, xs), hi: Math.max.apply(null, xs), med: xs.length && median(xs)};
     }).filter(p => p.pts.length)};
@@ -691,7 +695,7 @@ function exploreModel(st, sc) {
   const shown = sc.rows.filter(r => st.f.indexOf(r.pq.family) >= 0 && st.q.indexOf(r.pq.qubits) >= 0 && words.every(w => text(r).indexOf(w) >= 0));
   return {sec: sc.sec, sims: st.s, amount: amount, fa: mem ? fmb : fms, shown: shown,
     label: 'Peer ' + (mem ? 'peak memory' : 'time') + ' as a multiple of PRISM-Q, ' + sc.sec.name,
-    cells: r => st.s.map(s => ({s: s, c: cell(get(sc.sec.g, r.w, s), r.pq)}))};
+    cells: r => st.s.map(s => ({s: s, c: cell(get(sc.sec.g, r.w, s), get(sc.sec.g, r.w, baseOf(sc.sec.g, s)) || r.pq)}))};
 }
 function matrixView(box, M) {
   if (!M.shown.length) { box.replaceChildren(H('p', 'pq-empty', null, 'No rows match these filters.')); return; }

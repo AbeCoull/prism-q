@@ -25,7 +25,7 @@ r/1 report -
 
 def write_twin(home, name, old, new):
     function, bench_id = name.split("/")
-    directory = home / "prism-q" / verdict.TWIN_TARGET / "twins" / f"{function}.{bench_id}"
+    directory = home / "prism-q" / "iai" / verdict.TWIN_GROUP / f"{function}.{bench_id}"
     directory.mkdir(parents=True)
     values = {"new": new, "old": old} if old is not None else {"new": new}
     summary = {
@@ -117,9 +117,10 @@ class VerdictTests(unittest.TestCase):
 class RowsFileTests(unittest.TestCase):
     def test_every_twin_exists_in_its_bench_target(self):
         rows = verdict.read_rows(SCRIPTS / "bench_gate_rows.txt")
+        iai_src = (REPO / "benches" / "iai.rs").read_text(encoding="utf-8")
         targets = {
-            "corroborate": (REPO / "benches" / "iai_twins.rs").read_text(encoding="utf-8"),
-            "ir": (REPO / "benches" / "iai.rs").read_text(encoding="utf-8"),
+            "corroborate": iai_src,
+            "ir": iai_src,
         }
         for row, (policy, twin) in rows.items():
             if policy not in targets:

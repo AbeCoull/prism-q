@@ -1240,91 +1240,139 @@ fn prepared_streams_fuse_at_the_held_buffer_width() {
     }
 }
 
-#[test]
-fn prepared_density_matrix_matches_a_direct_run_on_every_binding() {
-    for (name, mut template) in density_matrix_cases() {
-        let n = template.num_qubits;
-        let params = Parameters::all_rotations(&template);
-        template.add_save(SaveSpec::DensityMatrix, "rho");
-        let mut prepared = PreparedCircuit::with_backend(
-            template.clone(),
-            params.clone(),
-            BackendKind::DensityMatrix,
-        )
-        .unwrap();
-        let points = density_matrix_points(n, params.num_slots(), 9200);
-        let many = prepared.run_many(&points, SEED).unwrap();
+fn assert_prepared_density_matrix_matches_direct(name: &str, mut template: Circuit) {
+    let n = template.num_qubits;
+    let params = Parameters::all_rotations(&template);
+    template.add_save(SaveSpec::DensityMatrix, "rho");
+    let mut prepared =
+        PreparedCircuit::with_backend(template.clone(), params.clone(), BackendKind::DensityMatrix)
+            .unwrap();
+    let points = density_matrix_points(n, params.num_slots(), 9200);
+    let many = prepared.run_many(&points, SEED).unwrap();
 
-        for (point, values) in points.iter().enumerate() {
-            let what = format!("{name} point {point}");
-            let independent = params.bind(&template, values).unwrap();
-            let direct = prism_q::simulate(&independent)
-                .backend(BackendKind::DensityMatrix)
-                .seed(SEED)
-                .run()
-                .unwrap();
-            let expected = saved_mixture(&direct);
-            let looped = prepared.run(values, SEED).unwrap();
-            for (label, got) in [
-                ("run", saved_mixture(&looped)),
-                ("run_many", saved_mixture(&many[point])),
-            ] {
-                assert_eq!(got.len(), expected.len(), "{what} {label}");
-                for (i, (a, b)) in got.iter().zip(expected).enumerate() {
-                    assert!(
-                        (a - b).norm() < 1e-12,
-                        "{what} {label}: entry {i}, {a} vs {b}"
-                    );
-                }
+    for (point, values) in points.iter().enumerate() {
+        let what = format!("{name} point {point}");
+        let independent = params.bind(&template, values).unwrap();
+        let direct = prism_q::simulate(&independent)
+            .backend(BackendKind::DensityMatrix)
+            .seed(SEED)
+            .run()
+            .unwrap();
+        let expected = saved_mixture(&direct);
+        let looped = prepared.run(values, SEED).unwrap();
+        for (label, got) in [
+            ("run", saved_mixture(&looped)),
+            ("run_many", saved_mixture(&many[point])),
+        ] {
+            assert_eq!(got.len(), expected.len(), "{what} {label}");
+            for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+                assert!(
+                    (a - b).norm() < 1e-12,
+                    "{what} {label}: entry {i}, {a} vs {b}"
+                );
             }
         }
     }
 }
 
-// X and Y terms read the off-diagonal entries a probabilities check never sees.
 #[test]
-fn prepared_density_matrix_expectations_match_a_direct_run() {
+fn prepared_density_matrix_matches_a_direct_run_on_small_bindings() {
     for (name, template) in density_matrix_cases() {
-        let n = template.num_qubits;
-        let params = Parameters::all_rotations(&template);
-        let mut observables = vec![
-            vec![PauliTerm::x(0), PauliTerm::x(1)],
-            vec![PauliTerm::y(1), PauliTerm::z(2), PauliTerm::x(n - 1)],
-        ];
-        observables.extend((0..n).map(|q| vec![PauliTerm::x(q)]));
-        observables.extend((0..n).map(|q| vec![PauliTerm::y(q)]));
-        let observable = energy(n);
-        let mut prepared = PreparedCircuit::with_backend(
-            template.clone(),
-            params.clone(),
-            BackendKind::DensityMatrix,
-        )
-        .unwrap();
-
-        for (point, values) in density_matrix_points(n, params.num_slots(), 9300)
-            .iter()
-            .enumerate()
-        {
-            let what = format!("{name} point {point}");
-            let independent = params.bind(&template, values).unwrap();
-            let sim = || {
-                prism_q::simulate(&independent)
-                    .backend(BackendKind::DensityMatrix)
-                    .seed(SEED)
-            };
-            let expected = sim().expectation_values(&observables).unwrap();
-            let got = prepared
-                .expectation_values(values, &observables, SEED)
-                .unwrap();
-            assert_values_close(&got, &expected, &what);
-
-            let expected = sim().observable_expectation(&observable).unwrap();
-            let got = prepared
-                .observable_expectation(values, &observable, SEED)
-                .unwrap();
-            assert_observables_close(&got, &expected, &what);
+        if template.num_qubits < 10 {
+            assert_prepared_density_matrix_matches_direct(&name, template);
         }
     }
+}
+
+#[test]
+fn prepared_density_matrix_matches_a_direct_run_on_qaoa_10() {
+    assert_prepared_density_matrix_matches_direct("qaoa/10", circuits::qaoa_circuit(10, 2, SEED));
+}
+
+#[test]
+fn prepared_density_matrix_matches_a_direct_run_on_hea_10() {
+    assert_prepared_density_matrix_matches_direct(
+        "hea/10",
+        circuits::hardware_efficient_ansatz(10, 2, SEED),
+    );
+}
+
+#[test]
+fn prepared_density_matrix_matches_a_direct_run_on_qaoa_12() {
+    assert_prepared_density_matrix_matches_direct("qaoa/12", circuits::qaoa_circuit(12, 2, SEED));
+}
+
+// X and Y terms read the off-diagonal entries a probabilities check never sees.
+fn assert_prepared_density_matrix_expectations_match_direct(name: &str, template: Circuit) {
+    let n = template.num_qubits;
+    let params = Parameters::all_rotations(&template);
+    let mut observables = vec![
+        vec![PauliTerm::x(0), PauliTerm::x(1)],
+        vec![PauliTerm::y(1), PauliTerm::z(2), PauliTerm::x(n - 1)],
+    ];
+    observables.extend((0..n).map(|q| vec![PauliTerm::x(q)]));
+    observables.extend((0..n).map(|q| vec![PauliTerm::y(q)]));
+    let observable = energy(n);
+    let mut prepared =
+        PreparedCircuit::with_backend(template.clone(), params.clone(), BackendKind::DensityMatrix)
+            .unwrap();
+
+    for (point, values) in density_matrix_points(n, params.num_slots(), 9300)
+        .iter()
+        .enumerate()
+    {
+        let what = format!("{name} point {point}");
+        let independent = params.bind(&template, values).unwrap();
+        let sim = || {
+            prism_q::simulate(&independent)
+                .backend(BackendKind::DensityMatrix)
+                .seed(SEED)
+        };
+        let expected = sim().expectation_values(&observables).unwrap();
+        let got = prepared
+            .expectation_values(values, &observables, SEED)
+            .unwrap();
+        assert_values_close(&got, &expected, &what);
+
+        let expected = sim().observable_expectation(&observable).unwrap();
+        let got = prepared
+            .observable_expectation(values, &observable, SEED)
+            .unwrap();
+        assert_observables_close(&got, &expected, &what);
+    }
+}
+
+#[test]
+fn prepared_density_matrix_expectations_match_a_direct_run_small() {
+    for (name, template) in density_matrix_cases() {
+        if template.num_qubits < 10 {
+            assert_prepared_density_matrix_expectations_match_direct(&name, template);
+        }
+    }
+}
+
+#[test]
+fn prepared_density_matrix_expectations_match_a_direct_run_qaoa_10() {
+    assert_prepared_density_matrix_expectations_match_direct(
+        "qaoa/10",
+        circuits::qaoa_circuit(10, 2, SEED),
+    );
+}
+
+#[test]
+fn prepared_density_matrix_expectations_match_a_direct_run_hea_10() {
+    assert_prepared_density_matrix_expectations_match_direct(
+        "hea/10",
+        circuits::hardware_efficient_ansatz(10, 2, SEED),
+    );
+}
+
+#[test]
+fn prepared_density_matrix_expectations_match_a_direct_run_qaoa_12() {
+    assert_prepared_density_matrix_expectations_match_direct(
+        "qaoa/12",
+        circuits::qaoa_circuit(12, 2, SEED),
+    );
 }
 
 #[test]

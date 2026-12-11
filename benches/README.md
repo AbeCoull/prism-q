@@ -170,10 +170,10 @@ grows with segments times dimension cubed.
 
 ### Instruction counts (iai)
 
-Nine single-thread rows under callgrind, one kernel each, for the deterministic CI
-gate described under [Instruction-count gate](#instruction-count-gate). A second target,
-`iai_twins`, counts eight wall-clock gate rows for the [benchmark verdict](#benchmark-verdict).
-Linux only.
+Nine single-thread rows under callgrind in the `kernels` group, one kernel each, for the
+deterministic CI gate described under [Instruction-count gate](#instruction-count-gate). A
+second group in `benches/iai.rs`, `twins`, counts eight wall-clock gate rows for the
+[benchmark verdict](#benchmark-verdict). Linux only.
 
 ### Python binding timings
 
@@ -714,7 +714,7 @@ The `Benchmark verdict` job therefore reads each confirmed row's policy from
 | Policy | A regression in both runs |
 |--------|---------------------------|
 | `wall` | Blocks. Rows above the parallel floor stay here, since one thread under callgrind cannot see a threading change. |
-| `corroborate` | Blocks when the row's twin in `benches/iai_twins.rs` executes at least 0.5% more instructions, or has no base to compare; otherwise a warning. |
+| `corroborate` | Blocks when the row's twin in `benches/iai.rs` (`twins` group) executes at least 0.5% more instructions, or has no base to compare; otherwise a warning. |
 | `report` | Never blocks, and does not trigger the confirmation run. |
 | `ir` | Not timed. The twin in `benches/iai.rs` holds the instruction-count gate instead. |
 

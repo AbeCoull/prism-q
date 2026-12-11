@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from iai_summary import read_row
 
 POLICIES = ("wall", "corroborate", "report", "ir")
-TWIN_TARGET = "iai_twins"
+TWIN_GROUP = "twins"
 
 
 def read_rows(path):
@@ -46,7 +46,7 @@ def twin_changes(home):
     if home is None or not home.is_dir():
         return changes
     for path in sorted(home.rglob("summary.json")):
-        if TWIN_TARGET not in path.parts:
+        if TWIN_GROUP not in path.parts:
             continue
         name, old, new, _ = read_row(path)
         changes[name] = None if old in (None, 0) else (new - old) / old * 100.0

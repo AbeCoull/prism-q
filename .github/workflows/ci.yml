@@ -1398,7 +1398,7 @@ jobs:
             if [[ "$(git show "$sha:Cargo.toml" | grep -E "$pin")" == "$(grep -E "$pin" Cargo.toml)" ]] &&
                git cat-file -e "$sha:benches/iai.rs" 2>/dev/null; then
               compare=true
-              if git cat-file -e "$sha:benches/iai_twins.rs" 2>/dev/null; then
+              if git show "$sha:benches/iai.rs" | grep -q 'name = twins'; then
                 has_twins=true
               fi
             else
@@ -1451,7 +1451,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: iai-home
-          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ steps.base.outputs.sha }}
+          key: iai-base-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ steps.base.outputs.sha }}
 
       - name: Drop stale summaries from cached base
         if: steps.base.outputs.run == 'true' && steps.iai-base.outputs.cache-hit == 'true'
@@ -1469,9 +1469,6 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           cd "$RUNNER_TEMP/base"
           cargo bench --locked --bench iai --features "$CI_FEATURES" -- --save-baseline=base
-          if [[ -f benches/iai_twins.rs ]]; then
-            cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- --save-baseline=base
-          fi
 
       # The runner exits 3 when a row's Ir grows past the limit.
       - name: Count the head and compare
@@ -1486,7 +1483,7 @@ jobs:
             args+=(--save-baseline=base)
           fi
           set +e
-          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}" 'iai::kernels::*'
           status=$?
           {
             echo "## Instruction counts"
@@ -1495,9 +1492,10 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # Twins of wall-clock gate rows, counted without a limit: the Benchmark verdict
-      # job reads them to tell a change in executed work from a timing-only move. A
-      # failure here leaves those rows on the wall clock alone, never fails this job.
+      # Twins of wall-clock gate rows, counted without a limit from the same compiled
+      # binary: the Benchmark verdict job reads them to tell a change in executed work
+      # from a timing-only move. A failure here leaves those rows on the wall clock
+      # alone, never fails this job.
       - name: Count the wall-clock twins
         id: twins
         if: always() && steps.base.outputs.run == 'true'
@@ -1512,14 +1510,14 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             args+=(--save-baseline=base)
           fi
-          cargo bench --locked --bench iai_twins --features "$CI_FEATURES" -- "${args[@]}"
+          cargo bench --locked --bench iai --features "$CI_FEATURES" -- "${args[@]}" 'iai::twins::*'
 
       - name: Cache base counts for pull requests
         if: github.event_name == 'push' && steps.base.outputs.run == 'true' && steps.twins.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: iai-home
-          key: iai-base-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ github.sha }}
+          key: iai-base-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ steps.gungraun-pin.outputs.version }}-${{ github.sha }}
 
       - name: Upload the callgrind profiles
         if: always() && steps.base.outputs.run == 'true'

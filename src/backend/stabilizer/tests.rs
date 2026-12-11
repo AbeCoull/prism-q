@@ -1212,45 +1212,69 @@ fn test_short_cx_chains_fuse_inside_word_groups() {
 // first measurement, and produce the exact outcome sequence of an eager run:
 // gates update the stabilizer half identically in both modes, so pivot
 // classification and RNG draws align, and deterministic outcomes are unique.
-#[test]
-fn lazy_destab_apply_path_matches_eager_exactly() {
-    for n in [3usize, 5, 8, 16, 80, 300] {
-        for seed in 0..20u64 {
-            let mut circuit = crate::circuits::clifford_heavy_circuit(n, 10, seed);
-            circuit.measure_all();
+fn assert_lazy_destab_apply_matches_eager(n: usize, seeds: std::ops::Range<u64>) {
+    for seed in seeds {
+        let mut circuit = crate::circuits::clifford_heavy_circuit(n, 10, seed);
+        circuit.measure_all();
 
-            let mut eager = StabilizerBackend::new(seed);
-            eager.init(n, n).unwrap();
-            for inst in &circuit.instructions {
-                eager.apply(inst).unwrap();
-            }
-
-            let mut lazy = StabilizerBackend::new(seed);
-            lazy.init(n, n).unwrap();
-            lazy.enable_lazy_destab();
-            let mut seen_lazy_gates = false;
-            for inst in &circuit.instructions {
-                if matches!(inst, Instruction::Measure { .. }) && !seen_lazy_gates {
-                    assert!(
-                        lazy.lazy_destab,
-                        "n={n} seed={seed}: gates materialized the destabilizers"
-                    );
-                    seen_lazy_gates = true;
-                }
-                lazy.apply(inst).unwrap();
-            }
-            assert!(
-                !lazy.lazy_destab,
-                "n={n} seed={seed}: measurement left the tableau lazy"
-            );
-
-            assert_eq!(
-                eager.classical_results(),
-                lazy.classical_results(),
-                "n={n} seed={seed}: outcome sequence diverged"
-            );
+        let mut eager = StabilizerBackend::new(seed);
+        eager.init(n, n).unwrap();
+        for inst in &circuit.instructions {
+            eager.apply(inst).unwrap();
         }
+
+        let mut lazy = StabilizerBackend::new(seed);
+        lazy.init(n, n).unwrap();
+        lazy.enable_lazy_destab();
+        let mut seen_lazy_gates = false;
+        for inst in &circuit.instructions {
+            if matches!(inst, Instruction::Measure { .. }) && !seen_lazy_gates {
+                assert!(
+                    lazy.lazy_destab,
+                    "n={n} seed={seed}: gates materialized the destabilizers"
+                );
+                seen_lazy_gates = true;
+            }
+            lazy.apply(inst).unwrap();
+        }
+        assert!(
+            !lazy.lazy_destab,
+            "n={n} seed={seed}: measurement left the tableau lazy"
+        );
+
+        assert_eq!(
+            eager.classical_results(),
+            lazy.classical_results(),
+            "n={n} seed={seed}: outcome sequence diverged"
+        );
     }
+}
+
+#[test]
+fn lazy_destab_apply_path_matches_eager_small_widths() {
+    for n in [3usize, 5, 8, 16, 80] {
+        assert_lazy_destab_apply_matches_eager(n, 0..20);
+    }
+}
+
+#[test]
+fn lazy_destab_apply_path_matches_eager_300q_batch_0() {
+    assert_lazy_destab_apply_matches_eager(300, 0..5);
+}
+
+#[test]
+fn lazy_destab_apply_path_matches_eager_300q_batch_1() {
+    assert_lazy_destab_apply_matches_eager(300, 5..10);
+}
+
+#[test]
+fn lazy_destab_apply_path_matches_eager_300q_batch_2() {
+    assert_lazy_destab_apply_matches_eager(300, 10..15);
+}
+
+#[test]
+fn lazy_destab_apply_path_matches_eager_300q_batch_3() {
+    assert_lazy_destab_apply_matches_eager(300, 15..20);
 }
 
 // A materialization on the bulk route must not re-arm the SGI guard over an

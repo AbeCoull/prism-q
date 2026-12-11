@@ -158,11 +158,45 @@ fn flip_then_pick_up(c: &mut Circuit, a: usize) {
     pick_up_all(c, a);
 }
 
-/// Circuits the parity rewrite takes, one per case of its grammar, with a shot count.
-fn rewritten_cases() -> Vec<(&'static str, Circuit, usize)> {
-    vec![
-        ("parity rounds 12q", parity_rounds(12, 3), 20_000),
-        ("parity rounds 18q", parity_rounds(18, 3), 2_000),
+// The rewrite reaches only `Auto`, so explicit `Statevector` walks the circuit as
+// written: the same outcome law on a register wider by the ancillas. The three-source
+// cases end on a span with no reset.
+fn assert_parity_ancilla_rewrite_matches_walk(label: &str, circuit: &Circuit, shots: usize) {
+    let rewritten =
+        rewrite_parity_ancillas(circuit).unwrap_or_else(|| panic!("{label}: the pass declined"));
+    assert!(rewritten.num_qubits < circuit.num_qubits, "{label}: width");
+    let new = simulate(circuit).seed(SEED).shots(shots).unwrap();
+    let old = simulate(circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .shots(shots)
+        .unwrap();
+    assert_same_frequencies(label, &new, &old);
+    for bit in 0..circuit.num_classical_bits {
+        let ones = |r: &ShotsResult| r.shots.iter().filter(|s| s[bit]).count() as f64;
+        let (a, b) = (ones(&new) / shots as f64, ones(&old) / shots as f64);
+        let p = (a + b) / 2.0;
+        let bound = 5.0 * (p * (1.0 - p) * 2.0 / shots as f64).sqrt() + 1.0 / shots as f64;
+        assert!(
+            (a - b).abs() <= bound,
+            "{label}: bit {bit} at {a} against {b}"
+        );
+    }
+}
+
+#[test]
+fn parity_ancilla_rewrite_matches_the_unrewritten_walk() {
+    assert_parity_ancilla_rewrite_matches_walk("parity rounds 12q", &parity_rounds(12, 3), 20_000);
+}
+
+#[test]
+fn parity_ancilla_rewrite_matches_the_unrewritten_walk_18q() {
+    assert_parity_ancilla_rewrite_matches_walk("parity rounds 18q", &parity_rounds(18, 3), 2_000);
+}
+
+#[test]
+fn parity_ancilla_rewrite_matches_the_unrewritten_walk_three_sources() {
+    for (label, circuit, shots) in [
         (
             "three sources",
             three_source_rounds(1, pick_up_all, reset_after),
@@ -173,46 +207,21 @@ fn rewritten_cases() -> Vec<(&'static str, Circuit, usize)> {
             three_source_rounds(2, flip_then_pick_up, reset_after),
             20_000,
         ),
-        (
-            "four rounds",
-            three_source_rounds(4, pick_up_all, reset_after),
-            20_000,
-        ),
-        (
-            "active reset",
-            three_source_rounds(3, pick_up_all, active_reset_after),
-            20_000,
-        ),
-    ]
+    ] {
+        assert_parity_ancilla_rewrite_matches_walk(label, &circuit, shots);
+    }
 }
 
-// The rewrite reaches only `Auto`, so explicit `Statevector` walks the circuit as
-// written: the same outcome law on a register wider by the ancillas. The three-source
-// cases end on a span with no reset.
 #[test]
-fn parity_ancilla_rewrite_matches_the_unrewritten_walk() {
-    for (label, circuit, shots) in rewritten_cases() {
-        let rewritten = rewrite_parity_ancillas(&circuit)
-            .unwrap_or_else(|| panic!("{label}: the pass declined"));
-        assert!(rewritten.num_qubits < circuit.num_qubits, "{label}: width");
-        let new = simulate(&circuit).seed(SEED).shots(shots).unwrap();
-        let old = simulate(&circuit)
-            .backend(BackendKind::Statevector)
-            .seed(SEED)
-            .shots(shots)
-            .unwrap();
-        assert_same_frequencies(label, &new, &old);
-        for bit in 0..circuit.num_classical_bits {
-            let ones = |r: &ShotsResult| r.shots.iter().filter(|s| s[bit]).count() as f64;
-            let (a, b) = (ones(&new) / shots as f64, ones(&old) / shots as f64);
-            let p = (a + b) / 2.0;
-            let bound = 5.0 * (p * (1.0 - p) * 2.0 / shots as f64).sqrt() + 1.0 / shots as f64;
-            assert!(
-                (a - b).abs() <= bound,
-                "{label}: bit {bit} at {a} against {b}"
-            );
-        }
-    }
+fn parity_ancilla_rewrite_matches_the_unrewritten_walk_four_rounds() {
+    let circuit = three_source_rounds(4, pick_up_all, reset_after);
+    assert_parity_ancilla_rewrite_matches_walk("four rounds", &circuit, 20_000);
+}
+
+#[test]
+fn parity_ancilla_rewrite_matches_the_unrewritten_walk_active_reset() {
+    let circuit = three_source_rounds(3, pick_up_all, active_reset_after);
+    assert_parity_ancilla_rewrite_matches_walk("active reset", &circuit, 20_000);
 }
 
 #[test]

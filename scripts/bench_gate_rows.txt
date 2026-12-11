@@ -3,7 +3,7 @@
 #
 #   wall         a regression in both runs blocks.
 #   corroborate  a regression in both runs blocks only when the callgrind twin in
-#                benches/iai_twins.rs also executes more instructions; with the twin flat
+#                benches/iai.rs (`twins` group) also executes more instructions; with the twin flat
 #                it is a warning, since code layout and host noise move time alone.
 #   report       measured and reported, never blocks; the same-code control spread
 #                exceeds the gate on most hosted runners.

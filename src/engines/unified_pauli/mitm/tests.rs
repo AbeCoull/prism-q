@@ -146,16 +146,7 @@ fn exact_sv_observable(circuit: &Circuit, observable: &PauliObservable) -> f64 {
         .sum()
 }
 
-#[test]
-fn mitm_exact_matches_statevector_across_kernels_axes_and_schedules() {
-    let n = 10;
-    let circuits = [
-        ("kicked_ising", build_1d_kicked_ising(n, 4, 0.7, 0.5)),
-        ("qaoa", build_1d_qaoa(n, 3, 42)),
-        ("brickwork_hea", build_1d_brickwork_hea(n, 4, 0.45, 42)),
-        ("staircase_hea", build_staircase_hea(n, 3, 0.35, 42)),
-        ("grid_2x5", build_2d_kicked_ising(2, 5, 2, 0.6, 0.4)),
-    ];
+fn assert_mitm_exact_matches_statevector(name: &str, circuit: &Circuit, n: usize) {
     let observables = [
         vec![PauliTerm::z(n / 2)],
         vec![PauliTerm::x(n / 2)],
@@ -164,54 +155,90 @@ fn mitm_exact_matches_statevector_across_kernels_axes_and_schedules() {
         vec![PauliTerm::x(1), PauliTerm::y(4), PauliTerm::z(8)],
     ];
 
-    for (name, circuit) in &circuits {
-        for obs in &observables {
-            let exact = exact_sv_expectation(circuit, obs);
-            for kernel in [
-                MitmContractKernel::K0Windowed,
-                MitmContractKernel::K1LeftTrie,
-                MitmContractKernel::K2SplitMidpointTrie,
+    for obs in &observables {
+        let exact = exact_sv_expectation(circuit, obs);
+        for kernel in [
+            MitmContractKernel::K0Windowed,
+            MitmContractKernel::K1LeftTrie,
+            MitmContractKernel::K2SplitMidpointTrie,
+        ] {
+            for sched in [
+                MitmScheduleMode::FixedFraction(0.0),
+                MitmScheduleMode::FixedFraction(0.5),
+                MitmScheduleMode::FixedFraction(1.0),
+                MitmScheduleMode::FixedLayer(2),
+                MitmScheduleMode::OnlinePingPong,
             ] {
-                for sched in [
-                    MitmScheduleMode::FixedFraction(0.0),
-                    MitmScheduleMode::FixedFraction(0.5),
-                    MitmScheduleMode::FixedFraction(1.0),
-                    MitmScheduleMode::FixedLayer(2),
-                    MitmScheduleMode::OnlinePingPong,
-                ] {
-                    let (res, _, _, _) = run_mitm_observable_profiled(
-                        circuit,
-                        obs,
-                        MitmOptions {
-                            mps_max_bond_dim: 128,
-                            mps_svd_epsilon: 1e-13,
-                            spd_truncation: SpdTruncation::Threshold {
-                                epsilon: 0.0,
-                                max_terms: 0,
-                            },
-                            schedule: sched,
-                            ..Default::default()
+                let (res, _, _, _) = run_mitm_observable_profiled(
+                    circuit,
+                    obs,
+                    MitmOptions {
+                        mps_max_bond_dim: 128,
+                        mps_svd_epsilon: 1e-13,
+                        spd_truncation: SpdTruncation::Threshold {
+                            epsilon: 0.0,
+                            max_terms: 0,
                         },
-                        kernel,
-                    )
-                    .unwrap();
-                    let err = (res.value - exact).abs();
-                    assert!(
-                        err < 1e-10,
-                        "mismatch on {name} obs={obs:?} kernel={kernel:?} sched={sched:?}: \
-                         got={} exact={} err={err:.3e}",
-                        res.value,
-                        exact
-                    );
-                    assert!(
-                        res.certified_error_bound < 1e-9,
-                        "expected near-zero cert on exact run, got {:.3e}",
-                        res.certified_error_bound
-                    );
-                }
+                        schedule: sched,
+                        ..Default::default()
+                    },
+                    kernel,
+                )
+                .unwrap();
+                let err = (res.value - exact).abs();
+                assert!(
+                    err < 1e-10,
+                    "mismatch on {name} obs={obs:?} kernel={kernel:?} sched={sched:?}: \
+                     got={} exact={} err={err:.3e}",
+                    res.value,
+                    exact
+                );
+                assert!(
+                    res.certified_error_bound < 1e-9,
+                    "expected near-zero cert on exact run, got {:.3e}",
+                    res.certified_error_bound
+                );
             }
         }
     }
+}
+
+#[test]
+fn mitm_exact_matches_statevector_kicked_ising() {
+    let n = 10;
+    assert_mitm_exact_matches_statevector(
+        "kicked_ising",
+        &build_1d_kicked_ising(n, 4, 0.7, 0.5),
+        n,
+    );
+}
+
+#[test]
+fn mitm_exact_matches_statevector_qaoa() {
+    let n = 10;
+    assert_mitm_exact_matches_statevector("qaoa", &build_1d_qaoa(n, 3, 42), n);
+}
+
+#[test]
+fn mitm_exact_matches_statevector_brickwork_hea() {
+    let n = 10;
+    assert_mitm_exact_matches_statevector(
+        "brickwork_hea",
+        &build_1d_brickwork_hea(n, 4, 0.45, 42),
+        n,
+    );
+}
+
+#[test]
+fn mitm_exact_matches_statevector_staircase_hea() {
+    let n = 10;
+    assert_mitm_exact_matches_statevector("staircase_hea", &build_staircase_hea(n, 3, 0.35, 42), n);
+}
+
+#[test]
+fn mitm_exact_matches_statevector_grid_2x5() {
+    let n = 10;
+    assert_mitm_exact_matches_statevector("grid_2x5", &build_2d_kicked_ising(2, 5, 2, 0.6, 0.4), n);
 }
 
 #[test]

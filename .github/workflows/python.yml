@@ -265,7 +265,9 @@ jobs:
           python -m pip install --require-hashes \
             -r "$GITHUB_WORKSPACE/.github/requirements/maturin.txt" \
             -r "$GITHUB_WORKSPACE/.github/requirements/test.txt"
-          python -m pip install --no-build-isolation --no-deps "$RUNNER_TEMP"/sdist/*.tar.gz
+          python -m pip install --no-build-isolation --no-deps \
+            --config-settings="build-args=--profile ci-release" \
+            "$RUNNER_TEMP"/sdist/*.tar.gz
           python - <<'PY'
           import numpy as np
           import prism_q

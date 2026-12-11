@@ -121,6 +121,7 @@ use rayon::prelude::*;
 use crate::backend::MIN_PAR_ELEMS;
 
 mod expectation;
+mod hypercut;
 mod plan;
 mod slice;
 mod tensor;
@@ -1274,5 +1275,7 @@ impl Backend for TensorNetworkBackend {
     }
 }
 
+#[cfg(test)]
+mod hypercut_tests;
 #[cfg(test)]
 mod tests;

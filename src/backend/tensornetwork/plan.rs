@@ -65,6 +65,13 @@ const PLAN_RESTARTS_PER_TEMPERATURE: u64 = 32;
 /// of magnitude under this and stay on the single greedy pass.
 pub(super) const RESTART_PEAK_THRESHOLD: usize = 1 << 22;
 
+/// Peak intermediate element count at which HyperCut and subtree
+/// reconfiguration run.
+///
+/// Below `1 << 20` (16 MiB) contractions finish in a few milliseconds where
+/// partitioning and reconfiguration overhead would rival execution time.
+pub(super) const HYPERCUT_PEAK_THRESHOLD: usize = 1 << 20;
+
 /// Noise scales for the restart sweep, in doublings of the size key.
 ///
 /// Measured on `hardware_efficient_ansatz(n, 7)` scalar networks under the
@@ -364,57 +371,77 @@ pub(super) fn plan_pairs(
 #[cfg(test)]
 thread_local! {
     pub(super) static PLANNER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static HYPERCUT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Plan greedily, then rerun with noise when the greedy peak intermediate
-/// reaches [`RESTART_PEAK_THRESHOLD`], keeping the best plan by peak then
-/// total.
+/// Plan greedily, then refine with HyperCut and subtree reconfiguration once
+/// the greedy peak reaches [`HYPERCUT_PEAK_THRESHOLD`], and with noisy restarts
+/// once it reaches [`RESTART_PEAK_THRESHOLD`], keeping the best plan by peak
+/// then total.
 ///
-/// The greedy plan competes, so the peak never rises. The restart arm walks
-/// `tensors` a second time; below the threshold the single pass pays one
-/// metadata copy and no more.
+/// The greedy plan competes, so the peak never rises. Below both thresholds
+/// the single pass pays one metadata copy and no more.
 pub(super) fn plan_with_restarts(tensors: &[Tensor]) -> ContractionPlan {
     #[cfg(test)]
     PLANNER_CALLS.with(|calls| calls.set(calls.get() + 1));
     let slots: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
     let greedy = plan_pairs(slots, None, usize::MAX, usize::MAX).expect("unbounded pass completes");
-    if greedy.peak < RESTART_PEAK_THRESHOLD {
+    let run_hypercut = greedy.peak >= HYPERCUT_PEAK_THRESHOLD;
+    let run_restarts = greedy.peak >= RESTART_PEAK_THRESHOLD;
+    if !run_hypercut && !run_restarts {
         return greedy;
     }
+
     let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
-    let bound = greedy.peak;
-    let restart = |index: u64| {
-        let temp_index = index / PLAN_RESTARTS_PER_TEMPERATURE;
-        let pass = index % PLAN_RESTARTS_PER_TEMPERATURE;
-        let temperature = PLAN_NOISE_TEMPERATURES[temp_index as usize];
-        let pass_seed = PLAN_NOISE_SEED ^ ((temp_index << 32) | pass);
-        let mut rng = ChaCha8Rng::seed_from_u64(pass_seed);
-        plan_pairs(
-            metas.clone(),
-            Some((&mut rng, temperature)),
-            bound,
-            usize::MAX,
-        )
-    };
-    let passes = PLAN_NOISE_TEMPERATURES.len() as u64 * PLAN_RESTARTS_PER_TEMPERATURE;
-    #[cfg(feature = "parallel")]
-    let candidates: Vec<Option<ContractionPlan>> = if crate::backend::serial_kernels() {
-        (0..passes).map(restart).collect()
-    } else {
-        (0..passes).into_par_iter().map(restart).collect()
-    };
-    #[cfg(not(feature = "parallel"))]
-    let candidates: Vec<Option<ContractionPlan>> = (0..passes).map(restart).collect();
-    candidates
-        .into_iter()
-        .flatten()
-        .fold(greedy, |best, candidate| {
-            if (candidate.peak, candidate.total) < (best.peak, best.total) {
-                candidate
-            } else {
-                best
-            }
-        })
+    let mut best = greedy;
+
+    if run_hypercut {
+        #[cfg(test)]
+        HYPERCUT_CALLS.with(|calls| calls.set(calls.get() + 1));
+        if let Some(candidate) = super::hypercut::plan_hypercut_reconf(&metas, &best)
+            && (candidate.peak, candidate.total) < (best.peak, best.total)
+        {
+            best = candidate;
+        }
+    }
+
+    if run_restarts && best.peak >= RESTART_PEAK_THRESHOLD {
+        let bound = best.peak;
+        let restart = |index: u64| {
+            let temp_index = index / PLAN_RESTARTS_PER_TEMPERATURE;
+            let pass = index % PLAN_RESTARTS_PER_TEMPERATURE;
+            let temperature = PLAN_NOISE_TEMPERATURES[temp_index as usize];
+            let pass_seed = PLAN_NOISE_SEED ^ ((temp_index << 32) | pass);
+            let mut rng = ChaCha8Rng::seed_from_u64(pass_seed);
+            plan_pairs(
+                metas.clone(),
+                Some((&mut rng, temperature)),
+                bound,
+                usize::MAX,
+            )
+        };
+        let passes = PLAN_NOISE_TEMPERATURES.len() as u64 * PLAN_RESTARTS_PER_TEMPERATURE;
+        #[cfg(feature = "parallel")]
+        let candidates: Vec<Option<ContractionPlan>> = if crate::backend::serial_kernels() {
+            (0..passes).map(restart).collect()
+        } else {
+            (0..passes).into_par_iter().map(restart).collect()
+        };
+        #[cfg(not(feature = "parallel"))]
+        let candidates: Vec<Option<ContractionPlan>> = (0..passes).map(restart).collect();
+        best = candidates
+            .into_iter()
+            .flatten()
+            .fold(best, |best, candidate| {
+                if (candidate.peak, candidate.total) < (best.peak, best.total) {
+                    candidate
+                } else {
+                    best
+                }
+            });
+    }
+
+    best
 }
 
 /// Multiply out the tensors left once no pair shares a leg, smallest first.

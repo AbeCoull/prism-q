@@ -8,10 +8,13 @@ use super::common::{
 };
 use super::{SAMPLING_QUBITS, SAMPLING_SHOTS};
 use criterion::{BenchmarkId, Criterion, SamplingMode};
+use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::{BackendKind, MpsBackend, PauliTerm, TrotterOrder, circuits, sim};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 use std::hint::black_box;
 
 fn mps_adjacent_phase_circuit(n_qubits: usize, rounds: usize) -> Circuit {
@@ -539,6 +542,141 @@ fn bench_mps_u1_xxz(c: &mut Criterion) {
     group.finish();
 }
 
+fn multisym_fermi_hubbard_circuit(n_qubits: usize, steps: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    let sites = n_qubits / 2;
+    for s in 0..sites {
+        let q = if s.is_multiple_of(2) {
+            2 * s
+        } else {
+            2 * s + 1
+        };
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    let dt = 0.25;
+    let zero = Complex64::new(0.0, 0.0);
+    let one = Complex64::new(1.0, 0.0);
+    let fswap = [
+        [one, zero, zero, zero],
+        [zero, zero, one, zero],
+        [zero, one, zero, zero],
+        [zero, zero, zero, Complex64::new(-1.0, 0.0)],
+    ];
+    let hop = |t: f64| {
+        let diag = Complex64::new((dt * t).cos(), 0.0);
+        let off = Complex64::new(0.0, -(dt * t).sin());
+        [
+            [one, zero, zero, zero],
+            [zero, diag, off, zero],
+            [zero, off, diag, zero],
+            [zero, zero, zero, one],
+        ]
+    };
+    for _ in 0..steps {
+        for s in 0..sites {
+            let u = 0.6 + 0.5 * rng.random::<f64>();
+            circuit.add_gate(Gate::Rzz(dt * u), &[2 * s, 2 * s + 1]);
+        }
+        for parity in 0..2 {
+            for s in (parity..sites - 1).step_by(2) {
+                let q0 = 2 * s;
+                let t_up = 0.7 + 0.4 * rng.random::<f64>();
+                let t_dn = 0.7 + 0.4 * rng.random::<f64>();
+                circuit.add_gate(Gate::Fused2q(Box::new(fswap)), &[q0 + 1, q0 + 2]);
+                circuit.add_gate(Gate::Fused2q(Box::new(hop(t_up))), &[q0, q0 + 1]);
+                circuit.add_gate(Gate::Fused2q(Box::new(hop(t_dn))), &[q0 + 2, q0 + 3]);
+                circuit.add_gate(Gate::Fused2q(Box::new(fswap)), &[q0 + 1, q0 + 2]);
+            }
+        }
+        for q in 0..n_qubits {
+            let mu = (rng.random::<f64>() - 0.5) * dt;
+            circuit.add_gate(Gate::Rz(mu), &[q]);
+        }
+    }
+    circuit
+}
+
+fn multisym_tfim_plus_circuit(n_qubits: usize, layers: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    for q in 0..n_qubits {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    let dt = 0.25;
+    for layer in 0..layers {
+        let start = layer % 2;
+        for q in (start..n_qubits.saturating_sub(1)).step_by(2) {
+            let j = 0.8 + 0.4 * rng.random::<f64>();
+            circuit.add_gate(Gate::Rzz(2.0 * dt * j), &[q, q + 1]);
+        }
+        for q in 0..n_qubits {
+            let h = 0.6 + 0.4 * rng.random::<f64>();
+            circuit.add_gate(Gate::Rx(2.0 * dt * h), &[q]);
+        }
+    }
+    circuit
+}
+
+fn multisym_kitaev_circuit(n_qubits: usize, layers: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n_qubits, 0);
+    for q in (1..n_qubits).step_by(2) {
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    let dt = 0.35;
+    let zero = Complex64::new(0.0, 0.0);
+    for layer in 0..layers {
+        let start = layer % 2;
+        for q in (start..n_qubits.saturating_sub(1)).step_by(2) {
+            let jx = 0.8 + 0.4 * rng.random::<f64>();
+            let jy = -0.5 - 0.3 * rng.random::<f64>();
+            let jz = 0.3 + 0.4 * rng.random::<f64>();
+            let e_zz = Complex64::from_polar(1.0, -dt * jz);
+            let e_opp = Complex64::from_polar(1.0, dt * jz);
+            let a = e_zz * Complex64::new((dt * (jx - jy)).cos(), 0.0);
+            let b = e_zz * Complex64::new(0.0, -(dt * (jx - jy)).sin());
+            let c = e_opp * Complex64::new((dt * (jx + jy)).cos(), 0.0);
+            let d = e_opp * Complex64::new(0.0, -(dt * (jx + jy)).sin());
+            let mat = [
+                [a, zero, zero, b],
+                [zero, c, d, zero],
+                [zero, d, c, zero],
+                [b, zero, zero, a],
+            ];
+            circuit.add_gate(Gate::Fused2q(Box::new(mat)), &[q, q + 1]);
+        }
+        for q in 0..n_qubits {
+            let hz = (rng.random::<f64>() - 0.5) * dt;
+            circuit.add_gate(Gate::Rz(hz), &[q]);
+        }
+    }
+    circuit
+}
+
+fn bench_mps_multisym(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/multisym");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    let fh = multisym_fermi_hubbard_circuit(32, 8, SEED);
+    group.bench_function("fermi_hubbard_32q_chi256", |b| {
+        b.iter(|| run_mps_apply_only(&fh, 256));
+    });
+
+    let tfim = multisym_tfim_plus_circuit(64, 12, SEED);
+    group.bench_function("tfim_64q_chi128", |b| {
+        b.iter(|| run_mps_apply_only(&tfim, 128));
+    });
+
+    let kitaev = multisym_kitaev_circuit(32, 12, SEED);
+    group.bench_function("kitaev_32q_chi128", |b| {
+        b.iter(|| run_mps_apply_only(&kitaev, 128));
+    });
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_mps_scaling(c);
     bench_mps_noisy_trajectory(c);
@@ -546,6 +684,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mps_hotspots(c);
     bench_mps_brickwork(c);
     bench_mps_u1_xxz(c);
+    bench_mps_multisym(c);
     bench_mps_matched(c);
     bench_mps_sampling(c);
     bench_mps_entropy(c);

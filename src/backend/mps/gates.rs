@@ -632,6 +632,18 @@ impl MpsBackend {
                     self.apply_two_qubit_gate(mat, q0, q1)?;
                 }
             }
+            Gate::PauliRot(data) => {
+                self.apply_pauli_rot(data.theta(), targets, data.axes())?;
+            }
+            Gate::MultiPauliRot(data) => {
+                let mut err: Result<()> = Ok(());
+                data.for_each_rotation(|theta, rot_targets, axes| {
+                    if err.is_ok() {
+                        err = self.apply_pauli_rot(theta, rot_targets, axes);
+                    }
+                });
+                err?;
+            }
             single_qubit => {
                 let mat = single_qubit.matrix_2x2();
                 self.apply_single_qubit_gate(self.site_for_logical(targets[0]), &mat);
@@ -639,6 +651,63 @@ impl MpsBackend {
         }
         Ok(())
     }
+
+    fn apply_pauli_rot(
+        &mut self,
+        theta: f64,
+        targets: &[usize],
+        axes: &[crate::pauli::PauliAxis],
+    ) -> Result<()> {
+        match axes.len() {
+            1 => {
+                let gate = match axes[0] {
+                    crate::pauli::PauliAxis::X => Gate::Rx(theta),
+                    crate::pauli::PauliAxis::Y => Gate::Ry(theta),
+                    crate::pauli::PauliAxis::Z => Gate::Rz(theta),
+                };
+                let mat = gate.matrix_2x2();
+                self.apply_single_qubit_gate(self.site_for_logical(targets[0]), &mat);
+                Ok(())
+            }
+            2 => {
+                let mat = pauli_rot_2q_matrix(theta, axes[0], axes[1]);
+                self.apply_two_qubit_gate(&mat, targets[0], targets[1])
+            }
+            _ => {
+                let mut err: Result<()> = Ok(());
+                crate::circuit::pauli_rotation_lowering(theta, targets, axes, |gate, tgts| {
+                    if err.is_ok() {
+                        err = self.dispatch_gate(&gate, tgts);
+                    }
+                });
+                err
+            }
+        }
+    }
+}
+
+pub(super) fn pauli_rot_2q_matrix(
+    theta: f64,
+    a0: crate::pauli::PauliAxis,
+    a1: crate::pauli::PauliAxis,
+) -> [[Complex64; 4]; 4] {
+    let axis_mat = |a: crate::pauli::PauliAxis| match a {
+        crate::pauli::PauliAxis::X => Gate::X.matrix_2x2(),
+        crate::pauli::PauliAxis::Y => Gate::Y.matrix_2x2(),
+        crate::pauli::PauliAxis::Z => Gate::Z.matrix_2x2(),
+    };
+    let p = crate::gates::kron_2x2(&axis_mat(a0), &axis_mat(a1));
+    let half = 0.5 * theta;
+    let cos = Complex64::new(half.cos(), 0.0);
+    let minus_i_sin = Complex64::new(0.0, -half.sin());
+    let mut out = [[ZERO; 4]; 4];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, elem) in row.iter_mut().enumerate() {
+            *elem = minus_i_sin * p[r][c];
+        }
+        row[r] += cos;
+    }
+    out
 }
 
 /// Two-qubit gate entries `instruction` contributes to a run of
@@ -648,6 +717,7 @@ pub(super) fn pair_entries(instruction: &Instruction) -> usize {
     match instruction {
         Instruction::Gate { gate, .. } => match gate {
             Gate::Rzz(_) | Gate::Cx | Gate::Cz | Gate::Swap | Gate::Cu(_) | Gate::Fused2q(_) => 1,
+            Gate::PauliRot(data) if data.axes().len() == 2 => 1,
             Gate::Multi2q(data) => data.gates.len(),
             Gate::BatchRzz(data) => data.edges.len(),
             _ => 0,

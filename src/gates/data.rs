@@ -149,7 +149,6 @@ impl MultiPauliRotData {
     }
 
     /// Call `f` with each rotation as an angle, ascending targets, and their letters.
-    #[cfg(feature = "gpu")]
     pub(crate) fn for_each_rotation(&self, mut f: impl FnMut(f64, &[usize], &[PauliAxis])) {
         let mut targets: SmallVec<[usize; 8]> = SmallVec::new();
         let mut axes: SmallVec<[PauliAxis; 8]> = SmallVec::new();

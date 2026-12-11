@@ -179,16 +179,16 @@ fn expansion_borrows_without_native_gates() {
     ));
 }
 
-// Declining backends receive the ladder through the sim-layer expansion: a
-// raw PauliRot reaching MPS or sparse dispatch panics on arity, and the
-// density matrix would pay two extra conjugation passes per gate.
+// Declining backends receive the ladder through the sim-layer expansion: sparse
+// dispatch panics on raw PauliRot arity, and the density matrix would pay two
+// extra conjugation passes per gate. MPS accepts PauliRot natively so symmetry
+// analysis can inspect two-qubit rotations before lowering.
 #[test]
 fn declining_backends_match_statevector_through_expansion() {
     let circuit = trotter_like_circuit(6);
     let reference = common::sv_reference_probs(&circuit);
 
-    let cases: [(&str, Box<dyn Backend>, f64); 3] = [
-        ("mps", Box::new(MpsBackend::new(SEED, 64)), MPS_EPS),
+    let declining: [(&str, Box<dyn Backend>, f64); 2] = [
         ("sparse", Box::new(SparseBackend::new(SEED)), SV_EPS),
         (
             "density_matrix",
@@ -196,12 +196,18 @@ fn declining_backends_match_statevector_through_expansion() {
             SV_EPS,
         ),
     ];
-    for (label, mut backend, eps) in cases {
+    for (label, mut backend, eps) in declining {
         assert!(!backend.supports_pauli_rotation(), "{label}");
         sim::run_on(&mut *backend, &circuit).unwrap();
         let probs = backend.probabilities().unwrap();
         assert_probs_close(&probs, &reference, eps, label);
     }
+
+    let mut mps = MpsBackend::new(SEED, 64);
+    assert!(mps.supports_pauli_rotation(), "mps");
+    sim::run_on(&mut mps, &circuit).unwrap();
+    let mps_probs = mps.probabilities().unwrap();
+    assert_probs_close(&mps_probs, &reference, MPS_EPS, "mps");
 }
 
 // Mid-circuit measurement forces the per-shot route, which expands per block

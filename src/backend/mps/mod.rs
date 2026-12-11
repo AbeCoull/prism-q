@@ -776,6 +776,7 @@ impl crate::backend::sealed::Sealed for MpsBackend {
 
     fn capabilities(&self) -> crate::backend::BackendCapabilities {
         crate::backend::BackendCapabilities {
+            pauli_rotation: true,
             two_qubit_kraus: true,
             native_sampling: true,
             pauli_expectation: true,

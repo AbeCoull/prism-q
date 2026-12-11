@@ -873,6 +873,155 @@ fn bench_real_statevector(c: &mut Criterion) {
     }
 }
 
+fn build_hubbard_bench(
+    rows: usize,
+    cols: usize,
+    n_up: usize,
+    n_dn: usize,
+    depth: usize,
+    seed: u64,
+) -> (Circuit, prism_q::PauliObservable) {
+    use prism_q::{PauliObservable, PauliTerm};
+
+    let sites = rows * cols;
+    let n = 2 * sites;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n, 0);
+    for i in 0..n_up {
+        circuit.add_gate(Gate::X, &[i]);
+    }
+    for i in 0..n_dn {
+        circuit.add_gate(Gate::X, &[sites + i]);
+    }
+    let mut edges = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let s = r * cols + c;
+            if c + 1 < cols {
+                edges.push((s, s + 1));
+            }
+            if r + 1 < rows {
+                edges.push((s, s + cols));
+            }
+        }
+    }
+    for _ in 0..depth {
+        for &(a, b) in &edges {
+            let t_up = rng.random_range(-0.4..0.4);
+            circuit.add_pauli_rotation(t_up, &[PauliTerm::x(a), PauliTerm::x(b)]);
+            circuit.add_pauli_rotation(t_up, &[PauliTerm::y(a), PauliTerm::y(b)]);
+            let t_dn = rng.random_range(-0.4..0.4);
+            circuit.add_pauli_rotation(t_dn, &[PauliTerm::x(sites + a), PauliTerm::x(sites + b)]);
+            circuit.add_pauli_rotation(t_dn, &[PauliTerm::y(sites + a), PauliTerm::y(sites + b)]);
+        }
+        for s in 0..sites {
+            let u = rng.random_range(-0.5..0.5);
+            circuit.add_gate(Gate::Rzz(u), &[s, sites + s]);
+            let mu = rng.random_range(-0.3..0.3);
+            circuit.add_gate(Gate::Rz(mu), &[s]);
+        }
+    }
+    let mut ham = PauliObservable::new();
+    for &(a, b) in &edges {
+        ham.add_term(-0.5, vec![PauliTerm::x(a), PauliTerm::x(b)])
+            .unwrap();
+        ham.add_term(-0.5, vec![PauliTerm::y(a), PauliTerm::y(b)])
+            .unwrap();
+        ham.add_term(-0.5, vec![PauliTerm::x(sites + a), PauliTerm::x(sites + b)])
+            .unwrap();
+        ham.add_term(-0.5, vec![PauliTerm::y(sites + a), PauliTerm::y(sites + b)])
+            .unwrap();
+    }
+    for s in 0..sites {
+        ham.add_term(0.75, vec![PauliTerm::z(s), PauliTerm::z(sites + s)])
+            .unwrap();
+    }
+    (circuit, ham)
+}
+
+fn build_xy_qaoa_bench(
+    n: usize,
+    k: usize,
+    depth: usize,
+    seed: u64,
+) -> (Circuit, prism_q::PauliObservable) {
+    use prism_q::{PauliObservable, PauliTerm};
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut circuit = Circuit::new(n, 0);
+    for i in 0..k {
+        circuit.add_gate(Gate::X, &[(i * n) / k]);
+    }
+    let edges: Vec<(usize, usize)> = (0..n).map(|q| (q, (q + 1) % n)).collect();
+    for _ in 0..depth {
+        for &(a, b) in &edges {
+            let g = rng.random_range(-0.4..0.4);
+            circuit.add_gate(Gate::Rzz(g), &[a, b]);
+        }
+        for &(a, b) in &edges {
+            let beta = rng.random_range(-0.35..0.35);
+            circuit.add_pauli_rotation(beta, &[PauliTerm::x(a), PauliTerm::x(b)]);
+            circuit.add_pauli_rotation(beta, &[PauliTerm::y(a), PauliTerm::y(b)]);
+        }
+    }
+    let mut ham = PauliObservable::new();
+    for &(a, b) in &edges {
+        ham.add_term(0.5, vec![PauliTerm::z(a), PauliTerm::z(b)])
+            .unwrap();
+        ham.add_term(-0.25, vec![PauliTerm::x(a), PauliTerm::x(b)])
+            .unwrap();
+        ham.add_term(-0.25, vec![PauliTerm::y(a), PauliTerm::y(b)])
+            .unwrap();
+    }
+    (circuit, ham)
+}
+
+fn bench_subspace(c: &mut Criterion) {
+    use prism_q::Parameters;
+    use prism_q::sim::gradient::run_expectation_gradient;
+
+    let mut group = c.benchmark_group("subspace");
+    configure_group(&mut group);
+    group.sample_size(10);
+    group.sampling_mode(criterion::SamplingMode::Flat);
+
+    let (hub_exp_circ, hub_exp_ham) = build_hubbard_bench(3, 4, 4, 4, 6, SEED);
+    group.bench_function("hubbard_24q_4up4dn_exp", |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(&hub_exp_circ)
+                    .seed(SEED)
+                    .observable_expectation(&hub_exp_ham)
+                    .unwrap(),
+            )
+        });
+    });
+
+    let (hub_grad_circ, hub_grad_ham) = build_hubbard_bench(3, 4, 4, 4, 4, SEED);
+    let hub_params = Parameters::all_rotations(&hub_grad_circ);
+    group.bench_function("hubbard_24q_4up4dn_grad", |b| {
+        b.iter(|| {
+            black_box(
+                run_expectation_gradient(&hub_grad_circ, &hub_grad_ham, &hub_params, SEED).unwrap(),
+            )
+        });
+    });
+
+    let (xy_circ, xy_ham) = build_xy_qaoa_bench(30, 4, 6, SEED);
+    group.bench_function("xy_qaoa_30q_k4_exp", |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(&xy_circ)
+                    .seed(SEED)
+                    .observable_expectation(&xy_ham)
+                    .unwrap(),
+            )
+        });
+    });
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_statevector_random(c);
     bench_statevector_qft(c);
@@ -900,4 +1049,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_statevector_rdm(c);
     bench_real_statevector(c);
     bench_braket_state_vector(c);
+    bench_subspace(c);
 }

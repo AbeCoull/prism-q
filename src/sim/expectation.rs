@@ -439,6 +439,7 @@ pub(super) fn execute_marginals(
         }),
         MarginalRoute::HypergraphC3(hg) => specialized::execute_hypergraph_marginals(&hg),
         MarginalRoute::OrbitQuotient(probe) => specialized::execute_orbit_marginals(*probe),
+        MarginalRoute::Subspace(plan) => specialized::execute_subspace_marginals(&plan),
         MarginalRoute::SparseProbed(sparse) => {
             let rule = backend_rule(kind, circuit, &BackendPlan::Sparse);
             let mut result = marginals_from_pauli_expectations(&*sparse, circuit.num_qubits)?;
@@ -600,6 +601,9 @@ pub(super) fn execute_expectations(
         ExpectationRoute::OrbitQuotient(probe) => {
             specialized::execute_orbit_expectations(*probe, observables)
         }
+        ExpectationRoute::Subspace(plan) => {
+            specialized::execute_subspace_expectations(&plan, observables)
+        }
         ExpectationRoute::SparseProbed(sparse) => {
             let values = sparse.pauli_expectations(observables)?;
             Ok(analytic_expectations(
@@ -728,6 +732,9 @@ pub(super) fn execute_observable(
         )?;
         let metadata = spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport);
         return Ok(analytic_observable(result.mean, metadata));
+    }
+    if let ExpectationRoute::Subspace(plan) = route {
+        return specialized::execute_subspace_observable(&plan, observable);
     }
     let result = execute_expectations(route, kind, circuit, observables, seed, limits)?;
     Ok(weighted_observable_result(

@@ -9,14 +9,16 @@ use crate::engines::cubic_phase::HypergraphC3;
 use crate::engines::orbit::{
     OrbitOptions, OrbitProbe, OrbitState, OrbitSymmetryKind, probe_orbit_plan,
 };
+use crate::engines::subspace::{SubspaceEngine, SubspacePlan, detect_subspace_plan};
 use crate::error::Result;
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 use crate::metadata::{ResolvedBackend, RouteRule, RunMetadata};
+use crate::observable::PauliObservable;
 use crate::pauli::{PauliAxis, PauliTerm};
 
-use super::expectation::{analytic_expectations, expectations_to_marginals};
-use super::{ExpectationResult, MarginalsResult};
+use super::expectation::{analytic_expectations, analytic_observable, expectations_to_marginals};
+use super::{ExpectationResult, MarginalsResult, ObservableExpectation};
 
 /// Minimum width for `HypergraphC3` routing below the statevector cap; below this the
 /// dense statevector finishes in microseconds.
@@ -524,4 +526,44 @@ pub(super) fn try_auto_zx_teleport(circuit: &Circuit) -> Option<Circuit> {
     let (rewritten, report) =
         zx_phase_teleport_bounded(circuit, &opts, ZX_AUTO_MAX_EDGE_OPS, ZX_AUTO_MAX_VERTS).ok()?;
     (report.t_count_after < report.t_count_before).then_some(rewritten)
+}
+
+/// Probe whether `Auto` should evaluate `circuit` in a factorized `U(1)` subspace.
+pub(super) fn probe_auto_subspace(
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+) -> Option<SubspacePlan> {
+    detect_subspace_plan(circuit, limits, false)
+}
+
+pub(super) fn execute_subspace_expectations(
+    plan: &SubspacePlan,
+    observables: &[Vec<PauliTerm>],
+) -> Result<ExpectationResult> {
+    let state = SubspaceEngine::simulate(plan)?;
+    let values = state.expect_paulis(observables)?;
+    Ok(analytic_expectations(
+        values,
+        RunMetadata::exact(ResolvedBackend::Statevector).with_reason(RouteRule::Default),
+    ))
+}
+
+pub(super) fn execute_subspace_observable(
+    plan: &SubspacePlan,
+    observable: &PauliObservable,
+) -> Result<ObservableExpectation> {
+    let state = SubspaceEngine::simulate(plan)?;
+    let mean = state.expect_weighted_observable(observable)?;
+    Ok(analytic_observable(
+        mean,
+        RunMetadata::exact(ResolvedBackend::Statevector).with_reason(RouteRule::Default),
+    ))
+}
+
+pub(super) fn execute_subspace_marginals(plan: &SubspacePlan) -> Result<MarginalsResult> {
+    let state = SubspaceEngine::simulate(plan)?;
+    Ok(MarginalsResult {
+        marginals: state.marginals(),
+        metadata: RunMetadata::exact(ResolvedBackend::Statevector).with_reason(RouteRule::Default),
+    })
 }

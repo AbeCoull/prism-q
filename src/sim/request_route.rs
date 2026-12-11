@@ -248,6 +248,7 @@ fn expectation_route_exactness(
         ExpectationRoute::OrbitQuotient(_) => {
             (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
         }
+        ExpectationRoute::Subspace(_) => (ResolvedBackend::Statevector, PlannedExactness::Exact),
         ExpectationRoute::SparseProbed(_) => (ResolvedBackend::Sparse, PlannedExactness::Exact),
         ExpectationRoute::TeleportedClifford(_) => {
             (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
@@ -283,6 +284,7 @@ fn marginal_route_exactness(
         MarginalRoute::OrbitQuotient(_) => {
             (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
         }
+        MarginalRoute::Subspace(_) => (ResolvedBackend::Statevector, PlannedExactness::Exact),
         MarginalRoute::SparseProbed(_) => (ResolvedBackend::Sparse, PlannedExactness::Exact),
         MarginalRoute::TeleportedClifford(_) => {
             (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
@@ -421,6 +423,9 @@ impl ShotDecision {
                     }
                     ShotRoute::OrbitQuotient(_, _) => {
                         (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
+                    }
+                    ShotRoute::Subspace(_, _) => {
+                        (ResolvedBackend::Statevector, PlannedExactness::Exact)
                     }
                     ShotRoute::TeleportedRegister(rewritten) => {
                         stabilizer_rank_shot_exactness(rewritten, req.limits)

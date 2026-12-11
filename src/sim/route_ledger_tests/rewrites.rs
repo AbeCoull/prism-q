@@ -701,3 +701,56 @@ fn auto_zx_teleport_compiled_shots_follow_the_statevector() {
     let expected: Vec<f64> = obs.iter().map(|o| pauli_value(&state, o)).collect();
     assert_close("auto zx teleport expectations", &exp.values, &expected, EPS);
 }
+
+#[test]
+fn auto_subspace_shots_follow_the_statevector() {
+    // 8-qubit (1up, 1dn) bipartite U(1) circuit: dim_sub = C(4,1)*C(4,1) = 16 fits inside a
+    // 6-qubit statevector cap (64 >= 16) while exceeding dense cap (8 > 6).
+    let mut circuit = Circuit::new(8, 0);
+    circuit.add_gate(Gate::X, &[0]);
+    circuit.add_gate(Gate::X, &[4]);
+    for layer in 0..2 {
+        let t = 0.27 + 0.13 * layer as f64;
+        for &(a, b) in &[(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 7)] {
+            circuit.add_pauli_rotation(t, &[PauliTerm::x(a), PauliTerm::x(b)]);
+            circuit.add_pauli_rotation(t, &[PauliTerm::y(a), PauliTerm::y(b)]);
+        }
+        for site in 0..4 {
+            circuit.add_gate(Gate::Rzz(0.31 + 0.07 * site as f64), &[site, site + 4]);
+        }
+    }
+    let measured = measure_all(&circuit);
+    let limits = Limits::new().max_statevector_qubits(6);
+    let resolved = ResolvedLimits::resolve(Some(&limits));
+
+    let (route, _) =
+        decide_shots_with_probe(&BackendKind::Auto, &measured, 4_000, &resolved).unwrap();
+    let source =
+        prepare_shot_source_for_route(&BackendKind::Auto, &measured, route, None, SEED, &resolved)
+            .unwrap();
+    assert_eq!(shot_source_key(&source), "ShotSource::Subspace");
+
+    let plan = simulate(&measured)
+        .limits(limits)
+        .plan(Query::Shots(4_000))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(plan.rule, RouteRule::TerminalStatevector);
+    assert_eq!(plan.exactness, PlannedExactness::Exact);
+    assert!(plan.would_fail.is_none());
+
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(4_000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::Statevector);
+    assert_eq!(shots.metadata.reason, RouteRule::TerminalStatevector);
+    assert_counts_follow(
+        "auto subspace shots",
+        &shot_counts(&shots),
+        &unfused_probs(&circuit),
+        4_000,
+    );
+}

@@ -172,6 +172,15 @@ pub(crate) fn expectation_gradient_within(
 ) -> Result<ExpectationGradient> {
     validate_adjoint_circuit(circuit, params, limits)?;
 
+    if let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
+        circuit,
+        hamiltonian,
+        params,
+        limits,
+    )? {
+        return Ok(grad);
+    }
+
     let cap = limits.statevector_qubits;
     if circuit.num_qubits > cap.value {
         return Err(crate::limits::resource_limit_error(

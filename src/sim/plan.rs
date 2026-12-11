@@ -508,10 +508,20 @@ pub(super) fn inspect<S>(
                 req,
             )
         }
-        Query::Gradient { hamiltonian, .. } => {
+        Query::Gradient {
+            hamiltonian,
+            parameters,
+        } => {
             validate_adjoint_gradient_request(req)?;
             let n = req.circuit.num_qubits;
-            let real = gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
+            let subspace = crate::engines::subspace::can_run_subspace_adjoint(
+                req.circuit,
+                hamiltonian.terms(),
+                parameters,
+                limits,
+            );
+            let real =
+                !subspace && gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
             let rule = if req.kind.is_auto() {
                 RouteRule::Default
             } else {
@@ -529,23 +539,29 @@ pub(super) fn inspect<S>(
                 && n >= crate::gpu::min_qubits()
             {
                 let soft = matches!(req.kind, BackendKind::AutoGpu { .. });
-                let needed = gradient::adjoint_gpu_required_bytes(n, real);
+                let gpu_real = gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
+                let gpu_resolved = if gpu_real {
+                    ResolvedBackend::RealStatevector
+                } else {
+                    ResolvedBackend::Statevector
+                };
+                let needed = gradient::adjoint_gpu_required_bytes(n, gpu_real);
                 if soft {
                     let fits = match (needed, context.vram_available()) {
                         (Some(bytes), Ok(free)) => bytes <= free,
                         _ => false,
                     };
                     if fits {
-                        let mut p = Plan::new(resolved, rule);
+                        let mut p = Plan::new(gpu_resolved, rule);
                         p.placement = Placement::Device;
                         return Ok(p);
                     }
                 } else {
-                    let mut p = Plan::new(resolved, rule);
+                    let mut p = Plan::new(gpu_resolved, rule);
                     p.placement = Placement::Device;
                     p.would_fail = context
                         .require_device_bytes(
-                            if real {
+                            if gpu_real {
                                 "real-statevector-gpu"
                             } else {
                                 "statevector-gpu"
@@ -559,7 +575,7 @@ pub(super) fn inspect<S>(
             }
 
             let mut p = Plan::new(resolved, rule);
-            if n > limits.statevector_qubits.value {
+            if n > limits.statevector_qubits.value && !subspace {
                 p.would_fail = Some(crate::limits::resource_limit_error(
                     "Statevector",
                     "adjoint gradients, which hold two statevectors,",
@@ -755,6 +771,10 @@ fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>
                 ShotRoute::OrbitQuotient(_, _) => Ok(Plan::new(
                     ResolvedBackend::OrbitQuotient,
                     RouteRule::OrbitSymmetry,
+                )),
+                ShotRoute::Subspace(_, _) => Ok(Plan::new(
+                    ResolvedBackend::Statevector,
+                    RouteRule::TerminalStatevector,
                 )),
                 ShotRoute::StabilizerRank => Ok(stabilizer_rank_shot_plan(
                     circuit,
@@ -1450,6 +1470,7 @@ fn inspect_expectation(
         }
         ExpectationRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
         ExpectationRoute::OrbitQuotient(_) => Plan::new(ResolvedBackend::OrbitQuotient, rule),
+        ExpectationRoute::Subspace(_) => Plan::new(ResolvedBackend::Statevector, rule),
         ExpectationRoute::SparseProbed(_) => {
             backend_plan(&BackendPlan::Sparse, kind, circuit, limits, rule)
         }
@@ -1506,6 +1527,9 @@ fn inspect_marginal(
             ResolvedBackend::OrbitQuotient,
             RouteRule::OrbitSymmetry,
         )),
+        MarginalRoute::Subspace(_) => {
+            Ok(Plan::new(ResolvedBackend::Statevector, RouteRule::Default))
+        }
         MarginalRoute::SparseProbed(_) => Ok(backend_plan(
             &BackendPlan::Sparse,
             kind,

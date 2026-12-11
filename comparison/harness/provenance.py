@@ -161,7 +161,7 @@ def _packages() -> dict[str, str | None]:
 
 
 def contraction_optimizer() -> dict[str, Any] | None:
-    """The cotengra `auto-hq` settings quimb's tensor network runs with on this host, kahypar included."""
+    """The cotengra `auto` settings quimb's tensor network runs with on this host, kahypar included."""
     if importlib.util.find_spec("cotengra") is None:
         return None
     from cotengra.hyperoptimizers.hyper import get_default_hq_methods, get_default_optlib
@@ -170,7 +170,7 @@ def contraction_optimizer() -> dict[str, Any] | None:
         warnings.simplefilter("ignore")
         methods = list(get_default_hq_methods())
     return {
-        "preset": "auto-hq, a fresh optimizer per observable with cache=False",
+        "preset": "auto, a fresh optimizer per observable with cache=False",
         "hyper_methods": methods,
         "optlib": get_default_optlib(),
         "kahypar_available": importlib.util.find_spec("kahypar") is not None,

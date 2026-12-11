@@ -292,6 +292,10 @@ class Aer(_Adapter):
             for key in self.keys:
                 qc.save_probabilities(z_terms(key), label=key)
         self.num_bits = clbits
+        has_dynamic = any(inst[0] in ("reset", "if") for inst in instructions)
+        self.shot_branching = has_dynamic and self.method == "statevector"
+        if self.shot_branching:
+            self.backend.set_options(shot_branching_enable=True, shot_branching_sampling_enable=True)
         if parse_noise(text):
             from qiskit_aer.noise import NoiseModel, amplitude_damping_error, depolarizing_error
 
@@ -352,6 +356,8 @@ class Aer(_Adapter):
             "fusion_applied": (meta.get("fusion") or {}).get("applied"),
         }
         opts = self.backend.options
+        if getattr(self, "shot_branching", False):
+            out.setdefault("details", {})["shot_branching"] = True
         if self.method in ("matrix_product_state", "automatic"):
             out["details"] = {"mps_lapack": opts.mps_lapack, "mps_omp_threads": opts.mps_omp_threads}
         if self.method == "matrix_product_state":
@@ -622,7 +628,7 @@ class Quimb(_Adapter):
         return circuit
 
     def _optimizer(self):
-        return self.cotengra.AutoHQOptimizer(cache=False)
+        return self.cotengra.AutoOptimizer(cache=False)
 
     def execute(self, prepared, mode: str, shots: int):
         if not self.mps:
@@ -669,7 +675,7 @@ class Quimb(_Adapter):
 
 def optimizer_details(methods, optlib) -> dict:
     return {
-        "preset": "auto-hq",
+        "preset": "auto",
         "cache": False,
         "hyper_methods": list(methods),
         "optlib": optlib,

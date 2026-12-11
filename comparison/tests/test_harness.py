@@ -1180,7 +1180,7 @@ class PageTests(unittest.TestCase):
                     "statevector-against-fp32-peers",
                     "Statevector against fp32 peers",
                     "1.42x to 14.8x",
-                    "Aer fp32 and qsim fp32 over PRISM-Q · 12 rows · fp32 peers, PRISM-Q fp64",
+                    "qsim fp32 over PRISM-Q · 12 rows · fp32 peers, PRISM-Q fp64",
                 ),
                 ("stabilizer", "Stabilizer", "0.54x to 1.12x", "Stim over PRISM-Q · 3 rows · 1 thread"),
                 (
@@ -1206,7 +1206,7 @@ class PageTests(unittest.TestCase):
                     "shot-sampling",
                     "Shot sampling",
                     "1.57x to 69.7x",
-                    "Aer, Aer fp32 and qsim fp32 over PRISM-Q · 6 rows · PRISM-Q fp64",
+                    "Aer and qsim fp32 over PRISM-Q · 6 rows · PRISM-Q fp64",
                 ),
                 ("disjoint-components", "Disjoint components", "2.83x to 142x", "Aer MPS over PRISM-Q · 4 rows"),
             ],

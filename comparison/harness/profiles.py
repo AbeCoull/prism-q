@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from . import runners
 from . import workloads as w
 
-FP32_DENSE = ["aer-statevector-f32", "qsim"]
+FP32_DENSE = ["qsim"]
 SEED_VARIANTS = (w.CIRCUIT_SEED, w.CIRCUIT_SEED + 1, w.CIRCUIT_SEED + 2)
 PRISMQ_ALTERNATIVES = [
     "prismq:statevector",
@@ -288,7 +288,7 @@ def _gpu_cells(runner: str, threads: int, sizes: tuple[int, ...], qv_sizes: tupl
 def _midcircuit_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
     """Dynamic circuits with mid-circuit measurement, classical feed-forward and reset."""
     t = [threads]
-    mid = ["prismq", "aer-statevector", "aer-automatic"]
+    mid = ["prismq", "aer-statevector"]
     if smoke_mode:
         non_cliff = [w.midcircuit(12, 500)]
         cliff = [w.midcircuit_clifford(18, 500)]
@@ -482,7 +482,7 @@ def _sparse_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
     if smoke_mode:
         wls = [w.sparse_ghz_t(20, branches=4, shots=500), w.sparse_walk(20, k=8, shots=500)]
         return _cells("sparse", wls, ["prismq", "prismq:sparse", "aer-statevector", "aer-mps"], t)
-    dense_sims = ["prismq", "prismq:sparse", "aer-statevector", "aer-mps", "aer-automatic"]
+    dense_sims = ["prismq", "prismq:sparse", "aer-statevector", "aer-mps"]
     wide_sims = ["prismq", "prismq:sparse", "aer-mps", "aer-automatic"]
     ghz_t = [
         Cell("sparse", w.sparse_ghz_t(20, branches=4, shots=SAMPLED_SHOTS), dense_sims, t, timeout_s=300.0)
@@ -617,7 +617,7 @@ def reference(runner: str, threads: int) -> Profile:
     )
     cells += _cells("headline", mps_wls, MPS_AUTO, t, timeout_s=300.0)
 
-    shot_sims = ["prismq", "aer-statevector", "aer-statevector-f32", "qsim"]
+    shot_sims = ["prismq", "aer-statevector", "qsim"]
     shot_wls = (
         [w.sampling(20, s) for s in (1, 1000, 100_000, 1_000_000)]
         + [w.sampling(n, s) for n in (16, 24) for s in (1, 1_000_000)]

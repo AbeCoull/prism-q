@@ -37,7 +37,7 @@ MARK_WORDS = {
 WARM_OVER_COLD = 1.2
 QFT_CONTROL = profiles.QFT_CONTROL
 SCALING = ["prismq", "aer-statevector", "qsim", "quest"]
-MEMORY = ["prismq", "aer-statevector", "quest", "aer-statevector-f32", "qsim"]
+MEMORY = ["prismq", "aer-statevector", "quest", "qsim"]
 COLUMN = {
     "aer-statevector": "Aer",
     "aer-statevector-f32": "Aer fp32",
@@ -166,13 +166,13 @@ SECTIONS: list[Section] = [
     Section(
         "sv32",
         "Statevector against fp32 peers",
-        "Statevector · PRISM-Q fp64, peers fp32",
+        "Statevector · PRISM-Q fp64, peer fp32",
         "headline",
         DENSE,
-        ["prismq", "aer-statevector-f32", "qsim"],
+        ["prismq", "qsim"],
         "qsim",
         [
-            "qsim and Aer fp32 store single-precision amplitudes, half the bytes PRISM-Q moves per amplitude.",
+            "qsim stores single-precision amplitudes, half the bytes PRISM-Q moves per amplitude.",
             "fp32 outputs are checked at a tolerance of 1e-5 instead of 1e-8.",
         ],
         chip="fp32 peers",
@@ -255,7 +255,7 @@ SECTIONS: list[Section] = [
         "Statevector sampling · rcs depth 10",
         "sampling",
         ("sampling",),
-        ["prismq", "aer-statevector", "aer-statevector-f32", "qsim"],
+        ["prismq", "aer-statevector", "qsim"],
         "aer-statevector",
         ["Time covers building the state and drawing every shot."],
         chip="Sampling",
@@ -278,16 +278,14 @@ SECTIONS: list[Section] = [
         "Statevector · full probability vector",
         "zoo",
         ("hea", "qaoa", "tfim", "adder"),
-        ["prismq", "aer-statevector", "quest", "spinoza", "qip", "aer-statevector-f32", "qsim"],
+        ["prismq", "aer-statevector", "quest", "spinoza", "qip", "qsim"],
         "aer-statevector",
         [
             "Hardware-efficient ansatz, QAOA on a random 3-regular graph, a 10-step Trotterized Ising chain, "
             "and a ripple-carry adder over a superposed register.",
             "QAOA and Ising rows use RX and RZZ. QuEST applies them natively and qip as one matrix each; "
             "Spinoza decomposes RZZ into two phase gates and a controlled phase.",
-            "Aer fp32 exits with an access violation on CP when fusion is on and on RZZ, so it has no QFT, "
-            "QAOA or Ising timings.",
-            "qsim and Aer fp32 store single-precision amplitudes and are checked at 1e-5.",
+            "qsim stores single-precision amplitudes and is checked at 1e-5.",
         ],
         chip="Zoo dense",
         split="family",
@@ -340,13 +338,13 @@ SECTIONS: list[Section] = [
         "Mid-circuit measure, feed-forward and reset · {shots}",
         "midcircuit",
         ("midcircuit", "midcircuit_clifford"),
-        ["prismq", "prismq@1", "aer-statevector", "aer-automatic", "stim", "aer-stabilizer"],
+        ["prismq", "prismq@1", "aer-statevector", "stim", "aer-stabilizer"],
         "aer-statevector",
         [
             "Three rounds of data evolution, ancilla parity measurement, conditional X feed-forward and "
             "ancilla reset, followed by final data readout.",
-            "Non-Clifford rows compare against Qiskit Aer; Clifford rows compare against Stim at 1 thread "
-            "and Aer stabilizer.",
+            "Non-Clifford rows compare against Qiskit Aer with shot branching enabled; Clifford rows compare "
+            "against Stim at 1 thread and Aer stabilizer.",
         ],
         chip="Mid-circuit",
         anchor="mid-circuit",

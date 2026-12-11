@@ -31,6 +31,11 @@ FetchContent_Declare(
 )
 if(MSVC)
   set(QUEST_RUNNER_FLAGS /arch:AVX2)
+  if(NOT QUEST_RUNNER_CUDA)
+    # Use MSVC's LLVM OpenMP runtime instead of legacy OpenMP 2.0 (vcomp140).
+    set(OpenMP_C_FLAGS "/openmp:llvm" CACHE STRING "" FORCE)
+    set(OpenMP_CXX_FLAGS "/openmp:llvm" CACHE STRING "" FORCE)
+  endif()
 else()
   set(QUEST_RUNNER_FLAGS -mavx2 -mfma -mbmi2)
 endif()

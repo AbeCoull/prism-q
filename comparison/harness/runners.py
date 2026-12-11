@@ -74,6 +74,13 @@ MEMORY_REFUSAL = "dense state of"
 # Warm calls of these OpenMP peers ran faster with idle worker threads sleeping than spinning
 # between calls, on both a 20- and a 24-qubit row; PRISM-Q's environment is left unchanged.
 OMP_PASSIVE = (("OMP_WAIT_POLICY", "PASSIVE"),)
+# OpenBLAS and MKL default to all logical cores, which oversubscribes OpenMP threads in
+# Aer MPS and slows down small SVD and tensor contraction calls in quimb.
+SINGLE_THREAD_BLAS = (
+    ("OPENBLAS_NUM_THREADS", "1"),
+    ("MKL_NUM_THREADS", "1"),
+    ("BLIS_NUM_THREADS", "1"),
+)
 SPINOZA_H_FAULT = (
     "Spinoza's multithreaded H (2 or more threads, 15 or more qubits) returns a state 0.05 to 0.3 "
     "from the reference in total variation distance at git f900971"
@@ -101,11 +108,25 @@ class Simulator:
     gpu: bool = False
 
 
-def _sim(name: str, label: str, modes: set[str], *, gates=None, omp: bool = False, **kw: Any) -> Simulator:
+def _sim(
+    name: str,
+    label: str,
+    modes: set[str],
+    *,
+    gates=None,
+    omp: bool = False,
+    blas_single: bool = False,
+    **kw: Any,
+) -> Simulator:
     if gates is not None:
         kw["gates"] = frozenset(gates)
+    env = list(kw.get("env", ()))
     if omp:
-        kw["env"] = OMP_PASSIVE
+        env.extend(OMP_PASSIVE)
+    if blas_single:
+        env.extend(SINGLE_THREAD_BLAS)
+    if env:
+        kw["env"] = tuple(env)
     return Simulator(name, label, modes=frozenset(modes), **kw)
 
 
@@ -155,6 +176,7 @@ def _registry() -> dict[str, Simulator]:
             {"probs", "counts"},
             representation="Aer picks the method per circuit",
             omp=True,
+            blas_single=True,
             noise=True,
         ),
         _sim(
@@ -180,6 +202,7 @@ def _registry() -> dict[str, Simulator]:
             dm,
             representation="matrix product state",
             omp=True,
+            blas_single=True,
             noise=True,
         ),
         _sim(
@@ -207,6 +230,7 @@ def _registry() -> dict[str, Simulator]:
             representation="tensor network contracted per observable over its reverse light cone",
             gates=NON_T_UNITARY,
             omp=True,
+            blas_single=True,
         ),
         _sim(
             "quimb-mps",
@@ -215,6 +239,7 @@ def _registry() -> dict[str, Simulator]:
             representation="matrix product state",
             gates=NON_T_UNITARY | {"measure"},
             omp=True,
+            blas_single=True,
         ),
         _sim(
             "qsim",

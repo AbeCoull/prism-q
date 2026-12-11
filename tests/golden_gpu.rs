@@ -5677,3 +5677,212 @@ fn ozaki_5q_qv_20q_and_wide_dynamic_range_match_cpu() {
         );
     }
 }
+
+fn cyclotomic_clifford_t_fixture(n: usize, depth: usize, seed: u64) -> prism_q::Circuit {
+    use rand::RngExt;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut b = prism_q::CircuitBuilder::new(n);
+    for q in 0..n {
+        b.h(q);
+    }
+    for layer in 0..depth {
+        for q in 0..n {
+            match rng.random_range(0..9u8) {
+                0 => {
+                    b.h(q);
+                }
+                1 => {
+                    b.t(q);
+                }
+                2 => {
+                    b.tdg(q);
+                }
+                3 => {
+                    b.s(q);
+                }
+                4 => {
+                    b.sdg(q);
+                }
+                5 => {
+                    b.x(q);
+                }
+                6 => {
+                    b.y(q);
+                }
+                7 => {
+                    b.z(q);
+                }
+                _ => {
+                    b.sx(q);
+                }
+            }
+        }
+        let mut q = layer % 2;
+        while q + 1 < n {
+            match rng.random_range(0..3u8) {
+                0 => {
+                    b.cx(q, q + 1);
+                }
+                1 => {
+                    b.cz(q, q + 1);
+                }
+                _ => {
+                    b.swap(q, q + 1);
+                }
+            }
+            q += 2;
+        }
+    }
+    b.build()
+}
+
+#[test]
+fn cyclotomic_gpu_matches_host_small_and_tiled_widths() {
+    use prism_q::{
+        CircuitBuilder, CyclotomicOptions, PauliTerm, check_clifford_t_equivalence,
+        check_clifford_t_equivalence_with_gpu, check_clifford_t_zero_support,
+        check_clifford_t_zero_support_with_gpu,
+    };
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    let Some(f) = Fixture::try_new() else { return };
+
+    // Small width (n = 5 < 10): exercises `cyclotomic_apply_small` across every supported gate.
+    let mut small_b = CircuitBuilder::new(5);
+    small_b
+        .h(0)
+        .t(0)
+        .s(1)
+        .x(2)
+        .y(3)
+        .z(4)
+        .sx(1)
+        .sxdg(2)
+        .cx(0, 1)
+        .cz(1, 2)
+        .swap(2, 3)
+        .rz(3.0 * FRAC_PI_4, 0)
+        .p(-FRAC_PI_4, 1)
+        .rx(FRAC_PI_2, 2)
+        .ry(-FRAC_PI_2, 3)
+        .rzz(FRAC_PI_4, 3, 4)
+        .ccx(0, 1, 4)
+        .tdg(4)
+        .sdg(3)
+        .h(2);
+    let mut small = small_b.build();
+    small.add_pauli_rotation(
+        FRAC_PI_4,
+        &[PauliTerm::x(0), PauliTerm::y(2), PauliTerm::z(4)],
+    );
+    let small_queries: Vec<u64> = (0..32).collect();
+    let opts2 = CyclotomicOptions::default().with_num_primes(2);
+    let host_sup =
+        check_clifford_t_zero_support(&small, &small_queries, Some((0b11000, 0)), opts2).unwrap();
+    let gpu_sup = check_clifford_t_zero_support_with_gpu(
+        &small,
+        &small_queries,
+        Some((0b11000, 0)),
+        opts2,
+        f.ctx.clone(),
+    )
+    .unwrap();
+    assert!(gpu_sup.used_gpu);
+    assert_eq!(host_sup.support_count, gpu_sup.support_count);
+    assert_eq!(host_sup.queried_nonzero, gpu_sup.queried_nonzero);
+    assert_eq!(host_sup.forbidden_leak_count, gpu_sup.forbidden_leak_count);
+    assert_eq!(
+        host_sup.first_forbidden_basis,
+        gpu_sup.first_forbidden_basis
+    );
+
+    let eq_opts = CyclotomicOptions::default()
+        .with_num_primes(2)
+        .with_ignore_global_phase(false)
+        .with_probe_inputs(4);
+    let host_eq = check_clifford_t_equivalence(&small, &small, eq_opts).unwrap();
+    let gpu_eq =
+        check_clifford_t_equivalence_with_gpu(&small, &small, eq_opts, f.ctx.clone()).unwrap();
+    assert!(gpu_eq.equivalent && gpu_eq.exact_phase && gpu_eq.used_gpu);
+    assert_eq!(host_eq.mismatch_count, gpu_eq.mismatch_count);
+    assert_eq!(host_eq.first_mismatch_basis, gpu_eq.first_mismatch_basis);
+
+    // Tiled widths (14q, 16q, 20q): exercises `cyclotomic_apply_tile_10q` (3lo + 7hi).
+    for &(n, depth) in &[(14usize, 8usize), (16, 8), (20, 6)] {
+        let circuit = cyclotomic_clifford_t_fixture(n, depth, 42);
+        let queries = [0u64, 1, 7, 42, (1u64 << (n - 1)) | 3, (1u64 << n) - 1];
+        let mask = Some((0b111u64, 0u64));
+        let opts = CyclotomicOptions::default();
+
+        let h_sup = check_clifford_t_zero_support(&circuit, &queries, mask, opts).unwrap();
+        let g_sup =
+            check_clifford_t_zero_support_with_gpu(&circuit, &queries, mask, opts, f.ctx.clone())
+                .unwrap();
+        assert!(g_sup.used_gpu);
+        assert!(g_sup.gpu_tiles > 0);
+        assert_eq!(h_sup.support_count, g_sup.support_count, "n={n} support");
+        assert_eq!(h_sup.queried_nonzero, g_sup.queried_nonzero, "n={n} query");
+        assert_eq!(
+            h_sup.forbidden_leak_count, g_sup.forbidden_leak_count,
+            "n={n} leak"
+        );
+        assert_eq!(
+            h_sup.first_forbidden_basis, g_sup.first_forbidden_basis,
+            "n={n} first_leak"
+        );
+
+        let g_eq =
+            check_clifford_t_equivalence_with_gpu(&circuit, &circuit, opts, f.ctx.clone()).unwrap();
+        assert!(
+            g_eq.equivalent && g_eq.exact_phase,
+            "n={n} equivalence failed"
+        );
+
+        let mut perturbed = circuit.clone();
+        perturbed.add_gate(Gate::X, &[n - 1]);
+        let h_neq = check_clifford_t_equivalence(&circuit, &perturbed, opts).unwrap();
+        let g_neq =
+            check_clifford_t_equivalence_with_gpu(&circuit, &perturbed, opts, f.ctx.clone())
+                .unwrap();
+        assert!(!h_neq.equivalent && !g_neq.equivalent, "n={n} mismatch");
+        assert_eq!(h_neq.mismatch_count, g_neq.mismatch_count, "n={n} count");
+        assert_eq!(
+            h_neq.first_mismatch_basis, g_neq.first_mismatch_basis,
+            "n={n} first witness"
+        );
+    }
+}
+
+#[test]
+fn cyclotomic_gpu_31q_vram_fit_and_equivalence() {
+    use prism_q::{CyclotomicOptions, check_clifford_t_equivalence_with_gpu};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let free = f.ctx.vram_available().unwrap_or(0);
+    // 2^31 * 4 B = 8.00 GiB plus driver headroom.
+    if free < 9 * (1usize << 30) {
+        return;
+    }
+
+    let n = 31;
+    let circuit = cyclotomic_clifford_t_fixture(n, 4, 0xDEAD_BEEF);
+    let opts = CyclotomicOptions::default().with_ignore_global_phase(false);
+
+    let eq =
+        check_clifford_t_equivalence_with_gpu(&circuit, &circuit, opts, f.ctx.clone()).unwrap();
+    assert!(eq.used_gpu);
+    assert!(eq.equivalent && eq.exact_phase);
+    assert_eq!(eq.mismatch_count, 0);
+    assert_eq!(eq.first_mismatch_basis, None);
+
+    let mut perturbed = circuit.clone();
+    perturbed.add_gate(Gate::X, &[30]);
+    let neq =
+        check_clifford_t_equivalence_with_gpu(&circuit, &perturbed, opts, f.ctx.clone()).unwrap();
+    assert!(!neq.equivalent);
+    assert!(neq.mismatch_count > 0);
+    assert!(neq.first_mismatch_basis.is_some());
+}

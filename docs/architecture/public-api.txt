@@ -2961,6 +2961,48 @@ pub fn prism_q::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> pris
 pub fn prism_q::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
 pub fn prism_q::HypergraphC3::new(usize) -> Self
 pub fn prism_q::HypergraphC3::num_qubits(&self) -> usize
+pub mod prism_q::sim::cyclotomic
+pub struct prism_q::sim::cyclotomic::CyclotomicEquivalenceReport
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::equivalent: bool
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::exact_phase: bool
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::first_mismatch_basis: core::option::Option<u64>
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::gpu_tiles: usize
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::mismatch_count: u64
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::num_primes: usize
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::num_qubits: usize
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::probes_run: usize
+pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::used_gpu: bool
+pub struct prism_q::sim::cyclotomic::CyclotomicGpuOracle
+impl prism_q::CyclotomicGpuOracle
+pub fn prism_q::CyclotomicGpuOracle::check_equivalence(&mut self, &prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::CyclotomicGpuOracle::check_zero_support(&mut self, &prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
+pub fn prism_q::CyclotomicGpuOracle::new(usize, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
+pub fn prism_q::CyclotomicGpuOracle::num_qubits(&self) -> usize
+pub struct prism_q::sim::cyclotomic::CyclotomicOptions
+pub prism_q::sim::cyclotomic::CyclotomicOptions::ignore_global_phase: bool
+pub prism_q::sim::cyclotomic::CyclotomicOptions::num_primes: usize
+pub prism_q::sim::cyclotomic::CyclotomicOptions::probe_inputs: usize
+pub prism_q::sim::cyclotomic::CyclotomicOptions::probe_seed: u64
+impl prism_q::CyclotomicOptions
+pub fn prism_q::CyclotomicOptions::with_ignore_global_phase(self, bool) -> Self
+pub fn prism_q::CyclotomicOptions::with_num_primes(self, usize) -> Self
+pub fn prism_q::CyclotomicOptions::with_probe_inputs(self, usize) -> Self
+pub fn prism_q::CyclotomicOptions::with_probe_seed(self, u64) -> Self
+impl core::default::Default for prism_q::CyclotomicOptions
+pub fn prism_q::CyclotomicOptions::default() -> Self
+pub struct prism_q::sim::cyclotomic::CyclotomicSupportReport
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::first_forbidden_basis: core::option::Option<u64>
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::forbidden_leak_count: u64
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::gpu_tiles: usize
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::num_primes: usize
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::num_qubits: usize
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::queried_nonzero: alloc::vec::Vec<bool>
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::support_count: u64
+pub prism_q::sim::cyclotomic::CyclotomicSupportReport::used_gpu: bool
+pub fn prism_q::sim::cyclotomic::check_clifford_t_equivalence(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::sim::cyclotomic::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::sim::cyclotomic::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
+pub fn prism_q::sim::cyclotomic::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
 pub mod prism_q::sim::gradient
 pub struct prism_q::sim::gradient::ExpectationGradient
 pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
@@ -4574,6 +4616,43 @@ pub fn prism_q::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::e
 pub fn prism_q::CubicPhaseState::rank(&self) -> usize
 pub fn prism_q::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::CubicPhaseState::zero_state(usize, prism_q::CubicPhaseOptions) -> Self
+pub struct prism_q::CyclotomicEquivalenceReport
+pub prism_q::CyclotomicEquivalenceReport::equivalent: bool
+pub prism_q::CyclotomicEquivalenceReport::exact_phase: bool
+pub prism_q::CyclotomicEquivalenceReport::first_mismatch_basis: core::option::Option<u64>
+pub prism_q::CyclotomicEquivalenceReport::gpu_tiles: usize
+pub prism_q::CyclotomicEquivalenceReport::mismatch_count: u64
+pub prism_q::CyclotomicEquivalenceReport::num_primes: usize
+pub prism_q::CyclotomicEquivalenceReport::num_qubits: usize
+pub prism_q::CyclotomicEquivalenceReport::probes_run: usize
+pub prism_q::CyclotomicEquivalenceReport::used_gpu: bool
+pub struct prism_q::CyclotomicGpuOracle
+impl prism_q::CyclotomicGpuOracle
+pub fn prism_q::CyclotomicGpuOracle::check_equivalence(&mut self, &prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::CyclotomicGpuOracle::check_zero_support(&mut self, &prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
+pub fn prism_q::CyclotomicGpuOracle::new(usize, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
+pub fn prism_q::CyclotomicGpuOracle::num_qubits(&self) -> usize
+pub struct prism_q::CyclotomicOptions
+pub prism_q::CyclotomicOptions::ignore_global_phase: bool
+pub prism_q::CyclotomicOptions::num_primes: usize
+pub prism_q::CyclotomicOptions::probe_inputs: usize
+pub prism_q::CyclotomicOptions::probe_seed: u64
+impl prism_q::CyclotomicOptions
+pub fn prism_q::CyclotomicOptions::with_ignore_global_phase(self, bool) -> Self
+pub fn prism_q::CyclotomicOptions::with_num_primes(self, usize) -> Self
+pub fn prism_q::CyclotomicOptions::with_probe_inputs(self, usize) -> Self
+pub fn prism_q::CyclotomicOptions::with_probe_seed(self, u64) -> Self
+impl core::default::Default for prism_q::CyclotomicOptions
+pub fn prism_q::CyclotomicOptions::default() -> Self
+pub struct prism_q::CyclotomicSupportReport
+pub prism_q::CyclotomicSupportReport::first_forbidden_basis: core::option::Option<u64>
+pub prism_q::CyclotomicSupportReport::forbidden_leak_count: u64
+pub prism_q::CyclotomicSupportReport::gpu_tiles: usize
+pub prism_q::CyclotomicSupportReport::num_primes: usize
+pub prism_q::CyclotomicSupportReport::num_qubits: usize
+pub prism_q::CyclotomicSupportReport::queried_nonzero: alloc::vec::Vec<bool>
+pub prism_q::CyclotomicSupportReport::support_count: u64
+pub prism_q::CyclotomicSupportReport::used_gpu: bool
 pub struct prism_q::DaoeAutocorrelatorReport
 pub prism_q::DaoeAutocorrelatorReport::echo_warning: bool
 pub prism_q::DaoeAutocorrelatorReport::final_relative_diff: core::option::Option<f64>
@@ -6337,6 +6416,10 @@ pub fn prism_q::NullAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 impl prism_q::ShotAccumulator for prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 pub fn prism_q::bitstring(&[u64], usize) -> alloc::string::String
+pub fn prism_q::check_clifford_t_equivalence(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
+pub fn prism_q::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
+pub fn prism_q::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
 pub fn prism_q::circuit_is_real(&prism_q::circuit::Circuit) -> bool
 pub fn prism_q::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::CompiledDetectorSampler>
 pub fn prism_q::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::CompiledSampler>

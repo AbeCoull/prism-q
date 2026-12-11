@@ -137,6 +137,15 @@ pub use sim::compiled::{
 #[cfg(feature = "gpu")]
 pub use sim::compiled::{DevicePackedShots, run_shots_compiled_with_gpu};
 pub use sim::cubic_phase::{CubicPhaseOptions, CubicPhaseState, HypergraphC3};
+pub use sim::cyclotomic::{
+    CyclotomicEquivalenceReport, CyclotomicOptions, CyclotomicSupportReport,
+    check_clifford_t_equivalence, check_clifford_t_zero_support,
+};
+#[cfg(feature = "gpu")]
+pub use sim::cyclotomic::{
+    CyclotomicGpuOracle, check_clifford_t_equivalence_with_gpu,
+    check_clifford_t_zero_support_with_gpu,
+};
 pub use sim::gradient::{
     ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions,
     run_noisy_expectation_gradient,

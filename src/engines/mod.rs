@@ -9,6 +9,7 @@ pub mod calibration;
 pub(crate) mod clifford_register;
 pub mod compiled;
 pub mod cubic_phase;
+pub mod cyclotomic;
 pub(crate) mod fastnorm;
 pub mod homological;
 pub(crate) mod hyper_tableau;

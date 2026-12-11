@@ -4,6 +4,7 @@
 
 pub(crate) mod bts;
 mod common;
+pub(crate) mod cyclotomic;
 pub(crate) mod dense;
 pub(crate) mod density;
 pub(crate) mod real_dense;
@@ -349,6 +350,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(&real_dense::kernel_source());
     src.push('\n');
     src.push_str(spectral::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(cyclotomic::KERNEL_SOURCE);
     src
 }
 
@@ -504,6 +507,13 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "spectral_pauli_partials",
     "spectral_build_lambda_and_value",
     "spectral_accum_gen_grad",
+    // Cyclotomic Clifford+T oracle kernels over F_p.
+    "cyclotomic_set_basis_state",
+    "cyclotomic_apply_tile_10q",
+    "cyclotomic_apply_small",
+    "cyclotomic_reduce_equivalence",
+    "cyclotomic_reduce_support",
+    "cyclotomic_gather_bases",
 ];
 
 #[cfg(test)]

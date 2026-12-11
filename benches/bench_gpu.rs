@@ -1650,6 +1650,132 @@ fn bench_gpu_spectral_dm(c: &mut Criterion) {
     group.finish();
 }
 
+fn cyclotomic_clifford_t_circuit(n: usize, depth: usize, seed: u64) -> Circuit {
+    use rand::RngExt;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut b = prism_q::CircuitBuilder::new(n);
+    for q in 0..n {
+        b.h(q);
+    }
+    for layer in 0..depth {
+        for q in 0..n {
+            match rng.random_range(0..9u8) {
+                0 => {
+                    b.h(q);
+                }
+                1 => {
+                    b.t(q);
+                }
+                2 => {
+                    b.tdg(q);
+                }
+                3 => {
+                    b.s(q);
+                }
+                4 => {
+                    b.sdg(q);
+                }
+                5 => {
+                    b.x(q);
+                }
+                6 => {
+                    b.y(q);
+                }
+                7 => {
+                    b.z(q);
+                }
+                _ => {
+                    b.sx(q);
+                }
+            }
+        }
+        let mut q = layer % 2;
+        while q + 1 < n {
+            match rng.random_range(0..3u8) {
+                0 => {
+                    b.cx(q, q + 1);
+                }
+                1 => {
+                    b.cz(q, q + 1);
+                }
+                _ => {
+                    b.swap(q, q + 1);
+                }
+            }
+            q += 2;
+        }
+    }
+    b.build()
+}
+
+fn bench_gpu_cyclotomic(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let mut group = c.benchmark_group("gpu/cyclotomic");
+    let sizes: &[usize] = if is_fast() { &[24] } else { &[24, 26, 28] };
+    let opts = prism_q::CyclotomicOptions::default();
+
+    for &n in sizes {
+        let circuit = cyclotomic_clifford_t_circuit(n, 16, SEED);
+        configure_width(&mut group, n);
+        {
+            if let Ok(mut oracle) = prism_q::CyclotomicGpuOracle::new(n, ctx.clone()) {
+                group.bench_function(BenchmarkId::new("fp_d16", n), |b| {
+                    b.iter(|| {
+                        black_box(
+                            oracle
+                                .check_zero_support(black_box(&circuit), &[0, 1, 7], None, opts)
+                                .unwrap(),
+                        )
+                    });
+                });
+            }
+        }
+        {
+            if let Some(mut backend) = resident_backend(&ctx, n) {
+                let fused = fuse_circuit_for_profile(
+                    &circuit,
+                    backend.supports_fused_gates(),
+                    backend.fusion_state_qubits(n),
+                    prism_q::circuit::fusion::FusionProfile::Device,
+                );
+                group.bench_function(BenchmarkId::new("complex64_d16", n), |b| {
+                    b.iter(|| {
+                        backend
+                            .apply_instructions(black_box(&fused.instructions))
+                            .unwrap();
+                        ctx.synchronize().unwrap();
+                    });
+                });
+            }
+        }
+    }
+
+    if !is_fast() && ctx.vram_available().unwrap_or(0) >= 9 * (1usize << 30) {
+        let n = 31;
+        let circuit = cyclotomic_clifford_t_circuit(n, 8, SEED);
+        if let Ok(mut oracle) = prism_q::CyclotomicGpuOracle::new(n, ctx.clone()) {
+            group.sample_size(10);
+            group.sampling_mode(SamplingMode::Flat);
+            group.warm_up_time(Duration::from_millis(200));
+            group.measurement_time(Duration::from_secs(3));
+            group.bench_function(BenchmarkId::new("fp_eq_d8", n), |b| {
+                b.iter(|| {
+                    black_box(
+                        oracle
+                            .check_equivalence(black_box(&circuit), black_box(&circuit), opts)
+                            .unwrap(),
+                    )
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1667,6 +1793,7 @@ criterion_group! {
         bench_stab_groups,
         bench_stab_bts_groups,
         bench_gpu_dm_groups,
-        bench_gpu_spectral_dm
+        bench_gpu_spectral_dm,
+        bench_gpu_cyclotomic
 }
 criterion_main!(benches);

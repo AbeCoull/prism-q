@@ -46,6 +46,10 @@ exclude = [
 [items]
 # Free functions
 "bitstring" = { rust_only = "Python count keys are already bitstrings" }
+"check_clifford_t_equivalence" = { rust_only = "cyclotomic Clifford+T exact equivalence oracle over F_p" }
+"check_clifford_t_equivalence_with_gpu" = { rust_only = "GPU cyclotomic Clifford+T exact equivalence oracle over F_p" }
+"check_clifford_t_zero_support" = { rust_only = "cyclotomic Clifford+T exact zero support oracle over F_p" }
+"check_clifford_t_zero_support_with_gpu" = { rust_only = "GPU cyclotomic Clifford+T exact zero support oracle over F_p" }
 "circuit_is_real" = { rust_only = "predicate for the Rust RealStatevectorBackend" }
 "circuit::expand_pauli_rotations" = { rust_only = "lowering pass; Circuit.to_qasm(expand_pauli_rotations=True) applies it on export" }
 "circuit::expand_qft_blocks" = { rust_only = "fusion-pass lowering" }

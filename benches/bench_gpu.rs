@@ -1972,6 +1972,110 @@ fn bench_gpu_pauli_path(c: &mut Criterion) {
     group.finish();
 }
 
+fn hea_real_circuit(n: usize, layers: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let mut state = SEED.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_angle = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        0.15 + 2.4 * u
+    };
+    for layer in 0..layers {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(next_angle()), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    c
+}
+
+fn bench_gpu_adjoint(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let mut group = c.benchmark_group("gpu/adjoint");
+    group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    let real_sizes: &[usize] = if is_fast() { &[16] } else { &[20, 24, 26] };
+    for &n in real_sizes {
+        let circ = hea_real_circuit(n, 5);
+        let params = Parameters::all_rotations(&circ);
+        let ham = ising_hamiltonian(n);
+        if ctx.fits_real_statevector(n + 1).unwrap_or(false) {
+            group.bench_function(BenchmarkId::new("hea_real_l5_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&circ))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&ham), black_box(&params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+        }
+        if n <= 24 {
+            group.bench_function(BenchmarkId::new("hea_real_l5_cpu", n), |b| {
+                b.iter(|| {
+                    let g = sim::gradient::run_expectation_gradient(
+                        black_box(&circ),
+                        black_box(&ham),
+                        black_box(&params),
+                        42,
+                    )
+                    .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+        }
+    }
+
+    let cplx_sizes: &[usize] = if is_fast() { &[16] } else { &[20, 24] };
+    for &n in cplx_sizes {
+        let hea = circuits::hardware_efficient_ansatz(n, 5, SEED);
+        let hea_params = Parameters::all_rotations(&hea);
+        let ham = ising_hamiltonian(n);
+        if ctx.fits_statevector(n + 1).unwrap_or(false) {
+            group.bench_function(BenchmarkId::new("hea_l5_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&hea))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&ham), black_box(&hea_params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+        }
+
+        let qaoa = circuits::qaoa_circuit(n, 3, SEED);
+        let qaoa_params = Parameters::all_rotations(&qaoa);
+        if ctx.fits_statevector(n + 1).unwrap_or(false) {
+            group.bench_function(BenchmarkId::new("qaoa_l3_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&qaoa))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&ham), black_box(&qaoa_params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1991,6 +2095,7 @@ criterion_group! {
         bench_gpu_dm_groups,
         bench_gpu_spectral_dm,
         bench_gpu_cyclotomic,
-        bench_gpu_pauli_path
+        bench_gpu_pauli_path,
+        bench_gpu_adjoint
 }
 criterion_main!(benches);

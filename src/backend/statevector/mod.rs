@@ -258,6 +258,36 @@ impl StatevectorBackend {
     }
 
     #[cfg(feature = "gpu")]
+    pub(crate) fn init_gpu_zeros(
+        &mut self,
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        let ctx = self
+            .gpu_context
+            .as_ref()
+            .expect("init_gpu_zeros requires a GPU context")
+            .clone();
+        self.num_qubits = num_qubits;
+        self.state.clear();
+        self.classical_bits = vec![false; num_classical_bits];
+        self.pending_norm = 1.0;
+        self.measure_defer = None;
+        self.gpu_state = Some(GpuState::alloc_zeros(ctx, num_qubits)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_buffer(&self) -> Option<&crate::gpu::GpuBuffer<f64>> {
+        self.gpu_state.as_ref().map(|g| g.buffer())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_buffer_mut(&mut self) -> Option<&mut crate::gpu::GpuBuffer<f64>> {
+        self.gpu_state.as_mut().map(|g| g.buffer_mut())
+    }
+
+    #[cfg(feature = "gpu")]
     fn apply_gpu(&mut self, instruction: &Instruction) -> Result<()> {
         debug_assert!(
             self.gpu_state.is_some(),

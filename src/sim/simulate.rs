@@ -1190,8 +1190,8 @@ impl<'c> Simulate<'c, Seeded> {
     /// parameters using the adjoint method.
     ///
     /// `params` declares which gate instructions carry parameters.
-    /// Runs on the statevector backend; the selected backend must be `Auto` or
-    /// `Statevector`. The circuit must be unitary. See
+    /// Runs on the statevector backend (or its CUDA GPU sibling when `StatevectorGpu`
+    /// or `AutoGpu` is selected). The circuit must be unitary. See
     /// [`gradient::run_expectation_gradient`].
     #[inline]
     pub fn expectation_gradient(
@@ -1204,6 +1204,32 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         validate_adjoint_gradient_request(self.route_request(limits))?;
+        #[cfg(feature = "gpu")]
+        match &self.kind {
+            BackendKind::StatevectorGpu { context } => {
+                return gradient::expectation_gradient_with_gpu(
+                    context,
+                    false,
+                    self.circuit,
+                    hamiltonian.terms(),
+                    params,
+                    seed,
+                    limits,
+                );
+            }
+            BackendKind::AutoGpu { context } => {
+                return gradient::expectation_gradient_with_gpu(
+                    context,
+                    true,
+                    self.circuit,
+                    hamiltonian.terms(),
+                    params,
+                    seed,
+                    limits,
+                );
+            }
+            _ => {}
+        }
         gradient::expectation_gradient_within(
             self.circuit,
             hamiltonian.terms(),

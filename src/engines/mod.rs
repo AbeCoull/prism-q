@@ -5,6 +5,8 @@
 //! through `crate::sim` and the crate root.
 
 pub(crate) mod adjoint_gradient;
+#[cfg(feature = "gpu")]
+pub(crate) mod adjoint_gradient_gpu;
 pub mod calibration;
 pub(crate) mod clifford_register;
 pub mod compiled;

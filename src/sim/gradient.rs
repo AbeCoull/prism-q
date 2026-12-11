@@ -20,10 +20,16 @@ use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
 
-pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_within;
 #[cfg(test)]
 use crate::engines::adjoint_gradient::generator_masks;
 pub use crate::engines::adjoint_gradient::{ExpectationGradient, run_expectation_gradient};
+pub(crate) use crate::engines::adjoint_gradient::{
+    adjoint_is_real_eligible, expectation_gradient_within,
+};
+#[cfg(feature = "gpu")]
+pub(crate) use crate::engines::adjoint_gradient_gpu::{
+    adjoint_gpu_required_bytes, expectation_gradient_with_gpu,
+};
 pub use crate::engines::unified_pauli::{
     PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient,
 };

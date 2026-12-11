@@ -614,3 +614,272 @@ fn expectation_sums(
     accumulate(&mut sums.0, &mut sums.1, &mut sums.2, 0, state.len());
     sums
 }
+
+/// Tile size for L1/L2 blocked real Pauli sandwich evaluation (`4096 * 8 B = 32 KiB` per state).
+const REAL_SANDWICH_TILE: usize = 1 << 12;
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f64_avx2(a: &[f64], b: &[f64]) -> f64 {
+    use std::arch::x86_64::*;
+    let n = a.len().min(b.len());
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    let mut s0 = _mm256_setzero_pd();
+    let mut s1 = _mm256_setzero_pd();
+    let mut s2 = _mm256_setzero_pd();
+    let mut s3 = _mm256_setzero_pd();
+    let mut i = 0usize;
+    while i + 16 <= n {
+        // SAFETY: `i + 16 <= n <= a.len()` and `b.len()`.
+        unsafe {
+            s0 = _mm256_fmadd_pd(_mm256_loadu_pd(pa.add(i)), _mm256_loadu_pd(pb.add(i)), s0);
+            s1 = _mm256_fmadd_pd(
+                _mm256_loadu_pd(pa.add(i + 4)),
+                _mm256_loadu_pd(pb.add(i + 4)),
+                s1,
+            );
+            s2 = _mm256_fmadd_pd(
+                _mm256_loadu_pd(pa.add(i + 8)),
+                _mm256_loadu_pd(pb.add(i + 8)),
+                s2,
+            );
+            s3 = _mm256_fmadd_pd(
+                _mm256_loadu_pd(pa.add(i + 12)),
+                _mm256_loadu_pd(pb.add(i + 12)),
+                s3,
+            );
+        }
+        i += 16;
+    }
+    while i + 4 <= n {
+        // SAFETY: `i + 4 <= n`.
+        unsafe {
+            s0 = _mm256_fmadd_pd(_mm256_loadu_pd(pa.add(i)), _mm256_loadu_pd(pb.add(i)), s0);
+        }
+        i += 4;
+    }
+    let s01 = _mm256_add_pd(s0, s1);
+    let s23 = _mm256_add_pd(s2, s3);
+    let sum = _mm256_add_pd(s01, s23);
+    let mut lanes = [0.0f64; 4];
+    // SAFETY: `lanes` holds 4 `f64` values.
+    unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), sum) };
+    let mut total = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
+    while i < n {
+        total += a[i] * b[i];
+        i += 1;
+    }
+    total
+}
+
+#[inline(always)]
+fn dot_f64_slice(a: &[f64], b: &[f64]) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA detected above.
+        return unsafe { dot_f64_avx2(a, b) };
+    }
+    let mut acc = 0.0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        acc += x * y;
+    }
+    acc
+}
+
+/// `sum_{pairs (i0, i1)} (phi[i0] * lam[i1] - phi[i1] * lam[i0])` over a local tile
+/// with stride `1 << q < tile.len()`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn ry_tile_sandwich_avx2(lam: &[f64], phi: &[f64], q: usize) -> f64 {
+    use std::arch::x86_64::*;
+    let len = phi.len();
+    let step = 1usize << q;
+    let pl = lam.as_ptr();
+    let pp = phi.as_ptr();
+    let mut acc = _mm256_setzero_pd();
+    if q >= 2 {
+        let mut base = 0usize;
+        while base < len {
+            let mut k = 0usize;
+            while k < step {
+                // SAFETY: `base + step + k + 4 <= len` because `len` and `step` are powers of two >= 4.
+                unsafe {
+                    let p0 = _mm256_loadu_pd(pp.add(base + k));
+                    let p1 = _mm256_loadu_pd(pp.add(base + k + step));
+                    let l0 = _mm256_loadu_pd(pl.add(base + k));
+                    let l1 = _mm256_loadu_pd(pl.add(base + k + step));
+                    acc = _mm256_fmadd_pd(p0, l1, acc);
+                    acc = _mm256_fnmadd_pd(p1, l0, acc);
+                }
+                k += 4;
+            }
+            base += step * 2;
+        }
+    } else if q == 1 {
+        let mut base = 0usize;
+        while base + 4 <= len {
+            // SAFETY: `base + 4 <= len`.
+            unsafe {
+                let p = _mm256_loadu_pd(pp.add(base));
+                let l = _mm256_loadu_pd(pl.add(base));
+                // Swap 128-bit halves of `l` so lanes [0,1] pair with [2,3] and vice versa.
+                let l_swap = _mm256_permute2f128_pd::<0x01>(l, l);
+                let prod = _mm256_mul_pd(p, l_swap);
+                let sign = _mm256_set_pd(-1.0, -1.0, 1.0, 1.0);
+                acc = _mm256_fmadd_pd(prod, sign, acc);
+            }
+            base += 4;
+        }
+    } else {
+        // q == 0: adjacent pairs (2k, 2k+1).
+        let mut base = 0usize;
+        while base + 4 <= len {
+            // SAFETY: `base + 4 <= len`.
+            unsafe {
+                let p = _mm256_loadu_pd(pp.add(base));
+                let l = _mm256_loadu_pd(pl.add(base));
+                // Swap within each 128-bit lane: [l1, l0, l3, l2].
+                let l_swap = _mm256_permute_pd::<0b0101>(l);
+                let prod = _mm256_mul_pd(p, l_swap);
+                let sign = _mm256_set_pd(-1.0, 1.0, -1.0, 1.0);
+                acc = _mm256_fmadd_pd(prod, sign, acc);
+            }
+            base += 4;
+        }
+    }
+    let mut lanes = [0.0f64; 4];
+    // SAFETY: `lanes` holds 4 `f64` values.
+    unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), acc) };
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+}
+
+#[inline(always)]
+fn ry_tile_sandwich(lam: &[f64], phi: &[f64], q: usize) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if phi.len() >= 4
+        && std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+    {
+        // SAFETY: AVX2 and FMA detected above, `phi.len()` is a power of two >= 4, `1 << q < phi.len()`.
+        return unsafe { ry_tile_sandwich_avx2(lam, phi, q) };
+    }
+    let step = 1usize << q;
+    let mut sum = 0.0;
+    let mut base = 0usize;
+    while base < phi.len() {
+        for k in 0..step {
+            let i0 = base + k;
+            let i1 = i0 + step;
+            sum += phi[i0] * lam[i1] - phi[i1] * lam[i0];
+        }
+        base += step * 2;
+    }
+    sum
+}
+
+/// Exact `Im <lambda | P_m | phi>` for every mask triple when both states are real.
+///
+/// Even-`Y` Pauli strings have purely real sandwiches between real states so their
+/// imaginary part is identically zero. Odd-`Y` strings carry `i^{num_y} = +/- i`; single
+/// qubit `Ry` generators (`xmask == zmask == 1 << q`, `num_y == 1`) run through an
+/// L1/L2-tiled AVX2+FMA pass, and general odd-`Y` strings accumulate in the same traversal.
+pub(crate) fn pauli_sandwiches_real_im(
+    lambda: &[f64],
+    phi: &[f64],
+    masks: &[(usize, usize, u32)],
+) -> Vec<f64> {
+    if masks.is_empty() {
+        return Vec::new();
+    }
+    let dim = phi.len();
+    let tile = REAL_SANDWICH_TILE.min(dim);
+    let tile_bits = tile.trailing_zeros() as usize;
+
+    let mut ry_low: Vec<(usize, usize)> = Vec::new();
+    let mut ry_high: Vec<(usize, usize)> = Vec::new();
+    let mut general_odd: Vec<(usize, usize, usize, f64)> = Vec::new();
+
+    for (idx, &(xmask, zmask, num_y)) in masks.iter().enumerate() {
+        if num_y.is_multiple_of(2) {
+            continue;
+        }
+        if xmask == zmask && xmask.is_power_of_two() && num_y == 1 {
+            let q = xmask.trailing_zeros() as usize;
+            if q < tile_bits {
+                ry_low.push((idx, q));
+            } else {
+                ry_high.push((idx, q));
+            }
+        } else {
+            let y_sign = if num_y % 4 == 1 { 1.0 } else { -1.0 };
+            general_odd.push((idx, xmask, zmask, y_sign));
+        }
+    }
+
+    if ry_low.is_empty() && ry_high.is_empty() && general_odd.is_empty() {
+        return vec![0.0; masks.len()];
+    }
+
+    let accum_tile = |out: &mut [f64], base: usize| {
+        let phi_blk = &phi[base..base + tile];
+        let lam_blk = &lambda[base..base + tile];
+        for &(idx, q) in &ry_low {
+            out[idx] += ry_tile_sandwich(lam_blk, phi_blk, q);
+        }
+        for &(idx, q) in &ry_high {
+            let partner_base = base ^ (1usize << q);
+            let lam_partner = &lambda[partner_base..partner_base + tile];
+            let dot = dot_f64_slice(phi_blk, lam_partner);
+            if ((base >> q) & 1) == 0 {
+                out[idx] += dot;
+            } else {
+                out[idx] -= dot;
+            }
+        }
+        for &(idx, xmask, zmask, y_sign) in &general_odd {
+            let mut s = 0.0;
+            for (offset, &phi_val) in phi_blk.iter().enumerate() {
+                let j = base + offset;
+                let sign = if (j & zmask).count_ones() & 1 == 1 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                s += lambda[j ^ xmask] * phi_val * sign;
+            }
+            out[idx] += y_sign * s;
+        }
+    };
+
+    let num_tiles = dim / tile;
+    #[cfg(feature = "parallel")]
+    if dim >= (1 << SANDWICH_MIN_PAR_QUBITS) && num_tiles >= 4 {
+        use rayon::prelude::*;
+        let m = masks.len();
+        return (0..num_tiles)
+            .into_par_iter()
+            .fold(
+                || vec![0.0f64; m],
+                |mut acc, t| {
+                    accum_tile(&mut acc, t * tile);
+                    acc
+                },
+            )
+            .reduce(
+                || vec![0.0f64; m],
+                |mut a, b| {
+                    for (slot, v) in a.iter_mut().zip(b) {
+                        *slot += v;
+                    }
+                    a
+                },
+            );
+    }
+
+    let mut out = vec![0.0f64; masks.len()];
+    for t in 0..num_tiles {
+        accum_tile(&mut out, t * tile);
+    }
+    out
+}

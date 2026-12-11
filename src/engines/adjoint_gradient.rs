@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 use num_complex::Complex64;
 
-use crate::backend::pauli_eval::pauli_sandwiches_from_masks;
+use crate::backend::pauli_eval::{pauli_sandwiches_from_masks, pauli_sandwiches_real_im};
+use crate::backend::real_statevector::{RealStatevectorBackend, gate_is_structurally_real};
 use crate::backend::statevector::StatevectorBackend;
 use crate::backend::{Backend, expand_for_backend, fuse_for_backend, reserve_dense_output};
 use crate::circuit::parameter::Parameters;
@@ -64,19 +65,52 @@ pub fn run_expectation_gradient(
     )
 }
 
-/// [`run_expectation_gradient`] under `limits`.
-///
-/// `fused_forward`, when given, is `circuit` already fused for the statevector at
-/// its own width and profile; the forward pass applies it in place of fusing again
-/// whenever every gate lies in the observable's light cone.
-pub(crate) fn expectation_gradient_within(
+/// Return true if every in-cone gate is structurally real and every nonzero Hamiltonian
+/// term has an even Y count (so both `|phi>` and `|lambda> = H|phi>` stay strictly real).
+pub(crate) fn adjoint_is_real_eligible(
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
+) -> bool {
+    let in_cone = observable_light_cone(circuit, hamiltonian);
+    let kept_real = circuit
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| in_cone[i])
+        .all(|(_, inst)| matches!(inst, Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)));
+    if !kept_real {
+        return false;
+    }
+    hamiltonian.iter().all(|(coeff, terms)| {
+        *coeff == 0.0
+            || terms
+                .iter()
+                .filter(|t| matches!(t.axis, crate::pauli::PauliAxis::Y))
+                .count()
+                .is_multiple_of(2)
+    })
+}
+
+pub(crate) fn adjoint_kept_and_masks_are_real(
+    circuit: &Circuit,
+    kept: &[usize],
+    masked: &[(f64, usize, usize, u32)],
+) -> bool {
+    kept.iter().all(|&i| {
+        matches!(
+            &circuit.instructions[i],
+            Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
+        )
+    }) && masked
+        .iter()
+        .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
+}
+
+pub(crate) fn validate_adjoint_circuit(
+    circuit: &Circuit,
     params: &Parameters,
-    seed: u64,
     limits: &ResolvedLimits,
-    fused_forward: Option<&Circuit>,
-) -> Result<ExpectationGradient> {
+) -> Result<()> {
     limits.validate()?;
     if has_nonunitary_or_classical_ops(circuit) {
         return Err(PrismError::IncompatibleBackend {
@@ -102,6 +136,41 @@ pub(crate) fn expectation_gradient_within(
     }
 
     params.validate(circuit)?;
+    Ok(())
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn reduce_adjoint_observable(
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+) -> Result<(Vec<(f64, usize, usize, u32)>, Vec<bool>, Vec<usize>)> {
+    let mut masked = Vec::with_capacity(hamiltonian.len());
+    for (coeff, terms) in hamiltonian {
+        let (xmask, zmask, num_y) = pauli_masks(terms, circuit.num_qubits)?;
+        masked.push((*coeff, xmask, zmask, num_y));
+    }
+
+    let in_cone = observable_light_cone(circuit, hamiltonian);
+    let kept: Vec<usize> = (0..circuit.instructions.len())
+        .filter(|&i| in_cone[i])
+        .collect();
+    Ok((masked, in_cone, kept))
+}
+
+/// [`run_expectation_gradient`] under `limits`.
+///
+/// `fused_forward`, when given, is `circuit` already fused for the statevector at
+/// its own width and profile; the forward pass applies it in place of fusing again
+/// whenever every gate lies in the observable's light cone.
+pub(crate) fn expectation_gradient_within(
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    seed: u64,
+    limits: &ResolvedLimits,
+    fused_forward: Option<&Circuit>,
+) -> Result<ExpectationGradient> {
+    validate_adjoint_circuit(circuit, params, limits)?;
 
     let cap = limits.statevector_qubits;
     if circuit.num_qubits > cap.value {
@@ -116,20 +185,13 @@ pub(crate) fn expectation_gradient_within(
         ));
     }
 
-    // Validate and reduce observables before the 2^n simulation.
-    let mut masked = Vec::with_capacity(hamiltonian.len());
-    for (coeff, terms) in hamiltonian {
-        let (xmask, zmask, num_y) = pauli_masks(terms, circuit.num_qubits)?;
-        masked.push((*coeff, xmask, zmask, num_y));
-    }
+    let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
 
-    // A gate outside the Hamiltonian's inverse light cone conjugates the
-    // back-propagated observable trivially, so ⟨H⟩ and every gradient entry
-    // are unchanged when it is dropped.
-    let in_cone = observable_light_cone(circuit, hamiltonian);
-    let kept: Vec<usize> = (0..circuit.instructions.len())
-        .filter(|&i| in_cone[i])
-        .collect();
+    if adjoint_kept_and_masks_are_real(circuit, &kept, &masked) {
+        return expectation_gradient_real_cpu(
+            circuit, &masked, &in_cone, &kept, params, seed, limits,
+        );
+    }
 
     // The forward pass has to land |φ⟩ = U|0...0⟩ and nothing else, so it runs
     // the kept gates through the ordinary fusion pipeline. The sweep below
@@ -239,6 +301,105 @@ pub(crate) fn expectation_gradient_within(
     Ok(ExpectationGradient { value, gradient })
 }
 
+fn expectation_gradient_real_cpu(
+    circuit: &Circuit,
+    masked: &[(f64, usize, usize, u32)],
+    in_cone: &[bool],
+    kept: &[usize],
+    params: &Parameters,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ExpectationGradient> {
+    let mut phi = RealStatevectorBackend::with_limits(seed, limits);
+    phi.init(circuit.num_qubits, circuit.num_classical_bits)?;
+    let forward = kept_subcircuit(circuit, kept);
+    let expanded = expand_for_backend(&phi, &forward);
+    let fused = fuse_for_backend(&phi, &expanded);
+    phi.apply_instructions(&fused.instructions)?;
+
+    let (value, lambda_state) = build_lambda_and_value_real(phi.real_state_vector(), masked)?;
+
+    let mut gradient = vec![0.0; params.num_slots()];
+    let mut links: Vec<_> = params
+        .links()
+        .iter()
+        .filter(|l| in_cone[l.instruction])
+        .copied()
+        .collect();
+    links.sort_by_key(|l| l.instruction);
+
+    let Some(earliest) = links.first().map(|l| l.instruction) else {
+        return Ok(ExpectationGradient { value, gradient });
+    };
+
+    let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
+    lambda.init_from_real_state(lambda_state, circuit.num_classical_bits)?;
+
+    let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
+    let mut first_link = Vec::with_capacity(sweep.len() + 1);
+    let mut cursor = 0;
+    for &i in sweep {
+        first_link.push(cursor);
+        while cursor < links.len() && links[cursor].instruction == i {
+            cursor += 1;
+        }
+    }
+    first_link.push(cursor);
+
+    let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
+    let footprints: Vec<Footprint> = sweep
+        .iter()
+        .map(|&i| {
+            let Instruction::Gate { gate, targets } = &circuit.instructions[i] else {
+                unreachable!("the light cone keeps gate instructions only")
+            };
+            Footprint::of(gate, targets)
+        })
+        .collect();
+    let plan = plan_sweep(&footprints, &trainable, circuit.num_qubits);
+
+    let mut masks: Vec<(usize, usize, u32)> = Vec::new();
+    let (mut evaluated, mut inverted) = (0, 0);
+    for step in 0..=plan.last_step {
+        let evaluate = evaluated..plan.evaluate.partition_point(|&(t, _)| t <= step);
+        evaluated = evaluate.end;
+        if !evaluate.is_empty() {
+            masks.clear();
+            masks.extend(plan.evaluate[evaluate.clone()].iter().map(|&(_, s)| {
+                let f = &footprints[s];
+                (f.xmask, f.zmask, f.num_y)
+            }));
+            let im_values = pauli_sandwiches_real_im(
+                lambda.real_state_vector(),
+                phi.real_state_vector(),
+                &masks,
+            );
+            for (&(_, s), &im_val) in plan.evaluate[evaluate].iter().zip(&im_values) {
+                for link in &links[first_link[s]..first_link[s + 1]] {
+                    gradient[link.slot] += link.scale * im_val;
+                }
+            }
+        }
+
+        let invert = inverted..plan.invert.partition_point(|&(t, _)| t <= step);
+        inverted = invert.end;
+        if !invert.is_empty() {
+            let stretch = circuit.with_instructions(
+                plan.invert[invert]
+                    .iter()
+                    .map(|&(_, s)| inverse_instruction(&circuit.instructions[sweep[s]]))
+                    .collect(),
+            );
+            let expanded = expand_for_backend(&phi, &stretch);
+            let fused = fuse_for_backend(&phi, &expanded);
+            phi.apply_instructions(&fused.instructions)?;
+            lambda.apply_instructions(&fused.instructions)?;
+        }
+    }
+
+    Ok(ExpectationGradient { value, gradient })
+}
+
 /// How a gate acts on one qubit: within the algebra of `I` and one Pauli, or
 /// anything. Two gates commute when their actions agree on every shared qubit
 /// and neither is `Any`.
@@ -279,9 +440,9 @@ impl LocalAction {
 /// back to it.
 pub(crate) struct Footprint {
     pauli: bool,
-    xmask: usize,
-    zmask: usize,
-    num_y: u32,
+    pub(crate) xmask: usize,
+    pub(crate) zmask: usize,
+    pub(crate) num_y: u32,
     support: SmallVec<[(usize, LocalAction); 4]>,
 }
 
@@ -401,7 +562,7 @@ pub(crate) fn generator_masks(kind: GeneratorKind<'_>, targets: &[usize]) -> (us
     }
 }
 
-fn inverse_instruction(instruction: &Instruction) -> Instruction {
+pub(crate) fn inverse_instruction(instruction: &Instruction) -> Instruction {
     crate::circuit::inverse_instruction(instruction)
         .expect("the light cone keeps gate instructions only")
 }
@@ -590,8 +751,8 @@ fn observable_light_cone(circuit: &Circuit, hamiltonian: &[(f64, Vec<PauliTerm>)
 /// once per group; each `(Zmask, factor)` pair then contributes its own sign to
 /// that one amplitude.
 pub(crate) struct TermGroup {
-    xmask: usize,
-    terms: Vec<(usize, Complex64)>,
+    pub(crate) xmask: usize,
+    pub(crate) terms: Vec<(usize, Complex64)>,
 }
 
 /// Group masked terms by X mask, ascending, so the diagonal terms (X mask 0)
@@ -703,4 +864,189 @@ pub(crate) fn build_lambda_and_value(
 
     let value = gather_lambda_chunk(&groups, phi, 0, &mut lambda);
     Ok((value, lambda))
+}
+
+pub(crate) struct RealTermGroup {
+    pub(crate) xmask: usize,
+    pub(crate) terms: Vec<(usize, f64)>,
+}
+
+pub(crate) fn group_real_terms_by_xmask(masked: &[(f64, usize, usize, u32)]) -> Vec<RealTermGroup> {
+    let mut flat: Vec<(usize, usize, f64)> = masked
+        .iter()
+        .filter(|&&(coeff, _, _, _)| coeff != 0.0)
+        .map(|&(coeff, xmask, zmask, num_y)| {
+            debug_assert!(num_y.is_multiple_of(2));
+            let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+            (xmask, zmask, coeff * sign)
+        })
+        .collect();
+    flat.sort_by_key(|&(xmask, _, _)| xmask);
+
+    let mut groups: Vec<RealTermGroup> = Vec::with_capacity(flat.len());
+    for (xmask, zmask, factor) in flat {
+        match groups.last_mut() {
+            Some(group) if group.xmask == xmask => group.terms.push((zmask, factor)),
+            _ => groups.push(RealTermGroup {
+                xmask,
+                terms: vec![(zmask, factor)],
+            }),
+        }
+    }
+    groups
+}
+
+#[inline(always)]
+fn gather_real_lambda_chunk(
+    groups: &[RealTermGroup],
+    phi: &[f64],
+    base: usize,
+    out: &mut [f64],
+) -> f64 {
+    let mut value = 0.0;
+    for (offset, slot) in out.iter_mut().enumerate() {
+        let i = base + offset;
+        let mut acc = 0.0;
+        for group in groups {
+            let j = i ^ group.xmask;
+            let mut weight = 0.0;
+            for &(zmask, factor) in &group.terms {
+                let sign = if (j & zmask).count_ones() & 1 == 1 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                weight += factor * sign;
+            }
+            // SAFETY: `i < phi.len()` and `group.xmask < phi.len()` (power of two), asserted by caller.
+            let amp = unsafe { *phi.get_unchecked(j) };
+            acc += weight * amp;
+        }
+        // SAFETY: `i < phi.len()`.
+        let p = unsafe { *phi.get_unchecked(i) };
+        value += p * acc;
+        *slot = acc;
+    }
+    value
+}
+
+fn build_lambda_and_value_real(
+    phi: &[f64],
+    masked: &[(f64, usize, usize, u32)],
+) -> Result<(f64, Vec<f64>)> {
+    let dim = phi.len();
+    let mut lambda: Vec<f64> = Vec::new();
+    reserve_dense_output(
+        &mut lambda,
+        dim,
+        "RealStatevector",
+        "real adjoint gradient lambda state",
+    )?;
+    lambda.resize(dim, 0.0);
+
+    let groups = group_real_terms_by_xmask(masked);
+    assert!(
+        dim.is_power_of_two() && groups.iter().all(|g| g.xmask < dim),
+        "observable masks must index the state dimension"
+    );
+
+    #[cfg(feature = "parallel")]
+    if dim >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
+        use crate::backend::MIN_PAR_ELEMS;
+        use rayon::prelude::*;
+
+        let value = lambda
+            .par_chunks_mut(MIN_PAR_ELEMS)
+            .enumerate()
+            .map(|(chunk, out)| gather_real_lambda_chunk(&groups, phi, chunk * MIN_PAR_ELEMS, out))
+            .sum();
+        return Ok((value, lambda));
+    }
+
+    let value = gather_real_lambda_chunk(&groups, phi, 0, &mut lambda);
+    Ok((value, lambda))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pauli::PauliAxis;
+
+    #[test]
+    fn cpu_real_adjoint_matches_complex_and_shift_across_tile_boundaries() {
+        // 13 qubits crosses REAL_SANDWICH_TILE (2^12 = 4096), exercising q=0, q=1,
+        // low-tile AVX2 (q=2..11), high-tile contiguous dot AVX2 (q=12), and odd-Y PauliRot.
+        let n = 13;
+        let mut c = Circuit::new(n, 0);
+        for layer in 0..2 {
+            for q in 0..n {
+                c.add_gate(Gate::Ry(0.25 + 0.13 * ((q + 3 * layer) as f64)), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                c.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+        c.add_pauli_rotation(0.31, &[PauliTerm::y(0), PauliTerm::x(5), PauliTerm::z(12)]);
+        c.add_gate(Gate::Cz, &[2, 12]);
+        c.add_gate(Gate::Ry(-0.42), &[12]);
+
+        let params = Parameters::all_rotations(&c);
+        let ham = PauliObservable::from_terms([
+            (0.9, vec![PauliTerm::z(0), PauliTerm::z(12)]),
+            (-0.5, vec![PauliTerm::x(3), PauliTerm::x(10)]),
+            (0.4, vec![PauliTerm::y(1), PauliTerm::y(8)]),
+        ])
+        .unwrap();
+
+        assert!(adjoint_is_real_eligible(&c, ham.terms()));
+        let real_res = run_expectation_gradient(&c, &ham, &params, 42).unwrap();
+
+        // Compare against parameter-shift on Statevector for exact oracle parity.
+        let spot = Parameters::from_links(
+            [
+                0,
+                1,
+                2,
+                12,
+                params.links().len() - 2,
+                params.links().len() - 1,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(slot, idx)| {
+                crate::circuit::ParamLink::new(params.links()[idx].instruction, slot)
+            })
+            .collect(),
+            6,
+        );
+        let shift = crate::simulate(&c)
+            .backend(crate::BackendKind::Statevector)
+            .seed(42)
+            .expectation_gradient_shift(&ham, &spot)
+            .unwrap();
+        assert!((real_res.value - shift.value).abs() < 1e-12);
+        for (slot, &orig_idx) in [
+            0,
+            1,
+            2,
+            12,
+            params.links().len() - 2,
+            params.links().len() - 1,
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                (real_res.gradient[orig_idx] - shift.gradient[slot]).abs() < 1e-9,
+                "slot {orig_idx} mismatch: real={} shift={}",
+                real_res.gradient[orig_idx],
+                shift.gradient[slot]
+            );
+        }
+
+        // Verify odd-Y Hamiltonian disables real-only eligibility.
+        let odd_ham =
+            PauliObservable::from_terms([(1.0, vec![PauliTerm::new(0, PauliAxis::Y)])]).unwrap();
+        assert!(!adjoint_is_real_eligible(&c, odd_ham.terms()));
+    }
 }

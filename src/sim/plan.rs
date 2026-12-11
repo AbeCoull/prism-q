@@ -508,24 +508,69 @@ pub(super) fn inspect<S>(
                 req,
             )
         }
-        Query::Gradient { .. } => {
+        Query::Gradient { hamiltonian, .. } => {
             validate_adjoint_gradient_request(req)?;
-            Ok(backend_plan(
-                &plan_for_family(
-                    &BackendKind::Statevector,
-                    Family::Statevector,
-                    req.circuit.num_qubits,
-                    limits,
-                ),
-                req.kind,
-                req.circuit,
-                limits,
-                if req.kind.is_auto() {
-                    RouteRule::Default
+            let n = req.circuit.num_qubits;
+            let real = gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
+            let rule = if req.kind.is_auto() {
+                RouteRule::Default
+            } else {
+                RouteRule::ExplicitBackend
+            };
+            let resolved = if real {
+                ResolvedBackend::RealStatevector
+            } else {
+                ResolvedBackend::Statevector
+            };
+
+            #[cfg(feature = "gpu")]
+            if let BackendKind::StatevectorGpu { context } | BackendKind::AutoGpu { context } =
+                req.kind
+                && n >= crate::gpu::min_qubits()
+            {
+                let soft = matches!(req.kind, BackendKind::AutoGpu { .. });
+                let needed = gradient::adjoint_gpu_required_bytes(n, real);
+                if soft {
+                    let fits = match (needed, context.vram_available()) {
+                        (Some(bytes), Ok(free)) => bytes <= free,
+                        _ => false,
+                    };
+                    if fits {
+                        let mut p = Plan::new(resolved, rule);
+                        p.placement = Placement::Device;
+                        return Ok(p);
+                    }
                 } else {
-                    RouteRule::ExplicitBackend
-                },
-            ))
+                    let mut p = Plan::new(resolved, rule);
+                    p.placement = Placement::Device;
+                    p.would_fail = context
+                        .require_device_bytes(
+                            if real {
+                                "real-statevector-gpu"
+                            } else {
+                                "statevector-gpu"
+                            },
+                            format!("the {n}-qubit adjoint state pair on the device"),
+                            needed,
+                        )
+                        .err();
+                    return Ok(p);
+                }
+            }
+
+            let mut p = Plan::new(resolved, rule);
+            if n > limits.statevector_qubits.value {
+                p.would_fail = Some(crate::limits::resource_limit_error(
+                    "Statevector",
+                    "adjoint gradients, which hold two statevectors,",
+                    crate::error::ResourceKind::Qubits,
+                    n as u128,
+                    limits.statevector_qubits.value as u128,
+                    crate::limits::LimitKnob::StatevectorQubits,
+                    limits.statevector_qubits.source,
+                ));
+            }
+            Ok(p)
         }
         Query::GradientShift {
             hamiltonian,

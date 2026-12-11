@@ -452,33 +452,64 @@ fn device_plan_matches_execution_and_adjoint_keeps_host_limits() {
     assert_eq!(plan.placement, actual.metadata.placement);
     assert_eq!(plan.rule, actual.metadata.reason);
 
-    let mut circuit = Circuit::new(24, 0);
-    circuit.add_gate(Gate::Ry(0.2), &[0]);
-    let parameters = prism_q::Parameters::all_rotations(&circuit);
+    // AutoGpu adjoint above gpu::min_qubits runs on device when VRAM fits, bypassing
+    // host statevector qubit limits.
+    let mut wide_circuit = Circuit::new(prism_q::gpu::min_qubits().max(16), 0);
+    wide_circuit.add_gate(Gate::Ry(0.2), &[0]);
+    let wide_params = prism_q::Parameters::all_rotations(&wide_circuit);
     let hamiltonian = prism_q::PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
-    let request = || {
-        simulate(&circuit)
+    let wide_req = || {
+        simulate(&wide_circuit)
             .backend(BackendKind::AutoGpu {
                 context: context.clone(),
             })
             .limits(Limits::new().max_statevector_qubits(2))
             .seed(42)
     };
-    let plan = request()
+    let wide_plan = wide_req()
         .plan(Query::Gradient {
             hamiltonian: &hamiltonian,
-            parameters: &parameters,
+            parameters: &wide_params,
         })
         .unwrap();
-    assert_eq!(plan.placement, prism_q::Placement::Host);
-    assert!(matches!(
-        plan.would_fail,
-        Some(prism_q::PrismError::ResourceLimit(_))
-    ));
-    assert!(matches!(
-        request().expectation_gradient(&hamiltonian, &parameters),
-        Err(prism_q::PrismError::ResourceLimit(_))
-    ));
+    assert_eq!(wide_plan.placement, prism_q::Placement::Device);
+    assert!(wide_plan.would_fail.is_none(), "{:?}", wide_plan.would_fail);
+    let wide_grad = wide_req()
+        .expectation_gradient(&hamiltonian, &wide_params)
+        .unwrap();
+    assert!((wide_grad.value - 0.2_f64.cos()).abs() < 1e-12);
+    assert!((wide_grad.gradient[0] + 0.2_f64.sin()).abs() < 1e-12);
+
+    // Below gpu::min_qubits, AutoGpu adjoint stays on host and enforces host limits.
+    let small_n = prism_q::gpu::min_qubits().saturating_sub(1).max(3);
+    if small_n < prism_q::gpu::min_qubits() {
+        let mut small_circuit = Circuit::new(small_n, 0);
+        small_circuit.add_gate(Gate::Ry(0.2), &[0]);
+        let small_params = prism_q::Parameters::all_rotations(&small_circuit);
+        let small_req = || {
+            simulate(&small_circuit)
+                .backend(BackendKind::AutoGpu {
+                    context: context.clone(),
+                })
+                .limits(Limits::new().max_statevector_qubits(2))
+                .seed(42)
+        };
+        let small_plan = small_req()
+            .plan(Query::Gradient {
+                hamiltonian: &hamiltonian,
+                parameters: &small_params,
+            })
+            .unwrap();
+        assert_eq!(small_plan.placement, prism_q::Placement::Host);
+        assert!(matches!(
+            small_plan.would_fail,
+            Some(prism_q::PrismError::ResourceLimit(_))
+        ));
+        assert!(matches!(
+            small_req().expectation_gradient(&hamiltonian, &small_params),
+            Err(prism_q::PrismError::ResourceLimit(_))
+        ));
+    }
 }
 
 #[test]

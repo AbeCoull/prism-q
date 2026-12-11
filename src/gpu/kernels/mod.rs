@@ -2,6 +2,7 @@
 //! scratch and staging helpers. `GpuDevice::new` compiles the concatenated source and
 //! pre-resolves every name in `KERNEL_NAMES`.
 
+pub(crate) mod adjoint;
 pub(crate) mod bts;
 mod common;
 pub(crate) mod cyclotomic;
@@ -355,6 +356,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(cyclotomic::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(pauli_path::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(adjoint::KERNEL_SOURCE);
     src
 }
 
@@ -541,6 +544,13 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "pp_prune_eps_n128",
     "pp_expect_z_n64",
     "pp_expect_z_n128",
+    // GPU adjoint gradient kernels.
+    "adjoint_complex_build_lambda_and_value",
+    "adjoint_real_build_lambda_and_value",
+    "adjoint_complex_pauli_sandwiches_im",
+    "adjoint_real_pauli_sandwiches_im",
+    "real_adjoint_reverse_tile",
+    "adjoint_reduce_partials_to_slots",
 ];
 
 #[cfg(test)]

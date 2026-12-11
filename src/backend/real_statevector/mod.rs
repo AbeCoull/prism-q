@@ -496,6 +496,54 @@ impl RealStatevectorBackend {
         &self.amps
     }
 
+    /// Initialize directly from an owned real state vector (used by adjoint gradients).
+    pub(crate) fn init_from_real_state(
+        &mut self,
+        state: Vec<f64>,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        debug_assert!(state.len().is_power_of_two() && !state.is_empty());
+        let n = state.len().trailing_zeros() as usize;
+        self.num_qubits = n;
+        self.amps = state;
+        self.classical_bits = vec![false; num_classical_bits];
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu_state = None;
+            self.measure_defer = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn init_gpu_zeros(
+        &mut self,
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        let ctx = self
+            .gpu_context
+            .as_ref()
+            .expect("init_gpu_zeros requires a GPU context")
+            .clone();
+        self.num_qubits = num_qubits;
+        self.amps.clear();
+        self.classical_bits = vec![false; num_classical_bits];
+        self.measure_defer = None;
+        self.gpu_state = Some(GpuRealState::alloc_zeros(ctx, num_qubits)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_buffer(&self) -> Option<&crate::gpu::GpuBuffer<f64>> {
+        self.gpu_state.as_ref().map(|g| g.buffer())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_buffer_mut(&mut self) -> Option<&mut crate::gpu::GpuBuffer<f64>> {
+        self.gpu_state.as_mut().map(|g| g.buffer_mut())
+    }
+
     /// Execute `circuit` on this backend, fusing unitary gates through the active fusion
     /// profile.
     pub fn run_circuit(&mut self, circuit: &Circuit) -> Result<()> {

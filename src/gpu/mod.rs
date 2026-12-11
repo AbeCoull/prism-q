@@ -650,6 +650,26 @@ impl GpuState {
         Ok(state)
     }
 
+    /// Allocate a zero-initialized complex device buffer without setting amplitude 0 to 1.
+    pub(crate) fn alloc_zeros(context: Arc<GpuContext>, num_qubits: usize) -> Result<Self> {
+        if num_qubits >= usize::BITS as usize - 4 {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("num_qubits={num_qubits} overflows addressable memory"),
+            });
+        }
+        let len = 2usize << num_qubits;
+        let buffer = GpuBuffer::<f64>::alloc_zeros(context.device(), len)?;
+        Ok(Self {
+            context,
+            buffer,
+            num_qubits,
+            pending_norm: 1.0,
+            probs_scratch: std::cell::RefCell::new(None),
+            measure_log: None,
+            norm_in_log: false,
+        })
+    }
+
     /// Allocate a device state initialized from host amplitudes. The slice
     /// length must be a power of two of at least 2; callers validate before
     /// converting.

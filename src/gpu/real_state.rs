@@ -45,6 +45,26 @@ impl GpuRealState {
         Ok(state)
     }
 
+    /// Allocate a zero-initialized real device buffer without setting amplitude 0 to 1.
+    pub(crate) fn alloc_zeros(context: Arc<GpuContext>, num_qubits: usize) -> Result<Self> {
+        if num_qubits >= usize::BITS as usize - 3 {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("num_qubits={num_qubits} overflows addressable memory"),
+            });
+        }
+        let len = 1usize << num_qubits;
+        let buffer = GpuBuffer::<f64>::alloc_zeros(context.device(), len)?;
+        Ok(Self {
+            context,
+            buffer,
+            num_qubits,
+            pending_norm: 1.0,
+            probs_scratch: std::cell::RefCell::new(None),
+            measure_log: None,
+            norm_in_log: false,
+        })
+    }
+
     /// Reset an existing device buffer of equal width to `|0...0>` in place without
     /// freeing or reallocating device memory.
     pub(crate) fn reset_to_zero(&mut self) -> Result<()> {

@@ -8,6 +8,7 @@ pub use crate::engines::calibration;
 pub(crate) use crate::engines::clifford_register;
 pub use crate::engines::compiled;
 pub use crate::engines::cubic_phase;
+pub use crate::engines::cyclotomic;
 mod decomposed;
 mod diagnostic;
 mod dispatch;

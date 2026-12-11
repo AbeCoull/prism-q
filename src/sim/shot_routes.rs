@@ -113,6 +113,10 @@ pub(super) enum ShotSource {
         state: Box<crate::engines::orbit::OrbitState>,
         meas_map: Vec<(usize, usize)>,
     },
+    Subspace {
+        engine: Box<crate::engines::subspace::SubspaceEngine>,
+        meas_map: Vec<(usize, usize)>,
+    },
     TerminalStatevector {
         backend: Box<StatevectorBackend>,
         expected_device: bool,
@@ -161,6 +165,10 @@ impl ShotSource {
             ShotSource::OrbitQuotient { .. } => Some(
                 RunMetadata::exact(ResolvedBackend::OrbitQuotient)
                     .with_reason(RouteRule::OrbitSymmetry),
+            ),
+            ShotSource::Subspace { .. } => Some(
+                RunMetadata::exact(ResolvedBackend::Statevector)
+                    .with_reason(RouteRule::TerminalStatevector),
             ),
             ShotSource::TerminalStatevector {
                 backend,
@@ -258,6 +266,13 @@ pub(super) fn prepare_shot_source_for_route(
             )?;
             Ok(ShotSource::OrbitQuotient {
                 state: Box::new(state),
+                meas_map: terminal.meas_map,
+            })
+        }
+        (ShotRoute::Subspace(terminal, plan), _) => {
+            let engine = crate::engines::subspace::SubspaceEngine::simulate(&plan)?;
+            Ok(ShotSource::Subspace {
+                engine: Box::new(engine),
                 meas_map: terminal.meas_map,
             })
         }
@@ -480,6 +495,10 @@ pub(super) fn run_counts_for_route(
         }
         ShotSource::OrbitQuotient { state, meas_map } => {
             let samples = state.sample_basis_states(num_shots, seed);
+            counts_from_basis_samples(&samples, &meas_map, bits)
+        }
+        ShotSource::Subspace { engine, meas_map } => {
+            let samples = engine.sample_basis_states(num_shots, seed);
             counts_from_basis_samples(&samples, &meas_map, bits)
         }
         ShotSource::StabilizerRank(rewritten) => {
@@ -765,6 +784,10 @@ pub(super) fn run_shots_for_route(
         }
         ShotSource::OrbitQuotient { state, meas_map } => {
             let samples = state.sample_basis_states(num_shots, seed);
+            ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
+        }
+        ShotSource::Subspace { engine, meas_map } => {
+            let samples = engine.sample_basis_states(num_shots, seed);
             ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
         }
         ShotSource::StabilizerRank(rewritten) => {

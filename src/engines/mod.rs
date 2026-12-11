@@ -21,6 +21,7 @@ pub(crate) mod pauli_folding;
 pub(crate) mod shots;
 pub mod spectral_dm;
 pub mod stabilizer_rank;
+pub(crate) mod subspace;
 pub mod supersite;
 pub mod surrogate;
 pub(crate) mod trajectory;

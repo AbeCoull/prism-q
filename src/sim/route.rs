@@ -518,6 +518,7 @@ pub(super) enum ShotRoute {
     TeleportedCompiled(Box<Circuit>),
     TeleportedRegister(Box<Circuit>),
     OrbitQuotient(TerminalCircuit, Box<crate::engines::orbit::OrbitProbe>),
+    Subspace(TerminalCircuit, Box<crate::engines::subspace::SubspacePlan>),
     TerminalStatevector(TerminalCircuit),
     Native(BackendPlan, TerminalCircuit),
     TerminalProbabilities(TerminalCircuit),
@@ -861,6 +862,11 @@ pub(super) fn decide_shots_with_probe(
                 {
                     return Ok((ShotRoute::OrbitQuotient(terminal, Box::new(probe)), None));
                 }
+                if terminal.circuit.save_points().next().is_none()
+                    && let Some(plan) = specialized::probe_auto_subspace(&terminal.circuit, limits)
+                {
+                    return Ok((ShotRoute::Subspace(terminal, Box::new(plan)), None));
+                }
                 let (plan, probe) = select_auto_backend_plan_with_probe(
                     kind,
                     &terminal.circuit,
@@ -925,6 +931,7 @@ pub(super) enum ExpectationRoute {
     TeleportedRegister(Box<RegisterExpectations>),
     HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
     OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
+    Subspace(Box<crate::engines::subspace::SubspacePlan>),
     SparseProbed(Box<crate::backend::sparse::SparseBackend>),
     Tensor(
         crate::backend::tensornetwork::BoundedExpectations,
@@ -977,6 +984,9 @@ pub(super) fn decide_expectations(
                 && let Some(probe) = specialized::probe_auto_orbit(circuit, limits)
             {
                 return Ok(ExpectationRoute::OrbitQuotient(Box::new(probe)));
+            }
+            if let Some(plan) = specialized::probe_auto_subspace(circuit, limits) {
+                return Ok(ExpectationRoute::Subspace(Box::new(plan)));
             }
             match select_auto_waterfall(
                 kind,
@@ -1047,6 +1057,7 @@ pub(super) fn grouped_statevector(
             kind.is_auto()
                 && !circuit.is_clifford_only()
                 && circuit.num_qubits <= limits.statevector_qubits.value
+                && specialized::probe_auto_subspace(circuit, limits).is_none()
         }
     }
 }
@@ -1081,6 +1092,7 @@ pub(super) enum MarginalRoute {
     TeleportedRegister(Box<RegisterExpectations>),
     HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
     OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
+    Subspace(Box<crate::engines::subspace::SubspacePlan>),
     SparseProbed(Box<crate::backend::sparse::SparseBackend>),
     Spd {
         budget: Option<usize>,
@@ -1163,6 +1175,9 @@ pub(super) fn decide_marginals_after_spd(
         }
         if let Some(probe) = specialized::probe_auto_orbit(circuit, limits) {
             return Ok(MarginalRoute::OrbitQuotient(Box::new(probe)));
+        }
+        if let Some(plan) = specialized::probe_auto_subspace(circuit, limits) {
+            return Ok(MarginalRoute::Subspace(Box::new(plan)));
         }
         let (decomposed, has_partial_independence) =
             match plan_probability_route(kind, circuit, limits) {

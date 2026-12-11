@@ -7,6 +7,7 @@ mod common;
 pub(crate) mod cyclotomic;
 pub(crate) mod dense;
 pub(crate) mod density;
+pub(crate) mod pauli_path;
 pub(crate) mod real_dense;
 pub(crate) mod spectral;
 pub(crate) mod stabilizer;
@@ -352,6 +353,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(spectral::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(cyclotomic::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(pauli_path::KERNEL_SOURCE);
     src
 }
 
@@ -514,6 +517,30 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "cyclotomic_reduce_equivalence",
     "cyclotomic_reduce_support",
     "cyclotomic_gather_bases",
+    // L2-resident Pauli propagation (PauliPath / SPD) kernels.
+    "pp_fill_i32_neg1",
+    "pp_clifford_noise_n64",
+    "pp_clifford_noise_n128",
+    "pp_hash_insert_n64",
+    "pp_hash_insert_n128",
+    "pp_rot_probe_emit_n64",
+    "pp_rot_probe_emit_n128",
+    "pp_nonunital_p1_n64",
+    "pp_nonunital_p1_n128",
+    "pp_nonunital_p2_n64",
+    "pp_nonunital_p2_n128",
+    "pp_astar_filter_n64",
+    "pp_astar_filter_n128",
+    "pp_hist_s1",
+    "pp_find_cut_s1",
+    "pp_hist_s2",
+    "pp_find_cut_s2",
+    "pp_prune_top_b_n64",
+    "pp_prune_top_b_n128",
+    "pp_prune_eps_n64",
+    "pp_prune_eps_n128",
+    "pp_expect_z_n64",
+    "pp_expect_z_n128",
 ];
 
 #[cfg(test)]

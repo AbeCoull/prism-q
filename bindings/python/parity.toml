@@ -118,6 +118,8 @@ exclude = [
 "run_noisy_expectation_gradient" = "run_noisy_expectation_gradient"
 "run_on" = { rust_only = "runs on a caller-held Backend trait object" }
 "run_on_state" = { rust_only = "runs on a caller-held Backend trait object" }
+"run_pauli_path_observable_budgeted_gpu" = { rust_only = "GPU budgeted Pauli-path expectation engine" }
+"run_pauli_path_observable_gpu" = { rust_only = "GPU Pauli-path expectation engine" }
 "run_qasm" = "run_qasm"
 "run_qasm_dynamic" = "run_qasm_dynamic"
 "run_qec_program" = "QecProgram.run"
@@ -132,6 +134,7 @@ exclude = [
 "run_spd" = "BackendKind.deterministic_pauli"
 "run_spd_observable" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli()" }
 "run_spd_observable_budgeted" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli_budget()" }
+"run_spd_observable_budgeted_gpu" = { rust_only = "GPU budgeted sparse Pauli dynamics expectation engine" }
 "run_spd_observable_light_cone" = { rust_only = "light-cone pruned SPD for research runs" }
 "run_spd_with" = "BackendKind.deterministic_pauli_budget"
 "run_spp" = "BackendKind.stochastic_pauli"

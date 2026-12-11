@@ -23,12 +23,19 @@ use crate::gates::Gate;
 
 mod astar;
 mod dag_ad;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod mitm;
 mod pauli_path;
 mod spd;
 mod spp;
 
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
+#[cfg(feature = "gpu")]
+pub use gpu::{
+    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_observable_budgeted_gpu,
+    run_pauli_path_observable_gpu, run_spd_observable_budgeted_gpu,
+};
 pub use mitm::{
     MitmOptions, MitmResult, MitmScheduleMode, run_mitm_hamiltonian_parallel, run_mitm_observable,
     run_mitm_weighted_observable,

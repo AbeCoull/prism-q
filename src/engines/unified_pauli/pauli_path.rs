@@ -434,7 +434,11 @@ pub(crate) fn validate_pauli_path_noise(noise: &NoiseModel, backend: &str) -> Re
 /// Lowering a `PauliRot` string or a `Fused` matrix rewrites one instruction
 /// into several, so the noise events cannot stay indexed by circuit position.
 /// Emitting a gate's own channels directly after it sidesteps the remapping.
-fn pauli_path_ops(circuit: &Circuit, noise: &NoiseModel, backend: &str) -> Result<Vec<PathOp>> {
+pub(super) fn pauli_path_ops(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    backend: &str,
+) -> Result<Vec<PathOp>> {
     if noise
         .readout
         .iter()

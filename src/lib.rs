@@ -169,6 +169,11 @@ pub use sim::stabilizer_rank::{
 };
 pub use sim::supersite::{SuperSiteOptions, SuperSiteReport, SuperSiteState};
 pub use sim::surrogate::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
+#[cfg(feature = "gpu")]
+pub use sim::unified_pauli::{
+    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_observable_budgeted_gpu,
+    run_pauli_path_observable_gpu, run_spd_observable_budgeted_gpu,
+};
 pub use sim::unified_pauli::{
     MitmOptions, MitmResult, MitmScheduleMode, PauliAxis, PauliTerm, SpdObservableResult,
     SpdResult, SpdTruncation, SppObservableResult, SppResult, inverse_light_cone,

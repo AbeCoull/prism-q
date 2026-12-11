@@ -354,12 +354,14 @@ fn test_scalar_expectation_with_idle_qubits() {
     assert!((actual - expected).abs() < EPS, "{actual} vs {expected}");
 }
 
-// Twelve brickwork layers under Z on every qubit plan lower fused, peak
-// 262144 against 1048576, so the fused network is the one contracted.
+// Fourteen brickwork layers on 14 qubits under Z on every qubit stay below
+// `HYPERCUT_PEAK_THRESHOLD` and `PARALLEL_THRESHOLD_QUBITS` while planning
+// lower fused (total 381897 against 398793 at peak 65536), so the fused
+// network is the one contracted across all derived host tile budgets.
 #[test]
 fn test_scalar_expectation_takes_the_fused_network_when_it_plans_lower() {
-    let circuit = crate::circuits::brickwork_circuit(16, 12, 42);
-    let terms: Vec<PauliTerm> = (0..16).map(PauliTerm::z).collect();
+    let circuit = crate::circuits::brickwork_circuit(14, 14, 42);
+    let terms: Vec<PauliTerm> = (0..14).map(PauliTerm::z).collect();
 
     let unfused = plan_with_restarts(&scalar_network(&circuit, &terms).tensors);
     let fused_circuit = crate::circuit::fusion::fuse_circuit(&circuit, true);

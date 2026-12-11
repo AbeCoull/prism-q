@@ -3454,15 +3454,19 @@ pub prism_q::sim::unified_pauli::SppResult::nonzero_fraction: f64
 pub prism_q::sim::unified_pauli::SppResult::num_samples: usize
 pub prism_q::sim::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
 pub prism_q::sim::unified_pauli::SppResult::t_count: usize
+pub const prism_q::sim::unified_pauli::GPU_PAULI_PATH_MAX_QUBITS: usize
 pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
 pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
@@ -6381,6 +6385,7 @@ pub prism_q::ZxTeleportReport::non_clifford_before: usize
 pub prism_q::ZxTeleportReport::t_count_after: usize
 pub prism_q::ZxTeleportReport::t_count_before: usize
 pub prism_q::ZxTeleportReport::teleports: usize
+pub const prism_q::GPU_PAULI_PATH_MAX_QUBITS: usize
 pub const prism_q::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub const prism_q::MAX_MAJORANA_SURFACE_DISTANCE: usize
 pub trait prism_q::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
@@ -6439,6 +6444,8 @@ pub fn prism_q::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_
 pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub fn prism_q::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_qasm_dynamic(&str, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_qec_program(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
@@ -6451,6 +6458,7 @@ pub fn prism_q::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel
 pub fn prism_q::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>

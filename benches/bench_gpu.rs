@@ -1776,6 +1776,202 @@ fn bench_gpu_cyclotomic(c: &mut Criterion) {
     group.finish();
 }
 
+fn kicked_ising_2d(
+    rows: usize,
+    cols: usize,
+    depth: usize,
+    rx_angle: f64,
+    rzz_angle: f64,
+    p_depol: f64,
+) -> (Circuit, NoiseModel) {
+    let n = rows * cols;
+    let mut c = Circuit::new(n, 0);
+    let mut edges = Vec::new();
+    for r in 0..rows {
+        for col in 0..cols {
+            let u = r * cols + col;
+            if col + 1 < cols {
+                edges.push((u, u + 1));
+            }
+            if r + 1 < rows {
+                edges.push((u, u + cols));
+            }
+        }
+    }
+    for _ in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rx_angle), &[q]);
+        }
+        for &(u, v) in &edges {
+            c.add_gate(Gate::Rzz(rzz_angle), &[u, v]);
+        }
+    }
+    let mut after_gate = vec![Vec::new(); c.instructions.len()];
+    if p_depol > 0.0 {
+        for (idx, inst) in c.instructions.iter().enumerate() {
+            if let Instruction::Gate { targets, .. } = inst {
+                if targets.len() == 1 {
+                    after_gate[idx].push(NoiseEvent {
+                        channel: NoiseChannel::Depolarizing { p: p_depol },
+                        qubits: smallvec![targets[0]],
+                    });
+                } else if targets.len() == 2 {
+                    after_gate[idx].push(NoiseEvent {
+                        channel: NoiseChannel::TwoQubitDepolarizing { p: p_depol },
+                        qubits: smallvec![targets[0], targets[1]],
+                    });
+                }
+            }
+        }
+    }
+    (
+        c,
+        NoiseModel {
+            after_gate,
+            readout: Vec::new(),
+        },
+    )
+}
+
+fn heavy_hex_127(
+    depth: usize,
+    rx_angle: f64,
+    rzz_angle: f64,
+    p_depol: f64,
+) -> (Circuit, NoiseModel) {
+    let n = 127usize;
+    let mut c = Circuit::new(n, 0);
+    let mut edges = Vec::new();
+    for q in 0..n - 1 {
+        if q % 15 != 14 {
+            edges.push((q, q + 1));
+        }
+    }
+    for row in 0..7 {
+        let base = row * 15;
+        for col in (0..15).step_by(4) {
+            let u = base + col;
+            let v = u + 15;
+            if v < n {
+                edges.push((u, v));
+            }
+        }
+    }
+    for _ in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rx_angle), &[q]);
+        }
+        for &(u, v) in &edges {
+            c.add_gate(Gate::Rzz(rzz_angle), &[u, v]);
+        }
+    }
+    let mut after_gate = vec![Vec::new(); c.instructions.len()];
+    if p_depol > 0.0 {
+        for (idx, inst) in c.instructions.iter().enumerate() {
+            if let Instruction::Gate { targets, .. } = inst {
+                if targets.len() == 1 {
+                    after_gate[idx].push(NoiseEvent {
+                        channel: NoiseChannel::Depolarizing { p: p_depol },
+                        qubits: smallvec![targets[0]],
+                    });
+                } else if targets.len() == 2 {
+                    after_gate[idx].push(NoiseEvent {
+                        channel: NoiseChannel::TwoQubitDepolarizing { p: p_depol },
+                        qubits: smallvec![targets[0], targets[1]],
+                    });
+                }
+            }
+        }
+    }
+    (
+        c,
+        NoiseModel {
+            after_gate,
+            readout: Vec::new(),
+        },
+    )
+}
+
+fn bench_gpu_pauli_path(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let mut group = c.benchmark_group("gpu/pauli_path");
+    group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    let (circ_50, noise_50) = kicked_ising_2d(5, 10, 8, 0.30, -0.25, 0.02);
+    let obs_50 = [PauliTerm::z(22)];
+    let budgets_50: &[usize] = if is_fast() {
+        &[65_536]
+    } else {
+        &[262_144, 1_048_576]
+    };
+    for &b_cap in budgets_50 {
+        group.bench_function(BenchmarkId::new("ising_50q_d8_noisy_gpu", b_cap), |b| {
+            b.iter(|| {
+                let res = prism_q::run_pauli_path_observable_budgeted_gpu(
+                    &ctx,
+                    black_box(&circ_50),
+                    black_box(&noise_50),
+                    black_box(&obs_50),
+                    b_cap,
+                )
+                .unwrap();
+                black_box(res.mean)
+            });
+        });
+        group.bench_function(BenchmarkId::new("ising_50q_d8_spd_gpu", b_cap), |b| {
+            b.iter(|| {
+                let res = prism_q::run_spd_observable_budgeted_gpu(
+                    &ctx,
+                    black_box(&circ_50),
+                    black_box(&obs_50),
+                    b_cap,
+                )
+                .unwrap();
+                black_box(res.mean)
+            });
+        });
+        if b_cap <= 262_144 {
+            group.bench_function(BenchmarkId::new("ising_50q_d8_spd_cpu", b_cap), |b| {
+                b.iter(|| {
+                    let res = prism_q::run_spd_observable_budgeted(
+                        black_box(&circ_50),
+                        black_box(&obs_50),
+                        b_cap,
+                    )
+                    .unwrap();
+                    black_box(res.mean)
+                });
+            });
+        }
+    }
+
+    let (circ_127, noise_127) = heavy_hex_127(10, 0.30, -0.25, 0.02);
+    let obs_127 = [PauliTerm::z(63)];
+    let budgets_127: &[usize] = if is_fast() {
+        &[65_536]
+    } else {
+        &[262_144, 1_048_576, 4_194_304]
+    };
+    for &b_cap in budgets_127 {
+        group.bench_function(BenchmarkId::new("heavy_hex_127q_d10_gpu", b_cap), |b| {
+            b.iter(|| {
+                let res = prism_q::run_pauli_path_observable_budgeted_gpu(
+                    &ctx,
+                    black_box(&circ_127),
+                    black_box(&noise_127),
+                    black_box(&obs_127),
+                    b_cap,
+                )
+                .unwrap();
+                black_box(res.mean)
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -1794,6 +1990,7 @@ criterion_group! {
         bench_stab_bts_groups,
         bench_gpu_dm_groups,
         bench_gpu_spectral_dm,
-        bench_gpu_cyclotomic
+        bench_gpu_cyclotomic,
+        bench_gpu_pauli_path
 }
 criterion_main!(benches);

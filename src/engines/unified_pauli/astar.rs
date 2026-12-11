@@ -151,6 +151,40 @@ impl StepFilter<'_> {
         }
         true
     }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn to_gpu_params(
+        self,
+        basis: &BasisMasks,
+    ) -> Option<crate::gpu::kernels::pauli_path::PpAstarParams> {
+        let mut flags = 0u32;
+        if !self.forbid_z.is_empty() {
+            flags |= 1;
+        }
+        if self.check_budget {
+            flags |= 2;
+        }
+        if flags == 0 {
+            return None;
+        }
+        let get = |slice: &[u64], idx: usize| slice.get(idx).copied().unwrap_or(0);
+        Some(crate::gpu::kernels::pauli_path::PpAstarParams {
+            fz0: get(self.forbid_z, 0),
+            fz1: get(self.forbid_z, 1),
+            fx0: get(self.forbid_x, 0),
+            fx1: get(self.forbid_x, 1),
+            fy0: get(self.forbid_y, 0),
+            fy1: get(self.forbid_y, 1),
+            bz0: get(basis.z_basis.as_slice(), 0),
+            bz1: get(basis.z_basis.as_slice(), 1),
+            bx0: get(basis.x_basis.as_slice(), 0),
+            bx1: get(basis.x_basis.as_slice(), 1),
+            by0: get(basis.y_basis.as_slice(), 0),
+            by1: get(basis.y_basis.as_slice(), 1),
+            bad_budget: self.bad_budget,
+            flags,
+        })
+    }
 }
 
 /// Forward reachability table independent of the observable, reusable across queries on one

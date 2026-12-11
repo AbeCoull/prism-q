@@ -1,28 +1,87 @@
-//! `U(1)` block-sparse parallel TEBD accelerator for [`MpsBackend`].
+//! Symmetry-conserving (`U(1)^k` and `Z_2`) block-sparse parallel TEBD accelerator for
+//! [`MpsBackend`].
 
 mod detect;
+mod detect_multi;
 mod tebd;
+mod tebd_multi;
 
 use super::MpsBackend;
 use crate::circuit::Instruction;
 use crate::error::Result;
-use detect::detect_u1_prefix;
+use detect_multi::{MultiLayers, MultiSymPlan, SymPlan, detect_sym_prefix};
 use tebd::{U1Mps, U1WorkerScratch};
+use tebd_multi::MultiSymMps;
 
-/// Minimum chain width at which `U(1)` parallel TEBD runs on the global Rayon pool
+/// Minimum chain width at which symmetry parallel TEBD runs on the global Rayon pool
 /// instead of the narrow pool on performance cores. Below this width a layer has at most
 /// 7 bonds, where stragglers on efficiency cores outweigh the extra threads.
 #[cfg(feature = "parallel")]
 const MIN_GLOBAL_POOL_U1_QUBITS: usize = 16;
 
+/// Norm floor below which unnormalized Hastings TEBD recanonicalizes to prevent
+/// floating-point underflow on deeply truncated chains.
+const RECANON_NORM_FLOOR: f64 = 1e-4;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SymmetrySummary {
+    U1Single {
+        consumed: usize,
+    },
+    U1Multi {
+        consumed: usize,
+        num_components: usize,
+    },
+    Z2 {
+        consumed: usize,
+        h_frame: bool,
+        two_sector: bool,
+    },
+}
+
+#[cfg(test)]
+pub(super) fn detect_symmetry_summary(
+    num_qubits: usize,
+    instructions: &[Instruction],
+) -> Option<SymmetrySummary> {
+    let plan = detect_sym_prefix(num_qubits, instructions)?;
+    Some(match plan {
+        SymPlan::U1Single(p) => SymmetrySummary::U1Single {
+            consumed: p.consumed,
+        },
+        SymPlan::Multi(p) => match p.payload {
+            MultiLayers::U1Multi { num_components, .. } => SymmetrySummary::U1Multi {
+                consumed: p.consumed,
+                num_components,
+            },
+            MultiLayers::Z2 {
+                h_frame,
+                ref init_frame,
+                ..
+            } => {
+                const EPS_SQ: f64 = 1e-28;
+                let two_sector = init_frame
+                    .iter()
+                    .any(|v| v[0].norm_sqr() > EPS_SQ && v[1].norm_sqr() > EPS_SQ);
+                SymmetrySummary::Z2 {
+                    consumed: p.consumed,
+                    h_frame,
+                    two_sector,
+                }
+            }
+        },
+    })
+}
+
 impl MpsBackend {
-    /// Detect a leading `U(1)` conserving prefix from a freshly initialized `|0...0>`
-    /// chain, evolve it through Hastings inversion-free block-sparse parallel TEBD, and
-    /// materialize the resulting state into `self.sites`.
+    /// Detect a leading symmetry-conserving (`U(1)^k` or `Z_2`) prefix from a freshly
+    /// initialized `|0...0>` chain, evolve it through Hastings inversion-free block-sparse
+    /// parallel TEBD, and materialize the resulting state into `self.sites`.
     ///
-    /// Returns `Ok(Some(consumed))` when the `U(1)` path executed `instructions[..consumed]`
-    /// (leaving `instructions[consumed..]` for the dense MPS path), or `Ok(None)` when the
-    /// circuit does not qualify (leaving `self` untouched).
+    /// Returns `Ok(Some(consumed))` when the symmetry path executed
+    /// `instructions[..consumed]` (leaving `instructions[consumed..]` for the dense MPS
+    /// path), or `Ok(None)` when the circuit does not qualify (leaving `self` untouched).
     pub(super) fn try_apply_u1_prefix(
         &mut self,
         instructions: &[Instruction],
@@ -30,7 +89,7 @@ impl MpsBackend {
         if !self.fresh_zero {
             return Ok(None);
         }
-        let Some(plan) = detect_u1_prefix(self.num_qubits, instructions) else {
+        let Some(plan) = detect_sym_prefix(self.num_qubits, instructions) else {
             return Ok(None);
         };
         #[cfg(debug_assertions)]
@@ -43,19 +102,38 @@ impl MpsBackend {
         #[cfg(feature = "parallel")]
         let use_narrow = self.num_qubits < MIN_GLOBAL_POOL_U1_QUBITS;
 
-        #[cfg(feature = "parallel")]
-        let run = || self.execute_u1_plan(&plan);
-        #[cfg(feature = "parallel")]
-        let (sites, consumed) = crate::backend::hybrid::on_narrow_pool(use_narrow, run)?;
+        match plan {
+            SymPlan::U1Single(u1_plan) => {
+                #[cfg(feature = "parallel")]
+                let run = || self.execute_u1_plan(&u1_plan);
+                #[cfg(feature = "parallel")]
+                let (sites, consumed) = crate::backend::hybrid::on_narrow_pool(use_narrow, run)?;
 
-        #[cfg(not(feature = "parallel"))]
-        let (sites, consumed) = self.execute_u1_plan(&plan)?;
+                #[cfg(not(feature = "parallel"))]
+                let (sites, consumed) = self.execute_u1_plan(&u1_plan)?;
 
-        self.sites = sites;
-        self.logical_to_site = plan.final_logical_to_site;
-        self.site_to_logical = plan.final_site_to_logical;
-        self.center = None;
-        Ok(Some(consumed))
+                self.sites = sites;
+                self.logical_to_site = u1_plan.final_logical_to_site;
+                self.site_to_logical = u1_plan.final_site_to_logical;
+                self.center = None;
+                Ok(Some(consumed))
+            }
+            SymPlan::Multi(multi_plan) => {
+                #[cfg(feature = "parallel")]
+                let run = || self.execute_multi_plan(&multi_plan);
+                #[cfg(feature = "parallel")]
+                let (sites, consumed) = crate::backend::hybrid::on_narrow_pool(use_narrow, run)?;
+
+                #[cfg(not(feature = "parallel"))]
+                let (sites, consumed) = self.execute_multi_plan(&multi_plan)?;
+
+                self.sites = sites;
+                self.logical_to_site = multi_plan.final_logical_to_site;
+                self.site_to_logical = multi_plan.final_site_to_logical;
+                self.center = None;
+                Ok(Some(consumed))
+            }
+        }
     }
 
     fn execute_u1_plan(
@@ -72,10 +150,6 @@ impl MpsBackend {
         let mut workspaces: Vec<U1WorkerScratch> = (0..num_workers)
             .map(|_| U1WorkerScratch::default())
             .collect();
-
-        /// Norm floor below which unnormalized Hastings TEBD recanonicalizes to prevent
-        /// floating-point underflow on deeply truncated chains.
-        const RECANON_NORM_FLOOR: f64 = 1e-4;
 
         let num_layers = plan.layers.len();
         let mut base_angle = self.truncation_angle;
@@ -110,6 +184,103 @@ impl MpsBackend {
 
         let sites = mps.to_dense_sites(plan.global_phase, self.workspace_cap, &self.limits)?;
         Ok((sites, plan.consumed))
+    }
+
+    fn execute_multi_plan(
+        &mut self,
+        plan: &MultiSymPlan,
+    ) -> Result<(Vec<super::SiteTensor>, usize)> {
+        #[cfg(feature = "parallel")]
+        let num_workers = rayon::current_num_threads().max(1);
+        #[cfg(not(feature = "parallel"))]
+        let num_workers = 1usize;
+
+        let mut workspaces: Vec<U1WorkerScratch> = (0..num_workers)
+            .map(|_| U1WorkerScratch::default())
+            .collect();
+
+        let mut base_angle = self.truncation_angle;
+        let mut cum_delta = 0.0f64;
+
+        match &plan.payload {
+            MultiLayers::U1Multi {
+                init_bits,
+                init_site_comp,
+                layers,
+                post_diag,
+                ..
+            } => {
+                let mut mps = MultiSymMps::from_u1_basis_bits(init_bits, init_site_comp);
+                let num_layers = layers.len();
+                for (layer_idx, layer) in layers.iter().enumerate() {
+                    let report = mps.apply_u1_multi_layer(
+                        layer,
+                        self.max_bond_dim,
+                        self.svd_epsilon,
+                        self.workspace_cap,
+                        &self.limits,
+                        &mut workspaces,
+                    )?;
+                    self.bond_high_water = self.bond_high_water.max(report.peak_bond);
+                    if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
+                        self.truncation_discarded += report.sum_rel_d;
+                        cum_delta += report.sum_abs_delta;
+                        self.truncation_angle = base_angle + cum_delta.clamp(0.0, 1.0).asin();
+                        self.check_min_fidelity()?;
+                    }
+                    if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
+                        mps.recanonicalize_exact(&mut workspaces)?;
+                        base_angle = self.truncation_angle;
+                        cum_delta = 0.0;
+                    }
+                }
+                for &(site, diag) in post_diag {
+                    mps.apply_diag_1q(site, diag);
+                }
+                let sites =
+                    mps.to_dense_sites(plan.global_phase, None, self.workspace_cap, &self.limits)?;
+                Ok((sites, plan.consumed))
+            }
+            MultiLayers::Z2 {
+                init_frame,
+                layers,
+                post_1q,
+                ..
+            } => {
+                let (mut mps, init_phase) =
+                    MultiSymMps::from_z2_product_state(init_frame, &mut workspaces)?;
+                let num_layers = layers.len();
+                for (layer_idx, layer) in layers.iter().enumerate() {
+                    let report = mps.apply_z2_layer(
+                        layer,
+                        self.max_bond_dim,
+                        self.svd_epsilon,
+                        self.workspace_cap,
+                        &self.limits,
+                        &mut workspaces,
+                    )?;
+                    self.bond_high_water = self.bond_high_water.max(report.peak_bond);
+                    if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
+                        self.truncation_discarded += report.sum_rel_d;
+                        cum_delta += report.sum_abs_delta;
+                        self.truncation_angle = base_angle + cum_delta.clamp(0.0, 1.0).asin();
+                        self.check_min_fidelity()?;
+                    }
+                    if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
+                        mps.recanonicalize_exact(&mut workspaces)?;
+                        base_angle = self.truncation_angle;
+                        cum_delta = 0.0;
+                    }
+                }
+                let sites = mps.to_dense_sites(
+                    plan.global_phase * init_phase,
+                    Some(post_1q),
+                    self.workspace_cap,
+                    &self.limits,
+                )?;
+                Ok((sites, plan.consumed))
+            }
+        }
     }
 
     #[cfg(debug_assertions)]

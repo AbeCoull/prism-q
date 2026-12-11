@@ -93,13 +93,13 @@ impl SiteBlocks {
 /// Persistent scratch per worker allocated once per `U(1)` run and reused across layers.
 #[derive(Default)]
 pub(super) struct U1WorkerScratch {
-    svd: SvdWorkspace,
-    qr: ThinQr,
-    theta_col: Vec<Complex64>,
-    p01: Vec<Complex64>,
-    p10: Vec<Complex64>,
-    b_left: Vec<Complex64>,
-    a_right: Vec<Complex64>,
+    pub(super) svd: SvdWorkspace,
+    pub(super) qr: ThinQr,
+    pub(super) theta_col: Vec<Complex64>,
+    pub(super) p01: Vec<Complex64>,
+    pub(super) p10: Vec<Complex64>,
+    pub(super) b_left: Vec<Complex64>,
+    pub(super) a_right: Vec<Complex64>,
 }
 
 /// `U(1)` total-`Sz` block-sparse Hastings canonical MPS (`0`-based bond indexing).
@@ -163,7 +163,7 @@ struct SectorUpdateOut {
 }
 
 #[inline]
-fn add_scaled_submatrix(
+pub(super) fn add_scaled_submatrix(
     dst: &mut [Complex64],
     dst_stride: usize,
     offset: (usize, usize),
@@ -523,7 +523,7 @@ fn run_sector_update(
 
 /// Dispatch `work_count` independent items across persistent worker workspaces using a
 /// lock-free dynamic queue (LPT when the caller sorts items descending by weight).
-fn dispatch_dynamic<F>(work_count: usize, workspaces: &mut [U1WorkerScratch], work: F)
+pub(super) fn dispatch_dynamic<F>(work_count: usize, workspaces: &mut [U1WorkerScratch], work: F)
 where
     F: Fn(usize, &mut U1WorkerScratch) + Sync,
 {

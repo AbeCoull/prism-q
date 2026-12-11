@@ -1,0 +1,393 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use num_complex::Complex64;
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
+use super::TensorNetworkBackend;
+use super::expectation::{ScalarExpectationNetwork, expectation_zero_state};
+use super::hypercut::plan_hypercut_reconf;
+use super::plan::{
+    HYPERCUT_CALLS, HYPERCUT_PEAK_THRESHOLD, TensorMeta, plan_pairs, plan_with_restarts,
+};
+use super::slice::replay_plan;
+use super::tensor::Tensor;
+use crate::backend::Backend;
+use crate::backend::statevector::StatevectorBackend;
+use crate::circuit::Circuit;
+use crate::gates::Gate;
+use crate::limits::ResolvedLimits;
+use crate::pauli::PauliTerm;
+
+fn grid_2d_circuit(rows: usize, cols: usize, layers: usize, seed: u64) -> Circuit {
+    let n = rows * cols;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..layers {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+            c.add_gate(Gate::Rz(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+        }
+        if layer % 2 == 0 {
+            for parity in 0..2 {
+                for r in 0..rows {
+                    for col in (parity..cols.saturating_sub(1)).step_by(2) {
+                        let q = r * cols + col;
+                        c.add_gate(Gate::Cz, &[q, q + 1]);
+                    }
+                }
+            }
+        } else {
+            for parity in 0..2 {
+                for r in (parity..rows.saturating_sub(1)).step_by(2) {
+                    for col in 0..cols {
+                        let q = r * cols + col;
+                        c.add_gate(Gate::Cz, &[q, q + cols]);
+                    }
+                }
+            }
+        }
+    }
+    c
+}
+
+fn regular_3_edges(n: usize, seed: u64) -> Vec<(usize, usize)> {
+    assert!(n >= 4 && n.is_multiple_of(2));
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut edges: Vec<(usize, usize)> = Vec::with_capacity((3 * n) / 2);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        edges.push((i.min(j), i.max(j)));
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = rng.random_range(0..=i);
+        perm.swap(i, j);
+    }
+    for pair in perm.as_chunks::<2>().0 {
+        let e = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+        if !edges.contains(&e) {
+            edges.push(e);
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+}
+
+fn qaoa_3reg_circuit(n: usize, p_layers: usize, seed: u64) -> (Circuit, Vec<(usize, usize)>) {
+    let edges = regular_3_edges(n, seed);
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xA5A5_5A5A);
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for _ in 0..p_layers {
+        let gamma = rng.random::<f64>() * std::f64::consts::PI;
+        let beta = rng.random::<f64>() * std::f64::consts::PI;
+        for &(u, v) in &edges {
+            c.add_gate(Gate::Rzz(gamma), &[u, v]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(beta), &[q]);
+        }
+    }
+    (c, edges)
+}
+
+fn heavy_hex_edges(hex_rows: usize, hex_cols: usize, cap: usize) -> Vec<(usize, usize)> {
+    let mut coord_to_id: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut corner_edges = Vec::new();
+    let mut get_id = |coord: (usize, usize)| -> usize {
+        let next = coord_to_id.len();
+        *coord_to_id.entry(coord).or_insert(next)
+    };
+    for r in 0..=hex_rows {
+        for c in 0..=(2 * hex_cols + 1) {
+            let u = get_id((r, c));
+            if c < 2 * hex_cols + 1 {
+                let v = get_id((r, c + 1));
+                corner_edges.push((u, v));
+            }
+            if r < hex_rows && (r + c) % 2 == 0 {
+                let v = get_id((r + 1, c));
+                corner_edges.push((u, v));
+            }
+        }
+    }
+    let mut n = coord_to_id.len();
+    let mut full_edges = Vec::with_capacity(corner_edges.len() * 2);
+    for (u, v) in corner_edges {
+        let mid = n;
+        n += 1;
+        full_edges.push((u, mid));
+        full_edges.push((mid, v));
+    }
+    let mut adj = vec![Vec::new(); n];
+    for &(u, v) in &full_edges {
+        adj[u].push(v);
+        adj[v].push(u);
+    }
+    let mut remap = vec![usize::MAX; n];
+    let mut queue = VecDeque::new();
+    let mut count = 0usize;
+    remap[0] = 0;
+    count += 1;
+    queue.push_back(0);
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if remap[v] == usize::MAX && count < cap {
+                remap[v] = count;
+                count += 1;
+                queue.push_back(v);
+            }
+        }
+    }
+    full_edges
+        .into_iter()
+        .filter(|&(u, v)| remap[u] != usize::MAX && remap[v] != usize::MAX)
+        .map(|(u, v)| (remap[u].min(remap[v]), remap[u].max(remap[v])))
+        .collect()
+}
+
+fn heavy_hex_circuit(
+    hex_rows: usize,
+    hex_cols: usize,
+    n: usize,
+    layers: usize,
+    seed: u64,
+) -> (Circuit, usize) {
+    let edges = heavy_hex_edges(hex_rows, hex_cols, n);
+    let mut deg = vec![0usize; n];
+    let mut used_colors = vec![0u32; n];
+    let mut color_layers: Vec<Vec<(usize, usize)>> = Vec::new();
+    for &(u, v) in &edges {
+        deg[u] += 1;
+        deg[v] += 1;
+        let busy = used_colors[u] | used_colors[v];
+        let color = (!busy).trailing_zeros() as usize;
+        used_colors[u] |= 1u32 << color;
+        used_colors[v] |= 1u32 << color;
+        if color >= color_layers.len() {
+            color_layers.resize_with(color + 1, Vec::new);
+        }
+        color_layers[color].push((u, v));
+    }
+    let center = (0..n)
+        .filter(|&q| deg[q] == 3)
+        .min_by_key(|&q| q.abs_diff(n / 2))
+        .unwrap_or(n / 2);
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..layers {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+            c.add_gate(Gate::Rz(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+        }
+        for &(u, v) in &color_layers[layer % color_layers.len()] {
+            c.add_gate(Gate::Cz, &[u, v]);
+        }
+    }
+    (c, center)
+}
+
+fn zero_amplitude_network(circuit: &Circuit) -> Vec<Tensor> {
+    let mut tn = TensorNetworkBackend::new(42);
+    tn.init(circuit.num_qubits, 0).unwrap();
+    for inst in &circuit.instructions {
+        tn.apply(inst).unwrap();
+    }
+    let mut tensors = tn.tensors;
+    let bra_zero = vec![Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)];
+    for &out_leg in &tn.output_legs {
+        tensors.push(Tensor {
+            data: bra_zero.clone(),
+            shape: smallvec::smallvec![2],
+            legs: smallvec::smallvec![out_leg],
+        });
+    }
+    tensors
+}
+
+#[test]
+fn test_hypercut_exact_parity_4x4_grid_and_20q_qaoa() {
+    let grid = grid_2d_circuit(4, 4, 5, 42);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(grid.num_qubits, 0).unwrap();
+    sv.apply_instructions(&grid.instructions).unwrap();
+    let sv_amp0 = sv.export_statevector().unwrap()[0];
+    let sv_z5 = sv.pauli_expectations(&[vec![PauliTerm::z(5)]]).unwrap()[0];
+
+    let mut amp_net = zero_amplitude_network(&grid);
+    let amp_metas: Vec<TensorMeta> = amp_net.iter().map(TensorMeta::of).collect();
+    let amp_greedy = plan_pairs(amp_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let amp_hc = plan_hypercut_reconf(&amp_metas, &amp_greedy).expect("hypercut plans 4x4 grid");
+    let amp_res = replay_plan(&mut amp_net, &amp_hc);
+    assert_eq!(amp_res.data.len(), 1);
+    assert!(
+        (amp_res.data[0] - sv_amp0).norm() < 1e-12,
+        "4x4 <0|U|0> mismatch: {:?} vs {:?}",
+        amp_res.data[0],
+        sv_amp0
+    );
+
+    let mut z5_net = ScalarExpectationNetwork::for_observable(&grid, &[PauliTerm::z(5)]).unwrap();
+    let z5_metas: Vec<TensorMeta> = z5_net.tensors.iter().map(TensorMeta::of).collect();
+    let z5_greedy = plan_pairs(z5_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let z5_hc = plan_hypercut_reconf(&z5_metas, &z5_greedy).expect("hypercut plans 4x4 <Z_5>");
+    let z5_res = replay_plan(&mut z5_net.tensors, &z5_hc);
+    assert!(
+        (z5_res.data[0].re - sv_z5).abs() < 1e-12,
+        "4x4 <Z_5> mismatch: {} vs {sv_z5}",
+        z5_res.data[0].re
+    );
+    let end_to_end_z5 = expectation_zero_state(
+        &grid,
+        &[PauliTerm::z(5)],
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    assert!((end_to_end_z5 - sv_z5).abs() < 1e-12);
+
+    let (qaoa, edges) = qaoa_3reg_circuit(20, 2, 42);
+    let mut sv_q = StatevectorBackend::new(42);
+    sv_q.init(qaoa.num_qubits, 0).unwrap();
+    sv_q.apply_instructions(&qaoa.instructions).unwrap();
+    let q_amp0 = sv_q.export_statevector().unwrap()[0];
+    let (u, v) = edges[0];
+    let zz = [PauliTerm::z(u), PauliTerm::z(v)];
+    let sv_zz = sv_q.pauli_expectations(&[zz.to_vec()]).unwrap()[0];
+
+    let mut q_amp_net = zero_amplitude_network(&qaoa);
+    let q_amp_metas: Vec<TensorMeta> = q_amp_net.iter().map(TensorMeta::of).collect();
+    let q_amp_greedy = plan_pairs(q_amp_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let q_amp_hc =
+        plan_hypercut_reconf(&q_amp_metas, &q_amp_greedy).expect("hypercut plans 20q QAOA");
+    let q_amp_res = replay_plan(&mut q_amp_net, &q_amp_hc);
+    assert!(
+        (q_amp_res.data[0] - q_amp0).norm() < 1e-12,
+        "20q QAOA <0|U|0> mismatch: {:?} vs {:?}",
+        q_amp_res.data[0],
+        q_amp0
+    );
+
+    let mut q_zz_net = ScalarExpectationNetwork::for_observable(&qaoa, &zz).unwrap();
+    let q_zz_metas: Vec<TensorMeta> = q_zz_net.tensors.iter().map(TensorMeta::of).collect();
+    let q_zz_greedy = plan_pairs(q_zz_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let q_zz_hc =
+        plan_hypercut_reconf(&q_zz_metas, &q_zz_greedy).expect("hypercut plans 20q QAOA <ZZ>");
+    let q_zz_res = replay_plan(&mut q_zz_net.tensors, &q_zz_hc);
+    assert!(
+        (q_zz_res.data[0].re - sv_zz).abs() < 1e-12,
+        "20q QAOA <Z_u Z_v> mismatch: {} vs {sv_zz}",
+        q_zz_res.data[0].re
+    );
+}
+
+#[test]
+fn test_hypercut_plan_is_bit_identical_across_calls() {
+    let grid = grid_2d_circuit(5, 5, 4, 42);
+    let net = ScalarExpectationNetwork::for_observable(&grid, &[PauliTerm::z(12)]).unwrap();
+    let a = plan_with_restarts(&net.tensors);
+    let b = plan_with_restarts(&net.tensors);
+    assert_eq!(a.pairs, b.pairs);
+    assert_eq!(a.peak, b.peak);
+    assert_eq!(a.total, b.total);
+
+    let (hh, center) = heavy_hex_circuit(3, 3, 65, 9, 42);
+    let hh_net = ScalarExpectationNetwork::for_observable(&hh, &[PauliTerm::z(center)]).unwrap();
+    let ha = plan_with_restarts(&hh_net.tensors);
+    let hb = plan_with_restarts(&hh_net.tensors);
+    assert_eq!(ha.pairs, hb.pairs);
+    assert_eq!(ha.peak, hb.peak);
+    assert_eq!(ha.total, hb.total);
+}
+
+#[test]
+fn test_hypercut_best_of_both_guard_never_exceeds_greedy_peak() {
+    let grid = grid_2d_circuit(5, 5, 4, 42);
+    let (qaoa, _) = qaoa_3reg_circuit(40, 2, 42);
+    let (hh, center) = heavy_hex_circuit(3, 3, 65, 9, 42);
+    let hea = crate::circuits::hardware_efficient_ansatz(30, 7, 42);
+
+    let networks: Vec<Vec<Tensor>> = vec![
+        ScalarExpectationNetwork::for_observable(&grid, &[PauliTerm::z(12)])
+            .unwrap()
+            .tensors,
+        zero_amplitude_network(&qaoa),
+        ScalarExpectationNetwork::for_observable(&hh, &[PauliTerm::z(center)])
+            .unwrap()
+            .tensors,
+        ScalarExpectationNetwork::for_observable(&hea, &[PauliTerm::z(0), PauliTerm::z(15)])
+            .unwrap()
+            .tensors,
+    ];
+
+    for tensors in networks {
+        let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
+        let greedy = plan_pairs(metas, None, usize::MAX, usize::MAX).unwrap();
+        let planned = plan_with_restarts(&tensors);
+        assert!(
+            (planned.peak, planned.total) <= (greedy.peak, greedy.total),
+            "planned ({}, {}) worse than greedy ({}, {})",
+            planned.peak,
+            planned.total,
+            greedy.peak,
+            greedy.total
+        );
+    }
+}
+
+#[test]
+fn test_hypercut_achieves_peak_reduction_on_grid_and_qaoa() {
+    let grid5 = grid_2d_circuit(5, 5, 4, 0xDEAD_BEEF);
+    let grid5_net = ScalarExpectationNetwork::for_observable(&grid5, &[PauliTerm::z(12)]).unwrap();
+    let grid5_metas: Vec<TensorMeta> = grid5_net.tensors.iter().map(TensorMeta::of).collect();
+    let grid5_greedy = plan_pairs(grid5_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    assert!(
+        grid5_greedy.peak >= HYPERCUT_PEAK_THRESHOLD,
+        "5x5 d=4 <Z_12> greedy peak {} below threshold",
+        grid5_greedy.peak
+    );
+    let grid5_hc = plan_hypercut_reconf(&grid5_metas, &grid5_greedy).unwrap();
+    assert!(
+        grid5_hc.peak * 4 <= grid5_greedy.peak,
+        "5x5 d=4 <Z_12> expected >=4x peak reduction: greedy={}, hypercut={}",
+        grid5_greedy.peak,
+        grid5_hc.peak
+    );
+
+    let (qaoa40, _) = qaoa_3reg_circuit(40, 2, 0xDEAD_BEEF);
+    let qaoa_net = zero_amplitude_network(&qaoa40);
+    let qaoa_metas: Vec<TensorMeta> = qaoa_net.iter().map(TensorMeta::of).collect();
+    let qaoa_greedy = plan_pairs(qaoa_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let qaoa_hc = plan_hypercut_reconf(&qaoa_metas, &qaoa_greedy).unwrap();
+    assert!(
+        qaoa_hc.peak * 4 <= qaoa_greedy.peak,
+        "40q QAOA p=2 expected >=4x peak reduction: greedy={}, hypercut={}",
+        qaoa_greedy.peak,
+        qaoa_hc.peak
+    );
+}
+
+#[test]
+fn test_hypercut_skips_easy_1d_brickwork_below_threshold() {
+    let easy = crate::circuits::brickwork_circuit(40, 8, 42);
+    let net = ScalarExpectationNetwork::for_observable(&easy, &[PauliTerm::z(20)]).unwrap();
+    let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
+    let greedy = plan_pairs(metas, None, usize::MAX, usize::MAX).unwrap();
+    assert!(
+        greedy.peak < HYPERCUT_PEAK_THRESHOLD,
+        "1D brickwork peak {} unexpectedly crossed threshold",
+        greedy.peak
+    );
+
+    let before = HYPERCUT_CALLS.with(std::cell::Cell::get);
+    let planned = plan_with_restarts(&net.tensors);
+    let after = HYPERCUT_CALLS.with(std::cell::Cell::get);
+    assert_eq!(after, before, "HyperCut must be skipped below threshold");
+    assert_eq!(planned.pairs, greedy.pairs);
+    assert_eq!(planned.peak, greedy.peak);
+    assert_eq!(planned.total, greedy.total);
+}

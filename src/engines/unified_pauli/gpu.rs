@@ -606,9 +606,7 @@ impl GpuPauliState {
             &mut self.d_l2_disc,
         )?;
         std::mem::swap(&mut self.buf_a, &mut self.buf_b);
-        let out_count = self.read_count(ctx)?;
-        debug_assert!(out_count <= budget);
-        self.num_terms = out_count;
+        self.num_terms = budget;
         Ok(())
     }
 

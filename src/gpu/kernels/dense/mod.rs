@@ -39,7 +39,7 @@ pub(crate) use measure::{
 pub(crate) use noise::{noise_damping, noise_kraus, noise_thermal};
 #[cfg(test)]
 pub(crate) use ozaki::compose_5q_unitary;
-pub(crate) use ozaki::{OZAKI_5Q_MIN_DENSE2Q, OZAKI_5Q_MIN_QUBITS, launch_apply_ozaki_5q};
+pub(crate) use ozaki::{OZAKI_5Q_MIN_QUBITS, OZAKI_5Q_MIN_WORK, launch_apply_ozaki_5q};
 pub(in crate::gpu::kernels) use sample::{SAMPLE_BLOCK_LOG, SAMPLE_THREADS, plan_walk};
 pub(crate) use sample::{sample_sorted, walk_moves_fewer_bytes};
 pub(crate) use tiles::{

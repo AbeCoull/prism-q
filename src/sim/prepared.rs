@@ -16,7 +16,7 @@ use crate::sim::gradient::{self, ExpectationGradient};
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, RunOutcome, ShotsResult, Simulate,
-    Unseeded, prepared_route, simulate,
+    Unseeded, prepared_route_with_params, simulate,
 };
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -53,7 +53,14 @@ impl Clone for PreparedCircuit {
         let route = self
             .noise
             .is_none()
-            .then(|| prepared_route(&self.kind, &self.template, self.limits.as_ref()))
+            .then(|| {
+                prepared_route_with_params(
+                    &self.kind,
+                    &self.template,
+                    Some(&self.params),
+                    self.limits.as_ref(),
+                )
+            })
             .flatten();
         Self {
             template: self.template.clone(),
@@ -111,7 +118,7 @@ impl PreparedCircuit {
     ) -> Result<Self> {
         params.validate(&template)?;
         ResolvedLimits::resolve(limits.as_ref()).validate()?;
-        let route = prepared_route(&kind, &template, limits.as_ref());
+        let route = prepared_route_with_params(&kind, &template, Some(&params), limits.as_ref());
         let (skeleton, plan) = FusionPlan::capture_with_params(
             &template,
             &params,
@@ -786,7 +793,14 @@ impl PreparedCircuit {
                         let worker = worker.get_or_insert_with(|| {
                             let route = noise
                                 .is_none()
-                                .then(|| prepared_route(kind, template, limits.as_ref()))
+                                .then(|| {
+                                    prepared_route_with_params(
+                                        kind,
+                                        template,
+                                        Some(params),
+                                        limits.as_ref(),
+                                    )
+                                })
                                 .flatten();
                             Self::assemble(
                                 template.clone(),

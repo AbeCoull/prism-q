@@ -170,7 +170,9 @@ fn explicit_pauli_kinds_keep_their_expectation_route_after_validation() {
     let stochastic = BackendKind::StochasticPauli { num_samples: 17 };
     assert!(matches!(
         decide_expectations(&stochastic, &circuit, &observables, &limits),
-        Ok(ExpectationRoute::Stochastic(17))
+        Ok(ExpectationRoute::Common(CommonObservableRoute::Stochastic(
+            17
+        )))
     ));
     let bad = vec![vec![PauliTerm::z(2)]];
     assert!(matches!(
@@ -186,7 +188,7 @@ fn clifford_expectations_take_exact_pauli_propagation_under_auto() {
     circuit.add_gate(Gate::Cx, &[0, 1]);
     let observables = vec![vec![PauliTerm::z(0), PauliTerm::z(1)]];
     let route = decide_expectations(&BackendKind::Auto, &circuit, &observables, &limits()).unwrap();
-    let ExpectationRoute::Deterministic(truncation) = route else {
+    let ExpectationRoute::Common(CommonObservableRoute::Deterministic(truncation)) = route else {
         panic!("a Clifford circuit takes exact Pauli propagation");
     };
     assert!(!truncation.can_discard());
@@ -198,14 +200,18 @@ fn clifford_expectations_take_exact_pauli_propagation_under_auto() {
 
 #[test]
 fn expectation_rule_reports_explicit_kinds_as_explicit() {
-    let exact = ExpectationRoute::Deterministic(SpdTruncation::Threshold {
-        epsilon: 0.0,
-        max_terms: 0,
-    });
-    let truncating = ExpectationRoute::Deterministic(SpdTruncation::Threshold {
-        epsilon: 1e-6,
-        max_terms: 0,
-    });
+    let exact = ExpectationRoute::Common(CommonObservableRoute::Deterministic(
+        SpdTruncation::Threshold {
+            epsilon: 0.0,
+            max_terms: 0,
+        },
+    ));
+    let truncating = ExpectationRoute::Common(CommonObservableRoute::Deterministic(
+        SpdTruncation::Threshold {
+            epsilon: 1e-6,
+            max_terms: 0,
+        },
+    ));
     let explicit = BackendKind::DeterministicPauli {
         truncation: SpdTruncation::Threshold {
             epsilon: 0.0,
@@ -298,7 +304,10 @@ fn decide_expectations_above_cap_probes_sparse_at_most_once() {
 
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     let route = decide_expectations(&BackendKind::Auto, &w_state, &obs, &limits).unwrap();
-    assert!(matches!(route, ExpectationRoute::SparseProbed(_)));
+    assert!(matches!(
+        route,
+        ExpectationRoute::Common(CommonObservableRoute::SparseProbed(_))
+    ));
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
 
     let hea = crate::circuits::hardware_efficient_ansatz(32, 2, 42);
@@ -307,13 +316,16 @@ fn decide_expectations_above_cap_probes_sparse_at_most_once() {
     let route = decide_expectations(&BackendKind::Auto, &hea, &hea_obs, &limits).unwrap();
     assert!(matches!(
         route,
-        ExpectationRoute::Native(BackendPlan::Mps { .. })
+        ExpectationRoute::Common(CommonObservableRoute::Native(BackendPlan::Mps { .. }))
     ));
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
 
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     let marginal = decide_marginals_after_spd(&BackendKind::Auto, &w_state, &limits).unwrap();
-    assert!(matches!(marginal, MarginalRoute::SparseProbed(_)));
+    assert!(matches!(
+        marginal,
+        MarginalRoute::Common(CommonObservableRoute::SparseProbed(_))
+    ));
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
 }
 
@@ -593,7 +605,10 @@ fn below_cap_exact_low_bond_mps_routes_shots_and_expectations_with_zero_error() 
     let route = decide_expectations(&BackendKind::Auto, &bw20, &wide_obs, &rlim).unwrap();
     assert!(matches!(
         route,
-        ExpectationRoute::Native(BackendPlan::Mps { exact: true, .. })
+        ExpectationRoute::Common(CommonObservableRoute::Native(BackendPlan::Mps {
+            exact: true,
+            ..
+        }))
     ));
     let auto_exp = simulate(&bw20)
         .limits(lim)
@@ -684,7 +699,7 @@ fn above_cap_2d_grid_local_expectations_take_tensor_without_scaled_sparse_probe(
     let route = decide_expectations(&BackendKind::Auto, &grid, &obs, &cap).unwrap();
     assert!(matches!(
         route,
-        ExpectationRoute::Tensor(_, RouteRule::TensorOverMps)
+        ExpectationRoute::Common(CommonObservableRoute::Tensor(_, RouteRule::TensorOverMps))
     ));
     // Only the tiny 256-slot small probe ran; the scaled sparse_support_probe never ran.
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
@@ -1131,4 +1146,166 @@ fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
         ResolvedBackend::RealStatevector
     );
     assert_eq!(sub_counts.counts.values().sum::<u64>(), 512);
+}
+
+#[test]
+fn sparse_probed_marginals_collapse_terminal_measurement() {
+    let n = 16;
+    let mut c = Circuit::new(n, 1);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::T, &[0]);
+    for q in 1..(n - 1) {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    for q in 2..10 {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::H, &[q]);
+    }
+    c.add_measure(0, 0);
+
+    let rlim = limits();
+    let fp = fingerprint::CircuitFingerprint::analyze(&c, 0);
+    assert!(
+        fp.log2_support_bound > 8,
+        "circuit must skip exact_support_within and trigger probe_small_sparse"
+    );
+    let route = decide_marginals_after_spd(&BackendKind::Auto, &c, &rlim).unwrap();
+    assert!(
+        matches!(
+            route,
+            MarginalRoute::Common(CommonObservableRoute::Native(BackendPlan::Sparse))
+        ),
+        "terminal measurement must not use uncollapsed SparseProbed route"
+    );
+
+    let auto_m = simulate(&c).seed(42).marginals().unwrap();
+    let sv_m = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .marginals()
+        .unwrap();
+    let sparse_m = simulate(&c)
+        .backend(BackendKind::Sparse)
+        .seed(42)
+        .marginals()
+        .unwrap();
+
+    assert_eq!(auto_m.metadata.backend, ResolvedBackend::Sparse);
+    assert!(
+        (auto_m.marginals[0].0 - 1.0).abs() < 1e-10 || (auto_m.marginals[0].1 - 1.0).abs() < 1e-10,
+        "qubit 0 must be collapsed, got {:?}",
+        auto_m.marginals[0]
+    );
+    for q in 0..n {
+        assert!(
+            (auto_m.marginals[q].0 - sv_m.marginals[q].0).abs() < 1e-10
+                && (auto_m.marginals[q].1 - sv_m.marginals[q].1).abs() < 1e-10,
+            "auto vs statevector mismatch at qubit {q}: {:?} vs {:?}",
+            auto_m.marginals[q],
+            sv_m.marginals[q]
+        );
+        assert!(
+            (auto_m.marginals[q].0 - sparse_m.marginals[q].0).abs() < 1e-10
+                && (auto_m.marginals[q].1 - sparse_m.marginals[q].1).abs() < 1e-10,
+            "auto vs explicit sparse mismatch at qubit {q}: {:?} vs {:?}",
+            auto_m.marginals[q],
+            sparse_m.marginals[q]
+        );
+    }
+}
+
+#[test]
+fn prepared_route_require_exact_preserves_explicit_backend_kind() {
+    let mut builder = crate::CircuitBuilder::new(10);
+    for q in 0..10 {
+        builder.ry(0.3 + 0.05 * q as f64, q).param(q);
+    }
+    for q in 0..9 {
+        builder.cx(q, q + 1);
+    }
+    let (circuit, params) = builder.build_parametric();
+    let hamiltonian = PauliObservable::from_terms(vec![(1.0, vec![PauliTerm::z(0)])]).unwrap();
+
+    let mps = BackendKind::Mps { max_bond_dim: 4 };
+    let mps_plan = simulate(&circuit)
+        .backend(mps.clone())
+        .require_exact()
+        .plan(Query::GradientShift {
+            hamiltonian: &hamiltonian,
+            parameters: &params,
+        })
+        .unwrap();
+    assert!(
+        mps_plan.would_fail.is_some(),
+        "explicit MPS shift plan must reject require_exact"
+    );
+    let mps_err = simulate(&circuit)
+        .backend(mps)
+        .require_exact()
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap_err();
+    assert!(
+        matches!(mps_err, PrismError::IncompatibleBackend { .. }),
+        "expected IncompatibleBackend for explicit MPS with require_exact, got {mps_err:?}"
+    );
+
+    let tn_bounded = BackendKind::TensorNetworkBounded { tolerance: 1e-4 };
+    let tn_err = simulate(&circuit)
+        .backend(tn_bounded)
+        .require_exact()
+        .seed(42)
+        .expectation_gradient_shift(&hamiltonian, &params)
+        .unwrap_err();
+    match tn_err {
+        PrismError::IncompatibleBackend { backend, .. } => {
+            assert_eq!(backend, "TensorNetworkBounded");
+        }
+        other => panic!("expected IncompatibleBackend for TensorNetworkBounded, got {other:?}"),
+    }
+}
+
+#[test]
+fn prepared_circuit_auto_does_not_lock_sparse_from_zero_template_angles() {
+    use crate::circuit::PreparedCircuit;
+
+    let n = 16;
+    let mut builder = crate::CircuitBuilder::new(n);
+    for q in 0..n {
+        builder.rx(0.0, q).param(q);
+    }
+    for q in 0..(n - 1) {
+        builder.cx(q, q + 1);
+    }
+    let (template, params) = builder.build_parametric();
+    let limits = crate::Limits::new().max_sparse_qubits(10);
+    let mut prepared =
+        PreparedCircuit::with_limits(template.clone(), params.clone(), BackendKind::Auto, limits)
+            .unwrap();
+
+    let angles = [0.7; 16];
+    let outcome = prepared.run(&angles, 42).unwrap();
+    let bound = params.bind(&template, &angles).unwrap();
+    let expected = simulate(&bound).limits(limits).seed(42).run().unwrap();
+
+    let got_m = outcome.probabilities.unwrap().marginals();
+    let want_m = expected.probabilities.unwrap().marginals();
+    for (q, (g, w)) in got_m.iter().zip(&want_m).enumerate() {
+        assert!(
+            (g.0 - w.0).abs() < 1e-10 && (g.1 - w.1).abs() < 1e-10,
+            "marginal mismatch at qubit {q}: {g:?} vs {w:?}"
+        );
+    }
+
+    let obs = vec![vec![PauliTerm::z(0)], vec![PauliTerm::z(15)]];
+    let got_exp = prepared.expectation_values(&angles, &obs, 42).unwrap();
+    let want_exp = simulate(&bound)
+        .limits(limits)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (g, w) in got_exp.iter().zip(&want_exp) {
+        assert!((g - w).abs() < 1e-10, "{g} vs {w}");
+    }
 }

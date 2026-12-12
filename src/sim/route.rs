@@ -949,7 +949,7 @@ pub(super) fn decide_shots_with_probe(
     Ok((ShotRoute::PerShot, None))
 }
 
-pub(super) enum ExpectationRoute {
+pub(super) enum CommonObservableRoute {
     Stochastic(usize),
     Deterministic(SpdTruncation),
     Register(Box<RegisterExpectations>),
@@ -963,8 +963,12 @@ pub(super) enum ExpectationRoute {
         crate::backend::tensornetwork::BoundedExpectations,
         RouteRule,
     ),
-    Statevector,
     Native(BackendPlan),
+}
+
+pub(super) enum ExpectationRoute {
+    Common(CommonObservableRoute),
+    Statevector,
 }
 
 pub(super) fn decide_expectations(
@@ -976,46 +980,60 @@ pub(super) fn decide_expectations(
     require_unitary_expectation_circuit(kind, circuit)?;
     validate_observables(observables, circuit.num_qubits)?;
     match kind {
-        BackendKind::StochasticPauli { num_samples } => {
-            Ok(ExpectationRoute::Stochastic(*num_samples))
-        }
-        BackendKind::DeterministicPauli { truncation } => {
-            Ok(ExpectationRoute::Deterministic(*truncation))
-        }
+        BackendKind::StochasticPauli { num_samples } => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::Stochastic(*num_samples),
+        )),
+        BackendKind::DeterministicPauli { truncation } => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::Deterministic(*truncation),
+        )),
         _ if (kind.is_auto() || kind.is_stabilizer_family()) && circuit.is_clifford_only() => {
-            Ok(ExpectationRoute::Deterministic(SpdTruncation::Threshold {
-                epsilon: 0.0,
-                max_terms: 0,
-            }))
+            Ok(ExpectationRoute::Common(
+                CommonObservableRoute::Deterministic(SpdTruncation::Threshold {
+                    epsilon: 0.0,
+                    max_terms: 0,
+                }),
+            ))
         }
         _ if kind.is_auto() => {
             let prefer_sparse = auto_sparse_beats_clifford_register(circuit, limits);
             if !prefer_sparse
                 && let Some(plan) = decide_register_expectations(circuit, observables, limits)
             {
-                return Ok(ExpectationRoute::Register(Box::new(plan)));
+                return Ok(ExpectationRoute::Common(CommonObservableRoute::Register(
+                    Box::new(plan),
+                )));
             }
             if !prefer_sparse && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit) {
                 if rewritten.is_clifford_only() {
-                    return Ok(ExpectationRoute::TeleportedClifford(Box::new(rewritten)));
+                    return Ok(ExpectationRoute::Common(
+                        CommonObservableRoute::TeleportedClifford(Box::new(rewritten)),
+                    ));
                 }
                 if let Some(plan) = decide_register_expectations(&rewritten, observables, limits) {
-                    return Ok(ExpectationRoute::TeleportedRegister(Box::new(plan)));
+                    return Ok(ExpectationRoute::Common(
+                        CommonObservableRoute::TeleportedRegister(Box::new(plan)),
+                    ));
                 }
             }
             if let Some(hg) =
                 specialized::decide_hypergraph_expectations(circuit, observables.len(), limits)
             {
-                return Ok(ExpectationRoute::HypergraphC3(Box::new(hg)));
+                return Ok(ExpectationRoute::Common(
+                    CommonObservableRoute::HypergraphC3(Box::new(hg)),
+                ));
             }
             if !observables.is_empty()
                 && specialized::observables_are_orbit_supported(observables)
                 && let Some(probe) = specialized::probe_auto_orbit(circuit, limits)
             {
-                return Ok(ExpectationRoute::OrbitQuotient(Box::new(probe)));
+                return Ok(ExpectationRoute::Common(
+                    CommonObservableRoute::OrbitQuotient(Box::new(probe)),
+                ));
             }
             if let Some(plan) = specialized::probe_auto_subspace(circuit, limits) {
-                return Ok(ExpectationRoute::Subspace(Box::new(plan)));
+                return Ok(ExpectationRoute::Common(CommonObservableRoute::Subspace(
+                    Box::new(plan),
+                )));
             }
             match select_auto_waterfall(
                 kind,
@@ -1028,16 +1046,18 @@ pub(super) fn decide_expectations(
                     tensor_observables: Some(observables),
                 },
             )? {
-                AutoWaterfallOutcome::Tensor(planned, rule) => {
-                    Ok(ExpectationRoute::Tensor(planned, rule))
-                }
-                AutoWaterfallOutcome::Plan(_, Some(sparse)) => {
-                    Ok(ExpectationRoute::SparseProbed(sparse))
-                }
+                AutoWaterfallOutcome::Tensor(planned, rule) => Ok(ExpectationRoute::Common(
+                    CommonObservableRoute::Tensor(planned, rule),
+                )),
+                AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(ExpectationRoute::Common(
+                    CommonObservableRoute::SparseProbed(sparse),
+                )),
                 AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, None) => {
                     Ok(ExpectationRoute::Statevector)
                 }
-                AutoWaterfallOutcome::Plan(plan, None) => Ok(ExpectationRoute::Native(plan)),
+                AutoWaterfallOutcome::Plan(plan, None) => Ok(ExpectationRoute::Common(
+                    CommonObservableRoute::Native(plan),
+                )),
                 AutoWaterfallOutcome::DecomposedFallback => {
                     unreachable!("decomposed is false")
                 }
@@ -1048,12 +1068,13 @@ pub(super) fn decide_expectations(
         BackendKind::StatevectorGpu { .. } => Ok(ExpectationRoute::Statevector),
         BackendKind::TensorNetwork => {
             validate_explicit_backend(kind, circuit, limits)?;
-            Ok(ExpectationRoute::Tensor(
+            Ok(ExpectationRoute::Common(CommonObservableRoute::Tensor(
                 crate::backend::tensornetwork::plan_expectations(circuit, observables, limits)?,
                 RouteRule::ExplicitBackend,
-            ))
+            )))
         }
-        _ => decide_native_expectations(kind, circuit, limits).map(ExpectationRoute::Native),
+        _ => decide_native_expectations(kind, circuit, limits)
+            .map(|plan| ExpectationRoute::Common(CommonObservableRoute::Native(plan))),
     }
 }
 
@@ -1093,44 +1114,34 @@ pub(super) fn grouped_statevector(
 
 pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> RouteRule {
     match route {
-        ExpectationRoute::Tensor(_, rule) => *rule,
-        ExpectationRoute::Register(_) => RouteRule::CliffordRegister,
-        ExpectationRoute::TeleportedClifford(_) | ExpectationRoute::TeleportedRegister(_) => {
-            RouteRule::ZxPhaseTeleport
-        }
-        ExpectationRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
-        ExpectationRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
-        ExpectationRoute::Native(BackendPlan::RealStatevector { .. }) if kind.is_auto() => {
-            RouteRule::RealStatevector
-        }
-        ExpectationRoute::Deterministic(truncation)
-            if !truncation.can_discard() && kind.is_auto() =>
-        {
-            RouteRule::SpdExact
-        }
-        _ if !kind.is_auto() => RouteRule::ExplicitBackend,
-        _ => RouteRule::Default,
+        ExpectationRoute::Common(common) => match common {
+            CommonObservableRoute::Tensor(_, rule) => *rule,
+            CommonObservableRoute::Register(_) => RouteRule::CliffordRegister,
+            CommonObservableRoute::TeleportedClifford(_)
+            | CommonObservableRoute::TeleportedRegister(_) => RouteRule::ZxPhaseTeleport,
+            CommonObservableRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
+            CommonObservableRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
+            CommonObservableRoute::Native(BackendPlan::RealStatevector { .. })
+                if kind.is_auto() =>
+            {
+                RouteRule::RealStatevector
+            }
+            CommonObservableRoute::Deterministic(truncation)
+                if !truncation.can_discard() && kind.is_auto() =>
+            {
+                RouteRule::SpdExact
+            }
+            _ if !kind.is_auto() => RouteRule::ExplicitBackend,
+            _ => RouteRule::Default,
+        },
+        ExpectationRoute::Statevector if !kind.is_auto() => RouteRule::ExplicitBackend,
+        ExpectationRoute::Statevector => RouteRule::Default,
     }
 }
 
 pub(super) enum MarginalRoute {
-    Stochastic(usize),
-    Deterministic(SpdTruncation),
-    Register(Box<RegisterExpectations>),
-    TeleportedClifford(Box<Circuit>),
-    TeleportedRegister(Box<RegisterExpectations>),
-    HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
-    OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
-    Subspace(Box<crate::engines::subspace::SubspacePlan>),
-    SparseProbed(Box<crate::backend::sparse::SparseBackend>),
-    Spd {
-        budget: Option<usize>,
-    },
-    Tensor(
-        crate::backend::tensornetwork::BoundedExpectations,
-        RouteRule,
-    ),
-    Native(BackendPlan),
+    Common(CommonObservableRoute),
+    Spd { budget: Option<usize> },
     Probabilities,
 }
 
@@ -1142,11 +1153,15 @@ pub(super) fn decide_marginals(
     match kind {
         BackendKind::StochasticPauli { num_samples } => {
             validate_pauli_marginal_backend(kind, circuit)?;
-            return Ok(MarginalRoute::Stochastic(*num_samples));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::Stochastic(
+                *num_samples,
+            )));
         }
         BackendKind::DeterministicPauli { truncation } => {
             validate_pauli_marginal_backend(kind, circuit)?;
-            return Ok(MarginalRoute::Deterministic(*truncation));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::Deterministic(
+                *truncation,
+            )));
         }
         _ => {}
     }
@@ -1160,7 +1175,9 @@ pub(super) fn decide_marginals(
             .map(|q| vec![PauliTerm::z(q)])
             .collect();
         if let Some(plan) = decide_register_expectations(circuit, &observables, limits) {
-            return Ok(MarginalRoute::Register(Box::new(plan)));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::Register(
+                Box::new(plan),
+            )));
         }
     }
     if !prefer_sparse
@@ -1169,13 +1186,17 @@ pub(super) fn decide_marginals(
         && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit)
     {
         if rewritten.is_clifford_only() {
-            return Ok(MarginalRoute::TeleportedClifford(Box::new(rewritten)));
+            return Ok(MarginalRoute::Common(
+                CommonObservableRoute::TeleportedClifford(Box::new(rewritten)),
+            ));
         }
         let observables: Vec<Vec<PauliTerm>> = (0..rewritten.num_qubits)
             .map(|q| vec![PauliTerm::z(q)])
             .collect();
         if let Some(plan) = decide_register_expectations(&rewritten, &observables, limits) {
-            return Ok(MarginalRoute::TeleportedRegister(Box::new(plan)));
+            return Ok(MarginalRoute::Common(
+                CommonObservableRoute::TeleportedRegister(Box::new(plan)),
+            ));
         }
     }
     if kind.is_auto()
@@ -1198,21 +1219,28 @@ pub(super) fn decide_marginals_after_spd(
 ) -> Result<MarginalRoute> {
     #[cfg(feature = "distributed")]
     if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
-        return Ok(MarginalRoute::Native(resolve_backend(
-            kind, circuit, false, limits,
+        return Ok(MarginalRoute::Common(CommonObservableRoute::Native(
+            resolve_backend(kind, circuit, false, limits),
         )));
     }
-    if kind.is_auto() && !has_nonunitary_or_classical_ops(circuit) {
+    let unitary_circuit = !has_nonunitary_or_classical_ops(circuit);
+    if kind.is_auto() && unitary_circuit {
         if let Some(hg) =
             specialized::decide_hypergraph_expectations(circuit, circuit.num_qubits, limits)
         {
-            return Ok(MarginalRoute::HypergraphC3(Box::new(hg)));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::HypergraphC3(
+                Box::new(hg),
+            )));
         }
         if let Some(probe) = specialized::probe_auto_orbit(circuit, limits) {
-            return Ok(MarginalRoute::OrbitQuotient(Box::new(probe)));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::OrbitQuotient(
+                Box::new(probe),
+            )));
         }
         if let Some(plan) = specialized::probe_auto_subspace(circuit, limits) {
-            return Ok(MarginalRoute::Subspace(Box::new(plan)));
+            return Ok(MarginalRoute::Common(CommonObservableRoute::Subspace(
+                Box::new(plan),
+            )));
         }
         let (decomposed, has_partial_independence) =
             match plan_probability_route(kind, circuit, limits) {
@@ -1239,16 +1267,24 @@ pub(super) fn decide_marginals_after_spd(
                 tensor_observables: Some(&observables),
             },
         )? {
-            AutoWaterfallOutcome::Tensor(planned, rule) => Ok(MarginalRoute::Tensor(planned, rule)),
-            AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(MarginalRoute::SparseProbed(sparse)),
-            AutoWaterfallOutcome::Plan(plan, None) => Ok(MarginalRoute::Native(plan)),
+            AutoWaterfallOutcome::Tensor(planned, rule) => Ok(MarginalRoute::Common(
+                CommonObservableRoute::Tensor(planned, rule),
+            )),
+            AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(MarginalRoute::Common(
+                CommonObservableRoute::SparseProbed(sparse),
+            )),
+            AutoWaterfallOutcome::Plan(plan, None) => {
+                Ok(MarginalRoute::Common(CommonObservableRoute::Native(plan)))
+            }
             AutoWaterfallOutcome::DecomposedFallback => Ok(MarginalRoute::Probabilities),
         };
     }
     Ok(
         match decide_native_with_probe(kind, circuit, false, limits)? {
-            (Some(_), Some(sparse)) => MarginalRoute::SparseProbed(Box::new(sparse)),
-            (Some(plan), None) => MarginalRoute::Native(plan),
+            (Some(_), Some(sparse)) if unitary_circuit => {
+                MarginalRoute::Common(CommonObservableRoute::SparseProbed(Box::new(sparse)))
+            }
+            (Some(plan), _) => MarginalRoute::Common(CommonObservableRoute::Native(plan)),
             (None, _) => MarginalRoute::Probabilities,
         },
     )

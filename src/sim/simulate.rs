@@ -284,18 +284,14 @@ impl<'c> Simulate<'c, Seeded> {
         decline_saves(self.circuit, format_args!("{:?}", self.kind), terminal)
     }
 
-    /// Execute `num_shots` times, collecting per-shot classical bits. Accepts
-    /// an attached noise model.
-    #[inline]
-    pub fn shots(self, num_shots: usize) -> Result<ShotsResult> {
-        self.reject_saves("shots")?;
-        let seed = self.seed_value();
-        let limits = &self.resolved_limits()?;
-        let require_exact = self.require_exact;
-        let req = self.route_request(limits);
-        let decision = decide_shots_request(req, num_shots, "shot sampling")?;
-        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
-        let result = match decision {
+    fn execute_non_standard_shots(
+        self,
+        decision: ShotDecision,
+        num_shots: usize,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ShotsResult> {
+        match decision {
             ShotDecision::NoisyMpo { max_bond_dim } => mpo_shots_noisy(
                 self.circuit,
                 self.noise_model.expect("NoisyMpo requires noise"),
@@ -303,7 +299,7 @@ impl<'c> Simulate<'c, Seeded> {
                 num_shots,
                 seed,
                 limits,
-            )?,
+            ),
             #[cfg(feature = "distributed")]
             ShotDecision::NoisyDistributed => {
                 let BackendKind::StatevectorDistributed { context } = &self.kind else {
@@ -317,7 +313,7 @@ impl<'c> Simulate<'c, Seeded> {
                     num_shots,
                     seed,
                     limits,
-                )?
+                )
             }
             ShotDecision::Noisy(route) => execute_noisy_shots(
                 self.kind,
@@ -327,7 +323,7 @@ impl<'c> Simulate<'c, Seeded> {
                 num_shots,
                 seed,
                 limits,
-            )?,
+            ),
             ShotDecision::InitialState(_) => shots_from_initial_state(
                 &self.kind,
                 self.circuit,
@@ -335,7 +331,7 @@ impl<'c> Simulate<'c, Seeded> {
                 num_shots,
                 seed,
                 limits,
-            )?,
+            ),
             #[cfg(feature = "distributed")]
             ShotDecision::Distributed(_) => {
                 let BackendKind::StatevectorDistributed { context } = &self.kind else {
@@ -346,8 +342,26 @@ impl<'c> Simulate<'c, Seeded> {
                         result.metadata.reason = RouteRule::ExplicitBackend;
                         result
                     },
-                )?
+                )
             }
+            ShotDecision::Standard { .. } => {
+                unreachable!("Standard shot decisions are handled by caller")
+            }
+        }
+    }
+
+    /// Execute `num_shots` times, collecting per-shot classical bits. Accepts
+    /// an attached noise model.
+    #[inline]
+    pub fn shots(self, num_shots: usize) -> Result<ShotsResult> {
+        self.reject_saves("shots")?;
+        let seed = self.seed_value();
+        let limits = &self.resolved_limits()?;
+        let require_exact = self.require_exact;
+        let req = self.route_request(limits);
+        let decision = decide_shots_request(req, num_shots, "shot sampling")?;
+        reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
+        let result = match decision {
             ShotDecision::Standard {
                 folded,
                 route,
@@ -356,6 +370,7 @@ impl<'c> Simulate<'c, Seeded> {
                 let target = folded.as_ref().unwrap_or(self.circuit);
                 run_shots_for_route(self.kind, target, route, probe, num_shots, seed, limits)?
             }
+            other => self.execute_non_standard_shots(other, num_shots, seed, limits)?,
         };
         ensure_exact_result(require_exact, &result.metadata)?;
         Ok(result)
@@ -376,70 +391,8 @@ impl<'c> Simulate<'c, Seeded> {
         let req = self.route_request(limits);
         let decision = decide_shots_request(req, num_shots, "count sampling")?;
         reject_if_inexact(require_exact, &self.kind, || decision.exactness(req))?;
+        let num_classical_bits = self.circuit.num_classical_bits;
         let (counts, metadata) = match decision {
-            ShotDecision::NoisyMpo { max_bond_dim } => {
-                let shots = mpo_shots_noisy(
-                    self.circuit,
-                    self.noise_model.expect("NoisyMpo requires noise"),
-                    max_bond_dim,
-                    num_shots,
-                    seed,
-                    limits,
-                )?;
-                (shots.counts(), shots.metadata)
-            }
-            #[cfg(feature = "distributed")]
-            ShotDecision::NoisyDistributed => {
-                let BackendKind::StatevectorDistributed { context } = &self.kind else {
-                    unreachable!("NoisyDistributed requires StatevectorDistributed");
-                };
-                let shots = run_noisy_shots_distributed(
-                    &self.kind,
-                    context.clone(),
-                    self.circuit,
-                    self.noise_model.expect("NoisyDistributed requires noise"),
-                    num_shots,
-                    seed,
-                    limits,
-                )?;
-                (shots.counts(), shots.metadata)
-            }
-            ShotDecision::Noisy(route) => {
-                let shots = execute_noisy_shots(
-                    self.kind,
-                    self.circuit,
-                    self.noise_model.expect("Noisy requires noise"),
-                    route,
-                    num_shots,
-                    seed,
-                    limits,
-                )?;
-                (shots.counts(), shots.metadata)
-            }
-            ShotDecision::InitialState(_) => {
-                let shots = shots_from_initial_state(
-                    &self.kind,
-                    self.circuit,
-                    self.initial_state.expect("InitialState requires state"),
-                    num_shots,
-                    seed,
-                    limits,
-                )?;
-                (shots.counts(), shots.metadata)
-            }
-            #[cfg(feature = "distributed")]
-            ShotDecision::Distributed(_) => {
-                let BackendKind::StatevectorDistributed { context } = &self.kind else {
-                    unreachable!("Distributed requires StatevectorDistributed");
-                };
-                let shots =
-                    run_shots_distributed(context.clone(), self.circuit, num_shots, seed, limits)
-                        .map(|mut result| {
-                        result.metadata.reason = RouteRule::ExplicitBackend;
-                        result
-                    })?;
-                (shots.counts(), shots.metadata)
-            }
             ShotDecision::Standard {
                 folded,
                 route,
@@ -448,11 +401,15 @@ impl<'c> Simulate<'c, Seeded> {
                 let target = folded.as_ref().unwrap_or(self.circuit);
                 run_counts_for_route(self.kind, target, route, probe, num_shots, seed, limits)?
             }
+            other => {
+                let shots = self.execute_non_standard_shots(other, num_shots, seed, limits)?;
+                (shots.counts(), shots.metadata)
+            }
         };
         ensure_exact_result(require_exact, &metadata)?;
         Ok(CountsResult {
             counts,
-            num_classical_bits: self.circuit.num_classical_bits,
+            num_classical_bits,
             metadata,
         })
     }
@@ -513,6 +470,49 @@ impl<'c> Simulate<'c, Seeded> {
         };
         ensure_exact_result(self.require_exact, &result.metadata)?;
         Ok(result)
+    }
+
+    fn exact_mixture_expectation_values(
+        &self,
+        observables: &[Vec<PauliTerm>],
+        noise_model: &NoiseModel,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ExpectationResult> {
+        let values = noise::dm_expectation_values(
+            &self.kind,
+            self.circuit,
+            observables,
+            Some(noise_model),
+            self.initial_state,
+            seed,
+            limits,
+        )?;
+        Ok(analytic_expectations(
+            values,
+            exact_mixture_metadata(&self.kind),
+        ))
+    }
+
+    fn exact_mixture_observable_expectation(
+        &self,
+        observable: &PauliObservable,
+        noise_model: &NoiseModel,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ObservableExpectation> {
+        let result = self.exact_mixture_expectation_values(
+            &observable_vecs(observable),
+            noise_model,
+            seed,
+            limits,
+        )?;
+        Ok(weighted_observable_result(
+            observable,
+            &result.values,
+            None,
+            result.metadata,
+        ))
     }
 
     /// Compute `⟨ψ|P|ψ⟩` for each joint Pauli observable on the circuit's
@@ -594,29 +594,11 @@ impl<'c> Simulate<'c, Seeded> {
                     return Ok(result);
                 }
                 require_exact_mixture(&self.kind, "expectation values")?;
-                let values = noise::dm_expectation_values(
-                    &self.kind,
-                    self.circuit,
-                    observables,
-                    Some(noise_model),
-                    self.initial_state,
-                    seed,
-                    limits,
-                )?;
-                analytic_expectations(values, exact_mixture_metadata(&self.kind))
+                self.exact_mixture_expectation_values(observables, noise_model, seed, limits)?
             }
             ExpectationDecision::ExactMixture => {
                 let noise_model = self.noise_model.expect("ExactMixture requires noise");
-                let values = noise::dm_expectation_values(
-                    &self.kind,
-                    self.circuit,
-                    observables,
-                    Some(noise_model),
-                    self.initial_state,
-                    seed,
-                    limits,
-                )?;
-                analytic_expectations(values, exact_mixture_metadata(&self.kind))
+                self.exact_mixture_expectation_values(observables, noise_model, seed, limits)?
             }
             ExpectationDecision::InitialState(_) => expectation_values_from_initial_state(
                 &self.kind,
@@ -815,39 +797,11 @@ impl<'c> Simulate<'c, Seeded> {
                     return Ok(result);
                 }
                 require_exact_mixture(&self.kind, "expectation values")?;
-                let values = noise::dm_expectation_values(
-                    &self.kind,
-                    self.circuit,
-                    &observable_vecs(observable),
-                    Some(noise_model),
-                    self.initial_state,
-                    seed,
-                    limits,
-                )?;
-                weighted_observable_result(
-                    observable,
-                    &values,
-                    None,
-                    exact_mixture_metadata(&self.kind),
-                )
+                self.exact_mixture_observable_expectation(observable, noise_model, seed, limits)?
             }
             ExpectationDecision::ExactMixture => {
                 let noise_model = self.noise_model.expect("ExactMixture requires noise");
-                let values = noise::dm_expectation_values(
-                    &self.kind,
-                    self.circuit,
-                    &observable_vecs(observable),
-                    Some(noise_model),
-                    self.initial_state,
-                    seed,
-                    limits,
-                )?;
-                weighted_observable_result(
-                    observable,
-                    &values,
-                    None,
-                    exact_mixture_metadata(&self.kind),
-                )
+                self.exact_mixture_observable_expectation(observable, noise_model, seed, limits)?
             }
             ExpectationDecision::InitialState(_) => {
                 let result = expectation_values_from_initial_state(

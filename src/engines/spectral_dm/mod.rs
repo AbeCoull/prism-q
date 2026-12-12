@@ -35,8 +35,9 @@ mod tests;
 #[cfg(test)]
 use linalg::hermitian_jacobi_evd_descending;
 use linalg::{
+    build_1q_kraus_gram, build_1q_kraus_recomb, build_2q_kraus_gram, build_2q_kraus_recomb,
     colmajor_matmul, gram_hermitian_into, hermitian_evd_descending_into, pack_1q_sectors,
-    pack_2q_sectors, unpack_1q_sectors, unpack_2q_sectors,
+    pack_2q_sectors, push_single_kraus_tape, unpack_1q_sectors, unpack_2q_sectors,
 };
 
 #[inline]
@@ -54,6 +55,52 @@ fn with_spectral_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> R + Send) 
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
+
+pub(super) enum ChannelKraus<'a> {
+    Identity,
+    OneQ(usize, Vec<[[Complex64; 2]; 2]>),
+    TwoQ(usize, usize, Cow<'a, [[[Complex64; 4]; 4]]>),
+}
+
+pub(super) fn resolve_channel_kraus<'a>(
+    targets: &[usize],
+    channel: &'a NoiseChannel,
+    num_qubits: usize,
+) -> Result<ChannelKraus<'a>> {
+    validate_channel_targets(targets, channel, num_qubits)?;
+    match channel {
+        NoiseChannel::Pauli { px, py, pz } if *px == 0.0 && *py == 0.0 && *pz == 0.0 => {
+            Ok(ChannelKraus::Identity)
+        }
+        NoiseChannel::Depolarizing { p } if *p == 0.0 => Ok(ChannelKraus::Identity),
+        NoiseChannel::AmplitudeDamping { gamma } | NoiseChannel::PhaseDamping { gamma }
+            if *gamma == 0.0 =>
+        {
+            Ok(ChannelKraus::Identity)
+        }
+        NoiseChannel::TwoQubitDepolarizing { p } if *p == 0.0 => Ok(ChannelKraus::Identity),
+        NoiseChannel::Pauli { .. }
+        | NoiseChannel::Depolarizing { .. }
+        | NoiseChannel::AmplitudeDamping { .. }
+        | NoiseChannel::PhaseDamping { .. }
+        | NoiseChannel::ThermalRelaxation { .. }
+        | NoiseChannel::Custom { .. } => Ok(ChannelKraus::OneQ(targets[0], kraus_1q(channel))),
+        NoiseChannel::TwoQubitDepolarizing { p } => Ok(ChannelKraus::TwoQ(
+            targets[0],
+            targets[1],
+            Cow::Owned(depolarizing_2q_kraus(*p)),
+        )),
+        NoiseChannel::Kraus2q { kraus } => Ok(ChannelKraus::TwoQ(
+            targets[0],
+            targets[1],
+            Cow::Borrowed(kraus),
+        )),
+        NoiseChannel::Leakage { .. }
+        | NoiseChannel::Seepage { .. }
+        | NoiseChannel::LeakageTransport { .. }
+        | NoiseChannel::QuasiStatic { .. } => unreachable!("validated above"),
+    }
+}
 
 /// Largest qubit count admitted by [`SpectralDmState`].
 const MAX_SPECTRAL_DM_QUBITS: usize = 26;
@@ -770,21 +817,7 @@ impl SpectralDmState {
             // Single Kraus op: apply directly without eigendecomposition.
             let op = kraus[0];
             let r = self.kets.len();
-            if let Some(ref mut log) = tape {
-                let mut c_mat = vec![ZERO; (2 * r) * (2 * r)];
-                for a in 0..r {
-                    c_mat[a * (2 * r) + a] = op[0][0];
-                    c_mat[a * (2 * r) + (r + a)] = op[0][1];
-                    c_mat[(r + a) * (2 * r) + a] = op[1][0];
-                    c_mat[(r + a) * (2 * r) + (r + a)] = op[1][1];
-                }
-                log.push(RecordedCompression {
-                    kind: CompressionKind::OneQubit(qubit),
-                    r_in: r,
-                    r_out: r,
-                    c_mat,
-                });
-            }
+            push_single_kraus_tape(&mut tape, CompressionKind::OneQubit(qubit), r, &op);
             self.apply_gate_unchecked(&Gate::Fused(Box::new(op)), &[qubit])?;
             return Ok(());
         }
@@ -803,40 +836,7 @@ impl SpectralDmState {
             let mr = m * r;
             let g_len = mr * mr;
             ensure_complex_scratch(&mut self.scratch_g, g_len, "apply_1q_kraus")?;
-            let g = &mut self.scratch_g[..g_len];
-            for c in 0..m {
-                for d in c..m {
-                    let kc = &kraus[c];
-                    let kd = &kraus[d];
-                    let mut mcd = [[ZERO; 2]; 2];
-                    for u in 0..2 {
-                        for v in 0..2 {
-                            mcd[u][v] = kc[0][u].conj() * kd[0][v] + kc[1][u].conj() * kd[1][v];
-                        }
-                    }
-                    for a in 0..r {
-                        let b_start = if c == d { a } else { 0 };
-                        for b in b_start..r {
-                            let a00 = a_mat[b * (2 * r) + a];
-                            let a01 = a_mat[(r + b) * (2 * r) + a];
-                            let a10 = a_mat[b * (2 * r) + (r + a)];
-                            let a11 = a_mat[(r + b) * (2 * r) + (r + a)];
-                            let val = mcd[0][0] * a00
-                                + mcd[0][1] * a01
-                                + mcd[1][0] * a10
-                                + mcd[1][1] * a11;
-                            let i = c * r + a;
-                            let j = d * r + b;
-                            if i == j {
-                                g[j * mr + i] = Complex64::new(val.re, 0.0);
-                            } else {
-                                g[j * mr + i] = val;
-                                g[i * mr + j] = val.conj();
-                            }
-                        }
-                    }
-                }
-            }
+            build_1q_kraus_gram(a_mat, r, kraus, &mut self.scratch_g[..g_len]);
 
             hermitian_evd_descending_into(
                 &self.scratch_g[..g_len],
@@ -853,27 +853,13 @@ impl SpectralDmState {
             let cols_c = 2 * r_new;
             let c_len = rows_c * cols_c;
             ensure_complex_scratch(&mut self.scratch_c, c_len, "apply_1q_kraus")?;
-            let c_mat = &mut self.scratch_c[..c_len];
-            let evecs = &self.scratch_evecs[..mr * mr];
-            for a in 0..r {
-                for j in 0..r_new {
-                    let mut s00 = ZERO;
-                    let mut s01 = ZERO;
-                    let mut s10 = ZERO;
-                    let mut s11 = ZERO;
-                    for c in 0..m {
-                        let w = evecs[j * mr + (c * r + a)];
-                        s00 += w * kraus[c][0][0];
-                        s01 += w * kraus[c][0][1];
-                        s10 += w * kraus[c][1][0];
-                        s11 += w * kraus[c][1][1];
-                    }
-                    c_mat[j * rows_c + a] = s00;
-                    c_mat[j * rows_c + (r + a)] = s01;
-                    c_mat[(r_new + j) * rows_c + a] = s10;
-                    c_mat[(r_new + j) * rows_c + (r + a)] = s11;
-                }
-            }
+            build_1q_kraus_recomb(
+                &self.scratch_evecs[..mr * mr],
+                r,
+                r_new,
+                kraus,
+                &mut self.scratch_c[..c_len],
+            );
 
             colmajor_matmul(
                 &self.scratch_s[..s_len],
@@ -952,27 +938,7 @@ impl SpectralDmState {
         if kraus.len() == 1 {
             let op = kraus[0];
             let r = self.kets.len();
-            if let Some(ref mut log) = tape {
-                let rows_c = 4 * r;
-                let mut c_mat = vec![ZERO; rows_c * rows_c];
-                for out_s in 0..4 {
-                    for in_s in 0..4 {
-                        let v = op[out_s][in_s];
-                        if v == ZERO {
-                            continue;
-                        }
-                        for a in 0..r {
-                            c_mat[(out_s * r + a) * rows_c + (in_s * r + a)] = v;
-                        }
-                    }
-                }
-                log.push(RecordedCompression {
-                    kind: CompressionKind::TwoQubit(q0, q1),
-                    r_in: r,
-                    r_out: r,
-                    c_mat,
-                });
-            }
+            push_single_kraus_tape(&mut tape, CompressionKind::TwoQubit(q0, q1), r, &op);
             self.apply_gate_unchecked(&Gate::Fused2q(Box::new(op)), &[q0, q1])?;
             return Ok(());
         }
@@ -996,45 +962,7 @@ impl SpectralDmState {
             let mr = m * r;
             let g_len = mr * mr;
             ensure_complex_scratch(&mut self.scratch_g, g_len, "apply_2q_kraus")?;
-            let g = &mut self.scratch_g[..g_len];
-            for c in 0..m {
-                for d in c..m {
-                    let kc = &kraus[c];
-                    let kd = &kraus[d];
-                    let mut mcd = [[ZERO; 4]; 4];
-                    for u in 0..4 {
-                        for v in 0..4 {
-                            let mut acc = ZERO;
-                            for w in 0..4 {
-                                acc += kc[w][u].conj() * kd[w][v];
-                            }
-                            mcd[u][v] = acc;
-                        }
-                    }
-                    for a in 0..r {
-                        let b_start = if c == d { a } else { 0 };
-                        for b in b_start..r {
-                            let mut val = ZERO;
-                            for (u, mcd_row) in mcd.iter().enumerate() {
-                                let row_a = u * r + a;
-                                for (v, &coeff) in mcd_row.iter().enumerate() {
-                                    if coeff != ZERO {
-                                        val += coeff * a_mat[(v * r + b) * (4 * r) + row_a];
-                                    }
-                                }
-                            }
-                            let i = c * r + a;
-                            let j = d * r + b;
-                            if i == j {
-                                g[j * mr + i] = Complex64::new(val.re, 0.0);
-                            } else {
-                                g[j * mr + i] = val;
-                                g[i * mr + j] = val.conj();
-                            }
-                        }
-                    }
-                }
-            }
+            build_2q_kraus_gram(a_mat, r, kraus, &mut self.scratch_g[..g_len]);
 
             hermitian_evd_descending_into(
                 &self.scratch_g[..g_len],
@@ -1050,31 +978,13 @@ impl SpectralDmState {
             let cols_c = 4 * r_new;
             let c_len = rows_c * cols_c;
             ensure_complex_scratch(&mut self.scratch_c, c_len, "apply_2q_kraus")?;
-            let c_mat = &mut self.scratch_c[..c_len];
-            let evecs = &self.scratch_evecs[..mr * mr];
-            for a in 0..r {
-                for j in 0..r_new {
-                    let mut blk = [[ZERO; 4]; 4];
-                    for c in 0..m {
-                        let w = evecs[j * mr + (c * r + a)];
-                        if w == ZERO {
-                            continue;
-                        }
-                        let kc = &kraus[c];
-                        for u in 0..4 {
-                            for v in 0..4 {
-                                blk[u][v] += w * kc[u][v];
-                            }
-                        }
-                    }
-                    for (out_s, blk_row) in blk.iter().enumerate() {
-                        let dst_col = out_s * r_new + j;
-                        for (in_s, &entry) in blk_row.iter().enumerate() {
-                            c_mat[dst_col * rows_c + (in_s * r + a)] = entry;
-                        }
-                    }
-                }
-            }
+            build_2q_kraus_recomb(
+                &self.scratch_evecs[..mr * mr],
+                r,
+                r_new,
+                kraus,
+                &mut self.scratch_c[..c_len],
+            );
 
             colmajor_matmul(
                 &self.scratch_s[..s_len],
@@ -1153,37 +1063,10 @@ impl SpectralDmState {
         channel: &NoiseChannel,
         tape: Option<&mut Vec<RecordedCompression>>,
     ) -> Result<()> {
-        validate_channel_targets(targets, channel, self.num_qubits)?;
-
-        match channel {
-            NoiseChannel::Pauli { px, py, pz } if *px == 0.0 && *py == 0.0 && *pz == 0.0 => Ok(()),
-            NoiseChannel::Depolarizing { p } if *p == 0.0 => Ok(()),
-            NoiseChannel::AmplitudeDamping { gamma } | NoiseChannel::PhaseDamping { gamma }
-                if *gamma == 0.0 =>
-            {
-                Ok(())
-            }
-            NoiseChannel::TwoQubitDepolarizing { p } if *p == 0.0 => Ok(()),
-            NoiseChannel::Pauli { .. }
-            | NoiseChannel::Depolarizing { .. }
-            | NoiseChannel::AmplitudeDamping { .. }
-            | NoiseChannel::PhaseDamping { .. }
-            | NoiseChannel::ThermalRelaxation { .. }
-            | NoiseChannel::Custom { .. } => {
-                let ops = kraus_1q(channel);
-                self.apply_1q_kraus_recorded(targets[0], &ops, tape)
-            }
-            NoiseChannel::TwoQubitDepolarizing { p } => {
-                let ops = depolarizing_2q_kraus(*p);
-                self.apply_2q_kraus_recorded(targets[0], targets[1], &ops, tape)
-            }
-            NoiseChannel::Kraus2q { kraus } => {
-                self.apply_2q_kraus_recorded(targets[0], targets[1], kraus, tape)
-            }
-            NoiseChannel::Leakage { .. }
-            | NoiseChannel::Seepage { .. }
-            | NoiseChannel::LeakageTransport { .. }
-            | NoiseChannel::QuasiStatic { .. } => unreachable!("validated above"),
+        match resolve_channel_kraus(targets, channel, self.num_qubits)? {
+            ChannelKraus::Identity => Ok(()),
+            ChannelKraus::OneQ(q, ops) => self.apply_1q_kraus_recorded(q, &ops, tape),
+            ChannelKraus::TwoQ(q0, q1, ops) => self.apply_2q_kraus_recorded(q0, q1, &ops, tape),
         }
     }
 

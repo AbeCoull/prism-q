@@ -132,6 +132,38 @@ macro_rules! with_spd_key {
 }
 pub(super) use with_spd_key;
 
+trait BranchFilter: Copy {
+    const ACTIVE: bool;
+    fn is_alive<K: SpdKey>(&self, p: &K) -> bool;
+}
+
+#[derive(Clone, Copy)]
+struct NoFilter;
+
+impl BranchFilter for NoFilter {
+    const ACTIVE: bool = false;
+
+    #[inline(always)]
+    fn is_alive<K: SpdKey>(&self, _p: &K) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActiveFilter<'a> {
+    filter: StepFilter<'a>,
+    basis: &'a BasisMasks,
+}
+
+impl BranchFilter for ActiveFilter<'_> {
+    const ACTIVE: bool = true;
+
+    #[inline(always)]
+    fn is_alive<K: SpdKey>(&self, p: &K) -> bool {
+        self.filter.is_alive(p, self.basis)
+    }
+}
+
 /// Weighted Pauli sum held as a list of distinct Pauli strings.
 ///
 /// Clifford conjugation is a bijection on Pauli strings, so a Clifford step
@@ -180,29 +212,36 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     /// in place; an unpaired term appends its flip, or becomes it when `cos` is
     /// zero.
     #[inline(always)]
-    fn branch(
+    fn branch<F: BranchFilter>(
         &mut self,
         sin: f64,
         cos: f64,
         anticommutes: impl Fn(&K) -> bool,
         flip: impl Fn(&mut K),
+        filter: F,
     ) {
-        self.branch_with(sin, cos, anticommutes, flip, |_, c| {
-            Complex64::new(c.im * sin, -c.re * sin)
-        });
+        self.branch_with(
+            sin,
+            cos,
+            anticommutes,
+            flip,
+            |_, c| Complex64::new(c.im * sin, -c.re * sin),
+            filter,
+        );
     }
 
     /// [`branch`](Self::branch) with the flipped coefficient taken from
     /// `flipped_coeff(source, c)`, for an axis whose phase depends on the
     /// source term's letter. `sin == 0` still means no flip.
     #[inline(always)]
-    fn branch_with(
+    fn branch_with<F: BranchFilter>(
         &mut self,
         sin: f64,
         cos: f64,
         anticommutes: impl Fn(&K) -> bool,
         flip: impl Fn(&mut K),
         flipped_coeff: impl Fn(&K, Complex64) -> Complex64,
+        filter: F,
     ) {
         let (sin, cos) = snap_trig_pair(sin, cos);
         if sin == 0.0 {
@@ -213,8 +252,33 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     }
                 }
             }
+            if F::ACTIVE {
+                self.terms.retain(|(p, _)| filter.is_alive(p));
+            }
             return;
         }
+        if F::ACTIVE {
+            // Drop dead commuting terms and anticommuting terms whose keep and flip are both dead
+            // before hashing in_support.
+            let mut i = 0;
+            while i < self.terms.len() {
+                if anticommutes(&self.terms[i].0) {
+                    if !filter.is_alive(&self.terms[i].0) {
+                        self.probe.clone_from(&self.terms[i].0);
+                        flip(&mut self.probe);
+                        if !filter.is_alive(&self.probe) {
+                            self.terms.swap_remove(i);
+                            continue;
+                        }
+                    }
+                } else if !filter.is_alive(&self.terms[i].0) {
+                    self.terms.swap_remove(i);
+                    continue;
+                }
+                i += 1;
+            }
+        }
+
         self.in_support.clear();
         self.in_support.extend(
             self.terms
@@ -241,28 +305,87 @@ impl<K: SpdKey> WeightedPauliSum<K> {
             self.partner.resize(self.in_support.len(), usize::MAX);
         }
 
-        for k in 0..self.in_support.len() {
-            let i = self.in_support[k];
-            let j = self.partner[k];
-            if j != usize::MAX {
-                if i < j {
-                    let (ci, cj) = (self.terms[i].1, self.terms[j].1);
-                    let from_j = flipped_coeff(&self.terms[j].0, cj);
-                    let from_i = flipped_coeff(&self.terms[i].0, ci);
-                    self.terms[i].1 = ci * cos + from_j;
-                    self.terms[j].1 = cj * cos + from_i;
+        if !F::ACTIVE {
+            for k in 0..self.in_support.len() {
+                let i = self.in_support[k];
+                let j = self.partner[k];
+                if j != usize::MAX {
+                    if i < j {
+                        let (ci, cj) = (self.terms[i].1, self.terms[j].1);
+                        let from_j = flipped_coeff(&self.terms[j].0, cj);
+                        let from_i = flipped_coeff(&self.terms[i].0, ci);
+                        self.terms[i].1 = ci * cos + from_j;
+                        self.terms[j].1 = cj * cos + from_i;
+                    }
+                } else if cos == 0.0 {
+                    let (pauli, coeff) = &mut self.terms[i];
+                    *coeff = flipped_coeff(pauli, *coeff);
+                    flip(pauli);
+                } else {
+                    let mut pauli = self.terms[i].0.clone();
+                    flip(&mut pauli);
+                    let coeff = self.terms[i].1;
+                    let flipped = flipped_coeff(&self.terms[i].0, coeff);
+                    self.terms[i].1 = coeff * cos;
+                    self.terms.push((pauli, flipped));
                 }
-            } else if cos == 0.0 {
-                let (pauli, coeff) = &mut self.terms[i];
-                *coeff = flipped_coeff(pauli, *coeff);
-                flip(pauli);
-            } else {
-                let mut pauli = self.terms[i].0.clone();
-                flip(&mut pauli);
-                let coeff = self.terms[i].1;
-                let flipped = flipped_coeff(&self.terms[i].0, coeff);
-                self.terms[i].1 = coeff * cos;
-                self.terms.push((pauli, flipped));
+            }
+        } else {
+            let mut any_dead = false;
+            for k in 0..self.in_support.len() {
+                let idx = self.in_support[k];
+                let j = self.partner[k];
+                if j != usize::MAX {
+                    if idx < j {
+                        let (ci, cj) = (self.terms[idx].1, self.terms[j].1);
+                        let i_alive = filter.is_alive(&self.terms[idx].0);
+                        let j_alive = filter.is_alive(&self.terms[j].0);
+                        if i_alive {
+                            let from_j = flipped_coeff(&self.terms[j].0, cj);
+                            self.terms[idx].1 = ci * cos + from_j;
+                        } else {
+                            self.terms[idx].1 = Complex64::new(0.0, 0.0);
+                            any_dead = true;
+                        }
+                        if j_alive {
+                            let from_i = flipped_coeff(&self.terms[idx].0, ci);
+                            self.terms[j].1 = cj * cos + from_i;
+                        } else {
+                            self.terms[j].1 = Complex64::new(0.0, 0.0);
+                            any_dead = true;
+                        }
+                    }
+                } else {
+                    let keep_alive = (cos != 0.0) && filter.is_alive(&self.terms[idx].0);
+                    self.probe.clone_from(&self.terms[idx].0);
+                    flip(&mut self.probe);
+                    let flip_alive = filter.is_alive(&self.probe);
+                    match (keep_alive, flip_alive) {
+                        (true, true) => {
+                            let coeff = self.terms[idx].1;
+                            let flipped = flipped_coeff(&self.terms[idx].0, coeff);
+                            self.terms[idx].1 = coeff * cos;
+                            self.terms.push((self.probe.clone(), flipped));
+                        }
+                        (true, false) => {
+                            self.terms[idx].1 *= cos;
+                        }
+                        (false, true) => {
+                            let (pauli, coeff) = &mut self.terms[idx];
+                            *coeff = flipped_coeff(pauli, *coeff);
+                            std::mem::swap(pauli, &mut self.probe);
+                        }
+                        (false, false) => {
+                            self.terms[idx].1 = Complex64::new(0.0, 0.0);
+                            any_dead = true;
+                        }
+                    }
+                }
+            }
+            if any_dead {
+                // Retain exact nonzeros and NaN so neither subnormal magnitudes nor non-finite
+                // angles are silently dropped.
+                self.terms.retain(|(_, c)| c.re != 0.0 || c.im != 0.0);
             }
         }
     }
@@ -278,26 +401,28 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     }
 
     /// Split every in-support term under backward conjugation by a Z rotation,
-    /// which sends `P` to `cos(theta) P + (-i sin(theta)) P Z_q`. Takes the
-    /// evaluated `(sin, cos)` because `run_spd` replays the circuit once per
-    /// qubit and the trigonometry is per gate, not per replay. A branch whose
-    /// coefficient is exactly zero is not inserted, so `Rz(0)` and `P(0)` leave
-    /// the term count alone.
-    fn branch_z_rotation(&mut self, qubit: usize, sin: f64, cos: f64) {
+    /// which sends `P` to `cos(theta) P + (-i sin(theta)) P Z_q`.
+    #[inline(always)]
+    fn branch_z_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
         self.branch(
             sin,
             cos,
             |pauli| get_bit(pauli.x(), qubit),
             |pauli| flip_bit(pauli.words_mut().1, qubit),
+            filter,
         );
     }
 
-    /// Two-qubit analogue of [`branch_z_rotation`](Self::branch_z_rotation)
-    /// for `Rzz`: a term splits only when it anticommutes with `Z⊗Z` on the
-    /// pair, i.e. exactly one of the two qubits carries an X or Y letter. The
-    /// flip branch right-multiplies by `Z_a Z_b`, a pure z-bit flip on both
-    /// qubits in the ordered `X^x Z^z` letter convention.
-    fn branch_zz_rotation(&mut self, a: usize, b: usize, sin: f64, cos: f64) {
+    /// Two-qubit analogue of [`branch_z_rotation`](Self::branch_z_rotation) for `Rzz`.
+    #[inline(always)]
+    fn branch_zz_rotation<F: BranchFilter>(
+        &mut self,
+        a: usize,
+        b: usize,
+        sin: f64,
+        cos: f64,
+        filter: F,
+    ) {
         self.branch(
             sin,
             cos,
@@ -307,25 +432,25 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                 flip_bit(z, a);
                 flip_bit(z, b);
             },
+            filter,
         );
     }
 
-    /// X-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation): a
-    /// term anticommutes with `X_q` when its z bit is set, and `P X_q` is minus
-    /// the term with its x bit toggled, so the flip carries `+i sin`.
-    fn branch_x_rotation(&mut self, qubit: usize, sin: f64, cos: f64) {
+    /// X-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation).
+    #[inline(always)]
+    fn branch_x_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
         self.branch(
             -sin,
             cos,
             |pauli| get_bit(pauli.z(), qubit),
             |pauli| flip_bit(pauli.words_mut().0, qubit),
+            filter,
         );
     }
 
-    /// Y-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation): a
-    /// term anticommutes with `Y_q` when its x and z bits differ, and the flip
-    /// toggles both.
-    fn branch_y_rotation(&mut self, qubit: usize, sin: f64, cos: f64) {
+    /// Y-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation).
+    #[inline(always)]
+    fn branch_y_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
         self.branch_with(
             sin,
             cos,
@@ -344,16 +469,22 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     sin
                 }
             },
+            filter,
         );
     }
 
     /// Pauli-string analogue of [`branch_z_rotation`](Self::branch_z_rotation) for
-    /// `exp(-i θ P / 2)` with `(px, pz)` the words of `P` and `num_y` its Y count: a term
-    /// `Q` splits when it anticommutes with `P`, and its flip is the key of `Q P`. With
-    /// `P = i^num_y X^px Z^pz`, `X^qx Z^qz X^px Z^pz = (-1)^|qz & px| X^(qx^px) Z^(qz^pz)`,
-    /// so the flip carries `-i^(num_y + 1) sin` and the sign of the source's z bits
-    /// passing the string's x bits.
-    fn branch_pauli_rotation(&mut self, px: &[u64], pz: &[u64], num_y: u32, sin: f64, cos: f64) {
+    /// `exp(-i θ P / 2)` with `(px, pz)` the words of `P` and `num_y` its Y count.
+    #[inline(always)]
+    fn branch_pauli_rotation<F: BranchFilter>(
+        &mut self,
+        px: &[u64],
+        pz: &[u64],
+        num_y: u32,
+        sin: f64,
+        cos: f64,
+        filter: F,
+    ) {
         let flip_weight = match num_y & 3 {
             0 => Complex64::new(0.0, -sin),
             1 => Complex64::new(sin, 0.0),
@@ -386,29 +517,36 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                     c * flip_weight
                 }
             },
+            filter,
         );
     }
 
-    /// Backward-apply one gate: a single discriminant match, so the Clifford
-    /// path pays no rotation-probe chain per instruction. Angle cases mirror
-    /// [`z_rotation_angle`] and [`zz_rotation_angle`].
     #[inline(always)]
-    pub(super) fn apply_backward(&mut self, gate: &Gate, targets: &[usize]) {
+    fn apply_backward_with<F: BranchFilter>(&mut self, gate: &Gate, targets: &[usize], filter: F) {
         match gate {
-            Gate::T => self.branch_z_rotation_angle(targets[0], std::f64::consts::FRAC_PI_4),
-            Gate::Tdg => self.branch_z_rotation_angle(targets[0], -std::f64::consts::FRAC_PI_4),
-            Gate::Rz(theta) | Gate::P(theta) => self.branch_z_rotation_angle(targets[0], *theta),
+            Gate::T => {
+                let (sin, cos) = snapped_sin_cos(std::f64::consts::FRAC_PI_4);
+                self.branch_z_rotation(targets[0], sin, cos, filter);
+            }
+            Gate::Tdg => {
+                let (sin, cos) = snapped_sin_cos(-std::f64::consts::FRAC_PI_4);
+                self.branch_z_rotation(targets[0], sin, cos, filter);
+            }
+            Gate::Rz(theta) | Gate::P(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                self.branch_z_rotation(targets[0], sin, cos, filter);
+            }
             Gate::Rzz(theta) => {
                 let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_zz_rotation(targets[0], targets[1], sin, cos);
+                self.branch_zz_rotation(targets[0], targets[1], sin, cos, filter);
             }
             Gate::Rx(theta) => {
                 let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_x_rotation(targets[0], sin, cos);
+                self.branch_x_rotation(targets[0], sin, cos, filter);
             }
             Gate::Ry(theta) => {
                 let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_y_rotation(targets[0], sin, cos);
+                self.branch_y_rotation(targets[0], sin, cos, filter);
             }
             Gate::PauliRot(data) => {
                 let Some((first, _)) = self.terms.first() else {
@@ -416,288 +554,46 @@ impl<K: SpdKey> WeightedPauliSum<K> {
                 };
                 let (px, pz, num_y) = pauli_rotation_words(first.x().len(), targets, data.axes());
                 let (sin, cos) = snapped_sin_cos(data.theta());
-                self.branch_pauli_rotation(&px, &pz, num_y, sin, cos);
+                self.branch_pauli_rotation(&px, &pz, num_y, sin, cos, filter);
             }
-            _ => self.conjugate_all_backward_phased(gate, targets),
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::Fused2q(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => {
+                self.conjugate_all_backward_phased(gate, targets);
+                if F::ACTIVE {
+                    self.terms.retain(|(p, _)| filter.is_alive(p));
+                }
+            }
         }
     }
 
-    #[inline]
-    fn branch_filtered(
-        &mut self,
-        sin: f64,
-        cos: f64,
-        anticommutes: impl Fn(&K) -> bool,
-        flip: impl Fn(&mut K),
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        self.branch_with_filtered(
-            RotTrig { sin, cos },
-            anticommutes,
-            flip,
-            |_, c| Complex64::new(c.im * sin, -c.re * sin),
-            FilterCtx { filter, basis },
-        );
-    }
-
-    fn branch_with_filtered(
-        &mut self,
-        trig: RotTrig,
-        anticommutes: impl Fn(&K) -> bool,
-        flip: impl Fn(&mut K),
-        flipped_coeff: impl Fn(&K, Complex64) -> Complex64,
-        ctx: FilterCtx<'_>,
-    ) {
-        let FilterCtx { filter, basis } = ctx;
-        let (sin, cos) = snap_trig_pair(trig.sin, trig.cos);
-        if sin == 0.0 {
-            if cos != 1.0 {
-                for (pauli, coeff) in &mut self.terms {
-                    if anticommutes(pauli) {
-                        *coeff *= cos;
-                    }
-                }
-            }
-            self.terms.retain(|(p, _)| filter.is_alive(p, basis));
-            return;
-        }
-        // Drop dead commuting terms and anticommuting terms whose keep and flip are both dead
-        // before hashing in_support.
-        let mut i = 0;
-        while i < self.terms.len() {
-            if anticommutes(&self.terms[i].0) {
-                if !filter.is_alive(&self.terms[i].0, basis) {
-                    self.probe.clone_from(&self.terms[i].0);
-                    flip(&mut self.probe);
-                    if !filter.is_alive(&self.probe, basis) {
-                        self.terms.swap_remove(i);
-                        continue;
-                    }
-                }
-            } else if !filter.is_alive(&self.terms[i].0, basis) {
-                self.terms.swap_remove(i);
-                continue;
-            }
-            i += 1;
-        }
-
-        self.in_support.clear();
-        self.in_support.extend(
-            self.terms
-                .iter()
-                .enumerate()
-                .filter(|(_, (pauli, _))| anticommutes(pauli))
-                .map(|(idx, _)| idx),
-        );
-
-        self.partner.clear();
-        if self.in_support.len() > 1 {
-            self.index.clear();
-            self.index.reserve(self.in_support.len());
-            for &idx in &self.in_support {
-                self.index.insert(self.terms[idx].0.clone(), idx);
-            }
-            for &idx in &self.in_support {
-                self.probe.clone_from(&self.terms[idx].0);
-                flip(&mut self.probe);
-                self.partner
-                    .push(self.index.get(&self.probe).copied().unwrap_or(usize::MAX));
-            }
-        } else {
-            self.partner.resize(self.in_support.len(), usize::MAX);
-        }
-
-        let mut any_dead = false;
-        for k in 0..self.in_support.len() {
-            let idx = self.in_support[k];
-            let j = self.partner[k];
-            if j != usize::MAX {
-                if idx < j {
-                    let (ci, cj) = (self.terms[idx].1, self.terms[j].1);
-                    let i_alive = filter.is_alive(&self.terms[idx].0, basis);
-                    let j_alive = filter.is_alive(&self.terms[j].0, basis);
-                    if i_alive {
-                        let from_j = flipped_coeff(&self.terms[j].0, cj);
-                        self.terms[idx].1 = ci * cos + from_j;
-                    } else {
-                        self.terms[idx].1 = Complex64::new(0.0, 0.0);
-                        any_dead = true;
-                    }
-                    if j_alive {
-                        let from_i = flipped_coeff(&self.terms[idx].0, ci);
-                        self.terms[j].1 = cj * cos + from_i;
-                    } else {
-                        self.terms[j].1 = Complex64::new(0.0, 0.0);
-                        any_dead = true;
-                    }
-                }
-            } else {
-                let keep_alive = (cos != 0.0) && filter.is_alive(&self.terms[idx].0, basis);
-                self.probe.clone_from(&self.terms[idx].0);
-                flip(&mut self.probe);
-                let flip_alive = filter.is_alive(&self.probe, basis);
-                match (keep_alive, flip_alive) {
-                    (true, true) => {
-                        let coeff = self.terms[idx].1;
-                        let flipped = flipped_coeff(&self.terms[idx].0, coeff);
-                        self.terms[idx].1 = coeff * cos;
-                        self.terms.push((self.probe.clone(), flipped));
-                    }
-                    (true, false) => {
-                        self.terms[idx].1 *= cos;
-                    }
-                    (false, true) => {
-                        let (pauli, coeff) = &mut self.terms[idx];
-                        *coeff = flipped_coeff(pauli, *coeff);
-                        std::mem::swap(pauli, &mut self.probe);
-                    }
-                    (false, false) => {
-                        self.terms[idx].1 = Complex64::new(0.0, 0.0);
-                        any_dead = true;
-                    }
-                }
-            }
-        }
-        if any_dead {
-            // Retain exact nonzeros and NaN so neither subnormal magnitudes nor non-finite
-            // angles are silently dropped.
-            self.terms.retain(|(_, c)| c.re != 0.0 || c.im != 0.0);
-        }
-    }
-
+    /// Backward-apply one gate: a single discriminant match, so the Clifford
+    /// path pays no rotation-probe chain per instruction. Angle cases mirror
+    /// [`z_rotation_angle`] and [`zz_rotation_angle`].
     #[inline(always)]
-    fn branch_z_rotation_filtered(
-        &mut self,
-        qubit: usize,
-        sin: f64,
-        cos: f64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        self.branch_filtered(
-            sin,
-            cos,
-            |p| get_bit(p.x(), qubit),
-            |p| flip_bit(p.words_mut().1, qubit),
-            filter,
-            basis,
-        );
-    }
-
-    #[inline(always)]
-    fn branch_zz_rotation_filtered(
-        &mut self,
-        a: usize,
-        b: usize,
-        sin: f64,
-        cos: f64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        self.branch_filtered(
-            sin,
-            cos,
-            |p| get_bit(p.x(), a) != get_bit(p.x(), b),
-            |p| {
-                let z = p.words_mut().1;
-                flip_bit(z, a);
-                flip_bit(z, b);
-            },
-            filter,
-            basis,
-        );
-    }
-
-    #[inline(always)]
-    fn branch_x_rotation_filtered(
-        &mut self,
-        qubit: usize,
-        sin: f64,
-        cos: f64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        self.branch_filtered(
-            -sin,
-            cos,
-            |p| get_bit(p.z(), qubit),
-            |p| flip_bit(p.words_mut().0, qubit),
-            filter,
-            basis,
-        );
-    }
-
-    #[inline(always)]
-    fn branch_y_rotation_filtered(
-        &mut self,
-        qubit: usize,
-        sin: f64,
-        cos: f64,
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        self.branch_with_filtered(
-            RotTrig { sin, cos },
-            |p| get_bit(p.x(), qubit) != get_bit(p.z(), qubit),
-            |p| {
-                let (x, z) = p.words_mut();
-                flip_bit(x, qubit);
-                flip_bit(z, qubit);
-            },
-            |source, c| {
-                c * if get_bit(source.z(), qubit) {
-                    -sin
-                } else {
-                    sin
-                }
-            },
-            FilterCtx { filter, basis },
-        );
-    }
-
-    #[inline(always)]
-    fn branch_pauli_rotation_filtered(&mut self, rot: PauliRotSpec<'_>, ctx: FilterCtx<'_>) {
-        let PauliRotSpec {
-            px,
-            pz,
-            num_y,
-            trig,
-        } = rot;
-        let sin = trig.sin;
-        let flip_weight = match num_y & 3 {
-            0 => Complex64::new(0.0, -sin),
-            1 => Complex64::new(sin, 0.0),
-            2 => Complex64::new(0.0, sin),
-            _ => Complex64::new(-sin, 0.0),
-        };
-        self.branch_with_filtered(
-            trig,
-            |pauli| {
-                let overlap = (pauli.x().iter().zip(pauli.z()))
-                    .zip(px.iter().zip(pz))
-                    .fold(0, |acc, ((qx, qz), (px, pz))| acc ^ (qx & pz) ^ (qz & px));
-                overlap.count_ones() & 1 == 1
-            },
-            |pauli| {
-                let (x, z) = pauli.words_mut();
-                for (w, p) in x.iter_mut().zip(px) {
-                    *w ^= p;
-                }
-                for (w, p) in z.iter_mut().zip(pz) {
-                    *w ^= p;
-                }
-            },
-            |source, c| {
-                let passed = (source.z().iter().zip(px)).fold(0, |acc, (qz, px)| acc ^ (qz & px));
-                if passed.count_ones() & 1 == 1 {
-                    -c * flip_weight
-                } else {
-                    c * flip_weight
-                }
-            },
-            ctx,
-        );
+    pub(super) fn apply_backward(&mut self, gate: &Gate, targets: &[usize]) {
+        self.apply_backward_with(gate, targets, NoFilter);
     }
 
     pub(super) fn apply_backward_filtered(
@@ -708,61 +604,10 @@ impl<K: SpdKey> WeightedPauliSum<K> {
         basis: &BasisMasks,
     ) {
         if !filter.is_active() {
-            self.apply_backward(gate, targets);
-            return;
+            self.apply_backward_with(gate, targets, NoFilter);
+        } else {
+            self.apply_backward_with(gate, targets, ActiveFilter { filter, basis });
         }
-        match gate {
-            Gate::T => {
-                let (sin, cos) = snapped_sin_cos(std::f64::consts::FRAC_PI_4);
-                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
-            }
-            Gate::Tdg => {
-                let (sin, cos) = snapped_sin_cos(-std::f64::consts::FRAC_PI_4);
-                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
-            }
-            Gate::Rz(theta) | Gate::P(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_z_rotation_filtered(targets[0], sin, cos, filter, basis);
-            }
-            Gate::Rzz(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_zz_rotation_filtered(targets[0], targets[1], sin, cos, filter, basis);
-            }
-            Gate::Rx(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_x_rotation_filtered(targets[0], sin, cos, filter, basis);
-            }
-            Gate::Ry(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_y_rotation_filtered(targets[0], sin, cos, filter, basis);
-            }
-            Gate::PauliRot(data) => {
-                let Some((first, _)) = self.terms.first() else {
-                    return;
-                };
-                let (px, pz, num_y) = pauli_rotation_words(first.x().len(), targets, data.axes());
-                let (sin, cos) = snapped_sin_cos(data.theta());
-                self.branch_pauli_rotation_filtered(
-                    PauliRotSpec {
-                        px: &px,
-                        pz: &pz,
-                        num_y,
-                        trig: RotTrig { sin, cos },
-                    },
-                    FilterCtx { filter, basis },
-                );
-            }
-            _ => {
-                self.conjugate_all_backward_phased(gate, targets);
-                self.terms.retain(|(p, _)| filter.is_alive(p, basis));
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn branch_z_rotation_angle(&mut self, qubit: usize, theta: f64) {
-        let (sin, cos) = snapped_sin_cos(theta);
-        self.branch_z_rotation(qubit, sin, cos);
     }
 
     #[inline(never)]
@@ -786,7 +631,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     /// equal-magnitude terms survives is not stable across runs; the returned
     /// bound holds either way.
     #[inline(never)]
-    fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
+    pub(super) fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
         let surplus = self.terms.len().saturating_sub(max_terms);
         if surplus == 0 {
             return;
@@ -873,6 +718,7 @@ pub(crate) fn propagate_register_rotations(
                     );
                 c * sin * I_POW[(quarter & 3) as usize]
             },
+            NoFilter,
         );
     }
     sum.terms
@@ -1339,24 +1185,25 @@ fn precompute_rotations(circuit: &Circuit) -> (Vec<Option<PrecomputedRot>>, usiz
 }
 
 #[inline(always)]
-fn apply_precomputed_backward<K: SpdKey>(
+fn apply_precomputed_backward_with<K: SpdKey, F: BranchFilter>(
     sum: &mut WeightedPauliSum<K>,
     rot: Option<&PrecomputedRot>,
     gate: &Gate,
     targets: &[usize],
+    filter: F,
 ) {
     match rot {
         Some(PrecomputedRot::Single { sin, cos }) => {
-            sum.branch_z_rotation(targets[0], *sin, *cos);
+            sum.branch_z_rotation(targets[0], *sin, *cos, filter);
         }
         Some(PrecomputedRot::Pair { sin, cos }) => {
-            sum.branch_zz_rotation(targets[0], targets[1], *sin, *cos);
+            sum.branch_zz_rotation(targets[0], targets[1], *sin, *cos, filter);
         }
         Some(PrecomputedRot::X { sin, cos }) => {
-            sum.branch_x_rotation(targets[0], *sin, *cos);
+            sum.branch_x_rotation(targets[0], *sin, *cos, filter);
         }
         Some(PrecomputedRot::Y { sin, cos }) => {
-            sum.branch_y_rotation(targets[0], *sin, *cos);
+            sum.branch_y_rotation(targets[0], *sin, *cos, filter);
         }
         Some(PrecomputedRot::String {
             x,
@@ -1365,10 +1212,25 @@ fn apply_precomputed_backward<K: SpdKey>(
             sin,
             cos,
         }) => {
-            sum.branch_pauli_rotation(x, z, *num_y, *sin, *cos);
+            sum.branch_pauli_rotation(x, z, *num_y, *sin, *cos, filter);
         }
-        None => sum.conjugate_all_backward_phased(gate, targets),
+        None => {
+            sum.conjugate_all_backward_phased(gate, targets);
+            if F::ACTIVE {
+                sum.terms.retain(|(p, _)| filter.is_alive(p));
+            }
+        }
     }
+}
+
+#[inline(always)]
+fn apply_precomputed_backward<K: SpdKey>(
+    sum: &mut WeightedPauliSum<K>,
+    rot: Option<&PrecomputedRot>,
+    gate: &Gate,
+    targets: &[usize],
+) {
+    apply_precomputed_backward_with(sum, rot, gate, targets, NoFilter);
 }
 
 fn apply_precomputed_backward_filtered<K: SpdKey>(
@@ -1380,46 +1242,9 @@ fn apply_precomputed_backward_filtered<K: SpdKey>(
     basis: &BasisMasks,
 ) {
     if !filter.is_active() {
-        apply_precomputed_backward(sum, rot, gate, targets);
-        return;
-    }
-    match rot {
-        Some(PrecomputedRot::Single { sin, cos }) => {
-            sum.branch_z_rotation_filtered(targets[0], *sin, *cos, filter, basis);
-        }
-        Some(PrecomputedRot::Pair { sin, cos }) => {
-            sum.branch_zz_rotation_filtered(targets[0], targets[1], *sin, *cos, filter, basis);
-        }
-        Some(PrecomputedRot::X { sin, cos }) => {
-            sum.branch_x_rotation_filtered(targets[0], *sin, *cos, filter, basis);
-        }
-        Some(PrecomputedRot::Y { sin, cos }) => {
-            sum.branch_y_rotation_filtered(targets[0], *sin, *cos, filter, basis);
-        }
-        Some(PrecomputedRot::String {
-            x,
-            z,
-            num_y,
-            sin,
-            cos,
-        }) => {
-            sum.branch_pauli_rotation_filtered(
-                PauliRotSpec {
-                    px: x,
-                    pz: z,
-                    num_y: *num_y,
-                    trig: RotTrig {
-                        sin: *sin,
-                        cos: *cos,
-                    },
-                },
-                FilterCtx { filter, basis },
-            );
-        }
-        None => {
-            sum.conjugate_all_backward_phased(gate, targets);
-            sum.terms.retain(|(p, _)| filter.is_alive(p, basis));
-        }
+        apply_precomputed_backward_with(sum, rot, gate, targets, NoFilter);
+    } else {
+        apply_precomputed_backward_with(sum, rot, gate, targets, ActiveFilter { filter, basis });
     }
 }
 
@@ -1560,26 +1385,6 @@ fn run_spd_lowered<K: SpdKey>(
         }),
         work,
     ))
-}
-
-#[derive(Clone, Copy)]
-struct RotTrig {
-    sin: f64,
-    cos: f64,
-}
-
-#[derive(Clone, Copy)]
-struct FilterCtx<'a> {
-    filter: StepFilter<'a>,
-    basis: &'a BasisMasks,
-}
-
-#[derive(Clone, Copy)]
-struct PauliRotSpec<'a> {
-    px: &'a [u64],
-    pz: &'a [u64],
-    num_y: u32,
-    trig: RotTrig,
 }
 
 struct SpdAstarCtx<'a> {

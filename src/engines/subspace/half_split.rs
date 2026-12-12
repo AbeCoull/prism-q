@@ -1,31 +1,20 @@
 //! Single-sector `U(1)` half-split subspace statevector (`k = k_L + k_R`).
 
 use num_complex::Complex64;
-use rand::RngExt;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 
-use crate::backend::{BasisSamples, is_phase_one, reserve_dense_output};
+use crate::backend::{is_phase_one, reserve_dense_output};
 use crate::error::Result;
 use crate::hash::FxHashMap;
 use crate::observable::i_pow;
 
 use super::detect::{DiagOp, Mix2qOp, Mix4qOp, SubspaceOp, SubspacePlan};
 use super::kernels::{
-    CombinadicTable, apply_2x2_contiguous_rows, apply_2x2_cross_rows_pairs,
-    apply_2x2_single_row_pairs, apply_2x2_two_rows_pairs, build_insert_pairs, build_pair_table,
-    build_remove_pairs, dot_rows, fill_phase_lut, generate_masks, mul_slices_complex,
-    negate_off_diag, scale_slice_complex,
+    CombinadicTable, ExtraMcuOp, apply_2x2_cross_rows_pairs, apply_2x2_single_row_pairs,
+    apply_cross_diag_row, apply_pairs_inner1, apply_row_pairs_in_block,
+    apply_single_row_pair_in_block, build_insert_pairs, build_pair_table, build_remove_pairs,
+    dot_rows, generate_masks, mul_slices_complex, negate_off_diag, scale_slice_complex,
+    use_parallel,
 };
-
-#[cfg(feature = "parallel")]
-const PAR_MIN_ELEMS: usize = 1 << 14;
-
-#[cfg(feature = "parallel")]
-#[inline(always)]
-fn use_parallel(len: usize) -> bool {
-    len >= PAR_MIN_ELEMS && !crate::backend::serial_kernels()
-}
 
 #[derive(Debug, Clone, Copy)]
 enum HalfLoc {
@@ -210,7 +199,12 @@ impl HalfSplitSubspaceSv {
         self.blocks[b].offset + u * self.blocks[b].d_r + d
     }
 
-    fn flat_index_to_basis(&self, flat: usize) -> u64 {
+    #[inline(always)]
+    pub(super) fn state_slice(&self) -> &[Complex64] {
+        &self.state
+    }
+
+    pub(super) fn flat_index_to_basis(&self, flat: usize) -> u64 {
         let b = self
             .blocks
             .partition_point(|blk| blk.offset <= flat)
@@ -252,7 +246,7 @@ impl HalfSplitSubspaceSv {
         let mut ops_l_2q: Vec<(usize, usize, [Complex64; 4])> = Vec::new();
         let mut ops_r_2q: Vec<(usize, usize, [Complex64; 4])> = Vec::new();
         let mut cross_2q: Vec<(usize, usize, [Complex64; 4])> = Vec::new();
-        let mut extra_mcu: Vec<HalfExtraMcuOp> = Vec::new();
+        let mut extra_mcu: Vec<ExtraMcuOp> = Vec::new();
         let mut extra_pz: Vec<(u32, u32, f64)> = Vec::new();
 
         let mut push_2q =
@@ -357,10 +351,6 @@ impl HalfSplitSubspaceSv {
         }
 
         let n_r = self.r_qubits.len();
-        let lo_bits = n_r / 2;
-        let hi_bits = n_r - lo_bits;
-        let use_lut = n_r <= 20;
-        let lo_mask = (1usize << lo_bits) - 1;
 
         for blk in &self.blocks {
             let mut phase_l = vec![one; blk.d_l];
@@ -409,48 +399,17 @@ impl HalfSplitSubspaceSv {
             }
 
             let apply_row = |(u, row): (usize, &mut [Complex64])| {
-                let ml = masks_l[u];
-                let mut row_scale = global_scale * phase_l[u];
-                let mut q_r_phases = [one; 32];
-                for &(l_bit, r_bit, phases) in &cross_2q {
-                    if (ml >> l_bit) & 1 == 0 {
-                        row_scale *= phases[0];
-                        q_r_phases[r_bit] *= phases[1] * phases[0].conj();
-                    } else {
-                        row_scale *= phases[2];
-                        q_r_phases[r_bit] *= phases[3] * phases[2].conj();
-                    }
-                }
-                if use_lut {
-                    let mut lut_lo = [one; 1024];
-                    let mut lut_hi = [one; 1024];
-                    fill_phase_lut(&q_r_phases[..lo_bits], &mut lut_lo[..1 << lo_bits]);
-                    fill_phase_lut(&q_r_phases[lo_bits..n_r], &mut lut_hi[..1 << hi_bits]);
-                    for (d, amp) in row.iter_mut().enumerate() {
-                        let mr = masks_r[d] as usize;
-                        let mut ph =
-                            row_scale * phase_r[d] * lut_lo[mr & lo_mask] * lut_hi[mr >> lo_bits];
-                        if !extra_mcu.is_empty() || !extra_pz.is_empty() {
-                            ph *= eval_extra_half(ml, mr as u32, &extra_mcu, &extra_pz);
-                        }
-                        *amp *= ph;
-                    }
-                } else {
-                    for (d, amp) in row.iter_mut().enumerate() {
-                        let mr = masks_r[d];
-                        let mut ph = row_scale * phase_r[d];
-                        let mut bits = mr;
-                        while bits != 0 {
-                            let b = bits.trailing_zeros() as usize;
-                            ph *= q_r_phases[b];
-                            bits &= bits - 1;
-                        }
-                        if !extra_mcu.is_empty() || !extra_pz.is_empty() {
-                            ph *= eval_extra_half(ml, mr, &extra_mcu, &extra_pz);
-                        }
-                        *amp *= ph;
-                    }
-                }
+                apply_cross_diag_row(
+                    row,
+                    masks_l[u],
+                    global_scale * phase_l[u],
+                    &phase_r,
+                    masks_r,
+                    n_r,
+                    &cross_2q,
+                    &extra_mcu,
+                    &extra_pz,
+                );
             };
 
             #[cfg(feature = "parallel")]
@@ -560,7 +519,8 @@ impl HalfSplitSubspaceSv {
 
             if z_r == 0 {
                 if z_l == 0 {
-                    apply_row_pairs_in_block(blk, d_r, pairs, u_base);
+                    let par = use_parallel(pairs.len().saturating_mul(d_r) * 2);
+                    apply_row_pairs_in_block(blk, d_r, pairs, u_base, par);
                 } else {
                     for &(u0, u1) in pairs {
                         let odd = (masks_l[u0 as usize] & z_l).count_ones() & 1 == 1;
@@ -640,7 +600,8 @@ impl HalfSplitSubspaceSv {
             let masks_r = &self.blocks[b].masks_r;
 
             if z_l == 0 && z_r == 0 {
-                apply_inner_pairs_in_block(blk, d_l, d_r, pairs, u_base);
+                let par = use_parallel(blk.len());
+                apply_pairs_inner1(blk, d_l, d_r, pairs, u_base, par);
             } else {
                 let mut even_p = Vec::new();
                 let mut odd_p = Vec::new();
@@ -899,52 +860,7 @@ impl HalfSplitSubspaceSv {
         }
     }
 
-    pub(super) fn expect_pauli_masks(&self, masks: &[(u64, u64, u32)]) -> Vec<f64> {
-        let mut results = vec![0.0f64; masks.len()];
-        let mut diag_indices = Vec::new();
-        let mut diag_z = Vec::new();
-        for (i, &(xm, zm, ny)) in masks.iter().enumerate() {
-            if xm == 0 {
-                diag_indices.push(i);
-                diag_z.push(zm);
-            } else {
-                results[i] = self.pauli_sandwich(self, xm, zm, ny).re;
-            }
-        }
-        if !diag_indices.is_empty() {
-            let vals = self.expect_diag_batch(&diag_z);
-            for (idx, val) in diag_indices.into_iter().zip(vals) {
-                results[idx] = val;
-            }
-        }
-        results
-    }
-
-    pub(super) fn expect_weighted_masks(&self, terms: &[(f64, u64, u64, u32)]) -> f64 {
-        let mut diag_z = Vec::new();
-        let mut diag_c = Vec::new();
-        let mut total = 0.0f64;
-        for &(coeff, xm, zm, ny) in terms {
-            if coeff == 0.0 {
-                continue;
-            }
-            if xm == 0 {
-                diag_z.push(zm);
-                diag_c.push(coeff);
-            } else {
-                total += coeff * self.pauli_sandwich(self, xm, zm, ny).re;
-            }
-        }
-        if !diag_z.is_empty() {
-            let vals = self.expect_diag_batch(&diag_z);
-            for (c, v) in diag_c.into_iter().zip(vals) {
-                total += c * v;
-            }
-        }
-        total
-    }
-
-    fn expect_diag_batch(&self, zmasks: &[u64]) -> Vec<f64> {
+    pub(super) fn expect_diag_batch(&self, zmasks: &[u64]) -> Vec<f64> {
         let terms: Vec<(u32, u32, f64)> = zmasks
             .iter()
             .map(|&zm| {
@@ -1413,44 +1329,6 @@ impl HalfSplitSubspaceSv {
             .collect()
     }
 
-    pub(super) fn sample_basis_states(&self, num_shots: usize, seed: u64) -> BasisSamples {
-        let mut samples = BasisSamples::new(num_shots, self.num_qubits);
-        if num_shots == 0 {
-            return samples;
-        }
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let mut draws: Vec<(f64, usize)> = (0..num_shots)
-            .map(|shot| (rng.random::<f64>(), shot))
-            .collect();
-        draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-
-        let total: f64 = self.state.iter().map(Complex64::norm_sqr).sum();
-        let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
-
-        let mut acc = 0.0f64;
-        let mut cursor = 0usize;
-        for (flat, amp) in self.state.iter().enumerate() {
-            acc += amp.norm_sqr() * inv_total;
-            if cursor < draws.len() && draws[cursor].0 <= acc {
-                let basis = self.flat_index_to_basis(flat) as usize;
-                while cursor < draws.len() && draws[cursor].0 <= acc {
-                    samples.set_index(draws[cursor].1, basis);
-                    cursor += 1;
-                }
-                if cursor == draws.len() {
-                    break;
-                }
-            }
-        }
-        if cursor < draws.len() {
-            let last_basis = self.flat_index_to_basis(self.state.len() - 1) as usize;
-            for &(_, shot) in &draws[cursor..] {
-                samples.set_index(shot, last_basis);
-            }
-        }
-        samples
-    }
-
     #[cfg(test)]
     pub(super) fn to_dense_state(&self) -> Vec<Complex64> {
         let mut dense = vec![Complex64::new(0.0, 0.0); 1usize << self.num_qubits];
@@ -1465,124 +1343,5 @@ impl HalfSplitSubspaceSv {
             }
         }
         dense
-    }
-}
-
-type HalfExtraMcuOp = (u32, u32, Option<(bool, usize)>, Complex64, Complex64);
-
-#[inline(always)]
-fn eval_extra_half(
-    ml: u32,
-    mr: u32,
-    extra_mcu: &[HalfExtraMcuOp],
-    extra_pz: &[(u32, u32, f64)],
-) -> Complex64 {
-    let mut ph = Complex64::new(1.0, 0.0);
-    for &(c_l, c_r, tgt_loc, d0, d1) in extra_mcu {
-        if (ml & c_l) == c_l && (mr & c_r) == c_r {
-            let bit = match tgt_loc {
-                None => false,
-                Some((true, loc)) => (ml >> loc) & 1 == 1,
-                Some((false, loc)) => (mr >> loc) & 1 == 1,
-            };
-            ph *= if bit { d1 } else { d0 };
-        }
-    }
-    for &(z_l, z_r, theta) in extra_pz {
-        let odd = ((ml & z_l).count_ones() + (mr & z_r).count_ones()) & 1;
-        let s = if odd == 1 { -1.0 } else { 1.0 };
-        ph *= Complex64::from_polar(1.0, -0.5 * theta * s);
-    }
-    ph
-}
-
-#[inline]
-fn apply_single_row_pair_in_block(
-    blk: &mut [Complex64],
-    d_r: usize,
-    u0: usize,
-    u1: usize,
-    u: [[Complex64; 2]; 2],
-) {
-    let (row0, row1) = if u0 < u1 {
-        let (left, right) = blk.split_at_mut(u1 * d_r);
-        (&mut left[u0 * d_r..(u0 + 1) * d_r], &mut right[..d_r])
-    } else {
-        let (left, right) = blk.split_at_mut(u0 * d_r);
-        (&mut right[..d_r], &mut left[u1 * d_r..(u1 + 1) * d_r])
-    };
-    apply_2x2_contiguous_rows(row0, row1, u);
-}
-
-fn apply_row_pairs_in_block(
-    blk: &mut [Complex64],
-    d_r: usize,
-    pairs: &[(u32, u32)],
-    u: [[Complex64; 2]; 2],
-) {
-    if pairs.is_empty() {
-        return;
-    }
-    #[cfg(feature = "parallel")]
-    if use_parallel(pairs.len().saturating_mul(d_r) * 2) && pairs.len() >= 4 {
-        use rayon::prelude::*;
-        let ptr = crate::backend::SendPtr(blk.as_mut_ptr());
-        pairs.par_iter().for_each(|&(u0, u1)| {
-            // SAFETY: Every (u0, u1) pair in pairs accesses two strictly disjoint rows of
-            // length d_r inside blk.
-            let (row0, row1) = unsafe {
-                (
-                    std::slice::from_raw_parts_mut(
-                        ptr.as_complex_ptr().add((u0 as usize) * d_r),
-                        d_r,
-                    ),
-                    std::slice::from_raw_parts_mut(
-                        ptr.as_complex_ptr().add((u1 as usize) * d_r),
-                        d_r,
-                    ),
-                )
-            };
-            apply_2x2_contiguous_rows(row0, row1, u);
-        });
-        return;
-    }
-    for &(u0, u1) in pairs {
-        apply_single_row_pair_in_block(blk, d_r, u0 as usize, u1 as usize, u);
-    }
-}
-
-fn apply_inner_pairs_in_block(
-    blk: &mut [Complex64],
-    d_l: usize,
-    d_r: usize,
-    pairs: &[(u32, u32)],
-    u: [[Complex64; 2]; 2],
-) {
-    if pairs.is_empty() {
-        return;
-    }
-    #[cfg(feature = "parallel")]
-    let blk_len = blk.len();
-    let two_rows = 2 * d_r;
-    let full = (d_l / 2) * two_rows;
-    let (paired, rem) = blk.split_at_mut(full);
-    #[cfg(feature = "parallel")]
-    if use_parallel(blk_len) && d_l >= 4 {
-        use rayon::prelude::*;
-        paired.par_chunks_exact_mut(two_rows).for_each(|chunk| {
-            let (row_a, row_b) = chunk.split_at_mut(d_r);
-            apply_2x2_two_rows_pairs(row_a, row_b, pairs, u);
-        });
-        if !rem.is_empty() {
-            apply_2x2_single_row_pairs(rem, pairs, u);
-        }
-        return;
-    }
-    for chunk in paired.chunks_exact_mut(two_rows) {
-        let (row_a, row_b) = chunk.split_at_mut(d_r);
-        apply_2x2_two_rows_pairs(row_a, row_b, pairs, u);
-    }
-    if !rem.is_empty() {
-        apply_2x2_single_row_pairs(rem, pairs, u);
     }
 }

@@ -8,7 +8,7 @@ use crate::backend::pauli_eval::{pauli_sandwiches_from_masks, pauli_sandwiches_r
 use crate::backend::real_statevector::{RealStatevectorBackend, gate_is_structurally_real};
 use crate::backend::statevector::StatevectorBackend;
 use crate::backend::{Backend, expand_for_backend, fuse_for_backend, reserve_dense_output};
-use crate::circuit::parameter::Parameters;
+use crate::circuit::parameter::{ParamLink, Parameters};
 use crate::circuit::{Circuit, Instruction, SmallVec, has_nonunitary_or_classical_ops, smallvec};
 use crate::engines::unified_pauli::{PauliTerm, inverse_light_cone};
 use crate::error::{PrismError, Result};
@@ -208,104 +208,32 @@ pub(crate) fn expectation_gradient_within(
     // entry at a time, so its 1:1 gate-to-generator view of the trainable gates
     // survives whatever shape the fused stream takes.
     let mut phi = StatevectorBackend::with_limits(seed, limits);
-    phi.init(circuit.num_qubits, circuit.num_classical_bits)?;
-    let forward = kept_subcircuit(circuit, &kept);
-    let expanded = expand_for_backend(&phi, &forward);
-    let fused = match fused_forward {
-        Some(fused)
-            if kept.len() == circuit.instructions.len() && matches!(expanded, Cow::Borrowed(_)) =>
-        {
-            Cow::Borrowed(fused)
-        }
-        _ => fuse_for_backend(&phi, &expanded),
-    };
-    phi.apply_instructions(&fused.instructions)?;
+    run_forward_pass(&mut phi, circuit, &kept, fused_forward)?;
 
     let (value, lambda_state) = build_lambda_and_value(phi.state_vector(), &masked)?;
 
     let mut gradient = vec![0.0; params.num_slots()];
-
-    // In-cone links sorted by instruction index. An out-of-cone trainable gate
-    // has a provably zero gradient, so its links carry nothing to accumulate.
-    let mut links: Vec<_> = params
-        .links()
-        .iter()
-        .filter(|l| in_cone[l.instruction])
-        .copied()
-        .collect();
-    links.sort_by_key(|l| l.instruction);
-
-    // The sweep stops at the earliest in-cone trainable gate: nothing before
-    // it contributes, so a non-trainable prefix costs no inverse applications.
-    // If no trainable gate reaches the observable, the gradient is zero
-    // everywhere.
-    let Some(earliest) = links.first().map(|l| l.instruction) else {
+    let Some(setup) = SweepSetup::build(params, &in_cone, &kept) else {
         return Ok(ExpectationGradient { value, gradient });
     };
 
     let mut lambda = StatevectorBackend::with_limits(seed, limits);
     lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
 
-    // The sweep is the in-cone tail from the earliest trainable gate. Sweep
-    // position `s` owns `links[first_link[s]..first_link[s + 1]]`.
-    let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
-    let mut first_link = Vec::with_capacity(sweep.len() + 1);
-    let mut cursor = 0;
-    for &i in sweep {
-        first_link.push(cursor);
-        while cursor < links.len() && links[cursor].instruction == i {
-            cursor += 1;
-        }
-    }
-    first_link.push(cursor);
-
-    let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
-    let footprints: Vec<Footprint> = sweep
-        .iter()
-        .map(|&i| {
-            let Instruction::Gate { gate, targets } = &circuit.instructions[i] else {
-                unreachable!("the light cone keeps gate instructions only")
-            };
-            Footprint::of(gate, targets)
-        })
-        .collect();
-    let plan = plan_sweep(&footprints, &trainable, circuit.num_qubits);
-
-    let mut masks: Vec<(usize, usize, u32)> = Vec::new();
-    let (mut evaluated, mut inverted) = (0, 0);
-    for step in 0..=plan.last_step {
-        let evaluate = evaluated..plan.evaluate.partition_point(|&(t, _)| t <= step);
-        evaluated = evaluate.end;
-        if !evaluate.is_empty() {
-            masks.clear();
-            masks.extend(plan.evaluate[evaluate.clone()].iter().map(|&(_, s)| {
-                let f = &footprints[s];
-                (f.xmask, f.zmask, f.num_y)
-            }));
-            let values =
-                pauli_sandwiches_from_masks(lambda.state_vector(), phi.state_vector(), &masks);
-            for (&(_, s), value) in plan.evaluate[evaluate].iter().zip(&values) {
-                for link in &links[first_link[s]..first_link[s + 1]] {
-                    gradient[link.slot] += link.scale * value.im;
-                }
-            }
-        }
-
-        let invert = inverted..plan.invert.partition_point(|&(t, _)| t <= step);
-        inverted = invert.end;
-        if !invert.is_empty() {
-            let stretch = circuit.with_instructions(
-                plan.invert[invert]
-                    .iter()
-                    .map(|&(_, s)| inverse_instruction(&circuit.instructions[sweep[s]]))
-                    .collect(),
-            );
-            let expanded = expand_for_backend(&phi, &stretch);
-            let fused = fuse_for_backend(&phi, &expanded);
-            phi.apply_instructions(&fused.instructions)?;
-            lambda.apply_instructions(&fused.instructions)?;
-        }
-    }
+    run_planned_backward_sweep(
+        circuit,
+        &setup,
+        &mut phi,
+        &mut lambda,
+        &mut gradient,
+        |lam, st, masks| {
+            Ok(pauli_sandwiches_from_masks(
+                lam.state_vector(),
+                st.state_vector(),
+                masks,
+            ))
+        },
+    )?;
 
     Ok(ExpectationGradient { value, gradient })
 }
@@ -320,52 +248,153 @@ fn expectation_gradient_real_cpu(
     limits: &ResolvedLimits,
 ) -> Result<ExpectationGradient> {
     let mut phi = RealStatevectorBackend::with_limits(seed, limits);
-    phi.init(circuit.num_qubits, circuit.num_classical_bits)?;
-    let forward = kept_subcircuit(circuit, kept);
-    let expanded = expand_for_backend(&phi, &forward);
-    let fused = fuse_for_backend(&phi, &expanded);
-    phi.apply_instructions(&fused.instructions)?;
+    run_forward_pass(&mut phi, circuit, kept, None)?;
 
     let (value, lambda_state) = build_lambda_and_value_real(phi.real_state_vector(), masked)?;
 
     let mut gradient = vec![0.0; params.num_slots()];
-    let mut links: Vec<_> = params
-        .links()
-        .iter()
-        .filter(|l| in_cone[l.instruction])
-        .copied()
-        .collect();
-    links.sort_by_key(|l| l.instruction);
-
-    let Some(earliest) = links.first().map(|l| l.instruction) else {
+    let Some(setup) = SweepSetup::build(params, in_cone, kept) else {
         return Ok(ExpectationGradient { value, gradient });
     };
 
     let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
     lambda.init_from_real_state(lambda_state, circuit.num_classical_bits)?;
 
-    let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
-    let mut first_link = Vec::with_capacity(sweep.len() + 1);
-    let mut cursor = 0;
-    for &i in sweep {
+    run_planned_backward_sweep(
+        circuit,
+        &setup,
+        &mut phi,
+        &mut lambda,
+        &mut gradient,
+        |lam, st, masks| {
+            Ok(pauli_sandwiches_real_im(
+                lam.real_state_vector(),
+                st.real_state_vector(),
+                masks,
+            ))
+        },
+    )?;
+
+    Ok(ExpectationGradient { value, gradient })
+}
+
+pub(crate) fn run_forward_pass<B: Backend>(
+    backend: &mut B,
+    circuit: &Circuit,
+    kept: &[usize],
+    fused_forward: Option<&Circuit>,
+) -> Result<()> {
+    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
+    let forward = kept_subcircuit(circuit, kept);
+    let expanded = expand_for_backend(backend, &forward);
+    let fused = match fused_forward {
+        Some(fused)
+            if kept.len() == circuit.instructions.len() && matches!(expanded, Cow::Borrowed(_)) =>
+        {
+            Cow::Borrowed(fused)
+        }
+        _ => fuse_for_backend(backend, &expanded),
+    };
+    backend.apply_instructions(&fused.instructions)
+}
+
+/// Precomputed in-cone parameter links and reverse-sweep tail shared by all
+/// adjoint backends (complex CPU, real CPU, complex GPU, real GPU).
+pub(crate) struct SweepSetup<'a> {
+    pub(crate) links: Vec<ParamLink>,
+    pub(crate) sweep: &'a [usize],
+    pub(crate) first_link: Vec<usize>,
+    pub(crate) trainable: Vec<bool>,
+}
+
+impl<'a> SweepSetup<'a> {
+    pub(crate) fn build(params: &Parameters, in_cone: &[bool], kept: &'a [usize]) -> Option<Self> {
+        // In-cone links sorted by instruction index. Out-of-cone trainable
+        // gates have provably zero gradient.
+        let mut links: Vec<ParamLink> = params
+            .links()
+            .iter()
+            .filter(|l| in_cone[l.instruction])
+            .copied()
+            .collect();
+        links.sort_by_key(|l| l.instruction);
+
+        // Stop at the earliest in-cone trainable gate: nothing before it
+        // contributes, so a non-trainable prefix costs no inverse applications.
+        let earliest = links.first()?.instruction;
+        let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
+        let mut first_link = Vec::with_capacity(sweep.len() + 1);
+        let mut cursor = 0;
+        for &i in sweep {
+            first_link.push(cursor);
+            while cursor < links.len() && links[cursor].instruction == i {
+                cursor += 1;
+            }
+        }
         first_link.push(cursor);
-        while cursor < links.len() && links[cursor].instruction == i {
-            cursor += 1;
+
+        let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
+        Some(Self {
+            links,
+            sweep,
+            first_link,
+            trainable,
+        })
+    }
+
+    pub(crate) fn footprints(&self, circuit: &Circuit) -> Vec<Footprint> {
+        self.sweep
+            .iter()
+            .map(|&i| {
+                let Instruction::Gate { gate, targets } = &circuit.instructions[i] else {
+                    unreachable!("the light cone keeps gate instructions only")
+                };
+                Footprint::of(gate, targets)
+            })
+            .collect()
+    }
+
+    #[inline]
+    pub(crate) fn accumulate(&self, s: usize, im_val: f64, gradient: &mut [f64]) {
+        for link in &self.links[self.first_link[s]..self.first_link[s + 1]] {
+            gradient[link.slot] += link.scale * im_val;
         }
     }
-    first_link.push(cursor);
+}
 
-    let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
-    let footprints: Vec<Footprint> = sweep
-        .iter()
-        .map(|&i| {
-            let Instruction::Gate { gate, targets } = &circuit.instructions[i] else {
-                unreachable!("the light cone keeps gate instructions only")
-            };
-            Footprint::of(gate, targets)
-        })
-        .collect();
-    let plan = plan_sweep(&footprints, &trainable, circuit.num_qubits);
+pub(crate) trait SandwichIm: Copy {
+    fn im_part(self) -> f64;
+}
+
+impl SandwichIm for Complex64 {
+    #[inline(always)]
+    fn im_part(self) -> f64 {
+        self.im
+    }
+}
+
+impl SandwichIm for f64 {
+    #[inline(always)]
+    fn im_part(self) -> f64 {
+        self
+    }
+}
+
+pub(crate) fn run_planned_backward_sweep<B, V, F>(
+    circuit: &Circuit,
+    setup: &SweepSetup<'_>,
+    phi: &mut B,
+    lambda: &mut B,
+    gradient: &mut [f64],
+    mut eval_sandwiches: F,
+) -> Result<()>
+where
+    B: Backend,
+    V: SandwichIm,
+    F: FnMut(&B, &B, &[(usize, usize, u32)]) -> Result<Vec<V>>,
+{
+    let footprints = setup.footprints(circuit);
+    let plan = plan_sweep(&footprints, &setup.trainable, circuit.num_qubits);
 
     let mut masks: Vec<(usize, usize, u32)> = Vec::new();
     let (mut evaluated, mut inverted) = (0, 0);
@@ -378,15 +407,9 @@ fn expectation_gradient_real_cpu(
                 let f = &footprints[s];
                 (f.xmask, f.zmask, f.num_y)
             }));
-            let im_values = pauli_sandwiches_real_im(
-                lambda.real_state_vector(),
-                phi.real_state_vector(),
-                &masks,
-            );
-            for (&(_, s), &im_val) in plan.evaluate[evaluate].iter().zip(&im_values) {
-                for link in &links[first_link[s]..first_link[s + 1]] {
-                    gradient[link.slot] += link.scale * im_val;
-                }
+            let values = eval_sandwiches(lambda, phi, &masks)?;
+            for (&(_, s), &val) in plan.evaluate[evaluate].iter().zip(&values) {
+                setup.accumulate(s, val.im_part(), gradient);
             }
         }
 
@@ -396,17 +419,17 @@ fn expectation_gradient_real_cpu(
             let stretch = circuit.with_instructions(
                 plan.invert[invert]
                     .iter()
-                    .map(|&(_, s)| inverse_instruction(&circuit.instructions[sweep[s]]))
+                    .map(|&(_, s)| inverse_instruction(&circuit.instructions[setup.sweep[s]]))
                     .collect(),
             );
-            let expanded = expand_for_backend(&phi, &stretch);
-            let fused = fuse_for_backend(&phi, &expanded);
+            let expanded = expand_for_backend(phi, &stretch);
+            let fused = fuse_for_backend(phi, &expanded);
             phi.apply_instructions(&fused.instructions)?;
             lambda.apply_instructions(&fused.instructions)?;
         }
     }
 
-    Ok(ExpectationGradient { value, gradient })
+    Ok(())
 }
 
 /// How a gate acts on one qubit: within the algebra of `I` and one Pauli, or
@@ -500,12 +523,19 @@ impl Footprint {
                     .collect()
             }
             Gate::Fused(mat) => smallvec![(targets[0], diagonal_or_any(is_diagonal_2x2(mat)))],
-            Gate::BatchPhase(data) => targets
-                .iter()
-                .copied()
-                .chain(data.phases.iter().map(|&(q, _)| q))
-                .map(|q| (q, Z))
-                .collect(),
+            Gate::BatchPhase(data) => {
+                let mut sup: SmallVec<[(usize, LocalAction); 4]> = SmallVec::new();
+                for q in targets
+                    .iter()
+                    .copied()
+                    .chain(data.phases.iter().map(|&(q, _)| q))
+                {
+                    if !sup.iter().any(|&(p, _)| p == q) {
+                        sup.push((q, Z));
+                    }
+                }
+                sup
+            }
             Gate::Cz | Gate::BatchRzz(_) | Gate::DiagonalBatch(_) => {
                 targets.iter().map(|&q| (q, Z)).collect()
             }
@@ -513,7 +543,19 @@ impl Footprint {
                 let action = diagonal_or_any(data.all_diagonal);
                 targets.iter().map(|&q| (q, action)).collect()
             }
-            _ => targets.iter().map(|&q| (q, Any)).collect(),
+            Gate::H
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Swap
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => targets.iter().map(|&q| (q, Any)).collect(),
         };
         Self {
             pauli: false,
@@ -759,23 +801,24 @@ fn observable_light_cone(circuit: &Circuit, hamiltonian: &[(f64, Vec<PauliTerm>)
 /// Hamiltonian terms sharing one X mask. The gather reads `phi[i ^ xmask]`
 /// once per group; each `(Zmask, factor)` pair then contributes its own sign to
 /// that one amplitude.
-pub(crate) struct TermGroup {
+pub(crate) struct TermGroup<T = Complex64> {
     pub(crate) xmask: usize,
-    pub(crate) terms: Vec<(usize, Complex64)>,
+    pub(crate) terms: Vec<(usize, T)>,
 }
 
-/// Group masked terms by X mask, ascending, so the diagonal terms (X mask 0)
-/// lead and the gather's first read is the sequential stream.
-pub(crate) fn group_terms_by_xmask(masked: &[(f64, usize, usize, u32)]) -> Vec<TermGroup> {
-    let mut flat: Vec<(usize, usize, Complex64)> = masked
+fn group_by_xmask<T>(
+    masked: &[(f64, usize, usize, u32)],
+    mut make_factor: impl FnMut(f64, u32) -> Option<T>,
+) -> Vec<TermGroup<T>> {
+    let mut flat: Vec<(usize, usize, T)> = masked
         .iter()
-        .map(|&(coeff, xmask, zmask, num_y)| {
-            (xmask, zmask, Complex64::new(coeff, 0.0) * i_pow(num_y))
+        .filter_map(|&(coeff, xmask, zmask, num_y)| {
+            make_factor(coeff, num_y).map(|factor| (xmask, zmask, factor))
         })
         .collect();
     flat.sort_by_key(|&(xmask, _, _)| xmask);
 
-    let mut groups: Vec<TermGroup> = Vec::with_capacity(flat.len());
+    let mut groups: Vec<TermGroup<T>> = Vec::with_capacity(flat.len());
     for (xmask, zmask, factor) in flat {
         match groups.last_mut() {
             Some(group) if group.xmask == xmask => group.terms.push((zmask, factor)),
@@ -788,6 +831,29 @@ pub(crate) fn group_terms_by_xmask(masked: &[(f64, usize, usize, u32)]) -> Vec<T
     groups
 }
 
+/// Group masked terms by X mask, ascending, so the diagonal terms (X mask 0)
+/// lead and the gather's first read is the sequential stream.
+pub(crate) fn group_terms_by_xmask(
+    masked: &[(f64, usize, usize, u32)],
+) -> Vec<TermGroup<Complex64>> {
+    group_by_xmask(masked, |coeff, num_y| {
+        Some(Complex64::new(coeff, 0.0) * i_pow(num_y))
+    })
+}
+
+pub(crate) fn group_real_terms_by_xmask(
+    masked: &[(f64, usize, usize, u32)],
+) -> Vec<TermGroup<f64>> {
+    group_by_xmask(masked, |coeff, num_y| {
+        if coeff == 0.0 {
+            return None;
+        }
+        debug_assert!(num_y.is_multiple_of(2));
+        let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+        Some(coeff * sign)
+    })
+}
+
 /// Gather `|λ⟩ = Σ c_k P_k|φ⟩` over `out`, the slice of `λ` starting at `base`,
 /// and return that slice's share of `Re⟨φ|λ⟩`.
 ///
@@ -797,7 +863,7 @@ pub(crate) fn group_terms_by_xmask(masked: &[(f64, usize, usize, u32)]) -> Vec<T
 /// pass each.
 #[inline(always)]
 pub(crate) fn gather_lambda_chunk(
-    groups: &[TermGroup],
+    groups: &[TermGroup<Complex64>],
     phi: &[Complex64],
     base: usize,
     out: &mut [Complex64],
@@ -820,7 +886,7 @@ pub(crate) fn gather_lambda_chunk(
             // SAFETY: callers pass `out` as a chunk of a buffer of `phi`'s
             // length starting at `base`, so `i < phi.len()`, and every X mask
             // below the power-of-two `phi.len()`, so `i ^ xmask` stays in range.
-            // `build_lambda_and_value` asserts both before it fans out.
+            // `build_lambda_and_value_with` asserts both before it fans out.
             let amp = unsafe { *phi.get_unchecked(j) };
             acc += weight * amp;
         }
@@ -832,82 +898,9 @@ pub(crate) fn gather_lambda_chunk(
     value
 }
 
-/// Build `|λ⟩ = Σ c_k P_k|φ⟩` into a fresh buffer and return `(⟨H⟩, |λ⟩)`,
-/// where `⟨H⟩ = Re⟨φ|λ⟩`.
-///
-/// # Panics
-///
-/// If `phi`'s length is not a power of two or a term's X mask indexes past it.
-pub(crate) fn build_lambda_and_value(
-    phi: &[Complex64],
-    masked: &[(f64, usize, usize, u32)],
-) -> Result<(f64, Vec<Complex64>)> {
-    let dim = phi.len();
-    let mut lambda: Vec<Complex64> = Vec::new();
-    reserve_dense_output(
-        &mut lambda,
-        dim,
-        "Statevector",
-        "adjoint gradient lambda state",
-    )?;
-    lambda.resize(dim, Complex64::new(0.0, 0.0));
-
-    let groups = group_terms_by_xmask(masked);
-    assert!(
-        dim.is_power_of_two() && groups.iter().all(|g| g.xmask < dim),
-        "observable masks must index the state dimension"
-    );
-
-    #[cfg(feature = "parallel")]
-    if dim >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
-        use crate::backend::MIN_PAR_ELEMS;
-        use rayon::prelude::*;
-
-        let value = lambda
-            .par_chunks_mut(MIN_PAR_ELEMS)
-            .enumerate()
-            .map(|(chunk, out)| gather_lambda_chunk(&groups, phi, chunk * MIN_PAR_ELEMS, out))
-            .sum();
-        return Ok((value, lambda));
-    }
-
-    let value = gather_lambda_chunk(&groups, phi, 0, &mut lambda);
-    Ok((value, lambda))
-}
-
-pub(crate) struct RealTermGroup {
-    pub(crate) xmask: usize,
-    pub(crate) terms: Vec<(usize, f64)>,
-}
-
-pub(crate) fn group_real_terms_by_xmask(masked: &[(f64, usize, usize, u32)]) -> Vec<RealTermGroup> {
-    let mut flat: Vec<(usize, usize, f64)> = masked
-        .iter()
-        .filter(|&&(coeff, _, _, _)| coeff != 0.0)
-        .map(|&(coeff, xmask, zmask, num_y)| {
-            debug_assert!(num_y.is_multiple_of(2));
-            let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
-            (xmask, zmask, coeff * sign)
-        })
-        .collect();
-    flat.sort_by_key(|&(xmask, _, _)| xmask);
-
-    let mut groups: Vec<RealTermGroup> = Vec::with_capacity(flat.len());
-    for (xmask, zmask, factor) in flat {
-        match groups.last_mut() {
-            Some(group) if group.xmask == xmask => group.terms.push((zmask, factor)),
-            _ => groups.push(RealTermGroup {
-                xmask,
-                terms: vec![(zmask, factor)],
-            }),
-        }
-    }
-    groups
-}
-
 #[inline(always)]
 fn gather_real_lambda_chunk(
-    groups: &[RealTermGroup],
+    groups: &[TermGroup<f64>],
     phi: &[f64],
     base: usize,
     out: &mut [f64],
@@ -939,21 +932,23 @@ fn gather_real_lambda_chunk(
     value
 }
 
-fn build_lambda_and_value_real(
-    phi: &[f64],
-    masked: &[(f64, usize, usize, u32)],
-) -> Result<(f64, Vec<f64>)> {
+fn build_lambda_and_value_with<T, G>(
+    phi: &[T],
+    groups: &[TermGroup<T>],
+    zero: T,
+    backend_name: &str,
+    label: &str,
+    gather_chunk: G,
+) -> Result<(f64, Vec<T>)>
+where
+    T: Copy + Send + Sync,
+    G: Fn(&[TermGroup<T>], &[T], usize, &mut [T]) -> f64 + Sync,
+{
     let dim = phi.len();
-    let mut lambda: Vec<f64> = Vec::new();
-    reserve_dense_output(
-        &mut lambda,
-        dim,
-        "RealStatevector",
-        "real adjoint gradient lambda state",
-    )?;
-    lambda.resize(dim, 0.0);
+    let mut lambda: Vec<T> = Vec::new();
+    reserve_dense_output(&mut lambda, dim, backend_name, label)?;
+    lambda.resize(dim, zero);
 
-    let groups = group_real_terms_by_xmask(masked);
     assert!(
         dim.is_power_of_two() && groups.iter().all(|g| g.xmask < dim),
         "observable masks must index the state dimension"
@@ -967,13 +962,49 @@ fn build_lambda_and_value_real(
         let value = lambda
             .par_chunks_mut(MIN_PAR_ELEMS)
             .enumerate()
-            .map(|(chunk, out)| gather_real_lambda_chunk(&groups, phi, chunk * MIN_PAR_ELEMS, out))
+            .map(|(chunk, out)| gather_chunk(groups, phi, chunk * MIN_PAR_ELEMS, out))
             .sum();
         return Ok((value, lambda));
     }
 
-    let value = gather_real_lambda_chunk(&groups, phi, 0, &mut lambda);
+    let value = gather_chunk(groups, phi, 0, &mut lambda);
     Ok((value, lambda))
+}
+
+/// Build `|λ⟩ = Σ c_k P_k|φ⟩` into a fresh buffer and return `(⟨H⟩, |λ⟩)`,
+/// where `⟨H⟩ = Re⟨φ|λ⟩`.
+///
+/// # Panics
+///
+/// If `phi`'s length is not a power of two or a term's X mask indexes past it.
+pub(crate) fn build_lambda_and_value(
+    phi: &[Complex64],
+    masked: &[(f64, usize, usize, u32)],
+) -> Result<(f64, Vec<Complex64>)> {
+    let groups = group_terms_by_xmask(masked);
+    build_lambda_and_value_with(
+        phi,
+        &groups,
+        Complex64::new(0.0, 0.0),
+        "Statevector",
+        "adjoint gradient lambda state",
+        gather_lambda_chunk,
+    )
+}
+
+fn build_lambda_and_value_real(
+    phi: &[f64],
+    masked: &[(f64, usize, usize, u32)],
+) -> Result<(f64, Vec<f64>)> {
+    let groups = group_real_terms_by_xmask(masked);
+    build_lambda_and_value_with(
+        phi,
+        &groups,
+        0.0,
+        "RealStatevector",
+        "real adjoint gradient lambda state",
+        gather_real_lambda_chunk,
+    )
 }
 
 #[cfg(test)]
@@ -1057,5 +1088,62 @@ mod tests {
         let odd_ham =
             PauliObservable::from_terms([(1.0, vec![PauliTerm::new(0, PauliAxis::Y)])]).unwrap();
         assert!(!adjoint_is_real_eligible(&c, odd_ham.terms()));
+    }
+
+    #[test]
+    fn batch_phase_footprint_deduplicates_qubits_across_sweep_scan_limit() {
+        use crate::gates::BatchPhaseData;
+
+        let bp = Gate::BatchPhase(Box::new(BatchPhaseData::new([(
+            0,
+            Complex64::new(-1.0, 0.0),
+        )])));
+        let fp_with_target = Footprint::of(&bp, &[2, 0]);
+        assert_eq!(fp_with_target.support.len(), 2);
+        assert!(fp_with_target.support.contains(&(2, LocalAction::Z)));
+        assert!(fp_with_target.support.contains(&(0, LocalAction::Z)));
+
+        let fp_control_only = Footprint::of(&bp, &[2]);
+        assert_eq!(fp_control_only.support.len(), 2);
+        assert!(fp_control_only.support.contains(&(2, LocalAction::Z)));
+        assert!(fp_control_only.support.contains(&(0, LocalAction::Z)));
+
+        let mut c = Circuit::new(3, 0);
+        c.add_gate(Gate::H, &[2]);
+        c.add_gate(Gate::Rx(0.43), &[0]);
+        for _ in 0..SWEEP_SCAN_LIMIT {
+            c.add_gate(Gate::X, &[0]);
+        }
+        c.add_gate(bp, &[2, 0]);
+        c.add_gate(Gate::Rzz(0.61), &[0, 1]);
+        c.add_gate(Gate::H, &[1]);
+        c.add_gate(Gate::Rx(0.29), &[1]);
+        c.add_gate(Gate::H, &[1]);
+        c.add_gate(Gate::Rx(-0.37), &[1]);
+
+        let params = Parameters::all_rotations(&c);
+        let ham = PauliObservable::from_terms([
+            (1.0, vec![PauliTerm::z(0)]),
+            (0.7, vec![PauliTerm::z(1)]),
+            (0.5, vec![PauliTerm::x(0), PauliTerm::z(1)]),
+            (0.4, vec![PauliTerm::y(0), PauliTerm::y(1), PauliTerm::z(2)]),
+        ])
+        .unwrap();
+
+        let adj = run_expectation_gradient(&c, &ham, &params, 42).unwrap();
+        let shift = crate::simulate(&c)
+            .backend(crate::BackendKind::Statevector)
+            .seed(42)
+            .expectation_gradient_shift(&ham, &params)
+            .unwrap();
+
+        assert!((adj.value - shift.value).abs() < 1e-12);
+        assert_eq!(adj.gradient.len(), shift.gradient.len());
+        for (slot, (&a, &s)) in adj.gradient.iter().zip(&shift.gradient).enumerate() {
+            assert!(
+                (a - s).abs() < 1e-9,
+                "slot {slot} mismatch: adjoint={a} shift={s}"
+            );
+        }
     }
 }

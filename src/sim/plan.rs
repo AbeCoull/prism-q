@@ -1450,6 +1450,62 @@ fn pauli_plan(truncation: SpdTruncation, rule: RouteRule) -> Plan {
     p
 }
 
+fn marginal_common_rule(
+    route: &CommonObservableRoute,
+    kind: &BackendKind,
+    circuit: &Circuit,
+) -> RouteRule {
+    match route {
+        CommonObservableRoute::Stochastic(_) | CommonObservableRoute::Deterministic(_) => {
+            RouteRule::ExplicitBackend
+        }
+        CommonObservableRoute::Register(_) => RouteRule::CliffordRegister,
+        CommonObservableRoute::TeleportedClifford(_)
+        | CommonObservableRoute::TeleportedRegister(_) => RouteRule::ZxPhaseTeleport,
+        CommonObservableRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
+        CommonObservableRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
+        CommonObservableRoute::Subspace(_) => RouteRule::Default,
+        CommonObservableRoute::SparseProbed(_) => backend_rule(kind, circuit, &BackendPlan::Sparse),
+        CommonObservableRoute::Tensor(_, rule) => *rule,
+        CommonObservableRoute::Native(backend) => backend_rule(kind, circuit, backend),
+    }
+}
+
+fn inspect_common_observable(
+    route: CommonObservableRoute,
+    rule: RouteRule,
+    kind: &BackendKind,
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+) -> Plan {
+    match route {
+        CommonObservableRoute::Stochastic(samples) => stochastic_pauli_plan(circuit, samples, rule),
+        CommonObservableRoute::Deterministic(truncation) => {
+            deterministic_pauli_plan(circuit, truncation, rule)
+        }
+        CommonObservableRoute::Register(_) | CommonObservableRoute::TeleportedRegister(_) => {
+            Plan::new(ResolvedBackend::StabilizerRank, rule)
+        }
+        CommonObservableRoute::TeleportedClifford(_) => {
+            Plan::new(ResolvedBackend::DeterministicPauli, rule)
+        }
+        CommonObservableRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
+        CommonObservableRoute::OrbitQuotient(_) => Plan::new(ResolvedBackend::OrbitQuotient, rule),
+        CommonObservableRoute::Subspace(_) => Plan::new(ResolvedBackend::Statevector, rule),
+        CommonObservableRoute::SparseProbed(_) => {
+            backend_plan(&BackendPlan::Sparse, kind, circuit, limits, rule)
+        }
+        CommonObservableRoute::Tensor(planned, _) => {
+            let mut plan = Plan::new(ResolvedBackend::TensorNetwork, rule);
+            plan.would_fail = planned.failure().cloned();
+            plan
+        }
+        CommonObservableRoute::Native(backend) => {
+            backend_plan(&backend, kind, circuit, limits, rule)
+        }
+    }
+}
+
 fn inspect_expectation(
     route: ExpectationRoute,
     kind: &BackendKind,
@@ -1458,26 +1514,8 @@ fn inspect_expectation(
 ) -> Result<Plan> {
     let rule = expectation_rule(&route, kind);
     Ok(match route {
-        ExpectationRoute::Stochastic(samples) => stochastic_pauli_plan(circuit, samples, rule),
-        ExpectationRoute::Deterministic(truncation) => {
-            deterministic_pauli_plan(circuit, truncation, rule)
-        }
-        ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
-            Plan::new(ResolvedBackend::StabilizerRank, rule)
-        }
-        ExpectationRoute::TeleportedClifford(_) => {
-            Plan::new(ResolvedBackend::DeterministicPauli, rule)
-        }
-        ExpectationRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
-        ExpectationRoute::OrbitQuotient(_) => Plan::new(ResolvedBackend::OrbitQuotient, rule),
-        ExpectationRoute::Subspace(_) => Plan::new(ResolvedBackend::Statevector, rule),
-        ExpectationRoute::SparseProbed(_) => {
-            backend_plan(&BackendPlan::Sparse, kind, circuit, limits, rule)
-        }
-        ExpectationRoute::Tensor(planned, _) => {
-            let mut plan = Plan::new(ResolvedBackend::TensorNetwork, rule);
-            plan.would_fail = planned.failure().cloned();
-            plan
+        ExpectationRoute::Common(common) => {
+            inspect_common_observable(common, rule, kind, circuit, limits)
         }
         ExpectationRoute::Statevector => backend_plan(
             &plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits),
@@ -1486,7 +1524,6 @@ fn inspect_expectation(
             limits,
             rule,
         ),
-        ExpectationRoute::Native(backend) => backend_plan(&backend, kind, circuit, limits, rule),
     })
 }
 
@@ -1497,46 +1534,12 @@ fn inspect_marginal(
     limits: &ResolvedLimits,
 ) -> Result<Plan> {
     match route {
-        MarginalRoute::Stochastic(samples) => Ok(stochastic_pauli_plan(
-            circuit,
-            samples,
-            RouteRule::ExplicitBackend,
-        )),
-        MarginalRoute::Deterministic(truncation) => Ok(deterministic_pauli_plan(
-            circuit,
-            truncation,
-            RouteRule::ExplicitBackend,
-        )),
-        MarginalRoute::Register(_) => Ok(Plan::new(
-            ResolvedBackend::StabilizerRank,
-            RouteRule::CliffordRegister,
-        )),
-        MarginalRoute::TeleportedClifford(_) => Ok(Plan::new(
-            ResolvedBackend::DeterministicPauli,
-            RouteRule::ZxPhaseTeleport,
-        )),
-        MarginalRoute::TeleportedRegister(_) => Ok(Plan::new(
-            ResolvedBackend::StabilizerRank,
-            RouteRule::ZxPhaseTeleport,
-        )),
-        MarginalRoute::HypergraphC3(_) => Ok(Plan::new(
-            ResolvedBackend::CubicPhase,
-            RouteRule::CubicPhaseHypergraph,
-        )),
-        MarginalRoute::OrbitQuotient(_) => Ok(Plan::new(
-            ResolvedBackend::OrbitQuotient,
-            RouteRule::OrbitSymmetry,
-        )),
-        MarginalRoute::Subspace(_) => {
-            Ok(Plan::new(ResolvedBackend::Statevector, RouteRule::Default))
+        MarginalRoute::Common(common) => {
+            let rule = marginal_common_rule(&common, kind, circuit);
+            Ok(inspect_common_observable(
+                common, rule, kind, circuit, limits,
+            ))
         }
-        MarginalRoute::SparseProbed(_) => Ok(backend_plan(
-            &BackendPlan::Sparse,
-            kind,
-            circuit,
-            limits,
-            backend_rule(kind, circuit, &BackendPlan::Sparse),
-        )),
         MarginalRoute::Spd { budget } => {
             let mut p = Plan::new(ResolvedBackend::DeterministicPauli, RouteRule::SpdExact);
             if budget.is_some() {
@@ -1556,18 +1559,6 @@ fn inspect_marginal(
             }
             Ok(p)
         }
-        MarginalRoute::Tensor(planned, rule) => {
-            let mut plan = Plan::new(ResolvedBackend::TensorNetwork, rule);
-            plan.would_fail = planned.failure().cloned();
-            Ok(plan)
-        }
-        MarginalRoute::Native(backend) => Ok(backend_plan(
-            &backend,
-            kind,
-            circuit,
-            limits,
-            backend_rule(kind, circuit, &backend),
-        )),
         MarginalRoute::Probabilities => {
             let mut p = inspect_probability(kind, circuit, limits, true, true)?;
             if p.would_fail.is_none() {
@@ -1609,7 +1600,12 @@ fn inspect_shift<S>(
         && request.noise_model.is_none()
         && request.circuit.num_qubits >= crate::circuit::fusion::MIN_QUBITS_FOR_FUSION
     {
-        prepared_route(&request.kind, request.circuit, request.limits.as_ref())
+        prepared_route_with_params(
+            &request.kind,
+            request.circuit,
+            Some(parameters),
+            request.limits.as_ref(),
+        )
     } else {
         None
     };

@@ -389,3 +389,114 @@ fn bplsd_solves_bivariate_bicycle_qldpc_consistently() {
         assert_eq!(dummy.as_slice(), out_lsd.shot_words(shot));
     }
 }
+
+#[test]
+fn min_sum_degree_one_detector_stays_finite_across_all_kernels() {
+    // Chain of 3 columns with degree-1 endpoints D0 and D3 so multi-iteration BP
+    // must propagate unit constraints without producing Inf - Inf = NaN.
+    let mut dem_text = String::from(
+        "error(0.05) D0 D1 L0\n\
+         error(0.05) D1 D2\n\
+         error(0.05) D2 D3\n",
+    );
+    let small_dem = DetectorErrorModel::from_text(&dem_text).unwrap();
+    let opts = BpOsdOptions {
+        max_iterations: 30,
+        bp_method: BpMethod::MinSum { scaling: 0.625 },
+        osd_method: OsdMethod::Zero,
+    };
+    let small = BpOsdDecoder::with_options(&small_dem, opts).unwrap();
+
+    // Flooding f64 kernel: syndrome D0=1, D3=1 requires all 3 columns flipped (L0=1).
+    let mut scratch = small.scratch();
+    scratch.syndrome.copy_from_slice(&[1, 0, 0, 1]);
+    let converged_f64 = small.belief_propagation_flooding_f64(&small.prior, &mut scratch);
+    assert!(converged_f64);
+    assert!(
+        scratch.posterior.iter().all(|v| v.is_finite()),
+        "flooding f64 posteriors must stay finite: {:?}",
+        scratch.posterior
+    );
+    assert_eq!(scratch.solution, vec![1, 1, 1]);
+
+    // Pad DEM past MIN_NNZ_FOR_LAYERED_BP with disjoint degree-1 / degree-2 chains
+    // so layered f32 (single-shot scalar and 8-shot AVX2 batch) kernels run.
+    for block in 1..100 {
+        let base = block * 4;
+        dem_text.push_str(&format!(
+            "error(0.05) D{base} D{}\n\
+             error(0.05) D{} D{}\n\
+             error(0.05) D{} D{}\n",
+            base + 1,
+            base + 1,
+            base + 2,
+            base + 2,
+            base + 3,
+        ));
+    }
+    let large_dem = DetectorErrorModel::from_text(&dem_text).unwrap();
+    let large = BpOsdDecoder::with_options(&large_dem, opts).unwrap();
+    assert!(large.use_layered_min_sum());
+
+    // Layered f32 single-shot scalar kernel on the degree-1 chain.
+    let mut large_scratch = large.scratch();
+    large_scratch.syndrome.fill(0);
+    large_scratch.syndrome[0] = 1;
+    large_scratch.syndrome[3] = 1;
+    let converged_f32 =
+        large.belief_propagation_layered_f32(&large.prior_f32, &mut large_scratch, 0.625);
+    assert!(converged_f32);
+    assert!(
+        large_scratch.posterior.iter().all(|v| v.is_finite())
+            && large_scratch.posterior_f32.iter().all(|v| v.is_finite()),
+        "layered f32 posteriors must stay finite"
+    );
+    assert_eq!(&large_scratch.solution[..3], &[1, 1, 1]);
+
+    let m_words = large.num_detectors().div_ceil(64);
+    let num_shots = 8;
+    let mut det_data = vec![0u64; num_shots * m_words];
+    let mut expected_l0 = Vec::with_capacity(num_shots);
+    for shot in 0..num_shots {
+        let row = &mut det_data[shot * m_words..(shot + 1) * m_words];
+        if shot % 2 == 0 {
+            // D0=1, D3=1 -> all 3 columns flip -> L0=1
+            row[0] |= (1u64 << 0) | (1u64 << 3);
+            expected_l0.push(1u64);
+        } else {
+            // D1=1, D3=1 -> columns 1 and 2 flip -> L0=0
+            row[0] |= (1u64 << 1) | (1u64 << 3);
+            expected_l0.push(0u64);
+        }
+    }
+    let shots = PackedShots::from_shot_major(det_data, num_shots, large.num_detectors());
+    let pred = large.decode_packed(&shots).unwrap();
+    for (shot, &exp) in expected_l0.iter().enumerate() {
+        assert_eq!(pred.shot_words(shot)[0] & 1, exp, "shot {shot} mismatch");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        let mut simd = scratch::BpOsdSimdScratch::new(&large);
+        simd.syndrome_mask.fill(0);
+        for shot in 0..num_shots {
+            let bit = 1u8 << shot;
+            if shot % 2 == 0 {
+                simd.syndrome_mask[0] |= bit;
+                simd.syndrome_mask[3] |= bit;
+            } else {
+                simd.syndrome_mask[1] |= bit;
+                simd.syndrome_mask[3] |= bit;
+            }
+        }
+        // SAFETY: AVX2 detected above.
+        let converged = unsafe {
+            large.belief_propagation_layered_f32_avx2_x8::<false>(0.625, num_shots, &mut simd, None)
+        };
+        assert_eq!(converged, 0xFF);
+        assert!(
+            simd.saved_posterior.iter().all(|v| v.is_finite()),
+            "AVX2 layered f32 posteriors must stay finite"
+        );
+    }
+}

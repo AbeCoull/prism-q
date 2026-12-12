@@ -253,6 +253,18 @@ impl<'a> Walk<'_, 'a> {
         })
     }
 
+    fn index_reads(&self, index: &ast::Index) -> Reads {
+        match index {
+            ast::Index::Single(expr) => self.expr_reads(expr),
+            ast::Index::Range(range) => range.bounds().fold(Reads::default(), |reads, bound| {
+                reads.or(self.expr_reads(bound))
+            }),
+            ast::Index::Set(entries) => entries.iter().fold(Reads::default(), |reads, entry| {
+                reads.or(self.expr_reads(entry))
+            }),
+        }
+    }
+
     fn argument_reads(&self, argument: &ast::Argument) -> Reads {
         match argument {
             ast::Argument::Value(expr) => self.expr_reads(expr),
@@ -401,20 +413,29 @@ impl<'a> Walk<'_, 'a> {
                 }
                 false
             }
-            StmtKind::CallAssign(assign) if assign.target.index.is_none() => {
-                let Some(target) = assign.target.register() else {
-                    return false;
-                };
+            StmtKind::CallAssign(assign) => {
                 let dynamic_call = self.functions.contains(assign.name);
                 self.needs_call |= dynamic_call;
-                let reads = assign.args.iter().fold(
+                let mut reads = assign.args.iter().fold(
                     Reads {
                         runtime: dynamic_call,
                         bits: false,
                     },
                     |reads, arg| reads.or(self.argument_reads(arg)),
                 );
-                self.write(self.lookup(target), depth, reads) || dynamic_call
+                if let Some(index) = &assign.target.index {
+                    reads = reads.or(self.index_reads(index));
+                }
+                let Some(target) = assign.target.register() else {
+                    return dynamic_call || reads.runtime;
+                };
+                match self.lookup(target) {
+                    Binding::Bits => {
+                        self.needs_call = true;
+                        true
+                    }
+                    binding => self.write(binding, depth, reads) || dynamic_call,
+                }
             }
             StmtKind::ArrayDecl(decl) => {
                 self.bind(

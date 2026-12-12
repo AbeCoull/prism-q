@@ -979,3 +979,51 @@ fn multi_fused_data_folds_repeated_targets_in_order() {
     assert!(!data.all_diagonal());
     assert!(MultiFusedData::new(vec![(3, h), (3, h)]).all_diagonal());
 }
+
+#[test]
+fn matrix_power_large_exponents_and_i64_bounds() {
+    let id = Gate::Id.matrix_2x2();
+
+    let h_trillion = Gate::H.matrix_power(1_000_000_000_000);
+    assert_mat_close(&h_trillion.matrix_2x2(), &id, 1e-12);
+
+    let x_min = Gate::X.matrix_power(i64::MIN);
+    assert_mat_close(&x_min.matrix_2x2(), &id, 1e-12);
+
+    // i64::MAX as f64 rounds to +2^63 (even), so X^(2^63) must be identity, not X.
+    let x_max_real = Gate::X.matrix_power_real(i64::MAX as f64);
+    assert_mat_close(&x_max_real.matrix_2x2(), &id, 1e-12);
+
+    let x_min_real = Gate::X.matrix_power_real(i64::MIN as f64);
+    assert_mat_close(&x_min_real.matrix_2x2(), &id, 1e-12);
+}
+
+#[test]
+fn try_matrix_2x2_rejects_non_elementary_single_qubit_variants() {
+    let one = Complex64::new(1.0, 0.0);
+    let qft1 = Gate::QftBlock {
+        start: 0,
+        num: 1,
+        inverse: false,
+        swaps: true,
+        big_endian: false,
+    };
+    let diag1 = Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(vec![DiagEntry::Phase1q {
+        qubit: 0,
+        d0: one,
+        d1: Complex64::from_polar(1.0, 0.5),
+    }])));
+    let mf1 = Gate::MultiFused(Box::new(MultiFusedData::new(vec![(
+        0,
+        Gate::H.matrix_2x2(),
+    )])));
+
+    assert_eq!(qft1.num_qubits(), 1);
+    assert_eq!(diag1.num_qubits(), 1);
+    assert_eq!(mf1.num_qubits(), 1);
+    assert!(qft1.try_matrix_2x2().is_none());
+    assert!(diag1.try_matrix_2x2().is_none());
+    assert!(mf1.try_matrix_2x2().is_none());
+    assert!(Gate::Cx.try_matrix_2x2().is_none());
+    assert!(Gate::H.try_matrix_2x2().is_some());
+}

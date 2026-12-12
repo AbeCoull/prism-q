@@ -1360,6 +1360,9 @@ impl StatevectorBackend {
             },
         );
         self.pending_norm *= measurement_inv_norm(outcome, prob_one);
+        if self.pending_norm > super::MAX_PENDING_NORM {
+            self.fold_pending_norm();
+        }
     }
 
     /// Reset `qubit` along the branch where it measured `outcome`: collapse
@@ -1379,6 +1382,9 @@ impl StatevectorBackend {
             },
         );
         self.pending_norm *= inv_norm;
+        if self.pending_norm > super::MAX_PENDING_NORM {
+            self.fold_pending_norm();
+        }
     }
 
     #[inline(always)]

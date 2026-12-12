@@ -961,7 +961,7 @@ pub fn run_spp(circuit: &Circuit, num_samples: usize, seed: u64) -> Result<SppRe
         total_nonzero += nonzero;
     }
 
-    let nonzero_fraction = total_nonzero as f64 / (n * num_samples) as f64;
+    let nonzero_fraction = total_nonzero as f64 / (n * num_samples).max(1) as f64;
 
     Ok(SppResult {
         expectations,

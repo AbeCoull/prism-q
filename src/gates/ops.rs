@@ -44,6 +44,24 @@ fn special_unitary(m: &[[Complex64; 2]; 2], phase: f64) -> [[Complex64; 2]; 2] {
     ]
 }
 
+/// Re-orthonormalize a 2x2 unitary matrix to prevent radial drift from growing
+/// exponentially during repeated squaring.
+fn renormalize_unitary_2x2(m: &mut [[Complex64; 2]; 2]) {
+    let n0 = (m[0][0].norm_sqr() + m[1][0].norm_sqr()).sqrt();
+    if n0 > 0.0 {
+        m[0][0] /= n0;
+        m[1][0] /= n0;
+    }
+    let dot = m[0][0].conj() * m[0][1] + m[1][0].conj() * m[1][1];
+    m[0][1] -= dot * m[0][0];
+    m[1][1] -= dot * m[1][0];
+    let n1 = (m[0][1].norm_sqr() + m[1][1].norm_sqr()).sqrt();
+    if n1 > 0.0 {
+        m[0][1] /= n1;
+        m[1][1] /= n1;
+    }
+}
+
 /// Principal power `U^t` of a 2x2 unitary matrix.
 fn matrix_power_2x2(m: &[[Complex64; 2]; 2], t: f64) -> [[Complex64; 2]; 2] {
     let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
@@ -113,13 +131,10 @@ impl Gate {
         validate_gate_targets(self, targets, num_qubits)
     }
 
-    /// Returns the 2×2 unitary matrix for single-qubit gates.
-    ///
-    /// # Panics
-    /// Panics on any variant other than the named single-qubit gates, `Fused`,
-    /// and a weight-1 `PauliRot`.
+    /// Returns the 2x2 unitary matrix for elementary single-qubit gates, or
+    /// `None` for batched, block, and multi-qubit variants.
     #[inline]
-    pub fn matrix_2x2(&self) -> [[Complex64; 2]; 2] {
+    pub(crate) fn try_matrix_2x2(&self) -> Option<[[Complex64; 2]; 2]> {
         let zero = Complex64::new(0.0, 0.0);
         let one = Complex64::new(1.0, 0.0);
         let i = Complex64::new(0.0, 1.0);
@@ -127,61 +142,61 @@ impl Gate {
         let h = Complex64::new(FRAC_1_SQRT_2, 0.0);
 
         match self {
-            Gate::Id => [[one, zero], [zero, one]],
-            Gate::X => [[zero, one], [one, zero]],
-            Gate::Y => [[zero, neg_i], [i, zero]],
-            Gate::Z => [[one, zero], [zero, -one]],
-            Gate::H => [[h, h], [h, -h]],
-            Gate::S => [[one, zero], [zero, i]],
-            Gate::Sdg => [[one, zero], [zero, neg_i]],
+            Gate::Id => Some([[one, zero], [zero, one]]),
+            Gate::X => Some([[zero, one], [one, zero]]),
+            Gate::Y => Some([[zero, neg_i], [i, zero]]),
+            Gate::Z => Some([[one, zero], [zero, -one]]),
+            Gate::H => Some([[h, h], [h, -h]]),
+            Gate::S => Some([[one, zero], [zero, i]]),
+            Gate::Sdg => Some([[one, zero], [zero, neg_i]]),
             Gate::T => {
                 let phase = Complex64::from_polar(1.0, PI / 4.0);
-                [[one, zero], [zero, phase]]
+                Some([[one, zero], [zero, phase]])
             }
             Gate::Tdg => {
                 let phase = Complex64::from_polar(1.0, -PI / 4.0);
-                [[one, zero], [zero, phase]]
+                Some([[one, zero], [zero, phase]])
             }
             Gate::SX => {
                 let half = Complex64::new(0.5, 0.0);
                 let half_i = Complex64::new(0.0, 0.5);
-                [
+                Some([
                     [half + half_i, half - half_i],
                     [half - half_i, half + half_i],
-                ]
+                ])
             }
             Gate::SXdg => {
                 let half = Complex64::new(0.5, 0.0);
                 let half_i = Complex64::new(0.0, 0.5);
-                [
+                Some([
                     [half - half_i, half + half_i],
                     [half + half_i, half - half_i],
-                ]
+                ])
             }
             Gate::Rx(theta) => {
                 let c = Complex64::new((theta / 2.0).cos(), 0.0);
                 let s = Complex64::new(0.0, -(theta / 2.0).sin());
-                [[c, s], [s, c]]
+                Some([[c, s], [s, c]])
             }
             Gate::Ry(theta) => {
                 let c = Complex64::new((theta / 2.0).cos(), 0.0);
                 let s = Complex64::new((theta / 2.0).sin(), 0.0);
-                [[c, -s], [s, c]]
+                Some([[c, -s], [s, c]])
             }
             Gate::Rz(theta) => {
                 let e_neg = Complex64::from_polar(1.0, -theta / 2.0);
                 let e_pos = Complex64::from_polar(1.0, theta / 2.0);
-                [[e_neg, zero], [zero, e_pos]]
+                Some([[e_neg, zero], [zero, e_pos]])
             }
             Gate::P(theta) => {
                 let phase = Complex64::from_polar(1.0, *theta);
-                [[one, zero], [zero, phase]]
+                Some([[one, zero], [zero, phase]])
             }
-            Gate::Fused(mat) => **mat,
+            Gate::Fused(mat) => Some(**mat),
             Gate::PauliRot(data) if data.axes.len() == 1 => match data.axes[0] {
-                PauliAxis::X => Gate::Rx(data.theta).matrix_2x2(),
-                PauliAxis::Y => Gate::Ry(data.theta).matrix_2x2(),
-                PauliAxis::Z => Gate::Rz(data.theta).matrix_2x2(),
+                PauliAxis::X => Gate::Rx(data.theta).try_matrix_2x2(),
+                PauliAxis::Y => Gate::Ry(data.theta).try_matrix_2x2(),
+                PauliAxis::Z => Gate::Rz(data.theta).try_matrix_2x2(),
             },
             Gate::Rzz(_)
             | Gate::Cx
@@ -198,14 +213,24 @@ impl Gate {
             | Gate::Unitary(_)
             | Gate::MultiFused(_)
             | Gate::Fused2q(_)
-            | Gate::Multi2q(_) => {
-                panic!(
-                    "matrix_2x2 called on {}-qubit gate `{}`; use dedicated backend routine",
-                    self.num_qubits(),
-                    self.name()
-                )
-            }
+            | Gate::Multi2q(_) => None,
         }
+    }
+
+    /// Returns the 2×2 unitary matrix for single-qubit gates.
+    ///
+    /// # Panics
+    /// Panics on any variant other than the named single-qubit gates, `Fused`,
+    /// and a weight-1 `PauliRot`.
+    #[inline]
+    pub fn matrix_2x2(&self) -> [[Complex64; 2]; 2] {
+        self.try_matrix_2x2().unwrap_or_else(|| {
+            panic!(
+                "matrix_2x2 called on {}-qubit gate `{}`; use dedicated backend routine",
+                self.num_qubits(),
+                self.name()
+            )
+        })
     }
 
     /// Returns the 4×4 unitary matrix for two-qubit gates.
@@ -623,26 +648,34 @@ impl Gate {
 
     /// `U^k` for a single-qubit gate; negative `k` inverts first.
     pub(crate) fn matrix_power(&self, k: i64) -> Gate {
+        self.matrix_power_unsigned(k.unsigned_abs(), k < 0)
+    }
+
+    fn matrix_power_unsigned(&self, mut exp: u64, invert: bool) -> Gate {
         debug_assert_eq!(
             self.num_qubits(),
             1,
             "matrix_power only for single-qubit gates"
         );
-        if k == 0 {
+        if exp == 0 {
             return Gate::Id;
         }
-        if k == 1 {
-            return self.clone();
-        }
-        let base = if k < 0 { self.inverse() } else { self.clone() };
-        let n = k.unsigned_abs() as usize;
-        if n == 1 {
+        let base = if invert { self.inverse() } else { self.clone() };
+        if exp == 1 {
             return base;
         }
-        let base_mat = base.matrix_2x2();
-        let mut acc = base_mat;
-        for _ in 1..n {
-            acc = mat_mul_2x2(&base_mat, &acc);
+        let mut acc = Gate::Id.matrix_2x2();
+        let mut sq = base.matrix_2x2();
+        while exp > 0 {
+            if exp & 1 == 1 {
+                acc = mat_mul_2x2(&sq, &acc);
+                renormalize_unitary_2x2(&mut acc);
+            }
+            exp >>= 1;
+            if exp > 0 {
+                sq = mat_mul_2x2(&sq, &sq);
+                renormalize_unitary_2x2(&mut sq);
+            }
         }
         Gate::Fused(Box::new(acc))
     }
@@ -673,8 +706,16 @@ impl Gate {
             1,
             "matrix_power_real only for single-qubit gates"
         );
-        if t.fract() == 0.0 && t.abs() <= i64::MAX as f64 {
-            return self.matrix_power(t as i64);
+        if t.fract() == 0.0 {
+            if t >= i64::MIN as f64 && t < i64::MAX as f64 {
+                return self.matrix_power(t as i64);
+            }
+            // `i64::MAX as f64` rounds up to +2^63 (even) and saturates `as i64`
+            // to odd `i64::MAX`; `u64::MAX as f64` rounds up to 2^64, so strict
+            // `<` converts without saturation.
+            if t.abs() < u64::MAX as f64 {
+                return self.matrix_power_unsigned(t.abs() as u64, t < 0.0);
+            }
         }
         Gate::Fused(Box::new(matrix_power_2x2(&self.matrix_2x2(), t)))
     }
@@ -925,6 +966,47 @@ impl Gate {
                 | Gate::Cz
                 | Gate::Swap
         )
+    }
+
+    /// Exact operator Schmidt rank for gates supported by raw nearest-neighbor MPS
+    /// without lowering, or `None` if the gate is wider than 2 qubits or requires
+    /// lowering.
+    #[inline]
+    pub(crate) fn exact_mps_gate_rank(&self) -> Option<usize> {
+        match self {
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => Some(1),
+            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) => Some(2),
+            Gate::Swap | Gate::Fused2q(_) => Some(4),
+            Gate::Unitary(data) => match data.num_qubits() {
+                1 => Some(1),
+                2 => Some(4),
+                _ => None,
+            },
+            Gate::Mcu(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_) => None,
+        }
     }
 }
 

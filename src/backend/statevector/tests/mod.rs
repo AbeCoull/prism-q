@@ -1074,3 +1074,40 @@ fn test_multi_fused_three_tier_targets() {
 
     assert_probs_close(&probs1, &probs2, 1e-12);
 }
+
+#[test]
+fn repeated_measure_reset_folds_pending_norm_without_overflow() {
+    let mut b = StatevectorBackend::new(42);
+    b.init(2, 1).unwrap();
+    let mut saw_zero = false;
+    let mut saw_one = false;
+    for _ in 0..1100 {
+        b.apply(&Instruction::Gate {
+            gate: Gate::H,
+            targets: smallvec::smallvec![0],
+        })
+        .unwrap();
+        b.apply(&Instruction::Measure {
+            qubit: 0,
+            classical_bit: 0,
+        })
+        .unwrap();
+        if b.classical_bits[0] {
+            saw_one = true;
+        } else {
+            saw_zero = true;
+        }
+        b.apply(&Instruction::Reset { qubit: 0 }).unwrap();
+        assert!(
+            b.pending_norm.is_finite() && b.pending_norm <= MAX_PENDING_NORM,
+            "pending_norm must stay bounded, got {}",
+            b.pending_norm
+        );
+    }
+    assert!(saw_zero && saw_one, "expected both 0 and 1 outcomes");
+    let probs = b.probabilities().unwrap();
+    assert!(probs.iter().all(|p| p.is_finite() && *p >= 0.0));
+    let total: f64 = probs.iter().sum();
+    assert!((total - 1.0).abs() < 1e-12, "probs sum {total} != 1.0");
+    assert!((probs[0] - 1.0).abs() < 1e-12, "post-reset state not |00>");
+}

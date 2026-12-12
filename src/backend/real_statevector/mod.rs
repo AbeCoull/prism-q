@@ -449,7 +449,7 @@ pub struct RealStatevectorBackend {
     #[cfg(feature = "gpu")]
     gpu_soft: bool,
     #[cfg(feature = "gpu")]
-    measure_defer: Option<gpu::MeasureDefer>,
+    measure_defer: Option<crate::gpu::MeasureDefer>,
 }
 
 impl RealStatevectorBackend {
@@ -561,23 +561,11 @@ impl RealStatevectorBackend {
         self.apply_instructions(&fused.instructions)
     }
 
-    /// Promote the current real state into a host complex [`StatevectorBackend`] with
-    /// zero precision loss.
-    pub fn promote_to_complex(&self) -> Result<StatevectorBackend> {
-        #[cfg(feature = "gpu")]
-        if self.gpu_state.is_some() {
-            let complex = self.export_statevector_gpu()?;
-            let mut sv = StatevectorBackend::with_limits(0, &self.limits);
-            sv.num_qubits = self.num_qubits;
-            sv.state = complex;
-            sv.classical_bits = self.classical_bits.clone();
-            sv.rng = self.rng.clone();
-            return Ok(sv);
-        }
+    fn widen_amps_to_complex(&self, op: &str) -> Result<Vec<Complex64>> {
         let len = self.amps.len();
-        let mut complex = Vec::new();
-        reserve_dense_output(&mut complex, len, self.name(), "promote_to_complex")?;
-        let dst = &mut complex.spare_capacity_mut()[..len];
+        let mut out = Vec::new();
+        reserve_dense_output(&mut out, len, self.name(), op)?;
+        let dst = &mut out.spare_capacity_mut()[..len];
 
         #[cfg(feature = "parallel")]
         if self.num_qubits >= kernel_parallel_qubits() {
@@ -600,11 +588,24 @@ impl RealStatevectorBackend {
         }
 
         // SAFETY: `len == self.amps.len()`, every slot in `0..len` was initialized via
-        // `MaybeUninit::write`, and `reserve_dense_output` allocated at least `len` capacity;
-        // avoiding `resize` removes a serial zeroing and page fault pass before parallel writes.
+        // `MaybeUninit::write`, and `reserve_dense_output` allocated at least `len` capacity.
         unsafe {
-            complex.set_len(len);
+            out.set_len(len);
         }
+        Ok(out)
+    }
+
+    /// Promote the current real state into a host complex [`StatevectorBackend`] with
+    /// zero precision loss.
+    pub fn promote_to_complex(&self) -> Result<StatevectorBackend> {
+        #[cfg(feature = "gpu")]
+        let complex = if self.gpu_state.is_some() {
+            self.export_statevector_gpu()?
+        } else {
+            self.widen_amps_to_complex("promote_to_complex")?
+        };
+        #[cfg(not(feature = "gpu"))]
+        let complex = self.widen_amps_to_complex("promote_to_complex")?;
 
         let mut sv = StatevectorBackend::with_limits(0, &self.limits);
         sv.num_qubits = self.num_qubits;
@@ -1840,37 +1841,6 @@ impl Backend for RealStatevectorBackend {
             dim,
             "real statevector amplitude length must match 2^num_qubits"
         );
-        let mut out = Vec::new();
-        reserve_dense_output(&mut out, dim, self.name(), "statevector export")?;
-        let dst = &mut out.spare_capacity_mut()[..dim];
-
-        #[cfg(feature = "parallel")]
-        if self.num_qubits >= kernel_parallel_qubits() {
-            use rayon::prelude::*;
-            dst.par_chunks_mut(4096)
-                .zip(self.amps.par_chunks(4096))
-                .for_each(|(out_chunk, amp_chunk)| {
-                    for (slot, &re) in out_chunk.iter_mut().zip(amp_chunk.iter()) {
-                        slot.write(Complex64::new(re, 0.0));
-                    }
-                });
-        } else {
-            for (slot, &re) in dst.iter_mut().zip(self.amps.iter()) {
-                slot.write(Complex64::new(re, 0.0));
-            }
-        }
-        #[cfg(not(feature = "parallel"))]
-        for (slot, &re) in dst.iter_mut().zip(self.amps.iter()) {
-            slot.write(Complex64::new(re, 0.0));
-        }
-
-        // SAFETY: `self.amps.len() == dim` is asserted above, so every slot in `0..dim`
-        // was initialized via `MaybeUninit::write` and `reserve_dense_output` allocated
-        // capacity for at least `dim` elements; avoiding `resize` removes a serial zeroing
-        // and page fault pass before parallel writes (256 MiB at 24 qubits).
-        unsafe {
-            out.set_len(dim);
-        }
-        Ok(out)
+        self.widen_amps_to_complex("statevector export")
     }
 }

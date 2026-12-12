@@ -226,6 +226,49 @@ pub(super) fn require_exact_marginal(
     })
 }
 
+fn common_observable_route_exactness(
+    route: &CommonObservableRoute,
+    kind: &BackendKind,
+    circuit: &Circuit,
+    limits: &ResolvedLimits,
+) -> (ResolvedBackend, PlannedExactness) {
+    match route {
+        CommonObservableRoute::Stochastic(samples) => (
+            ResolvedBackend::StochasticPauli,
+            PlannedExactness::Estimated { samples: *samples },
+        ),
+        CommonObservableRoute::Deterministic(truncation) => (
+            ResolvedBackend::DeterministicPauli,
+            spd_truncation_exactness(*truncation),
+        ),
+        CommonObservableRoute::Register(_) | CommonObservableRoute::TeleportedRegister(_) => {
+            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::HypergraphC3(_) => {
+            (ResolvedBackend::CubicPhase, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::OrbitQuotient(_) => {
+            (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::Subspace(_) => {
+            (ResolvedBackend::Statevector, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::SparseProbed(_) => {
+            (ResolvedBackend::Sparse, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::TeleportedClifford(_) => {
+            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::Tensor(_, _) => {
+            (ResolvedBackend::TensorNetwork, PlannedExactness::Exact)
+        }
+        CommonObservableRoute::Native(backend) => (
+            backend.resolved(),
+            backend_planned_exactness(backend, kind, circuit, limits),
+        ),
+    }
+}
+
 fn expectation_route_exactness(
     route: &ExpectationRoute,
     kind: &BackendKind,
@@ -233,32 +276,10 @@ fn expectation_route_exactness(
     limits: &ResolvedLimits,
 ) -> (ResolvedBackend, PlannedExactness) {
     match route {
-        ExpectationRoute::Stochastic(samples) => (
-            ResolvedBackend::StochasticPauli,
-            PlannedExactness::Estimated { samples: *samples },
-        ),
-        ExpectationRoute::Deterministic(truncation) => (
-            ResolvedBackend::DeterministicPauli,
-            spd_truncation_exactness(*truncation),
-        ),
-        ExpectationRoute::Register(_) | ExpectationRoute::TeleportedRegister(_) => {
-            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
+        ExpectationRoute::Common(common) => {
+            common_observable_route_exactness(common, kind, circuit, limits)
         }
-        ExpectationRoute::HypergraphC3(_) => (ResolvedBackend::CubicPhase, PlannedExactness::Exact),
-        ExpectationRoute::OrbitQuotient(_) => {
-            (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
-        }
-        ExpectationRoute::Subspace(_) => (ResolvedBackend::Statevector, PlannedExactness::Exact),
-        ExpectationRoute::SparseProbed(_) => (ResolvedBackend::Sparse, PlannedExactness::Exact),
-        ExpectationRoute::TeleportedClifford(_) => {
-            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
-        }
-        ExpectationRoute::Tensor(_, _) => (ResolvedBackend::TensorNetwork, PlannedExactness::Exact),
         ExpectationRoute::Statevector => (ResolvedBackend::Statevector, PlannedExactness::Exact),
-        ExpectationRoute::Native(backend) => (
-            backend.resolved(),
-            backend_planned_exactness(backend, kind, circuit, limits),
-        ),
     }
 }
 
@@ -269,32 +290,10 @@ fn marginal_route_exactness(
     limits: &ResolvedLimits,
 ) -> (ResolvedBackend, PlannedExactness) {
     match route {
-        MarginalRoute::Stochastic(samples) => (
-            ResolvedBackend::StochasticPauli,
-            PlannedExactness::Estimated { samples: *samples },
-        ),
-        MarginalRoute::Deterministic(truncation) => (
-            ResolvedBackend::DeterministicPauli,
-            spd_truncation_exactness(*truncation),
-        ),
-        MarginalRoute::Register(_) | MarginalRoute::TeleportedRegister(_) => {
-            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
-        }
-        MarginalRoute::HypergraphC3(_) => (ResolvedBackend::CubicPhase, PlannedExactness::Exact),
-        MarginalRoute::OrbitQuotient(_) => {
-            (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
-        }
-        MarginalRoute::Subspace(_) => (ResolvedBackend::Statevector, PlannedExactness::Exact),
-        MarginalRoute::SparseProbed(_) => (ResolvedBackend::Sparse, PlannedExactness::Exact),
-        MarginalRoute::TeleportedClifford(_) => {
-            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
+        MarginalRoute::Common(common) => {
+            common_observable_route_exactness(common, kind, circuit, limits)
         }
         MarginalRoute::Spd { .. } => (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact),
-        MarginalRoute::Tensor(_, _) => (ResolvedBackend::TensorNetwork, PlannedExactness::Exact),
-        MarginalRoute::Native(backend) => (
-            backend.resolved(),
-            backend_planned_exactness(backend, kind, circuit, limits),
-        ),
         MarginalRoute::Probabilities => probability_route_exactness(kind, circuit, limits),
     }
 }

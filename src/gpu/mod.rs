@@ -602,6 +602,61 @@ impl std::ops::Sub for GpuPassCensus {
     }
 }
 
+/// `pending_norm` threshold above which the deferred normalization factor is folded
+/// into device amplitudes so repeated measurement collapses never overflow or underflow.
+pub(crate) const MAX_PENDING_NORM: f64 = 1e32;
+
+/// Maximum measurements batched in the device measure log before a host readback.
+pub(crate) const MEASURE_LOG_MAX_BATCH: usize = 128;
+
+/// Active bounded deferred measurement batch on the device, shared by complex and real
+/// GPU statevector backends.
+#[derive(Debug)]
+pub(crate) struct MeasureDefer {
+    pending: Vec<Option<usize>>,
+    capacity: usize,
+}
+
+impl MeasureDefer {
+    pub(crate) fn new(requested_capacity: usize) -> Self {
+        let capacity = requested_capacity.clamp(1, MEASURE_LOG_MAX_BATCH);
+        Self {
+            pending: Vec::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.pending.len() >= self.capacity
+    }
+
+    pub(crate) fn push(&mut self, classical_bit: Option<usize>) -> usize {
+        let slot = self.pending.len();
+        self.pending.push(classical_bit);
+        slot
+    }
+
+    pub(crate) fn drain_into(&mut self, classical_bits: &mut [bool], outcomes: Vec<bool>) {
+        for (bit, outcome) in self.pending.drain(..).zip(outcomes) {
+            if let Some(bit) = bit {
+                classical_bits[bit] = outcome;
+            }
+        }
+    }
+}
+
 /// Device statevector of `2 * 2^num_qubits` interleaved (re, im) f64s.
 ///
 /// As on the CPU statevector backend, measurement collapse accumulates into
@@ -754,6 +809,21 @@ impl GpuState {
 
     pub(crate) fn set_pending_norm(&mut self, norm: f64) {
         self.pending_norm = norm;
+    }
+
+    pub(crate) fn scale_pending_norm(&mut self, factor: f64) {
+        self.pending_norm *= factor;
+    }
+
+    /// Fold `pending_norm` into device amplitudes when repeated collapses push it above
+    /// [`MAX_PENDING_NORM`].
+    pub(crate) fn fold_pending_norm_if_large(&mut self) -> Result<()> {
+        let ctx = self.context.clone();
+        kernels::real_dense::fold_pending_norm_if_large_common(
+            &ctx,
+            &mut self.buffer,
+            &mut self.pending_norm,
+        )
     }
 
     /// Cached probabilities buffer, `None` until the first caller allocates it. The caller

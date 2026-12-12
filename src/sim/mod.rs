@@ -45,11 +45,13 @@ mod terminal_sampling;
 pub(crate) use crate::engines::trajectory;
 pub use crate::engines::unified_pauli;
 
+#[cfg(test)]
+pub(crate) use batch::prepared_route;
 pub use batch::run_batch;
 #[cfg(feature = "parallel")]
 pub(crate) use batch::runs_split_across_workers;
 use batch::*;
-pub(crate) use batch::{PreparedRoute, prepared_route};
+pub(crate) use batch::{PreparedRoute, prepared_route_with_params};
 pub use braket::ResultValue;
 use decomposed::{
     MIN_DECOMPOSITION_QUBITS, PreparedBlocks, run_decomposed, run_decomposed_prefused,

@@ -149,6 +149,293 @@ pub struct CyclotomicSupportReport {
     pub used_gpu: bool,
 }
 
+trait CyclotomicRunner {
+    const USED_GPU: bool;
+    type Program;
+
+    fn prepare_program(
+        &self,
+        num_qubits: usize,
+        ops: &[CyclotomicOp],
+        tiles: &[lower::ScheduledTile],
+        field: &PrimeField,
+    ) -> Result<Self::Program>;
+
+    fn run_basis(&mut self, basis: u64, program: &Self::Program, field: &PrimeField) -> Result<()>;
+
+    fn reduce_equivalence(&mut self, probe_basis: u64) -> Result<(u32, u64, Option<u64>)>;
+
+    fn reduce_support(
+        &mut self,
+        forbidden_mask: Option<(u64, u64)>,
+    ) -> Result<(u64, u64, Option<u64>)>;
+
+    fn mark_queried_nonzero(
+        &mut self,
+        query_bases: &[u64],
+        queried_nonzero: &mut [bool],
+    ) -> Result<()>;
+}
+
+struct HostCyclotomicRunner {
+    num_qubits: usize,
+    state: Vec<u32>,
+}
+
+impl HostCyclotomicRunner {
+    fn new(num_qubits: usize) -> Self {
+        Self {
+            num_qubits,
+            state: vec![0u32; 1usize << num_qubits],
+        }
+    }
+}
+
+impl CyclotomicRunner for HostCyclotomicRunner {
+    const USED_GPU: bool = false;
+    type Program = Vec<EncodedOp>;
+
+    fn prepare_program(
+        &self,
+        _num_qubits: usize,
+        ops: &[CyclotomicOp],
+        _tiles: &[lower::ScheduledTile],
+        field: &PrimeField,
+    ) -> Result<Self::Program> {
+        Ok(ops
+            .iter()
+            .map(|&op| EncodedOp::encode(op, field, |q| q as u32))
+            .collect())
+    }
+
+    fn run_basis(&mut self, basis: u64, program: &Self::Program, field: &PrimeField) -> Result<()> {
+        run_host_state(&mut self.state, self.num_qubits, basis, program, field);
+        Ok(())
+    }
+
+    fn reduce_equivalence(&mut self, probe_basis: u64) -> Result<(u32, u64, Option<u64>)> {
+        Ok(reduce_host_equivalence(&self.state, probe_basis))
+    }
+
+    fn reduce_support(
+        &mut self,
+        forbidden_mask: Option<(u64, u64)>,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        Ok(reduce_host_support(&self.state, forbidden_mask))
+    }
+
+    fn mark_queried_nonzero(
+        &mut self,
+        query_bases: &[u64],
+        queried_nonzero: &mut [bool],
+    ) -> Result<()> {
+        for (dst, &basis) in queried_nonzero.iter_mut().zip(query_bases) {
+            if self.state[basis as usize] != 0 {
+                *dst = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gpu")]
+struct GpuCyclotomicRunner<'a> {
+    state: &'a mut crate::gpu::kernels::cyclotomic::CyclotomicGpuState,
+}
+
+#[cfg(feature = "gpu")]
+impl CyclotomicRunner for GpuCyclotomicRunner<'_> {
+    const USED_GPU: bool = true;
+    type Program = crate::gpu::kernels::cyclotomic::PreparedGpuProgram;
+
+    fn prepare_program(
+        &self,
+        num_qubits: usize,
+        _ops: &[CyclotomicOp],
+        tiles: &[lower::ScheduledTile],
+        field: &PrimeField,
+    ) -> Result<Self::Program> {
+        encode_gpu_program(self.state.context(), num_qubits, tiles, field)
+    }
+
+    fn run_basis(&mut self, basis: u64, program: &Self::Program, field: &PrimeField) -> Result<()> {
+        self.state.reset_to_basis(basis, field.mont_one)?;
+        self.state.run_program(program, field_to_gpu_arg(field))
+    }
+
+    fn reduce_equivalence(&mut self, probe_basis: u64) -> Result<(u32, u64, Option<u64>)> {
+        self.state.reduce_equivalence(probe_basis)
+    }
+
+    fn reduce_support(
+        &mut self,
+        forbidden_mask: Option<(u64, u64)>,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        self.state.reduce_support(forbidden_mask)
+    }
+
+    fn mark_queried_nonzero(
+        &mut self,
+        query_bases: &[u64],
+        queried_nonzero: &mut [bool],
+    ) -> Result<()> {
+        if !query_bases.is_empty() {
+            let vals = self.state.gather_bases(query_bases)?;
+            for (dst, val) in queried_nonzero.iter_mut().zip(vals) {
+                if val != 0 {
+                    *dst = true;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn trivial_equivalence_report(
+    options: CyclotomicOptions,
+    used_gpu: bool,
+) -> CyclotomicEquivalenceReport {
+    CyclotomicEquivalenceReport {
+        equivalent: true,
+        exact_phase: true,
+        num_qubits: 0,
+        num_primes: options.num_primes,
+        probes_run: 1,
+        gpu_tiles: 0,
+        mismatch_count: 0,
+        first_mismatch_basis: None,
+        used_gpu,
+    }
+}
+
+fn trivial_support_report(
+    query_bases: &[u64],
+    forbidden_mask: Option<(u64, u64)>,
+    options: CyclotomicOptions,
+    used_gpu: bool,
+) -> CyclotomicSupportReport {
+    let leaked = forbidden_mask.is_some_and(|(_, e)| e != 0);
+    CyclotomicSupportReport {
+        num_qubits: 0,
+        num_primes: options.num_primes,
+        gpu_tiles: 0,
+        support_count: 1,
+        queried_nonzero: vec![true; query_bases.len()],
+        forbidden_leak_count: u64::from(leaked),
+        first_forbidden_basis: leaked.then_some(0),
+        used_gpu,
+    }
+}
+
+fn run_equivalence_with<R: CyclotomicRunner>(
+    runner: &mut R,
+    num_qubits: usize,
+    combined: &[CyclotomicOp],
+    tiles: &[lower::ScheduledTile],
+    options: CyclotomicOptions,
+) -> Result<CyclotomicEquivalenceReport> {
+    let probes = build_basis_probes(num_qubits, options.probe_inputs, options.probe_seed);
+    let mut exact_phase = true;
+    let mut probes_run = 0usize;
+
+    for prime_idx in 0..options.num_primes {
+        let field = PrimeField::for_index(prime_idx);
+        let program = runner.prepare_program(num_qubits, combined, tiles, &field)?;
+        let mut expected_phase: Option<u32> = None;
+
+        for (probe_i, &basis) in probes.iter().enumerate() {
+            probes_run = probes_run.max(probe_i + 1);
+            runner.run_basis(basis, &program, &field)?;
+            let (probe_amp, mismatch_count, first_mismatch) = runner.reduce_equivalence(basis)?;
+            if mismatch_count > 0 {
+                return Ok(CyclotomicEquivalenceReport {
+                    equivalent: false,
+                    exact_phase: false,
+                    num_qubits,
+                    num_primes: options.num_primes,
+                    probes_run,
+                    gpu_tiles: tiles.len(),
+                    mismatch_count,
+                    first_mismatch_basis: first_mismatch,
+                    used_gpu: R::USED_GPU,
+                });
+            }
+            let phase_ok = check_probe_phase(
+                &field,
+                probe_amp,
+                options.ignore_global_phase,
+                &mut expected_phase,
+                &mut exact_phase,
+            );
+            if !phase_ok {
+                return Ok(CyclotomicEquivalenceReport {
+                    equivalent: false,
+                    exact_phase: false,
+                    num_qubits,
+                    num_primes: options.num_primes,
+                    probes_run,
+                    gpu_tiles: tiles.len(),
+                    mismatch_count: 1,
+                    first_mismatch_basis: Some(basis),
+                    used_gpu: R::USED_GPU,
+                });
+            }
+        }
+    }
+
+    Ok(CyclotomicEquivalenceReport {
+        equivalent: true,
+        exact_phase,
+        num_qubits,
+        num_primes: options.num_primes,
+        probes_run,
+        gpu_tiles: tiles.len(),
+        mismatch_count: 0,
+        first_mismatch_basis: None,
+        used_gpu: R::USED_GPU,
+    })
+}
+
+fn run_zero_support_with<R: CyclotomicRunner>(
+    runner: &mut R,
+    num_qubits: usize,
+    ops: &[CyclotomicOp],
+    tiles: &[lower::ScheduledTile],
+    query_bases: &[u64],
+    forbidden_mask: Option<(u64, u64)>,
+    options: CyclotomicOptions,
+) -> Result<CyclotomicSupportReport> {
+    let mut support_count = 0u64;
+    let mut queried_nonzero = vec![false; query_bases.len()];
+    let mut forbidden_leak_count = 0u64;
+    let mut first_forbidden: Option<u64> = None;
+
+    for prime_idx in 0..options.num_primes {
+        let field = PrimeField::for_index(prime_idx);
+        let program = runner.prepare_program(num_qubits, ops, tiles, &field)?;
+        runner.run_basis(0, &program, &field)?;
+        let (sup, leak, first_leak) = runner.reduce_support(forbidden_mask)?;
+        support_count = support_count.max(sup);
+        forbidden_leak_count = forbidden_leak_count.max(leak);
+        first_forbidden = match (first_forbidden, first_leak) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        runner.mark_queried_nonzero(query_bases, &mut queried_nonzero)?;
+    }
+
+    Ok(CyclotomicSupportReport {
+        num_qubits,
+        num_primes: options.num_primes,
+        gpu_tiles: tiles.len(),
+        support_count,
+        queried_nonzero,
+        forbidden_leak_count,
+        first_forbidden_basis: first_forbidden,
+        used_gpu: R::USED_GPU,
+    })
+}
+
 /// Check exact Clifford+T equivalence of `lhs` and `rhs` over `F_p` on the host.
 ///
 /// Computes `rhs^\dagger lhs |x>` for `options.probe_inputs` computational basis states
@@ -172,85 +459,11 @@ pub fn check_clifford_t_equivalence(
     let tiles = schedule_tiles(num_qubits, &combined);
 
     if num_qubits == 0 {
-        return Ok(CyclotomicEquivalenceReport {
-            equivalent: true,
-            exact_phase: true,
-            num_qubits: 0,
-            num_primes: options.num_primes,
-            probes_run: 1,
-            gpu_tiles: 0,
-            mismatch_count: 0,
-            first_mismatch_basis: None,
-            used_gpu: false,
-        });
+        return Ok(trivial_equivalence_report(options, false));
     }
     check_host_budget(num_qubits)?;
-    let probes = build_basis_probes(num_qubits, options.probe_inputs, options.probe_seed);
-
-    let mut state = vec![0u32; 1usize << num_qubits];
-    let mut exact_phase = true;
-    let mut probes_run = 0usize;
-
-    for prime_idx in 0..options.num_primes {
-        let field = PrimeField::for_index(prime_idx);
-        let encoded: Vec<EncodedOp> = combined
-            .iter()
-            .map(|&op| EncodedOp::encode(op, &field, |q| q as u32))
-            .collect();
-        let mut expected_phase: Option<u32> = None;
-
-        for (probe_i, &basis) in probes.iter().enumerate() {
-            probes_run = probes_run.max(probe_i + 1);
-            run_host_state(&mut state, num_qubits, basis, &encoded, &field);
-            let (probe_amp, mismatch_count, first_mismatch) =
-                reduce_host_equivalence(&state, basis);
-            if mismatch_count > 0 {
-                return Ok(CyclotomicEquivalenceReport {
-                    equivalent: false,
-                    exact_phase: false,
-                    num_qubits,
-                    num_primes: options.num_primes,
-                    probes_run,
-                    gpu_tiles: tiles.len(),
-                    mismatch_count,
-                    first_mismatch_basis: first_mismatch,
-                    used_gpu: false,
-                });
-            }
-            let phase_ok = check_probe_phase(
-                &field,
-                probe_amp,
-                options.ignore_global_phase,
-                &mut expected_phase,
-                &mut exact_phase,
-            );
-            if !phase_ok {
-                return Ok(CyclotomicEquivalenceReport {
-                    equivalent: false,
-                    exact_phase: false,
-                    num_qubits,
-                    num_primes: options.num_primes,
-                    probes_run,
-                    gpu_tiles: tiles.len(),
-                    mismatch_count: 1,
-                    first_mismatch_basis: Some(basis),
-                    used_gpu: false,
-                });
-            }
-        }
-    }
-
-    Ok(CyclotomicEquivalenceReport {
-        equivalent: true,
-        exact_phase,
-        num_qubits,
-        num_primes: options.num_primes,
-        probes_run,
-        gpu_tiles: tiles.len(),
-        mismatch_count: 0,
-        first_mismatch_basis: None,
-        used_gpu: false,
-    })
+    let mut runner = HostCyclotomicRunner::new(num_qubits);
+    run_equivalence_with(&mut runner, num_qubits, &combined, &tiles, options)
 }
 
 /// Evaluate exact zero support and forbidden syndrome leakage of `circuit |0...0>` over `F_p`
@@ -271,57 +484,24 @@ pub fn check_clifford_t_zero_support(
     let tiles = schedule_tiles(num_qubits, &ops);
 
     if num_qubits == 0 {
-        let leaked = forbidden_mask.is_some_and(|(_, e)| e != 0);
-        return Ok(CyclotomicSupportReport {
-            num_qubits: 0,
-            num_primes: options.num_primes,
-            gpu_tiles: 0,
-            support_count: 1,
-            queried_nonzero: vec![true; query_bases.len()],
-            forbidden_leak_count: u64::from(leaked),
-            first_forbidden_basis: leaked.then_some(0),
-            used_gpu: false,
-        });
+        return Ok(trivial_support_report(
+            query_bases,
+            forbidden_mask,
+            options,
+            false,
+        ));
     }
     check_host_budget(num_qubits)?;
-
-    let mut state = vec![0u32; 1usize << num_qubits];
-    let mut support_count = 0u64;
-    let mut queried_nonzero = vec![false; query_bases.len()];
-    let mut forbidden_leak_count = 0u64;
-    let mut first_forbidden: Option<u64> = None;
-
-    for prime_idx in 0..options.num_primes {
-        let field = PrimeField::for_index(prime_idx);
-        let encoded: Vec<EncodedOp> = ops
-            .iter()
-            .map(|&op| EncodedOp::encode(op, &field, |q| q as u32))
-            .collect();
-        run_host_state(&mut state, num_qubits, 0, &encoded, &field);
-        let (sup, leak, first_leak) = reduce_host_support(&state, forbidden_mask);
-        support_count = support_count.max(sup);
-        forbidden_leak_count = forbidden_leak_count.max(leak);
-        first_forbidden = match (first_forbidden, first_leak) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        for (dst, &basis) in queried_nonzero.iter_mut().zip(query_bases) {
-            if state[basis as usize] != 0 {
-                *dst = true;
-            }
-        }
-    }
-
-    Ok(CyclotomicSupportReport {
+    let mut runner = HostCyclotomicRunner::new(num_qubits);
+    run_zero_support_with(
+        &mut runner,
         num_qubits,
-        num_primes: options.num_primes,
-        gpu_tiles: tiles.len(),
-        support_count,
-        queried_nonzero,
-        forbidden_leak_count,
-        first_forbidden_basis: first_forbidden,
-        used_gpu: false,
-    })
+        &ops,
+        &tiles,
+        query_bases,
+        forbidden_mask,
+        options,
+    )
 }
 
 /// Reusable `4 bytes/amplitude` Clifford+T cyclotomic oracle resident on the device.
@@ -457,83 +637,11 @@ impl CyclotomicGpuOracle {
         let combined = combine_equivalence_ops(lhs, rhs)?;
         let tiles = schedule_tiles(num_qubits, &combined);
 
-        let Some(runner) = self.runner.as_mut() else {
-            return Ok(CyclotomicEquivalenceReport {
-                equivalent: true,
-                exact_phase: true,
-                num_qubits: 0,
-                num_primes: options.num_primes,
-                probes_run: 1,
-                gpu_tiles: 0,
-                mismatch_count: 0,
-                first_mismatch_basis: None,
-                used_gpu: true,
-            });
+        let Some(state) = self.runner.as_mut() else {
+            return Ok(trivial_equivalence_report(options, true));
         };
-
-        let probes = build_basis_probes(num_qubits, options.probe_inputs, options.probe_seed);
-        let mut exact_phase = true;
-        let mut probes_run = 0usize;
-
-        for prime_idx in 0..options.num_primes {
-            let field = PrimeField::for_index(prime_idx);
-            let program = encode_gpu_program(runner.context(), num_qubits, &tiles, &field)?;
-            let field_arg = field_to_gpu_arg(&field);
-            let mut expected_phase: Option<u32> = None;
-
-            for (probe_i, &basis) in probes.iter().enumerate() {
-                probes_run = probes_run.max(probe_i + 1);
-                runner.reset_to_basis(basis, field.mont_one)?;
-                runner.run_program(&program, field_arg)?;
-                let (probe_amp, mismatch_count, first_mismatch) =
-                    runner.reduce_equivalence(basis)?;
-                if mismatch_count > 0 {
-                    return Ok(CyclotomicEquivalenceReport {
-                        equivalent: false,
-                        exact_phase: false,
-                        num_qubits,
-                        num_primes: options.num_primes,
-                        probes_run,
-                        gpu_tiles: tiles.len(),
-                        mismatch_count,
-                        first_mismatch_basis: first_mismatch,
-                        used_gpu: true,
-                    });
-                }
-                let phase_ok = check_probe_phase(
-                    &field,
-                    probe_amp,
-                    options.ignore_global_phase,
-                    &mut expected_phase,
-                    &mut exact_phase,
-                );
-                if !phase_ok {
-                    return Ok(CyclotomicEquivalenceReport {
-                        equivalent: false,
-                        exact_phase: false,
-                        num_qubits,
-                        num_primes: options.num_primes,
-                        probes_run,
-                        gpu_tiles: tiles.len(),
-                        mismatch_count: 1,
-                        first_mismatch_basis: Some(basis),
-                        used_gpu: true,
-                    });
-                }
-            }
-        }
-
-        Ok(CyclotomicEquivalenceReport {
-            equivalent: true,
-            exact_phase,
-            num_qubits,
-            num_primes: options.num_primes,
-            probes_run,
-            gpu_tiles: tiles.len(),
-            mismatch_count: 0,
-            first_mismatch_basis: None,
-            used_gpu: true,
-        })
+        let mut runner = GpuCyclotomicRunner { state };
+        run_equivalence_with(&mut runner, num_qubits, &combined, &tiles, options)
     }
 
     /// Evaluate exact zero support and forbidden syndrome leakage using the resident VRAM buffer.
@@ -558,58 +666,24 @@ impl CyclotomicGpuOracle {
         let ops = lower_circuit(circuit)?;
         let tiles = schedule_tiles(num_qubits, &ops);
 
-        let Some(runner) = self.runner.as_mut() else {
-            let leaked = forbidden_mask.is_some_and(|(_, e)| e != 0);
-            return Ok(CyclotomicSupportReport {
-                num_qubits: 0,
-                num_primes: options.num_primes,
-                gpu_tiles: 0,
-                support_count: 1,
-                queried_nonzero: vec![true; query_bases.len()],
-                forbidden_leak_count: u64::from(leaked),
-                first_forbidden_basis: leaked.then_some(0),
-                used_gpu: true,
-            });
+        let Some(state) = self.runner.as_mut() else {
+            return Ok(trivial_support_report(
+                query_bases,
+                forbidden_mask,
+                options,
+                true,
+            ));
         };
-
-        let mut support_count = 0u64;
-        let mut queried_nonzero = vec![false; query_bases.len()];
-        let mut forbidden_leak_count = 0u64;
-        let mut first_forbidden: Option<u64> = None;
-
-        for prime_idx in 0..options.num_primes {
-            let field = PrimeField::for_index(prime_idx);
-            let program = encode_gpu_program(runner.context(), num_qubits, &tiles, &field)?;
-            let field_arg = field_to_gpu_arg(&field);
-            runner.reset_to_basis(0, field.mont_one)?;
-            runner.run_program(&program, field_arg)?;
-            let (sup, leak, first_leak) = runner.reduce_support(forbidden_mask)?;
-            support_count = support_count.max(sup);
-            forbidden_leak_count = forbidden_leak_count.max(leak);
-            first_forbidden = match (first_forbidden, first_leak) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            if !query_bases.is_empty() {
-                let vals = runner.gather_bases(query_bases)?;
-                for (dst, val) in queried_nonzero.iter_mut().zip(vals) {
-                    if val != 0 {
-                        *dst = true;
-                    }
-                }
-            }
-        }
-
-        Ok(CyclotomicSupportReport {
+        let mut runner = GpuCyclotomicRunner { state };
+        run_zero_support_with(
+            &mut runner,
             num_qubits,
-            num_primes: options.num_primes,
-            gpu_tiles: tiles.len(),
-            support_count,
-            queried_nonzero,
-            forbidden_leak_count,
-            first_forbidden_basis: first_forbidden,
-            used_gpu: true,
-        })
+            &ops,
+            &tiles,
+            query_bases,
+            forbidden_mask,
+            options,
+        )
     }
 }
 

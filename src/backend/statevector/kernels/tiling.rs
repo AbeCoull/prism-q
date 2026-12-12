@@ -56,7 +56,7 @@ pub(crate) fn multi_2q_ordered_prefix(
 }
 
 /// Parameterized [`multi_2q_ordered_prefix`] over qubit pairs with explicit tile geometry.
-pub(super) fn multi_2q_ordered_prefix_with(
+pub(crate) fn multi_2q_ordered_prefix_with(
     pairs: impl ExactSizeIterator<Item = (usize, usize)>,
     tile_bits: usize,
     low_bits: usize,
@@ -90,16 +90,16 @@ pub(super) fn multi_2q_ordered_prefix_with(
 /// Gathered into one buffer, run `c` occupies `[c << low, (c + 1) << low)`, so
 /// a low qubit keeps its bit and the `j`th high qubit becomes bit `low + j`.
 pub(crate) struct SubcubePlan {
-    pub(super) tile_bits: usize,
-    pub(super) low: usize,
-    pub(super) high: SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>,
+    pub(crate) tile_bits: usize,
+    pub(crate) low: usize,
+    pub(crate) high: SmallVec<[usize; MULTI_2Q_HIGH_BUDGET]>,
     /// Qubit index to bit position inside the gathered tile.
-    pub(super) map: Vec<usize>,
+    pub(crate) map: Vec<usize>,
 }
 
 impl SubcubePlan {
     /// Index bits outside the tile, ascending: the ones an outer index walks.
-    pub(super) fn rest(&self, num_qubits: usize) -> Vec<usize> {
+    pub(crate) fn rest(&self, num_qubits: usize) -> Vec<usize> {
         (self.low..num_qubits)
             .filter(|q| !self.high.contains(q))
             .collect()
@@ -134,14 +134,14 @@ pub(crate) fn qubit_subcube_plan(
 }
 
 /// Parameterized [`qubit_subcube_plan`] with explicit tile geometry.
-pub(super) fn qubit_subcube_plan_with(
+pub(crate) fn qubit_subcube_plan_with(
     qubits: impl Iterator<Item = usize> + Clone,
     num_qubits: usize,
     tile_bits: usize,
     low_bits: usize,
     budget: usize,
 ) -> Option<SubcubePlan> {
-    if num_qubits <= tile_bits {
+    if num_qubits <= tile_bits || tile_bits <= low_bits {
         return None;
     }
     let max_q = qubits.clone().max()?;
@@ -279,7 +279,7 @@ pub(super) fn with_subcube_tile<R>(tile_bits: usize, f: impl FnOnce(&mut [Comple
 
 /// Offset of the subcube `outer` selects: bit `j` of `outer` lands on qubit `rest[j]`.
 #[inline(always)]
-fn subcube_base(rest: &[usize], outer: usize) -> usize {
+pub(crate) fn subcube_base(rest: &[usize], outer: usize) -> usize {
     let mut base = 0usize;
     for (j, &p) in rest.iter().enumerate() {
         base |= ((outer >> j) & 1) << p;

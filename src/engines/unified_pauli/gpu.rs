@@ -332,6 +332,29 @@ fn lower_path_op(op: &PathOp, out: &mut Vec<GpuStep>) -> Result<()> {
     Ok(())
 }
 
+fn checked_hash_table_size(num_terms: usize, cap_terms: usize, ht_cap: usize) -> Result<usize> {
+    if num_terms.saturating_mul(2) > cap_terms {
+        return Err(PrismError::BackendUnsupported {
+            backend: "PauliPathGpu".into(),
+            operation: format!(
+                "weighted-Pauli sum exceeded GPU working capacity ({} terms); pass a \
+                 smaller max_terms or larger epsilon",
+                cap_terms / 2
+            ),
+        });
+    }
+    let ht_size = (num_terms * 2).max(2048).next_power_of_two().min(ht_cap);
+    if ht_size <= num_terms {
+        return Err(PrismError::BackendUnsupported {
+            backend: "PauliPathGpu".into(),
+            operation: format!(
+                "weighted-Pauli sum ({num_terms} terms) exceeded GPU hash table capacity ({ht_cap})"
+            ),
+        });
+    }
+    Ok(ht_size)
+}
+
 struct GpuPauliState {
     buf_a: PpTermArrays,
     buf_b: PpTermArrays,
@@ -458,35 +481,18 @@ impl GpuPauliState {
         Ok(())
     }
 
+    fn prepare_hash_table(&mut self, ctx: &GpuContext) -> Result<u32> {
+        let ht_size = checked_hash_table_size(self.num_terms, self.cap_terms, self.ht_cap)?;
+        let ht_mask = (ht_size - 1) as u32;
+        pk::fill_i32_neg1(ctx, &mut self.d_ht_idx, ht_size)?;
+        Ok(ht_mask)
+    }
+
     fn apply_rotation(&mut self, ctx: &GpuContext, rot: &PpRotParams) -> Result<()> {
         if self.num_terms == 0 {
             return Ok(());
         }
-        if self.num_terms.saturating_mul(2) > self.cap_terms {
-            return Err(PrismError::BackendUnsupported {
-                backend: "PauliPathGpu".into(),
-                operation: format!(
-                    "weighted-Pauli sum exceeded GPU working capacity ({} terms); pass a \
-                     smaller max_terms or larger epsilon",
-                    self.cap_terms / 2
-                ),
-            });
-        }
-        let ht_size = (self.num_terms * 2)
-            .max(2048)
-            .next_power_of_two()
-            .min(self.ht_cap);
-        if ht_size <= self.num_terms {
-            return Err(PrismError::BackendUnsupported {
-                backend: "PauliPathGpu".into(),
-                operation: format!(
-                    "weighted-Pauli sum ({} terms) exceeded GPU hash table capacity ({})",
-                    self.num_terms, self.ht_cap
-                ),
-            });
-        }
-        let ht_mask = (ht_size - 1) as u32;
-        pk::fill_i32_neg1(ctx, &mut self.d_ht_idx, ht_size)?;
+        let ht_mask = self.prepare_hash_table(ctx)?;
         pk::hash_insert_anticommuting(
             ctx,
             &self.buf_a,
@@ -526,21 +532,7 @@ impl GpuPauliState {
         if self.num_terms == 0 {
             return Ok(());
         }
-        if self.num_terms.saturating_mul(2) > self.cap_terms {
-            return Err(PrismError::BackendUnsupported {
-                backend: "PauliPathGpu".into(),
-                operation: format!(
-                    "weighted-Pauli sum exceeded GPU working capacity ({} terms)",
-                    self.cap_terms / 2
-                ),
-            });
-        }
-        let ht_size = (self.num_terms * 2)
-            .max(2048)
-            .next_power_of_two()
-            .min(self.ht_cap);
-        let ht_mask = (ht_size - 1) as u32;
-        pk::fill_i32_neg1(ctx, &mut self.d_ht_idx, ht_size)?;
+        let ht_mask = self.prepare_hash_table(ctx)?;
         pk::nonunital_p1(
             ctx,
             &self.buf_a,
@@ -921,4 +913,20 @@ pub fn run_spd_observable_budgeted_gpu(
         peak_terms: res.peak_terms,
         total_discarded: res.total_discarded,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_hash_table_size;
+
+    #[test]
+    fn hash_table_size_guard_rejects_full_or_oversized_table() {
+        assert_eq!(checked_hash_table_size(100, 1024, 8192).unwrap(), 2048);
+        assert_eq!(checked_hash_table_size(4096, 16_384, 8192).unwrap(), 8192);
+        // When num_terms >= ht_cap, linear probing cannot terminate; must error.
+        assert!(checked_hash_table_size(8192, 32_768, 8192).is_err());
+        assert!(checked_hash_table_size(10_000, 32_768, 8192).is_err());
+        // Working capacity guard.
+        assert!(checked_hash_table_size(513, 1024, 8192).is_err());
+    }
 }

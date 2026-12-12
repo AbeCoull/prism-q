@@ -247,6 +247,25 @@ fn subscript<'e>(index: &Expr<'e>) -> ast::Index<'e> {
     }
 }
 
+fn pack_bit_exprs(
+    indices: &[usize],
+    mut read_bit: impl FnMut(usize) -> ClassicalExpr,
+) -> ClassicalExpr {
+    let mut value = read_bit(indices[0]);
+    for (position, &index) in indices.iter().enumerate().skip(1) {
+        value = ClassicalExpr::binary(
+            dynamic::BinaryOp::BitOr,
+            value,
+            ClassicalExpr::binary(
+                dynamic::BinaryOp::Shl,
+                read_bit(index),
+                ClassicalExpr::Const(ClassicalValue::Int(position as i128)),
+            ),
+        );
+    }
+    value
+}
+
 /// `bits` read as one unsigned value, the first bit lowest.
 fn bits_read(bits: &[usize], line: usize) -> Result<ClassicalExpr> {
     if bits.is_empty() {
@@ -256,25 +275,10 @@ fn bits_read(bits: &[usize], line: usize) -> Result<ClassicalExpr> {
     if contiguous || bits.len() > 64 {
         return register_read(bits[0], bits.len(), line);
     }
-    let mut value = ClassicalExpr::Register {
-        offset: bits[0],
+    Ok(pack_bit_exprs(bits, |bit| ClassicalExpr::Register {
+        offset: bit,
         size: 1,
-    };
-    for (position, &bit) in bits.iter().enumerate().skip(1) {
-        value = ClassicalExpr::binary(
-            dynamic::BinaryOp::BitOr,
-            value,
-            ClassicalExpr::binary(
-                dynamic::BinaryOp::Shl,
-                ClassicalExpr::Register {
-                    offset: bit,
-                    size: 1,
-                },
-                ClassicalExpr::Const(ClassicalValue::Int(position as i128)),
-            ),
-        );
-    }
-    Ok(value)
+    }))
 }
 
 fn register_read(offset: usize, size: usize, line: usize) -> Result<ClassicalExpr> {
@@ -298,19 +302,7 @@ pub(super) fn bits_value(bits: &[usize], line: usize) -> Result<ClassicalExpr> {
     if bits.windows(2).all(|pair| pair[1] == pair[0] + 1) {
         return register_read(bits[0], bits.len(), line);
     }
-    let mut value = ClassicalExpr::Bit(bits[0]);
-    for (at, &bit) in bits.iter().enumerate().skip(1) {
-        value = ClassicalExpr::binary(
-            dynamic::BinaryOp::BitOr,
-            value,
-            ClassicalExpr::binary(
-                dynamic::BinaryOp::Shl,
-                ClassicalExpr::Bit(bit),
-                ClassicalExpr::Const(ClassicalValue::Int(at as i128)),
-            ),
-        );
-    }
-    Ok(value)
+    Ok(pack_bit_exprs(bits, ClassicalExpr::Bit))
 }
 
 /// Whether some leaf of `expr` is a runtime value according to `leaf`.
@@ -482,6 +474,62 @@ fn runtime_gate_shape(name: &str) -> Option<(usize, usize, usize)> {
         "cu3" => (3, 2, 8),
         _ => return None,
     })
+}
+
+struct RuntimeEmitter<'b> {
+    builder: &'b mut DynamicProgramBuilder,
+}
+
+impl AngleEmitter for RuntimeEmitter<'_> {
+    type Angle = ClassicalExpr;
+
+    fn zero(&self) -> ClassicalExpr {
+        ClassicalExpr::from(0.0)
+    }
+
+    fn constant(&self, value: f64) -> ClassicalExpr {
+        ClassicalExpr::from(value)
+    }
+
+    fn linear(&self, terms: &[(f64, &ClassicalExpr)]) -> ClassicalExpr {
+        let mut iter = terms.iter();
+        let Some(&(first_coeff, first_angle)) = iter.next() else {
+            return ClassicalExpr::from(0.0);
+        };
+        let scale_term = |coeff: f64, angle: &ClassicalExpr| {
+            if coeff == 1.0 {
+                angle.clone()
+            } else if coeff == -1.0 {
+                expr_neg(angle.clone())
+            } else {
+                expr_scale(angle.clone(), coeff)
+            }
+        };
+        let mut acc = scale_term(first_coeff, first_angle);
+        for &(coeff, angle) in iter {
+            if coeff < 0.0 {
+                acc = expr_sub(acc, scale_term(-coeff, angle));
+            } else {
+                acc = expr_add(acc, scale_term(coeff, angle));
+            }
+        }
+        acc
+    }
+
+    fn emit_gate(&mut self, gate: Gate, targets: &[usize]) {
+        self.builder.add_gate(gate, targets);
+    }
+
+    fn emit_rotation_nonzero(
+        &mut self,
+        kind: RotationKind,
+        targets: &[usize],
+        angle: ClassicalExpr,
+    ) {
+        if !matches!(&angle, ClassicalExpr::Const(v) if v.to_float() == 0.0) {
+            self.builder.add_rotation(kind, targets, angle);
+        }
+    }
 }
 
 fn expr_neg(expr: ClassicalExpr) -> ClassicalExpr {
@@ -814,18 +862,7 @@ impl<'a> Parser<'a> {
                 ClassicalExpr::Const(ClassicalValue::Int(1)),
             )
         };
-        let mut selected = bit(picks[0]);
-        for (position, &index) in picks.iter().enumerate().skip(1) {
-            selected = ClassicalExpr::binary(
-                dynamic::BinaryOp::BitOr,
-                selected,
-                ClassicalExpr::binary(
-                    dynamic::BinaryOp::Shl,
-                    bit(index),
-                    ClassicalExpr::Const(ClassicalValue::Int(position as i128)),
-                ),
-            );
-        }
+        let selected = pack_bit_exprs(&picks, bit);
         Ok(Some((picks.len(), selected)))
     }
 
@@ -1603,64 +1640,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn emit_runtime_rot(&mut self, kind: RotationKind, targets: &[usize], angle: ClassicalExpr) {
-        if !matches!(&angle, ClassicalExpr::Const(v) if v.to_float() == 0.0) {
-            self.state().builder.add_rotation(kind, targets, angle);
-        }
-    }
-
-    fn emit_runtime_euler(
-        &mut self,
-        theta: ClassicalExpr,
-        phi: ClassicalExpr,
-        lam: ClassicalExpr,
-        qubit: usize,
-    ) {
-        self.emit_runtime_rot(RotationKind::Phase, &[qubit], lam);
-        self.emit_runtime_rot(RotationKind::Ry, &[qubit], theta);
-        self.emit_runtime_rot(RotationKind::Phase, &[qubit], phi);
-    }
-
-    fn emit_runtime_crz(&mut self, theta: &ClassicalExpr, control: usize, target: usize) {
-        let half = expr_scale(theta.clone(), 0.5);
-        let neg_half = expr_scale(theta.clone(), -0.5);
-        self.emit_runtime_rot(RotationKind::Rz, &[target], half);
-        self.emit_runtime_rot(RotationKind::Rzz, &[control, target], neg_half);
-    }
-
-    fn emit_runtime_cu(
-        &mut self,
-        theta: &ClassicalExpr,
-        phi: &ClassicalExpr,
-        lam: &ClassicalExpr,
-        gamma: Option<&ClassicalExpr>,
-        control: usize,
-        target: usize,
-    ) {
-        let half_lam = expr_scale(lam.clone(), 0.5);
-        let half_phi = expr_scale(phi.clone(), 0.5);
-        let sum_half = expr_add(half_lam.clone(), half_phi.clone());
-        let on_control = match gamma {
-            Some(gamma) => expr_add(gamma.clone(), sum_half.clone()),
-            None => sum_half.clone(),
-        };
-        let on_target = expr_sub(half_lam, half_phi);
-        let neg_sum_half = expr_neg(sum_half);
-        let neg_half_theta = expr_scale(theta.clone(), -0.5);
-        let half_theta = expr_scale(theta.clone(), 0.5);
-        self.emit_runtime_rot(RotationKind::Phase, &[control], on_control);
-        self.emit_runtime_rot(RotationKind::Phase, &[target], on_target);
-        self.state().builder.add_gate(Gate::Cx, &[control, target]);
-        self.emit_runtime_euler(
-            neg_half_theta,
-            ClassicalExpr::from(0.0),
-            neg_sum_half,
-            target,
-        );
-        self.state().builder.add_gate(Gate::Cx, &[control, target]);
-        self.emit_runtime_euler(half_theta, phi.clone(), ClassicalExpr::from(0.0), target);
-    }
-
     fn emit_runtime_gate(&mut self, name: &str, angles: &[ClassicalExpr], qubits: &[usize]) {
         match name {
             "rx" => {
@@ -1678,7 +1657,7 @@ impl<'a> Parser<'a> {
                     .builder
                     .add_rotation(RotationKind::Rz, qubits, angles[0].clone());
             }
-            "p" | "phase" | "phaseshift" | "u1" => {
+            "p" | "phase" | "phaseshift" => {
                 self.state()
                     .builder
                     .add_rotation(RotationKind::Phase, qubits, angles[0].clone());
@@ -1687,27 +1666,6 @@ impl<'a> Parser<'a> {
                 self.state()
                     .builder
                     .add_rotation(RotationKind::Rzz, qubits, angles[0].clone());
-            }
-            "u2" => {
-                self.emit_runtime_euler(
-                    ClassicalExpr::from(std::f64::consts::FRAC_PI_2),
-                    angles[0].clone(),
-                    angles[1].clone(),
-                    qubits[0],
-                );
-            }
-            "u3" | "u" | "U" => {
-                self.emit_runtime_euler(
-                    angles[0].clone(),
-                    angles[1].clone(),
-                    angles[2].clone(),
-                    qubits[0],
-                );
-            }
-            "r" | "prx" => {
-                self.emit_runtime_rot(RotationKind::Rz, qubits, expr_neg(angles[1].clone()));
-                self.emit_runtime_rot(RotationKind::Rx, qubits, angles[0].clone());
-                self.emit_runtime_rot(RotationKind::Rz, qubits, angles[1].clone());
             }
             "rxx" | "xx" => {
                 let (q0, q1) = (qubits[0], qubits[1]);
@@ -1741,50 +1699,14 @@ impl<'a> Parser<'a> {
                     .add_gate(Gate::H, &[q1])
                     .add_gate(Gate::S, &[q1]);
             }
-            "cp" | "cphase" | "cphaseshift" | "cu1" => {
-                let half = expr_scale(angles[0].clone(), 0.5);
-                let neg_half = expr_scale(angles[0].clone(), -0.5);
-                self.emit_runtime_rot(RotationKind::Phase, &qubits[..1], half.clone());
-                self.emit_runtime_rot(RotationKind::Rz, &qubits[1..], half);
-                self.emit_runtime_rot(RotationKind::Rzz, qubits, neg_half);
+            _ => {
+                let mut emitter = RuntimeEmitter {
+                    builder: &mut self.state().builder,
+                };
+                if !emitter.emit_decomposed(name, angles, qubits) {
+                    unreachable!("checked by runtime_gate_shape");
+                }
             }
-            "crz" => {
-                self.emit_runtime_crz(&angles[0], qubits[0], qubits[1]);
-            }
-            "crx" => {
-                let (c, t) = (qubits[0], qubits[1]);
-                self.state().builder.add_gate(Gate::H, &[t]);
-                self.emit_runtime_crz(&angles[0], c, t);
-                self.state().builder.add_gate(Gate::H, &[t]);
-            }
-            "cry" => {
-                let (c, t) = (qubits[0], qubits[1]);
-                self.state()
-                    .builder
-                    .add_gate(Gate::Sdg, &[t])
-                    .add_gate(Gate::H, &[t]);
-                self.emit_runtime_crz(&angles[0], c, t);
-                self.state()
-                    .builder
-                    .add_gate(Gate::H, &[t])
-                    .add_gate(Gate::S, &[t]);
-            }
-            "cu" => {
-                self.emit_runtime_cu(
-                    &angles[0],
-                    &angles[1],
-                    &angles[2],
-                    Some(&angles[3]),
-                    qubits[0],
-                    qubits[1],
-                );
-            }
-            "cu3" => {
-                self.emit_runtime_cu(
-                    &angles[0], &angles[1], &angles[2], None, qubits[0], qubits[1],
-                );
-            }
-            _ => unreachable!("checked by runtime_gate_shape"),
         }
     }
 
@@ -2024,6 +1946,7 @@ impl<'a> Parser<'a> {
             Ok(match leaf {
                 Expr::Ident(name) => self.runtime_var(name),
                 Expr::Element(element) => self.runtime_var(element.array),
+                Expr::Runtime(var) => Some(*var),
                 _ => None,
             }
             .map(ClassicalExpr::Var))
@@ -2053,9 +1976,24 @@ impl<'a> Parser<'a> {
         target: &Expr<'a>,
         arms: &[ast::SwitchArm<'a>],
         line: usize,
+        out: &mut Vec<Instruction>,
     ) -> Result<()> {
         self.require_streaming("a `switch` over a runtime value", line)?;
-        let value = self.lower_expr(target, line)?;
+        self.flush(std::mem::take(out));
+        let lowered = self.lower_expr(target, line)?;
+        let value = match lowered {
+            ClassicalExpr::Const(_) | ClassicalExpr::Var(_) => lowered,
+            expr => {
+                let builder = &mut self.state().builder;
+                let var = builder.declare(
+                    format!("switch target at line {line}"),
+                    RuntimeType::Int { width: 64 },
+                    ClassicalValue::Int(0),
+                );
+                builder.assign(var, expr);
+                ClassicalExpr::Var(var)
+            }
+        };
         let mut seen: Vec<i64> = Vec::new();
         let mut default = None;
         let mut cases = Vec::new();

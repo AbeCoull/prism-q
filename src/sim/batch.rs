@@ -10,6 +10,7 @@ use super::*;
 /// misreports the circuit to dispatch (a fused Clifford circuit no longer
 /// looks Clifford).
 pub(crate) struct PreparedRoute {
+    kind: BackendKind,
     pub(super) plan: BackendPlan,
     /// Resolved when the route was settled; every point runs under them.
     limits: ResolvedLimits,
@@ -155,10 +156,8 @@ impl PreparedRoute {
             PreparedValues::Held => {}
         }
         if require_exact {
-            let route = ExpectationRoute::Native(self.plan.clone());
-            if let Err(error) =
-                require_exact_expectation(&route, &BackendKind::Auto, bound, &self.limits)
-            {
+            let route = ExpectationRoute::Common(CommonObservableRoute::Native(self.plan.clone()));
+            if let Err(error) = require_exact_expectation(&route, &self.kind, bound, &self.limits) {
                 return Some(Err(error));
             }
         }
@@ -230,54 +229,97 @@ impl PreparedRoute {
     }
 }
 
+/// Deterministic generic non-zero angles for probing a parameterized template's
+/// `Auto` route so zero-initialized angles do not lock `Sparse` on a dense ansatz.
+fn probe_route_binding(num_slots: usize) -> Vec<f64> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..num_slots)
+        .map(|_| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let unit = (z >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
+            0.13 + unit * (std::f64::consts::TAU - 0.26)
+        })
+        .collect()
+}
+
 /// Settle the route for `template`, or `None` when it takes one that reshapes
 /// execution (decomposition, stabilizer rank, temporal Clifford) or expands
 /// `QftBlock`, where a caller-supplied stream has nowhere to go.
+#[cfg(test)]
 pub(crate) fn prepared_route(
     kind: &BackendKind,
     template: &Circuit,
+    request: Option<&Limits>,
+) -> Option<PreparedRoute> {
+    prepared_route_with_params(kind, template, None, request)
+}
+
+/// [`prepared_route`] for a parameterized template: under `Auto` with non-empty
+/// `params`, resolves the route on a probed non-zero binding so zero-initialized
+/// template angles do not lock `BackendPlan::Sparse` when generic bindings are dense.
+pub(crate) fn prepared_route_with_params(
+    kind: &BackendKind,
+    template: &Circuit,
+    params: Option<&crate::circuit::Parameters>,
     request: Option<&Limits>,
 ) -> Option<PreparedRoute> {
     let limits = &ResolvedLimits::resolve(request);
     if limits.validate().is_err() {
         return None;
     }
-    if validate_explicit_backend(kind, template, limits).is_err() {
+    let probed;
+    let route_circuit = if kind.is_auto()
+        && let Some(params) = params
+        && !params.is_empty()
+        && let Ok(bound) = params.bind(template, &probe_route_binding(params.num_slots()))
+    {
+        probed = bound;
+        &probed
+    } else {
+        template
+    };
+    if validate_explicit_backend(kind, route_circuit, limits).is_err() {
         return None;
     }
     let ProbabilityRoute::Direct {
         has_partial_independence,
-    } = plan_probability_route(kind, template, limits)
+    } = plan_probability_route(kind, route_circuit, limits)
     else {
         return None;
     };
-    let ExecutionPlan::Backend(plan) = resolve(kind, template, has_partial_independence, limits)
+    let ExecutionPlan::Backend(plan) =
+        resolve(kind, route_circuit, has_partial_independence, limits)
     else {
         return None;
     };
     let probe = plan.build(0, limits);
-    let has_qft_block = crate::circuit::any_gate(&template.instructions, &mut |gate| {
+    let has_qft_block = crate::circuit::any_gate(&route_circuit.instructions, &mut |gate| {
         matches!(gate, crate::gates::Gate::QftBlock { .. })
     });
     if has_qft_block && !probe.supports_qft_block() {
         return None;
     }
-    let has_pauli_rot = crate::circuit::any_gate(&template.instructions, &mut |gate| {
+    let has_pauli_rot = crate::circuit::any_gate(&route_circuit.instructions, &mut |gate| {
         matches!(gate, crate::gates::Gate::PauliRot(_))
     });
     if has_pauli_rot && !probe.supports_pauli_rotation() {
         return None;
     }
-    let (values, observable) = prepared_expectations(kind, template, &*probe, limits);
+    let (values, observable) = prepared_expectations(kind, route_circuit, &*probe, limits);
     Some(PreparedRoute {
+        kind: kind.clone(),
         supports_fused: probe.supports_fused_gates(),
-        fusion_state_qubits: probe.fusion_state_qubits(template.num_qubits),
-        fusion_profile: probe.fusion_profile(template.num_qubits),
+        fusion_state_qubits: probe.fusion_state_qubits(route_circuit.num_qubits),
+        fusion_profile: probe.fusion_profile(route_circuit.num_qubits),
         uses_statevector_batching: probe.uses_statevector_batching(),
         plan,
         limits: *limits,
         held: None,
-        draws_randomness: draws_randomness(template),
+        draws_randomness: draws_randomness(route_circuit),
         values,
         observable,
     })

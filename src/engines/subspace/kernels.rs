@@ -1,12 +1,37 @@
 //! Combinadic indexing tables and SIMD row kernels for subspace statevectors.
 
 use num_complex::Complex64;
+use rand::RngExt;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+use crate::backend::BasisSamples;
+
 /// Maximum qubits in one active factorized sector (bitmasks fit in `u32`).
 pub(super) const MAX_SECTOR_QUBITS: usize = 32;
+
+#[cfg(feature = "parallel")]
+const PAR_MIN_ELEMS: usize = 1 << 14;
+
+#[cfg(feature = "parallel")]
+#[inline(always)]
+pub(super) fn use_parallel(len: usize) -> bool {
+    len >= PAR_MIN_ELEMS && !crate::backend::serial_kernels()
+}
+
+#[cfg(not(feature = "parallel"))]
+#[inline(always)]
+pub(super) fn use_parallel(_len: usize) -> bool {
+    false
+}
+
+/// Multi-controlled diagonal entry compiled against two factorized halves/sectors:
+/// `(ctrl_hi, ctrl_lo, target_location, d0, d1)` where `Some((true, loc))` targets `hi`
+/// and `Some((false, loc))` targets `lo`.
+pub(super) type ExtraMcuOp = (u32, u32, Option<(bool, usize)>, Complex64, Complex64);
 
 /// Checked binomial coefficient `C(n, k)` in `u128` for safe sizing up to 63 qubits.
 pub(super) fn binom_u128(n: usize, k: usize) -> Option<u128> {
@@ -440,4 +465,303 @@ pub(super) fn fill_phase_lut(q_phases: &[Complex64], lut: &mut [Complex64]) {
             lut[half + i] = lut[i] * ph;
         }
     }
+}
+
+/// Evaluate extra multi-controlled diagonal and cross-sector Pauli-Z phases on `(m_hi, m_lo)`.
+#[inline(always)]
+pub(super) fn eval_extra_pair(
+    m_hi: u32,
+    m_lo: u32,
+    extra_mcu: &[ExtraMcuOp],
+    extra_pz: &[(u32, u32, f64)],
+) -> Complex64 {
+    let mut ph = Complex64::new(1.0, 0.0);
+    for &(c_hi, c_lo, tgt_loc, d0, d1) in extra_mcu {
+        if (m_hi & c_hi) == c_hi && (m_lo & c_lo) == c_lo {
+            let bit = match tgt_loc {
+                None => false,
+                Some((true, loc)) => (m_hi >> loc) & 1 == 1,
+                Some((false, loc)) => (m_lo >> loc) & 1 == 1,
+            };
+            ph *= if bit { d1 } else { d0 };
+        }
+    }
+    for &(z_hi, z_lo, theta) in extra_pz {
+        let odd = ((m_hi & z_hi).count_ones() + (m_lo & z_lo).count_ones()) & 1;
+        let s = if odd == 1 { -1.0 } else { 1.0 };
+        ph *= Complex64::from_polar(1.0, -0.5 * theta * s);
+    }
+    ph
+}
+
+/// Apply cross-sector 2q diagonal phases (via split half-bit LUT when `n_lo <= 20`) plus
+/// any `extra_mcu` and `extra_pz` terms to one row indexed by `m_hi`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn apply_cross_diag_row(
+    row: &mut [Complex64],
+    m_hi: u32,
+    row_base_scale: Complex64,
+    phase_lo: &[Complex64],
+    masks_lo: &[u32],
+    n_lo: usize,
+    cross_2q: &[(usize, usize, [Complex64; 4])],
+    extra_mcu: &[ExtraMcuOp],
+    extra_pz: &[(u32, u32, f64)],
+) {
+    let one = Complex64::new(1.0, 0.0);
+    let mut row_scale = row_base_scale;
+    let mut q_lo_phases = [one; 32];
+    for &(hi_bit, lo_bit, phases) in cross_2q {
+        if (m_hi >> hi_bit) & 1 == 0 {
+            row_scale *= phases[0];
+            q_lo_phases[lo_bit] *= phases[1] * phases[0].conj();
+        } else {
+            row_scale *= phases[2];
+            q_lo_phases[lo_bit] *= phases[3] * phases[2].conj();
+        }
+    }
+    let has_extra = !extra_mcu.is_empty() || !extra_pz.is_empty();
+    if n_lo <= 20 {
+        let lo_bits = n_lo / 2;
+        let hi_bits = n_lo - lo_bits;
+        let lo_mask = (1usize << lo_bits) - 1;
+        let mut lut_lo = [one; 1024];
+        let mut lut_hi = [one; 1024];
+        fill_phase_lut(&q_lo_phases[..lo_bits], &mut lut_lo[..1 << lo_bits]);
+        fill_phase_lut(&q_lo_phases[lo_bits..n_lo], &mut lut_hi[..1 << hi_bits]);
+        for (d, amp) in row.iter_mut().enumerate() {
+            let m_lo = masks_lo[d] as usize;
+            let mut ph = row_scale * phase_lo[d] * lut_lo[m_lo & lo_mask] * lut_hi[m_lo >> lo_bits];
+            if has_extra {
+                ph *= eval_extra_pair(m_hi, m_lo as u32, extra_mcu, extra_pz);
+            }
+            *amp *= ph;
+        }
+    } else {
+        for (d, amp) in row.iter_mut().enumerate() {
+            let m_lo = masks_lo[d];
+            let mut ph = row_scale * phase_lo[d];
+            let mut bits = m_lo;
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                ph *= q_lo_phases[b];
+                bits &= bits - 1;
+            }
+            if has_extra {
+                ph *= eval_extra_pair(m_hi, m_lo, extra_mcu, extra_pz);
+            }
+            *amp *= ph;
+        }
+    }
+}
+
+/// Apply a 2x2 unitary to one pair of contiguous rows `(u0, u1)` of length `inner` inside `blk`.
+#[inline(always)]
+pub(super) fn apply_single_row_pair_in_block(
+    blk: &mut [Complex64],
+    inner: usize,
+    u0: usize,
+    u1: usize,
+    u: [[Complex64; 2]; 2],
+) {
+    let (row0, row1) = if u0 < u1 {
+        let (left, right) = blk.split_at_mut(u1 * inner);
+        (&mut left[u0 * inner..(u0 + 1) * inner], &mut right[..inner])
+    } else {
+        let (left, right) = blk.split_at_mut(u0 * inner);
+        (&mut right[..inner], &mut left[u1 * inner..(u1 + 1) * inner])
+    };
+    apply_2x2_contiguous_rows(row0, row1, u);
+}
+
+#[inline(always)]
+fn apply_row_pairs_in_block_seq(
+    blk: &mut [Complex64],
+    inner: usize,
+    pairs: &[(u32, u32)],
+    u: [[Complex64; 2]; 2],
+) {
+    for &(i0, i1) in pairs {
+        apply_single_row_pair_in_block(blk, inner, i0 as usize, i1 as usize, u);
+    }
+}
+
+/// Apply a 2x2 unitary across disjoint contiguous row pairs of length `inner` in one block.
+#[inline(always)]
+pub(super) fn apply_row_pairs_in_block(
+    blk: &mut [Complex64],
+    inner: usize,
+    pairs: &[(u32, u32)],
+    u: [[Complex64; 2]; 2],
+    par: bool,
+) {
+    if pairs.is_empty() {
+        return;
+    }
+    #[cfg(feature = "parallel")]
+    if par && pairs.len() >= 4 {
+        use rayon::prelude::*;
+        let ptr = crate::backend::SendPtr(blk.as_mut_ptr());
+        pairs.par_iter().for_each(|&(i0, i1)| {
+            let off0 = (i0 as usize) * inner;
+            let off1 = (i1 as usize) * inner;
+            // SAFETY: Pairs within a sector are mutually disjoint (i0 != i1 and each
+            // index appears at most once), so the two slices of length `inner` do not
+            // overlap with each other or any other task's slices.
+            let (row0, row1) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(ptr.as_complex_ptr().add(off0), inner),
+                    std::slice::from_raw_parts_mut(ptr.as_complex_ptr().add(off1), inner),
+                )
+            };
+            apply_2x2_contiguous_rows(row0, row1, u);
+        });
+        return;
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = par;
+    apply_row_pairs_in_block_seq(blk, inner, pairs, u);
+}
+
+/// Statically specialized `inner == 1` pair kernel over `outer` rows of width `dim`.
+#[inline(always)]
+pub(super) fn apply_pairs_inner1(
+    state: &mut [Complex64],
+    outer: usize,
+    dim: usize,
+    pairs: &[(u32, u32)],
+    u: [[Complex64; 2]; 2],
+    par: bool,
+) {
+    if pairs.is_empty() {
+        return;
+    }
+    let two_rows = 2 * dim;
+    let full = (outer / 2) * two_rows;
+    let (paired, rem) = state.split_at_mut(full);
+    #[cfg(feature = "parallel")]
+    if par && outer >= 4 {
+        use rayon::prelude::*;
+        paired.par_chunks_exact_mut(two_rows).for_each(|chunk| {
+            let (row_a, row_b) = chunk.split_at_mut(dim);
+            apply_2x2_two_rows_pairs(row_a, row_b, pairs, u);
+        });
+        if !rem.is_empty() {
+            apply_2x2_single_row_pairs(rem, pairs, u);
+        }
+        return;
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = par;
+    for chunk in paired.chunks_exact_mut(two_rows) {
+        let (row_a, row_b) = chunk.split_at_mut(dim);
+        apply_2x2_two_rows_pairs(row_a, row_b, pairs, u);
+    }
+    if !rem.is_empty() {
+        apply_2x2_single_row_pairs(rem, pairs, u);
+    }
+}
+
+/// Statically specialized `inner > 1` strided pair kernel over `(outer, dim, inner)`.
+#[inline(always)]
+pub(super) fn apply_pairs_strided(
+    state: &mut [Complex64],
+    outer: usize,
+    dim: usize,
+    inner: usize,
+    pairs: &[(u32, u32)],
+    u: [[Complex64; 2]; 2],
+    par: bool,
+) {
+    if pairs.is_empty() {
+        return;
+    }
+    let block = dim * inner;
+    #[cfg(feature = "parallel")]
+    if par {
+        use rayon::prelude::*;
+        if outer >= 4 {
+            state.par_chunks_exact_mut(block).for_each(|blk| {
+                apply_row_pairs_in_block_seq(blk, inner, pairs, u);
+            });
+        } else {
+            for blk in state.chunks_exact_mut(block) {
+                apply_row_pairs_in_block(blk, inner, pairs, u, true);
+            }
+        }
+        return;
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = (outer, par);
+    for blk in state.chunks_exact_mut(block) {
+        apply_row_pairs_in_block_seq(blk, inner, pairs, u);
+    }
+}
+
+/// Draw basis samples from `state` using caller-provided `(u01, shot_idx)` draws.
+///
+/// Zero-probability entries are skipped (`draws[cursor].0 < acc`), and any floating-point
+/// rounding tail falls back to `last_nonzero` so zero-amplitude basis states are never emitted.
+pub(super) fn sample_basis_states_from_draws(
+    state: &[Complex64],
+    num_qubits: usize,
+    draws: &mut [(f64, usize)],
+    mut flat_to_basis: impl FnMut(usize) -> u64,
+) -> BasisSamples {
+    let mut samples = BasisSamples::new(draws.len(), num_qubits);
+    if draws.is_empty() {
+        return samples;
+    }
+    draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+    let total: f64 = state.iter().map(Complex64::norm_sqr).sum();
+    let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
+
+    let mut acc = 0.0f64;
+    let mut cursor = 0usize;
+    let mut last_nonzero = 0usize;
+    for (flat, amp) in state.iter().enumerate() {
+        let p = amp.norm_sqr() * inv_total;
+        if p <= 0.0 {
+            continue;
+        }
+        last_nonzero = flat;
+        acc += p;
+        if cursor < draws.len() && draws[cursor].0 < acc {
+            let basis = flat_to_basis(flat) as usize;
+            while cursor < draws.len() && draws[cursor].0 < acc {
+                samples.set_index(draws[cursor].1, basis);
+                cursor += 1;
+            }
+            if cursor == draws.len() {
+                break;
+            }
+        }
+    }
+    if cursor < draws.len() {
+        let last_basis = flat_to_basis(last_nonzero) as usize;
+        for &(_, shot) in &draws[cursor..] {
+            samples.set_index(shot, last_basis);
+        }
+    }
+    samples
+}
+
+/// Draw `num_shots` exact computational basis samples using `ChaCha8Rng::seed_from_u64(seed)`.
+pub(super) fn sample_basis_states(
+    state: &[Complex64],
+    num_qubits: usize,
+    num_shots: usize,
+    seed: u64,
+    flat_to_basis: impl FnMut(usize) -> u64,
+) -> BasisSamples {
+    if num_shots == 0 {
+        return BasisSamples::new(0, num_qubits);
+    }
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut draws: Vec<(f64, usize)> = (0..num_shots)
+        .map(|shot| (rng.random::<f64>(), shot))
+        .collect();
+    sample_basis_states_from_draws(state, num_qubits, &mut draws, flat_to_basis)
 }

@@ -90,9 +90,9 @@ fn check_trotter(
     match order {
         1 => Ok(TrotterOrder::First),
         2 => Ok(TrotterOrder::Second),
-        even if even & 1 == 0 => Ok(TrotterOrder::Suzuki(even / 2)),
+        even if even > 0 && even & 1 == 0 => Ok(TrotterOrder::Suzuki(even / 2)),
         _ => Err(invalid(format!(
-            "trotter order must be 1, 2, or an even number, got {order}"
+            "trotter order must be 1, 2, or a positive even number, got {order}"
         ))),
     }
 }
@@ -1523,4 +1523,30 @@ pub fn register_circuits(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(local_clifford_blocks, &m)?)?;
     parent.add_submodule(&m)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_q::{PauliAxis, PauliTerm};
+
+    #[test]
+    fn check_trotter_rejects_order_zero_and_accepts_valid_orders() {
+        let h =
+            PauliObservable::from_terms([(1.0, vec![PauliTerm::new(0, PauliAxis::Z)])]).unwrap();
+        assert!(check_trotter(1, &h, 1, 0).is_err());
+        assert!(check_trotter(1, &h, 1, 3).is_err());
+        assert!(matches!(
+            check_trotter(1, &h, 1, 1),
+            Ok(TrotterOrder::First)
+        ));
+        assert!(matches!(
+            check_trotter(1, &h, 1, 2),
+            Ok(TrotterOrder::Second)
+        ));
+        assert!(matches!(
+            check_trotter(1, &h, 1, 4),
+            Ok(TrotterOrder::Suzuki(2))
+        ));
+    }
 }

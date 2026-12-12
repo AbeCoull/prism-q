@@ -753,3 +753,114 @@ fn above_cap_30q_xy_qaoa_and_32q_hubbard_run_exact() {
     assert!((g32.value - res32.mean).abs() < 1e-12);
     assert!(g32.gradient.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn subspace_sample_basis_states_skips_zero_probability_boundaries() {
+    // 1. SingleHalfSplit (n=4, k=1): only interior basis state |0010> (bit 1 = 1) has amplitude 1;
+    //    both flat index 0 and flat index len - 1 have zero amplitude.
+    let mut c_half = Circuit::new(4, 0);
+    c_half.add_gate(Gate::X, &[1]);
+    add_xy_hop(&mut c_half, 0, 1, 0.0);
+    add_xy_hop(&mut c_half, 1, 2, 0.0);
+    add_xy_hop(&mut c_half, 2, 3, 0.0);
+
+    let plan_half = detect_subspace_plan_unconstrained(&c_half, false).unwrap();
+    assert_eq!(plan_half.kind, SubspaceKind::SingleHalfSplit);
+    assert_eq!(plan_half.dim_sub, 4);
+    let eng_half = SubspaceEngine::simulate(&plan_half).unwrap();
+    let expected_half = 1usize << 1;
+
+    let mut boundary_draws = vec![
+        (0.0, 0),
+        (0.0, 1),
+        (0.5, 2),
+        (1.0 - f64::EPSILON, 3),
+        (1.0, 4),
+    ];
+    let samples = eng_half.sample_basis_states_with_draws(&mut boundary_draws);
+    for shot in 0..5 {
+        assert_eq!(
+            samples.words()[shot] as usize,
+            expected_half,
+            "SingleHalfSplit emitted impossible state at shot {shot}"
+        );
+    }
+    let rand_samples = eng_half.sample_basis_states(1024, TEST_SEED);
+    for shot in 0..1024 {
+        assert_eq!(rand_samples.words()[shot] as usize, expected_half);
+    }
+
+    // 2. Bipartite2Sector (n=6, two sectors {0,1,2} and {3,4,5} with k=1 each): only interior
+    //    state |010_010> (bits 1 and 4 set) has amplitude 1; index 0 and index 8 are zero.
+    let mut c_bip = Circuit::new(6, 0);
+    c_bip.add_gate(Gate::X, &[1]);
+    c_bip.add_gate(Gate::X, &[4]);
+    add_xy_hop(&mut c_bip, 0, 1, 0.0);
+    add_xy_hop(&mut c_bip, 1, 2, 0.0);
+    add_xy_hop(&mut c_bip, 3, 4, 0.0);
+    add_xy_hop(&mut c_bip, 4, 5, 0.0);
+
+    let plan_bip = detect_subspace_plan_unconstrained(&c_bip, false).unwrap();
+    assert_eq!(plan_bip.kind, SubspaceKind::Bipartite2Sector);
+    assert_eq!(plan_bip.dim_sub, 9);
+    let eng_bip = SubspaceEngine::simulate(&plan_bip).unwrap();
+    let expected_bip = (1usize << 1) | (1usize << 4);
+
+    let mut boundary_draws_bip = vec![
+        (0.0, 0),
+        (0.0, 1),
+        (0.5, 2),
+        (1.0 - f64::EPSILON, 3),
+        (1.0, 4),
+    ];
+    let samples_bip = eng_bip.sample_basis_states_with_draws(&mut boundary_draws_bip);
+    for shot in 0..5 {
+        assert_eq!(
+            samples_bip.words()[shot] as usize,
+            expected_bip,
+            "Bipartite2Sector emitted impossible state at shot {shot}"
+        );
+    }
+    let rand_samples_bip = eng_bip.sample_basis_states(1024, TEST_SEED);
+    for shot in 0..1024 {
+        assert_eq!(rand_samples_bip.words()[shot] as usize, expected_bip);
+    }
+}
+
+#[test]
+fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
+    // 1. PauliRot(XX, NaN) paired with PauliRot(YY, 0.5) must be rejected.
+    let mut c_w2_nan = Circuit::new(4, 0);
+    c_w2_nan.add_gate(Gate::X, &[0]);
+    c_w2_nan.add_pauli_rotation(f64::NAN, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    c_w2_nan.add_pauli_rotation(0.5, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    assert!(
+        detect_subspace_plan_unconstrained(&c_w2_nan, false).is_none(),
+        "PauliRot(XX, NaN) + PauliRot(YY, 0.5) must be rejected"
+    );
+
+    // 2. Infinite rotation angles must be rejected.
+    let mut c_w2_inf = Circuit::new(4, 0);
+    c_w2_inf.add_gate(Gate::X, &[0]);
+    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    assert!(detect_subspace_plan_unconstrained(&c_w2_inf, false).is_none());
+
+    // 3. Weight-4 group with a NaN angle must be rejected.
+    let mut c_w4_nan = Circuit::new(4, 0);
+    c_w4_nan.add_gate(Gate::X, &[0]);
+    c_w4_nan.add_gate(Gate::X, &[2]);
+    add_uccsd_double_excitation(&mut c_w4_nan, 0, 1, 2, 3, f64::NAN);
+    assert!(detect_subspace_plan_unconstrained(&c_w4_nan, false).is_none());
+
+    // 4. 4-qubit dense matrix containing NaN must be rejected by try_unitary4_as_mix4q.
+    let mut mat = vec![Complex64::new(0.0, 0.0); 256];
+    for i in 0..16 {
+        mat[i * 16 + i] = Complex64::new(1.0, 0.0);
+    }
+    mat[0] = Complex64::new(f64::NAN, 0.0);
+    assert!(super::detect::try_unitary4_as_mix4q(&[0, 1, 2, 3], &mat).is_none());
+    mat[0] = Complex64::new(1.0, 0.0);
+    mat[1] = Complex64::new(f64::NAN, 0.0);
+    assert!(super::detect::try_unitary4_as_mix4q(&[0, 1, 2, 3], &mat).is_none());
+}

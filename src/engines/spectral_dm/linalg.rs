@@ -6,7 +6,7 @@ use num_complex::Complex64;
 use crate::backend::statevector::StatevectorBackend;
 use crate::error::{PrismError, Result};
 
-use super::{ONE, ZERO, ensure_complex_scratch};
+use super::{CompressionKind, ONE, RecordedCompression, ZERO, ensure_complex_scratch};
 
 /// Pack `r` ket vectors into column-major `(2^(n-1) x 2r)` buffer `dst`:
 /// columns `0..r` carry `x_q = 0` and columns `r..2r` carry `x_q = 1`.
@@ -502,6 +502,198 @@ pub(super) fn hermitian_evd_descending_into(
         *vals = v_out;
         *vecs = u_out;
         Ok(())
+    }
+}
+
+/// Record a single-Kraus operator (`D = 2` for 1q, `D = 4` for 2q) on the reverse-mode
+/// compression tape without eigendecomposition.
+pub(super) fn push_single_kraus_tape<const D: usize>(
+    tape: &mut Option<&mut Vec<RecordedCompression>>,
+    kind: CompressionKind,
+    r: usize,
+    op: &[[Complex64; D]; D],
+) {
+    let Some(log) = tape.as_mut() else {
+        return;
+    };
+    let rows_c = D * r;
+    let mut c_mat = vec![ZERO; rows_c * rows_c];
+    for (out_s, row) in op.iter().enumerate() {
+        for (in_s, &v) in row.iter().enumerate() {
+            if v == ZERO {
+                continue;
+            }
+            for a in 0..r {
+                c_mat[(out_s * r + a) * rows_c + (in_s * r + a)] = v;
+            }
+        }
+    }
+    log.push(RecordedCompression {
+        kind,
+        r_in: r,
+        r_out: r,
+        c_mat,
+    });
+}
+
+/// Build the `(m*r) x (m*r)` column-major Hermitian Kraus Gram matrix `g` from the
+/// `(2r) x (2r)` sector Gram matrix `a_mat` and `m` single-qubit Kraus operators.
+pub(super) fn build_1q_kraus_gram(
+    a_mat: &[Complex64],
+    r: usize,
+    kraus: &[[[Complex64; 2]; 2]],
+    g: &mut [Complex64],
+) {
+    let m = kraus.len();
+    let mr = m * r;
+    let cols_s = 2 * r;
+    for c in 0..m {
+        for d in c..m {
+            let kc = &kraus[c];
+            let kd = &kraus[d];
+            let mut mcd = [[ZERO; 2]; 2];
+            for u in 0..2 {
+                for v in 0..2 {
+                    mcd[u][v] = kc[0][u].conj() * kd[0][v] + kc[1][u].conj() * kd[1][v];
+                }
+            }
+            for a in 0..r {
+                let b_start = if c == d { a } else { 0 };
+                for b in b_start..r {
+                    let a00 = a_mat[b * cols_s + a];
+                    let a01 = a_mat[(r + b) * cols_s + a];
+                    let a10 = a_mat[b * cols_s + (r + a)];
+                    let a11 = a_mat[(r + b) * cols_s + (r + a)];
+                    let val = mcd[0][0] * a00 + mcd[0][1] * a01 + mcd[1][0] * a10 + mcd[1][1] * a11;
+                    let i = c * r + a;
+                    let j = d * r + b;
+                    if i == j {
+                        g[j * mr + i] = Complex64::new(val.re, 0.0);
+                    } else {
+                        g[j * mr + i] = val;
+                        g[i * mr + j] = val.conj();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Build the `(2r) x (2r_new)` column-major 1q Kraus recombination matrix `c_mat` from
+/// the retained eigenvectors `evecs` of the `(m*r) x (m*r)` Kraus Gram matrix.
+pub(super) fn build_1q_kraus_recomb(
+    evecs: &[Complex64],
+    r: usize,
+    r_new: usize,
+    kraus: &[[[Complex64; 2]; 2]],
+    c_mat: &mut [Complex64],
+) {
+    let mr = kraus.len() * r;
+    let rows_c = 2 * r;
+    for a in 0..r {
+        for j in 0..r_new {
+            let mut s00 = ZERO;
+            let mut s01 = ZERO;
+            let mut s10 = ZERO;
+            let mut s11 = ZERO;
+            for (c, kc) in kraus.iter().enumerate() {
+                let w = evecs[j * mr + (c * r + a)];
+                s00 += w * kc[0][0];
+                s01 += w * kc[0][1];
+                s10 += w * kc[1][0];
+                s11 += w * kc[1][1];
+            }
+            c_mat[j * rows_c + a] = s00;
+            c_mat[j * rows_c + (r + a)] = s01;
+            c_mat[(r_new + j) * rows_c + a] = s10;
+            c_mat[(r_new + j) * rows_c + (r + a)] = s11;
+        }
+    }
+}
+
+/// Build the `(m*r) x (m*r)` column-major Hermitian Kraus Gram matrix `g` from the
+/// `(4r) x (4r)` sector Gram matrix `a_mat` and `m` two-qubit Kraus operators.
+pub(super) fn build_2q_kraus_gram(
+    a_mat: &[Complex64],
+    r: usize,
+    kraus: &[[[Complex64; 4]; 4]],
+    g: &mut [Complex64],
+) {
+    let m = kraus.len();
+    let mr = m * r;
+    let cols_s = 4 * r;
+    for c in 0..m {
+        for d in c..m {
+            let kc = &kraus[c];
+            let kd = &kraus[d];
+            let mut mcd = [[ZERO; 4]; 4];
+            for u in 0..4 {
+                for v in 0..4 {
+                    let mut acc = ZERO;
+                    for w in 0..4 {
+                        acc += kc[w][u].conj() * kd[w][v];
+                    }
+                    mcd[u][v] = acc;
+                }
+            }
+            for a in 0..r {
+                let b_start = if c == d { a } else { 0 };
+                for b in b_start..r {
+                    let mut val = ZERO;
+                    for (u, mcd_row) in mcd.iter().enumerate() {
+                        let row_a = u * r + a;
+                        for (v, &coeff) in mcd_row.iter().enumerate() {
+                            if coeff != ZERO {
+                                val += coeff * a_mat[(v * r + b) * cols_s + row_a];
+                            }
+                        }
+                    }
+                    let i = c * r + a;
+                    let j = d * r + b;
+                    if i == j {
+                        g[j * mr + i] = Complex64::new(val.re, 0.0);
+                    } else {
+                        g[j * mr + i] = val;
+                        g[i * mr + j] = val.conj();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Build the `(4r) x (4r_new)` column-major 2q Kraus recombination matrix `c_mat` from
+/// the retained eigenvectors `evecs` of the `(m*r) x (m*r)` Kraus Gram matrix.
+pub(super) fn build_2q_kraus_recomb(
+    evecs: &[Complex64],
+    r: usize,
+    r_new: usize,
+    kraus: &[[[Complex64; 4]; 4]],
+    c_mat: &mut [Complex64],
+) {
+    let mr = kraus.len() * r;
+    let rows_c = 4 * r;
+    for a in 0..r {
+        for j in 0..r_new {
+            let mut blk = [[ZERO; 4]; 4];
+            for (c, kc) in kraus.iter().enumerate() {
+                let w = evecs[j * mr + (c * r + a)];
+                if w == ZERO {
+                    continue;
+                }
+                for u in 0..4 {
+                    for v in 0..4 {
+                        blk[u][v] += w * kc[u][v];
+                    }
+                }
+            }
+            for (out_s, blk_row) in blk.iter().enumerate() {
+                let dst_col = out_s * r_new + j;
+                for (in_s, &entry) in blk_row.iter().enumerate() {
+                    c_mat[dst_col * rows_c + (in_s * r + a)] = entry;
+                }
+            }
+        }
     }
 }
 

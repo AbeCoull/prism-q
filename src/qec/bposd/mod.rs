@@ -18,7 +18,6 @@ use std::collections::hash_map::Entry;
 
 use self::herald::{BpOsdHeraldTable, NO_HERALD_LLR};
 pub(crate) use self::scratch::BpOsdScratch;
-use self::scratch::BpOsdSimdScratch;
 use super::DetectorErrorModel;
 use super::decoder::{ShotDecoder, decode_batch, logical_error_rate};
 use super::dem::symptom_label;

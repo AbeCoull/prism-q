@@ -219,39 +219,9 @@ fn gate_log2_branch_factor(gate: &Gate, targets: &[usize]) -> usize {
 /// Exact operator Schmidt rank for gates supported by raw nearest-neighbor MPS without
 /// lowering, or `None` if the gate is wider than 2 qubits or requires lowering.
 fn exact_1d_gate_rank(gate: &Gate, targets: &[usize]) -> Option<usize> {
-    if targets.len() > 2 {
-        return None;
-    }
-    match gate {
-        Gate::Id
-        | Gate::X
-        | Gate::Y
-        | Gate::Z
-        | Gate::H
-        | Gate::S
-        | Gate::Sdg
-        | Gate::T
-        | Gate::Tdg
-        | Gate::SX
-        | Gate::SXdg
-        | Gate::Rx(_)
-        | Gate::Ry(_)
-        | Gate::Rz(_)
-        | Gate::P(_)
-        | Gate::Fused(_) => Some(1),
-        Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) => Some(2),
-        Gate::Swap | Gate::Fused2q(_) => Some(4),
-        Gate::Unitary(data) => (data.num_qubits() <= 2).then_some(4),
-        Gate::Mcu(_)
-        | Gate::BatchPhase(_)
-        | Gate::BatchRzz(_)
-        | Gate::DiagonalBatch(_)
-        | Gate::MultiFused(_)
-        | Gate::Multi2q(_)
-        | Gate::QftBlock { .. }
-        | Gate::PauliRot(_)
-        | Gate::MultiPauliRot(_) => None,
-    }
+    (targets.len() <= 2)
+        .then(|| gate.exact_mps_gate_rank())
+        .flatten()
 }
 
 /// Outcome of the fixed-capacity small-support dry-run probe.

@@ -376,22 +376,75 @@ pub(super) fn execute_marginals(
     require_exact: bool,
 ) -> Result<MarginalsResult> {
     match route {
-        MarginalRoute::Stochastic(num_samples) => {
-            let spp = unified_pauli::run_spp(circuit, num_samples, seed)?;
-            Ok(MarginalsResult {
-                marginals: expectations_to_marginals(&spp.expectations),
-                metadata: RunMetadata::approximate(ResolvedBackend::StochasticPauli)
-                    .with_shots(num_samples)
-                    .with_reason(RouteRule::ExplicitBackend),
-            })
-        }
-        MarginalRoute::Deterministic(truncation) => {
-            let spd = unified_pauli::run_spd_with(circuit, &truncation)?;
-            Ok(MarginalsResult {
-                marginals: expectations_to_marginals(&spd.expectations),
-                metadata: spd_metadata(&truncation).with_reason(RouteRule::ExplicitBackend),
-            })
-        }
+        MarginalRoute::Common(common) => match common {
+            CommonObservableRoute::Stochastic(num_samples) => {
+                let spp = unified_pauli::run_spp(circuit, num_samples, seed)?;
+                Ok(MarginalsResult {
+                    marginals: expectations_to_marginals(&spp.expectations),
+                    metadata: RunMetadata::approximate(ResolvedBackend::StochasticPauli)
+                        .with_shots(num_samples)
+                        .with_reason(RouteRule::ExplicitBackend),
+                })
+            }
+            CommonObservableRoute::Deterministic(truncation) => {
+                let spd = unified_pauli::run_spd_with(circuit, &truncation)?;
+                Ok(MarginalsResult {
+                    marginals: expectations_to_marginals(&spd.expectations),
+                    metadata: spd_metadata(&truncation).with_reason(RouteRule::ExplicitBackend),
+                })
+            }
+            CommonObservableRoute::Register(plan) => Ok(MarginalsResult {
+                marginals: expectations_to_marginals(&plan.values()),
+                metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
+                    .with_reason(RouteRule::CliffordRegister),
+            }),
+            CommonObservableRoute::TeleportedClifford(rewritten) => {
+                let exact = SpdTruncation::Threshold {
+                    epsilon: 0.0,
+                    max_terms: 0,
+                };
+                let spd = unified_pauli::run_spd_with(&rewritten, &exact)?;
+                Ok(MarginalsResult {
+                    marginals: expectations_to_marginals(&spd.expectations),
+                    metadata: spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport),
+                })
+            }
+            CommonObservableRoute::TeleportedRegister(plan) => Ok(MarginalsResult {
+                marginals: expectations_to_marginals(&plan.values()),
+                metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
+                    .with_reason(RouteRule::ZxPhaseTeleport),
+            }),
+            CommonObservableRoute::HypergraphC3(hg) => {
+                specialized::execute_hypergraph_marginals(&hg)
+            }
+            CommonObservableRoute::OrbitQuotient(probe) => {
+                specialized::execute_orbit_marginals(*probe)
+            }
+            CommonObservableRoute::Subspace(plan) => specialized::execute_subspace_marginals(&plan),
+            CommonObservableRoute::SparseProbed(sparse) => {
+                let rule = backend_rule(kind, circuit, &BackendPlan::Sparse);
+                let mut result = marginals_from_pauli_expectations(&*sparse, circuit.num_qubits)?;
+                result.metadata.reason = route_metadata(&*sparse, false, rule).reason;
+                Ok(result)
+            }
+            CommonObservableRoute::Tensor(planned, rule) => {
+                let values = planned.contract(limits)?;
+                Ok(MarginalsResult {
+                    marginals: expectations_to_marginals(&values),
+                    metadata: RunMetadata::exact(ResolvedBackend::TensorNetwork).with_reason(rule),
+                })
+            }
+            CommonObservableRoute::Native(plan) => {
+                #[cfg(test)]
+                NATIVE_MARGINAL_EXECUTIONS.with(|c| c.set(c.get() + 1));
+                let rule = backend_rule(kind, circuit, &plan);
+                let mut backend = plan.build(seed, limits);
+                execute(&mut *backend, circuit, &SimOptions::classical_only())?;
+                let mut result = marginals_from_pauli_expectations(&*backend, circuit.num_qubits)?;
+                result.metadata.reason = route_metadata(&*backend, plan.is_gpu(), rule).reason;
+                Ok(result)
+            }
+        },
         MarginalRoute::Spd { budget } => {
             let exact = SpdTruncation::Threshold {
                 epsilon: 0.0,
@@ -414,53 +467,6 @@ pub(super) fn execute_marginals(
             let mut result =
                 execute_marginals(fallback, kind, circuit, seed, limits, require_exact)?;
             result.metadata.reason = RouteRule::SpdBudgetFallback;
-            Ok(result)
-        }
-        MarginalRoute::Register(plan) => Ok(MarginalsResult {
-            marginals: expectations_to_marginals(&plan.values()),
-            metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
-                .with_reason(RouteRule::CliffordRegister),
-        }),
-        MarginalRoute::TeleportedClifford(rewritten) => {
-            let exact = SpdTruncation::Threshold {
-                epsilon: 0.0,
-                max_terms: 0,
-            };
-            let spd = unified_pauli::run_spd_with(&rewritten, &exact)?;
-            Ok(MarginalsResult {
-                marginals: expectations_to_marginals(&spd.expectations),
-                metadata: spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport),
-            })
-        }
-        MarginalRoute::TeleportedRegister(plan) => Ok(MarginalsResult {
-            marginals: expectations_to_marginals(&plan.values()),
-            metadata: RunMetadata::exact(ResolvedBackend::StabilizerRank)
-                .with_reason(RouteRule::ZxPhaseTeleport),
-        }),
-        MarginalRoute::HypergraphC3(hg) => specialized::execute_hypergraph_marginals(&hg),
-        MarginalRoute::OrbitQuotient(probe) => specialized::execute_orbit_marginals(*probe),
-        MarginalRoute::Subspace(plan) => specialized::execute_subspace_marginals(&plan),
-        MarginalRoute::SparseProbed(sparse) => {
-            let rule = backend_rule(kind, circuit, &BackendPlan::Sparse);
-            let mut result = marginals_from_pauli_expectations(&*sparse, circuit.num_qubits)?;
-            result.metadata.reason = route_metadata(&*sparse, false, rule).reason;
-            Ok(result)
-        }
-        MarginalRoute::Tensor(planned, rule) => {
-            let values = planned.contract(limits)?;
-            Ok(MarginalsResult {
-                marginals: expectations_to_marginals(&values),
-                metadata: RunMetadata::exact(ResolvedBackend::TensorNetwork).with_reason(rule),
-            })
-        }
-        MarginalRoute::Native(plan) => {
-            #[cfg(test)]
-            NATIVE_MARGINAL_EXECUTIONS.with(|c| c.set(c.get() + 1));
-            let rule = backend_rule(kind, circuit, &plan);
-            let mut backend = plan.build(seed, limits);
-            execute(&mut *backend, circuit, &SimOptions::classical_only())?;
-            let mut result = marginals_from_pauli_expectations(&*backend, circuit.num_qubits)?;
-            result.metadata.reason = route_metadata(&*backend, plan.is_gpu(), rule).reason;
             Ok(result)
         }
         MarginalRoute::Probabilities => {
@@ -547,84 +553,86 @@ pub(super) fn execute_expectations(
 ) -> Result<ExpectationResult> {
     let rule = expectation_rule(&route, kind);
     let mut result = match route {
-        ExpectationRoute::Stochastic(num_samples) => {
-            let mut values = Vec::with_capacity(observables.len());
-            let mut std_errors = Vec::with_capacity(observables.len());
-            for (i, obs) in observables.iter().enumerate() {
-                let r = unified_pauli::run_spp_observable(
-                    circuit,
-                    obs,
-                    num_samples,
-                    mix_seed(seed, i),
-                )?;
-                values.push(r.mean);
-                std_errors.push(r.std_error);
+        ExpectationRoute::Common(common) => match common {
+            CommonObservableRoute::Stochastic(num_samples) => {
+                let mut values = Vec::with_capacity(observables.len());
+                let mut std_errors = Vec::with_capacity(observables.len());
+                for (i, obs) in observables.iter().enumerate() {
+                    let r = unified_pauli::run_spp_observable(
+                        circuit,
+                        obs,
+                        num_samples,
+                        mix_seed(seed, i),
+                    )?;
+                    values.push(r.mean);
+                    std_errors.push(r.std_error);
+                }
+                Ok(ExpectationResult {
+                    values,
+                    std_errors: Some(std_errors),
+                    metadata: RunMetadata::approximate(ResolvedBackend::StochasticPauli)
+                        .with_shots(num_samples),
+                })
             }
-            Ok(ExpectationResult {
-                values,
-                std_errors: Some(std_errors),
-                metadata: RunMetadata::approximate(ResolvedBackend::StochasticPauli)
-                    .with_shots(num_samples),
-            })
-        }
-        ExpectationRoute::Deterministic(truncation) => {
-            let mut values = Vec::with_capacity(observables.len());
-            for obs in observables {
-                let r = unified_pauli::run_spd_observable_with(circuit, obs, &truncation)?;
-                values.push(r.mean);
+            CommonObservableRoute::Deterministic(truncation) => {
+                let mut values = Vec::with_capacity(observables.len());
+                for obs in observables {
+                    let r = unified_pauli::run_spd_observable_with(circuit, obs, &truncation)?;
+                    values.push(r.mean);
+                }
+                Ok(analytic_expectations(values, spd_metadata(&truncation)))
             }
-            Ok(analytic_expectations(values, spd_metadata(&truncation)))
-        }
-        ExpectationRoute::Register(plan) => Ok(analytic_expectations(
-            plan.values(),
-            RunMetadata::exact(ResolvedBackend::StabilizerRank),
-        )),
-        ExpectationRoute::TeleportedClifford(rewritten) => {
-            let exact = SpdTruncation::Threshold {
-                epsilon: 0.0,
-                max_terms: 0,
-            };
-            let mut values = Vec::with_capacity(observables.len());
-            for obs in observables {
-                let r = unified_pauli::run_spd_observable_with(&rewritten, obs, &exact)?;
-                values.push(r.mean);
+            CommonObservableRoute::Register(plan) => Ok(analytic_expectations(
+                plan.values(),
+                RunMetadata::exact(ResolvedBackend::StabilizerRank),
+            )),
+            CommonObservableRoute::TeleportedClifford(rewritten) => {
+                let exact = SpdTruncation::Threshold {
+                    epsilon: 0.0,
+                    max_terms: 0,
+                };
+                let mut values = Vec::with_capacity(observables.len());
+                for obs in observables {
+                    let r = unified_pauli::run_spd_observable_with(&rewritten, obs, &exact)?;
+                    values.push(r.mean);
+                }
+                Ok(analytic_expectations(values, spd_metadata(&exact)))
             }
-            Ok(analytic_expectations(values, spd_metadata(&exact)))
-        }
-        ExpectationRoute::TeleportedRegister(plan) => Ok(analytic_expectations(
-            plan.values(),
-            RunMetadata::exact(ResolvedBackend::StabilizerRank),
-        )),
-        ExpectationRoute::HypergraphC3(hg) => {
-            specialized::execute_hypergraph_expectations(&hg, observables)
-        }
-        ExpectationRoute::OrbitQuotient(probe) => {
-            specialized::execute_orbit_expectations(*probe, observables)
-        }
-        ExpectationRoute::Subspace(plan) => {
-            specialized::execute_subspace_expectations(&plan, observables)
-        }
-        ExpectationRoute::SparseProbed(sparse) => {
-            let values = sparse.pauli_expectations(observables)?;
-            Ok(analytic_expectations(
-                values,
-                route_metadata(&*sparse, false, rule),
-            ))
-        }
-        ExpectationRoute::Tensor(planned, _) => contract_tensor(planned, limits),
+            CommonObservableRoute::TeleportedRegister(plan) => Ok(analytic_expectations(
+                plan.values(),
+                RunMetadata::exact(ResolvedBackend::StabilizerRank),
+            )),
+            CommonObservableRoute::HypergraphC3(hg) => {
+                specialized::execute_hypergraph_expectations(&hg, observables)
+            }
+            CommonObservableRoute::OrbitQuotient(probe) => {
+                specialized::execute_orbit_expectations(*probe, observables)
+            }
+            CommonObservableRoute::Subspace(plan) => {
+                specialized::execute_subspace_expectations(&plan, observables)
+            }
+            CommonObservableRoute::SparseProbed(sparse) => {
+                let values = sparse.pauli_expectations(observables)?;
+                Ok(analytic_expectations(
+                    values,
+                    route_metadata(&*sparse, false, rule),
+                ))
+            }
+            CommonObservableRoute::Tensor(planned, _) => contract_tensor(planned, limits),
+            CommonObservableRoute::Native(plan) => {
+                #[cfg(test)]
+                NATIVE_EXPECTATION_EXECUTIONS.with(|c| c.set(c.get() + 1));
+                let mut backend = plan.build(seed, limits);
+                execute(&mut *backend, circuit, &SimOptions::classical_only())?;
+                let values = backend.pauli_expectations(observables)?;
+                Ok(analytic_expectations(
+                    values,
+                    route_metadata(&*backend, plan.is_gpu(), rule),
+                ))
+            }
+        },
         ExpectationRoute::Statevector => {
             expectation_values_statevector(kind, circuit, observables, seed, limits)
-        }
-        ExpectationRoute::Native(plan) => {
-            #[cfg(test)]
-            NATIVE_EXPECTATION_EXECUTIONS.with(|c| c.set(c.get() + 1));
-            let mut backend = plan.build(seed, limits);
-            execute(&mut *backend, circuit, &SimOptions::classical_only())?;
-            let values = backend.pauli_expectations(observables)?;
-            Ok(analytic_expectations(
-                values,
-                route_metadata(&*backend, plan.is_gpu(), rule),
-            ))
         }
     }?;
     if result.metadata.reason != RouteRule::DeviceInitializationFallback {
@@ -711,7 +719,7 @@ pub(super) fn execute_observable(
     seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ObservableExpectation> {
-    if let ExpectationRoute::Deterministic(truncation) = &route {
+    if let ExpectationRoute::Common(CommonObservableRoute::Deterministic(truncation)) = &route {
         let result = unified_pauli::run_spd_weighted_observable_with(
             circuit,
             &weighted_terms(observable),
@@ -720,7 +728,7 @@ pub(super) fn execute_observable(
         let metadata = spd_metadata(truncation).with_reason(expectation_rule(&route, kind));
         return Ok(analytic_observable(result.mean, metadata));
     }
-    if let ExpectationRoute::TeleportedClifford(rewritten) = &route {
+    if let ExpectationRoute::Common(CommonObservableRoute::TeleportedClifford(rewritten)) = &route {
         let exact = SpdTruncation::Threshold {
             epsilon: 0.0,
             max_terms: 0,
@@ -733,7 +741,7 @@ pub(super) fn execute_observable(
         let metadata = spd_metadata(&exact).with_reason(RouteRule::ZxPhaseTeleport);
         return Ok(analytic_observable(result.mean, metadata));
     }
-    if let ExpectationRoute::Subspace(plan) = route {
+    if let ExpectationRoute::Common(CommonObservableRoute::Subspace(plan)) = route {
         return specialized::execute_subspace_observable(&plan, observable);
     }
     let result = execute_expectations(route, kind, circuit, observables, seed, limits)?;

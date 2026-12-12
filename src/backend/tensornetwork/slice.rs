@@ -79,17 +79,17 @@ pub(super) fn last_discarded() -> f64 {
 /// every leg carried by an intermediate over the cap. Ranking on `total` as
 /// well as `peak` is what carries the search off a plateau, where several
 /// intermediates sit at the peak and no single leg reaches all of them.
-struct SliceCost {
-    peak: usize,
-    total: usize,
-    hot: Vec<LegId>,
+pub(super) struct SliceCost {
+    pub(super) peak: usize,
+    pub(super) total: usize,
+    pub(super) hot: Vec<LegId>,
 }
 
 /// Replay `plan` over metadata with every leg in `sliced` pinned to extent 1.
 ///
 /// Pinning rather than dropping the axis keeps every planned pair sharing the
 /// legs it was planned on, so one tree serves every slice.
-fn sliced_cost(
+pub(super) fn sliced_cost(
     metas: &[TensorMeta],
     plan: &ContractionPlan,
     sliced: &[LegId],
@@ -119,7 +119,7 @@ fn sliced_cost(
         let result = contract_meta(&a, &b);
         let elements = result.num_elements();
         cost.peak = cost.peak.max(elements);
-        cost.total += elements;
+        cost.total = cost.total.saturating_add(elements);
         if elements > cap {
             for &leg in &result.legs {
                 if !cost.hot.contains(&leg) {

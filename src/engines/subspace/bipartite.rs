@@ -1,39 +1,19 @@
 //! Factorized multi-sector `U(1)` subspace statevector (`Bipartite2Sector` and `MultiSector`).
 
 use num_complex::Complex64;
-use rand::RngExt;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 
-use crate::backend::{BasisSamples, is_phase_one, reserve_dense_output};
+use crate::backend::{is_phase_one, reserve_dense_output};
 use crate::error::Result;
 use crate::hash::FxHashMap;
 use crate::observable::i_pow;
 
-use super::bipartite_helpers::{
-    ExtraMcuOp, apply_sector_pairs, eval_diag_op, eval_extra_2sec, sector_pauli_transitions,
-};
+use super::bipartite_helpers::{apply_sector_pairs, sector_pauli_transitions};
 use super::detect::{DiagOp, Mix2qOp, Mix4qOp, SubspaceOp, SubspacePlan};
 use super::kernels::{
-    CombinadicTable, apply_2x2_cross_rows_pairs, apply_2x2_single_row_pairs, build_pair_table,
-    dot_rows, fill_phase_lut, generate_masks, mul_slices_complex, negate_off_diag,
-    scale_slice_complex,
+    CombinadicTable, ExtraMcuOp, apply_2x2_cross_rows_pairs, apply_2x2_single_row_pairs,
+    apply_cross_diag_row, build_pair_table, dot_rows, generate_masks, mul_slices_complex,
+    negate_off_diag, scale_slice_complex, use_parallel,
 };
-
-#[cfg(feature = "parallel")]
-const PAR_MIN_ELEMS: usize = 1 << 14;
-
-#[cfg(feature = "parallel")]
-#[inline(always)]
-fn use_parallel(len: usize) -> bool {
-    len >= PAR_MIN_ELEMS && !crate::backend::serial_kernels()
-}
-
-#[cfg(not(feature = "parallel"))]
-#[inline(always)]
-fn use_parallel(_len: usize) -> bool {
-    false
-}
 
 #[derive(Debug, Clone, Copy)]
 enum QubitLoc {
@@ -170,8 +150,13 @@ impl BipartiteSubspaceSv {
         flat
     }
 
+    #[inline(always)]
+    pub(super) fn state_slice(&self) -> &[Complex64] {
+        &self.state
+    }
+
     #[inline]
-    fn flat_index_to_basis(&self, mut flat: usize) -> u64 {
+    pub(super) fn flat_index_to_basis(&self, mut flat: usize) -> u64 {
         let mut basis = self.fixed_value;
         for sec in &self.sectors {
             let idx = flat / sec.inner;
@@ -320,7 +305,7 @@ impl BipartiteSubspaceSv {
                             extra_mcu.push((c_up, c_dn, None, ph, ph));
                             continue;
                         }
-                        QubitLoc::Sector { sec, local } => Some((sec, local)),
+                        QubitLoc::Sector { sec, local } => Some((sec == 0, local)),
                     };
                     extra_mcu.push((c_up, c_dn, tgt_loc, d0, d1));
                 }
@@ -376,55 +361,18 @@ impl BipartiteSubspaceSv {
             return;
         }
 
-        let lo_bits = m_dn / 2;
-        let hi_bits = m_dn - lo_bits;
-        let use_lut = m_dn <= 20;
-        let lo_mask = (1usize << lo_bits) - 1;
-
         let apply_row = |(u, row): (usize, &mut [Complex64])| {
-            let m_up = masks_up[u];
-            let mut row_scale = global_scale * phase_up[u];
-            let mut q_dn_phases = [one; 32];
-            for &(u_bit, d_bit, phases) in &cross_2q {
-                if (m_up >> u_bit) & 1 == 0 {
-                    row_scale *= phases[0];
-                    q_dn_phases[d_bit] *= phases[1] * phases[0].conj();
-                } else {
-                    row_scale *= phases[2];
-                    q_dn_phases[d_bit] *= phases[3] * phases[2].conj();
-                }
-            }
-
-            if use_lut {
-                let mut lut_lo = [one; 1024];
-                let mut lut_hi = [one; 1024];
-                fill_phase_lut(&q_dn_phases[..lo_bits], &mut lut_lo[..1 << lo_bits]);
-                fill_phase_lut(&q_dn_phases[lo_bits..m_dn], &mut lut_hi[..1 << hi_bits]);
-                for (d, amp) in row.iter_mut().enumerate() {
-                    let md = masks_dn[d] as usize;
-                    let mut ph =
-                        row_scale * phase_dn[d] * lut_lo[md & lo_mask] * lut_hi[md >> lo_bits];
-                    if !extra_mcu.is_empty() || !extra_pz.is_empty() {
-                        ph *= eval_extra_2sec(m_up, md as u32, &extra_mcu, &extra_pz);
-                    }
-                    *amp *= ph;
-                }
-            } else {
-                for (d, amp) in row.iter_mut().enumerate() {
-                    let md = masks_dn[d];
-                    let mut ph = row_scale * phase_dn[d];
-                    let mut bits = md;
-                    while bits != 0 {
-                        let b = bits.trailing_zeros() as usize;
-                        ph *= q_dn_phases[b];
-                        bits &= bits - 1;
-                    }
-                    if !extra_mcu.is_empty() || !extra_pz.is_empty() {
-                        ph *= eval_extra_2sec(m_up, md, &extra_mcu, &extra_pz);
-                    }
-                    *amp *= ph;
-                }
-            }
+            apply_cross_diag_row(
+                row,
+                masks_up[u],
+                global_scale * phase_up[u],
+                &phase_dn,
+                masks_dn,
+                m_dn,
+                &cross_2q,
+                &extra_mcu,
+                &extra_pz,
+            );
         };
 
         #[cfg(feature = "parallel")]
@@ -558,7 +506,7 @@ impl BipartiteSubspaceSv {
             }
             let mut ph = Complex64::new(1.0, 0.0);
             for op in layer {
-                ph *= eval_diag_op(op, basis);
+                ph *= op.eval_on_basis(basis);
             }
             ph
         };
@@ -999,52 +947,7 @@ impl BipartiteSubspaceSv {
         }
     }
 
-    pub(super) fn expect_pauli_masks(&self, masks: &[(u64, u64, u32)]) -> Vec<f64> {
-        let mut results = vec![0.0f64; masks.len()];
-        let mut diag_indices = Vec::new();
-        let mut diag_zmasks = Vec::new();
-        for (i, &(xm, zm, ny)) in masks.iter().enumerate() {
-            if xm == 0 {
-                diag_indices.push(i);
-                diag_zmasks.push(zm);
-            } else {
-                results[i] = self.pauli_sandwich(self, xm, zm, ny).re;
-            }
-        }
-        if !diag_indices.is_empty() {
-            let diag_vals = self.expect_diag_batch(&diag_zmasks);
-            for (idx, val) in diag_indices.into_iter().zip(diag_vals) {
-                results[idx] = val;
-            }
-        }
-        results
-    }
-
-    pub(super) fn expect_weighted_masks(&self, terms: &[(f64, u64, u64, u32)]) -> f64 {
-        let mut diag_z = Vec::new();
-        let mut diag_c = Vec::new();
-        let mut total = 0.0f64;
-        for &(coeff, xm, zm, ny) in terms {
-            if coeff == 0.0 {
-                continue;
-            }
-            if xm == 0 {
-                diag_z.push(zm);
-                diag_c.push(coeff);
-            } else {
-                total += coeff * self.pauli_sandwich(self, xm, zm, ny).re;
-            }
-        }
-        if !diag_z.is_empty() {
-            let vals = self.expect_diag_batch(&diag_z);
-            for (c, v) in diag_c.into_iter().zip(vals) {
-                total += c * v;
-            }
-        }
-        total
-    }
-
-    fn expect_diag_batch(&self, zmasks: &[u64]) -> Vec<f64> {
+    pub(super) fn expect_diag_batch(&self, zmasks: &[u64]) -> Vec<f64> {
         if self.sectors.len() == 2 {
             return self.expect_diag_batch_2sec(zmasks);
         }
@@ -1856,44 +1759,6 @@ impl BipartiteSubspaceSv {
                 (1.0 - p1, p1)
             })
             .collect()
-    }
-
-    pub(super) fn sample_basis_states(&self, num_shots: usize, seed: u64) -> BasisSamples {
-        let mut samples = BasisSamples::new(num_shots, self.num_qubits);
-        if num_shots == 0 {
-            return samples;
-        }
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let mut draws: Vec<(f64, usize)> = (0..num_shots)
-            .map(|shot| (rng.random::<f64>(), shot))
-            .collect();
-        draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-
-        let total: f64 = self.state.iter().map(Complex64::norm_sqr).sum();
-        let inv_total = if total > 0.0 { 1.0 / total } else { 0.0 };
-
-        let mut acc = 0.0f64;
-        let mut cursor = 0usize;
-        for (flat, amp) in self.state.iter().enumerate() {
-            acc += amp.norm_sqr() * inv_total;
-            if cursor < draws.len() && draws[cursor].0 <= acc {
-                let basis = self.flat_index_to_basis(flat) as usize;
-                while cursor < draws.len() && draws[cursor].0 <= acc {
-                    samples.set_index(draws[cursor].1, basis);
-                    cursor += 1;
-                }
-                if cursor == draws.len() {
-                    break;
-                }
-            }
-        }
-        if cursor < draws.len() {
-            let last_basis = self.flat_index_to_basis(self.state.len() - 1) as usize;
-            for &(_, shot) in &draws[cursor..] {
-                samples.set_index(shot, last_basis);
-            }
-        }
-        samples
     }
 
     #[cfg(test)]

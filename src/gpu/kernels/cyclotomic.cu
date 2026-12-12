@@ -201,6 +201,34 @@ __device__ __forceinline__ bool cyc_is_diagonal(unsigned int kind) {
         || kind == CYC_OP_CZ || kind == CYC_OP_CPHASE;
 }
 
+__device__ __forceinline__ unsigned int cyc_insert_2bits(
+    unsigned int k,
+    unsigned int q0,
+    unsigned int q1
+) {
+    unsigned int lo = q0 < q1 ? q0 : q1;
+    unsigned int hi_b = q0 < q1 ? q1 : q0;
+    unsigned int m_lo = (1u << lo) - 1u;
+    unsigned int pair = ((k & ~m_lo) << 1) | (k & m_lo);
+    unsigned int m_hi = (1u << hi_b) - 1u;
+    return ((pair & ~m_hi) << 1) | (pair & m_hi);
+}
+
+__device__ __forceinline__ void cyc_apply_cx_or_swap(
+    unsigned int* smem,
+    unsigned int tid,
+    unsigned int q0,
+    unsigned int q1,
+    bool is_cx
+) {
+    unsigned int pair = cyc_insert_2bits(tid, q0, q1);
+    unsigned int i0 = pair | (1u << q0);
+    unsigned int i1 = is_cx ? (i0 | (1u << q1)) : (pair | (1u << q1));
+    unsigned int tmp = smem[i0];
+    smem[i0] = smem[i1];
+    smem[i1] = tmp;
+}
+
 extern "C" __global__ void cyclotomic_set_basis_state(
     unsigned int* state,
     unsigned long long basis_idx,
@@ -263,33 +291,9 @@ extern "C" __global__ void cyclotomic_apply_tile_10q(
                 need_sync = false;
             }
             if (op.kind == CYC_OP_CX) {
-                unsigned int c = op.q0;
-                unsigned int t = op.q1;
-                unsigned int lo = c < t ? c : t;
-                unsigned int hi_b = c < t ? t : c;
-                unsigned int m_lo = (1u << lo) - 1u;
-                unsigned int pair = ((tid & ~m_lo) << 1) | (tid & m_lo);
-                unsigned int m_hi = (1u << hi_b) - 1u;
-                pair = ((pair & ~m_hi) << 1) | (pair & m_hi);
-                unsigned int i0 = pair | (1u << c);
-                unsigned int i1 = i0 | (1u << t);
-                unsigned int tmp = smem[i0];
-                smem[i0] = smem[i1];
-                smem[i1] = tmp;
+                cyc_apply_cx_or_swap(smem, tid, op.q0, op.q1, true);
             } else if (op.kind == CYC_OP_SWAP) {
-                unsigned int q0 = op.q0;
-                unsigned int q1 = op.q1;
-                unsigned int lo = q0 < q1 ? q0 : q1;
-                unsigned int hi_b = q0 < q1 ? q1 : q0;
-                unsigned int m_lo = (1u << lo) - 1u;
-                unsigned int pair = ((tid & ~m_lo) << 1) | (tid & m_lo);
-                unsigned int m_hi = (1u << hi_b) - 1u;
-                pair = ((pair & ~m_hi) << 1) | (pair & m_hi);
-                unsigned int i0 = pair | (1u << q0);
-                unsigned int i1 = pair | (1u << q1);
-                unsigned int tmp = smem[i0];
-                smem[i0] = smem[i1];
-                smem[i1] = tmp;
+                cyc_apply_cx_or_swap(smem, tid, op.q0, op.q1, false);
             } else {
                 unsigned int mask = (1u << op.q0) - 1u;
                 unsigned int bit = 1u << op.q0;
@@ -335,36 +339,12 @@ extern "C" __global__ void cyclotomic_apply_small(
         } else if (op.kind == CYC_OP_CX) {
             unsigned int n_pairs = len >> 2;
             if (tid < n_pairs) {
-                unsigned int c = op.q0;
-                unsigned int t = op.q1;
-                unsigned int lo = c < t ? c : t;
-                unsigned int hi_b = c < t ? t : c;
-                unsigned int m_lo = (1u << lo) - 1u;
-                unsigned int pair = ((tid & ~m_lo) << 1) | (tid & m_lo);
-                unsigned int m_hi = (1u << hi_b) - 1u;
-                pair = ((pair & ~m_hi) << 1) | (pair & m_hi);
-                unsigned int i0 = pair | (1u << c);
-                unsigned int i1 = i0 | (1u << t);
-                unsigned int tmp = smem[i0];
-                smem[i0] = smem[i1];
-                smem[i1] = tmp;
+                cyc_apply_cx_or_swap(smem, tid, op.q0, op.q1, true);
             }
         } else if (op.kind == CYC_OP_SWAP) {
             unsigned int n_pairs = len >> 2;
             if (tid < n_pairs) {
-                unsigned int q0 = op.q0;
-                unsigned int q1 = op.q1;
-                unsigned int lo = q0 < q1 ? q0 : q1;
-                unsigned int hi_b = q0 < q1 ? q1 : q0;
-                unsigned int m_lo = (1u << lo) - 1u;
-                unsigned int pair = ((tid & ~m_lo) << 1) | (tid & m_lo);
-                unsigned int m_hi = (1u << hi_b) - 1u;
-                pair = ((pair & ~m_hi) << 1) | (pair & m_hi);
-                unsigned int i0 = pair | (1u << q0);
-                unsigned int i1 = pair | (1u << q1);
-                unsigned int tmp = smem[i0];
-                smem[i0] = smem[i1];
-                smem[i1] = tmp;
+                cyc_apply_cx_or_swap(smem, tid, op.q0, op.q1, false);
             }
         } else {
             unsigned int n_pairs = len >> 1;

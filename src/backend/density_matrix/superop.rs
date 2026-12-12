@@ -293,11 +293,11 @@ impl DeferredSuperoperators {
         true
     }
 
-    /// Sweep every pending map into the buffer. When the buffer sits past the
-    /// last level cache, pairs of pending single-qubit maps are folded via
-    /// Kronecker product into one 16x16 sweep to halve memory traffic.
+    /// Sweep every pending map into the buffer. On CPU buffers past the last
+    /// level cache, pairs of pending single-qubit maps are folded via Kronecker
+    /// product into one 16x16 sweep to halve memory traffic.
     pub(crate) fn flush(&mut self, dm: &mut DensityMatrixBackend) {
-        if self.min_maps == MIN_FOLDED_MAPS_PAST_CACHE {
+        if self.min_maps == MIN_FOLDED_MAPS_PAST_CACHE && !dm.sv.is_gpu_resident() {
             let mut held: Option<(usize, [[Complex64; 4]; 4])> = None;
             for (qubit, pending) in self.pending.iter_mut().enumerate() {
                 if let Some(s) = pending.take() {

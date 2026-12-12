@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
@@ -23,7 +24,10 @@ use crate::codec;
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
 use crate::noise::PyNoiseModel;
-use crate::numpy_util::{bool_matrix, complex_array, complex_matrix, f64_array};
+use crate::numpy_util::{
+    bool_matrix, complex_array, complex_matrix, f64_array, f64_array_readonly, u64_array,
+    u64_matrix,
+};
 use crate::parameter::PyParameters;
 use crate::pickle::{Reduced, reduce};
 
@@ -175,7 +179,11 @@ impl PySimulation {
     fn run(&self, py: Python<'_>) -> PyPrismResult<PyRunOutcome> {
         let owned_noise = self.owned_noise(py);
         let outcome: RunOutcome = py.detach(|| self.core(owned_noise.as_ref()).run())?;
-        Ok(PyRunOutcome::from_outcome_with_limits(outcome, self.limits))
+        Ok(PyRunOutcome::from_outcome_with_limits(
+            py,
+            outcome,
+            self.limits,
+        ))
     }
 
     /// Sample `num_shots` measurement records.
@@ -843,7 +851,7 @@ pub fn run_batch(
     let outcomes = py.detach(|| prism_q::sim::run_batch(&owned, kind, seed))?;
     Ok(outcomes
         .into_iter()
-        .map(PyRunOutcome::from_outcome)
+        .map(|o| PyRunOutcome::from_outcome(py, o))
         .collect())
 }
 
@@ -852,8 +860,26 @@ pub fn run_batch(
 #[pyo3(signature = (source, seed = DEFAULT_SEED))]
 pub fn run_qasm(py: Python<'_>, source: &str, seed: u64) -> PyPrismResult<PyRunOutcome> {
     let outcome = py.detach(|| prism_q::run_qasm(source, seed))?;
-    Ok(PyRunOutcome::from_outcome(outcome))
+    Ok(PyRunOutcome::from_outcome(py, outcome))
 }
+
+/// Lookup table expanding one little-endian byte to eight ASCII `'0'`/`'1'` bytes,
+/// bit 0 at index 0.
+const BYTE_ASCII: [[u8; 8]; 256] = {
+    let mut table = [[b'0'; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            if (byte >> bit) & 1 != 0 {
+                table[byte][bit] = b'1';
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
 
 pub(crate) fn counts_to_dict<'py>(
     py: Python<'py>,
@@ -862,15 +888,40 @@ pub(crate) fn counts_to_dict<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     let mut chars = vec![b'0'; num_bits];
-    for (key, count) in counts {
+    let small: [Bound<'py, PyAny>; 17] = std::array::from_fn(|v| {
+        (v as u64)
+            .into_pyobject(py)
+            .expect("small u64 converts to PyInt")
+            .into_any()
+    });
+    for (key, &count) in counts {
+        let mut written = 0usize;
         for (index, word_chars) in chars.chunks_mut(64).enumerate() {
             let word = key.get(index).copied().unwrap_or(0);
-            for (bit, slot) in word_chars.iter_mut().enumerate() {
-                *slot = b'0' + ((word >> bit) & 1) as u8;
+            let bytes = word.to_le_bytes();
+            let full_bytes = word_chars.len() / 8;
+            for b in 0..full_bytes {
+                word_chars[b * 8..(b + 1) * 8].copy_from_slice(&BYTE_ASCII[bytes[b] as usize]);
             }
+            let rem_start = full_bytes * 8;
+            if rem_start < word_chars.len() {
+                let tail = &BYTE_ASCII[bytes[full_bytes] as usize];
+                let rem = word_chars.len() - rem_start;
+                word_chars[rem_start..].copy_from_slice(&tail[..rem]);
+            }
+            written += word_chars.len();
         }
-        let text = std::str::from_utf8(&chars).expect("bitstring keys are ASCII");
-        dict.set_item(PyString::new(py, text), count)?;
+        debug_assert_eq!(written, num_bits);
+        // SAFETY: every byte in `chars` comes from `BYTE_ASCII` (only `b'0'` and `b'1'`),
+        // which is valid ASCII and therefore valid UTF-8. Skipping the UTF-8 scan avoids
+        // scanning `distinct * num_bits` bytes on wide stabilizer histograms.
+        let text = unsafe { std::str::from_utf8_unchecked(&chars) };
+        let key_py = PyString::new(py, text);
+        if (count as usize) < small.len() {
+            dict.set_item(key_py, &small[count as usize])?;
+        } else {
+            dict.set_item(key_py, count)?;
+        }
     }
     Ok(dict)
 }
@@ -1494,6 +1545,17 @@ impl PyObservableExpectation {
 
 type FactoredBlockPy<'py> = (Vec<usize>, Bound<'py, PyArray1<f64>>);
 
+enum StoredProbabilities {
+    Dense {
+        array: Py<PyArray1<f64>>,
+        len: usize,
+    },
+    Other {
+        raw: Probabilities,
+        cached: OnceLock<Py<PyArray1<f64>>>,
+    },
+}
+
 /// Result of a single run: classical bits and the probability distribution.
 ///
 /// The distribution is held in whatever form the run produced it and is only
@@ -1502,21 +1564,37 @@ type FactoredBlockPy<'py> = (Vec<usize>, Bound<'py, PyArray1<f64>>);
 #[pyclass(name = "RunOutcome", module = "prism_q")]
 pub struct PyRunOutcome {
     classical_bits: Vec<bool>,
-    probabilities: Option<Probabilities>,
+    probabilities: Option<StoredProbabilities>,
     metadata: PyRunMetadata,
     saves: Vec<SaveRecord>,
     limits: Option<Limits>,
 }
 
 impl PyRunOutcome {
-    pub(crate) fn from_outcome(outcome: RunOutcome) -> Self {
-        Self::from_outcome_with_limits(outcome, None)
+    pub(crate) fn from_outcome(py: Python<'_>, outcome: RunOutcome) -> Self {
+        Self::from_outcome_with_limits(py, outcome, None)
     }
 
-    pub(crate) fn from_outcome_with_limits(outcome: RunOutcome, limits: Option<Limits>) -> Self {
+    pub(crate) fn from_outcome_with_limits(
+        py: Python<'_>,
+        outcome: RunOutcome,
+        limits: Option<Limits>,
+    ) -> Self {
+        let probabilities = match outcome.probabilities {
+            None => None,
+            Some(Probabilities::Dense(values)) => {
+                let len = values.len();
+                let array = f64_array_readonly(py, values).unbind();
+                Some(StoredProbabilities::Dense { array, len })
+            }
+            Some(raw) => Some(StoredProbabilities::Other {
+                raw,
+                cached: OnceLock::new(),
+            }),
+        };
         Self {
             classical_bits: outcome.classical_bits,
-            probabilities: outcome.probabilities,
+            probabilities,
             metadata: PyRunMetadata::new(outcome.metadata),
             saves: outcome.saves,
             limits,
@@ -1606,24 +1684,35 @@ impl PyRunOutcome {
         &self,
         py: Python<'py>,
     ) -> PyPrismResult<Option<Bound<'py, PyArray1<f64>>>> {
-        let Some(p) = self.probabilities.as_ref() else {
+        let Some(stored) = self.probabilities.as_ref() else {
             return Ok(None);
         };
-        if let Probabilities::Factored { total_qubits, .. } = p {
-            check_factored_probabilities_allowed(*total_qubits, self.limits)?;
-            let n = 1usize << *total_qubits;
-            let mut probe = Vec::<f64>::new();
-            probe
-                .try_reserve_exact(n)
-                .map_err(|_| prism_q::PrismError::BackendUnsupported {
-                    backend: "factored".to_string(),
-                    operation: format!(
-                        "probabilities for {total_qubits} qubits (failed to reserve {n} floats)"
-                    ),
-                })?;
-            drop(probe);
+        match stored {
+            StoredProbabilities::Dense { array, .. } => Ok(Some(array.bind(py).clone())),
+            StoredProbabilities::Other { raw, cached } => {
+                if let Some(array) = cached.get() {
+                    return Ok(Some(array.bind(py).clone()));
+                }
+                if let Probabilities::Factored { total_qubits, .. } = raw {
+                    check_factored_probabilities_allowed(*total_qubits, self.limits)?;
+                    let n = 1usize << *total_qubits;
+                    let mut probe = Vec::<f64>::new();
+                    probe
+                        .try_reserve_exact(n)
+                        .map_err(|_| prism_q::PrismError::BackendUnsupported {
+                            backend: "factored".to_string(),
+                            operation: format!(
+                                "probabilities for {total_qubits} qubits (failed to reserve {n} floats)"
+                            ),
+                        })?;
+                    drop(probe);
+                }
+                let dense = py.detach(|| raw.to_vec());
+                let arr = f64_array_readonly(py, dense);
+                let _ = cached.set(arr.clone().unbind());
+                Ok(Some(arr))
+            }
         }
-        Ok(Some(f64_array(py, py.detach(|| p.to_vec()))))
     }
 
     /// Per-block distributions of a factored result, or `None` when the run
@@ -1634,7 +1723,11 @@ impl PyRunOutcome {
     /// least significant bit. The joint probability of a basis state is the
     /// product of one entry per block, which is what `probabilities` computes.
     fn probabilities_factored<'py>(&self, py: Python<'py>) -> Option<Vec<FactoredBlockPy<'py>>> {
-        let Some(Probabilities::Factored { blocks, .. }) = &self.probabilities else {
+        let Some(StoredProbabilities::Other {
+            raw: Probabilities::Factored { blocks, .. },
+            ..
+        }) = &self.probabilities
+        else {
             return None;
         };
         Some(
@@ -1655,11 +1748,14 @@ impl PyRunOutcome {
     #[getter]
     fn num_basis_states(&self) -> Option<usize> {
         match self.probabilities.as_ref()? {
-            Probabilities::Dense(v) => Some(v.len()),
-            Probabilities::Factored { total_qubits, .. } => u32::try_from(*total_qubits)
-                .ok()
-                .and_then(|bits| 1usize.checked_shl(bits)),
-            other => Some(other.len()),
+            StoredProbabilities::Dense { len, .. } => Some(*len),
+            StoredProbabilities::Other { raw, .. } => match raw {
+                Probabilities::Dense(v) => Some(v.len()),
+                Probabilities::Factored { total_qubits, .. } => u32::try_from(*total_qubits)
+                    .ok()
+                    .and_then(|bits| 1usize.checked_shl(bits)),
+                other => Some(other.len()),
+            },
         }
     }
 
@@ -1671,8 +1767,11 @@ impl PyRunOutcome {
     fn __repr__(&self) -> String {
         let form = match &self.probabilities {
             None => "none",
-            Some(Probabilities::Dense(_)) => "dense",
-            Some(Probabilities::Factored { .. }) => "factored",
+            Some(StoredProbabilities::Dense { .. }) => "dense",
+            Some(StoredProbabilities::Other {
+                raw: Probabilities::Factored { .. },
+                ..
+            }) => "factored",
             Some(_) => "other",
         };
         format!(
@@ -1724,7 +1823,8 @@ impl PyShotsResult {
     /// bit `i`. Bit 0 is leftmost: a shot with only `c[0]` set reads `"10..."`, not
     /// `"...01"`.
     fn counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        counts_to_dict(py, &self.inner.counts(), self.inner.num_classical_bits())
+        let counts = py.detach(|| self.inner.counts());
+        counts_to_dict(py, &counts, self.inner.num_classical_bits())
     }
 
     #[getter]
@@ -1753,6 +1853,8 @@ impl PyShotsResult {
         )
     }
 }
+
+type PackedCountsPy<'py> = (Bound<'py, PyArray2<u64>>, Bound<'py, PyArray1<u64>>);
 
 /// Frequency histogram from `sample_counts`.
 #[pyclass(name = "CountsResult", module = "prism_q")]
@@ -1784,6 +1886,31 @@ impl PyCountsResult {
     /// `"...01"`.
     fn counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         counts_to_dict(py, &self.counts, self.num_classical_bits)
+    }
+
+    /// Packed histogram as `(keys, counts)` without string formatting.
+    ///
+    /// `keys` is a `(distinct, num_words)` `uint64` array where bit `i` of row
+    /// `r` is classical bit `i` (`word = i // 64`, `bit = i % 64`), and `counts`
+    /// is a `(distinct,)` `uint64` array of frequencies in matching row order.
+    fn packed_counts<'py>(&self, py: Python<'py>) -> PyPrismResult<PackedCountsPy<'py>> {
+        let distinct = self.counts.len();
+        let words = self.num_classical_bits.div_ceil(64);
+        let (flat_keys, freq) = py.detach(|| {
+            let mut flat_keys = vec![0u64; distinct * words];
+            let mut freq = Vec::with_capacity(distinct);
+            for (row, (key, &count)) in self.counts.iter().enumerate() {
+                let dst = &mut flat_keys[row * words..(row + 1) * words];
+                let copy_len = key.len().min(words);
+                dst[..copy_len].copy_from_slice(&key[..copy_len]);
+                freq.push(count);
+            }
+            (flat_keys, freq)
+        });
+        Ok((
+            u64_matrix(py, distinct, words, flat_keys)?,
+            u64_array(py, freq),
+        ))
     }
 
     #[getter]

@@ -842,6 +842,9 @@ class CountsResult:
     @property
     def metadata(self) -> RunMetadata: ...
     def counts(self) -> dict[str, int]: ...
+    def packed_counts(
+        self,
+    ) -> tuple[npt.NDArray[np.uint64], npt.NDArray[np.uint64]]: ...
 
 @final
 class CompiledSampler:

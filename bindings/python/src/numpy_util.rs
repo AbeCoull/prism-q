@@ -12,6 +12,36 @@ pub fn f64_array(py: Python<'_>, values: Vec<f64>) -> Bound<'_, PyArray1<f64>> {
     values.into_pyarray(py)
 }
 
+/// Move a `Vec<f64>` into a read-only 1-D `float64` NumPy array without copying.
+pub fn f64_array_readonly(py: Python<'_>, values: Vec<f64>) -> Bound<'_, PyArray1<f64>> {
+    let arr = values.into_pyarray(py);
+    let _ = arr
+        .as_any()
+        .getattr("flags")
+        .and_then(|f| f.setattr("writeable", false));
+    arr
+}
+
+/// Move a `Vec<u64>` into a 1-D `uint64` NumPy array.
+pub fn u64_array(py: Python<'_>, values: Vec<u64>) -> Bound<'_, PyArray1<u64>> {
+    values.into_pyarray(py)
+}
+
+/// Build a row-major `(rows, cols)` `uint64` NumPy matrix from a flat buffer.
+pub fn u64_matrix(
+    py: Python<'_>,
+    rows: usize,
+    cols: usize,
+    flat: Vec<u64>,
+) -> PyPrismResult<Bound<'_, PyArray2<u64>>> {
+    let array = Array2::from_shape_vec((rows, cols), flat).map_err(|e| {
+        invalid(format!(
+            "failed to shape ({rows}, {cols}) uint64 matrix: {e}"
+        ))
+    })?;
+    Ok(array.into_pyarray(py))
+}
+
 /// Move a `Vec<Complex64>` into a 1-D `complex128` NumPy array.
 pub fn complex_array(py: Python<'_>, values: Vec<Complex64>) -> Bound<'_, PyArray1<Complex64>> {
     values.into_pyarray(py)

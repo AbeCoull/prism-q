@@ -60,6 +60,12 @@ def _matrix(name: str, angle: float | None) -> np.ndarray:
         u = np.diag([1.0, 1.0, 1.0, np.exp(1j * angle)]).astype(np.complex128)
     elif name == "rzz":
         u = np.diag(np.exp(0.5j * angle * np.array([-1, 1, 1, -1]))).astype(np.complex128)
+    elif name == "rxx":
+        c, s = math.cos(angle / 2), -1j * math.sin(angle / 2)
+        u = np.array([[c, 0, 0, s], [0, c, s, 0], [0, s, c, 0], [s, 0, 0, c]], dtype=np.complex128)
+    elif name == "ryy":
+        c, s = math.cos(angle / 2), 1j * math.sin(angle / 2)
+        u = np.array([[c, 0, 0, s], [0, c, -s, 0], [0, -s, c, 0], [s, 0, 0, c]], dtype=np.complex128)
     else:
         raise ValueError(f"no matrix for {name}")
     return u.reshape(2, 2, 2, 2)

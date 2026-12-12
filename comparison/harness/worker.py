@@ -46,7 +46,7 @@ SIM_SEED = 42
 STATS_CHUNK_BYTES = 1 << 26
 SINGLE_FIXED = frozenset({"h", "x", "z", "s", "sdg", "t", "tdg"})
 TWO_FIXED = frozenset({"cx", "cz", "swap"})
-ROTATION_GATES = frozenset({"rx", "ry", "rz", "rzz"})
+ROTATION_GATES = frozenset({"rx", "ry", "rz", "rzz", "rxx", "ryy"})
 VALID_FLAGS = frozenset(
     {
         "--mode",
@@ -231,7 +231,7 @@ class Aer(_Adapter):
             getattr(qc, name)(angle, qubits[0])
         elif name in TWO_FIXED:
             getattr(qc, name)(qubits[0], qubits[1])
-        elif name in ("cp", "rzz"):
+        elif name in ("cp", "rzz", "rxx", "ryy"):
             getattr(qc, name)(angle, qubits[0], qubits[1])
         else:
             raise RuntimeError(f"Aer adapter carries no `{name}` gate")
@@ -408,6 +408,8 @@ class Qsim(_Adapter):
             "swap": lambda q, _: cirq.SWAP(q[0], q[1]),
             "cp": lambda q, a: cirq.CZPowGate(exponent=a / np.pi)(q[0], q[1]),
             "rzz": lambda q, a: cirq.ZZPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
+            "rxx": lambda q, a: cirq.XXPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
+            "ryy": lambda q, a: cirq.YYPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
         }
         ops = []
         measured: dict[int, int] = {}
@@ -757,6 +759,10 @@ class PrismQPy(_Adapter):
                     b.cphase(angle, qubits[0], qubits[1])
                 elif name == "rzz":
                     b.rzz(angle, qubits[0], qubits[1])
+                elif name == "rxx":
+                    b.rxx(angle, qubits[0], qubits[1])
+                elif name == "ryy":
+                    b.ryy(angle, qubits[0], qubits[1])
                 else:
                     raise RuntimeError(f"prismq-py adapter carries no `{name}` gate")
             elif kind == "measure":
@@ -955,6 +961,8 @@ class PennyLaneLightning(_Adapter):
             "ry": lambda q, v: qml.RY(v, wires=q[0]),
             "rz": lambda q, v: qml.RZ(v, wires=q[0]),
             "rzz": lambda q, v: qml.IsingZZ(v, wires=q),
+            "rxx": lambda q, v: qml.IsingXX(v, wires=q),
+            "ryy": lambda q, v: qml.IsingYY(v, wires=q),
             "h": lambda q, _: qml.Hadamard(wires=q[0]),
             "x": lambda q, _: qml.PauliX(wires=q[0]),
             "z": lambda q, _: qml.PauliZ(wires=q[0]),

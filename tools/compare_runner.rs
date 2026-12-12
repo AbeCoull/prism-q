@@ -220,6 +220,16 @@ fn parse_gate_list_and_noise(text: &str) -> (Circuit, Option<NoiseModel>) {
                 check_qubits(&[qubit], n, line);
                 circuit.add_reset(qubit);
             }
+            ["rxx", a, b, theta] => {
+                let (a, b) = (parse_index(a), parse_index(b));
+                check_qubits(&[a, b], n, line);
+                circuit.add_pauli_rotation(parse_angle(theta), &[PauliTerm::x(a), PauliTerm::x(b)]);
+            }
+            ["ryy", a, b, theta] => {
+                let (a, b) = (parse_index(a), parse_index(b));
+                check_qubits(&[a, b], n, line);
+                circuit.add_pauli_rotation(parse_angle(theta), &[PauliTerm::y(a), PauliTerm::y(b)]);
+            }
             ["if", bit, value, rest @ ..] => {
                 let Some((gate, targets)) = parse_gate(rest) else {
                     fail(3, format!("unsupported conditional `{line}`"));
@@ -310,6 +320,10 @@ fn parse_backend(name: &str) -> BackendKind {
             "stabilizer-rank" => BackendKind::StabilizerRank,
             #[cfg(feature = "gpu")]
             "gpu" => BackendKind::StatevectorGpu {
+                context: gpu_context(),
+            },
+            #[cfg(feature = "gpu")]
+            "auto-gpu" => BackendKind::AutoGpu {
                 context: gpu_context(),
             },
             #[cfg(feature = "gpu")]

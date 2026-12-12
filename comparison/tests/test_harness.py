@@ -718,7 +718,7 @@ class ProfileCellTests(unittest.TestCase):
 
     def test_tn_rows_stay_inside_the_cone_reference(self) -> None:
         tn = self._group("tn")
-        self.assertEqual([c.workload.num_qubits for c in tn], [32, 64, 128, 256])
+        self.assertEqual([c.workload.num_qubits for c in tn], [32, 64, 128, 256, 64, 36])
         for cell in tn:
             self.assertEqual(cell.workload.mode, "expval")
             self.assertIn("quimb-tn", cell.simulators)
@@ -2211,9 +2211,9 @@ class Phase3VariationalCliffordTSparseTests(unittest.TestCase):
         ):
             res = matrix.smoke_check(profiles.Profile("t", "", [cell]), quiet=True)
         self.assertTrue(all(v["ok"] for v in res.values()), res)
-        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:16"]["checks"]), 16)
+        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:16"]["checks"]), len(runners.UNITARY) + 1)
         self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:2"]["checks"]), 0)
-        self.assertEqual(gate_calls.count("aer-mps:16"), 17)
+        self.assertEqual(gate_calls.count("aer-mps:16"), len(runners.UNITARY) + 2)
         self.assertEqual(gate_calls.count("aer-mps:2"), 1)
 
 

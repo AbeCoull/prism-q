@@ -128,6 +128,10 @@ def _wide_cells(threads: int) -> list[Cell]:
     """Tensor network expectation values, deep MPS, the wide bond-cap sweep and high-shot stabilizer rows."""
     t = [threads]
     cells = [Cell("tn", w.expval(n, 8, 4), list(TN_PEERS), t) for n in (32, 64, 128, 256)]
+    cells += [
+        Cell("tn", w.tfim_plus(64, 4, "expval", observables=4), list(TN_PEERS), t),
+        Cell("tn", w.grid2d(6, 6, depth=4, observables=4), list(TN_PEERS), t),
+    ]
     for depth in (12, 16):
         for n in (50, 100, 200, 500, 1000):
             heavy = depth == 16 and n >= 500
@@ -267,6 +271,16 @@ def _zoo_cells(
         )
     w_sizes = (50,) if smoke_mode else (50, 100, 200)
     cells += _cells("zoo", [w.wstate(n, shots) for n in w_sizes], MPS_AUTO, t, timeout_s=300.0)
+    if smoke_mode:
+        cells += _cells("zoo", [w.qaoa_complete(12), w.xy_qaoa(10)], ["prismq", "aer-statevector", "qsim"], t)
+    else:
+        cells += _cells(
+            "zoo",
+            [w.qaoa_complete(20), w.xy_qaoa(16), w.xy_qaoa(20)],
+            ["prismq", "aer-statevector", "qsim"],
+            t,
+        )
+        cells.append(Cell("zoo", w.qaoa_complete(40, mode="counts", shots=shots), MPS_AUTO, t, timeout_s=300.0))
     return cells
 
 
@@ -282,7 +296,10 @@ def _gpu_cells(runner: str, threads: int, sizes: tuple[int, ...], qv_sizes: tupl
             *(_zoo_dense(runner, f, n) for f in ("hea", "qaoa", "tfim")),
         )
     ] + [w.exported(runner, "qv", n) for n in qv_sizes]
-    return _cells("gpu", wls, GPU_PEERS, [threads])
+    real_wls = [w.real_hea(n) for n in sizes]
+    return _cells("gpu", wls, GPU_PEERS, [threads]) + _cells(
+        "gpu", real_wls, ["prismq:auto-gpu", *GPU_PEERS], [threads]
+    )
 
 
 def _midcircuit_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
@@ -407,13 +424,21 @@ def _noisy_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
 def _grad_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
     """Exact adjoint gradients of parameterized HEA against PennyLane Lightning."""
     t = [threads]
+    real_grad_peers = ["prismq:auto-gpu", *GRAD_PEERS]
     if smoke_mode:
-        return _cells("grad", [w.var_hea(8, 2, h, mode="grad") for h in ("tfim", "heisenberg")], GRAD_PEERS, t)
+        return _cells("grad", [w.var_hea(8, 2, h, mode="grad") for h in ("tfim", "heisenberg")], GRAD_PEERS, t) + [
+            Cell("grad", w.real_hea(8, 2, mode="grad", hamiltonian="tfim"), real_grad_peers, t)
+        ]
     small = [
         w.var_hea(n, layers, h, mode="grad") for h in ("tfim", "heisenberg") for n in (12, 16, 20) for layers in (2, 5)
     ]
     large = [w.var_hea(24, 2, h, mode="grad") for h in ("tfim", "heisenberg")]
-    return _cells("grad", small, GRAD_PEERS, t) + _cells("grad", large, GRAD_PEERS, t, timeout_s=900.0)
+    real_grad = [w.real_hea(n, 2, mode="grad", hamiltonian="tfim") for n in (20, 22)]
+    return (
+        _cells("grad", small, GRAD_PEERS, t)
+        + _cells("grad", large, GRAD_PEERS, t, timeout_s=900.0)
+        + _cells("grad", real_grad, real_grad_peers, t)
+    )
 
 
 def _sweep_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
@@ -574,6 +599,8 @@ def smoke(runner: str, threads: int) -> Profile:
             sim_threads=_with_one_thread(threads),
         ),
         Cell("tn", w.tfim(32, 4, "expval", observables=4), TN_PEERS, t),
+        Cell("tn", w.tfim_plus(16, 4, "expval", observables=4), TN_PEERS, t),
+        Cell("tn", w.grid2d(4, 4, depth=4, observables=4), TN_PEERS, t),
     ]
     for builder in _FEATURE_BUILDERS:
         cells += builder(threads, smoke_mode=True)

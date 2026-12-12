@@ -45,6 +45,7 @@ COLUMN = {
     "prismq:tensor-network": "PRISM-Q TN",
     "prismq:no-qft-block": "PRISM-Q, QFT recognition off",
     "prismq:gpu": "PRISM-Q GPU",
+    "prismq:auto-gpu": "PRISM-Q Auto GPU",
     "prismq:density-matrix": "PRISM-Q DM",
     "prismq:dm-gpu": "PRISM-Q DM GPU",
     "prismq:mwpm": "PRISM-Q MWPM",
@@ -240,7 +241,7 @@ SECTIONS: list[Section] = [
         "Tensor network expectation values",
         "Expectation values · {observables} · brickwork depth {depth}",
         "tn",
-        ("rcs", "tfim"),
+        ("rcs", "tfim", "tfim_plus", "grid2d"),
         ["prismq", "prismq:tensor-network", "prismq:mps-256", "quimb-tn", "aer-mps"],
         "quimb-tn",
         [
@@ -277,7 +278,7 @@ SECTIONS: list[Section] = [
         "Circuit zoo, statevector",
         "Statevector · full probability vector",
         "zoo",
-        ("hea", "qaoa", "tfim", "adder"),
+        ("hea", "qaoa", "qaoa_complete", "xy_qaoa", "tfim", "adder"),
         ["prismq", "aer-statevector", "quest", "spinoza", "qip", "qsim"],
         "aer-statevector",
         [
@@ -307,7 +308,7 @@ SECTIONS: list[Section] = [
         "Circuit zoo, W state",
         "Sampled · {shots}",
         "zoo",
-        ("wstate",),
+        ("wstate", "qaoa_complete"),
         ["prismq", "aer-mps", "aer-automatic"],
         "aer-mps",
         ["The W state holds n nonzero amplitudes and needs bond 2 across every cut."],
@@ -318,8 +319,8 @@ SECTIONS: list[Section] = [
         "GPU statevector, fp64",
         "Statevector · CUDA · fp64 · probability vector on host",
         "gpu",
-        ("rcs", "qft", "qv", "hea", "qaoa", "tfim"),
-        ["prismq:gpu", "quest-gpu", "prismq:statevector"],
+        ("rcs", "qft", "qv", "hea", "real_hea", "qaoa", "tfim"),
+        ["prismq:gpu", "prismq:auto-gpu", "quest-gpu", "prismq:statevector"],
         "quest-gpu",
         [
             "Every GPU simulator runs fp64 on CUDA device 0 and copies the full 2^n probability vector back "
@@ -451,8 +452,8 @@ SECTIONS: list[Section] = [
         "Adjoint gradients",
         "Variational HEA · exact energy and adjoint gradient · TFIM and Heisenberg",
         "grad",
-        ("var_hea",),
-        ["prismq", "prismq-py", "pennylane-lightning"],
+        ("var_hea", "real_hea"),
+        ["prismq", "prismq:auto-gpu", "prismq-py", "pennylane-lightning"],
         "prismq-py",
         [
             "Computes Hamiltonian expectation and all 2*n*L rotation derivatives in fp64 by reverse-mode adjoint.",
@@ -467,7 +468,7 @@ SECTIONS: list[Section] = [
         "Variational parameter sweeps",
         "Variational HEA · 20 parameter bindings · reusable fusion plan",
         "sweep",
-        ("var_hea",),
+        ("var_hea", "real_hea"),
         ["prismq", "prismq-py", "pennylane-lightning", "aer-statevector"],
         "aer-statevector",
         [

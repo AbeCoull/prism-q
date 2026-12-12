@@ -261,7 +261,7 @@ def _run_pure(n: int, instructions: list[tuple]) -> np.ndarray:
 
 _SELF_INVERSE = frozenset({"h", "x", "y", "z", "cx", "cz", "swap"})
 _PAIR_INVERSE = {"s": "sdg", "sdg": "s", "t": "tdg", "tdg": "t"}
-_ROT_GATES = frozenset({"rx", "ry", "rz", "rzz"})
+_ROT_GATES = frozenset({"rx", "ry", "rz", "rzz", "rxx", "ryy"})
 
 
 def _rotation_indices(instructions: list[tuple]) -> list[int]:

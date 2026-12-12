@@ -62,7 +62,7 @@ RUNNER_GPU = os.environ.get(
 )
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
 
-UNITARY = {"h", "x", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz"}
+UNITARY = {"h", "x", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz", "rxx", "ryy"}
 CLIFFORD = {"h", "x", "z", "s", "sdg", "cx", "cz", "swap", "measure", "reset", "if"}
 CLIFFORD_T = CLIFFORD | {"t", "tdg"}
 LEGACY_GATES = {"h", "cx", "swap", "rx", "ry", "rz", "cp", "rzz"}
@@ -309,6 +309,7 @@ PRISMQ_BACKENDS = {
     "tensor-network": ("tensor network", False),
     "stabilizer-rank": ("stabilizer rank", False),
     "gpu": ("dense statevector on a CUDA device", False),
+    "auto-gpu": ("auto dispatch with CUDA device", False),
     "dm-gpu": ("exact density matrix on a CUDA device", False),
     "mwpm": ("minimum-weight perfect matching decoder", False),
     "uf": ("union-find decoder", False),
@@ -366,7 +367,7 @@ def resolve(name: str) -> Simulator:
             backend=backend,
             env=env,
             density_matrix=backend in ("density-matrix", "dm-gpu"),
-            gpu=backend in ("gpu", "dm-gpu"),
+            gpu=backend in ("gpu", "dm-gpu", "auto-gpu"),
         )
     if base in ("aer-mps", "quimb-mps"):
         return replace(

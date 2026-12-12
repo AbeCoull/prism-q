@@ -1140,7 +1140,7 @@ def gate_smoke_text(gate: str | None) -> str:
         lines.append(f"{gate} {a} 1.1")
     elif gate in ("cx", "cz", "swap"):
         lines.append(f"{gate} {a} {b}")
-    elif gate in ("cp", "rzz"):
+    elif gate in ("cp", "rzz", "rxx", "ryy"):
         lines.append(f"{gate} {a} {b} 0.9")
     lines += [f"ry {q} {0.7 + 0.11 * q!r}" for q in range(n)]
     return "\n".join(lines) + "\n"

@@ -504,7 +504,7 @@ impl PreparedCircuit {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         if self.noise.is_some()
             || self.template.save_count() != 0
-            || !(self.kind.is_auto() || matches!(self.kind, BackendKind::Statevector))
+            || !(matches!(self.kind, BackendKind::Auto | BackendKind::Statevector))
         {
             self.bind(values)?;
             return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())

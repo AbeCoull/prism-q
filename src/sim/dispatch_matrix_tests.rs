@@ -423,11 +423,11 @@ fn rcs_fixture_observables(n: usize) -> Vec<Vec<crate::PauliTerm>> {
     singles.into_iter().chain(pairs).collect()
 }
 
-// Above the cap, eight local observables on an rcs brickwork contract faster
-// than the MPS run from 128 qubits at four or eight layers. Four layers pass on
-// the block count, 24 per observable from 97 qubits; eight layers at 64 qubits
-// have cones too wide for the block count, as does a two-layer ladder at 256
-// qubits. su4_brick_d4/64 under eight two-local terms sits under both floors.
+// Above the cap, eight local observables on a four-layer rcs brickwork contract
+// faster than the MPS run from 128 qubits (on the block count, 24 per observable
+// from 97 qubits), while an eight-layer brickwork or four-step Trotterized Ising
+// chain enters on the MPS cost floor from 32 qubits. A two-layer ladder at 256
+// qubits still declines because its cones span the chain.
 #[test]
 fn above_cap_tensor_route_takes_rcs_brickworks_from_128_qubits() {
     let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
@@ -445,7 +445,7 @@ fn above_cap_tensor_route_takes_rcs_brickworks_from_128_qubits() {
         );
         assert_eq!(
             takes_tensor(&rcs_brickwork(n, 8), &observables),
-            n >= 128,
+            n >= 32,
             "rcs d8 n{n}"
         );
     }
@@ -472,7 +472,7 @@ fn above_cap_tensor_route_takes_rcs_brickworks_from_128_qubits() {
             vec![crate::PauliTerm::z(a), crate::PauliTerm::z((a + 22) % 64)]
         })
         .collect();
-    assert!(!takes_tensor(&su4_brickwork(64, 4), &two_local));
+    assert!(takes_tensor(&su4_brickwork(64, 4), &two_local));
 }
 
 #[test]
@@ -555,7 +555,7 @@ fn sparse_support_cap_scales_for_high_mps_cost_and_holds_low_cost_at_mps() {
 }
 
 #[test]
-fn small_angle_rzz_trotter_keeps_mps_while_rcs_takes_tensor() {
+fn small_angle_rzz_trotter_and_rcs_take_tensor_network() {
     let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
     let angle = 0.2;
     let mut tfim = Circuit::new(128, 0);
@@ -571,8 +571,8 @@ fn small_angle_rzz_trotter_keeps_mps_while_rcs_takes_tensor() {
     }
     let observables = rcs_fixture_observables(128);
     assert!(
-        crate::sim::route::decide_tensor_over_mps(&tfim, &observables, &limits).is_none(),
-        "small angle Trotter TFIM stays on MPS"
+        crate::sim::route::decide_tensor_over_mps(&tfim, &observables, &limits).is_some(),
+        "4-step Trotter TFIM routes to tensor network over MPS"
     );
     assert!(
         crate::sim::route::decide_tensor_over_mps(&rcs_brickwork(128, 4), &observables, &limits)

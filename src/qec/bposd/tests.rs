@@ -477,7 +477,7 @@ fn min_sum_degree_one_detector_stays_finite_across_all_kernels() {
 
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
-        let mut simd = BpOsdSimdScratch::new(&large);
+        let mut simd = scratch::BpOsdSimdScratch::new(&large);
         simd.syndrome_mask.fill(0);
         for shot in 0..num_shots {
             let bit = 1u8 << shot;

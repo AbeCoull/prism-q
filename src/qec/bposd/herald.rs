@@ -7,9 +7,11 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+#[cfg(feature = "parallel")]
+use super::scratch::BpOsdSimdScratch;
 use super::{
-    BpMethod, BpOsdDecoder, BpOsdOptions, BpOsdScratch, BpOsdSimdScratch, MAX_EXHAUSTIVE_ORDER,
-    OsdMethod, Unexplained,
+    BpMethod, BpOsdDecoder, BpOsdOptions, BpOsdScratch, MAX_EXHAUSTIVE_ORDER, OsdMethod,
+    Unexplained,
 };
 use crate::error::{PrismError, Result};
 use crate::qec::decoder::{

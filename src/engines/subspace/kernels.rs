@@ -693,7 +693,7 @@ pub(super) fn apply_pairs_strided(
         return;
     }
     #[cfg(not(feature = "parallel"))]
-    let _ = par;
+    let _ = (outer, par);
     for blk in state.chunks_exact_mut(block) {
         apply_row_pairs_in_block_seq(blk, inner, pairs, u);
     }

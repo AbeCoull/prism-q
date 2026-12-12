@@ -6,10 +6,6 @@ use crate::error::Result;
 use crate::gpu::kernels::real_dense;
 use crate::gpu::{GpuBuffer, GpuContext};
 
-/// `pending_norm` threshold above which the deferred normalization factor is folded
-/// into device amplitudes so repeated measurement collapses do not underflow or overflow.
-const MAX_PENDING_NORM: f64 = 1e32;
-
 /// Device real statevector of `2^num_qubits` `f64` amplitudes.
 #[derive(Debug)]
 pub(crate) struct GpuRealState {
@@ -150,15 +146,14 @@ impl GpuRealState {
     }
 
     /// Fold `pending_norm` into device amplitudes when repeated collapses push it above
-    /// `MAX_PENDING_NORM`.
+    /// [`crate::gpu::MAX_PENDING_NORM`].
     pub(crate) fn fold_pending_norm_if_large(&mut self) -> Result<()> {
-        if self.pending_norm > MAX_PENDING_NORM {
-            let scale = self.pending_norm;
-            let ctx = self.context.clone();
-            real_dense::launch_scale_state(&ctx, self, scale)?;
-            self.pending_norm = 1.0;
-        }
-        Ok(())
+        let ctx = self.context.clone();
+        real_dense::fold_pending_norm_if_large_common(
+            &ctx,
+            &mut self.buffer,
+            &mut self.pending_norm,
+        )
     }
 
     /// Download all `2^n` real amplitudes with `pending_norm` applied.

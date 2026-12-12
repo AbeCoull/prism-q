@@ -3,23 +3,20 @@
 use cudarc::driver::PushKernelArg;
 use num_complex::Complex64;
 
-use crate::error::{PrismError, Result};
+use crate::error::Result;
 use crate::gpu::{GpuContext, GpuState};
 
+use super::super::common::{
+    build_unitary_meta, launch_2q_common, launch_set_initial_state_common, validate_mcu_qubits,
+};
 use super::super::{
     check_pair, check_qubit, grid_for, launch_counted, linear_cfg, stage_complex, stream_and_fn,
 };
-use super::{BLOCK_SIZE, FusedMatArg, UnitaryMetaArg, qubit_list};
+use super::{BLOCK_SIZE, FusedMatArg};
 
 /// Write amplitude 0 = 1; assumes the buffer is already zeroed.
 pub(crate) fn launch_set_initial_state(ctx: &GpuContext, state: &mut GpuState) -> Result<()> {
-    let (stream, func) = stream_and_fn(ctx, "set_initial_state")?;
-    let cfg = linear_cfg(1, 1);
-    let mut builder = stream.launch_builder(&func);
-    let buffer = state.buffer_mut().raw_mut();
-    builder.arg(buffer);
-    // SAFETY: kernel signature is (double2*); single-thread write within allocated range.
-    unsafe { launch_counted(builder, cfg, "set_initial_state", ctx.device(), 0) }
+    launch_set_initial_state_common(ctx, state.buffer_mut().raw_mut(), "set_initial_state")
 }
 
 pub(crate) fn launch_apply_gate_1q(
@@ -91,36 +88,20 @@ pub(crate) fn launch_apply_diagonal_1q(
     unsafe { launch_counted(builder, cfg, "apply_diagonal_1q", ctx.device(), 1) }
 }
 
-fn launch_2q(
-    ctx: &GpuContext,
-    state: &mut GpuState,
-    kernel: &str,
-    q0: usize,
-    q1: usize,
-) -> Result<()> {
-    let n = state.num_qubits();
-    check_pair(n, q0, q1)?;
-    let pair_count: u64 = 1u64 << (n - 2);
-    let device = ctx.device();
-    let stream = device.stream()?;
-    let func = device.function(kernel)?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(pair_count, BLOCK_SIZE));
-    let q0_i = q0 as i32;
-    let q1_i = q1 as i32;
-    let mut builder = stream.launch_builder(&func);
-    let buffer = state.buffer_mut().raw_mut();
-    builder.arg(buffer).arg(&pair_count).arg(&q0_i).arg(&q1_i);
-    // SAFETY: signature matches kernel (state, pair_count, q0, q1); grid covers iter space.
-    unsafe { launch_counted(builder, cfg, kernel, device, 1) }
-}
-
 pub(crate) fn launch_apply_cx(
     ctx: &GpuContext,
     state: &mut GpuState,
     control: usize,
     target: usize,
 ) -> Result<()> {
-    launch_2q(ctx, state, "apply_cx", control, target)
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "apply_cx",
+        control,
+        target,
+    )
 }
 
 pub(crate) fn launch_apply_cz(
@@ -129,7 +110,14 @@ pub(crate) fn launch_apply_cz(
     q0: usize,
     q1: usize,
 ) -> Result<()> {
-    launch_2q(ctx, state, "apply_cz", q0, q1)
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "apply_cz",
+        q0,
+        q1,
+    )
 }
 
 pub(crate) fn launch_apply_swap(
@@ -138,7 +126,14 @@ pub(crate) fn launch_apply_swap(
     q0: usize,
     q1: usize,
 ) -> Result<()> {
-    launch_2q(ctx, state, "apply_swap", q0, q1)
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "apply_swap",
+        q0,
+        q1,
+    )
 }
 
 /// `same` multiplies amplitudes whose two target bits agree, `diff` those
@@ -263,22 +258,6 @@ pub(crate) fn launch_apply_cu_phase(
     unsafe { launch_counted(builder, cfg, "apply_cu_phase", ctx.device(), 1) }
 }
 
-fn validate_mcu_qubits(n: usize, controls: &[usize], target: usize) -> Result<Vec<u32>> {
-    for &c in controls {
-        check_qubit(n, c)?;
-        if c == target {
-            return Err(PrismError::InvalidParameter {
-                message: "control qubit equals target".to_string(),
-            });
-        }
-    }
-    check_qubit(n, target)?;
-    let mut sorted: Vec<u32> = controls.iter().map(|&q| q as u32).collect();
-    sorted.push(target as u32);
-    sorted.sort_unstable();
-    Ok(sorted)
-}
-
 /// The sorted control-plus-target qubit list rides in parameter space for index
 /// expansion.
 pub(crate) fn launch_apply_mcu(
@@ -289,18 +268,11 @@ pub(crate) fn launch_apply_mcu(
     matrix: [[Complex64; 2]; 2],
 ) -> Result<()> {
     let n = state.num_qubits();
-    let sorted = validate_mcu_qubits(n, controls, target)?;
-    let num_sorted = sorted.len() as i32;
-    let iter_count: u64 = 1u64 << (n - sorted.len());
-    let mut ctrl_mask: u64 = 0;
-    for &c in controls {
-        ctrl_mask |= 1u64 << c;
-    }
-    let tgt_mask: u64 = 1u64 << target;
+    let (sorted_arg, num_sorted, ctrl_mask, tgt_mask) = validate_mcu_qubits(n, controls, target)?;
+    let iter_count: u64 = 1u64 << (n - num_sorted as usize);
 
     let (stream, func) = stream_and_fn(ctx, "apply_mcu")?;
     let cfg = linear_cfg(BLOCK_SIZE, grid_for(iter_count, BLOCK_SIZE));
-    let sorted_arg = qubit_list(&sorted);
     let m00r = matrix[0][0].re;
     let m00i = matrix[0][0].im;
     let m01r = matrix[0][1].re;
@@ -339,17 +311,12 @@ pub(crate) fn launch_apply_mcu_phase(
     phase: Complex64,
 ) -> Result<()> {
     let n = state.num_qubits();
-    let sorted = validate_mcu_qubits(n, controls, target)?;
-    let num_sorted = sorted.len() as i32;
-    let iter_count: u64 = 1u64 << (n - sorted.len());
-    let mut all_mask: u64 = 1u64 << target;
-    for &c in controls {
-        all_mask |= 1u64 << c;
-    }
+    let (sorted_arg, num_sorted, ctrl_mask, tgt_mask) = validate_mcu_qubits(n, controls, target)?;
+    let all_mask: u64 = ctrl_mask | tgt_mask;
+    let iter_count: u64 = 1u64 << (n - num_sorted as usize);
 
     let (stream, func) = stream_and_fn(ctx, "apply_mcu_phase")?;
     let cfg = linear_cfg(BLOCK_SIZE, grid_for(iter_count, BLOCK_SIZE));
-    let sorted_arg = qubit_list(&sorted);
     let pr = phase.re;
     let pi = phase.im;
     let mut builder = stream.launch_builder(&func);
@@ -375,54 +342,9 @@ pub(crate) fn launch_apply_unitary_nq(
     targets: &[usize],
     matrix: &[Complex64],
 ) -> Result<()> {
-    let k = targets.len();
-    if k == 0 || k > 4 {
-        return Err(PrismError::BackendUnsupported {
-            backend: "gpu".to_string(),
-            operation: format!("dense {k}-qubit unitary outside the 1..=4 qubit kernel range"),
-        });
-    }
     let n = state.num_qubits();
-    for (i, &q) in targets.iter().enumerate() {
-        check_qubit(n, q)?;
-        if targets[..i].contains(&q) {
-            return Err(PrismError::InvalidParameter {
-                message: format!("duplicate target qubit {q} in dense unitary"),
-            });
-        }
-    }
-    let dim = 1usize << k;
-    if matrix.len() != dim * dim {
-        return Err(PrismError::InvalidParameter {
-            message: format!(
-                "dense {k}-qubit unitary expects {} entries, got {}",
-                dim * dim,
-                matrix.len()
-            ),
-        });
-    }
-
-    let mut meta = UnitaryMetaArg {
-        offsets: [0; 16],
-        sorted: [0; 4],
-        k: k as i32,
-        _pad: 0,
-    };
-    let mut sorted = [0usize; 4];
-    sorted[..k].copy_from_slice(targets);
-    sorted[..k].sort_unstable();
-    for (dst, &q) in meta.sorted.iter_mut().zip(&sorted[..k]) {
-        *dst = q as i32;
-    }
-    for (m, offset) in meta.offsets.iter_mut().enumerate().take(dim) {
-        let mut mask = 0u64;
-        for (i, &target) in targets.iter().enumerate() {
-            mask |= (((m >> (k - 1 - i)) & 1) as u64) << target;
-        }
-        *offset = mask;
-    }
-
-    let iter_count: u64 = 1u64 << (n - k);
+    let meta = build_unitary_meta(n, targets, matrix.len())?;
+    let iter_count: u64 = 1u64 << (n - targets.len());
     let device = ctx.device();
     let (stream, func) = stream_and_fn(ctx, "apply_unitary_nq")?;
     let cfg = linear_cfg(BLOCK_SIZE, grid_for(iter_count, BLOCK_SIZE));

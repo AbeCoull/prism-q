@@ -195,7 +195,7 @@ pub struct StatevectorBackend {
     /// Classical bit of each measurement decided on the device since the last readback
     /// (`None` for a reset), while an instruction run defers its readbacks.
     #[cfg(feature = "gpu")]
-    measure_defer: Option<Vec<Option<usize>>>,
+    measure_defer: Option<crate::gpu::MeasureDefer>,
 }
 
 /// Kill switch for the native `QftBlock` FFT path and the QFT recognition that feeds it.
@@ -351,12 +351,19 @@ impl StatevectorBackend {
     fn measure_logged_gpu(&mut self, qubit: usize, classical_bit: Option<usize>) -> Result<()> {
         use rand::RngExt;
         let u: f64 = self.rng.random();
-        let slots = self
+        if self
+            .measure_defer
+            .as_ref()
+            .expect("measure_logged_gpu called outside a deferred run")
+            .is_full()
+        {
+            self.sync_measure_log()?;
+        }
+        let slot = self
             .measure_defer
             .as_mut()
-            .expect("measure_logged_gpu called outside a deferred run");
-        let slot = slots.len();
-        slots.push(classical_bit);
+            .expect("measure_logged_gpu called outside a deferred run")
+            .push(classical_bit);
         let gpu = self
             .gpu_state
             .as_mut()
@@ -369,30 +376,36 @@ impl StatevectorBackend {
             slot,
             u,
             classical_bit.is_none(),
-        )
+        )?;
+        if self
+            .measure_defer
+            .as_ref()
+            .is_some_and(crate::gpu::MeasureDefer::is_full)
+        {
+            self.sync_measure_log()?;
+        }
+        Ok(())
     }
 
     /// Read back the outcomes and norm of the measurements decided on the device since
     /// the last readback, so classical bits and `pending_norm` are current.
     #[cfg(feature = "gpu")]
     fn sync_measure_log(&mut self) -> Result<()> {
-        let Some(slots) = self.measure_defer.as_mut() else {
+        let Some(defer) = self.measure_defer.as_mut() else {
             return Ok(());
         };
-        if slots.is_empty() {
+        if defer.is_empty() {
             return Ok(());
         }
+        let slots = defer.len();
         let gpu = self
             .gpu_state
             .as_mut()
             .expect("sync_measure_log called without gpu_state");
         let ctx = gpu.context().clone();
-        let outcomes = crate::gpu::kernels::dense::read_measure_log(&ctx, gpu, slots.len())?;
-        for (bit, outcome) in slots.drain(..).zip(outcomes) {
-            if let Some(bit) = bit {
-                self.classical_bits[bit] = outcome;
-            }
-        }
+        let outcomes = crate::gpu::kernels::dense::read_measure_log(&ctx, gpu, slots)?;
+        defer.drain_into(&mut self.classical_bits, outcomes);
+        gpu.fold_pending_norm_if_large()?;
         Ok(())
     }
 
@@ -556,7 +569,8 @@ impl StatevectorBackend {
         k::measure_collapse(&ctx, gpu, qubit, outcome)?;
 
         let inv_sqrt = crate::backend::measurement_inv_norm(outcome, prob_one);
-        gpu.set_pending_norm(gpu.pending_norm() * inv_sqrt);
+        gpu.scale_pending_norm(inv_sqrt);
+        gpu.fold_pending_norm_if_large()?;
         Ok(())
     }
 
@@ -581,7 +595,8 @@ impl StatevectorBackend {
             .expect("apply_reset_gpu called without gpu_state");
         k::measure_collapse(&ctx, gpu, qubit, outcome)?;
         let inv_norm = crate::backend::measurement_inv_norm(outcome, prob_one);
-        gpu.set_pending_norm(gpu.pending_norm() * inv_norm);
+        gpu.scale_pending_norm(inv_norm);
+        gpu.fold_pending_norm_if_large()?;
 
         if outcome {
             self.dispatch_gate_gpu(&Gate::X, &[qubit])?;
@@ -1102,9 +1117,10 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         if capacity == 0 || self.measure_defer.is_some() {
             return Ok(());
         }
+        let defer = crate::gpu::MeasureDefer::new(capacity);
         let ctx = gpu.context().clone();
-        crate::gpu::kernels::dense::begin_measure_log(&ctx, gpu, capacity)?;
-        self.measure_defer = Some(Vec::with_capacity(capacity));
+        crate::gpu::kernels::dense::begin_measure_log(&ctx, gpu, defer.capacity())?;
+        self.measure_defer = Some(defer);
         Ok(())
     }
 

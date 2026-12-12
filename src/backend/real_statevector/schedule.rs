@@ -549,15 +549,7 @@ impl RealStatevectorBackend {
         });
         let tile_bits = real_tile_bits_for(n).min(n);
         let plan = if moved == 0 {
-            RealSubcubePlan {
-                tile_bits,
-                low: tile_bits,
-                high: smallvec::SmallVec::new(),
-                map: (0..n)
-                    .map(|q| if q < tile_bits { q } else { usize::MAX })
-                    .collect(),
-                run_offsets: smallvec::SmallVec::new(),
-            }
+            RealSubcubePlan::in_place(tile_bits, n)
         } else {
             let qubits: Vec<usize> = (0..n).filter(|q| ((moved >> q) & 1) != 0).collect();
             plan_real_subcube(qubits.iter().copied(), n).unwrap_or_else(|| {
@@ -566,15 +558,7 @@ impl RealStatevectorBackend {
                     0,
                     "real mixed stage exceeds tile budget"
                 );
-                RealSubcubePlan {
-                    tile_bits,
-                    low: tile_bits,
-                    high: smallvec::SmallVec::new(),
-                    map: (0..n)
-                        .map(|q| if q < tile_bits { q } else { usize::MAX })
-                        .collect(),
-                    run_offsets: smallvec::SmallVec::new(),
-                }
+                RealSubcubePlan::in_place(tile_bits, n)
             })
         };
 

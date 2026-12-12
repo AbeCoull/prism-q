@@ -6,6 +6,10 @@ use std::arch::x86_64::*;
 
 use smallvec::SmallVec;
 
+pub(super) use crate::backend::statevector::kernels::subcube_base;
+use crate::backend::statevector::kernels::{
+    SubcubePlan, multi_2q_ordered_prefix_with, qubit_subcube_plan_with,
+};
 use crate::backend::{insert_zero_bit, reserve_dense_output};
 use crate::error::Result;
 
@@ -1351,18 +1355,32 @@ pub(super) fn apply_pauli_real_in_tile(
 
 /// Geometry of a real L2 subcube tile, with precomputed run offsets.
 pub(super) struct RealSubcubePlan {
-    pub(super) tile_bits: usize,
-    pub(super) low: usize,
-    pub(super) high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]>,
-    pub(super) map: Vec<usize>,
+    pub(super) plan: SubcubePlan,
     pub(super) run_offsets: SmallVec<[usize; 256]>,
 }
 
+impl std::ops::Deref for RealSubcubePlan {
+    type Target = SubcubePlan;
+
+    #[inline(always)]
+    fn deref(&self) -> &SubcubePlan {
+        &self.plan
+    }
+}
+
 impl RealSubcubePlan {
-    pub(super) fn rest(&self, num_qubits: usize) -> Vec<usize> {
-        (self.low..num_qubits)
-            .filter(|q| !self.high.contains(q))
-            .collect()
+    pub(super) fn in_place(tile_bits: usize, num_qubits: usize) -> Self {
+        Self {
+            plan: SubcubePlan {
+                tile_bits,
+                low: tile_bits,
+                high: SmallVec::new(),
+                map: (0..num_qubits)
+                    .map(|q| if q < tile_bits { q } else { usize::MAX })
+                    .collect(),
+            },
+            run_offsets: SmallVec::new(),
+        }
     }
 }
 
@@ -1384,62 +1402,14 @@ fn plan_real_subcube_with(
     tile_bits: usize,
     low_bits: usize,
 ) -> Option<RealSubcubePlan> {
-    if num_qubits <= tile_bits || tile_bits <= low_bits {
-        return None;
-    }
-    let max_q = qubits.clone().max()?;
-    if max_q < tile_bits {
-        return None;
-    }
-    let budget = (tile_bits - low_bits).min(REAL_MAX_HIGH_BUDGET);
-    let mut high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]> = SmallVec::new();
-    for q in qubits {
-        if q >= low_bits && !high.contains(&q) {
-            if high.len() == budget {
-                return None;
-            }
-            high.push(q);
-        }
-    }
-    // Expand contiguous run length to a fixed point whenever fewer than `budget` high bits
-    // are used, matching `statevector::kernels::tiling::qubit_subcube_plan_with`.
-    let mut low = tile_bits - high.len();
-    loop {
-        let before = high.len();
-        high.retain(|&mut q| q >= low);
-        if high.len() == before {
-            break;
-        }
-        low = tile_bits - high.len();
-    }
-    for i in 1..high.len() {
-        let key = high[i];
-        let mut j = i;
-        while j > 0 && high[j - 1] > key {
-            high[j] = high[j - 1];
-            j -= 1;
-        }
-        high[j] = key;
-    }
-    let mut map = vec![usize::MAX; num_qubits];
-    for (q, slot) in map.iter_mut().enumerate().take(low) {
-        *slot = q;
-    }
-    for (j, &h) in high.iter().enumerate() {
-        map[h] = low + j;
-    }
-    let runs = 1usize << high.len();
+    let budget = tile_bits.saturating_sub(low_bits).min(REAL_MAX_HIGH_BUDGET);
+    let plan = qubit_subcube_plan_with(qubits, num_qubits, tile_bits, low_bits, budget)?;
+    let runs = 1usize << plan.high.len();
     let mut run_offsets: SmallVec<[usize; 256]> = SmallVec::with_capacity(runs);
     for c in 0..runs {
-        run_offsets.push(subcube_run_offset(&high, c));
+        run_offsets.push(subcube_run_offset(&plan.high, c));
     }
-    Some(RealSubcubePlan {
-        tile_bits,
-        low,
-        high,
-        map,
-        run_offsets,
-    })
+    Some(RealSubcubePlan { plan, run_offsets })
 }
 
 thread_local! {
@@ -1465,15 +1435,6 @@ fn subcube_run_offset(high: &[usize], c: usize) -> usize {
         off |= ((c >> j) & 1) << h;
     }
     off
-}
-
-#[inline(always)]
-pub(super) fn subcube_base(rest: &[usize], outer: usize) -> usize {
-    let mut base = 0usize;
-    for (j, &p) in rest.iter().enumerate() {
-        base |= ((outer >> j) & 1) << p;
-    }
-    base
 }
 
 /// Apply a batch of real 1q gates (`MultiFused`) in tiled L2 passes instead of one full DRAM
@@ -1665,42 +1626,16 @@ pub(super) fn apply_multi_2q_real(
     }
 
     // Split into ordered runs that each fit either a direct tile or one subcube plan.
-    let mut idx = 0;
-    while idx < gates.len() {
-        let start = idx;
-        let mut high: SmallVec<[usize; REAL_MAX_HIGH_BUDGET]> = SmallVec::new();
-        let mut in_tile = true;
-        while idx < gates.len() {
-            let (q0, q1, _) = gates[idx];
-            let next_in_tile = in_tile && q0 < tile_bits && q1 < tile_bits;
-            let mut over = false;
-            let mut added = 0usize;
-            for q in [q0, q1] {
-                if q >= REAL_SUBCUBE_LOW_BITS && !high.contains(&q) {
-                    if high.len() == budget {
-                        over = true;
-                    } else {
-                        high.push(q);
-                        added += 1;
-                    }
-                }
-            }
-            if over && !next_in_tile {
-                for _ in 0..added {
-                    high.pop();
-                }
-                break;
-            }
-            in_tile = next_in_tile;
-            idx += 1;
-        }
-        if idx == start {
-            let (q0, q1, ref m) = gates[idx];
-            apply_2q_real(amps, num_qubits, q0, q1, m);
-            idx += 1;
-            continue;
-        }
-        let slice = &gates[start..idx];
+    let mut rest = gates;
+    while !rest.is_empty() {
+        let take = multi_2q_ordered_prefix_with(
+            rest.iter().map(|&(q0, q1, _)| (q0, q1)),
+            tile_bits,
+            REAL_SUBCUBE_LOW_BITS,
+            budget,
+        );
+        let (slice, tail) = rest.split_at(take);
+        rest = tail;
         if slice
             .iter()
             .all(|&(q0, q1, _)| q0 < tile_bits && q1 < tile_bits)

@@ -8,6 +8,7 @@ use crate::gpu::cublas::CublasOp;
 use crate::gpu::memory::GpuBuffer;
 use crate::gpu::{GpuContext, complex_as_interleaved};
 
+use super::common::{build_unitary_meta, launch_set_initial_state_common};
 use super::{
     ensure_capacity, grid_for, grid_y_tiles, launch_counted, linear_cfg, require_i32, require_u32,
     stream_and_fn,
@@ -27,18 +28,6 @@ struct SpectralMat4x4Arg {
 
 // SAFETY: plain `repr(C)` f64 array matching `struct SpectralMat4x4` in `spectral.cu`.
 unsafe impl DeviceRepr for SpectralMat4x4Arg {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SpectralUnitaryMetaArg {
-    offsets: [u64; 16],
-    sorted: [i32; 4],
-    k: i32,
-    pad: i32,
-}
-
-// SAFETY: plain `repr(C)` struct matching `struct SpectralUnitaryMeta` in `spectral.cu`.
-unsafe impl DeviceRepr for SpectralUnitaryMetaArg {}
 
 /// Reusable device and host scratch buffers shared by GPU spectral evolution and adjoint passes.
 #[derive(Default)]
@@ -121,12 +110,7 @@ fn c_eff_is_ozaki_safe(c_eff: &[Complex64], k: usize, n: usize) -> bool {
 // ---------- Initialization and batched unitary gate launchers ----------
 
 pub(crate) fn launch_set_initial_state(ctx: &GpuContext, kets: &mut GpuBuffer<f64>) -> Result<()> {
-    let (stream, func) = stream_and_fn(ctx, "spectral_set_initial_state")?;
-    let cfg = linear_cfg(1, 1);
-    let mut builder = stream.launch_builder(&func);
-    builder.arg(kets.raw_mut());
-    // SAFETY: `kets` holds at least 2 f64s (one complex amplitude) and grid is 1 thread.
-    unsafe { launch_counted(builder, cfg, "spectral_set_initial_state", ctx.device(), 0) }
+    launch_set_initial_state_common(ctx, kets.raw_mut(), "spectral_set_initial_state")
 }
 
 pub(crate) fn launch_apply_1q(
@@ -537,31 +521,9 @@ pub(crate) fn launch_apply_unitary_nq(
     targets: &[usize],
     matrix: &[Complex64],
 ) -> Result<()> {
-    let k = targets.len();
-    debug_assert!((1..=4).contains(&k));
+    let meta = build_unitary_meta(num_qubits, targets, matrix.len())?;
     let dim = 1u64 << num_qubits;
-    let groups = dim >> k;
-    let mut meta = SpectralUnitaryMetaArg {
-        offsets: [0; 16],
-        sorted: [0; 4],
-        k: k as i32,
-        pad: 0,
-    };
-    for (i, &q) in targets.iter().enumerate() {
-        meta.sorted[i] = q as i32;
-    }
-    meta.sorted[..k].sort_unstable();
-    let size = 1usize << k;
-    for idx in 0..size {
-        let mut off = 0u64;
-        for (bit_pos, &q) in targets.iter().enumerate() {
-            let shift = k - 1 - bit_pos;
-            if ((idx >> shift) & 1) != 0 {
-                off |= 1u64 << q;
-            }
-        }
-        meta.offsets[idx] = off;
-    }
+    let groups = dim >> targets.len();
 
     let device = ctx.device();
     let mat_interleaved = complex_as_interleaved(matrix);

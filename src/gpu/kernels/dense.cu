@@ -564,6 +564,7 @@ extern "C" __global__ void measure_decide(
     double p_raw = sum_partials(partials, count, sdata);
     if (threadIdx.x != 0) return;
     double norm = log[0];
+    if (norm > 1e32) norm = 1.0;
     double prob = __dmul_rn(p_raw, __dmul_rn(norm, norm));
     prob = prob < 0.0 ? 0.0 : (prob > 1.0 ? 1.0 : prob);
     int outcome = u < prob;
@@ -823,10 +824,15 @@ __device__ __forceinline__ void noise_write(double *decision, double kernel,
     decision[5] = m10r; decision[6] = m10i; decision[7] = m11r; decision[8] = m11i;
 }
 
-// The pending norm: log[0] while the measure log holds it, else the host's value.
+// The pending norm: log[0] while the measure log holds it (1.0 when already folded by
+// the preceding collapse/reset kernel), else the host's value.
 __device__ __forceinline__ double noise_norm(const double *norm_log, double norm)
 {
-    return norm_log ? norm_log[0] : norm;
+    if (norm_log) {
+        double n = norm_log[0];
+        return n > 1e32 ? 1.0 : n;
+    }
+    return norm;
 }
 
 // The host's qubit_probability: the raw sum times pending_norm^2, clamped to [0, 1].
@@ -1350,6 +1356,10 @@ extern "C" __global__ void measure_collapse_logged(
     if (bit != outcome) {
         state[i].x = 0.0;
         state[i].y = 0.0;
+    } else if (log[0] > 1e32) {
+        double scale = log[0];
+        state[i].x *= scale;
+        state[i].y *= scale;
     }
 }
 
@@ -1365,9 +1375,13 @@ extern "C" __global__ void reset_fold_logged(
     unsigned long long low = p & ((1ULL << qubit) - 1ULL);
     unsigned long long i0 = ((p >> qubit) << (qubit + 1)) | low;
     unsigned long long i1 = i0 | (1ULL << qubit);
-    if (log[1 + slot] != 0.0) {
-        state[i0] = state[i1];
+    double2 v = (log[1 + slot] != 0.0) ? state[i1] : state[i0];
+    if (log[0] > 1e32) {
+        double scale = log[0];
+        v.x *= scale;
+        v.y *= scale;
     }
+    state[i0] = v;
     state[i1].x = 0.0;
     state[i1].y = 0.0;
 }

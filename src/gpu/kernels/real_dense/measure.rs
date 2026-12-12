@@ -1,6 +1,5 @@
 //! Real statevector measurement, probability, RDM, and deferred log launchers.
 
-use cudarc::driver::{LaunchConfig, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::Result;
@@ -10,12 +9,9 @@ use crate::gpu::real_state::GpuRealState;
 pub(crate) use super::super::common::SampleWalkOutcome as RealSampleOutcome;
 use super::super::common::{
     begin_measure_log_slot, launch_compute_probabilities_common, launch_measure_logged_core,
-    measure_collapse_common, measure_prob_one_common, read_measure_log_slot, sample_sorted_common,
+    measure_collapse_common, measure_prob_one_common, read_measure_log_slot,
+    reduced_density_matrix_1q_common, sample_sorted_common,
 };
-use super::super::{check_qubit, ensure_capacity, launch_counted, linear_cfg};
-use super::BLOCK_SIZE;
-
-pub(crate) const MEASURE_LOG_MAX_BATCH: usize = 128;
 
 /// Basis-state probabilities with `pending_norm^2` applied. With `parallel`, a
 /// readback of `STAGED_READBACK_MIN_BYTES` or more squares chunk by chunk into pinned
@@ -56,73 +52,21 @@ pub(crate) fn reduced_density_matrix_1q(
     state: &GpuRealState,
     qubit: usize,
 ) -> Result<[[Complex64; 2]; 2]> {
-    let n = state.num_qubits();
-    check_qubit(n, qubit)?;
-    let pairs = 1u64 << (n - 1);
-    let elems_per_block = 2u64 * BLOCK_SIZE as u64;
-    let num_blocks = pairs.div_ceil(elems_per_block).max(1) as u32;
-
-    let device = ctx.device();
-    let stream = device.stream()?;
-    let stage1 = device.function("real_rdm_qubit")?;
-    let stage2 = device.function("real_rdm_qubit_finalize")?;
-    let shared_bytes = 3 * BLOCK_SIZE * size_of::<f64>() as u32;
-    let stage1_cfg = LaunchConfig {
-        grid_dim: (num_blocks, 1, 1),
-        block_dim: (BLOCK_SIZE, 1, 1),
-        shared_mem_bytes: shared_bytes,
-    };
-    let stage2_cfg = LaunchConfig {
-        grid_dim: (1, 1, 1),
-        block_dim: (BLOCK_SIZE, 1, 1),
-        shared_mem_bytes: shared_bytes,
-    };
-
-    let mut scratch = ctx.launcher_scratch();
-    let scratch = &mut *scratch;
-    let partials = ensure_capacity(
-        &mut scratch.measure_partials,
-        device,
-        3 * num_blocks as usize,
+    let host = reduced_density_matrix_1q_common(
+        ctx,
+        state.num_qubits(),
+        state.pending_norm(),
+        state.buffer().raw(),
+        qubit,
+        3,
+        "real_rdm_qubit",
+        "real_rdm_qubit_finalize",
+        true,
     )?;
-    let qubit_i = qubit as i32;
-    {
-        let mut builder = stream.launch_builder(&stage1);
-        builder
-            .arg(state.buffer().raw())
-            .arg(&pairs)
-            .arg(&qubit_i)
-            .arg(partials.raw_mut());
-        // SAFETY: signature matches; `num_blocks * 2 * BLOCK_SIZE` covers `pairs` and
-        // `partials` holds `3 * num_blocks` f64s.
-        unsafe { launch_counted(builder, stage1_cfg, "real_rdm_qubit", device, 1) }?;
-    }
-
-    let result = ensure_capacity(&mut scratch.rdm_result, device, 4)?;
-    let norm_sq = state.pending_norm() * state.pending_norm();
-    {
-        let mut builder = stream.launch_builder(&stage2);
-        builder
-            .arg(scratch.measure_partials.as_ref().unwrap().raw())
-            .arg(&num_blocks)
-            .arg(&norm_sq)
-            .arg(result.raw_mut());
-        // SAFETY: signature matches; reduces `3 * num_blocks` partials into four f64 slots.
-        unsafe { launch_counted(builder, stage2_cfg, "real_rdm_qubit_finalize", device, 0) }?;
-    }
-
-    let mut host = [0.0_f64; 4];
-    scratch
-        .rdm_result
-        .as_ref()
-        .unwrap()
-        .copy_to_host(device, &mut host)?;
-    let p0 = host[0];
-    let p1 = host[1];
     let r = host[2];
     Ok([
-        [Complex64::new(p0, 0.0), Complex64::new(r, 0.0)],
-        [Complex64::new(r, 0.0), Complex64::new(p1, 0.0)],
+        [Complex64::new(host[0], 0.0), Complex64::new(r, 0.0)],
+        [Complex64::new(r, 0.0), Complex64::new(host[1], 0.0)],
     ])
 }
 
@@ -147,13 +91,9 @@ pub(crate) fn begin_measure_log(
     state: &mut GpuRealState,
     capacity: usize,
 ) -> Result<()> {
+    state.fold_pending_norm_if_large()?;
     let norm_in_log = state.norm_in_log();
-    begin_measure_log_slot(
-        ctx,
-        norm_in_log,
-        state.measure_log_slot(),
-        capacity.min(MEASURE_LOG_MAX_BATCH),
-    )
+    begin_measure_log_slot(ctx, norm_in_log, state.measure_log_slot(), capacity)
 }
 
 pub(crate) fn measure_logged(
@@ -191,17 +131,7 @@ pub(crate) fn measure_logged(
     if !norm_in_log {
         state.set_norm_in_log(true);
     }
-    let device = ctx.device();
-    let stream = device.stream()?;
-    let func = device.function("real_reset_log_norm")?;
-    let log = state
-        .measure_log_slot()
-        .as_mut()
-        .expect("measure_logged called before begin_measure_log");
-    let mut builder = stream.launch_builder(&func);
-    builder.arg(log.raw_mut());
-    // SAFETY: signature matches; one thread reads and optionally resets `log[0]`.
-    unsafe { launch_counted(builder, linear_cfg(1, 1), "real_reset_log_norm", device, 0) }
+    Ok(())
 }
 
 pub(crate) fn read_measure_log(

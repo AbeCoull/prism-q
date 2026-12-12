@@ -32,7 +32,11 @@ impl TensorMeta {
     }
 
     pub(super) fn num_elements(&self) -> usize {
-        self.shape.iter().product::<usize>().max(1)
+        self.shape
+            .iter()
+            .copied()
+            .fold(1usize, usize::saturating_mul)
+            .max(1)
     }
 }
 
@@ -95,16 +99,16 @@ pub(super) fn contraction_result_size(a: &TensorMeta, b: &TensorMeta) -> usize {
     for (ai, &a_leg) in a.legs.iter().enumerate() {
         let shared = b.legs.contains(&a_leg);
         if !shared {
-            a_free_size *= a.shape[ai];
+            a_free_size = a_free_size.saturating_mul(a.shape[ai]);
         }
     }
     for (bi, &b_leg) in b.legs.iter().enumerate() {
         let shared = a.legs.contains(&b_leg);
         if !shared {
-            b_free_size *= b.shape[bi];
+            b_free_size = b_free_size.saturating_mul(b.shape[bi]);
         }
     }
-    a_free_size * b_free_size
+    a_free_size.saturating_mul(b_free_size)
 }
 
 /// Compute the free legs of `a` then `b`, in each operand's axis order,
@@ -185,8 +189,10 @@ impl PairQueue<'_> {
         slot: usize,
         others: &mut SmallVec<[(usize, usize); 8]>,
     ) {
-        let cost =
-            |other: usize, shared: usize| (elements[slot] / shared) * (elements[other] / shared);
+        let cost = |other: usize, shared: usize| {
+            let shared = shared.max(1);
+            (elements[slot] / shared).saturating_mul(elements[other] / shared)
+        };
         match self {
             Self::Exact { sizes, lowest } => {
                 others.sort_unstable_by_key(|&(other, _)| other);
@@ -196,7 +202,7 @@ impl PairQueue<'_> {
                     rest = &rest[1..];
                     while let Some(&(_, extent)) = rest.first().filter(|&&(next, _)| next == other)
                     {
-                        shared *= extent;
+                        shared = shared.saturating_mul(extent);
                         rest = &rest[1..];
                     }
                     let size = cost(other, shared);
@@ -221,7 +227,7 @@ impl PairQueue<'_> {
                         .iter()
                         .filter(|&&(held, _)| held == other)
                         .map(|&(_, extent)| extent)
-                        .product();
+                        .fold(1usize, usize::saturating_mul);
                     let key = pair_key(cost(other, shared), rng, *temperature);
                     heap.push(Reverse((key, Reverse(slot), Reverse(other))));
                 }
@@ -348,7 +354,7 @@ pub(super) fn plan_pairs(
             return None;
         }
         plan.peak = plan.peak.max(size);
-        plan.total += size;
+        plan.total = plan.total.saturating_add(size);
         if plan.total > total_budget {
             return None;
         }

@@ -438,11 +438,66 @@ fn contract_scalar(
     network.contract_on(&plan, limits)
 }
 
+fn expand_multi_pauli_rotations(circuit: &Circuit) -> Cow<'_, Circuit> {
+    let has_multi = circuit.instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Gate {
+                gate: Gate::MultiPauliRot(_),
+                ..
+            }
+        )
+    });
+    if !has_multi {
+        return Cow::Borrowed(circuit);
+    }
+    let mut out = Vec::with_capacity(circuit.instructions.len() * 2);
+    for inst in &circuit.instructions {
+        if let Instruction::Gate {
+            gate: Gate::MultiPauliRot(data),
+            ..
+        } = inst
+        {
+            data.for_each_rotation(|theta, targets, axes| {
+                if !targets.is_empty() {
+                    crate::circuit::pauli_rotation_lowering(theta, targets, axes, |gate, tgts| {
+                        out.push(Instruction::Gate {
+                            gate,
+                            targets: SmallVec::from_slice(tgts),
+                        });
+                    });
+                }
+            });
+        } else {
+            out.push(inst.clone());
+        }
+    }
+    Cow::Owned(circuit.with_instructions(out))
+}
+
+fn expand_scalar_circuit(circuit: &Circuit) -> Cow<'_, Circuit> {
+    let circuit = match crate::circuit::expand_qft_blocks(circuit) {
+        Cow::Borrowed(c) => crate::circuit::expand_pauli_rotations(c),
+        Cow::Owned(c) => match crate::circuit::expand_pauli_rotations(&c) {
+            Cow::Borrowed(_) => Cow::Owned(c),
+            Cow::Owned(expanded) => Cow::Owned(expanded),
+        },
+    };
+    match circuit {
+        Cow::Borrowed(c) => expand_multi_pauli_rotations(c),
+        Cow::Owned(c) => match expand_multi_pauli_rotations(&c) {
+            Cow::Borrowed(_) => Cow::Owned(c),
+            Cow::Owned(expanded) => Cow::Owned(expanded),
+        },
+    }
+}
+
 fn plan_scalar(
     circuit: &Circuit,
     pauli_terms: &[PauliTerm],
 ) -> Result<(ScalarExpectationNetwork, ContractionPlan)> {
-    let network = ScalarExpectationNetwork::for_observable(circuit, pauli_terms)?;
+    let circuit = expand_scalar_circuit(circuit);
+    let network = ScalarExpectationNetwork::for_observable(&circuit, pauli_terms)?;
     if network.tensors.is_empty() {
         return Ok((
             network,
@@ -455,7 +510,7 @@ fn plan_scalar(
     }
     let plan = plan_with_restarts(&network.tensors);
     if plan.total >= FUSED_PLAN_TOTAL
-        && let Cow::Owned(fused) = crate::circuit::fusion::fuse_circuit(circuit, true)
+        && let Cow::Owned(fused) = crate::circuit::fusion::fuse_circuit(&circuit, true)
     {
         let fused_network = ScalarExpectationNetwork::for_observable(&fused, pauli_terms)?;
         let fused_plan = plan_with_restarts(&fused_network.tensors);
@@ -562,7 +617,7 @@ pub(crate) fn plan_bounded_expectations(
     peak_bound: usize,
     budget: usize,
 ) -> Option<Result<BoundedExpectations>> {
-    let circuit = crate::circuit::expand_qft_blocks(circuit);
+    let circuit = expand_scalar_circuit(circuit);
     let num_qubits = circuit.num_qubits;
     let mut axes = vec![None; num_qubits];
     if let Err(e) = validate_scalar_circuit(&circuit) {
@@ -673,7 +728,7 @@ pub(crate) fn plan_expectations(
     observables: &[Vec<PauliTerm>],
     limits: &ResolvedLimits,
 ) -> Result<BoundedExpectations> {
-    let circuit = crate::circuit::expand_qft_blocks(circuit);
+    let circuit = expand_scalar_circuit(circuit);
     let num_qubits = circuit.num_qubits;
     let mut axes = vec![None; num_qubits];
     for observable in observables {

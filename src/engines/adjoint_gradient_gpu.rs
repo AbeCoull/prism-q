@@ -5,15 +5,16 @@ use std::collections::VecDeque;
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
+use crate::backend::Backend;
 use crate::backend::real_statevector::{RealStatevectorBackend, mat2_to_real, mat4_to_real};
 use crate::backend::statevector::StatevectorBackend;
-use crate::backend::{Backend, expand_for_backend, fuse_for_backend};
-use crate::circuit::parameter::{ParamLink, Parameters};
+use crate::circuit::parameter::Parameters;
 use crate::circuit::{Circuit, Instruction};
 use crate::engines::adjoint_gradient::{
-    ExpectationGradient, Footprint, adjoint_is_real_eligible, expectation_gradient_within,
-    group_real_terms_by_xmask, group_terms_by_xmask, inverse_instruction, kept_subcircuit,
-    plan_sweep, reduce_adjoint_observable, validate_adjoint_circuit,
+    ExpectationGradient, Footprint, SweepSetup, TermGroup, adjoint_is_real_eligible,
+    expectation_gradient_within, group_real_terms_by_xmask, group_terms_by_xmask,
+    inverse_instruction, reduce_adjoint_observable, run_forward_pass, run_planned_backward_sweep,
+    validate_adjoint_circuit,
 };
 use crate::engines::unified_pauli::PauliTerm;
 use crate::error::Result;
@@ -115,11 +116,7 @@ fn expectation_gradient_complex_gpu(
     let dim = 1usize << n;
 
     let mut phi = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-    phi.init(n, circuit.num_classical_bits)?;
-    let forward = kept_subcircuit(circuit, kept);
-    let expanded = expand_for_backend(&phi, &forward);
-    let fused = fuse_for_backend(&phi, &expanded);
-    phi.apply_instructions(&fused.instructions)?;
+    run_forward_pass(&mut phi, circuit, kept, None)?;
 
     let mut lambda = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
     lambda.init_gpu_zeros(n, circuit.num_classical_bits)?;
@@ -127,80 +124,58 @@ fn expectation_gradient_complex_gpu(
     let value = build_complex_lambda_gpu(ctx, &phi, &mut lambda, dim, masked)?;
 
     let mut gradient = vec![0.0; params.num_slots()];
-    let mut links: Vec<ParamLink> = params
-        .links()
-        .iter()
-        .filter(|l| in_cone[l.instruction])
-        .copied()
-        .collect();
-    links.sort_by_key(|l| l.instruction);
-
-    let Some(earliest) = links.first().map(|l| l.instruction) else {
+    let Some(setup) = SweepSetup::build(params, in_cone, kept) else {
         return Ok(ExpectationGradient { value, gradient });
     };
 
-    let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
-    let mut first_link = Vec::with_capacity(sweep.len() + 1);
-    let mut cursor = 0;
-    for &i in sweep {
-        first_link.push(cursor);
-        while cursor < links.len() && links[cursor].instruction == i {
-            cursor += 1;
-        }
-    }
-    first_link.push(cursor);
-
-    let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
-    let footprints: Vec<Footprint> = sweep
-        .iter()
-        .map(|&i| {
-            let Instruction::Gate { gate, targets } = &circuit.instructions[i] else {
-                unreachable!("the light cone keeps gate instructions only")
-            };
-            Footprint::of(gate, targets)
-        })
-        .collect();
-    let plan = plan_sweep(&footprints, &trainable, n);
-
-    let mut masks: Vec<(usize, usize, u32)> = Vec::new();
-    let (mut evaluated, mut inverted) = (0, 0);
-    for step in 0..=plan.last_step {
-        let evaluate = evaluated..plan.evaluate.partition_point(|&(t, _)| t <= step);
-        evaluated = evaluate.end;
-        if !evaluate.is_empty() {
-            masks.clear();
-            masks.extend(plan.evaluate[evaluate.clone()].iter().map(|&(_, s)| {
-                let f = &footprints[s];
-                (f.xmask, f.zmask, f.num_y)
-            }));
-            let lam_buf = lambda.gpu_buffer().expect("lambda lives on GPU");
-            let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
-            let im_values =
-                ak::launch_complex_pauli_sandwiches_im(ctx, lam_buf, phi_buf, dim, &masks)?;
-            for (&(_, s), &im_val) in plan.evaluate[evaluate].iter().zip(&im_values) {
-                for link in &links[first_link[s]..first_link[s + 1]] {
-                    gradient[link.slot] += link.scale * im_val;
-                }
-            }
-        }
-
-        let invert = inverted..plan.invert.partition_point(|&(t, _)| t <= step);
-        inverted = invert.end;
-        if !invert.is_empty() {
-            let stretch = circuit.with_instructions(
-                plan.invert[invert]
-                    .iter()
-                    .map(|&(_, s)| inverse_instruction(&circuit.instructions[sweep[s]]))
-                    .collect(),
-            );
-            let expanded = expand_for_backend(&phi, &stretch);
-            let fused = fuse_for_backend(&phi, &expanded);
-            phi.apply_instructions(&fused.instructions)?;
-            lambda.apply_instructions(&fused.instructions)?;
-        }
-    }
+    run_planned_backward_sweep(
+        circuit,
+        &setup,
+        &mut phi,
+        &mut lambda,
+        &mut gradient,
+        |lam, st, masks| {
+            let lam_buf = lam.gpu_buffer().expect("lambda lives on GPU");
+            let phi_buf = st.gpu_buffer().expect("phi lives on GPU");
+            ak::launch_complex_pauli_sandwiches_im(ctx, lam_buf, phi_buf, dim, masks)
+        },
+    )?;
 
     Ok(ExpectationGradient { value, gradient })
+}
+
+struct PackedTermGroups {
+    d_gx: GpuBuffer<u64>,
+    d_go: GpuBuffer<u32>,
+    d_tz: GpuBuffer<u64>,
+    d_tr: GpuBuffer<f64>,
+}
+
+fn upload_term_groups<T>(
+    ctx: &GpuContext,
+    groups: &[TermGroup<T>],
+    mut on_factor: impl FnMut(&T) -> f64,
+) -> Result<PackedTermGroups> {
+    let mut group_xmasks = Vec::with_capacity(groups.len());
+    let mut group_offsets = Vec::with_capacity(groups.len() + 1);
+    let mut term_zmasks = Vec::new();
+    let mut term_re = Vec::new();
+    group_offsets.push(0u32);
+    for g in groups {
+        group_xmasks.push(g.xmask as u64);
+        for (zmask, factor) in &g.terms {
+            term_zmasks.push(*zmask as u64);
+            term_re.push(on_factor(factor));
+        }
+        group_offsets.push(term_zmasks.len() as u32);
+    }
+    let dev = ctx.device();
+    Ok(PackedTermGroups {
+        d_gx: GpuBuffer::from_host(dev, &group_xmasks)?,
+        d_go: GpuBuffer::from_host(dev, &group_offsets)?,
+        d_tz: GpuBuffer::from_host(dev, &term_zmasks)?,
+        d_tr: GpuBuffer::from_host(dev, &term_re)?,
+    })
 }
 
 fn build_complex_lambda_gpu(
@@ -214,27 +189,12 @@ fn build_complex_lambda_gpu(
     if groups.is_empty() {
         return Ok(0.0);
     }
-    let mut group_xmasks = Vec::with_capacity(groups.len());
-    let mut group_offsets = Vec::with_capacity(groups.len() + 1);
-    let mut term_zmasks = Vec::new();
-    let mut term_re = Vec::new();
     let mut term_im = Vec::new();
-    group_offsets.push(0u32);
-    for g in &groups {
-        group_xmasks.push(g.xmask as u64);
-        for &(zmask, factor) in &g.terms {
-            term_zmasks.push(zmask as u64);
-            term_re.push(factor.re);
-            term_im.push(factor.im);
-        }
-        group_offsets.push(term_zmasks.len() as u32);
-    }
-    let dev = ctx.device();
-    let d_gx = GpuBuffer::from_host(dev, &group_xmasks)?;
-    let d_go = GpuBuffer::from_host(dev, &group_offsets)?;
-    let d_tz = GpuBuffer::from_host(dev, &term_zmasks)?;
-    let d_tr = GpuBuffer::from_host(dev, &term_re)?;
-    let d_ti = GpuBuffer::from_host(dev, &term_im)?;
+    let packed = upload_term_groups(ctx, &groups, |factor| {
+        term_im.push(factor.im);
+        factor.re
+    })?;
+    let d_ti = GpuBuffer::from_host(ctx.device(), &term_im)?;
     let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
     let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
     ak::launch_complex_build_lambda_and_value(
@@ -242,10 +202,10 @@ fn build_complex_lambda_gpu(
         phi_buf,
         lam_buf,
         dim,
-        &d_gx,
-        &d_go,
-        &d_tz,
-        &d_tr,
+        &packed.d_gx,
+        &packed.d_go,
+        &packed.d_tz,
+        &packed.d_tr,
         &d_ti,
         groups.len(),
     )
@@ -262,24 +222,7 @@ fn build_real_lambda_gpu(
     if groups.is_empty() {
         return Ok(0.0);
     }
-    let mut group_xmasks = Vec::with_capacity(groups.len());
-    let mut group_offsets = Vec::with_capacity(groups.len() + 1);
-    let mut term_zmasks = Vec::new();
-    let mut term_re = Vec::new();
-    group_offsets.push(0u32);
-    for g in &groups {
-        group_xmasks.push(g.xmask as u64);
-        for &(zmask, factor) in &g.terms {
-            term_zmasks.push(zmask as u64);
-            term_re.push(factor);
-        }
-        group_offsets.push(term_zmasks.len() as u32);
-    }
-    let dev = ctx.device();
-    let d_gx = GpuBuffer::from_host(dev, &group_xmasks)?;
-    let d_go = GpuBuffer::from_host(dev, &group_offsets)?;
-    let d_tz = GpuBuffer::from_host(dev, &term_zmasks)?;
-    let d_tr = GpuBuffer::from_host(dev, &term_re)?;
+    let packed = upload_term_groups(ctx, &groups, |&factor| factor)?;
     let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
     let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
     ak::launch_real_build_lambda_and_value(
@@ -287,10 +230,10 @@ fn build_real_lambda_gpu(
         phi_buf,
         lam_buf,
         dim,
-        &d_gx,
-        &d_go,
-        &d_tz,
-        &d_tr,
+        &packed.d_gx,
+        &packed.d_go,
+        &packed.d_tz,
+        &packed.d_tr,
         groups.len(),
     )
 }
@@ -705,11 +648,7 @@ fn expectation_gradient_real_gpu(
     let dim = 1usize << n;
 
     let mut phi = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-    phi.init(n, circuit.num_classical_bits)?;
-    let forward = kept_subcircuit(circuit, kept);
-    let expanded = expand_for_backend(&phi, &forward);
-    let fused = fuse_for_backend(&phi, &expanded);
-    phi.apply_instructions(&fused.instructions)?;
+    run_forward_pass(&mut phi, circuit, kept, None)?;
 
     let mut lambda = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
     lambda.init_gpu_zeros(n, circuit.num_classical_bits)?;
@@ -717,36 +656,16 @@ fn expectation_gradient_real_gpu(
     let value = build_real_lambda_gpu(ctx, &phi, &mut lambda, dim, masked)?;
 
     let mut gradient = vec![0.0; params.num_slots()];
-    let mut links: Vec<ParamLink> = params
-        .links()
-        .iter()
-        .filter(|l| in_cone[l.instruction])
-        .copied()
-        .collect();
-    links.sort_by_key(|l| l.instruction);
-
-    let Some(earliest) = links.first().map(|l| l.instruction) else {
+    let Some(setup) = SweepSetup::build(params, in_cone, kept) else {
         return Ok(ExpectationGradient { value, gradient });
     };
 
-    let sweep = &kept[kept.partition_point(|&i| i < earliest)..];
-    let mut first_link = Vec::with_capacity(sweep.len() + 1);
-    let mut cursor = 0;
-    for &i in sweep {
-        first_link.push(cursor);
-        while cursor < links.len() && links[cursor].instruction == i {
-            cursor += 1;
-        }
-    }
-    first_link.push(cursor);
-
-    let trainable: Vec<bool> = first_link.windows(2).map(|w| w[0] < w[1]).collect();
-    let steps = plan_real_reverse_tiles(circuit, sweep, &trainable, n);
+    let steps = plan_real_reverse_tiles(circuit, setup.sweep, &setup.trainable, n);
 
     let dev = ctx.device();
     let max_warps = ak::RADJ_MAX_PERSISTENT_BLOCKS * 8;
     let mut d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, max_warps * RADJ_MAX_TILE_GRADS)?;
-    let mut d_grad_out = GpuBuffer::<f64>::alloc_zeros(dev, sweep.len().max(1))?;
+    let mut d_grad_out = GpuBuffer::<f64>::alloc_zeros(dev, setup.sweep.len().max(1))?;
     let mut d_op_indices = GpuBuffer::<u32>::alloc_zeros(dev, RADJ_MAX_TILE_GRADS)?;
     let mut host_global_im: Vec<(usize, f64)> = Vec::new();
     let mut any_tile_grads = false;
@@ -782,7 +701,7 @@ fn expectation_gradient_real_gpu(
                 trainable: is_tr,
             } => {
                 let s = *sweep_idx;
-                let inst = &circuit.instructions[sweep[s]];
+                let inst = &circuit.instructions[setup.sweep[s]];
                 if *is_tr {
                     let Instruction::Gate { gate, targets } = inst else {
                         unreachable!("the light cone keeps gate instructions only")
@@ -808,20 +727,16 @@ fn expectation_gradient_real_gpu(
     }
 
     if any_tile_grads {
-        let mut raw_im = vec![0.0f64; sweep.len()];
+        let mut raw_im = vec![0.0f64; setup.sweep.len()];
         d_grad_out.copy_prefix_to_host(dev, &mut raw_im)?;
         for (s, &im_val) in raw_im.iter().enumerate() {
-            if trainable[s] {
-                for link in &links[first_link[s]..first_link[s + 1]] {
-                    gradient[link.slot] += link.scale * im_val;
-                }
+            if setup.trainable[s] {
+                setup.accumulate(s, im_val, &mut gradient);
             }
         }
     }
     for (s, im_val) in host_global_im {
-        for link in &links[first_link[s]..first_link[s + 1]] {
-            gradient[link.slot] += link.scale * im_val;
-        }
+        setup.accumulate(s, im_val, &mut gradient);
     }
 
     Ok(ExpectationGradient { value, gradient })

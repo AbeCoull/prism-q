@@ -1081,7 +1081,8 @@ pub(super) fn decode_batch<D: ShotDecoder>(
     let mut out = vec![0u64; num_shots * out_words];
 
     #[cfg(feature = "parallel")]
-    if num_shots >= D::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
+    if num_shots >= D::PARALLEL_SHOT_THRESHOLD && out_words > 0 && rayon::current_num_threads() > 1
+    {
         use rayon::prelude::*;
         let failure = out
             .par_chunks_mut(D::SHOT_CHUNK * out_words)

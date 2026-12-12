@@ -946,20 +946,37 @@ fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
     assert_eq!(counts_res.metadata.reason, RouteRule::NativeSampling);
     assert_eq!(counts_res.counts.values().sum::<u64>(), 1024);
 
-    // 5. Observable expectation preserves GroupedStatevector variance contract.
+    // 5. Observable expectation and variance route to RealStatevector below cap instead of
+    // short-circuiting through GroupedStatevector, matching the explicit Statevector oracle.
     let ham = PauliObservable::from_terms([
         (0.5, vec![PauliTerm::z(0)]),
         (0.7, vec![PauliTerm::x(1), PauliTerm::x(14)]),
     ])
     .unwrap();
     let obs_plan = simulate(&c20).plan(Query::Observable(&ham)).unwrap();
-    assert_eq!(obs_plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(obs_plan.backend, ResolvedBackend::RealStatevector);
     let obs_res = simulate(&c20)
         .seed(42)
         .observable_expectation(&ham)
         .unwrap();
-    assert_eq!(obs_res.metadata.backend, ResolvedBackend::Statevector);
-    assert!(obs_res.variance.is_some());
+    assert_eq!(obs_res.metadata.backend, ResolvedBackend::RealStatevector);
+    assert!(obs_res.variance.is_none());
+    let sv_obs = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&ham)
+        .unwrap();
+    assert!(sv_obs.variance.is_some());
+    assert!((obs_res.mean - sv_obs.mean).abs() < 1e-11);
+    let var_res = simulate(&c20).seed(42).observable_variance(&ham).unwrap();
+    assert_eq!(var_res.metadata.backend, ResolvedBackend::RealStatevector);
+    let sv_var = simulate(&c20)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_variance(&ham)
+        .unwrap();
+    assert!((var_res.mean - sv_var.mean).abs() < 1e-11);
+    assert!((var_res.variance - sv_var.variance).abs() < 1e-11);
 
     // 6. Diagnostics: StateVector uses RealStatevector; RDM/Entropy reroute to Statevector.
     let sv_plan = simulate(&c20).plan(Query::StateVector).unwrap();

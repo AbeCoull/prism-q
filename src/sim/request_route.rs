@@ -677,12 +677,12 @@ pub(super) fn decide_expectation_request<'a>(
             false,
         )?));
     }
-    if grouped_ok && grouped_statevector(req.kind, req.circuit, req.limits) {
-        require_unitary_expectation_circuit(req.kind, req.circuit)?;
+    let obs = observables();
+    let route = decide_expectations(req.kind, req.circuit, &obs, req.limits)?;
+    if grouped_ok && matches!(route, ExpectationRoute::Statevector) {
         return Ok(ExpectationDecision::GroupedStatevector);
     }
-    let obs = observables();
-    decide_expectations(req.kind, req.circuit, &obs, req.limits).map(ExpectationDecision::Standard)
+    Ok(ExpectationDecision::Standard(route))
 }
 
 pub(super) enum SampledExpectationDecision<'c> {

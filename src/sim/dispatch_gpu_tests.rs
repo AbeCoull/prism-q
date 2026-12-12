@@ -477,4 +477,124 @@ mod temporal_clifford_tests {
             1e-10,
         );
     }
+
+    #[test]
+    fn auto_gpu_forwards_context_to_compiled_clifford_sampling() {
+        let mut circuit = Circuit::new(8, 8);
+        circuit.add_gate(Gate::H, &[0]);
+        for q in 0..7 {
+            circuit.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        circuit.measure_all();
+
+        let stub_ctx = GpuContext::stub_for_tests();
+        let cpu_sampler = crate::sim::shot_routes::compile_measurements_for_kind(
+            &BackendKind::Auto,
+            &circuit,
+            42,
+        )
+        .unwrap();
+        assert!(!cpu_sampler.has_gpu_context());
+
+        let auto_gpu_sampler = crate::sim::shot_routes::compile_measurements_for_kind(
+            &BackendKind::AutoGpu {
+                context: stub_ctx.clone(),
+            },
+            &circuit,
+            42,
+        )
+        .unwrap();
+        assert!(auto_gpu_sampler.has_gpu_context());
+
+        let stab_gpu_sampler = crate::sim::shot_routes::compile_measurements_for_kind(
+            &BackendKind::StabilizerGpu {
+                context: stub_ctx.clone(),
+            },
+            &circuit,
+            42,
+        )
+        .unwrap();
+        assert!(stab_gpu_sampler.has_gpu_context());
+
+        // Noisy compiled Clifford shots under AutoGpu forward the context and match CPU
+        // below the GPU BTS threshold even with a stub context.
+        let noise = crate::sim::noise::NoiseModel::uniform_depolarizing(&circuit, 0.01);
+        let cpu_noisy = crate::sim::simulate(&circuit)
+            .noise(&noise)
+            .seed(42)
+            .shots(64)
+            .unwrap();
+        let gpu_noisy = crate::sim::simulate(&circuit)
+            .backend(BackendKind::AutoGpu { context: stub_ctx })
+            .noise(&noise)
+            .seed(42)
+            .shots(64)
+            .unwrap();
+        assert_eq!(cpu_noisy.shots, gpu_noisy.shots);
+    }
+
+    #[test]
+    fn auto_gpu_factored_dominant_block_does_not_trap_on_cpu() {
+        let limits = ResolvedLimits::process_default();
+        // 16 qubits: one 14-qubit entangled block plus 2 unentangled qubits.
+        // max_block (14) + 3 > 16, so decomposition declines and has_partial_independence is true.
+        let mut dominant = Circuit::new(16, 0);
+        for q in 0..16 {
+            dominant.add_gate(Gate::Rx(0.3), &[q]);
+        }
+        for q in 0..13 {
+            dominant.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        let (decompose, partial) = crate::sim::analyze_independence(&dominant);
+        assert!(decompose.is_none());
+        assert!(partial);
+
+        // CPU Auto stays on Factored.
+        let cpu_plan = resolve(&BackendKind::Auto, &dominant, true, &limits);
+        assert!(matches!(
+            cpu_plan,
+            ExecutionPlan::Backend(BackendPlan::Factored)
+        ));
+
+        // Stub AutoGpu fails closed on VRAM and stays on CPU Factored.
+        let stub_kind = BackendKind::AutoGpu {
+            context: GpuContext::stub_for_tests(),
+        };
+        let stub_plan = resolve(&stub_kind, &dominant, true, &limits);
+        assert!(matches!(
+            stub_plan,
+            ExecutionPlan::Backend(BackendPlan::Factored)
+        ));
+
+        // Live GPU AutoGpu promotes dominant >= min_qubits() sub-block to GPU Statevector,
+        // while keeping sub-crossover dominant blocks and decomposable blocks on CPU Factored.
+        let Some(live_ctx) = crate::test_support::gpu_context_or_skip() else {
+            return;
+        };
+        let live_kind = BackendKind::AutoGpu { context: live_ctx };
+        let live_plan = resolve(&live_kind, &dominant, true, &limits);
+        assert!(
+            matches!(
+                live_plan,
+                ExecutionPlan::Backend(BackendPlan::Statevector {
+                    accel: Accel::Gpu { soft: true, .. }
+                })
+            ),
+            "dominant 14q block inside 16q circuit must promote to GPU Statevector"
+        );
+
+        // 15q circuit with a 13q dominant block (< 14q GPU crossover) stays on CPU Factored.
+        let mut below_floor = Circuit::new(15, 0);
+        for q in 0..15 {
+            below_floor.add_gate(Gate::Rx(0.3), &[q]);
+        }
+        for q in 0..12 {
+            below_floor.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        let below_plan = resolve(&live_kind, &below_floor, true, &limits);
+        assert!(matches!(
+            below_plan,
+            ExecutionPlan::Backend(BackendPlan::Factored)
+        ));
+    }
 }

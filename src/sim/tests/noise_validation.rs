@@ -399,16 +399,37 @@ fn test_run_handles_backend_probability_failures() {
 
 #[test]
 fn test_run_marginals_rejects_missing_probability_output() {
-    let circuit = Circuit::new(65, 0);
-    let run_result = simulate(&circuit)
+    // FactoredStabilizer now answers marginals natively via pauli_expectations even past
+    // the 64-qubit probability cap.
+    let wide_clifford = Circuit::new(65, 0);
+    let run_result = simulate(&wide_clifford)
         .backend(BackendKind::FactoredStabilizer)
         .seed(42)
         .run()
         .unwrap();
     assert!(run_result.probabilities.is_none());
-
-    let err = simulate(&circuit)
+    let marg = simulate(&wide_clifford)
         .backend(BackendKind::FactoredStabilizer)
+        .seed(42)
+        .marginals()
+        .unwrap();
+    assert_eq!(marg.metadata.backend, ResolvedBackend::FactoredStabilizer);
+    assert_eq!(marg.marginals.len(), 65);
+    assert!(
+        marg.marginals
+            .iter()
+            .all(|&(p0, p1)| p0 == 1.0 && p1 == 0.0)
+    );
+
+    // A decomposed non-Clifford register past 64 qubits still uses MarginalRoute::Probabilities
+    // and rejects cleanly when no probability output is available.
+    let mut wide_decomposed = Circuit::new(66, 0);
+    for pair in 0..33 {
+        wide_decomposed.add_gate(Gate::Ry(0.3), &[2 * pair]);
+        wide_decomposed.add_gate(Gate::Cx, &[2 * pair, 2 * pair + 1]);
+    }
+    let err = simulate(&wide_decomposed)
+        .backend(BackendKind::Factored)
         .seed(42)
         .marginals()
         .unwrap_err();

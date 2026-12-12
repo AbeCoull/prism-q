@@ -41,7 +41,7 @@ pub fn svd_faer(a: &[Complex64], m: usize, n: usize) -> SvdResult {
         a,
         m,
         n,
-        faer::get_global_parallelism(),
+        crate::backend::gemm::faer_par(m * n * m.min(n)),
     );
     ws.result
 }

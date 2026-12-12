@@ -23,6 +23,40 @@ const MIN_LEAVES_PER_TASK_BITS: usize = 6;
 const MAX_SPLIT_BITS: usize = 6;
 
 impl MpsBackend {
+    /// Conditional outcome weights at `site` on a canonical chain with
+    /// orthogonality center at site 0, where every right environment is the
+    /// identity.
+    ///
+    /// Writes `w[i * bond_right + β] = Σ_α left[α] · A[α, i, β]` into `w` and
+    /// returns `[‖w₀‖², ‖w₁‖²]` in `O(bl · br)` work without contracting a
+    /// right environment matrix.
+    pub(super) fn site_conditional_weights_canonical(
+        &self,
+        site: usize,
+        left: &[Complex64],
+        w: &mut [Complex64],
+    ) -> [f64; 2] {
+        let t = &self.sites[site];
+        let bl = t.bond_left;
+        let br = t.bond_right;
+
+        let w = &mut w[..2 * br];
+        w.fill(ZERO);
+        for (alpha, &l) in left[..bl].iter().enumerate() {
+            if l == ZERO {
+                continue;
+            }
+            let row = &t.data[alpha * (2 * br)..(alpha + 1) * (2 * br)];
+            for (dst, &src) in w.iter_mut().zip(row) {
+                *dst += l * src;
+            }
+        }
+
+        let p0 = w[..br].iter().map(|v| v.norm_sqr()).sum();
+        let p1 = w[br..2 * br].iter().map(|v| v.norm_sqr()).sum();
+        [p0, p1]
+    }
+
     /// Conditional outcome weights at `site`, given the boundary vector `left`
     /// that carries the bits already fixed to its left.
     ///
@@ -30,6 +64,7 @@ impl MpsBackend {
     /// returns the unnormalized weight of each outcome. The conditioned left
     /// environment is the rank-one `left[α]·conj(left[α'])`, which collapses
     /// the four-index contraction a general environment owes to `O(χ²)`.
+    #[cfg(test)]
     pub(super) fn site_conditional_weights(
         &self,
         site: usize,

@@ -724,6 +724,7 @@ impl MpsBackend {
     /// `envs[s]` is what [`Self::compute_right_env`] returns for `s`, but the
     /// sweep shares each partial contraction with the site to its left, so all
     /// `n` cost one pass instead of `n`.
+    #[cfg(test)]
     pub(super) fn right_environments(&self) -> Vec<Vec<Complex64>> {
         let n = self.num_qubits;
         let mut envs: Vec<Vec<Complex64>> = Vec::with_capacity(n);

@@ -15,13 +15,35 @@ const ONE: Complex64 = Complex64::new(1.0, 0.0);
 #[cfg(feature = "parallel")]
 pub(crate) const MIN_FAER_GEMM_WORK: usize = 1 << 18;
 
+/// Minimum product work (`m * k * n` for complex, quartered for real)
+/// before a faer kernel dispatches across Rayon workers instead of running
+/// sequentially on the calling thread.
 #[cfg(feature = "parallel")]
-#[inline(always)]
-fn gemm_par() -> faer::Par {
-    if crate::backend::serial_kernels() {
+const MIN_FAER_PAR_WORK: usize = 1 << 20;
+
+/// Parallelism policy for faer dense kernels (GEMM, SVD, QR, Gram EVD).
+///
+/// Small problems stay sequential to avoid thread wakeups, nested Rayon regions
+/// stay sequential via [`crate::backend::serial_kernels`], and parallel calls
+/// cap worker count to the host's performance core class so hybrid CPUs do not
+/// stall at barriers on efficiency cores even when `RAYON_NUM_THREADS` is set.
+#[cfg(feature = "parallel")]
+#[inline]
+pub(crate) fn faer_par(work: usize) -> faer::Par {
+    if work < MIN_FAER_PAR_WORK || crate::backend::serial_kernels() {
+        return faer::Par::Seq;
+    }
+    let avail = rayon::current_num_threads();
+    if avail <= 1 {
+        return faer::Par::Seq;
+    }
+    let cap = crate::backend::hybrid::performance_cores()
+        .map_or(8, |p| p.count)
+        .min(avail);
+    if cap <= 1 {
         faer::Par::Seq
     } else {
-        faer::Par::rayon(0)
+        faer::Par::rayon(cap)
     }
 }
 
@@ -50,10 +72,11 @@ pub(crate) fn gemm_tn<const CONJ_Y: bool>(
         let out = MatMut::from_column_major_slice_mut(out, n, m);
         let y = MatRef::from_column_major_slice(y, n, r);
         let x = MatRef::from_column_major_slice(x, m, r).transpose();
+        let par = faer_par(r * m * n);
         if CONJ_Y {
-            matmul(out, Accum::Replace, y.conjugate(), x, ONE, gemm_par());
+            matmul(out, Accum::Replace, y.conjugate(), x, ONE, par);
         } else {
-            matmul(out, Accum::Replace, y, x, ONE, gemm_par());
+            matmul(out, Accum::Replace, y, x, ONE, par);
         }
         return;
     }
@@ -121,7 +144,7 @@ pub(crate) fn faer_gemm_nn(
         MatRef::from_column_major_slice(y, n, k),
         MatRef::from_column_major_slice(x, k, m),
         ONE,
-        gemm_par(),
+        faer_par(m * k * n),
     );
 }
 
@@ -153,7 +176,7 @@ pub(crate) fn gemm_nh(
             MatRef::from_column_major_slice(y, k, n).adjoint(),
             MatRef::from_column_major_slice(x, k, m),
             ONE,
-            gemm_par(),
+            faer_par(m * k * n),
         );
         return;
     }
@@ -323,7 +346,7 @@ pub(crate) fn gemm_nn_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: us
             MatRef::from_column_major_slice(y, n, k),
             MatRef::from_column_major_slice(x, k, m),
             1.0,
-            gemm_par(),
+            faer_par((m * k * n) >> 2),
         );
         return;
     }
@@ -358,7 +381,7 @@ pub(crate) fn gemm_nt_f64(out: &mut [f64], x: &[f64], y: &[f64], m: usize, k: us
             MatRef::from_column_major_slice(y, k, n).transpose(),
             MatRef::from_column_major_slice(x, k, m),
             1.0,
-            gemm_par(),
+            faer_par((m * k * n) >> 2),
         );
         return;
     }

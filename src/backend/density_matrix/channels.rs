@@ -249,10 +249,10 @@ impl DensityMatrixBackend {
     }
 
     /// [`DensityMatrixBackend::kraus_2q_sweep`] with the row inner products
-    /// issued through [`simd::PreparedKraus2q`], one block per iteration
-    /// whatever the qubit pair: the vector axis is the superoperator's 16-wide
-    /// `j` axis, which does not depend on `min(q0, q1)` the way the block-run
-    /// width does. `WIDE` runs the AVX-512 block kernel.
+    /// issued through [`simd::PreparedKraus2q`]. Uses contiguous 4-block or
+    /// 2-block SIMD streams when `min(q0, q1) >= 2` or `== 1`, falling back to
+    /// the single-block gather kernel when `min(q0, q1) == 0`. `WIDE` selects
+    /// the AVX-512 path.
     #[cfg(target_arch = "x86_64")]
     pub(super) fn kraus_2q_sweep_wide<const WIDE: bool>(
         &mut self,
@@ -261,6 +261,23 @@ impl DensityMatrixBackend {
         flats: &[usize; 16],
         num_groups: usize,
     ) {
+        match positions[0] {
+            0 => self.kraus_2q_sweep_wide_w::<WIDE, 1>(prepared, positions, flats, num_groups),
+            1 => self.kraus_2q_sweep_wide_w::<WIDE, 2>(prepared, positions, flats, num_groups),
+            _ => self.kraus_2q_sweep_wide_w::<WIDE, 4>(prepared, positions, flats, num_groups),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn kraus_2q_sweep_wide_w<const WIDE: bool, const W: usize>(
+        &mut self,
+        prepared: &simd::PreparedKraus2q,
+        positions: &[usize; 4],
+        flats: &[usize; 16],
+        num_groups: usize,
+    ) {
+        let steps = num_groups / W;
+
         #[cfg(feature = "parallel")]
         if 2 * self.num_qubits >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
             use crate::backend::MIN_PAR_ITERS;
@@ -270,21 +287,28 @@ impl DensityMatrixBackend {
             let ptr = SendPtr(self.sv.state.as_mut_ptr());
             let positions = *positions;
             let flats = *flats;
-            (0..num_groups)
+            let min_len = (MIN_PAR_ITERS / 4).div_ceil(W).max(1);
+            (0..steps)
                 .into_par_iter()
-                .with_min_len(MIN_PAR_ITERS)
-                .for_each(move |m| {
-                    let base = block_base(m, &positions);
+                .with_min_len(min_len)
+                .for_each(move |step| {
+                    let base = block_base(step * W, &positions);
                     // SAFETY: AVX2 and FMA detected, and AVX-512F when `WIDE`.
                     // Inserting a zero bit at each of the four block positions is
-                    // a bijection from `m` onto the block bases, so every
-                    // `base | flats[j]` stays under `4^n` and the 16 offsets one
-                    // iteration touches are disjoint from every other iteration's.
+                    // a bijection from `step * W..step * W + W` onto consecutive
+                    // block bases because `W <= 2^positions[0]`, so every touched
+                    // slot stays under `4^n` and iterations are disjoint.
                     unsafe {
-                        if WIDE {
-                            prepared.apply_block_ptr_avx512(ptr.as_f64_ptr(), base, &flats);
-                        } else {
-                            prepared.apply_block_ptr(ptr.as_f64_ptr(), base, &flats);
+                        match W {
+                            4 if WIDE => {
+                                prepared.apply_block_quad_ptr_avx512(ptr.as_f64_ptr(), base, &flats)
+                            }
+                            4 => prepared.apply_block_quad_ptr(ptr.as_f64_ptr(), base, &flats),
+                            2 => prepared.apply_block_pair_ptr(ptr.as_f64_ptr(), base, &flats),
+                            _ if WIDE => {
+                                prepared.apply_block_ptr_avx512(ptr.as_f64_ptr(), base, &flats)
+                            }
+                            _ => prepared.apply_block_ptr(ptr.as_f64_ptr(), base, &flats),
                         }
                     }
                 });
@@ -292,15 +316,17 @@ impl DensityMatrixBackend {
         }
 
         let ptr = self.sv.state.as_mut_ptr() as *mut f64;
-        for m in 0..num_groups {
-            let base = block_base(m, positions);
+        for step in 0..steps {
+            let base = block_base(step * W, positions);
             // SAFETY: AVX2 and FMA detected, and AVX-512F when `WIDE`. The block
             // bases are disjoint and in bounds as in the parallel arm, on one thread.
             unsafe {
-                if WIDE {
-                    prepared.apply_block_ptr_avx512(ptr, base, flats);
-                } else {
-                    prepared.apply_block_ptr(ptr, base, flats);
+                match W {
+                    4 if WIDE => prepared.apply_block_quad_ptr_avx512(ptr, base, flats),
+                    4 => prepared.apply_block_quad_ptr(ptr, base, flats),
+                    2 => prepared.apply_block_pair_ptr(ptr, base, flats),
+                    _ if WIDE => prepared.apply_block_ptr_avx512(ptr, base, flats),
+                    _ => prepared.apply_block_ptr(ptr, base, flats),
                 }
             }
         }

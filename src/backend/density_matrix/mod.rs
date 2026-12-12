@@ -337,6 +337,13 @@ impl DensityMatrixBackend {
             Gate::Rzz(theta) => {
                 return self.apply_rzz_sandwich(targets[0], targets[1], *theta);
             }
+            Gate::Cx if !self.sv.is_gpu_resident() => {
+                let (c, t) = (targets[0], targets[1]);
+                if c != t && c < n && t < n {
+                    self.apply_cx_sandwich(c, t);
+                    return Ok(());
+                }
+            }
             Gate::Multi2q(data) => {
                 if !self.sv.is_gpu_resident() {
                     self.apply_multi_2q_sandwich(&data.gates);
@@ -381,6 +388,73 @@ impl DensityMatrixBackend {
             targets: bra_targets,
         })?;
         self.conjugate_buffer()
+    }
+
+    /// Evolve `rho -> CX(c, t) rho CX(c, t)` in one in-place permutation pass.
+    ///
+    /// Swaps contiguous runs of length `2^min(c, t)` across the six disjoint
+    /// two-cycles of the `(c_ket, t_ket, c_bra, t_bra)` block, leaving the
+    /// `(c_ket = 0, c_bra = 0)` quarter untouched.
+    fn apply_cx_sandwich(&mut self, c: usize, t: usize) {
+        let n = self.num_qubits;
+        let mut positions = [c, t, c + n, t + n];
+        positions.sort_unstable();
+        let stride = 1usize << positions[0];
+        let num_runs = (1usize << (2 * n - 4)) / stride;
+
+        let cm_k = 1usize << (c + n);
+        let tm_k = 1usize << (t + n);
+        let cm_b = 1usize << c;
+        let tm_b = 1usize << t;
+        let pairs: [(usize, usize); 6] = [
+            (cm_k, cm_k | tm_k),
+            (cm_k | tm_b, cm_k | tm_k | tm_b),
+            (cm_b, cm_b | tm_b),
+            (cm_b | tm_k, cm_b | tm_k | tm_b),
+            (cm_k | cm_b, cm_k | cm_b | tm_k | tm_b),
+            (cm_k | cm_b | tm_k, cm_k | cm_b | tm_b),
+        ];
+
+        #[cfg(feature = "parallel")]
+        if 2 * n >= crate::platform::PARALLEL_THRESHOLD_QUBITS {
+            use crate::backend::{MIN_PAR_ELEMS, SendPtr};
+            use rayon::prelude::*;
+
+            let ptr = SendPtr(self.sv.state.as_mut_ptr());
+            let min_len = (MIN_PAR_ELEMS / (16 * stride)).max(1);
+            (0..num_runs)
+                .into_par_iter()
+                .with_min_len(min_len)
+                .for_each(move |run| {
+                    let base = helpers::block_base(run * stride, &positions);
+                    // SAFETY: `block_base(run * stride, &positions)` clears the four
+                    // bits `{c, t, c+n, t+n}` and all bits below `positions[0]`, so
+                    // the 12 `stride`-element spans indexed by `pairs` are pairwise
+                    // disjoint, in bounds of `4^n`, and disjoint across all `run`.
+                    unsafe {
+                        let raw = ptr.as_f64_ptr() as *mut Complex64;
+                        for &(a, b) in &pairs {
+                            std::ptr::swap_nonoverlapping(
+                                raw.add(base | a),
+                                raw.add(base | b),
+                                stride,
+                            );
+                        }
+                    }
+                });
+            return;
+        }
+
+        let raw = self.sv.state.as_mut_ptr();
+        for run in 0..num_runs {
+            let base = helpers::block_base(run * stride, &positions);
+            // SAFETY: same disjointness and bounds invariant as the parallel arm.
+            unsafe {
+                for &(a, b) in &pairs {
+                    std::ptr::swap_nonoverlapping(raw.add(base | a), raw.add(base | b), stride);
+                }
+            }
+        }
     }
 
     /// Evolve `rho -> U rho U^dagger` for a one-qubit `U`.

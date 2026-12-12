@@ -1095,6 +1095,72 @@ fn walsh_hadamard_tiers_agree_bit_for_bit() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn prepared_kraus_2q_pair_and_quad_match_scalar() {
+    use rand::{RngExt, SeedableRng};
+    if !has_avx2_fma() {
+        return;
+    }
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(42);
+    let mut s = [[Complex64::new(0.0, 0.0); 16]; 16];
+    for row in &mut s {
+        for entry in row {
+            *entry = Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5);
+        }
+    }
+    // 4 qubits -> 4^4 = 256 amplitudes; (q0, q1) = (2, 3) has positions [2, 3, 6, 7],
+    // giving 4 contiguous blocks starting at base = 0.
+    let flats: [usize; 16] = std::array::from_fn(|i| {
+        let (tr, tc) = (i >> 2, i & 3);
+        ((tr >> 1) << 6) | ((tr & 1) << 7) | ((tc >> 1) << 2) | ((tc & 1) << 3)
+    });
+    let state: Vec<Complex64> = (0..256)
+        .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+        .collect();
+    // SAFETY: AVX2 and FMA checked above; AVX2 implies AVX.
+    let prepared = unsafe { PreparedKraus2q::new(&s) };
+
+    let mut expected = state.clone();
+    for offset in 0..4 {
+        // SAFETY: AVX2 and FMA checked above; all 16 slots are in bounds for 256 elements.
+        unsafe {
+            prepared.apply_block_ptr(expected.as_mut_ptr() as *mut f64, offset, &flats);
+        }
+    }
+
+    let mut pair_out = state.clone();
+    for offset in [0usize, 2] {
+        // SAFETY: AVX2 and FMA checked above; 32 contiguous pair slots are in bounds.
+        unsafe {
+            prepared.apply_block_pair_ptr(pair_out.as_mut_ptr() as *mut f64, offset, &flats);
+        }
+    }
+    for (got, want) in pair_out.iter().zip(&expected) {
+        assert!((got - want).norm() < 1e-12);
+    }
+
+    let mut quad_out = state.clone();
+    // SAFETY: AVX2 and FMA checked above; 64 contiguous quad slots are in bounds.
+    unsafe {
+        prepared.apply_block_quad_ptr(quad_out.as_mut_ptr() as *mut f64, 0, &flats);
+    }
+    for (got, want) in quad_out.iter().zip(&expected) {
+        assert!((got - want).norm() < 1e-12);
+    }
+
+    if is_x86_feature_detected!("avx512f") {
+        let mut avx512_out = state;
+        // SAFETY: AVX-512F checked above; 64 contiguous quad slots are in bounds.
+        unsafe {
+            prepared.apply_block_quad_ptr_avx512(avx512_out.as_mut_ptr() as *mut f64, 0, &flats);
+        }
+        for (got, want) in avx512_out.iter().zip(&expected) {
+            assert!((got - want).norm() < 1e-12);
+        }
+    }
+}
+
 // Completeness tripwire: pin the count of `#[target_feature]` kernels so adding
 // one without a paired per-tier test fails here. Reads source text only, so it
 // runs on every arch.
@@ -1108,7 +1174,7 @@ fn target_feature_kernel_count_is_pinned() {
         ("src/backend/simd/mod.rs", 3),
         ("src/backend/simd/gate1q.rs", 18),
         ("src/backend/simd/gate2q.rs", 8),
-        ("src/backend/simd/kraus.rs", 3),
+        ("src/backend/simd/kraus.rs", 6),
         ("src/backend/simd/slice.rs", 21),
         ("src/backend/simd/walsh.rs", 2),
         ("src/backend/word_ops.rs", 3),

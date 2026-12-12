@@ -120,6 +120,16 @@ def test_break_and_continue_shape_the_loop():
     assert counts == {"1": 16}
 
 
+def test_uint64_constants_above_i64_max():
+    high = (1 << 63) + 5
+    b = DynamicProgramBuilder(1, 1)
+    b.declare("x", "uint[64]", high)
+    b.begin_if(f"x == {high}").add_gate(Gate.x(), [0]).end()
+    b.add_measure(0, 0)
+    counts = simulate_program(b.build()).seed(1).sample_counts(16).counts()
+    assert counts == {"1": 16}
+
+
 def test_runaway_loop_raises_step_limit_naming_it():
     b = DynamicProgramBuilder(1, 0)
     b.begin_while("forever", True).add_gate(Gate.x(), [0]).end()

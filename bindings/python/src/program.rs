@@ -102,10 +102,10 @@ fn constant(value: &Bound<'_, PyAny>) -> PyPrismResult<ClassicalValue> {
         return Ok(ClassicalValue::Bool(flag.is_true()));
     }
     if value.is_instance_of::<PyInt>() {
-        let int: i64 = value
+        let int: i128 = value
             .extract()
-            .map_err(|_| invalid("integer constant does not fit in 64 bits"))?;
-        return Ok(ClassicalValue::from(int));
+            .map_err(|_| invalid("integer constant does not fit in 128 bits"))?;
+        return Ok(ClassicalValue::Int(int));
     }
     if value.is_instance_of::<PyFloat>() {
         let float: f64 = value

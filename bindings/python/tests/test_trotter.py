@@ -86,6 +86,10 @@ def test_rejects_zero_steps_odd_orders_and_out_of_range_qubits():
     with pytest.raises(PrismError):
         Circuit(2).add_trotter(term, 1.0, steps=0)
     with pytest.raises(PrismError):
+        Circuit(2).add_trotter(term, 1.0, order=0)
+    with pytest.raises(PrismError):
+        CircuitBuilder(2).trotter(term, 1.0, order=0)
+    with pytest.raises(PrismError):
         Circuit(2).add_trotter(term, 1.0, order=3)
     with pytest.raises(PrismError):
         CircuitBuilder(2).trotter([(1.0, [(0, "X"), (5, "X")])], 1.0)

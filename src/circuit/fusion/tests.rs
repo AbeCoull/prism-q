@@ -1912,3 +1912,209 @@ fn refusing_keeps_gates_on_batch_phase_qubits_in_order() {
         }
     }
 }
+
+#[test]
+fn batch_phase_targets_include_phase_qubits_in_guarded_region_and_subsystems() {
+    use crate::backend::statevector::StatevectorBackend;
+    use crate::circuit::ClassicalCondition;
+
+    let n = 14;
+    let mut c = Circuit::new(n, 1);
+    c.add_gate(Gate::H, &[0]);
+    c.add_measure(0, 0);
+    c.add_gate(Gate::X, &[1]);
+    c.add_gate(Gate::H, &[2]);
+    c.add_gate(Gate::H, &[3]);
+    c.instructions
+        .push(Instruction::Region(Box::new(GuardedRegion::new(
+            ClassicalCondition::BitIsOne(0),
+            vec![
+                Instruction::Gate {
+                    gate: Gate::cphase(std::f64::consts::PI),
+                    targets: smallvec![1, 2],
+                },
+                Instruction::Gate {
+                    gate: Gate::cphase(0.7),
+                    targets: smallvec![1, 3],
+                },
+            ],
+        ))));
+    c.add_gate(Gate::H, &[2]);
+    // Keep all 14 qubits in one subsystem so `simulate` fuses at the 14q floor.
+    for q in 3..(n - 1) {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+
+    let fused = fuse_circuit(&c, true);
+
+    let region = fused
+        .instructions
+        .iter()
+        .find_map(|inst| match inst {
+            Instruction::Region(region) => Some(region),
+            _ => None,
+        })
+        .expect("guarded region preserved");
+    let has_valid_batch_phase = region.body().iter().any(|inst| match inst {
+        Instruction::Gate {
+            gate: gate @ Gate::BatchPhase(_),
+            targets,
+        } => {
+            gate.validate_targets(targets, n).unwrap();
+            targets.as_slice() == [1, 2, 3]
+        }
+        _ => false,
+    });
+    assert!(
+        has_valid_batch_phase,
+        "region body must fuse into BatchPhase with [control, phase_targets..]: {:?}",
+        region.body()
+    );
+    assert!(region.qubits().contains(&1));
+    assert!(region.qubits().contains(&2));
+    assert!(region.qubits().contains(&3));
+
+    let run_raw = |circuit: &Circuit, seed: u64| {
+        let mut sv = StatevectorBackend::new(seed);
+        sv.init(circuit.num_qubits, circuit.num_classical_bits)
+            .unwrap();
+        for inst in &circuit.instructions {
+            sv.apply(inst).unwrap();
+        }
+        (sv.classical_results().to_vec(), sv.state_vector().to_vec())
+    };
+    let mut saw_triggered = false;
+    let mut saw_sim_triggered = false;
+    for seed in 0..16u64 {
+        let (bits_ref, sv_ref) = run_raw(&c, seed);
+        let (bits_fused, sv_fused) = run_raw(&fused, seed);
+        assert_eq!(bits_fused, bits_ref, "seed {seed}");
+        for (a, b) in sv_fused.iter().zip(&sv_ref) {
+            assert!((a - b).norm() < EPS, "seed {seed}: {a} vs {b}");
+        }
+        if bits_ref[0] {
+            saw_triggered = true;
+            // When the guard fires, H(2) * CPhase(1,2,pi) * H(2) flips qubit 2 to |1>.
+            let sv_res = crate::sim::simulate(&c)
+                .backend(crate::sim::BackendKind::Statevector)
+                .seed(seed)
+                .run()
+                .unwrap();
+            assert!(sv_res.classical_bits[0]);
+            let marginals = sv_res.probabilities.unwrap().marginals();
+            assert!((marginals[2].1 - 1.0).abs() < 1e-10);
+        }
+        let sim_res = crate::sim::simulate(&c).seed(seed).run().unwrap();
+        let marginals = sim_res.probabilities.unwrap().marginals();
+        if sim_res.classical_bits[0] {
+            saw_sim_triggered = true;
+            assert!((marginals[2].1 - 1.0).abs() < 1e-10);
+        } else {
+            assert!((marginals[2].0 - 1.0).abs() < 1e-10);
+        }
+    }
+    assert!(
+        saw_triggered && saw_sim_triggered,
+        "expected at least one seed to fire the guard"
+    );
+
+    let mut plain = Circuit::new(n, 0);
+    plain.add_gate(Gate::cphase(0.5), &[0, 1]);
+    plain.add_gate(Gate::cphase(0.9), &[0, 2]);
+    let plain_fused = fuse_circuit(&plain, true);
+    let bp_found = plain_fused.instructions.iter().any(|inst| {
+        matches!(
+            inst,
+            Instruction::Gate {
+                gate: Gate::BatchPhase(_),
+                targets,
+            } if targets.as_slice() == [0, 1, 2]
+        )
+    });
+    assert!(bp_found, "expected BatchPhase with targets [0, 1, 2]");
+    let subsystems = plain_fused.independent_subsystems();
+    assert!(
+        subsystems
+            .iter()
+            .any(|s| s.contains(&0) && s.contains(&1) && s.contains(&2)),
+        "BatchPhase control and phase targets must stay in one subsystem: {subsystems:?}"
+    );
+}
+
+#[test]
+fn single_qubit_qft_diagonal_batch_and_multi_fused_do_not_panic_in_fusion() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    for n in [10usize, 14] {
+        let mut c = Circuit::new(n, 0);
+        c.add_gate(Gate::H, &[0]);
+        c.instructions.push(Instruction::Gate {
+            gate: Gate::QftBlock {
+                start: 0,
+                num: 1,
+                inverse: false,
+                swaps: true,
+                big_endian: false,
+            },
+            targets: smallvec![0],
+        });
+        c.add_gate(Gate::T, &[0]);
+
+        c.add_gate(Gate::H, &[1]);
+        c.instructions.push(Instruction::Gate {
+            gate: Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(vec![DiagEntry::Phase1q {
+                qubit: 1,
+                d0: Complex64::new(1.0, 0.0),
+                d1: Complex64::from_polar(1.0, 0.45),
+            }]))),
+            targets: smallvec![1],
+        });
+        c.add_gate(Gate::Rx(0.35), &[1]);
+
+        c.add_gate(Gate::Ry(0.6), &[2]);
+        c.instructions.push(Instruction::Gate {
+            gate: Gate::MultiFused(Box::new(MultiFusedData::new(vec![(
+                2,
+                Gate::Rz(0.8).matrix_2x2(),
+            )]))),
+            targets: smallvec![2],
+        });
+        c.add_gate(Gate::H, &[2]);
+
+        c.add_gate(Gate::Cx, &[0, 1]);
+        c.add_gate(Gate::H, &[0]);
+        c.add_gate(Gate::Cx, &[0, 1]);
+        c.add_gate(Gate::Cx, &[1, 2]);
+        c.add_gate(Gate::cphase(0.3), &[3, 4]);
+        c.add_gate(Gate::cphase(0.7), &[3, 5]);
+        c.add_gate(Gate::H, &[6]);
+        c.add_gate(Gate::T, &[7]);
+
+        let fused = fuse_circuit(&c, true);
+
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(c.num_qubits, 0).unwrap();
+        for inst in &c.instructions {
+            sv.apply(inst).unwrap();
+        }
+        let expected = sv.state_vector().to_vec();
+
+        let mut sv_fused = StatevectorBackend::new(42);
+        sv_fused.init(fused.num_qubits, 0).unwrap();
+        for inst in &fused.instructions {
+            sv_fused.apply(inst).unwrap();
+        }
+        for (a, b) in sv_fused.state_vector().iter().zip(&expected) {
+            assert!((a - b).norm() < EPS, "n={n}: fused {a} vs ref {b}");
+        }
+
+        let sim_sv = crate::sim::simulate(&c)
+            .backend(crate::sim::BackendKind::Statevector)
+            .seed(42)
+            .state_vector()
+            .unwrap();
+        for (a, b) in sim_sv.iter().zip(&expected) {
+            assert!((a - b).norm() < EPS, "n={n}: simulate {a} vs ref {b}");
+        }
+    }
+}

@@ -168,44 +168,12 @@ pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option
     for instruction in &circuit.instructions {
         match instruction {
             Instruction::Gate { gate, targets } => {
-                if matches!(gate, Gate::QftBlock { .. } | Gate::PauliRot(_)) {
-                    return None;
-                }
-                if targets.len() > 2 {
-                    return None;
-                }
+                let rank = (targets.len() <= 2)
+                    .then(|| gate.exact_mps_gate_rank())
+                    .flatten()?;
                 if targets.len() == 2 {
                     let lo = targets[0].min(targets[1]);
                     let hi = targets[0].max(targets[1]);
-                    let rank: usize = match gate {
-                        Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) => 2,
-                        Gate::Swap | Gate::Fused2q(_) | Gate::Unitary(_) => 4,
-                        Gate::Id
-                        | Gate::X
-                        | Gate::Y
-                        | Gate::Z
-                        | Gate::H
-                        | Gate::S
-                        | Gate::Sdg
-                        | Gate::T
-                        | Gate::Tdg
-                        | Gate::SX
-                        | Gate::SXdg
-                        | Gate::Rx(_)
-                        | Gate::Ry(_)
-                        | Gate::Rz(_)
-                        | Gate::P(_)
-                        | Gate::Fused(_) => 1,
-                        Gate::Mcu(_)
-                        | Gate::BatchPhase(_)
-                        | Gate::BatchRzz(_)
-                        | Gate::DiagonalBatch(_)
-                        | Gate::MultiFused(_)
-                        | Gate::Multi2q(_)
-                        | Gate::QftBlock { .. }
-                        | Gate::PauliRot(_)
-                        | Gate::MultiPauliRot(_) => return None,
-                    };
                     for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
                         let cut_cap = 1usize
                             .checked_shl((cut + 1).min(n - cut - 1) as u32)

@@ -297,32 +297,30 @@ pub(crate) fn fuse_single_qubit_gates<'a>(
     t.begin();
 
     for (i, inst) in circuit.instructions.iter().enumerate() {
-        match inst {
-            Instruction::Gate { gate, targets } if gate.num_qubits() == 1 => {
-                let q = targets[0];
-                let mat = gate.matrix_2x2();
-                match &mut pending[q] {
-                    Some(p) => {
-                        p.matrix = mat_mul_2x2(&mat, &p.matrix);
-                        t.note(&mut p.srcs, i, Place::Plain);
-                        changed = true;
-                    }
-                    slot => {
-                        *slot = Some(PendingFusion {
-                            matrix: mat,
-                            target: q,
-                            srcs: t.seed(i, Place::Plain),
-                        });
-                    }
+        if let Instruction::Gate { gate, targets } = inst
+            && let Some(mat) = gate.try_matrix_2x2()
+        {
+            let q = targets[0];
+            match &mut pending[q] {
+                Some(p) => {
+                    p.matrix = mat_mul_2x2(&mat, &p.matrix);
+                    t.note(&mut p.srcs, i, Place::Plain);
+                    changed = true;
+                }
+                slot => {
+                    *slot = Some(PendingFusion {
+                        matrix: mat,
+                        target: q,
+                        srcs: t.seed(i, Place::Plain),
+                    });
                 }
             }
-            _ => {
-                for &q in inst.qubits() {
-                    flush(&mut pending[q], &mut output, t);
-                }
-                output.push(inst.clone());
-                t.keep(i);
+        } else {
+            for &q in inst.qubits() {
+                flush(&mut pending[q], &mut output, t);
             }
+            output.push(inst.clone());
+            t.keep(i);
         }
     }
 
@@ -474,29 +472,27 @@ pub(crate) fn fuse_multi_1q_gates<'a>(
     t.begin();
 
     for (i, inst) in circuit.instructions.iter().enumerate() {
-        match inst {
-            Instruction::Gate { gate, targets } if gate.num_qubits() == 1 => {
-                let q = targets[0];
-                let mat = gate.matrix_2x2();
-                if accumulate_1q(&mut pending[q], mat) {
-                    pending_count += 1;
-                }
-                t.note(&mut srcs[q], i, Place::Plain);
+        if let Instruction::Gate { gate, targets } = inst
+            && let Some(mat) = gate.try_matrix_2x2()
+        {
+            let q = targets[0];
+            if accumulate_1q(&mut pending[q], mat) {
+                pending_count += 1;
             }
-            _ => {
-                for &q in inst.qubits() {
-                    flush_1q_pending(
-                        q,
-                        &mut pending,
-                        &mut pending_count,
-                        &mut output,
-                        &mut srcs,
-                        t,
-                    );
-                }
-                output.push(inst.clone());
-                t.keep(i);
+            t.note(&mut srcs[q], i, Place::Plain);
+        } else {
+            for &q in inst.qubits() {
+                flush_1q_pending(
+                    q,
+                    &mut pending,
+                    &mut pending_count,
+                    &mut output,
+                    &mut srcs,
+                    t,
+                );
             }
+            output.push(inst.clone());
+            t.keep(i);
         }
     }
     flush_all_pending(&mut pending, &mut pending_count, &mut output, &mut srcs, t);
@@ -572,7 +568,7 @@ fn has_multi_1q_run(circuit: &Circuit) -> bool {
     let mut total_1q = 0usize;
     for inst in &circuit.instructions {
         if let Instruction::Gate { gate, .. } = inst
-            && gate.num_qubits() == 1
+            && gate.try_matrix_2x2().is_some()
         {
             total_1q += 1;
             if total_1q >= 2 {
@@ -634,13 +630,15 @@ fn fuse_2q_gates_where<'a>(
     t.begin();
 
     for (i, inst) in circuit.instructions.iter().enumerate() {
+        if let Instruction::Gate { gate, targets } = inst
+            && let Some(mat) = gate.try_matrix_2x2()
+        {
+            let q = targets[0];
+            accumulate_1q(&mut pending_1q[q], mat);
+            t.note(&mut srcs[q], i, Place::Plain);
+            continue;
+        }
         match inst {
-            Instruction::Gate { gate, targets } if gate.num_qubits() == 1 => {
-                let q = targets[0];
-                let mat = gate.matrix_2x2();
-                accumulate_1q(&mut pending_1q[q], mat);
-                t.note(&mut srcs[q], i, Place::Plain);
-            }
             Instruction::Gate {
                 gate:
                     gate @ (Gate::Cx | Gate::Cz | Gate::Fused2q(_) | Gate::PauliRot(_) | Gate::Cu(_)),
@@ -952,7 +950,7 @@ fn same_pair_run_members(circuit: &Circuit) -> Vec<bool> {
                 }
             }
             Instruction::Gate { gate, targets }
-                if gate.num_qubits() == 1
+                if gate.try_matrix_2x2().is_some()
                     && run
                         .as_ref()
                         .is_some_and(|(q0, q1, ..)| targets[0] == *q0 || targets[0] == *q1) => {}
@@ -976,26 +974,16 @@ fn fuse_same_pair_2q_blocks<'a>(input: Cow<'a, Circuit>, t: &mut Tracer) -> Cow<
     t.begin();
 
     for (i, inst) in circuit.instructions.iter().enumerate() {
-        match inst {
-            Instruction::Gate {
-                gate: Gate::Fused2q(mat),
-                targets,
-            } => {
-                if let Some(active) = &mut run {
-                    if active.can_accept_pair(targets[0], targets[1]) {
-                        active.push_2q(**mat, targets, inst.clone(), i, t);
-                    } else {
-                        flush_pair_run(&mut run, &mut output, &mut changed, t);
-                        run = Some(PairRun::new(
-                            targets[0],
-                            targets[1],
-                            **mat,
-                            inst.clone(),
-                            i,
-                            t,
-                        ));
-                    }
+        if let Instruction::Gate {
+            gate: Gate::Fused2q(mat),
+            targets,
+        } = inst
+        {
+            if let Some(active) = &mut run {
+                if active.can_accept_pair(targets[0], targets[1]) {
+                    active.push_2q(**mat, targets, inst.clone(), i, t);
                 } else {
+                    flush_pair_run(&mut run, &mut output, &mut changed, t);
                     run = Some(PairRun::new(
                         targets[0],
                         targets[1],
@@ -1005,27 +993,35 @@ fn fuse_same_pair_2q_blocks<'a>(input: Cow<'a, Circuit>, t: &mut Tracer) -> Cow<
                         t,
                     ));
                 }
+            } else {
+                run = Some(PairRun::new(
+                    targets[0],
+                    targets[1],
+                    **mat,
+                    inst.clone(),
+                    i,
+                    t,
+                ));
             }
-            Instruction::Gate { gate, targets } if gate.num_qubits() == 1 => {
-                if let Some(active) = &mut run {
-                    if active.can_accept_1q(targets[0]) {
-                        let mat = gate.matrix_2x2();
-                        active.push_1q(mat, targets[0], inst.clone(), i, t);
-                    } else {
-                        flush_pair_run(&mut run, &mut output, &mut changed, t);
-                        output.push(inst.clone());
-                        t.keep(i);
-                    }
+        } else if let Instruction::Gate { gate, targets } = inst
+            && let Some(mat) = gate.try_matrix_2x2()
+        {
+            if let Some(active) = &mut run {
+                if active.can_accept_1q(targets[0]) {
+                    active.push_1q(mat, targets[0], inst.clone(), i, t);
                 } else {
+                    flush_pair_run(&mut run, &mut output, &mut changed, t);
                     output.push(inst.clone());
                     t.keep(i);
                 }
-            }
-            _ => {
-                flush_pair_run(&mut run, &mut output, &mut changed, t);
+            } else {
                 output.push(inst.clone());
                 t.keep(i);
             }
+        } else {
+            flush_pair_run(&mut run, &mut output, &mut changed, t);
+            output.push(inst.clone());
+            t.keep(i);
         }
     }
 

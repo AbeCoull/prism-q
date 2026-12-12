@@ -78,9 +78,12 @@ fn emit_phase_batch(
         }
     }
     if phases.len() >= MIN_BATCH_PHASES {
+        let mut targets: SmallVec<[usize; 4]> = SmallVec::with_capacity(1 + phases.len());
+        targets.push(control);
+        targets.extend(phases.iter().map(|&(target, _)| target));
         output.push(Instruction::Gate {
             gate: Gate::BatchPhase(Box::new(BatchPhaseData { phases })),
-            targets: smallvec![control],
+            targets,
         });
         *changed = true;
         return;
@@ -414,9 +417,7 @@ pub fn fuse_controlled_phases<'a>(circuit: Cow<'a, Circuit>, t: &mut Tracer) -> 
 fn is_batchable_1q(inst: &Instruction) -> bool {
     matches!(
         inst,
-        Instruction::Gate { targets, gate, .. }
-            if targets.len() == 1
-                && !matches!(gate, Gate::BatchPhase(_) | Gate::MultiFused(_) | Gate::Multi2q(_) | Gate::DiagonalBatch(_))
+        Instruction::Gate { gate, .. } if gate.try_matrix_2x2().is_some()
     )
 }
 
@@ -493,12 +494,12 @@ pub(crate) fn batch_post_phase_1q<'a>(
     };
 
     for (i, inst) in circuit.instructions.iter().enumerate() {
-        if is_batchable_1q(inst) {
-            if let Instruction::Gate { gate, targets, .. } = inst {
-                pending.push((targets[0], gate.matrix_2x2()));
-                if t.on {
-                    pending_src.push((i, Place::Plain));
-                }
+        if let Instruction::Gate { gate, targets } = inst
+            && let Some(mat) = gate.try_matrix_2x2()
+        {
+            pending.push((targets[0], mat));
+            if t.on {
+                pending_src.push((i, Place::Plain));
             }
         } else {
             flush(&mut pending, &mut pending_src, &mut output, t);

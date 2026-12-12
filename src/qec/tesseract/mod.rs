@@ -19,11 +19,11 @@ use rand_chacha::ChaCha8Rng;
 
 use super::DetectorErrorModel;
 use super::bposd::{BpOsdDecoder, BpOsdOptions};
-use super::decoder::{ShotDecoder, decode_batch, logical_error_rate};
+use super::decoder::{PackedShotsExt, ShotDecoder, decode_batch, logical_error_rate, uf_find};
 use super::dem::symptom_label;
 use super::splitting::{SplittingEstimate, SplittingOptions, estimate_splitting};
 use crate::error::{PrismError, Result};
-use crate::sim::compiled::{PackedShots, ShotLayout};
+use crate::sim::compiled::PackedShots;
 use search::{ImpossibleSyndrome, TesseractScratch};
 
 pub(super) const NONE: u32 = u32::MAX;
@@ -380,20 +380,17 @@ impl TesseractDecoder {
         }
         let num_shots = detectors.num_shots();
         let m_words = self.num_detectors.div_ceil(64);
-        let transposed;
-        let rows: &[u64] = match detectors.layout() {
-            ShotLayout::ShotMajor => detectors.raw_data(),
-            ShotLayout::MeasMajor => {
-                transposed = detectors.clone().into_shot_major_data();
-                &transposed
-            }
-        };
+        let rows = detectors.as_shot_major();
         let out_words = self.obs_words;
         let mut out = vec![0u64; num_shots * out_words];
 
         #[cfg(feature = "parallel")]
-        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
+        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD
+            && out_words > 0
+            && rayon::current_num_threads() > 1
+        {
             use rayon::prelude::*;
+            let rows = rows.as_ref();
             let summary: std::result::Result<(usize, usize, usize), (usize, ImpossibleSyndrome)> =
                 out.par_chunks_mut(Self::SHOT_CHUNK * out_words)
                     .enumerate()
@@ -526,15 +523,6 @@ impl ShotDecoder for TesseractDecoder {
     fn failure_error(failure: ImpossibleSyndrome, shot: usize) -> PrismError {
         failure.into_error(shot)
     }
-}
-
-fn uf_find(parent: &mut [u32], mut x: usize) -> usize {
-    while parent[x] as usize != x {
-        let gp = parent[parent[x] as usize];
-        parent[x] = gp;
-        x = gp as usize;
-    }
-    x
 }
 
 struct CompMech<'a> {

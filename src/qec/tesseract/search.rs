@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::super::bposd::BpOsdScratch;
-use super::super::decoder::ShotDecoder;
+use super::super::decoder::{ShotDecoder, xor_sorted_u32};
 use super::{Component, NONE, TesseractDecoder};
 use crate::error::PrismError;
 
@@ -1060,28 +1060,4 @@ fn dual_ascent_heuristic(
 
     debug_assert!(s.rem_lit_bits[..det_words].iter().all(|&w| w == 0));
     total_dual * HEURISTIC_SAFETY
-}
-
-#[inline]
-fn xor_sorted_u32(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
-    out.clear();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            Ordering::Less => {
-                out.push(a[i]);
-                i += 1;
-            }
-            Ordering::Greater => {
-                out.push(b[j]);
-                j += 1;
-            }
-            Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
 }

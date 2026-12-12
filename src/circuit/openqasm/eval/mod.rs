@@ -1152,12 +1152,14 @@ impl<'a> Parser<'a> {
                 range,
                 body,
             } => self.exec_for(stmt, ty, width.as_ref(), variable, range, body, line, out),
-            StmtKind::Switch { target, arms } if self.switch_needs_graph(stmt, target) => {
-                self.exec_switch_branches(target, arms, line)
-            }
             StmtKind::Switch { target, arms } => {
-                out.extend(self.exec_switch(target, arms, line)?);
-                Ok(())
+                let target = self.resolve_calls(target, line, out)?;
+                if self.switch_needs_graph(stmt, &target) {
+                    self.exec_switch_branches(&target, arms, line, out)
+                } else {
+                    out.extend(self.exec_switch(&target, arms, line)?);
+                    Ok(())
+                }
             }
             StmtKind::While { condition, body } if self.dynamic.is_some() => {
                 self.exec_while(condition, body, line)

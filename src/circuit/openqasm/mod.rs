@@ -153,7 +153,7 @@ use num_complex::Complex64;
 
 use super::braket::{self, NoiseSpec, ResultSpec};
 use crate::circuit::dynamic::{
-    Callback, ClassicalType as RuntimeType, ClassicalValue, ExternFunction,
+    Callback, ClassicalType as RuntimeType, ClassicalValue, ExternFunction, RotationKind,
 };
 use crate::circuit::gate_library::{self, ig};
 use crate::circuit::noise::{NoiseEvent, NoiseModel};
@@ -174,6 +174,172 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+
+fn rotation_gate_ctor(kind: RotationKind) -> fn(f64) -> Gate {
+    match kind {
+        RotationKind::Rx => Gate::Rx,
+        RotationKind::Ry => Gate::Ry,
+        RotationKind::Rz => Gate::Rz,
+        RotationKind::Phase => Gate::P,
+        RotationKind::Rzz => Gate::Rzz,
+    }
+}
+
+/// Static decomposition emitter shared between tagged (`input`) lowering and
+/// runtime dynamic-angle lowering.
+pub(super) trait AngleEmitter {
+    type Angle: Clone;
+
+    fn zero(&self) -> Self::Angle;
+    fn constant(&self, value: f64) -> Self::Angle;
+    fn linear(&self, terms: &[(f64, &Self::Angle)]) -> Self::Angle;
+    fn emit_gate(&mut self, gate: Gate, targets: &[usize]);
+    fn emit_rotation_nonzero(&mut self, kind: RotationKind, targets: &[usize], angle: Self::Angle);
+
+    fn emit_euler(&mut self, theta: Self::Angle, phi: Self::Angle, lam: Self::Angle, qubit: usize) {
+        self.emit_rotation_nonzero(RotationKind::Phase, &[qubit], lam);
+        self.emit_rotation_nonzero(RotationKind::Ry, &[qubit], theta);
+        self.emit_rotation_nonzero(RotationKind::Phase, &[qubit], phi);
+    }
+
+    fn emit_controlled_rz(&mut self, theta: &Self::Angle, control: usize, target: usize) {
+        let half = self.linear(&[(0.5, theta)]);
+        let neg_half = self.linear(&[(-0.5, theta)]);
+        self.emit_rotation_nonzero(RotationKind::Rz, &[target], half);
+        self.emit_rotation_nonzero(RotationKind::Rzz, &[control, target], neg_half);
+    }
+
+    fn emit_cu(
+        &mut self,
+        theta: &Self::Angle,
+        phi: &Self::Angle,
+        lam: &Self::Angle,
+        gamma: Option<&Self::Angle>,
+        control: usize,
+        target: usize,
+    ) {
+        let on_control = match gamma {
+            Some(gamma) => self.linear(&[(1.0, gamma), (0.5, lam), (0.5, phi)]),
+            None => self.linear(&[(0.5, lam), (0.5, phi)]),
+        };
+        let on_target = self.linear(&[(0.5, lam), (-0.5, phi)]);
+        let neg_sum_half = self.linear(&[(-0.5, phi), (-0.5, lam)]);
+        let neg_half_theta = self.linear(&[(-0.5, theta)]);
+        let half_theta = self.linear(&[(0.5, theta)]);
+        self.emit_rotation_nonzero(RotationKind::Phase, &[control], on_control);
+        self.emit_rotation_nonzero(RotationKind::Phase, &[target], on_target);
+        self.emit_gate(Gate::Cx, &[control, target]);
+        self.emit_euler(neg_half_theta, self.zero(), neg_sum_half, target);
+        self.emit_gate(Gate::Cx, &[control, target]);
+        self.emit_euler(half_theta, phi.clone(), self.zero(), target);
+    }
+
+    fn emit_decomposed(
+        &mut self,
+        gate_name: &str,
+        angles: &[Self::Angle],
+        qubits: &[usize],
+    ) -> bool {
+        match gate_name {
+            "u1" => {
+                self.emit_rotation_nonzero(RotationKind::Phase, qubits, angles[0].clone());
+            }
+            "u2" => {
+                let quarter = self.constant(std::f64::consts::FRAC_PI_2);
+                self.emit_euler(quarter, angles[0].clone(), angles[1].clone(), qubits[0]);
+            }
+            "u3" | "u" | "U" => {
+                self.emit_euler(
+                    angles[0].clone(),
+                    angles[1].clone(),
+                    angles[2].clone(),
+                    qubits[0],
+                );
+            }
+            "r" | "prx" => {
+                let back = self.linear(&[(-1.0, &angles[1])]);
+                self.emit_rotation_nonzero(RotationKind::Rz, qubits, back);
+                self.emit_rotation_nonzero(RotationKind::Rx, qubits, angles[0].clone());
+                self.emit_rotation_nonzero(RotationKind::Rz, qubits, angles[1].clone());
+            }
+            "cp" | "cphase" | "cphaseshift" | "cu1" => {
+                let half = self.linear(&[(0.5, &angles[0])]);
+                let neg_half = self.linear(&[(-0.5, &angles[0])]);
+                self.emit_rotation_nonzero(RotationKind::Phase, &qubits[..1], half.clone());
+                self.emit_rotation_nonzero(RotationKind::Rz, &qubits[1..], half);
+                self.emit_rotation_nonzero(RotationKind::Rzz, qubits, neg_half);
+            }
+            "crz" => {
+                self.emit_controlled_rz(&angles[0], qubits[0], qubits[1]);
+            }
+            "crx" => {
+                let (c, t) = (qubits[0], qubits[1]);
+                self.emit_gate(Gate::H, &[t]);
+                self.emit_controlled_rz(&angles[0], c, t);
+                self.emit_gate(Gate::H, &[t]);
+            }
+            "cry" => {
+                let (c, t) = (qubits[0], qubits[1]);
+                self.emit_gate(Gate::Sdg, &[t]);
+                self.emit_gate(Gate::H, &[t]);
+                self.emit_controlled_rz(&angles[0], c, t);
+                self.emit_gate(Gate::H, &[t]);
+                self.emit_gate(Gate::S, &[t]);
+            }
+            "cu" => {
+                self.emit_cu(
+                    &angles[0],
+                    &angles[1],
+                    &angles[2],
+                    Some(&angles[3]),
+                    qubits[0],
+                    qubits[1],
+                );
+            }
+            "cu3" => {
+                self.emit_cu(
+                    &angles[0], &angles[1], &angles[2], None, qubits[0], qubits[1],
+                );
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+struct TaggedEmitter<'e, 'a, 'o> {
+    eval: &'e Parser<'a>,
+    out: &'o mut Vec<Instruction>,
+}
+
+impl AngleEmitter for TaggedEmitter<'_, '_, '_> {
+    type Angle = f64;
+
+    fn zero(&self) -> f64 {
+        0.0
+    }
+
+    fn constant(&self, value: f64) -> f64 {
+        value
+    }
+
+    fn linear(&self, terms: &[(f64, &f64)]) -> f64 {
+        let mut copied = SmallVec::<[(f64, f64); 4]>::with_capacity(terms.len());
+        for &(coeff, &angle) in terms {
+            copied.push((coeff, angle));
+        }
+        self.eval.mix(&copied, 0.0)
+    }
+
+    fn emit_gate(&mut self, gate: Gate, targets: &[usize]) {
+        self.out.push(ig(gate, targets));
+    }
+
+    fn emit_rotation_nonzero(&mut self, kind: RotationKind, targets: &[usize], angle: f64) {
+        self.eval
+            .rotation(rotation_gate_ctor(kind), angle, targets, self.out);
+    }
+}
 
 fn parse_error(line: usize, message: impl Into<String>) -> PrismError {
     PrismError::Parse {
@@ -1228,25 +1394,6 @@ impl<'a> Parser<'a> {
         );
     }
 
-    /// `U(theta, phi, lam)` as `P(phi) Ry(theta) P(lam)`.
-    fn euler(&self, theta: f64, phi: f64, lam: f64, qubit: usize, out: &mut Vec<Instruction>) {
-        self.rotation(Gate::P, lam, &[qubit], out);
-        self.rotation(Gate::Ry, theta, &[qubit], out);
-        self.rotation(Gate::P, phi, &[qubit], out);
-    }
-
-    /// Controlled `Rz(theta)` as `Rz(theta / 2)` on the target and
-    /// `Rzz(-theta / 2)` across the pair.
-    fn controlled_rz(&self, theta: f64, control: usize, target: usize, out: &mut Vec<Instruction>) {
-        self.rotation(Gate::Rz, self.mix(&[(0.5, theta)], 0.0), &[target], out);
-        self.rotation(
-            Gate::Rzz,
-            self.mix(&[(-0.5, theta)], 0.0),
-            &[control, target],
-            out,
-        );
-    }
-
     /// Lower a call reading an `input` to gates that each carry one angle, or
     /// `Ok(None)` for a name with no such lowering. Each sequence equals the
     /// gate it stands for exactly, global phase included.
@@ -1257,80 +1404,24 @@ impl<'a> Parser<'a> {
         qubits: &[usize],
         line_num: usize,
     ) -> Result<Option<Vec<Instruction>>> {
-        let shape = |angles: usize, width: usize| {
-            gate_library::expect_param_count(gate_name, params, angles, line_num)?;
-            gate_library::check_arity(gate_name, qubits, width)
-        };
-        let mut out = Vec::new();
-        match gate_name {
-            "u1" => {
-                shape(1, 1)?;
-                self.rotation(Gate::P, params[0], qubits, &mut out);
-            }
-            "u2" => {
-                shape(2, 1)?;
-                let quarter = std::f64::consts::FRAC_PI_2;
-                self.euler(quarter, params[0], params[1], qubits[0], &mut out);
-            }
-            "u3" | "u" | "U" => {
-                shape(3, 1)?;
-                self.euler(params[0], params[1], params[2], qubits[0], &mut out);
-            }
-            "r" | "prx" => {
-                shape(2, 1)?;
-                let back = self.mix(&[(-1.0, params[1])], 0.0);
-                self.rotation(Gate::Rz, back, qubits, &mut out);
-                self.rotation(Gate::Rx, params[0], qubits, &mut out);
-                self.rotation(Gate::Rz, params[1], qubits, &mut out);
-            }
-            "cp" | "cphase" | "cphaseshift" => {
-                shape(1, 2)?;
-                let half = self.mix(&[(0.5, params[0])], 0.0);
-                self.rotation(Gate::P, half, &qubits[..1], &mut out);
-                self.rotation(Gate::Rz, half, &qubits[1..], &mut out);
-                self.rotation(
-                    Gate::Rzz,
-                    self.mix(&[(-0.5, params[0])], 0.0),
-                    qubits,
-                    &mut out,
-                );
-            }
-            "crz" => {
-                shape(1, 2)?;
-                self.controlled_rz(params[0], qubits[0], qubits[1], &mut out);
-            }
-            "crx" => {
-                shape(1, 2)?;
-                let target = &qubits[1..];
-                out.push(ig(Gate::H, target));
-                self.controlled_rz(params[0], qubits[0], qubits[1], &mut out);
-                out.push(ig(Gate::H, target));
-            }
-            "cry" => {
-                shape(1, 2)?;
-                let target = &qubits[1..];
-                out.extend([ig(Gate::Sdg, target), ig(Gate::H, target)]);
-                self.controlled_rz(params[0], qubits[0], qubits[1], &mut out);
-                out.extend([ig(Gate::H, target), ig(Gate::S, target)]);
-            }
-            "cu" => {
-                shape(4, 2)?;
-                let &[theta, phi, lam, gamma] = params else {
-                    unreachable!("the parameter count was checked");
-                };
-                let (control, target) = (qubits[0], qubits[1]);
-                let on_control = self.mix(&[(1.0, gamma), (0.5, lam), (0.5, phi)], 0.0);
-                self.rotation(Gate::P, on_control, &[control], &mut out);
-                let on_target = self.mix(&[(0.5, lam), (-0.5, phi)], 0.0);
-                self.rotation(Gate::P, on_target, &[target], &mut out);
-                out.push(ig(Gate::Cx, qubits));
-                let sum = self.mix(&[(-0.5, phi), (-0.5, lam)], 0.0);
-                self.euler(self.mix(&[(-0.5, theta)], 0.0), 0.0, sum, target, &mut out);
-                out.push(ig(Gate::Cx, qubits));
-                self.euler(self.mix(&[(0.5, theta)], 0.0), phi, 0.0, target, &mut out);
-            }
+        let (expected_params, expected_qubits) = match gate_name {
+            "u1" => (1, 1),
+            "u2" | "r" | "prx" => (2, 1),
+            "u3" | "u" | "U" => (3, 1),
+            "cp" | "cphase" | "cphaseshift" | "cu1" | "crz" | "crx" | "cry" => (1, 2),
+            "cu3" => (3, 2),
+            "cu" => (4, 2),
             _ => return Ok(None),
-        }
+        };
+        gate_library::expect_param_count(gate_name, params, expected_params, line_num)?;
+        gate_library::check_arity(gate_name, qubits, expected_qubits)?;
+        let mut out = Vec::new();
+        let mut emitter = TaggedEmitter {
+            eval: self,
+            out: &mut out,
+        };
+        let handled = emitter.emit_decomposed(gate_name, params, qubits);
+        debug_assert!(handled);
         Ok(Some(out))
     }
 

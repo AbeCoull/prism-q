@@ -4,16 +4,17 @@
 use num_complex::Complex64;
 use smallvec::SmallVec as SmallVecArray;
 
-use super::pauli_path::{ordered_code, pauli_letter, set_ordered_code, validate_pauli_path_noise};
+use super::pauli_path::{
+    ChannelAction, channel_action, ordered_code, pauli_letter, set_ordered_code,
+    validate_channel_event_qubits, validate_pauli_path_noise,
+};
 use super::spd::{InlinePauli, SpdDiscardStats, SpdKey, pauli_rotation_words, with_spd_key};
 use super::{
     SPD_MAX_TERMS_CEILING, check_spd_term_ceiling, clifford_conjugation_phase, is_spd_native,
     snapped_sin_cos,
 };
 use crate::circuit::clifford_t::lower_to_pauli_forms;
-use crate::circuit::noise::{
-    AnalyticalPauliChannel, NoiseChannel, NoiseModel, analytical_pauli_channel,
-};
+use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_of};
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::engines::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
@@ -23,7 +24,6 @@ use crate::hash::{FxBuildHasher, FxHashMap};
 use crate::observable::PauliObservable;
 
 const CONST_SLOT: u32 = 0;
-const PTM_EPS_SQ: f64 = 1e-30;
 const MAX_INLINE_FANIN: usize = 8;
 
 /// Configuration for compiling a Pauli-DAG automatic differentiation arena.
@@ -111,15 +111,21 @@ struct RotEdge {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct RotLink {
+    slot: u32,
+    scale: f64,
+    offset: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
 enum DagStep {
     Static {
         edge_start: u32,
         edge_end: u32,
     },
     Rot {
-        slot: u32,
-        scale: f64,
-        offset: f64,
+        link_start: u32,
+        link_end: u32,
         template_angle: f64,
         cos_start: u32,
         cos_end: u32,
@@ -144,6 +150,7 @@ pub struct PauliDagAd {
     const_offset: f64,
     readout: Vec<(u32, f64)>,
     steps: Vec<DagStep>,
+    rot_links: Vec<RotLink>,
     static_edges: Vec<StaticEdge>,
     cos_edges: Vec<RotEdge>,
     sin_pos_edges: Vec<RotEdge>,
@@ -263,9 +270,8 @@ impl PauliDagAd {
                     }
                 }
                 DagStep::Rot {
-                    slot,
-                    scale,
-                    offset,
+                    link_start,
+                    link_end,
                     template_angle,
                     cos_start,
                     cos_end,
@@ -275,11 +281,15 @@ impl PauliDagAd {
                     sin_neg_end,
                 } => {
                     let theta = match values {
-                        Some(v) => scale * v[slot as usize] + offset,
+                        Some(v) => {
+                            let last = self.rot_links[(link_end - 1) as usize];
+                            last.scale * v[last.slot as usize] + last.offset
+                        }
                         None => template_angle,
                     };
                     let (s, c) = theta.sin_cos();
                     trig.push((s, c));
+                    let _ = link_start;
                     for e in &self.cos_edges[cos_start as usize..cos_end as usize] {
                         vals[e.dst as usize] += c * vals[e.src as usize];
                     }
@@ -313,8 +323,8 @@ impl PauliDagAd {
                     }
                 }
                 DagStep::Rot {
-                    slot,
-                    scale,
+                    link_start,
+                    link_end,
                     cos_start,
                     cos_end,
                     sin_pos_start,
@@ -343,7 +353,9 @@ impl PauliDagAd {
                         d_sin -= vals[e.src as usize] * a;
                     }
                     let d_theta = d_sin * c - d_cos * s;
-                    grad[slot as usize] += scale * d_theta;
+                    for link in &self.rot_links[link_start as usize..link_end as usize] {
+                        grad[link.slot as usize] += link.scale * d_theta;
+                    }
                 }
             }
         }
@@ -395,185 +407,15 @@ pub fn run_noisy_expectation_gradient(
     Ok(dag.evaluate_at_template())
 }
 
-type RealPtmRow1q = SmallVecArray<[(u8, f64); 4]>;
-type RealPtmRow2q = Vec<(u8, f64)>;
-
-enum HermitianChannel {
-    Local {
-        lambda: [f64; 3],
-        z_to_identity: f64,
-    },
-    Depolarizing2q {
-        lambda: f64,
-    },
-    Ptm1q {
-        rows: Box<[RealPtmRow1q; 4]>,
-        diagonal: bool,
-    },
-    Ptm2q {
-        rows: Box<[RealPtmRow2q; 16]>,
-        diagonal: bool,
-    },
-}
-
 enum DagOp {
     StaticGate(Gate, SmallVec<[usize; 4]>),
     TrainableRot {
         gate: Gate,
         targets: SmallVec<[usize; 4]>,
-        link: ParamLink,
+        links: SmallVecArray<[ParamLink; 1]>,
         template_angle: f64,
     },
-    Channel(HermitianChannel, SmallVec<[usize; 2]>),
-}
-
-#[inline]
-fn hermitian_pauli_1q(code: usize) -> [[Complex64; 2]; 2] {
-    const Z: Complex64 = Complex64::new(0.0, 0.0);
-    const P: Complex64 = Complex64::new(1.0, 0.0);
-    const N: Complex64 = Complex64::new(-1.0, 0.0);
-    const I: Complex64 = Complex64::new(0.0, 1.0);
-    const NI: Complex64 = Complex64::new(0.0, -1.0);
-    match code {
-        0 => [[P, Z], [Z, P]],
-        1 => [[P, Z], [Z, N]],
-        2 => [[Z, P], [P, Z]],
-        3 => [[Z, NI], [I, Z]],
-        _ => unreachable!(),
-    }
-}
-
-fn hermitian_pauli_2q(code: usize) -> [[Complex64; 4]; 4] {
-    let hi = hermitian_pauli_1q(code >> 2);
-    let lo = hermitian_pauli_1q(code & 3);
-    let mut out = [[Complex64::new(0.0, 0.0); 4]; 4];
-    for r0 in 0..2 {
-        for r1 in 0..2 {
-            for c0 in 0..2 {
-                for c1 in 0..2 {
-                    out[r0 * 2 + r1][c0 * 2 + c1] = hi[r0][c0] * lo[r1][c1];
-                }
-            }
-        }
-    }
-    out
-}
-
-fn build_hermitian_ptm_1q(kraus: &[[[Complex64; 2]; 2]]) -> HermitianChannel {
-    let basis: [[[Complex64; 2]; 2]; 4] = std::array::from_fn(hermitian_pauli_1q);
-    let mut rows: [RealPtmRow1q; 4] = Default::default();
-    let mut diagonal = true;
-
-    for (a, oa) in basis.iter().enumerate() {
-        let mut adj = [[Complex64::new(0.0, 0.0); 2]; 2];
-        for k in kraus {
-            let mut oak = [[Complex64::new(0.0, 0.0); 2]; 2];
-            for r in 0..2 {
-                for c in 0..2 {
-                    oak[r][c] = oa[r][0] * k[0][c] + oa[r][1] * k[1][c];
-                }
-            }
-            for r in 0..2 {
-                for c in 0..2 {
-                    adj[r][c] += k[0][r].conj() * oak[0][c] + k[1][r].conj() * oak[1][c];
-                }
-            }
-        }
-        for (b, ob) in basis.iter().enumerate() {
-            let mut tr = Complex64::new(0.0, 0.0);
-            for r in 0..2 {
-                for c in 0..2 {
-                    tr += ob[r][c].conj() * adj[r][c];
-                }
-            }
-            let entry = tr.re * 0.5;
-            if entry * entry > PTM_EPS_SQ {
-                if b != a {
-                    diagonal = false;
-                }
-                rows[a].push((b as u8, entry));
-            }
-        }
-    }
-
-    HermitianChannel::Ptm1q {
-        rows: Box::new(rows),
-        diagonal,
-    }
-}
-
-fn build_hermitian_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> HermitianChannel {
-    let basis: [[[Complex64; 4]; 4]; 16] = std::array::from_fn(hermitian_pauli_2q);
-    let mut rows: [Vec<(u8, f64)>; 16] = std::array::from_fn(|_| Vec::new());
-    let mut diagonal = true;
-
-    for (a, oa) in basis.iter().enumerate() {
-        let mut adj = [[Complex64::new(0.0, 0.0); 4]; 4];
-        for k in kraus {
-            let mut oak = [[Complex64::new(0.0, 0.0); 4]; 4];
-            for r in 0..4 {
-                for m in 0..4 {
-                    let o_rm = oa[r][m];
-                    if o_rm == Complex64::new(0.0, 0.0) {
-                        continue;
-                    }
-                    for c in 0..4 {
-                        oak[r][c] += o_rm * k[m][c];
-                    }
-                }
-            }
-            for r in 0..4 {
-                for m in 0..4 {
-                    let kd_rm = k[m][r].conj();
-                    if kd_rm == Complex64::new(0.0, 0.0) {
-                        continue;
-                    }
-                    for c in 0..4 {
-                        adj[r][c] += kd_rm * oak[m][c];
-                    }
-                }
-            }
-        }
-        for (b, ob) in basis.iter().enumerate() {
-            let mut tr = Complex64::new(0.0, 0.0);
-            for r in 0..4 {
-                for c in 0..4 {
-                    tr += ob[r][c].conj() * adj[r][c];
-                }
-            }
-            let entry = tr.re * 0.25;
-            if entry * entry > PTM_EPS_SQ {
-                if b != a {
-                    diagonal = false;
-                }
-                rows[a].push((b as u8, entry));
-            }
-        }
-    }
-
-    HermitianChannel::Ptm2q {
-        rows: Box::new(rows),
-        diagonal,
-    }
-}
-
-fn hermitian_channel(channel: &NoiseChannel) -> Option<HermitianChannel> {
-    if let Some(form) = analytical_pauli_channel(channel) {
-        return Some(match form {
-            AnalyticalPauliChannel::Local1q { lambda, z_shift } => HermitianChannel::Local {
-                lambda,
-                z_to_identity: z_shift,
-            },
-            AnalyticalPauliChannel::Depolarizing2q { lambda } => {
-                HermitianChannel::Depolarizing2q { lambda }
-            }
-        });
-    }
-    match channel {
-        NoiseChannel::Custom { kraus } => Some(build_hermitian_ptm_1q(kraus)),
-        NoiseChannel::Kraus2q { kraus } => Some(build_hermitian_ptm_2q(kraus)),
-        _ => None,
-    }
+    Channel(ChannelAction<f64>, SmallVec<[usize; 2]>),
 }
 
 fn validate_hamiltonian(hamiltonian: &PauliObservable, num_qubits: usize) -> Result<()> {
@@ -612,9 +454,10 @@ fn build_dag_ops(
         }
     }
 
-    let mut link_at: Vec<Option<ParamLink>> = vec![None; circuit.instructions.len()];
+    let mut links_at: Vec<SmallVecArray<[ParamLink; 1]>> =
+        vec![SmallVecArray::new(); circuit.instructions.len()];
     for &link in params.links() {
-        link_at[link.instruction] = Some(link);
+        links_at[link.instruction].push(link);
     }
 
     let mut ops = Vec::with_capacity(circuit.instructions.len() * 2);
@@ -632,11 +475,11 @@ fn build_dag_ops(
                 });
             }
             Instruction::Gate { gate, targets } => {
-                if let Some(link) = link_at[index] {
+                if !links_at[index].is_empty() {
                     ops.push(DagOp::TrainableRot {
                         gate: gate.clone(),
                         targets: targets.clone(),
-                        link,
+                        links: std::mem::take(&mut links_at[index]),
                         template_angle: angle_of(inst),
                     });
                 } else if is_spd_native(gate) {
@@ -668,15 +511,7 @@ fn build_dag_ops(
 
         if let Some(noise_model) = noise {
             for event in noise_model.after_gate.get(index).into_iter().flatten() {
-                for &q in &event.qubits {
-                    if q >= circuit.num_qubits {
-                        return Err(PrismError::InvalidQubit {
-                            index: q,
-                            register_size: circuit.num_qubits,
-                        });
-                    }
-                }
-                let Some(action) = hermitian_channel(&event.channel) else {
+                let Some(action) = channel_action::<f64>(&event.channel) else {
                     return Err(PrismError::BackendUnsupported {
                         backend: "PauliDagAd".into(),
                         operation: format!(
@@ -685,6 +520,7 @@ fn build_dag_ops(
                         ),
                     });
                 };
+                validate_channel_event_qubits(&event.qubits, action.arity(), circuit.num_qubits)?;
                 ops.push(DagOp::Channel(action, event.qubits.clone()));
             }
         }
@@ -894,6 +730,7 @@ fn static_rotation_spec(
 struct ArenaBuilder {
     next_slot: u32,
     steps: Vec<DagStep>,
+    rot_links: Vec<RotLink>,
     static_edges: Vec<StaticEdge>,
     cos_edges: Vec<RotEdge>,
     sin_pos_edges: Vec<RotEdge>,
@@ -905,6 +742,7 @@ impl ArenaBuilder {
         Self {
             next_slot: CONST_SLOT + 1,
             steps: Vec::new(),
+            rot_links: Vec::new(),
             static_edges: Vec::new(),
             cos_edges: Vec::new(),
             sin_pos_edges: Vec::new(),
@@ -924,15 +762,18 @@ impl ArenaBuilder {
         Ok(id)
     }
 
-    fn flush_term_deps<K>(&mut self, terms: &mut [ActiveTerm<K>], indices: &[usize]) -> Result<()> {
-        let edge_start =
-            u32::try_from(self.static_edges.len()).map_err(|_| PrismError::BackendUnsupported {
-                backend: "PauliDagAd".into(),
-                operation: "compiled Pauli-DAG arena exceeded u32::MAX edges".into(),
-            })?;
-        for &idx in indices {
+    fn flush_deps_subset<K>(
+        &mut self,
+        terms: &mut [ActiveTerm<K>],
+        indices: impl IntoIterator<Item = usize>,
+        skip_empty: bool,
+    ) -> Result<()> {
+        let edge_start = u32::try_from(self.static_edges.len()).map_err(edge_overflow)?;
+        for idx in indices {
             let term = &mut terms[idx];
-            if term.deps.len() == 1 && term.deps[0].1 == 1.0 {
+            if (skip_empty && term.deps.is_empty())
+                || (term.deps.len() == 1 && term.deps[0].1 == 1.0)
+            {
                 continue;
             }
             let dst = self.alloc_slot()?;
@@ -942,11 +783,7 @@ impl ArenaBuilder {
             term.deps.clear();
             term.deps.push((dst, 1.0));
         }
-        let edge_end =
-            u32::try_from(self.static_edges.len()).map_err(|_| PrismError::BackendUnsupported {
-                backend: "PauliDagAd".into(),
-                operation: "compiled Pauli-DAG arena exceeded u32::MAX edges".into(),
-            })?;
+        let edge_end = u32::try_from(self.static_edges.len()).map_err(edge_overflow)?;
         if edge_end > edge_start {
             self.steps.push(DagStep::Static {
                 edge_start,
@@ -954,6 +791,10 @@ impl ArenaBuilder {
             });
         }
         Ok(())
+    }
+
+    fn flush_term_deps<K>(&mut self, terms: &mut [ActiveTerm<K>], indices: &[usize]) -> Result<()> {
+        self.flush_deps_subset(terms, indices.iter().copied(), false)
     }
 
     fn maybe_flush_fanin<K>(&mut self, terms: &mut [ActiveTerm<K>]) -> Result<()> {
@@ -969,34 +810,7 @@ impl ArenaBuilder {
         if !wide && total <= 4 * terms.len().max(32) {
             return Ok(());
         }
-        let edge_start =
-            u32::try_from(self.static_edges.len()).map_err(|_| PrismError::BackendUnsupported {
-                backend: "PauliDagAd".into(),
-                operation: "compiled Pauli-DAG arena exceeded u32::MAX edges".into(),
-            })?;
-        for t in terms.iter_mut() {
-            if t.deps.len() <= 1 && t.deps.first().is_none_or(|&(_, w)| w == 1.0) {
-                continue;
-            }
-            let dst = self.alloc_slot()?;
-            for &(src, coeff) in &t.deps {
-                self.static_edges.push(StaticEdge { dst, src, coeff });
-            }
-            t.deps.clear();
-            t.deps.push((dst, 1.0));
-        }
-        let edge_end =
-            u32::try_from(self.static_edges.len()).map_err(|_| PrismError::BackendUnsupported {
-                backend: "PauliDagAd".into(),
-                operation: "compiled Pauli-DAG arena exceeded u32::MAX edges".into(),
-            })?;
-        if edge_end > edge_start {
-            self.steps.push(DagStep::Static {
-                edge_start,
-                edge_end,
-            });
-        }
-        Ok(())
+        self.flush_deps_subset(terms, 0..terms.len(), true)
     }
 }
 
@@ -1016,6 +830,44 @@ impl<K: SpdKey> CompileScratch<K> {
             probe: K::from_words(&zeros, &zeros),
             index: FxHashMap::with_hasher(FxBuildHasher),
         }
+    }
+
+    /// Populate `in_support` with anticommuting term indices and `partner` with each term's
+    /// flipped partner index (or `usize::MAX`). Returns `false` when no term anticommutes.
+    fn find_anticommuting_partners(
+        &mut self,
+        terms: &[ActiveTerm<K>],
+        gx: &[u64],
+        gz: &[u64],
+    ) -> bool {
+        self.in_support.clear();
+        self.in_support.extend(
+            terms
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| anticommutes_with(&t.pauli, gx, gz))
+                .map(|(i, _)| i),
+        );
+        if self.in_support.is_empty() {
+            return false;
+        }
+        self.partner.clear();
+        if self.in_support.len() > 1 {
+            self.index.clear();
+            self.index.reserve(self.in_support.len());
+            for &i in &self.in_support {
+                self.index.insert(terms[i].pauli.clone(), i);
+            }
+            for &i in &self.in_support {
+                self.probe.clone_from(&terms[i].pauli);
+                xor_key(&mut self.probe, gx, gz);
+                self.partner
+                    .push(self.index.get(&self.probe).copied().unwrap_or(usize::MAX));
+            }
+        } else {
+            self.partner.resize(self.in_support.len(), usize::MAX);
+        }
+        true
     }
 }
 
@@ -1102,7 +954,7 @@ fn compile_typed<K: SpdKey>(
             DagOp::TrainableRot {
                 gate,
                 targets,
-                link,
+                links,
                 template_angle,
             } => {
                 let kind = gate
@@ -1116,7 +968,7 @@ fn compile_typed<K: SpdKey>(
                     &gx,
                     &gz,
                     num_y,
-                    *link,
+                    links,
                     *template_angle,
                 )?;
             }
@@ -1224,38 +1076,8 @@ fn apply_static_rotation<K: SpdKey>(
         return;
     }
 
-    scratch.in_support.clear();
-    scratch.in_support.extend(
-        terms
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| anticommutes_with(&t.pauli, gx, gz))
-            .map(|(i, _)| i),
-    );
-    if scratch.in_support.is_empty() {
+    if !scratch.find_anticommuting_partners(terms, gx, gz) {
         return;
-    }
-
-    scratch.partner.clear();
-    if scratch.in_support.len() > 1 {
-        scratch.index.clear();
-        scratch.index.reserve(scratch.in_support.len());
-        for &i in &scratch.in_support {
-            scratch.index.insert(terms[i].pauli.clone(), i);
-        }
-        for &i in &scratch.in_support {
-            scratch.probe.clone_from(&terms[i].pauli);
-            xor_key(&mut scratch.probe, gx, gz);
-            scratch.partner.push(
-                scratch
-                    .index
-                    .get(&scratch.probe)
-                    .copied()
-                    .unwrap_or(usize::MAX),
-            );
-        }
-    } else {
-        scratch.partner.resize(scratch.in_support.len(), usize::MAX);
     }
 
     for k in 0..scratch.in_support.len() {
@@ -1318,44 +1140,14 @@ fn apply_trainable_rotation<K: SpdKey>(
     gx: &[u64],
     gz: &[u64],
     num_y: u32,
-    link: ParamLink,
+    links: &[ParamLink],
     template_angle: f64,
 ) -> Result<()> {
-    scratch.in_support.clear();
-    scratch.in_support.extend(
-        terms
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| anticommutes_with(&t.pauli, gx, gz))
-            .map(|(i, _)| i),
-    );
-    if scratch.in_support.is_empty() {
+    if !scratch.find_anticommuting_partners(terms, gx, gz) {
         return Ok(());
     }
 
     builder.flush_term_deps(terms, &scratch.in_support)?;
-
-    scratch.partner.clear();
-    if scratch.in_support.len() > 1 {
-        scratch.index.clear();
-        scratch.index.reserve(scratch.in_support.len());
-        for &i in &scratch.in_support {
-            scratch.index.insert(terms[i].pauli.clone(), i);
-        }
-        for &i in &scratch.in_support {
-            scratch.probe.clone_from(&terms[i].pauli);
-            xor_key(&mut scratch.probe, gx, gz);
-            scratch.partner.push(
-                scratch
-                    .index
-                    .get(&scratch.probe)
-                    .copied()
-                    .unwrap_or(usize::MAX),
-            );
-        }
-    } else {
-        scratch.partner.resize(scratch.in_support.len(), usize::MAX);
-    }
 
     let (s0, c0) = template_angle.sin_cos();
     let cos_start = u32::try_from(builder.cos_edges.len()).map_err(edge_overflow)?;
@@ -1459,14 +1251,22 @@ fn apply_trainable_rotation<K: SpdKey>(
     let cos_end = u32::try_from(builder.cos_edges.len()).map_err(edge_overflow)?;
     let sin_pos_end = u32::try_from(builder.sin_pos_edges.len()).map_err(edge_overflow)?;
     let sin_neg_end = u32::try_from(builder.sin_neg_edges.len()).map_err(edge_overflow)?;
-    let slot = u32::try_from(link.slot).map_err(|_| PrismError::InvalidParameter {
-        message: format!("parameter slot {} exceeds u32::MAX", link.slot),
-    })?;
+    let link_start = u32::try_from(builder.rot_links.len()).map_err(edge_overflow)?;
+    for &link in links {
+        let slot = u32::try_from(link.slot).map_err(|_| PrismError::InvalidParameter {
+            message: format!("parameter slot {} exceeds u32::MAX", link.slot),
+        })?;
+        builder.rot_links.push(RotLink {
+            slot,
+            scale: link.scale,
+            offset: link.offset,
+        });
+    }
+    let link_end = u32::try_from(builder.rot_links.len()).map_err(edge_overflow)?;
 
     builder.steps.push(DagStep::Rot {
-        slot,
-        scale: link.scale,
-        offset: link.offset,
+        link_start,
+        link_end,
         template_angle,
         cos_start,
         cos_end,
@@ -1489,11 +1289,11 @@ fn edge_overflow(_: std::num::TryFromIntError) -> PrismError {
 fn apply_channel<K: SpdKey>(
     terms: &mut Vec<ActiveTerm<K>>,
     scratch: &mut CompileScratch<K>,
-    action: &HermitianChannel,
+    action: &ChannelAction<f64>,
     qubits: &[usize],
 ) -> bool {
     match action {
-        &HermitianChannel::Local {
+        &ChannelAction::Local {
             lambda,
             z_to_identity,
         } => {
@@ -1513,7 +1313,7 @@ fn apply_channel<K: SpdKey>(
             terms.retain(|t| !t.deps.is_empty());
             z_to_identity != 0.0
         }
-        &HermitianChannel::Depolarizing2q { lambda } => {
+        &ChannelAction::Depolarizing2q { lambda } => {
             let (a, b) = (qubits[0], qubits[1]);
             for t in terms.iter_mut() {
                 if pauli_letter(&t.pauli, a).is_some() || pauli_letter(&t.pauli, b).is_some() {
@@ -1525,7 +1325,7 @@ fn apply_channel<K: SpdKey>(
             terms.retain(|t| !t.deps.is_empty());
             false
         }
-        HermitianChannel::Ptm1q { rows, diagonal } => {
+        ChannelAction::Ptm1q { rows, diagonal } => {
             let q = qubits[0];
             if *diagonal {
                 for t in terms.iter_mut() {
@@ -1569,7 +1369,7 @@ fn apply_channel<K: SpdKey>(
             terms.retain(|t| !t.deps.is_empty());
             true
         }
-        HermitianChannel::Ptm2q { rows, diagonal } => {
+        ChannelAction::Ptm2q { rows, diagonal } => {
             let (q0, q1) = (qubits[0], qubits[1]);
             if *diagonal {
                 for t in terms.iter_mut() {
@@ -1695,6 +1495,7 @@ fn compact_arena(
             const_offset,
             readout: Vec::new(),
             steps: Vec::new(),
+            rot_links: Vec::new(),
             static_edges: Vec::new(),
             cos_edges: Vec::new(),
             sin_pos_edges: Vec::new(),
@@ -1763,6 +1564,7 @@ fn compact_arena(
     }
 
     let mut steps = Vec::with_capacity(builder.steps.len());
+    let mut rot_links = Vec::with_capacity(builder.rot_links.len());
     let mut static_edges = Vec::new();
     let mut cos_edges = Vec::new();
     let mut sin_pos_edges = Vec::new();
@@ -1794,9 +1596,8 @@ fn compact_arena(
                 }
             }
             DagStep::Rot {
-                slot,
-                scale,
-                offset,
+                link_start,
+                link_end,
                 template_angle,
                 cos_start,
                 cos_end,
@@ -1839,11 +1640,15 @@ fn compact_arena(
                 let ne = sin_neg_edges.len() as u32;
 
                 if ce > cs || pe > ps || ne > ns {
+                    let ls = rot_links.len() as u32;
+                    rot_links.extend_from_slice(
+                        &builder.rot_links[link_start as usize..link_end as usize],
+                    );
+                    let le = rot_links.len() as u32;
                     num_rot_steps += 1;
                     steps.push(DagStep::Rot {
-                        slot,
-                        scale,
-                        offset,
+                        link_start: ls,
+                        link_end: le,
                         template_angle,
                         cos_start: cs,
                         cos_end: ce,
@@ -1869,6 +1674,7 @@ fn compact_arena(
         const_offset,
         readout,
         steps,
+        rot_links,
         static_edges,
         cos_edges,
         sin_pos_edges,
@@ -1877,5 +1683,69 @@ fn compact_arena(
         l1_discarded,
         l2_discarded,
         exact,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::adjoint_gradient::run_expectation_gradient;
+    use crate::engines::unified_pauli::PauliTerm;
+
+    #[test]
+    fn duplicate_instruction_param_links_accumulate_all_slots() {
+        let theta = 0.55_f64;
+        let mut circuit = Circuit::new(2, 0);
+        circuit.add_gate(Gate::Rx(theta), &[0]);
+        circuit.add_gate(Gate::Cx, &[0, 1]);
+        circuit.add_gate(Gate::Ry(0.37), &[1]);
+
+        let ham = PauliObservable::from_terms([
+            (1.0, vec![PauliTerm::z(0)]),
+            (0.6, vec![PauliTerm::z(1)]),
+        ])
+        .unwrap();
+
+        let params = Parameters::from_links(
+            vec![
+                ParamLink {
+                    instruction: 0,
+                    slot: 0,
+                    scale: 1.0,
+                    offset: 0.0,
+                },
+                ParamLink {
+                    instruction: 0,
+                    slot: 1,
+                    scale: -0.5,
+                    offset: 0.0,
+                },
+                ParamLink::new(2, 2),
+            ],
+            3,
+        );
+
+        let dag = PauliDagAd::compile(
+            &circuit,
+            &ham,
+            &params,
+            None,
+            &PauliDagOptions::default().with_max_terms(0),
+        )
+        .unwrap();
+        let got = dag.evaluate_at_template();
+        let ref_grad = run_expectation_gradient(&circuit, &ham, &params, 42).unwrap();
+
+        assert!((got.value - ref_grad.value).abs() < 1e-12);
+        assert_eq!(got.gradient.len(), 3);
+        for (slot, (&g, &r)) in got.gradient.iter().zip(&ref_grad.gradient).enumerate() {
+            assert!(
+                (g - r).abs() < 1e-12,
+                "slot {slot} mismatch: dag={g} ref={r}"
+            );
+        }
+        // Both slots referencing instruction 0 must receive nonzero scaled derivatives.
+        assert!(got.gradient[0].abs() > 1e-3);
+        assert!((got.gradient[1] + 0.5 * got.gradient[0]).abs() < 1e-12);
     }
 }

@@ -1974,3 +1974,144 @@ fn plan_bounded_expectations_declines_wide_mcu_without_allocating() {
     let obs = [vec![crate::PauliTerm::z(0)]];
     assert!(plan_bounded_expectations(&c, &obs, AUTO_EXPECTATION_PEAK_BOUND, usize::MAX).is_none());
 }
+
+#[test]
+fn planner_and_slicer_saturate_on_64_plus_binary_legs() {
+    use super::plan::{TensorMeta, contraction_result_size, plan_pairs};
+    use super::slice::sliced_cost;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+    use smallvec::SmallVec;
+
+    let big = TensorMeta {
+        shape: SmallVec::from_elem(2, 64),
+        legs: (0..64).collect(),
+    };
+    assert_eq!(big.num_elements(), usize::MAX);
+
+    let bigger = TensorMeta {
+        shape: SmallVec::from_elem(2, 70),
+        legs: (0..70).collect(),
+    };
+    assert_eq!(bigger.num_elements(), usize::MAX);
+
+    let a = TensorMeta {
+        shape: SmallVec::from_elem(2, 34),
+        legs: (0..34).collect(),
+    };
+    let b = TensorMeta {
+        shape: SmallVec::from_elem(2, 34),
+        legs: (33..67).collect(),
+    };
+    let c = TensorMeta {
+        shape: SmallVec::from_elem(2, 3),
+        legs: smallvec::smallvec![66, 67, 68],
+    };
+    assert_eq!(contraction_result_size(&a, &b), usize::MAX);
+
+    let metas = vec![a, b, c];
+    let exact = plan_pairs(metas.clone(), None, usize::MAX, usize::MAX)
+        .expect("saturating exact plan completes");
+    assert_eq!(exact.peak, usize::MAX);
+    assert_eq!(exact.total, usize::MAX);
+
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+    let noisy = plan_pairs(metas.clone(), Some((&mut rng, 0.5)), usize::MAX, usize::MAX)
+        .expect("saturating noisy plan completes");
+    assert_eq!(noisy.peak, usize::MAX);
+    assert_eq!(noisy.total, usize::MAX);
+
+    let cost = sliced_cost(&metas, &exact, &[], 1 << 20);
+    assert_eq!(cost.peak, usize::MAX);
+    assert_eq!(cost.total, usize::MAX);
+}
+
+#[test]
+fn scalar_expectations_support_multi_qubit_pauli_rot_and_qft_block() {
+    use crate::gates::{MultiPauliRotData, PauliRotData, pauli_rot_masks};
+    use crate::pauli::PauliAxis;
+
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Ry(0.45), &[1]);
+    c.add_gate(Gate::Rx(-0.3), &[2]);
+    c.add_gate(Gate::H, &[3]);
+    c.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 0.72,
+            axes: vec![PauliAxis::X, PauliAxis::Y, PauliAxis::Z],
+        })),
+        &[0, 1, 2],
+    );
+    let (x0, z0, _) = pauli_rot_masks(&[0, 2, 3], &[PauliAxis::Y, PauliAxis::X, PauliAxis::Z]);
+    let (x1, z1, _) = pauli_rot_masks(&[1, 2, 3], &[PauliAxis::Z, PauliAxis::Y, PauliAxis::X]);
+    let multi = MultiPauliRotData {
+        rotations: vec![(x0, z0, 0.53), (x1, z1, -0.41)],
+    };
+    c.add_gate(Gate::MultiPauliRot(Box::new(multi)), &[0, 1, 2, 3]);
+    c.add_gate(
+        Gate::QftBlock {
+            start: 0,
+            num: 3,
+            inverse: false,
+            swaps: true,
+            big_endian: false,
+        },
+        &[0, 1, 2],
+    );
+
+    let observables = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1), PauliTerm::z(2)],
+        vec![PauliTerm::y(0), PauliTerm::z(3)],
+    ];
+    let limits = ResolvedLimits::process_default();
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(c.num_qubits, 0).unwrap();
+    sv.apply_instructions(&c.instructions).unwrap();
+    let expected = sv.pauli_expectations(&observables).unwrap();
+
+    let planned = plan_expectations(&c, &observables, &limits)
+        .unwrap()
+        .contract(&limits)
+        .unwrap();
+    let bounded = plan_bounded_expectations(&c, &observables, 1 << 16, usize::MAX)
+        .unwrap()
+        .unwrap()
+        .contract(&limits)
+        .unwrap();
+
+    let sim_vals = crate::sim::simulate(&c)
+        .backend(crate::BackendKind::TensorNetwork)
+        .seed(42)
+        .expectation_values(&observables)
+        .unwrap();
+
+    for (i, obs) in observables.iter().enumerate() {
+        let single = expectation_zero_state(&c, obs, &limits).unwrap();
+        assert!(
+            (single - expected[i]).abs() < EPS,
+            "expectation_zero_state[{i}]: got {single} vs {}",
+            expected[i]
+        );
+        assert!(
+            (planned[i] - expected[i]).abs() < EPS,
+            "plan_expectations[{i}]: got {} vs {}",
+            planned[i],
+            expected[i]
+        );
+        assert!(
+            (bounded[i] - expected[i]).abs() < EPS,
+            "plan_bounded_expectations[{i}]: got {} vs {}",
+            bounded[i],
+            expected[i]
+        );
+        assert!(
+            (sim_vals[i] - expected[i]).abs() < EPS,
+            "simulate::expectation_values[{i}]: got {} vs {}",
+            sim_vals[i],
+            expected[i]
+        );
+    }
+}

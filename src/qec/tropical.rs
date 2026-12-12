@@ -402,6 +402,21 @@ fn tropical_hypergraph_distance(
     None
 }
 
+fn chain_limit_error(max_chains: usize) -> PrismError {
+    PrismError::ResourceLimit(Box::new(ResourceLimit {
+        backend: "tropical".to_string(),
+        operation: "leading logical chain enumeration; use \
+                    MatchingDecoder::estimate_logical_error_rate_splitting for larger distances"
+            .to_string(),
+        resource: ResourceKind::Entries,
+        required: max_chains as u128 + 1,
+        limit: max_chains as u128,
+        env_var: None,
+        knob: None,
+        limit_source: crate::LimitSource::Detected,
+    }))
+}
+
 fn enumerate_short_logical_chains(
     dem: &CompiledDem<'_>,
     max_len: usize,
@@ -410,6 +425,16 @@ fn enumerate_short_logical_chains(
     let DemGraph { adj, edges } = dem.build_graph();
     let nv = dem.num_detectors + 1;
     let mut chains = Vec::new();
+    if max_len >= 1 {
+        for (i, (dslice, &o)) in dem.dets.iter().zip(&dem.obs).enumerate() {
+            if dslice.is_empty() && o != 0 {
+                if chains.len() >= max_chains {
+                    return Err(chain_limit_error(max_chains));
+                }
+                chains.push(vec![i]);
+            }
+        }
+    }
     let mut dist_to_v = vec![usize::MAX; nv];
     let mut visited_v = vec![false; nv];
     let mut path = Vec::with_capacity(max_len);
@@ -510,18 +535,7 @@ fn enumerate_short_logical_chains(
             max_chains,
         };
         if !ctx.run(u, 0, &mut visited_v, &mut path, &mut chains) {
-            return Err(PrismError::ResourceLimit(Box::new(ResourceLimit {
-                backend: "tropical".to_string(),
-                operation: "leading logical chain enumeration; use \
-                            MatchingDecoder::estimate_logical_error_rate_splitting for larger distances"
-                    .to_string(),
-                resource: ResourceKind::Entries,
-                required: max_chains as u128 + 1,
-                limit: max_chains as u128,
-                env_var: None,
-                knob: None,
-                limit_source: crate::LimitSource::Detected,
-            })));
+            return Err(chain_limit_error(max_chains));
         }
     }
     Ok(chains)
@@ -638,7 +652,7 @@ impl DetectorErrorModel {
         }
         let cands: Vec<Vec<usize>> = cand_set.into_iter().collect();
 
-        let m_words = dem.num_detectors.div_ceil(64).max(1);
+        let m_words = dem.num_detectors.div_ceil(64);
         let inv_p = 1.0 / p_phys;
         let mut coeff = 0.0f64;
         let mut failing_subsets = 0usize;
@@ -902,5 +916,34 @@ mod tests {
             gl7.leading_logical_error_asymptote(1e-4, &dec7),
             Err(PrismError::ResourceLimit(_))
         ));
+    }
+
+    #[test]
+    fn leading_asymptote_counts_weight_one_zero_detector_faults() {
+        let dem = DetectorErrorModel::from_text("error(1e-3) L0\n").unwrap();
+        let dec = MatchingDecoder::from_model(&dem).unwrap();
+        let asym = dem.leading_logical_error_asymptote(1e-3, &dec).unwrap();
+        assert_eq!(asym.distance, 1);
+        assert_eq!(asym.failing_weight, 1);
+        assert_eq!(asym.failing_subsets, 1);
+        assert_eq!(asym.chains_evaluated, 1);
+        assert!((asym.coefficient - 1.0).abs() < 1e-12);
+
+        // Also verify when detectors exist alongside a 0-detector logical fault.
+        let mixed = DetectorErrorModel::from_text(
+            "error(2e-3) L0\n\
+             error(1e-3) D0\n\
+             error(1e-3) D0 D1\n\
+             error(1e-3) D1 L0\n",
+        )
+        .unwrap();
+        let dec_mixed = MatchingDecoder::from_model(&mixed).unwrap();
+        let asym_mixed = mixed
+            .leading_logical_error_asymptote(1e-3, &dec_mixed)
+            .unwrap();
+        assert_eq!(asym_mixed.distance, 1);
+        assert_eq!(asym_mixed.failing_weight, 1);
+        assert_eq!(asym_mixed.failing_subsets, 1);
+        assert!((asym_mixed.coefficient - 2.0).abs() < 1e-12);
     }
 }

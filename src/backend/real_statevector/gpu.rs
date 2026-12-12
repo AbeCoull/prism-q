@@ -13,7 +13,7 @@ use crate::gates::{DiagEntry, Gate};
 use crate::gpu::kernels::real_dense as rk;
 use crate::gpu::real_state::GpuRealState;
 use crate::gpu::real_tiles::RealWindow;
-use crate::gpu::{GpuContext, REAL_STATEVECTOR_BYTES_PER_AMPLITUDE};
+use crate::gpu::{GpuContext, MeasureDefer, REAL_STATEVECTOR_BYTES_PER_AMPLITUDE};
 use crate::observable::pauli_masks;
 use crate::pauli::{PauliAxis, PauliTerm};
 
@@ -21,12 +21,6 @@ use super::{
     REAL_EPS, RealStatevectorBackend, SPECIALIZE_EPS, c_to_real, count_y_axes, mat2_to_real,
     mat4_to_real,
 };
-
-/// Active deferred measurement batch on the device.
-pub(super) struct MeasureDefer {
-    pending: Vec<Option<usize>>,
-    capacity: usize,
-}
 
 impl RealStatevectorBackend {
     /// Attach a CUDA device context in hard mode: allocation failures return
@@ -145,13 +139,10 @@ impl RealStatevectorBackend {
         let Some(state) = self.gpu_state.as_mut() else {
             return Ok(());
         };
-        let capped = capacity.min(rk::MEASURE_LOG_MAX_BATCH);
+        let defer = MeasureDefer::new(capacity);
         let ctx = state.context().clone();
-        rk::begin_measure_log(&ctx, state, capped)?;
-        self.measure_defer = Some(MeasureDefer {
-            pending: Vec::with_capacity(capped),
-            capacity: capped,
-        });
+        rk::begin_measure_log(&ctx, state, defer.capacity())?;
+        self.measure_defer = Some(defer);
         Ok(())
     }
 
@@ -159,18 +150,14 @@ impl RealStatevectorBackend {
         let Some(defer) = self.measure_defer.as_mut() else {
             return Ok(());
         };
-        if defer.pending.is_empty() {
+        if defer.is_empty() {
             return Ok(());
         }
-        let slots = defer.pending.len();
+        let slots = defer.len();
         let state = self.gpu_state.as_mut().expect("gpu state active");
         let ctx = state.context().clone();
         let outcomes = rk::read_measure_log(&ctx, state, slots)?;
-        for (target_bit, outcome) in defer.pending.drain(..).zip(outcomes) {
-            if let Some(cbit) = target_bit {
-                self.classical_bits[cbit] = outcome;
-            }
-        }
+        defer.drain_into(&mut self.classical_bits, outcomes);
         state.fold_pending_norm_if_large()?;
         Ok(())
     }
@@ -179,6 +166,38 @@ impl RealStatevectorBackend {
         let res = self.sync_measure_log();
         self.measure_defer = None;
         res
+    }
+
+    fn measure_logged_gpu(
+        &mut self,
+        qubit: usize,
+        classical_bit: Option<usize>,
+        u: f64,
+    ) -> Result<()> {
+        if self
+            .measure_defer
+            .as_ref()
+            .expect("measure_logged_gpu called outside a deferred run")
+            .is_full()
+        {
+            self.sync_measure_log()?;
+        }
+        let slot = self
+            .measure_defer
+            .as_mut()
+            .expect("measure_logged_gpu called outside a deferred run")
+            .push(classical_bit);
+        let state = self.gpu_state.as_mut().expect("gpu state active");
+        let ctx = state.context().clone();
+        rk::measure_logged(&ctx, state, qubit, slot, u, classical_bit.is_none())?;
+        if self
+            .measure_defer
+            .as_ref()
+            .is_some_and(MeasureDefer::is_full)
+        {
+            self.sync_measure_log()?;
+        }
+        Ok(())
     }
 
     pub(super) fn apply_measure_gpu(&mut self, qubit: usize, classical_bit: usize) -> Result<()> {
@@ -194,23 +213,7 @@ impl RealStatevectorBackend {
         );
         let u: f64 = self.rng.random();
         if self.measure_defer.is_some() {
-            let full = {
-                let defer = self.measure_defer.as_ref().unwrap();
-                defer.pending.len() >= defer.capacity
-            };
-            if full {
-                self.sync_measure_log()?;
-            }
-            let defer = self.measure_defer.as_mut().unwrap();
-            let slot = defer.pending.len();
-            let state = self.gpu_state.as_mut().expect("gpu state active");
-            let ctx = state.context().clone();
-            rk::measure_logged(&ctx, state, qubit, slot, u, false)?;
-            defer.pending.push(Some(classical_bit));
-            if defer.pending.len() >= defer.capacity {
-                self.sync_measure_log()?;
-            }
-            return Ok(());
+            return self.measure_logged_gpu(qubit, Some(classical_bit), u);
         }
         let state = self.gpu_state.as_mut().expect("gpu state active");
         let ctx = state.context().clone();
@@ -232,23 +235,7 @@ impl RealStatevectorBackend {
         );
         let u: f64 = self.rng.random();
         if self.measure_defer.is_some() {
-            let full = {
-                let defer = self.measure_defer.as_ref().unwrap();
-                defer.pending.len() >= defer.capacity
-            };
-            if full {
-                self.sync_measure_log()?;
-            }
-            let defer = self.measure_defer.as_mut().unwrap();
-            let slot = defer.pending.len();
-            let state = self.gpu_state.as_mut().expect("gpu state active");
-            let ctx = state.context().clone();
-            rk::measure_logged(&ctx, state, qubit, slot, u, true)?;
-            defer.pending.push(None);
-            if defer.pending.len() >= defer.capacity {
-                self.sync_measure_log()?;
-            }
-            return Ok(());
+            return self.measure_logged_gpu(qubit, None, u);
         }
         let state = self.gpu_state.as_mut().expect("gpu state active");
         let ctx = state.context().clone();

@@ -2,11 +2,24 @@
 
 #[cfg(target_arch = "x86_64")]
 use super::SimdLanePatches;
+use super::herald::{BpOsdHeraldScratch, BpOsdHeraldTable, prob_to_llr_clamped};
 use super::scratch::{BpOsdScratch, BpOsdSimdScratch};
 use super::{BpMethod, BpOsdDecoder, TANH_CLAMP, Unexplained};
 use crate::error::{PrismError, Result};
-use crate::qec::decoder::ShotDecoder;
-use crate::sim::compiled::{PackedShots, ShotLayout};
+use crate::qec::decoder::{PackedShotsExt, ShotDecoder, patch_heralds_into};
+use crate::sim::compiled::PackedShots;
+
+/// Finite check-to-variable LLR magnitude emitted by degree-1 parity checks in
+/// min-sum BP. Strongly enforces the pinned parity constraint while staying
+/// exact under `posterior - c2v` in both `f32` and `f64`.
+const MIN_SUM_DEG1_LLR: f64 = 4096.0;
+
+pub(super) type HeraldChunkCtx<'a> = (
+    &'a BpOsdHeraldTable,
+    &'a [u64],
+    usize,
+    &'a mut BpOsdHeraldScratch,
+);
 
 impl BpOsdDecoder {
     pub(super) fn decode_packed_layered_min_sum(
@@ -25,14 +38,7 @@ impl BpOsdDecoder {
         }
         let num_shots = detectors.num_shots();
         let m_words = self.num_detectors.div_ceil(64);
-        let transposed;
-        let rows: &[u64] = match detectors.layout() {
-            ShotLayout::ShotMajor => detectors.raw_data(),
-            ShotLayout::MeasMajor => {
-                transposed = detectors.clone().into_shot_major_data();
-                &transposed
-            }
-        };
+        let rows = detectors.as_shot_major();
         let out_words = self.obs_words;
         let mut out = vec![0u64; num_shots * out_words];
         #[cfg(target_arch = "x86_64")]
@@ -41,8 +47,12 @@ impl BpOsdDecoder {
         let use_avx2 = false;
 
         #[cfg(feature = "parallel")]
-        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
+        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD
+            && out_words > 0
+            && rayon::current_num_threads() > 1
+        {
             use rayon::prelude::*;
+            let rows = rows.as_ref();
             let chunk_shots = if num_shots <= 512 { 8 } else { 16 };
             let failure = out
                 .par_chunks_mut(chunk_shots * out_words)
@@ -52,9 +62,9 @@ impl BpOsdDecoder {
                     |(scratch, simd), (chunk, chunk_out)| {
                         let start = chunk * chunk_shots;
                         let count = chunk_out.len() / out_words;
-                        self.decode_chunk_layered_min_sum(
+                        self.decode_chunk_layered_min_sum::<false>(
                             rows, m_words, start, count, chunk_out, out_words, scaling, use_avx2,
-                            scratch, simd,
+                            scratch, simd, None,
                         )
                     },
                 )
@@ -77,8 +87,8 @@ impl BpOsdDecoder {
 
         let mut scratch = self.scratch();
         let mut simd = None;
-        if let Some((shot, failure)) = self.decode_chunk_layered_min_sum(
-            rows,
+        if let Some((shot, failure)) = self.decode_chunk_layered_min_sum::<false>(
+            &rows,
             m_words,
             0,
             num_shots,
@@ -88,6 +98,7 @@ impl BpOsdDecoder {
             use_avx2,
             &mut scratch,
             &mut simd,
+            None,
         ) {
             return Err(Self::failure_error(failure, shot));
         }
@@ -99,7 +110,7 @@ impl BpOsdDecoder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn decode_chunk_layered_min_sum(
+    pub(super) fn decode_chunk_layered_min_sum<const HERALDED: bool>(
         &self,
         rows: &[u64],
         m_words: usize,
@@ -111,6 +122,7 @@ impl BpOsdDecoder {
         use_avx2: bool,
         s: &mut BpOsdScratch,
         simd_slot: &mut Option<BpOsdSimdScratch>,
+        mut herald: Option<HeraldChunkCtx<'_>>,
     ) -> Option<(usize, Unexplained)> {
         #[cfg(not(target_arch = "x86_64"))]
         let _ = scaling;
@@ -123,7 +135,14 @@ impl BpOsdDecoder {
                 } else {
                     &mut []
                 };
-                if let Err(failure) = self.solve_shot(row, shot_out, s) {
+                let res = if HERALDED {
+                    let (table, herald_rows, h_words, hs) = herald.as_mut().unwrap();
+                    let h_row = &herald_rows[shot * *h_words..(shot + 1) * *h_words];
+                    self.solve_shot_heralded(table, row, h_row, shot_out, s, hs)
+                } else {
+                    self.solve_shot(row, shot_out, s)
+                };
+                if let Err(failure) = res {
                     return Some((shot, failure));
                 }
             }
@@ -132,14 +151,25 @@ impl BpOsdDecoder {
 
         let mut pending_offsets = [0usize; 8];
         let mut pending_any = [false; 8];
+        let mut pending_neg = [false; 8];
+        let mut patch_offsets = [0usize; 9];
+        let mut patches: Vec<(u32, f64)> = if HERALDED {
+            Vec::with_capacity(64)
+        } else {
+            Vec::new()
+        };
         let mut pending = 0usize;
 
         let flush = |pending: &mut usize,
                      pending_offsets: &[usize; 8],
                      pending_any: &[bool; 8],
+                     pending_neg: &[bool; 8],
+                     patch_offsets: &[usize; 9],
+                     patches: &mut Vec<(u32, f64)>,
                      chunk_out: &mut [u64],
                      s: &mut BpOsdScratch,
-                     simd_slot: &mut Option<BpOsdSimdScratch>|
+                     simd_slot: &mut Option<BpOsdSimdScratch>,
+                     herald: &mut Option<HeraldChunkCtx<'_>>|
          -> Option<(usize, Unexplained)> {
             let count = *pending;
             *pending = 0;
@@ -166,9 +196,23 @@ impl BpOsdDecoder {
                         }
                     }
                 }
-                // SAFETY: AVX2 detected.
-                let converged_mask = unsafe {
-                    self.belief_propagation_layered_f32_avx2_x8::<false>(scaling, count, simd, None)
+                let converged_mask = if HERALDED && !patches.is_empty() {
+                    // SAFETY: AVX2 detected.
+                    unsafe {
+                        self.belief_propagation_layered_f32_avx2_x8::<true>(
+                            scaling,
+                            count,
+                            simd,
+                            Some((patch_offsets, patches.as_slice())),
+                        )
+                    }
+                } else {
+                    // SAFETY: AVX2 detected.
+                    unsafe {
+                        self.belief_propagation_layered_f32_avx2_x8::<false>(
+                            scaling, count, simd, None,
+                        )
+                    }
                 };
                 for (lane, &offset) in pending_offsets.iter().enumerate().take(count) {
                     let shot = chunk_start + offset;
@@ -188,21 +232,62 @@ impl BpOsdDecoder {
                         &mut []
                     };
                     let converged = (converged_mask & bit_mask) != 0;
-                    if let Err(failure) = self.finish_after_bp(
-                        &self.prior,
-                        converged,
-                        pending_any[lane],
-                        self.nonnegative_priors,
-                        shot_out,
-                        s,
-                    ) {
+                    let res = if HERALDED {
+                        let lane_slice = &patches[patch_offsets[lane]..patch_offsets[lane + 1]];
+                        if lane_slice.is_empty() {
+                            self.finish_after_bp(
+                                &self.prior,
+                                converged,
+                                pending_any[lane],
+                                self.nonnegative_priors,
+                                shot_out,
+                                s,
+                            )
+                        } else {
+                            let (_, _, _, hs) = herald.as_mut().unwrap();
+                            for &(col, llr) in lane_slice {
+                                hs.shot_prior[col as usize] = llr;
+                            }
+                            let r = self.finish_after_bp(
+                                &hs.shot_prior,
+                                converged,
+                                pending_any[lane],
+                                self.nonnegative_priors && !pending_neg[lane],
+                                shot_out,
+                                s,
+                            );
+                            for &(col, _) in lane_slice {
+                                hs.shot_prior[col as usize] = self.prior[col as usize];
+                            }
+                            r
+                        }
+                    } else {
+                        self.finish_after_bp(
+                            &self.prior,
+                            converged,
+                            pending_any[lane],
+                            self.nonnegative_priors,
+                            shot_out,
+                            s,
+                        )
+                    };
+                    if let Err(failure) = res {
+                        if HERALDED {
+                            patches.clear();
+                        }
                         return Some((shot, failure));
                     }
+                }
+                if HERALDED {
+                    patches.clear();
                 }
                 return None;
             }
 
-            let _ = (simd_slot, pending_any);
+            let _ = (simd_slot, pending_any, pending_neg, patch_offsets);
+            if HERALDED {
+                patches.clear();
+            }
             for &offset in pending_offsets.iter().take(count) {
                 let shot = chunk_start + offset;
                 let row = &rows[shot * m_words..(shot + 1) * m_words];
@@ -211,7 +296,14 @@ impl BpOsdDecoder {
                 } else {
                     &mut []
                 };
-                if let Err(failure) = self.solve_shot(row, shot_out, s) {
+                let res = if HERALDED {
+                    let (table, herald_rows, h_words, hs) = herald.as_mut().unwrap();
+                    let h_row = &herald_rows[shot * *h_words..(shot + 1) * *h_words];
+                    self.solve_shot_heralded(table, row, h_row, shot_out, s, hs)
+                } else {
+                    self.solve_shot(row, shot_out, s)
+                };
+                if let Err(failure) = res {
                     return Some((shot, failure));
                 }
             }
@@ -222,7 +314,34 @@ impl BpOsdDecoder {
             let shot = chunk_start + offset;
             let row = &rows[shot * m_words..(shot + 1) * m_words];
             let any = row.iter().any(|&w| w != 0);
-            if !any && self.nonnegative_priors {
+            if HERALDED {
+                let patch_start = patches.len();
+                let mut has_neg = false;
+                let (table, herald_rows, h_words, hs) = herald.as_mut().unwrap();
+                let h_row = &herald_rows[shot * *h_words..(shot + 1) * *h_words];
+                if patch_heralds_into(
+                    h_row,
+                    table.num_heralds,
+                    &table.herald_col_offsets,
+                    &table.herald_col_targets,
+                    &table.bg_prob,
+                    &mut hs.patch,
+                ) {
+                    for &col in &hs.patch.touched {
+                        let llr = prob_to_llr_clamped(hs.patch.prob[col as usize]);
+                        has_neg |= llr < 0.0;
+                        patches.push((col, llr));
+                    }
+                    hs.patch.touched.clear();
+                }
+                if !any && self.nonnegative_priors && !has_neg {
+                    patches.truncate(patch_start);
+                    continue;
+                }
+                patch_offsets[pending] = patch_start;
+                patch_offsets[pending + 1] = patches.len();
+                pending_neg[pending] = has_neg;
+            } else if !any && self.nonnegative_priors {
                 continue;
             }
             pending_offsets[pending] = offset;
@@ -233,9 +352,13 @@ impl BpOsdDecoder {
                     &mut pending,
                     &pending_offsets,
                     &pending_any,
+                    &pending_neg,
+                    &patch_offsets,
+                    &mut patches,
                     chunk_out,
                     s,
                     simd_slot,
+                    &mut herald,
                 )
             {
                 return Some(err);
@@ -245,9 +368,13 @@ impl BpOsdDecoder {
             &mut pending,
             &pending_offsets,
             &pending_any,
+            &pending_neg,
+            &patch_offsets,
+            &mut patches,
             chunk_out,
             s,
             simd_slot,
+            &mut herald,
         )
     }
 
@@ -298,6 +425,19 @@ impl BpOsdDecoder {
                 let end = self.check_offsets[check + 1] as usize;
                 let degree = end - begin;
                 if degree == 0 {
+                    continue;
+                }
+                if degree == 1 {
+                    let slot = begin;
+                    let col = self.slot_column[slot] as usize;
+                    let q = s.posterior_f32[col] - s.c2v_f32[slot];
+                    let new_c2v = if s.syndrome[check] != 0 {
+                        -(MIN_SUM_DEG1_LLR as f32)
+                    } else {
+                        MIN_SUM_DEG1_LLR as f32
+                    };
+                    s.c2v_f32[slot] = new_c2v;
+                    s.posterior_f32[col] = q + new_c2v;
                     continue;
                 }
                 let mut negative = s.syndrome[check] != 0;
@@ -471,6 +611,7 @@ impl BpOsdDecoder {
         unsafe {
             let v_zero = _mm256_setzero_ps();
             let v_inf = _mm256_set1_ps(f32::INFINITY);
+            let v_deg1 = _mm256_set1_ps(MIN_SUM_DEG1_LLR as f32);
             let v_sign_bit = _mm256_set1_ps(-0.0f32);
             let v_scale = _mm256_set1_ps(scaling);
             let v_bit_masks = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
@@ -488,6 +629,21 @@ impl BpOsdDecoder {
                     let syn_eq =
                         _mm256_cmpeq_epi32(_mm256_and_si256(syn_bits, v_bit_masks), v_bit_masks);
                     let mut v_neg = _mm256_and_ps(_mm256_castsi256_ps(syn_eq), v_sign_bit);
+                    if degree == 1 {
+                        let slot = begin;
+                        let col = *self.slot_column.get_unchecked(slot) as usize;
+                        let post = _mm256_loadu_ps(simd.posterior.get_unchecked(col).as_ptr());
+                        let old_c2v = _mm256_loadu_ps(simd.c2v.get_unchecked(slot).as_ptr());
+                        let q = _mm256_sub_ps(post, old_c2v);
+                        let new_c2v = _mm256_or_ps(v_deg1, v_neg);
+                        let new_post = _mm256_add_ps(q, new_c2v);
+                        _mm256_storeu_ps(simd.c2v.get_unchecked_mut(slot).as_mut_ptr(), new_c2v);
+                        _mm256_storeu_ps(
+                            simd.posterior.get_unchecked_mut(col).as_mut_ptr(),
+                            new_post,
+                        );
+                        continue;
+                    }
                     let mut v_min1 = v_inf;
                     let mut v_min2 = v_inf;
                     let mut v_arg = _mm256_setzero_si256();
@@ -615,6 +771,18 @@ impl BpOsdDecoder {
                 let flip = s.syndrome[check] != 0;
                 match self.options.bp_method {
                     BpMethod::MinSum { scaling } => {
+                        let degree = end - begin;
+                        if degree == 0 {
+                            continue;
+                        }
+                        if degree == 1 {
+                            s.c2v[begin] = if flip {
+                                -MIN_SUM_DEG1_LLR
+                            } else {
+                                MIN_SUM_DEG1_LLR
+                            };
+                            continue;
+                        }
                         let mut negative = flip;
                         let mut min1 = f64::INFINITY;
                         let mut min2 = f64::INFINITY;

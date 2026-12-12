@@ -4,6 +4,7 @@
 //! Weighted cluster growth in the `ln((1-p)/p)` metric followed by peeling on
 //! the grown erasure, per Delfosse and Nickerson (arXiv:1709.06218).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -40,22 +41,16 @@ struct UfHeraldTable {
     herald_edge_targets: Vec<(u32, f64)>,
 }
 
-struct UfHeraldScratch {
+pub(super) struct UfHeraldScratch {
     edge_weight: Vec<f64>,
-    edge_prob: Vec<f64>,
-    touched_edges: Vec<u32>,
-    edge_mark: Vec<u64>,
-    edge_stamp: u64,
+    patch: HeraldPatchScratch,
 }
 
 impl UfHeraldScratch {
     fn new(decoder: &UnionFindDecoder, table: &UfHeraldTable) -> Self {
         Self {
             edge_weight: decoder.edge_weight.clone(),
-            edge_prob: table.edge_bg_prob.clone(),
-            touched_edges: Vec::with_capacity(32),
-            edge_mark: vec![0; decoder.edge_weight.len()],
-            edge_stamp: 0,
+            patch: HeraldPatchScratch::new(&table.edge_bg_prob),
         }
     }
 }
@@ -270,51 +265,7 @@ impl UnionFindDecoder {
     ///
     /// Rejects mismatched `syndrome` or `heralds` lengths and unexplainable syndromes.
     pub fn decode_shot_heralded(&self, syndrome: &[bool], heralds: &[bool]) -> Result<Vec<bool>> {
-        if syndrome.len() != self.num_detectors {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "syndrome has {} bits, the model has {} detectors",
-                    syndrome.len(),
-                    self.num_detectors
-                ),
-            });
-        }
-        let expected_heralds = self.num_heralds();
-        if heralds.len() != expected_heralds {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "heralds has {} bits, the decoder expects {expected_heralds}",
-                    heralds.len()
-                ),
-            });
-        }
-        let mut det_row = vec![0u64; self.num_detectors.div_ceil(64)];
-        for (d, &bit) in syndrome.iter().enumerate() {
-            if bit {
-                det_row[d / 64] |= 1u64 << (d % 64);
-            }
-        }
-        let mut out_row = vec![0u64; self.obs_words];
-        let mut s = DecodeScratch::new(self);
-        if let Some(table) = self.herald.as_deref() {
-            let mut h_row = vec![0u64; expected_heralds.div_ceil(64)];
-            for (h, &bit) in heralds.iter().enumerate() {
-                if bit {
-                    h_row[h / 64] |= 1u64 << (h % 64);
-                }
-            }
-            let mut hs = UfHeraldScratch::new(self, table);
-            self.decode_shot_heralded_row(table, &det_row, &h_row, &mut out_row, &mut s, &mut hs)
-                .map_err(|failure| failure.into_error(0))?;
-        } else {
-            self.decode_shot(&det_row, &mut out_row, &mut s)
-                .map_err(|failure| failure.into_error(0))?;
-        }
-        let mut result = vec![false; self.num_observables];
-        for (o, bit) in result.iter_mut().enumerate() {
-            *bit = (out_row[o / 64] >> (o % 64)) & 1 != 0;
-        }
-        Ok(result)
+        decode_heralded_shot(self, syndrome, heralds)
     }
 
     /// Decode packed detector samples with per-shot herald bits (`heralds` has one
@@ -329,115 +280,7 @@ impl UnionFindDecoder {
         detectors: &PackedShots,
         heralds: &PackedShots,
     ) -> Result<PackedShots> {
-        if detectors.num_measurements() != self.num_detectors {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "detector shots carry {} measurements, the model has {} detectors",
-                    detectors.num_measurements(),
-                    self.num_detectors
-                ),
-            });
-        }
-        let expected_heralds = self.num_heralds();
-        if heralds.num_shots() != detectors.num_shots()
-            || heralds.num_measurements() != expected_heralds
-        {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "herald shots carry {} shots of {} heralds, expected {} shots of {}",
-                    heralds.num_shots(),
-                    heralds.num_measurements(),
-                    detectors.num_shots(),
-                    expected_heralds
-                ),
-            });
-        }
-        let Some(table) = self.herald.as_deref() else {
-            return self.decode_packed(detectors);
-        };
-
-        let num_shots = detectors.num_shots();
-        let m_words = self.num_detectors.div_ceil(64);
-        let h_words = table.num_heralds.div_ceil(64);
-        let det_transposed;
-        let det_rows: &[u64] = match detectors.layout() {
-            ShotLayout::ShotMajor => detectors.raw_data(),
-            ShotLayout::MeasMajor => {
-                det_transposed = detectors.clone().into_shot_major_data();
-                &det_transposed
-            }
-        };
-        let herald_transposed;
-        let herald_rows: &[u64] = match heralds.layout() {
-            ShotLayout::ShotMajor => heralds.raw_data(),
-            ShotLayout::MeasMajor => {
-                herald_transposed = heralds.clone().into_shot_major_data();
-                &herald_transposed
-            }
-        };
-        let out_words = self.obs_words;
-        let mut out = vec![0u64; num_shots * out_words];
-
-        #[cfg(feature = "parallel")]
-        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
-            use rayon::prelude::*;
-            let failure = out
-                .par_chunks_mut(Self::SHOT_CHUNK * out_words)
-                .enumerate()
-                .map_init(
-                    || (DecodeScratch::new(self), UfHeraldScratch::new(self, table)),
-                    |(scratch, h_scratch), (chunk, chunk_out)| {
-                        for (offset, shot_out) in chunk_out.chunks_mut(out_words).enumerate() {
-                            let shot = chunk * Self::SHOT_CHUNK + offset;
-                            let row = &det_rows[shot * m_words..(shot + 1) * m_words];
-                            let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
-                            if let Err(failure) = self.decode_shot_heralded_row(
-                                table, row, h_row, shot_out, scratch, h_scratch,
-                            ) {
-                                return Some((shot, failure));
-                            }
-                        }
-                        None
-                    },
-                )
-                .reduce(
-                    || None,
-                    |a, b| match (a, b) {
-                        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-                        (a, b) => a.or(b),
-                    },
-                );
-            if let Some((shot, failure)) = failure {
-                return Err(failure.into_error(shot));
-            }
-            return Ok(PackedShots::from_shot_major(
-                out,
-                num_shots,
-                self.num_observables,
-            ));
-        }
-
-        let mut scratch = DecodeScratch::new(self);
-        let mut h_scratch = UfHeraldScratch::new(self, table);
-        for shot in 0..num_shots {
-            let row = &det_rows[shot * m_words..(shot + 1) * m_words];
-            let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
-            let shot_out = &mut out[shot * out_words..(shot + 1) * out_words];
-            self.decode_shot_heralded_row(
-                table,
-                row,
-                h_row,
-                shot_out,
-                &mut scratch,
-                &mut h_scratch,
-            )
-            .map_err(|failure| failure.into_error(shot))?;
-        }
-        Ok(PackedShots::from_shot_major(
-            out,
-            num_shots,
-            self.num_observables,
-        ))
+        decode_heralded_batch(self, detectors, heralds)
     }
 
     /// Decode `detectors` with per-shot `heralds` and return the logical error rate.
@@ -452,10 +295,7 @@ impl UnionFindDecoder {
         heralds: &PackedShots,
         observables: &PackedShots,
     ) -> Result<f64> {
-        logical_error_rate(
-            &self.decode_packed_heralded(detectors, heralds)?,
-            observables,
-        )
+        logical_error_rate_heralded(self, detectors, heralds, observables)
     }
 
     fn decode_shot_heralded_row(
@@ -470,48 +310,26 @@ impl UnionFindDecoder {
         if row.iter().all(|&w| w == 0) {
             return Ok(());
         }
-        if h_row.iter().all(|&w| w == 0) {
+        if !patch_heralds_into(
+            h_row,
+            table.num_heralds,
+            &table.herald_edge_offsets,
+            &table.herald_edge_targets,
+            &table.edge_bg_prob,
+            &mut hs.patch,
+        ) {
             return self.decode_shot(row, out_row, s);
         }
-        hs.touched_edges.clear();
-        hs.edge_stamp += 1;
-        let stamp = hs.edge_stamp;
-        for (w, &word) in h_row.iter().enumerate() {
-            let mut bits = word;
-            let base = w * 64;
-            while bits != 0 {
-                let h = base + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if h >= table.num_heralds {
-                    break;
-                }
-                let begin = table.herald_edge_offsets[h] as usize;
-                let end = table.herald_edge_offsets[h + 1] as usize;
-                for &(edge, q) in &table.herald_edge_targets[begin..end] {
-                    let e = edge as usize;
-                    if hs.edge_mark[e] != stamp {
-                        hs.edge_mark[e] = stamp;
-                        hs.touched_edges.push(edge);
-                        hs.edge_prob[e] = table.edge_bg_prob[e];
-                    }
-                    let p = hs.edge_prob[e];
-                    hs.edge_prob[e] = compose_independent(p, q);
-                }
-            }
-        }
-        if hs.touched_edges.is_empty() {
-            return self.decode_shot(row, out_row, s);
-        }
-        for &edge in &hs.touched_edges {
+        for &edge in &hs.patch.touched {
             let e = edge as usize;
-            hs.edge_weight[e] = uf_edge_weight(hs.edge_prob[e]);
+            hs.edge_weight[e] = uf_edge_weight(hs.patch.prob[e]);
         }
         let res = self.decode_shot_with_weights(&hs.edge_weight, row, out_row, s);
-        for &edge in &hs.touched_edges {
+        for &edge in &hs.patch.touched {
             let e = edge as usize;
             hs.edge_weight[e] = self.edge_weight[e];
         }
-        hs.touched_edges.clear();
+        hs.patch.touched.clear();
         res
     }
 
@@ -1027,6 +845,158 @@ impl ShotDecoder for UnionFindDecoder {
     }
 }
 
+impl HeraldedShotDecoder for UnionFindDecoder {
+    type HeraldScratch = UfHeraldScratch;
+
+    fn num_heralds(&self) -> usize {
+        UnionFindDecoder::num_heralds(self)
+    }
+
+    fn herald_scratch(&self) -> Option<UfHeraldScratch> {
+        self.herald
+            .as_deref()
+            .map(|table| UfHeraldScratch::new(self, table))
+    }
+
+    fn decode_shot_heralded_row(
+        &self,
+        row: &[u64],
+        h_row: &[u64],
+        out_row: &mut [u64],
+        scratch: &mut DecodeScratch,
+        herald_scratch: &mut UfHeraldScratch,
+    ) -> std::result::Result<(), Stuck> {
+        let table = self
+            .herald
+            .as_deref()
+            .expect("herald table present when herald_scratch is Some");
+        UnionFindDecoder::decode_shot_heralded_row(
+            self,
+            table,
+            row,
+            h_row,
+            out_row,
+            scratch,
+            herald_scratch,
+        )
+    }
+}
+
+/// Extension methods on [`PackedShots`] shared by QEC decoders.
+pub(super) trait PackedShotsExt {
+    /// Borrow shot-major words directly or transpose measurement-major data once.
+    fn as_shot_major(&self) -> Cow<'_, [u64]>;
+}
+
+impl PackedShotsExt for PackedShots {
+    #[inline]
+    fn as_shot_major(&self) -> Cow<'_, [u64]> {
+        match self.layout() {
+            ShotLayout::ShotMajor => Cow::Borrowed(self.raw_data()),
+            ShotLayout::MeasMajor => Cow::Owned(self.clone().into_shot_major_data()),
+        }
+    }
+}
+
+/// Path-halving union-find root lookup shared across QEC decoders.
+#[inline]
+pub(super) fn uf_find(parent: &mut [u32], mut x: usize) -> usize {
+    while parent[x] as usize != x {
+        let gp = parent[parent[x] as usize];
+        parent[x] = gp;
+        x = gp as usize;
+    }
+    x
+}
+
+/// Symmetric difference of two strictly ascending `u32` slices written into `out`.
+#[inline]
+pub(super) fn xor_sorted_u32(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
+    out.clear();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+}
+
+/// Reusable per-shot stamp-marked probability scratch for herald patching.
+pub(super) struct HeraldPatchScratch {
+    pub(super) prob: Vec<f64>,
+    pub(super) touched: Vec<u32>,
+    mark: Vec<u64>,
+    stamp: u64,
+}
+
+impl HeraldPatchScratch {
+    pub(super) fn new(bg_prob: &[f64]) -> Self {
+        Self {
+            prob: bg_prob.to_vec(),
+            touched: Vec::with_capacity(32),
+            mark: vec![0; bg_prob.len()],
+            stamp: 0,
+        }
+    }
+}
+
+/// Compose conditional probabilities for all fired heralds in `h_row` into
+/// `patch`, recording every touched edge/column index once in `patch.touched`.
+/// Returns whether any item was touched.
+#[inline]
+pub(super) fn patch_heralds_into(
+    h_row: &[u64],
+    num_heralds: usize,
+    herald_offsets: &[u32],
+    herald_targets: &[(u32, f64)],
+    bg_prob: &[f64],
+    patch: &mut HeraldPatchScratch,
+) -> bool {
+    patch.touched.clear();
+    if h_row.iter().all(|&word| word == 0) {
+        return false;
+    }
+    patch.stamp += 1;
+    let stamp = patch.stamp;
+    for (w, &word) in h_row.iter().enumerate() {
+        let mut bits = word;
+        let base = w * 64;
+        while bits != 0 {
+            let h = base + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if h >= num_heralds {
+                break;
+            }
+            let begin = herald_offsets[h] as usize;
+            let end = herald_offsets[h + 1] as usize;
+            for &(item, q) in &herald_targets[begin..end] {
+                let idx = item as usize;
+                if patch.mark[idx] != stamp {
+                    patch.mark[idx] = stamp;
+                    patch.touched.push(item);
+                    patch.prob[idx] = bg_prob[idx];
+                }
+                let p = patch.prob[idx];
+                patch.prob[idx] = compose_independent(p, q);
+            }
+        }
+    }
+    !patch.touched.is_empty()
+}
+
 /// Per-shot contract the batch driver runs a decoder through. A shot reads
 /// one shot-major detector row and XORs its prediction into a zeroed
 /// observable row.
@@ -1052,6 +1022,206 @@ pub(super) trait ShotDecoder: Sync {
     fn failure_error(failure: Self::Failure, shot: usize) -> PrismError;
 }
 
+/// Per-shot contract for herald-aware decoders.
+pub(super) trait HeraldedShotDecoder: ShotDecoder {
+    type HeraldScratch: Send;
+
+    fn num_heralds(&self) -> usize;
+    fn herald_scratch(&self) -> Option<Self::HeraldScratch>;
+    fn decode_shot_heralded_row(
+        &self,
+        row: &[u64],
+        h_row: &[u64],
+        out_row: &mut [u64],
+        scratch: &mut Self::Scratch,
+        herald_scratch: &mut Self::HeraldScratch,
+    ) -> std::result::Result<(), Self::Failure>;
+}
+
+pub(super) fn validate_heralded_inputs(
+    num_detectors: usize,
+    expected_heralds: usize,
+    detectors: &PackedShots,
+    heralds: &PackedShots,
+) -> Result<()> {
+    if detectors.num_measurements() != num_detectors {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "detector shots carry {} measurements, the model has {} detectors",
+                detectors.num_measurements(),
+                num_detectors
+            ),
+        });
+    }
+    if heralds.num_shots() != detectors.num_shots()
+        || heralds.num_measurements() != expected_heralds
+    {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "herald shots carry {} shots of {} heralds, expected {} shots of {}",
+                heralds.num_shots(),
+                heralds.num_measurements(),
+                detectors.num_shots(),
+                expected_heralds
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn decode_heralded_shot<D: HeraldedShotDecoder>(
+    decoder: &D,
+    syndrome: &[bool],
+    heralds: &[bool],
+) -> Result<Vec<bool>> {
+    let num_detectors = decoder.num_detectors();
+    let num_observables = decoder.num_observables();
+    if syndrome.len() != num_detectors {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "syndrome has {} bits, the model has {} detectors",
+                syndrome.len(),
+                num_detectors
+            ),
+        });
+    }
+    let expected_heralds = decoder.num_heralds();
+    if heralds.len() != expected_heralds {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "heralds has {} bits, the decoder expects {expected_heralds}",
+                heralds.len()
+            ),
+        });
+    }
+    let mut det_row = vec![0u64; num_detectors.div_ceil(64)];
+    for (d, &bit) in syndrome.iter().enumerate() {
+        if bit {
+            det_row[d / 64] |= 1u64 << (d % 64);
+        }
+    }
+    let mut out_row = vec![0u64; num_observables.div_ceil(64)];
+    let mut scratch = decoder.scratch();
+    if let Some(mut hs) = decoder.herald_scratch() {
+        let mut h_row = vec![0u64; expected_heralds.div_ceil(64)];
+        for (h, &bit) in heralds.iter().enumerate() {
+            if bit {
+                h_row[h / 64] |= 1u64 << (h % 64);
+            }
+        }
+        decoder
+            .decode_shot_heralded_row(&det_row, &h_row, &mut out_row, &mut scratch, &mut hs)
+            .map_err(|failure| D::failure_error(failure, 0))?;
+    } else {
+        decoder
+            .decode_shot(&det_row, &mut out_row, &mut scratch)
+            .map_err(|failure| D::failure_error(failure, 0))?;
+    }
+    let mut result = vec![false; num_observables];
+    for (o, bit) in result.iter_mut().enumerate() {
+        *bit = (out_row[o / 64] >> (o % 64)) & 1 != 0;
+    }
+    Ok(result)
+}
+
+pub(super) fn decode_heralded_batch<D: HeraldedShotDecoder>(
+    decoder: &D,
+    detectors: &PackedShots,
+    heralds: &PackedShots,
+) -> Result<PackedShots> {
+    let num_detectors = decoder.num_detectors();
+    let num_observables = decoder.num_observables();
+    let expected_heralds = decoder.num_heralds();
+    validate_heralded_inputs(num_detectors, expected_heralds, detectors, heralds)?;
+    let Some(mut h_scratch) = decoder.herald_scratch() else {
+        return decode_batch(decoder, detectors);
+    };
+
+    let num_shots = detectors.num_shots();
+    let m_words = num_detectors.div_ceil(64);
+    let h_words = expected_heralds.div_ceil(64);
+    let det_rows = detectors.as_shot_major();
+    let herald_rows = heralds.as_shot_major();
+    let out_words = num_observables.div_ceil(64);
+    let mut out = vec![0u64; num_shots * out_words];
+
+    #[cfg(feature = "parallel")]
+    if num_shots >= D::PARALLEL_SHOT_THRESHOLD && out_words > 0 && rayon::current_num_threads() > 1
+    {
+        use rayon::prelude::*;
+        let det_rows = det_rows.as_ref();
+        let herald_rows = herald_rows.as_ref();
+        let failure = out
+            .par_chunks_mut(D::SHOT_CHUNK * out_words)
+            .enumerate()
+            .map_init(
+                || {
+                    (
+                        decoder.scratch(),
+                        decoder
+                            .herald_scratch()
+                            .expect("herald_scratch checked above"),
+                    )
+                },
+                |(scratch, h_scratch), (chunk, chunk_out)| {
+                    for (offset, shot_out) in chunk_out.chunks_mut(out_words).enumerate() {
+                        let shot = chunk * D::SHOT_CHUNK + offset;
+                        let row = &det_rows[shot * m_words..(shot + 1) * m_words];
+                        let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
+                        if let Err(failure) = decoder
+                            .decode_shot_heralded_row(row, h_row, shot_out, scratch, h_scratch)
+                        {
+                            return Some((shot, failure));
+                        }
+                    }
+                    None
+                },
+            )
+            .reduce(
+                || None,
+                |a, b| match (a, b) {
+                    (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                    (a, b) => a.or(b),
+                },
+            );
+        if let Some((shot, failure)) = failure {
+            return Err(D::failure_error(failure, shot));
+        }
+        return Ok(PackedShots::from_shot_major(
+            out,
+            num_shots,
+            num_observables,
+        ));
+    }
+
+    let mut scratch = decoder.scratch();
+    for shot in 0..num_shots {
+        let row = &det_rows[shot * m_words..(shot + 1) * m_words];
+        let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
+        let shot_out = &mut out[shot * out_words..(shot + 1) * out_words];
+        decoder
+            .decode_shot_heralded_row(row, h_row, shot_out, &mut scratch, &mut h_scratch)
+            .map_err(|failure| D::failure_error(failure, shot))?;
+    }
+    Ok(PackedShots::from_shot_major(
+        out,
+        num_shots,
+        num_observables,
+    ))
+}
+
+pub(super) fn logical_error_rate_heralded<D: HeraldedShotDecoder>(
+    decoder: &D,
+    detectors: &PackedShots,
+    heralds: &PackedShots,
+    observables: &PackedShots,
+) -> Result<f64> {
+    logical_error_rate(
+        &decode_heralded_batch(decoder, detectors, heralds)?,
+        observables,
+    )
+}
+
 pub(super) fn decode_batch<D: ShotDecoder>(
     decoder: &D,
     detectors: &PackedShots,
@@ -1069,14 +1239,7 @@ pub(super) fn decode_batch<D: ShotDecoder>(
     }
     let num_shots = detectors.num_shots();
     let m_words = num_detectors.div_ceil(64);
-    let transposed;
-    let rows: &[u64] = match detectors.layout() {
-        ShotLayout::ShotMajor => detectors.raw_data(),
-        ShotLayout::MeasMajor => {
-            transposed = detectors.clone().into_shot_major_data();
-            &transposed
-        }
-    };
+    let rows = detectors.as_shot_major();
     let out_words = num_observables.div_ceil(64);
     let mut out = vec![0u64; num_shots * out_words];
 
@@ -1084,6 +1247,7 @@ pub(super) fn decode_batch<D: ShotDecoder>(
     if num_shots >= D::PARALLEL_SHOT_THRESHOLD && out_words > 0 && rayon::current_num_threads() > 1
     {
         use rayon::prelude::*;
+        let rows = rows.as_ref();
         let failure = out
             .par_chunks_mut(D::SHOT_CHUNK * out_words)
             .enumerate()
@@ -1157,14 +1321,7 @@ pub(super) fn logical_error_rate(
     if words == 0 {
         return Ok(0.0);
     }
-    let transposed;
-    let actual: &[u64] = match observables.layout() {
-        ShotLayout::ShotMajor => observables.raw_data(),
-        ShotLayout::MeasMajor => {
-            transposed = observables.clone().into_shot_major_data();
-            &transposed
-        }
-    };
+    let actual = observables.as_shot_major();
     let tail = match predicted.num_measurements() % 64 {
         0 => u64::MAX,
         bits => (1u64 << bits) - 1,
@@ -1189,7 +1346,8 @@ impl Stuck {
     pub(super) fn into_error(self, shot: usize) -> PrismError {
         PrismError::InvalidParameter {
             message: format!(
-                "shot {shot}: the detector component containing D{} has odd syndrome parity                  but no boundary edge, so the syndrome is impossible under the model",
+                "shot {shot}: the detector component containing D{} has odd syndrome parity \
+                 but no boundary edge, so the syndrome is impossible under the model",
                 self.detector
             ),
         }
@@ -1275,13 +1433,8 @@ impl DecodeScratch {
         self.list_next[at] = VERTEX_NONE;
     }
 
-    fn find(&mut self, mut v: u32) -> u32 {
-        while self.parent[v as usize] != v {
-            let grand = self.parent[self.parent[v as usize] as usize];
-            self.parent[v as usize] = grand;
-            v = grand;
-        }
-        v
+    fn find(&mut self, v: u32) -> u32 {
+        uf_find(&mut self.parent, v as usize) as u32
     }
 
     fn union(&mut self, a: u32, b: u32) {

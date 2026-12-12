@@ -135,6 +135,65 @@ __device__ __forceinline__ double pp_rot_flip_and_sign(
     return (k & 2) ? -1.0 : 1.0;
 }
 
+template <bool WIDE>
+__device__ __forceinline__ void pp_warp_emit(
+    int emit,
+    unsigned int lane,
+    unsigned long long x0,
+    unsigned long long x1,
+    unsigned long long z0,
+    unsigned long long z1,
+    double c,
+    unsigned long long * __restrict__ out_x0,
+    unsigned long long * __restrict__ out_x1,
+    unsigned long long * __restrict__ out_z0,
+    unsigned long long * __restrict__ out_z1,
+    double * __restrict__ out_c,
+    unsigned int * __restrict__ d_out_count)
+{
+    unsigned int mask = __ballot_sync(0xFFFFFFFFU, emit);
+    unsigned int cnt = __popc(mask);
+    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
+    unsigned int base = 0u;
+    if (lane == 0u && cnt > 0u) base = atomicAdd(d_out_count, cnt);
+    base = __shfl_sync(0xFFFFFFFFU, base, 0);
+    if (emit) {
+        unsigned int dst = base + rank;
+        out_x0[dst] = x0;
+        out_z0[dst] = z0;
+        if (WIDE) {
+            out_x1[dst] = x1;
+            out_z1[dst] = z1;
+        }
+        out_c[dst] = c;
+    }
+}
+
+__device__ __forceinline__ void pp_reduce_discard_block(
+    unsigned int tid,
+    double local_l1,
+    double local_l2,
+    double *s_l1,
+    double *s_l2,
+    double * __restrict__ d_l1_disc,
+    double * __restrict__ d_l2_disc)
+{
+    s_l1[tid] = local_l1;
+    s_l2[tid] = local_l2;
+    __syncthreads();
+    for (unsigned int s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) {
+            s_l1[tid] += s_l1[tid + s];
+            s_l2[tid] += s_l2[tid + s];
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) {
+        if (s_l1[0] != 0.0) atomicAdd(d_l1_disc, s_l1[0]);
+        if (s_l2[0] != 0.0) atomicAdd(d_l2_disc, s_l2[0]);
+    }
+}
+
 extern "C" __global__ void pp_fill_i32_neg1(int * __restrict__ buf, unsigned int n) {
     unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int stride = gridDim.x * blockDim.x;
@@ -427,22 +486,9 @@ __device__ void pp_rot_probe_emit_impl(
         }
     }
 
-    unsigned int mask = __ballot_sync(0xFFFFFFFFU, emit);
-    unsigned int cnt = __popc(mask);
-    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
-    unsigned int base = 0u;
-    if (lane == 0u && cnt > 0u) base = atomicAdd(d_count, cnt);
-    base = __shfl_sync(0xFFFFFFFFU, base, 0);
-    if (emit) {
-        unsigned int dst = base + rank;
-        x0_arr[dst] = fx0;
-        z0_arr[dst] = fz0;
-        if (WIDE) {
-            x1_arr[dst] = fx1;
-            z1_arr[dst] = fz1;
-        }
-        out_c[dst] = fc;
-    }
+    pp_warp_emit<WIDE>(
+        emit, lane, fx0, fx1, fz0, fz1, fc,
+        x0_arr, x1_arr, z0_arr, z1_arr, out_c, d_count);
 }
 
 extern "C" __global__ void pp_rot_probe_emit_n64(
@@ -592,22 +638,9 @@ __device__ void pp_nonunital_p2_impl(
         }
     }
 
-    unsigned int mask = __ballot_sync(0xFFFFFFFFU, emit);
-    unsigned int cnt = __popc(mask);
-    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
-    unsigned int base = 0u;
-    if (lane == 0u && cnt > 0u) base = atomicAdd(d_count, cnt);
-    base = __shfl_sync(0xFFFFFFFFU, base, 0);
-    if (emit) {
-        unsigned int dst = base + rank;
-        x0_arr[dst] = tx0;
-        z0_arr[dst] = tz0;
-        if (WIDE) {
-            x1_arr[dst] = tx1;
-            z1_arr[dst] = tz1;
-        }
-        out_c[dst] = shift_val;
-    }
+    pp_warp_emit<WIDE>(
+        emit, lane, tx0, tx1, tz0, tz1, shift_val,
+        x0_arr, x1_arr, z0_arr, z1_arr, out_c, d_count);
 }
 
 extern "C" __global__ void pp_nonunital_p2_n64(
@@ -690,22 +723,9 @@ __device__ void pp_astar_filter_impl(
         }
     }
 
-    unsigned int mask = __ballot_sync(0xFFFFFFFFU, keep);
-    unsigned int cnt = __popc(mask);
-    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
-    unsigned int base = 0u;
-    if (lane == 0u && cnt > 0u) base = atomicAdd(d_out_count, cnt);
-    base = __shfl_sync(0xFFFFFFFFU, base, 0);
-    if (keep) {
-        unsigned int dst = base + rank;
-        out_x0[dst] = x0;
-        out_z0[dst] = z0;
-        if (WIDE) {
-            out_x1[dst] = x1;
-            out_z1[dst] = z1;
-        }
-        out_c[dst] = c;
-    }
+    pp_warp_emit<WIDE>(
+        keep, lane, x0, x1, z0, z1, c,
+        out_x0, out_x1, out_z0, out_z1, out_c, d_out_count);
 }
 
 extern "C" __global__ void pp_astar_filter_n64(
@@ -932,7 +952,8 @@ __device__ void pp_prune_top_b_impl(
     // on uniform-angle circuits where many terms share identical magnitudes.
     unsigned int tie_mask = __ballot_sync(0xFFFFFFFFU, is_tie);
     if (tie_mask != 0u) {
-        int rem_peek = __ldcg(d_rem2);
+        int rem_peek = (lane == 0u) ? __ldcg(d_rem2) : 0;
+        rem_peek = __shfl_sync(0xFFFFFFFFU, rem_peek, 0);
         if (rem_peek > 0) {
             unsigned int tie_cnt = __popc(tie_mask);
             unsigned int tie_rank = __popc(tie_mask & ((1u << lane) - 1u));
@@ -959,37 +980,11 @@ __device__ void pp_prune_top_b_impl(
         }
     }
 
-    unsigned int mask = __ballot_sync(0xFFFFFFFFU, keep);
-    unsigned int cnt = __popc(mask);
-    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
-    unsigned int base = 0u;
-    if (lane == 0u && cnt > 0u) base = atomicAdd(d_out_count, cnt);
-    base = __shfl_sync(0xFFFFFFFFU, base, 0);
-    if (keep) {
-        unsigned int dst = base + rank;
-        out_x0[dst] = x0;
-        out_z0[dst] = z0;
-        if (WIDE) {
-            out_x1[dst] = x1;
-            out_z1[dst] = z1;
-        }
-        out_c[dst] = c;
-    }
+    pp_warp_emit<WIDE>(
+        keep, lane, x0, x1, z0, z1, c,
+        out_x0, out_x1, out_z0, out_z1, out_c, d_out_count);
 
-    s_l1[tid] = local_l1;
-    s_l2[tid] = local_l2;
-    __syncthreads();
-    for (unsigned int s = 128u; s > 0u; s >>= 1) {
-        if (tid < s) {
-            s_l1[tid] += s_l1[tid + s];
-            s_l2[tid] += s_l2[tid + s];
-        }
-        __syncthreads();
-    }
-    if (tid == 0u) {
-        if (s_l1[0] != 0.0) atomicAdd(d_l1_disc, s_l1[0]);
-        if (s_l2[0] != 0.0) atomicAdd(d_l2_disc, s_l2[0]);
-    }
+    pp_reduce_discard_block(tid, local_l1, local_l2, s_l1, s_l2, d_l1_disc, d_l2_disc);
 }
 
 extern "C" __global__ void pp_prune_top_b_n64(
@@ -1069,37 +1064,11 @@ __device__ void pp_prune_eps_impl(
         }
     }
 
-    unsigned int mask = __ballot_sync(0xFFFFFFFFU, keep);
-    unsigned int cnt = __popc(mask);
-    unsigned int rank = __popc(mask & ((1u << lane) - 1u));
-    unsigned int base = 0u;
-    if (lane == 0u && cnt > 0u) base = atomicAdd(d_out_count, cnt);
-    base = __shfl_sync(0xFFFFFFFFU, base, 0);
-    if (keep) {
-        unsigned int dst = base + rank;
-        out_x0[dst] = x0;
-        out_z0[dst] = z0;
-        if (WIDE) {
-            out_x1[dst] = x1;
-            out_z1[dst] = z1;
-        }
-        out_c[dst] = c;
-    }
+    pp_warp_emit<WIDE>(
+        keep, lane, x0, x1, z0, z1, c,
+        out_x0, out_x1, out_z0, out_z1, out_c, d_out_count);
 
-    s_l1[tid] = local_l1;
-    s_l2[tid] = local_l2;
-    __syncthreads();
-    for (unsigned int s = 128u; s > 0u; s >>= 1) {
-        if (tid < s) {
-            s_l1[tid] += s_l1[tid + s];
-            s_l2[tid] += s_l2[tid + s];
-        }
-        __syncthreads();
-    }
-    if (tid == 0u) {
-        if (s_l1[0] != 0.0) atomicAdd(d_l1_disc, s_l1[0]);
-        if (s_l2[0] != 0.0) atomicAdd(d_l2_disc, s_l2[0]);
-    }
+    pp_reduce_discard_block(tid, local_l1, local_l2, s_l1, s_l2, d_l1_disc, d_l2_disc);
 }
 
 extern "C" __global__ void pp_prune_eps_n64(

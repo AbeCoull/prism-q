@@ -847,3 +847,129 @@ fn an_empty_def_is_a_call_that_does_nothing() {
     let err = parse("OPENQASM 3.0;\nqubit[1] q;\ndef f(qubit a) -> bit { }").unwrap_err();
     assert!(err.to_string().contains("body is empty"), "{err}");
 }
+
+#[test]
+fn runtime_analysis_tracks_indexed_and_static_bit_call_assigns() {
+    let indexed = parse_dynamic(
+        "OPENQASM 3.0;
+         qubit[1] q; bit[2] c;
+         def one() -> int { return 1; }
+         x q[0];
+         c[0] = measure q[0];
+         if (c[0]) { c[1] = one(); }",
+    )
+    .unwrap();
+    let shots = crate::simulate_program(&indexed)
+        .seed(42)
+        .shots(16)
+        .unwrap();
+    assert!(shots.shots.iter().all(|shot| shot == &[true, true]));
+
+    let whole_bit = parse_dynamic(
+        "OPENQASM 3.0;
+         qubit[1] q; bit[1] c; bit b;
+         def one() -> int { return 1; }
+         x q[0];
+         c[0] = measure q[0];
+         if (c[0]) { b = one(); }",
+    )
+    .unwrap();
+    let shots = crate::simulate_program(&whole_bit)
+        .seed(42)
+        .shots(16)
+        .unwrap();
+    assert!(shots.shots.iter().all(|shot| shot == &[true, true]));
+
+    let array_in_while = parse_dynamic(
+        "OPENQASM 3.0;
+         qubit[1] q; bit[1] c;
+         array[int[8], 2] arr = {0, 0};
+         def one() -> int[8] { return 1; }
+         h q[0];
+         c[0] = measure q[0];
+         while (c[0]) { arr[0] = one(); reset q[0]; c[0] = measure q[0]; }",
+    );
+    assert!(
+        matches!(array_in_while, Err(PrismError::UnsupportedConstruct { .. })),
+        "expected array mutation inside while via CallAssign to be rejected, got {array_in_while:?}"
+    );
+}
+
+#[test]
+fn switch_target_resolves_def_calls_and_evaluates_extern_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Static def in switch target under both parse and parse_dynamic.
+    let static_src = "OPENQASM 3.0;
+        qubit[1] q; bit[1] c;
+        def pick(int x) -> int { return x + 2; }
+        switch (pick(0)) {
+            case 1 { }
+            case 2 { x q[0]; }
+            default { }
+        }
+        c[0] = measure q[0];";
+    let static_circuit = parse(static_src).unwrap();
+    assert_eq!(static_circuit.gate_count(), 1);
+    let dyn_static = parse_dynamic(static_src).unwrap();
+    let shots = crate::simulate_program(&dyn_static)
+        .seed(1)
+        .shots(8)
+        .unwrap();
+    assert!(shots.shots.iter().all(|shot| shot == &[true]));
+
+    // Runtime def in switch target under parse_dynamic.
+    let runtime_def_src = "OPENQASM 3.0;
+        qubit[2] q; bit[2] c;
+        def pick(int x) -> int { return x + 1; }
+        x q[0];
+        c[0] = measure q[0];
+        int r = int(c[0]);
+        switch (pick(r)) {
+            case 1 { }
+            case 2 { x q[1]; }
+            default { }
+        }
+        c[1] = measure q[1];";
+    let runtime_def_prog = parse_dynamic(runtime_def_src).unwrap();
+    let shots = crate::simulate_program(&runtime_def_prog)
+        .seed(2)
+        .shots(8)
+        .unwrap();
+    assert!(shots.shots.iter().all(|shot| shot == &[true, true]));
+
+    // Runtime extern in switch target must evaluate exactly once per shot across multiple cases.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_cb = Arc::clone(&calls);
+    let mut externs = Externs::new();
+    externs.register("ext", move |args| {
+        calls_cb.fetch_add(1, Ordering::Relaxed);
+        Ok(ClassicalValue::Int(args[0].to_int() + 2))
+    });
+    let extern_src = "OPENQASM 3.0;
+        extern ext(int) -> int;
+        qubit[2] q; bit[2] c;
+        x q[0];
+        c[0] = measure q[0];
+        int r = int(c[0]);
+        switch (ext(r)) {
+            case 0, 1 { }
+            case 2 { }
+            case 3 { x q[1]; }
+            default { }
+        }
+        c[1] = measure q[1];";
+    let extern_prog = parse_dynamic_with_externs(extern_src, &[], &externs).unwrap();
+    let num_shots = 12;
+    let shots = crate::simulate_program(&extern_prog)
+        .seed(3)
+        .shots(num_shots)
+        .unwrap();
+    assert!(shots.shots.iter().all(|shot| shot == &[true, true]));
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        num_shots,
+        "extern in switch target must execute once per shot"
+    );
+}

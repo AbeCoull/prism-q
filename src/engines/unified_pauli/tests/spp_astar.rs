@@ -687,3 +687,19 @@ fn prepared_spd_forward_reachability_is_sound_under_concurrent_eval() {
         }
     });
 }
+
+#[test]
+fn run_spp_zero_samples_and_zero_qubits_do_not_produce_nan() {
+    let mut c = Circuit::new(2, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::T, &[0]);
+    let zero_samples = run_spp(&c, 0, 42).unwrap();
+    assert!(zero_samples.nonzero_fraction.is_finite());
+    assert_eq!(zero_samples.nonzero_fraction, 0.0);
+
+    let empty = Circuit::new(0, 0);
+    let zero_qubits = run_spp(&empty, 16, 42).unwrap();
+    assert!(zero_qubits.nonzero_fraction.is_finite());
+    assert_eq!(zero_qubits.nonzero_fraction, 0.0);
+    assert!(zero_qubits.expectations.is_empty());
+}

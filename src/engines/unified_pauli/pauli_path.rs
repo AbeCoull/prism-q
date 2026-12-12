@@ -21,8 +21,8 @@ use crate::gates::Gate;
 
 const PTM_EPS_SQ: f64 = 1e-30;
 
-type PtmRow1q = SmallVecArray<[(u8, Complex64); 4]>;
-type PtmRow2q = Vec<(u8, Complex64)>;
+pub(super) type PtmRow1q<S = Complex64> = SmallVecArray<[(u8, S); 4]>;
+pub(super) type PtmRow2q<S = Complex64> = Vec<(u8, S)>;
 
 /// Backward action of one noise channel on a weighted Pauli sum.
 ///
@@ -31,8 +31,9 @@ type PtmRow2q = Vec<(u8, Complex64)>;
 /// `(1 - gamma) Z + gamma I`, and the sum carries that identity branch as a
 /// second term rather than dropping it, so the engine stays exact on the
 /// channel rather than on its unital part. General 1q and 2q Kraus channels
-/// store their sparse adjoint transfer matrix in the ordered `X^x Z^z` basis.
-pub(super) enum ChannelAction {
+/// store their sparse adjoint transfer matrix parameterized by scalar type `S`:
+/// `Complex64` in the ordered `X^x Z^z` basis, or `f64` in the Hermitian Pauli basis.
+pub(super) enum ChannelAction<S = Complex64> {
     /// Eigenvalues for `X`, `Y`, `Z` on one qubit, plus the identity weight the
     /// `Z` letter picks up.
     Local {
@@ -41,17 +42,77 @@ pub(super) enum ChannelAction {
     },
     /// One eigenvalue for every restriction to the pair that is not `I (x) I`.
     Depolarizing2q { lambda: f64 },
-    /// Sparse adjoint transfer matrix in the ordered `{I, Z, X, XZ}` basis.
+    /// Sparse adjoint transfer matrix on 1 qubit (`code` in `0..4`).
     Ptm1q {
-        rows: Box<[PtmRow1q; 4]>,
+        rows: Box<[PtmRow1q<S>; 4]>,
         diagonal: bool,
     },
-    /// Sparse adjoint transfer matrix in the ordered `{I, Z, X, XZ}^2` basis,
-    /// with `qubits[0]` in the high two bits (`code = (a0 << 2) | a1`).
+    /// Sparse adjoint transfer matrix on 2 qubits (`code = (a0 << 2) | a1`).
     Ptm2q {
-        rows: Box<[PtmRow2q; 16]>,
+        rows: Box<[PtmRow2q<S>; 16]>,
         diagonal: bool,
     },
+}
+
+impl<S> ChannelAction<S> {
+    #[inline]
+    pub(super) fn arity(&self) -> usize {
+        match self {
+            ChannelAction::Local { .. } | ChannelAction::Ptm1q { .. } => 1,
+            ChannelAction::Depolarizing2q { .. } | ChannelAction::Ptm2q { .. } => 2,
+        }
+    }
+}
+
+pub(super) trait PtmScalar: Copy {
+    fn basis_1q(code: usize) -> [[Complex64; 2]; 2];
+    fn from_scaled_trace(tr: Complex64, scale: f64) -> Option<Self>;
+}
+
+impl PtmScalar for Complex64 {
+    #[inline]
+    fn basis_1q(code: usize) -> [[Complex64; 2]; 2] {
+        const Z: Complex64 = Complex64::new(0.0, 0.0);
+        const P: Complex64 = Complex64::new(1.0, 0.0);
+        const N: Complex64 = Complex64::new(-1.0, 0.0);
+        match code {
+            0 => [[P, Z], [Z, P]],
+            1 => [[P, Z], [Z, N]],
+            2 => [[Z, P], [P, Z]],
+            3 => [[Z, N], [P, Z]],
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn from_scaled_trace(tr: Complex64, scale: f64) -> Option<Self> {
+        let entry = tr * scale;
+        (entry.norm_sqr() > PTM_EPS_SQ).then_some(entry)
+    }
+}
+
+impl PtmScalar for f64 {
+    #[inline]
+    fn basis_1q(code: usize) -> [[Complex64; 2]; 2] {
+        const Z: Complex64 = Complex64::new(0.0, 0.0);
+        const P: Complex64 = Complex64::new(1.0, 0.0);
+        const N: Complex64 = Complex64::new(-1.0, 0.0);
+        const I: Complex64 = Complex64::new(0.0, 1.0);
+        const NI: Complex64 = Complex64::new(0.0, -1.0);
+        match code {
+            0 => [[P, Z], [Z, P]],
+            1 => [[P, Z], [Z, N]],
+            2 => [[Z, P], [P, Z]],
+            3 => [[Z, NI], [I, Z]],
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn from_scaled_trace(tr: Complex64, scale: f64) -> Option<Self> {
+        let entry = tr.re * scale;
+        (entry * entry > PTM_EPS_SQ).then_some(entry)
+    }
 }
 
 fn supports_pauli_path_channel(channel: &NoiseChannel) -> bool {
@@ -68,23 +129,9 @@ fn supports_pauli_path_channel(channel: &NoiseChannel) -> bool {
     )
 }
 
-#[inline]
-fn ordered_pauli_1q(code: usize) -> [[Complex64; 2]; 2] {
-    const Z: Complex64 = Complex64::new(0.0, 0.0);
-    const P: Complex64 = Complex64::new(1.0, 0.0);
-    const N: Complex64 = Complex64::new(-1.0, 0.0);
-    match code {
-        0 => [[P, Z], [Z, P]],
-        1 => [[P, Z], [Z, N]],
-        2 => [[Z, P], [P, Z]],
-        3 => [[Z, N], [P, Z]],
-        _ => unreachable!(),
-    }
-}
-
-fn ordered_pauli_2q(code: usize) -> [[Complex64; 4]; 4] {
-    let hi = ordered_pauli_1q(code >> 2);
-    let lo = ordered_pauli_1q(code & 3);
+fn basis_2q<S: PtmScalar>(code: usize) -> [[Complex64; 4]; 4] {
+    let hi = S::basis_1q(code >> 2);
+    let lo = S::basis_1q(code & 3);
     let mut out = [[Complex64::new(0.0, 0.0); 4]; 4];
     for r0 in 0..2 {
         for r1 in 0..2 {
@@ -98,9 +145,9 @@ fn ordered_pauli_2q(code: usize) -> [[Complex64; 4]; 4] {
     out
 }
 
-fn build_ptm_1q(kraus: &[[[Complex64; 2]; 2]]) -> ChannelAction {
-    let basis: [[[Complex64; 2]; 2]; 4] = std::array::from_fn(ordered_pauli_1q);
-    let mut rows: [PtmRow1q; 4] = Default::default();
+fn build_ptm_1q<S: PtmScalar>(kraus: &[[[Complex64; 2]; 2]]) -> ChannelAction<S> {
+    let basis: [[[Complex64; 2]; 2]; 4] = std::array::from_fn(S::basis_1q);
+    let mut rows: [PtmRow1q<S>; 4] = std::array::from_fn(|_| PtmRow1q::new());
     let mut diagonal = true;
 
     for (a, oa) in basis.iter().enumerate() {
@@ -125,8 +172,7 @@ fn build_ptm_1q(kraus: &[[[Complex64; 2]; 2]]) -> ChannelAction {
                     tr += ob[r][c].conj() * adj[r][c];
                 }
             }
-            let entry = tr * 0.5;
-            if entry.norm_sqr() > PTM_EPS_SQ {
+            if let Some(entry) = S::from_scaled_trace(tr, 0.5) {
                 if b != a {
                     diagonal = false;
                 }
@@ -141,9 +187,9 @@ fn build_ptm_1q(kraus: &[[[Complex64; 2]; 2]]) -> ChannelAction {
     }
 }
 
-fn build_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction {
-    let basis: [[[Complex64; 4]; 4]; 16] = std::array::from_fn(ordered_pauli_2q);
-    let mut rows: [Vec<(u8, Complex64)>; 16] = std::array::from_fn(|_| Vec::new());
+fn build_ptm_2q<S: PtmScalar>(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction<S> {
+    let basis: [[[Complex64; 4]; 4]; 16] = std::array::from_fn(basis_2q::<S>);
+    let mut rows: [PtmRow2q<S>; 16] = std::array::from_fn(|_| Vec::new());
     let mut diagonal = true;
 
     for (a, oa) in basis.iter().enumerate() {
@@ -180,8 +226,7 @@ fn build_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction {
                     tr += ob[r][c].conj() * adj[r][c];
                 }
             }
-            let entry = tr * 0.25;
-            if entry.norm_sqr() > PTM_EPS_SQ {
+            if let Some(entry) = S::from_scaled_trace(tr, 0.25) {
                 if b != a {
                     diagonal = false;
                 }
@@ -198,7 +243,7 @@ fn build_ptm_2q(kraus: &[[[Complex64; 4]; 4]]) -> ChannelAction {
 
 /// The backward action of `channel`, or `None` for a channel with no
 /// Pauli-basis form.
-fn channel_action(channel: &NoiseChannel) -> Option<ChannelAction> {
+pub(super) fn channel_action<S: PtmScalar>(channel: &NoiseChannel) -> Option<ChannelAction<S>> {
     if let Some(form) = analytical_pauli_channel(channel) {
         return Some(match form {
             AnalyticalPauliChannel::Local1q { lambda, z_shift } => ChannelAction::Local {
@@ -211,10 +256,42 @@ fn channel_action(channel: &NoiseChannel) -> Option<ChannelAction> {
         });
     }
     match channel {
-        NoiseChannel::Custom { kraus } => Some(build_ptm_1q(kraus)),
-        NoiseChannel::Kraus2q { kraus } => Some(build_ptm_2q(kraus)),
+        NoiseChannel::Custom { kraus } => Some(build_ptm_1q::<S>(kraus)),
+        NoiseChannel::Kraus2q { kraus } => Some(build_ptm_2q::<S>(kraus)),
         _ => None,
     }
+}
+
+pub(super) fn validate_channel_event_qubits(
+    qubits: &[usize],
+    arity: usize,
+    num_qubits: usize,
+) -> Result<()> {
+    if qubits.len() != arity {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "noise channel expects {arity} qubit(s), got {}",
+                qubits.len()
+            ),
+        });
+    }
+    for &q in qubits {
+        if q >= num_qubits {
+            return Err(PrismError::InvalidQubit {
+                index: q,
+                register_size: num_qubits,
+            });
+        }
+    }
+    if arity == 2 && qubits[0] == qubits[1] {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "2-qubit noise channel requires distinct qubits, got [{}, {}]",
+                qubits[0], qubits[1]
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Ordered-basis code `(x << 1) | z` for `qubit` (`0=I, 1=Z, 2=X, 3=XZ`).
@@ -482,7 +559,7 @@ pub(super) fn pauli_path_ops(
             }
         }
         for event in noise.after_gate.get(index).into_iter().flatten() {
-            let Some(action) = channel_action(&event.channel) else {
+            let Some(action) = channel_action::<Complex64>(&event.channel) else {
                 return Err(PrismError::BackendUnsupported {
                     backend: backend.to_string(),
                     operation: format!(
@@ -491,6 +568,7 @@ pub(super) fn pauli_path_ops(
                     ),
                 });
             };
+            validate_channel_event_qubits(&event.qubits, action.arity(), circuit.num_qubits)?;
             ops.push(PathOp::Channel(action, event.qubits.clone()));
         }
     }
@@ -558,11 +636,15 @@ pub(crate) fn run_pauli_path_weighted_observable(
     let n = circuit.num_qubits;
 
     let merged = |terms: &[(f64, &[PauliTerm])]| -> Result<Option<PauliPathResult>> {
-        with_spd_key!(n, K => Ok(propagate_pauli_path(
+        let mut unused_fwd = None;
+        with_spd_key!(n, K => Ok(propagate_pauli_path::<false, K>(
             n,
             &ops,
+            &mut unused_fwd,
             weighted_sum::<K>(n, terms)?,
             &truncation,
+            SPD_MAX_TERMS_CEILING,
+            f64::INFINITY,
         )))
     };
     if let Some(result) = merged(terms)? {
@@ -586,100 +668,7 @@ pub(crate) fn run_pauli_path_weighted_observable(
     Ok(folded)
 }
 
-fn propagate_pauli_path<K: SpdKey>(
-    num_qubits: usize,
-    ops: &[PathOp],
-    mut sum: WeightedPauliSum<K>,
-    truncation: &SpdTruncation,
-) -> Option<PauliPathResult> {
-    let mut peak_terms = sum.terms.len();
-    let mut discard = SpdDiscardStats::default();
-
-    for (t, op) in ops.iter().enumerate().rev() {
-        match op {
-            PathOp::Gate(gate, targets) => sum.apply_backward(gate, targets),
-            PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
-        }
-        truncation.enforce(&mut sum, &mut discard);
-        if sum.terms.len() > SPD_MAX_TERMS_CEILING {
-            return None;
-        }
-        if sum.terms.len() > peak_terms {
-            peak_terms = sum.terms.len();
-            if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
-                if !finish_pauli_path_with_astar(
-                    num_qubits,
-                    ops,
-                    &mut sum,
-                    t,
-                    truncation,
-                    &mut discard,
-                    &mut peak_terms,
-                ) {
-                    return None;
-                }
-                break;
-            }
-        }
-    }
-
-    truncation.final_sweep(&mut sum, &mut discard);
-
-    Some(PauliPathResult {
-        mean: sum.diagonal_expectation(),
-        peak_terms,
-        total_discarded: discard.total_discarded,
-    })
-}
-
-#[cold]
-#[inline(never)]
-fn finish_pauli_path_with_astar<K: SpdKey>(
-    num_qubits: usize,
-    ops: &[PathOp],
-    sum: &mut WeightedPauliSum<K>,
-    limit: usize,
-    truncation: &SpdTruncation,
-    discard: &mut SpdDiscardStats,
-    peak_terms: &mut usize,
-) -> bool {
-    let reach = ForwardReachability::from_path_ops(num_qubits, ops, limit);
-    let plan = reach.plan_for_path_ops(ops, limit, &sum.terms);
-    let init_filter = plan.filter(limit);
-    if init_filter.is_active() {
-        sum.terms
-            .retain(|(pauli, _)| init_filter.is_alive(pauli, &reach.basis));
-    }
-    for (t, op) in ops[..limit].iter().enumerate().rev() {
-        if sum.terms.is_empty() {
-            break;
-        }
-        if plan.skip_op[t] {
-            continue;
-        }
-        let filter = plan.filter(t);
-        match op {
-            PathOp::Gate(gate, targets) => {
-                sum.apply_backward_filtered(gate, targets, filter, &reach.basis);
-            }
-            PathOp::Channel(action, qubits) => {
-                sum.apply_backward_channel(action, qubits);
-                if filter.is_active() {
-                    sum.terms
-                        .retain(|(pauli, _)| filter.is_alive(pauli, &reach.basis));
-                }
-            }
-        }
-        truncation.enforce(sum, discard);
-        if sum.terms.len() > SPD_MAX_TERMS_CEILING {
-            return false;
-        }
-        *peak_terms = (*peak_terms).max(sum.terms.len());
-    }
-    true
-}
-
-fn propagate_pauli_path_certified<K: SpdKey>(
+fn propagate_pauli_path<const CERTIFIED: bool, K: SpdKey>(
     num_qubits: usize,
     ops: &[PathOp],
     shared_fwd: &mut Option<ForwardReachability>,
@@ -697,13 +686,14 @@ fn propagate_pauli_path_certified<K: SpdKey>(
             PathOp::Channel(action, qubits) => sum.apply_backward_channel(action, qubits),
         }
         truncation.enforce(&mut sum, &mut discard);
-        if sum.terms.len() > term_ceiling || discard.total_discarded > max_l1_discard {
+        if sum.terms.len() > term_ceiling || (CERTIFIED && discard.total_discarded > max_l1_discard)
+        {
             return None;
         }
         if sum.terms.len() > peak_terms {
             peak_terms = sum.terms.len();
             if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
-                if !finish_pauli_path_certified_with_astar(
+                if !finish_pauli_path_with_astar::<CERTIFIED, K>(
                     num_qubits,
                     ops,
                     shared_fwd,
@@ -723,7 +713,7 @@ fn propagate_pauli_path_certified<K: SpdKey>(
     }
 
     truncation.final_sweep(&mut sum, &mut discard);
-    if discard.total_discarded > max_l1_discard {
+    if CERTIFIED && discard.total_discarded > max_l1_discard {
         return None;
     }
 
@@ -737,7 +727,7 @@ fn propagate_pauli_path_certified<K: SpdKey>(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn finish_pauli_path_certified_with_astar<K: SpdKey>(
+fn finish_pauli_path_with_astar<const CERTIFIED: bool, K: SpdKey>(
     num_qubits: usize,
     ops: &[PathOp],
     shared_fwd: &mut Option<ForwardReachability>,
@@ -749,8 +739,14 @@ fn finish_pauli_path_certified_with_astar<K: SpdKey>(
     discard: &mut SpdDiscardStats,
     peak_terms: &mut usize,
 ) -> bool {
-    let reach = shared_fwd
-        .get_or_insert_with(|| ForwardReachability::from_path_ops(num_qubits, ops, ops.len()));
+    let owned_reach;
+    let reach = if CERTIFIED {
+        shared_fwd
+            .get_or_insert_with(|| ForwardReachability::from_path_ops(num_qubits, ops, ops.len()))
+    } else {
+        owned_reach = ForwardReachability::from_path_ops(num_qubits, ops, limit);
+        &owned_reach
+    };
     let plan = reach.plan_for_path_ops(ops, limit, &sum.terms);
     let init_filter = plan.filter(limit);
     if init_filter.is_active() {
@@ -778,7 +774,8 @@ fn finish_pauli_path_certified_with_astar<K: SpdKey>(
             }
         }
         truncation.enforce(sum, discard);
-        if sum.terms.len() > term_ceiling || discard.total_discarded > max_l1_discard {
+        if sum.terms.len() > term_ceiling || (CERTIFIED && discard.total_discarded > max_l1_discard)
+        {
             return false;
         }
         *peak_terms = (*peak_terms).max(sum.terms.len());
@@ -807,7 +804,7 @@ pub(crate) fn run_pauli_path_observables_certified(
 
     for obs in observables {
         let terms = [(1.0, obs.as_slice())];
-        let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+        let res = with_spd_key!(n, K => propagate_pauli_path::<true, K>(
             n,
             &ops,
             &mut shared_fwd,
@@ -842,7 +839,7 @@ pub(crate) fn run_pauli_path_weighted_certified(
         .max(SPD_MAX_TERMS_CEILING.min(65_536));
     let n = circuit.num_qubits;
     let mut shared_fwd: Option<ForwardReachability> = None;
-    let res = with_spd_key!(n, K => propagate_pauli_path_certified(
+    let res = with_spd_key!(n, K => propagate_pauli_path::<true, K>(
         n,
         &ops,
         &mut shared_fwd,

@@ -282,6 +282,28 @@ __device__ __forceinline__ unsigned long long radj_insert_zero_bits(
     return idx;
 }
 
+__device__ __forceinline__ unsigned int radj_insert_1bit(
+    unsigned int k, unsigned int mask)
+{
+    return ((k & ~mask) << 1u) | (k & mask);
+}
+
+__device__ __forceinline__ void radj_2q_masks(
+    unsigned int q0, unsigned int q1, unsigned int &lo_mask, unsigned int &hi_mask)
+{
+    unsigned int lo = (q0 < q1) ? q0 : q1;
+    unsigned int hi = (q0 < q1) ? q1 : q0;
+    lo_mask = (1u << lo) - 1u;
+    hi_mask = (1u << hi) - 1u;
+}
+
+__device__ __forceinline__ unsigned int radj_insert_2bits(
+    unsigned int k, unsigned int lo_mask, unsigned int hi_mask)
+{
+    unsigned int x = ((k & ~lo_mask) << 1u) | (k & lo_mask);
+    return ((x & ~hi_mask) << 1u) | (x & hi_mask);
+}
+
 __device__ __forceinline__ void radj_apply2x2(
     double *s, unsigned int i0, unsigned int i1,
     double m00, double m01, double m10, double m11)
@@ -381,7 +403,7 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
                 unsigned int bit = 1u << tq;
                 double acc = 0.0;
                 for (unsigned int k = tid; k < half_len; k += RADJ_BLOCK) {
-                    unsigned int i0 = ((k & ~mask) << 1u) | (k & mask);
+                    unsigned int i0 = radj_insert_1bit(k, mask);
                     unsigned int i1 = i0 | bit;
                     double p0 = s_phi[i0];
                     double p1 = s_phi[i1];
@@ -400,7 +422,7 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
                     double cs = ops.c[ci];
                     double sn = ops.c[ci + 1u];
                     for (unsigned int k = tid; k < half_len; k += RADJ_BLOCK) {
-                        unsigned int i0 = ((k & ~mask) << 1u) | (k & mask);
+                        unsigned int i0 = radj_insert_1bit(k, mask);
                         unsigned int i1 = i0 | bit;
                         radj_apply2x2(s_phi, i0, i1, cs, -sn, sn, cs);
                         radj_apply2x2(s_lam, i0, i1, cs, -sn, sn, cs);
@@ -417,7 +439,7 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
                 unsigned int mask = (1u << tq) - 1u;
                 unsigned int bit = 1u << tq;
                 for (unsigned int k = tid; k < half_len; k += RADJ_BLOCK) {
-                    unsigned int i0 = ((k & ~mask) << 1u) | (k & mask);
+                    unsigned int i0 = radj_insert_1bit(k, mask);
                     unsigned int i1 = i0 | bit;
                     radj_apply2x2(s_phi, i0, i1, m00, m01, m10, m11);
                     radj_apply2x2(s_lam, i0, i1, m00, m01, m10, m11);
@@ -426,15 +448,12 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
             } else if (kind == RADJ_CX) {
                 unsigned int c = (w >> 4u) & 0xFu;
                 unsigned int t = (w >> 8u) & 0xFu;
-                unsigned int lo = (c < t) ? c : t;
-                unsigned int hi = (c < t) ? t : c;
-                unsigned int lo_mask = (1u << lo) - 1u;
-                unsigned int hi_mask = (1u << hi) - 1u;
+                unsigned int lo_mask, hi_mask;
+                radj_2q_masks(c, t, lo_mask, hi_mask);
                 unsigned int c_bit = 1u << c;
                 unsigned int t_bit = 1u << t;
                 for (unsigned int k = tid; k < quad_len; k += RADJ_BLOCK) {
-                    unsigned int x = ((k & ~lo_mask) << 1u) | (k & lo_mask);
-                    unsigned int idx = ((x & ~hi_mask) << 1u) | (x & hi_mask);
+                    unsigned int idx = radj_insert_2bits(k, lo_mask, hi_mask);
                     unsigned int i0 = idx | c_bit;
                     unsigned int i1 = i0 | t_bit;
                     double tp = s_phi[i0]; s_phi[i0] = s_phi[i1]; s_phi[i1] = tp;
@@ -444,15 +463,11 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
             } else if (kind == RADJ_CZ) {
                 unsigned int q0 = (w >> 4u) & 0xFu;
                 unsigned int q1 = (w >> 8u) & 0xFu;
-                unsigned int lo = (q0 < q1) ? q0 : q1;
-                unsigned int hi = (q0 < q1) ? q1 : q0;
-                unsigned int lo_mask = (1u << lo) - 1u;
-                unsigned int hi_mask = (1u << hi) - 1u;
+                unsigned int lo_mask, hi_mask;
+                radj_2q_masks(q0, q1, lo_mask, hi_mask);
                 unsigned int both = (1u << q0) | (1u << q1);
                 for (unsigned int k = tid; k < quad_len; k += RADJ_BLOCK) {
-                    unsigned int x = ((k & ~lo_mask) << 1u) | (k & lo_mask);
-                    unsigned int idx = ((x & ~hi_mask) << 1u) | (x & hi_mask);
-                    unsigned int i = idx | both;
+                    unsigned int i = radj_insert_2bits(k, lo_mask, hi_mask) | both;
                     s_phi[i] = -s_phi[i];
                     s_lam[i] = -s_lam[i];
                 }
@@ -460,15 +475,12 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
             } else if (kind == RADJ_SWAP) {
                 unsigned int q0 = (w >> 4u) & 0xFu;
                 unsigned int q1 = (w >> 8u) & 0xFu;
-                unsigned int lo = (q0 < q1) ? q0 : q1;
-                unsigned int hi = (q0 < q1) ? q1 : q0;
-                unsigned int lo_mask = (1u << lo) - 1u;
-                unsigned int hi_mask = (1u << hi) - 1u;
+                unsigned int lo_mask, hi_mask;
+                radj_2q_masks(q0, q1, lo_mask, hi_mask);
                 unsigned int b0 = 1u << q0;
                 unsigned int b1 = 1u << q1;
                 for (unsigned int k = tid; k < quad_len; k += RADJ_BLOCK) {
-                    unsigned int x = ((k & ~lo_mask) << 1u) | (k & lo_mask);
-                    unsigned int idx = ((x & ~hi_mask) << 1u) | (x & hi_mask);
+                    unsigned int idx = radj_insert_2bits(k, lo_mask, hi_mask);
                     unsigned int i01 = idx | b0;
                     unsigned int i10 = idx | b1;
                     double tp = s_phi[i01]; s_phi[i01] = s_phi[i10]; s_phi[i10] = tp;
@@ -480,15 +492,12 @@ extern "C" __launch_bounds__(RADJ_BLOCK, 3) __global__ void real_adjoint_reverse
                 unsigned int q1 = (w >> 8u) & 0xFu;
                 unsigned int ci = (w >> 16u) & 0xFFFFu;
                 const double *m = ops.c + ci;
-                unsigned int lo = (q0 < q1) ? q0 : q1;
-                unsigned int hi = (q0 < q1) ? q1 : q0;
-                unsigned int lo_mask = (1u << lo) - 1u;
-                unsigned int hi_mask = (1u << hi) - 1u;
+                unsigned int lo_mask, hi_mask;
+                radj_2q_masks(q0, q1, lo_mask, hi_mask);
                 unsigned int b0 = 1u << q0;
                 unsigned int b1 = 1u << q1;
                 for (unsigned int k = tid; k < quad_len; k += RADJ_BLOCK) {
-                    unsigned int x = ((k & ~lo_mask) << 1u) | (k & lo_mask);
-                    unsigned int idx = ((x & ~hi_mask) << 1u) | (x & hi_mask);
+                    unsigned int idx = radj_insert_2bits(k, lo_mask, hi_mask);
                     radj_apply4x4(s_phi, idx, idx | b1, idx | b0, idx | b0 | b1, m);
                     radj_apply4x4(s_lam, idx, idx | b1, idx | b0, idx | b0 | b1, m);
                 }

@@ -6,12 +6,14 @@
 //! static precomputed-boundary fast path directly.
 
 use super::{INF, MatchScratch, MatchingDecoder, NONE, WEIGHT_LEVELS};
-use crate::error::{PrismError, Result};
+use crate::error::Result;
 use crate::qec::decoder::{
-    HeraldedGraphEdges, ShotDecoder, Stuck, graphlike_heralded_edges, logical_error_rate,
+    HeraldPatchScratch, HeraldedGraphEdges, HeraldedShotDecoder, Stuck, decode_heralded_batch,
+    decode_heralded_shot, graphlike_heralded_edges, logical_error_rate_heralded,
+    patch_heralds_into,
 };
-use crate::qec::herald_dem::{HeraldedDem, compose_independent};
-use crate::sim::compiled::{PackedShots, ShotLayout};
+use crate::qec::herald_dem::HeraldedDem;
+use crate::sim::compiled::PackedShots;
 
 /// Even finite weight for unheralded erasure-only edges (`p_bg == 0.0`).
 const NO_HERALD_WEIGHT: i64 = 2 * 1000 * (1i64 << 23);
@@ -26,8 +28,9 @@ fn quantize_prob(p: f64, scale: f64) -> i64 {
         0
     } else {
         let w = ((1.0 - p) / p).ln();
-        let q = 2 * (w * scale).round() as i64;
-        q.min(NO_HERALD_WEIGHT)
+        let half_max = (NO_HERALD_WEIGHT / 2) as f64;
+        let scaled = (w * scale).round().clamp(0.0, half_max) as i64;
+        2 * scaled
     }
 }
 
@@ -45,12 +48,9 @@ pub(super) struct MatchingHeraldTable {
 
 /// Reusable per-shot dynamic edge-weight and lazy-boundary buffers, allocated only
 /// for heralded decoding.
-pub(super) struct MatchHeraldScratch {
+pub(in crate::qec) struct MatchHeraldScratch {
     pub(super) edge_weight: Vec<i64>,
-    edge_prob: Vec<f64>,
-    touched_edges: Vec<u32>,
-    edge_mark: Vec<u64>,
-    edge_stamp: u64,
+    patch: HeraldPatchScratch,
     pub(super) boundary_best_dist: Vec<i64>,
     pub(super) boundary_best_entry: Vec<u32>,
     pub(super) boundary_best_edge: Vec<u32>,
@@ -58,13 +58,9 @@ pub(super) struct MatchHeraldScratch {
 
 impl MatchHeraldScratch {
     fn new(table: &MatchingHeraldTable) -> Self {
-        let num_edges = table.edge_bg_weight.len();
         Self {
             edge_weight: table.edge_bg_weight.clone(),
-            edge_prob: table.edge_bg_prob.clone(),
-            touched_edges: Vec::with_capacity(32),
-            edge_mark: vec![0; num_edges],
-            edge_stamp: 0,
+            patch: HeraldPatchScratch::new(&table.edge_bg_prob),
             boundary_best_dist: Vec::new(),
             boundary_best_entry: Vec::new(),
             boundary_best_edge: Vec::new(),
@@ -163,51 +159,7 @@ impl MatchingDecoder {
     ///
     /// Rejects mismatched `syndrome` or `heralds` lengths and unexplainable syndromes.
     pub fn decode_shot_heralded(&self, syndrome: &[bool], heralds: &[bool]) -> Result<Vec<bool>> {
-        if syndrome.len() != self.num_detectors {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "syndrome has {} bits, the model has {} detectors",
-                    syndrome.len(),
-                    self.num_detectors
-                ),
-            });
-        }
-        let expected_heralds = self.num_heralds();
-        if heralds.len() != expected_heralds {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "heralds has {} bits, the decoder expects {expected_heralds}",
-                    heralds.len()
-                ),
-            });
-        }
-        let mut det_row = vec![0u64; self.num_detectors.div_ceil(64)];
-        for (d, &bit) in syndrome.iter().enumerate() {
-            if bit {
-                det_row[d / 64] |= 1u64 << (d % 64);
-            }
-        }
-        let mut out_row = vec![0u64; self.obs_words];
-        let mut s = self.scratch();
-        if let Some(table) = self.herald.as_deref() {
-            let mut h_row = vec![0u64; expected_heralds.div_ceil(64)];
-            for (h, &bit) in heralds.iter().enumerate() {
-                if bit {
-                    h_row[h / 64] |= 1u64 << (h % 64);
-                }
-            }
-            let mut hs = MatchHeraldScratch::new(table);
-            self.match_shot_heralded(table, &det_row, &h_row, &mut out_row, &mut s, &mut hs)
-                .map_err(|failure| Self::failure_error(failure, 0))?;
-        } else {
-            self.match_shot(&det_row, &mut out_row, &mut s)
-                .map_err(|failure| Self::failure_error(failure, 0))?;
-        }
-        let mut result = vec![false; self.num_observables];
-        for (o, bit) in result.iter_mut().enumerate() {
-            *bit = (out_row[o / 64] >> (o % 64)) & 1 != 0;
-        }
-        Ok(result)
+        decode_heralded_shot(self, syndrome, heralds)
     }
 
     /// Decode packed detector samples with per-shot herald bits (`heralds` has one
@@ -222,108 +174,7 @@ impl MatchingDecoder {
         detectors: &PackedShots,
         heralds: &PackedShots,
     ) -> Result<PackedShots> {
-        if detectors.num_measurements() != self.num_detectors {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "detector shots carry {} measurements, the model has {} detectors",
-                    detectors.num_measurements(),
-                    self.num_detectors
-                ),
-            });
-        }
-        let expected_heralds = self.num_heralds();
-        if heralds.num_shots() != detectors.num_shots()
-            || heralds.num_measurements() != expected_heralds
-        {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "herald shots carry {} shots of {} heralds, expected {} shots of {}",
-                    heralds.num_shots(),
-                    heralds.num_measurements(),
-                    detectors.num_shots(),
-                    expected_heralds
-                ),
-            });
-        }
-        let Some(table) = self.herald.as_deref() else {
-            return self.decode_packed(detectors);
-        };
-
-        let num_shots = detectors.num_shots();
-        let m_words = self.num_detectors.div_ceil(64);
-        let h_words = table.num_heralds.div_ceil(64);
-        let det_transposed;
-        let det_rows: &[u64] = match detectors.layout() {
-            ShotLayout::ShotMajor => detectors.raw_data(),
-            ShotLayout::MeasMajor => {
-                det_transposed = detectors.clone().into_shot_major_data();
-                &det_transposed
-            }
-        };
-        let herald_transposed;
-        let herald_rows: &[u64] = match heralds.layout() {
-            ShotLayout::ShotMajor => heralds.raw_data(),
-            ShotLayout::MeasMajor => {
-                herald_transposed = heralds.clone().into_shot_major_data();
-                &herald_transposed
-            }
-        };
-        let out_words = self.obs_words;
-        let mut out = vec![0u64; num_shots * out_words];
-
-        #[cfg(feature = "parallel")]
-        if num_shots >= Self::PARALLEL_SHOT_THRESHOLD && out_words > 0 {
-            use rayon::prelude::*;
-            let failure = out
-                .par_chunks_mut(Self::SHOT_CHUNK * out_words)
-                .enumerate()
-                .map_init(
-                    || (self.scratch(), MatchHeraldScratch::new(table)),
-                    |(scratch, h_scratch), (chunk, chunk_out)| {
-                        for (offset, shot_out) in chunk_out.chunks_mut(out_words).enumerate() {
-                            let shot = chunk * Self::SHOT_CHUNK + offset;
-                            let row = &det_rows[shot * m_words..(shot + 1) * m_words];
-                            let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
-                            if let Err(failure) = self.match_shot_heralded(
-                                table, row, h_row, shot_out, scratch, h_scratch,
-                            ) {
-                                return Some((shot, failure));
-                            }
-                        }
-                        None
-                    },
-                )
-                .reduce(
-                    || None,
-                    |a, b| match (a, b) {
-                        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-                        (a, b) => a.or(b),
-                    },
-                );
-            if let Some((shot, failure)) = failure {
-                return Err(Self::failure_error(failure, shot));
-            }
-            return Ok(PackedShots::from_shot_major(
-                out,
-                num_shots,
-                self.num_observables,
-            ));
-        }
-
-        let mut scratch = self.scratch();
-        let mut h_scratch = MatchHeraldScratch::new(table);
-        for shot in 0..num_shots {
-            let row = &det_rows[shot * m_words..(shot + 1) * m_words];
-            let h_row = &herald_rows[shot * h_words..(shot + 1) * h_words];
-            let shot_out = &mut out[shot * out_words..(shot + 1) * out_words];
-            self.match_shot_heralded(table, row, h_row, shot_out, &mut scratch, &mut h_scratch)
-                .map_err(|failure| Self::failure_error(failure, shot))?;
-        }
-        Ok(PackedShots::from_shot_major(
-            out,
-            num_shots,
-            self.num_observables,
-        ))
+        decode_heralded_batch(self, detectors, heralds)
     }
 
     /// Decode `detectors` with per-shot `heralds` and return the fraction of shots whose
@@ -339,10 +190,7 @@ impl MatchingDecoder {
         heralds: &PackedShots,
         observables: &PackedShots,
     ) -> Result<f64> {
-        logical_error_rate(
-            &self.decode_packed_heralded(detectors, heralds)?,
-            observables,
-        )
+        logical_error_rate_heralded(self, detectors, heralds, observables)
     }
 
     fn match_shot_heralded(
@@ -357,49 +205,91 @@ impl MatchingDecoder {
         if row.iter().all(|&w| w == 0) {
             return Ok(0);
         }
-        if h_row.iter().all(|&w| w == 0) {
+        if !patch_heralds_into(
+            h_row,
+            table.num_heralds,
+            &table.herald_edge_offsets,
+            &table.herald_edge_targets,
+            &table.edge_bg_prob,
+            &mut hs.patch,
+        ) {
             return self.match_shot_mode::<false>(row, out_row, s, None);
         }
-
-        hs.touched_edges.clear();
-        hs.edge_stamp += 1;
-        let stamp = hs.edge_stamp;
-        for (w, &word) in h_row.iter().enumerate() {
-            let mut bits = word;
-            let base = w * 64;
-            while bits != 0 {
-                let h = base + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if h >= table.num_heralds {
-                    break;
-                }
-                let begin = table.herald_edge_offsets[h] as usize;
-                let end = table.herald_edge_offsets[h + 1] as usize;
-                for &(edge, q) in &table.herald_edge_targets[begin..end] {
-                    let e = edge as usize;
-                    if hs.edge_mark[e] != stamp {
-                        hs.edge_mark[e] = stamp;
-                        hs.touched_edges.push(edge);
-                        hs.edge_prob[e] = table.edge_bg_prob[e];
-                    }
-                    let p = hs.edge_prob[e];
-                    hs.edge_prob[e] = compose_independent(p, q);
-                }
-            }
-        }
-        if hs.touched_edges.is_empty() {
-            return self.match_shot_mode::<false>(row, out_row, s, None);
-        }
-        for &edge in &hs.touched_edges {
+        for &edge in &hs.patch.touched {
             let e = edge as usize;
-            hs.edge_weight[e] = quantize_prob(hs.edge_prob[e], table.weight_scale);
+            hs.edge_weight[e] = quantize_prob(hs.patch.prob[e], table.weight_scale);
         }
         let res = self.match_shot_mode::<true>(row, out_row, s, Some(hs));
-        for &edge in &hs.touched_edges {
+        for &edge in &hs.patch.touched {
             let e = edge as usize;
             hs.edge_weight[e] = table.edge_bg_weight[e];
         }
-        hs.touched_edges.clear();
+        hs.patch.touched.clear();
         res
+    }
+}
+
+impl HeraldedShotDecoder for MatchingDecoder {
+    type HeraldScratch = MatchHeraldScratch;
+
+    fn num_heralds(&self) -> usize {
+        MatchingDecoder::num_heralds(self)
+    }
+
+    fn herald_scratch(&self) -> Option<MatchHeraldScratch> {
+        self.herald.as_deref().map(MatchHeraldScratch::new)
+    }
+
+    fn decode_shot_heralded_row(
+        &self,
+        row: &[u64],
+        h_row: &[u64],
+        out_row: &mut [u64],
+        scratch: &mut MatchScratch,
+        herald_scratch: &mut MatchHeraldScratch,
+    ) -> std::result::Result<(), Stuck> {
+        let table = self
+            .herald
+            .as_deref()
+            .expect("herald table present when herald_scratch is Some");
+        self.match_shot_heralded(table, row, h_row, out_row, scratch, herald_scratch)
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::qec::DetectorErrorModel;
+
+    #[test]
+    fn quantize_prob_handles_near_half_background_and_smaller_heralded_prob() {
+        // Near-0.5 background yields tiny `largest` and huge `scale` so `w * scale`
+        // exceeds `i64::MAX` for smaller heralded edge probabilities.
+        let p_bg: f64 = 0.499_999_999_999;
+        let largest = ((1.0 - p_bg) / p_bg).ln();
+        let scale = WEIGHT_LEVELS / largest;
+        let q = quantize_prob(0.01, scale);
+        assert_eq!(q, NO_HERALD_WEIGHT);
+        assert_eq!(q % 2, 0);
+        assert!(q > 0);
+
+        let static_dem = DetectorErrorModel::from_text(&format!(
+            "error({p_bg}) D0 L0\nerror({p_bg}) D0 D1\nerror({p_bg}) D1\n"
+        ))
+        .unwrap();
+        let herald_dem = HeraldedDem::from_parts(
+            static_dem,
+            vec![p_bg, p_bg, p_bg],
+            vec![0],
+            vec![0, 1],
+            vec![(0, 0.01)],
+        )
+        .unwrap();
+        let decoder = MatchingDecoder::from_heralded_model(&herald_dem).unwrap();
+        let pred = decoder
+            .decode_shot_heralded(&[true, false], &[true])
+            .unwrap();
+        assert_eq!(pred.len(), 1);
     }
 }

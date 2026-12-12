@@ -256,6 +256,7 @@ pub(crate) fn launch_apply_diagonal_batch(
         return Ok(());
     }
 
+    let n = state.num_qubits();
     let num_groups = built.num_groups;
     // unique_qubits holds the groups concatenated in order, and a group can be shorter than
     // the stride the kernel indexes by, so the shift block is filled group by group.
@@ -267,6 +268,7 @@ pub(crate) fn launch_apply_diagonal_batch(
     for (g, &size) in built.group_sizes.iter().enumerate().take(num_groups) {
         let base = g * bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP;
         for (j, &q) in built.unique_qubits[flat..flat + size].iter().enumerate() {
+            check_qubit(n, q)?;
             meta[base + j] = q as i32;
         }
         flat += size;
@@ -275,7 +277,6 @@ pub(crate) fn launch_apply_diagonal_batch(
         total += 1 << size;
     }
 
-    let n = state.num_qubits();
     let dim: u64 = 1u64 << n;
     let device = ctx.device();
     let (stream, func) = stream_and_fn(ctx, "apply_diagonal_batch")?;

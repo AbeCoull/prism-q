@@ -54,7 +54,7 @@ use tiles::{
     MULTI_FUSED_TILE_SIZE, QFT_TILE_Q,
 };
 
-use super::common::{BLOCK_SIZE, QubitListArg, UnitaryMetaArg};
+use super::common::BLOCK_SIZE;
 
 /// The fused 2q matrix as a by-value kernel parameter, `(re, im - re, re + im)` per
 /// entry, row-major. Mirrors `struct FusedMat` in the CUDA template byte for byte.
@@ -122,17 +122,6 @@ const BATCH_RZZ_META_LEN: usize =
     2 * bt::MAX_BATCH_RZZ_GROUPS * bt::BATCH_RZZ_GROUP_SIZE + 2 * bt::MAX_BATCH_RZZ_GROUPS;
 const DIAG_BATCH_META_LEN: usize =
     bt::MAX_DIAG_BATCH_GROUPS * bt::DIAG_BATCH_MAX_QUBITS_PER_GROUP + 2 * bt::MAX_DIAG_BATCH_GROUPS;
-
-/// The sorted MCU qubit list as a kernel parameter.
-fn qubit_list(sorted: &[u32]) -> QubitListArg {
-    let mut arg = QubitListArg {
-        q: [0; MAX_PARAM_QUBITS],
-    };
-    for (d, &q) in arg.q.iter_mut().zip(sorted) {
-        *d = q as i32;
-    }
-    arg
-}
 
 /// CUDA C source template. [`kernel_source`] fills its `{{NAME}}` placeholders so the
 /// kernel's compile-time constants track the shared constants in

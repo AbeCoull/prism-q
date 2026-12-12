@@ -9,7 +9,7 @@ use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_profile};
 use crate::circuit::parameter::Parameters;
 use crate::circuit::{Circuit, Instruction, QftTextbookStep, qft_textbook_steps};
 use crate::engines::adjoint_gradient::generator_masks;
-use crate::engines::noise::{NoiseChannel, NoiseEvent, NoiseModel, kraus_1q};
+use crate::engines::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use crate::error::{PrismError, ResourceKind, ResourceLimit, Result};
 use crate::gates::{Gate, is_diagonal_2x2, pauli_rot_masks};
 use crate::gpu::kernels::spectral::{
@@ -24,11 +24,14 @@ use crate::gpu::{GpuBuffer, GpuContext, complex_as_interleaved};
 use crate::limits::LimitSource;
 use crate::observable::{PauliObservable, pauli_masks};
 
-use super::linalg::hermitian_evd_descending_into;
+use super::linalg::{
+    build_1q_kraus_gram, build_1q_kraus_recomb, build_2q_kraus_gram, build_2q_kraus_recomb,
+    hermitian_evd_descending_into, push_single_kraus_tape,
+};
 use super::{
-    CompressionKind, ONE, RecordedCompression, SpectralDmGradient, SpectralDmOptions,
-    SpectralDmReport, ZERO, depolarizing_2q_kraus, ensure_complex_scratch, select_retained_rank,
-    validate_channel_targets, validate_kraus_finite, validate_target,
+    ChannelKraus, CompressionKind, ONE, RecordedCompression, SpectralDmGradient, SpectralDmOptions,
+    SpectralDmReport, ZERO, ensure_complex_scratch, resolve_channel_kraus, select_retained_rank,
+    validate_kraus_finite, validate_target,
 };
 
 /// Minimum free VRAM headroom retained when allocating a device adjoint checkpoint before
@@ -252,21 +255,7 @@ impl GpuSpectralState {
         let r = self.rank;
         if kraus.len() == 1 {
             let op = kraus[0];
-            if let Some(ref mut log) = tape {
-                let mut c_mat = vec![ZERO; (2 * r) * (2 * r)];
-                for a in 0..r {
-                    c_mat[a * (2 * r) + a] = op[0][0];
-                    c_mat[a * (2 * r) + (r + a)] = op[0][1];
-                    c_mat[(r + a) * (2 * r) + a] = op[1][0];
-                    c_mat[(r + a) * (2 * r) + (r + a)] = op[1][1];
-                }
-                log.push(RecordedCompression {
-                    kind: CompressionKind::OneQubit(qubit),
-                    r_in: r,
-                    r_out: r,
-                    c_mat,
-                });
-            }
+            push_single_kraus_tape(&mut tape, CompressionKind::OneQubit(qubit), r, &op);
             launch_apply_1q(&self.ctx, &mut self.kets, self.num_qubits, r, qubit, &op)?;
             return Ok((r, 0.0, false));
         }
@@ -297,38 +286,12 @@ impl GpuSpectralState {
         let mr = m * r;
         let g_len = mr * mr;
         ensure_complex_scratch(&mut self.host_g, g_len, "apply_1q_kraus")?;
-        let a_mat = &self.host_a[..cols_s * cols_s];
-        for c in 0..m {
-            for d in c..m {
-                let kc = &kraus[c];
-                let kd = &kraus[d];
-                let mut mcd = [[ZERO; 2]; 2];
-                for u in 0..2 {
-                    for v in 0..2 {
-                        mcd[u][v] = kc[0][u].conj() * kd[0][v] + kc[1][u].conj() * kd[1][v];
-                    }
-                }
-                for a in 0..r {
-                    let b_start = if c == d { a } else { 0 };
-                    for b in b_start..r {
-                        let a00 = a_mat[b * cols_s + a];
-                        let a01 = a_mat[(r + b) * cols_s + a];
-                        let a10 = a_mat[b * cols_s + (r + a)];
-                        let a11 = a_mat[(r + b) * cols_s + (r + a)];
-                        let val =
-                            mcd[0][0] * a00 + mcd[0][1] * a01 + mcd[1][0] * a10 + mcd[1][1] * a11;
-                        let i = c * r + a;
-                        let j = d * r + b;
-                        if i == j {
-                            self.host_g[j * mr + i] = Complex64::new(val.re, 0.0);
-                        } else {
-                            self.host_g[j * mr + i] = val;
-                            self.host_g[i * mr + j] = val.conj();
-                        }
-                    }
-                }
-            }
-        }
+        build_1q_kraus_gram(
+            &self.host_a[..cols_s * cols_s],
+            r,
+            kraus,
+            &mut self.host_g[..g_len],
+        );
 
         hermitian_evd_descending_into(
             &self.host_g[..g_len],
@@ -366,26 +329,13 @@ impl GpuSpectralState {
         let cols_c = 2 * r_new;
         let c_len = rows_c * cols_c;
         ensure_complex_scratch(&mut self.host_c, c_len, "apply_1q_kraus")?;
-        let evecs = &self.host_evecs[..mr * mr];
-        for a in 0..r {
-            for j in 0..r_new {
-                let mut s00 = ZERO;
-                let mut s01 = ZERO;
-                let mut s10 = ZERO;
-                let mut s11 = ZERO;
-                for (c, kc) in kraus.iter().enumerate() {
-                    let w = evecs[j * mr + (c * r + a)];
-                    s00 += w * kc[0][0];
-                    s01 += w * kc[0][1];
-                    s10 += w * kc[1][0];
-                    s11 += w * kc[1][1];
-                }
-                self.host_c[j * rows_c + a] = s00;
-                self.host_c[j * rows_c + (r + a)] = s01;
-                self.host_c[(r_new + j) * rows_c + a] = s10;
-                self.host_c[(r_new + j) * rows_c + (r + a)] = s11;
-            }
-        }
+        build_1q_kraus_recomb(
+            &self.host_evecs[..mr * mr],
+            r,
+            r_new,
+            kraus,
+            &mut self.host_c[..c_len],
+        );
 
         self.ensure_ket_capacity(r_new, options.max_rank)?;
         {
@@ -456,27 +406,7 @@ impl GpuSpectralState {
         let r = self.rank;
         if kraus.len() == 1 {
             let op = kraus[0];
-            if let Some(ref mut log) = tape {
-                let rows_c = 4 * r;
-                let mut c_mat = vec![ZERO; rows_c * rows_c];
-                for out_s in 0..4 {
-                    for in_s in 0..4 {
-                        let v = op[out_s][in_s];
-                        if v == ZERO {
-                            continue;
-                        }
-                        for a in 0..r {
-                            c_mat[(out_s * r + a) * rows_c + (in_s * r + a)] = v;
-                        }
-                    }
-                }
-                log.push(RecordedCompression {
-                    kind: CompressionKind::TwoQubit(q0, q1),
-                    r_in: r,
-                    r_out: r,
-                    c_mat,
-                });
-            }
+            push_single_kraus_tape(&mut tape, CompressionKind::TwoQubit(q0, q1), r, &op);
             launch_apply_2q(&self.ctx, &mut self.kets, self.num_qubits, r, q0, q1, &op)?;
             return Ok((r, 0.0, false));
         }
@@ -507,45 +437,12 @@ impl GpuSpectralState {
         let mr = m * r;
         let g_len = mr * mr;
         ensure_complex_scratch(&mut self.host_g, g_len, "apply_2q_kraus")?;
-        let a_mat = &self.host_a[..cols_s * cols_s];
-        for c in 0..m {
-            for d in c..m {
-                let kc = &kraus[c];
-                let kd = &kraus[d];
-                let mut mcd = [[ZERO; 4]; 4];
-                for u in 0..4 {
-                    for v in 0..4 {
-                        let mut acc = ZERO;
-                        for w in 0..4 {
-                            acc += kc[w][u].conj() * kd[w][v];
-                        }
-                        mcd[u][v] = acc;
-                    }
-                }
-                for a in 0..r {
-                    let b_start = if c == d { a } else { 0 };
-                    for b in b_start..r {
-                        let mut val = ZERO;
-                        for (u, mcd_row) in mcd.iter().enumerate() {
-                            let row_a = u * r + a;
-                            for (v, &coeff) in mcd_row.iter().enumerate() {
-                                if coeff != ZERO {
-                                    val += coeff * a_mat[(v * r + b) * cols_s + row_a];
-                                }
-                            }
-                        }
-                        let i = c * r + a;
-                        let j = d * r + b;
-                        if i == j {
-                            self.host_g[j * mr + i] = Complex64::new(val.re, 0.0);
-                        } else {
-                            self.host_g[j * mr + i] = val;
-                            self.host_g[i * mr + j] = val.conj();
-                        }
-                    }
-                }
-            }
-        }
+        build_2q_kraus_gram(
+            &self.host_a[..cols_s * cols_s],
+            r,
+            kraus,
+            &mut self.host_g[..g_len],
+        );
 
         hermitian_evd_descending_into(
             &self.host_g[..g_len],
@@ -583,29 +480,13 @@ impl GpuSpectralState {
         let cols_c = 4 * r_new;
         let c_len = rows_c * cols_c;
         ensure_complex_scratch(&mut self.host_c, c_len, "apply_2q_kraus")?;
-        let evecs = &self.host_evecs[..mr * mr];
-        for a in 0..r {
-            for j in 0..r_new {
-                let mut blk = [[ZERO; 4]; 4];
-                for (c, kc) in kraus.iter().enumerate() {
-                    let w = evecs[j * mr + (c * r + a)];
-                    if w == ZERO {
-                        continue;
-                    }
-                    for u in 0..4 {
-                        for v in 0..4 {
-                            blk[u][v] += w * kc[u][v];
-                        }
-                    }
-                }
-                for (out_s, blk_row) in blk.iter().enumerate() {
-                    let dst_col = out_s * r_new + j;
-                    for (in_s, &entry) in blk_row.iter().enumerate() {
-                        self.host_c[dst_col * rows_c + (in_s * r + a)] = entry;
-                    }
-                }
-            }
-        }
+        build_2q_kraus_recomb(
+            &self.host_evecs[..mr * mr],
+            r,
+            r_new,
+            kraus,
+            &mut self.host_c[..c_len],
+        );
 
         self.ensure_ket_capacity(r_new, options.max_rank)?;
         {
@@ -1356,39 +1237,16 @@ fn apply_channel_recorded_gpu(
     max_rank_seen: &mut usize,
     compression_steps: &mut usize,
 ) -> Result<()> {
-    validate_channel_targets(targets, channel, phi.num_qubits)?;
-    let (r_new, dropped, compressed) = match channel {
-        NoiseChannel::Pauli { px, py, pz } if *px == 0.0 && *py == 0.0 && *pz == 0.0 => {
-            return Ok(());
-        }
-        NoiseChannel::Depolarizing { p } if *p == 0.0 => return Ok(()),
-        NoiseChannel::AmplitudeDamping { gamma } | NoiseChannel::PhaseDamping { gamma }
-            if *gamma == 0.0 =>
-        {
-            return Ok(());
-        }
-        NoiseChannel::TwoQubitDepolarizing { p } if *p == 0.0 => return Ok(()),
-        NoiseChannel::Pauli { .. }
-        | NoiseChannel::Depolarizing { .. }
-        | NoiseChannel::AmplitudeDamping { .. }
-        | NoiseChannel::PhaseDamping { .. }
-        | NoiseChannel::ThermalRelaxation { .. }
-        | NoiseChannel::Custom { .. } => {
-            let ops = kraus_1q(channel);
-            phi.apply_1q_kraus_recorded(targets[0], &ops, options, Some(tape))?
-        }
-        NoiseChannel::TwoQubitDepolarizing { p } => {
-            let ops = depolarizing_2q_kraus(*p);
-            phi.apply_2q_kraus_recorded(targets[0], targets[1], &ops, options, Some(tape))?
-        }
-        NoiseChannel::Kraus2q { kraus } => {
-            phi.apply_2q_kraus_recorded(targets[0], targets[1], kraus, options, Some(tape))?
-        }
-        NoiseChannel::Leakage { .. }
-        | NoiseChannel::Seepage { .. }
-        | NoiseChannel::LeakageTransport { .. }
-        | NoiseChannel::QuasiStatic { .. } => unreachable!("validated above"),
-    };
+    let (r_new, dropped, compressed) =
+        match resolve_channel_kraus(targets, channel, phi.num_qubits)? {
+            ChannelKraus::Identity => return Ok(()),
+            ChannelKraus::OneQ(q, ops) => {
+                phi.apply_1q_kraus_recorded(q, &ops, options, Some(tape))?
+            }
+            ChannelKraus::TwoQ(q0, q1, ops) => {
+                phi.apply_2q_kraus_recorded(q0, q1, &ops, options, Some(tape))?
+            }
+        };
     *discarded_trace += dropped;
     *max_rank_seen = (*max_rank_seen).max(r_new);
     if compressed {

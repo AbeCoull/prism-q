@@ -6,18 +6,17 @@ use crate::error::{PrismError, Result};
 use crate::gpu::GpuContext;
 use crate::gpu::real_state::GpuRealState;
 
+use super::super::common::{
+    build_unitary_meta, launch_2q_common, launch_scale_f64_buffer, launch_set_initial_state_common,
+    validate_mcu_qubits,
+};
 use super::super::{
     check_pair, check_qubit, ensure_scratch, grid_for, launch_counted, linear_cfg, stream_and_fn,
 };
-use super::{BLOCK_SIZE, MAX_PARAM_QUBITS, QubitListArg, RealFusedMatArg, UnitaryMetaArg};
+use super::{BLOCK_SIZE, RealFusedMatArg};
 
 pub(crate) fn launch_set_initial_state(ctx: &GpuContext, state: &mut GpuRealState) -> Result<()> {
-    let (stream, func) = stream_and_fn(ctx, "real_set_initial_state")?;
-    let mut builder = stream.launch_builder(&func);
-    builder.arg(state.buffer_mut().raw_mut());
-    let cfg = linear_cfg(1, 1);
-    // SAFETY: signature matches; buffer has at least 1 f64 element.
-    unsafe { launch_counted(builder, cfg, "real_set_initial_state", ctx.device(), 0) }
+    launch_set_initial_state_common(ctx, state.buffer_mut().raw_mut(), "real_set_initial_state")
 }
 
 pub(crate) fn launch_scale_state(
@@ -26,15 +25,7 @@ pub(crate) fn launch_scale_state(
     scale: f64,
 ) -> Result<()> {
     let dim = 1u64 << state.num_qubits();
-    let (stream, func) = stream_and_fn(ctx, "real_scale_state")?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(dim, BLOCK_SIZE));
-    let mut builder = stream.launch_builder(&func);
-    builder
-        .arg(state.buffer_mut().raw_mut())
-        .arg(&dim)
-        .arg(&scale);
-    // SAFETY: signature matches; grid covers `dim` amplitudes of `state`.
-    unsafe { launch_counted(builder, cfg, "real_scale_state", ctx.device(), 1) }
+    launch_scale_f64_buffer(ctx, state.buffer_mut().raw_mut(), dim, scale)
 }
 
 pub(crate) fn launch_apply_gate_1q(
@@ -92,21 +83,14 @@ pub(crate) fn launch_apply_cx(
     control: usize,
     target: usize,
 ) -> Result<()> {
-    let n = state.num_qubits();
-    check_pair(n, control, target)?;
-    let pair_count = 1u64 << (n - 2);
-    let ctrl_i = control as i32;
-    let tgt_i = target as i32;
-    let (stream, func) = stream_and_fn(ctx, "real_apply_cx")?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(pair_count, BLOCK_SIZE));
-    let mut builder = stream.launch_builder(&func);
-    builder
-        .arg(state.buffer_mut().raw_mut())
-        .arg(&pair_count)
-        .arg(&ctrl_i)
-        .arg(&tgt_i);
-    // SAFETY: signature matches; `pair_count = 2^(n-2)` covers disjoint control=1 pairs inside `2^n`.
-    unsafe { launch_counted(builder, cfg, "real_apply_cx", ctx.device(), 1) }
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "real_apply_cx",
+        control,
+        target,
+    )
 }
 
 pub(crate) fn launch_apply_cz(
@@ -115,21 +99,14 @@ pub(crate) fn launch_apply_cz(
     q0: usize,
     q1: usize,
 ) -> Result<()> {
-    let n = state.num_qubits();
-    check_pair(n, q0, q1)?;
-    let pair_count = 1u64 << (n - 2);
-    let q0_i = q0 as i32;
-    let q1_i = q1 as i32;
-    let (stream, func) = stream_and_fn(ctx, "real_apply_cz")?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(pair_count, BLOCK_SIZE));
-    let mut builder = stream.launch_builder(&func);
-    builder
-        .arg(state.buffer_mut().raw_mut())
-        .arg(&pair_count)
-        .arg(&q0_i)
-        .arg(&q1_i);
-    // SAFETY: signature matches; `pair_count = 2^(n-2)` visits each `q0=q1=1` entry once inside `2^n`.
-    unsafe { launch_counted(builder, cfg, "real_apply_cz", ctx.device(), 1) }
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "real_apply_cz",
+        q0,
+        q1,
+    )
 }
 
 pub(crate) fn launch_apply_swap(
@@ -138,21 +115,14 @@ pub(crate) fn launch_apply_swap(
     q0: usize,
     q1: usize,
 ) -> Result<()> {
-    let n = state.num_qubits();
-    check_pair(n, q0, q1)?;
-    let pair_count = 1u64 << (n - 2);
-    let q0_i = q0 as i32;
-    let q1_i = q1 as i32;
-    let (stream, func) = stream_and_fn(ctx, "real_apply_swap")?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(pair_count, BLOCK_SIZE));
-    let mut builder = stream.launch_builder(&func);
-    builder
-        .arg(state.buffer_mut().raw_mut())
-        .arg(&pair_count)
-        .arg(&q0_i)
-        .arg(&q1_i);
-    // SAFETY: signature matches; `pair_count = 2^(n-2)` swaps disjoint `(01, 10)` pairs inside `2^n`.
-    unsafe { launch_counted(builder, cfg, "real_apply_swap", ctx.device(), 1) }
+    launch_2q_common(
+        ctx,
+        state.num_qubits(),
+        state.buffer_mut().raw_mut(),
+        "real_apply_swap",
+        q0,
+        q1,
+    )
 }
 
 pub(crate) fn launch_apply_fused_2q(
@@ -189,38 +159,6 @@ pub(crate) fn launch_apply_fused_2q(
         ctx.device().count_dense_2q();
     }
     res
-}
-
-fn validate_mcu_qubits(
-    n: usize,
-    controls: &[usize],
-    target: usize,
-) -> Result<(QubitListArg, i32, u64, u64)> {
-    check_qubit(n, target)?;
-    let count = controls.len() + 1;
-    if count > MAX_PARAM_QUBITS || count > n {
-        return Err(PrismError::InvalidParameter {
-            message: format!("mcu qubit count {count} exceeds register width {n}"),
-        });
-    }
-    let mut list = QubitListArg {
-        q: [0; MAX_PARAM_QUBITS],
-    };
-    let mut ctrl_mask = 0u64;
-    for (idx, &c) in controls.iter().enumerate() {
-        check_qubit(n, c)?;
-        if c == target || (ctrl_mask & (1u64 << c)) != 0 {
-            return Err(PrismError::InvalidQubit {
-                index: c,
-                register_size: n,
-            });
-        }
-        ctrl_mask |= 1u64 << c;
-        list.q[idx] = c as i32;
-    }
-    list.q[controls.len()] = target as i32;
-    list.q[..count].sort_unstable();
-    Ok((list, count as i32, ctrl_mask, 1u64 << target))
 }
 
 pub(crate) fn launch_apply_mcu(
@@ -285,53 +223,8 @@ pub(crate) fn launch_apply_unitary_nq(
     mat: &[f64],
 ) -> Result<()> {
     let n = state.num_qubits();
-    let k = targets.len();
-    if k == 0 || k > 4 || k > n {
-        return Err(PrismError::InvalidParameter {
-            message: format!("real unitary k={k} unsupported for {n} qubits"),
-        });
-    }
-    let mut seen = 0u64;
-    let mut sorted = [0i32; 4];
-    for (i, &q) in targets.iter().enumerate() {
-        check_qubit(n, q)?;
-        if (seen & (1u64 << q)) != 0 {
-            return Err(PrismError::InvalidQubit {
-                index: q,
-                register_size: n,
-            });
-        }
-        seen |= 1u64 << q;
-        sorted[i] = q as i32;
-    }
-    sorted[..k].sort_unstable();
-    let sub_dim = 1usize << k;
-    let expected = sub_dim * sub_dim;
-    if mat.len() != expected {
-        return Err(PrismError::InvalidParameter {
-            message: format!(
-                "real unitary matrix length {} does not match {expected} for k={k}",
-                mat.len()
-            ),
-        });
-    }
-    let mut offsets = [0u64; 16];
-    for (s, slot) in offsets.iter_mut().enumerate().take(sub_dim) {
-        let mut off = 0u64;
-        for (bit, &q) in targets.iter().enumerate() {
-            if ((s >> (k - 1 - bit)) & 1) != 0 {
-                off |= 1u64 << q;
-            }
-        }
-        *slot = off;
-    }
-    let meta = UnitaryMetaArg {
-        offsets,
-        sorted,
-        k: k as i32,
-        _pad: 0,
-    };
-    let iter_count = 1u64 << (n - k);
+    let meta = build_unitary_meta(n, targets, mat.len())?;
+    let iter_count = 1u64 << (n - targets.len());
     let device = ctx.device();
     let (stream, func) = stream_and_fn(ctx, "real_apply_unitary_nq")?;
     let mut scratch = ctx.launcher_scratch();

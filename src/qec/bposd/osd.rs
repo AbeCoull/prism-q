@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 
 use super::scratch::BpOsdScratch;
 use super::{BpOsdDecoder, OsdMethod, Unexplained};
+use crate::qec::decoder::{uf_find, xor_sorted_u32};
 
 impl BpOsdDecoder {
     /// A converged BP decision satisfies the syndrome but can carry a
@@ -477,38 +478,6 @@ impl BpOsdDecoder {
         }
         Ok(())
     }
-}
-
-fn uf_find(parent: &mut [u32], mut x: usize) -> usize {
-    while parent[x] as usize != x {
-        let gp = parent[parent[x] as usize];
-        parent[x] = gp;
-        x = gp as usize;
-    }
-    x
-}
-
-fn xor_sorted_u32(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
-    out.clear();
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            std::cmp::Ordering::Less => {
-                out.push(a[i]);
-                i += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                out.push(b[j]);
-                j += 1;
-            }
-            std::cmp::Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
 }
 
 fn reduce_with_basis(vec: &mut Vec<u32>, basis: &[Vec<u32>], tmp: &mut Vec<u32>) {

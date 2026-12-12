@@ -11,8 +11,8 @@ use super::dense::{
     MAX_PARAM_QUBITS, PAULI_GROUP_MASKS, SAMPLE_BLOCK_LOG, SAMPLE_THREADS, plan_walk,
 };
 use super::{
-    LauncherScratch, check_qubit, ensure_capacity, ensure_exact, ensure_scratch, grid_for,
-    grid_y_tiles, launch_counted, linear_cfg, require_i32, require_u32, stream_and_fn,
+    LauncherScratch, check_pair, check_qubit, ensure_capacity, ensure_exact, ensure_scratch,
+    grid_for, grid_y_tiles, launch_counted, linear_cfg, require_i32, require_u32, stream_and_fn,
 };
 
 pub(super) const BLOCK_SIZE: u32 = 256;
@@ -39,6 +39,226 @@ pub(super) struct UnitaryMetaArg {
 
 // SAFETY: plain `repr(C)` arrays of u64 and i32 matching `struct UnitaryMeta`.
 unsafe impl cudarc::driver::DeviceRepr for UnitaryMetaArg {}
+
+/// Validate MCU control and target qubits and build the sorted parameter list plus
+/// control/target bit masks. Rejects out-of-range qubits, duplicates, control == target,
+/// and counts exceeding `n` or [`MAX_PARAM_QUBITS`].
+pub(super) fn validate_mcu_qubits(
+    n: usize,
+    controls: &[usize],
+    target: usize,
+) -> Result<(QubitListArg, i32, u64, u64)> {
+    check_qubit(n, target)?;
+    let count = controls.len() + 1;
+    if count > MAX_PARAM_QUBITS || count > n {
+        return Err(PrismError::InvalidParameter {
+            message: format!("mcu qubit count {count} exceeds register width {n}"),
+        });
+    }
+    let mut list = QubitListArg {
+        q: [0; MAX_PARAM_QUBITS],
+    };
+    let mut ctrl_mask = 0u64;
+    for (idx, &c) in controls.iter().enumerate() {
+        check_qubit(n, c)?;
+        if c == target || (ctrl_mask & (1u64 << c)) != 0 {
+            return Err(PrismError::InvalidQubit {
+                index: c,
+                register_size: n,
+            });
+        }
+        ctrl_mask |= 1u64 << c;
+        list.q[idx] = c as i32;
+    }
+    list.q[controls.len()] = target as i32;
+    list.q[..count].sort_unstable();
+    Ok((list, count as i32, ctrl_mask, 1u64 << target))
+}
+
+/// Validate `1..=4` distinct unitary targets within `n` qubits and a `4^k`-entry matrix,
+/// returning [`UnitaryMetaArg`] for `apply_unitary_nq`, `real_apply_unitary_nq`, and
+/// `spectral_apply_unitary_nq`.
+pub(super) fn build_unitary_meta(
+    n: usize,
+    targets: &[usize],
+    mat_len: usize,
+) -> Result<UnitaryMetaArg> {
+    let k = targets.len();
+    if k == 0 || k > 4 {
+        return Err(PrismError::BackendUnsupported {
+            backend: "gpu".to_string(),
+            operation: format!("dense {k}-qubit unitary outside the 1..=4 qubit kernel range"),
+        });
+    }
+    if k > n {
+        return Err(PrismError::InvalidParameter {
+            message: format!("dense {k}-qubit unitary exceeds register width {n}"),
+        });
+    }
+    let mut seen = 0u64;
+    let mut sorted = [0i32; 4];
+    for (i, &q) in targets.iter().enumerate() {
+        check_qubit(n, q)?;
+        if (seen & (1u64 << q)) != 0 {
+            return Err(PrismError::InvalidParameter {
+                message: format!("duplicate target qubit {q} in dense unitary"),
+            });
+        }
+        seen |= 1u64 << q;
+        sorted[i] = q as i32;
+    }
+    sorted[..k].sort_unstable();
+    let sub_dim = 1usize << k;
+    let expected = sub_dim * sub_dim;
+    if mat_len != expected {
+        return Err(PrismError::InvalidParameter {
+            message: format!("dense {k}-qubit unitary expects {expected} entries, got {mat_len}"),
+        });
+    }
+    let mut offsets = [0u64; 16];
+    for (s, slot) in offsets.iter_mut().enumerate().take(sub_dim) {
+        let mut off = 0u64;
+        for (bit, &q) in targets.iter().enumerate() {
+            if ((s >> (k - 1 - bit)) & 1) != 0 {
+                off |= 1u64 << q;
+            }
+        }
+        *slot = off;
+    }
+    Ok(UnitaryMetaArg {
+        offsets,
+        sorted,
+        k: k as i32,
+        _pad: 0,
+    })
+}
+
+/// Launch a 1-thread initial-state kernel (`set_initial_state`, `real_set_initial_state`,
+/// or `spectral_set_initial_state`) on a zeroed buffer.
+pub(super) fn launch_set_initial_state_common(
+    ctx: &GpuContext,
+    state_buf: &mut CudaSlice<f64>,
+    kernel_name: &'static str,
+) -> Result<()> {
+    let (stream, func) = stream_and_fn(ctx, kernel_name)?;
+    let cfg = linear_cfg(1, 1);
+    let mut builder = stream.launch_builder(&func);
+    builder.arg(state_buf);
+    // SAFETY: signature matches `(ptr*)`; single thread writes element 0 inside allocated buffer.
+    unsafe { launch_counted(builder, cfg, kernel_name, ctx.device(), 0) }
+}
+
+/// Launch a 2-qubit `(state, pair_count, q0, q1)` kernel (`apply_cx`/`cz`/`swap` or their
+/// `real_*` counterparts).
+pub(super) fn launch_2q_common(
+    ctx: &GpuContext,
+    num_qubits: usize,
+    state_buf: &mut CudaSlice<f64>,
+    kernel: &'static str,
+    q0: usize,
+    q1: usize,
+) -> Result<()> {
+    check_pair(num_qubits, q0, q1)?;
+    let pair_count: u64 = 1u64 << (num_qubits - 2);
+    let (stream, func) = stream_and_fn(ctx, kernel)?;
+    let cfg = linear_cfg(BLOCK_SIZE, grid_for(pair_count, BLOCK_SIZE));
+    let q0_i = q0 as i32;
+    let q1_i = q1 as i32;
+    let mut builder = stream.launch_builder(&func);
+    builder
+        .arg(state_buf)
+        .arg(&pair_count)
+        .arg(&q0_i)
+        .arg(&q1_i);
+    // SAFETY: signature matches `(state, pair_count, q0, q1)`; `pair_count = 2^(n-2)` covers disjoint tuples.
+    unsafe { launch_counted(builder, cfg, kernel, ctx.device(), 1) }
+}
+
+/// Two-stage 1-qubit reduced-density-matrix reduction shared by complex (`cols = 4`,
+/// host-scaled) and real (`cols = 3`, device-scaled) statevector kernels. Returns
+/// `[p0, p1, r_re, r_im]` scaled by `pending_norm^2` (`r_im` is unused for real states).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reduced_density_matrix_1q_common(
+    ctx: &GpuContext,
+    num_qubits: usize,
+    pending_norm: f64,
+    state_buf: &CudaSlice<f64>,
+    qubit: usize,
+    cols: usize,
+    stage1_kernel: &'static str,
+    stage2_kernel: &'static str,
+    pass_norm_sq_to_stage2: bool,
+) -> Result<[f64; 4]> {
+    check_qubit(num_qubits, qubit)?;
+    let pairs: u64 = 1u64 << (num_qubits - 1);
+    let elems_per_block = 2u64 * BLOCK_SIZE as u64;
+    let num_blocks = pairs.div_ceil(elems_per_block).max(1) as u32;
+
+    let device = ctx.device();
+    let stream = device.stream()?;
+    let stage1 = device.function(stage1_kernel)?;
+    let stage2 = device.function(stage2_kernel)?;
+    let shared_bytes = (cols as u32) * BLOCK_SIZE * size_of::<f64>() as u32;
+    let stage1_cfg = LaunchConfig {
+        grid_dim: (num_blocks, 1, 1),
+        block_dim: (BLOCK_SIZE, 1, 1),
+        shared_mem_bytes: shared_bytes,
+    };
+    let stage2_cfg = LaunchConfig {
+        grid_dim: (1, 1, 1),
+        block_dim: (BLOCK_SIZE, 1, 1),
+        shared_mem_bytes: shared_bytes,
+    };
+
+    let mut scratch = ctx.launcher_scratch();
+    let scratch = &mut *scratch;
+    let partials = ensure_capacity(
+        &mut scratch.measure_partials,
+        device,
+        cols * num_blocks as usize,
+    )?;
+
+    let qubit_i = qubit as i32;
+    {
+        let mut builder = stream.launch_builder(&stage1);
+        builder
+            .arg(state_buf)
+            .arg(&pairs)
+            .arg(&qubit_i)
+            .arg(partials.raw_mut());
+        // SAFETY: signature matches; `num_blocks * 2 * BLOCK_SIZE` covers `pairs` and
+        // `partials` holds `cols * num_blocks` f64s.
+        unsafe { launch_counted(builder, stage1_cfg, stage1_kernel, device, 1) }?;
+    }
+
+    let result = ensure_capacity(&mut scratch.rdm_result, device, 4)?;
+    let norm_sq = pending_norm * pending_norm;
+    {
+        let mut builder = stream.launch_builder(&stage2);
+        builder
+            .arg(scratch.measure_partials.as_ref().unwrap().raw())
+            .arg(&num_blocks);
+        if pass_norm_sq_to_stage2 {
+            builder.arg(&norm_sq);
+        }
+        builder.arg(result.raw_mut());
+        // SAFETY: signature matches; one block reduces `cols * num_blocks` partials into four f64s.
+        unsafe { launch_counted(builder, stage2_cfg, stage2_kernel, device, 0) }?;
+    }
+
+    let mut host = [0.0_f64; 4];
+    scratch
+        .rdm_result
+        .as_ref()
+        .unwrap()
+        .copy_to_host(device, &mut host)?;
+    if !pass_norm_sq_to_stage2 {
+        for v in &mut host {
+            *v *= norm_sq;
+        }
+    }
+    Ok(host)
+}
 
 pub(super) fn alloc_prob_host_vec(backend: &str, dim: usize) -> Result<Vec<f64>> {
     let mut host = Vec::new();
@@ -263,8 +483,40 @@ pub(super) fn begin_measure_log_slot(
     capacity: usize,
 ) -> Result<()> {
     debug_assert!(!norm_in_log, "measure log begun with outcomes unread");
+    let capacity = capacity.min(crate::gpu::MEASURE_LOG_MAX_BATCH);
     if slot.as_ref().is_none_or(|log| log.len() < capacity + 1) {
         *slot = Some(GpuBuffer::<f64>::alloc_zeros(ctx.device(), capacity + 1)?);
+    }
+    Ok(())
+}
+
+/// Multiply every `f64` element of `state_buf` by `scale` using `real_scale_state`.
+/// Works for both real (`2^n` f64) and interleaved complex (`2 * 2^n` f64) state buffers.
+pub(crate) fn launch_scale_f64_buffer(
+    ctx: &GpuContext,
+    state_buf: &mut CudaSlice<f64>,
+    len: u64,
+    scale: f64,
+) -> Result<()> {
+    let (stream, func) = stream_and_fn(ctx, "real_scale_state")?;
+    let cfg = linear_cfg(BLOCK_SIZE, grid_for(len, BLOCK_SIZE));
+    let mut builder = stream.launch_builder(&func);
+    builder.arg(state_buf).arg(&len).arg(&scale);
+    // SAFETY: signature matches `real_scale_state`; grid covers `len` f64 elements in `state_buf`.
+    unsafe { launch_counted(builder, cfg, "real_scale_state", ctx.device(), 1) }
+}
+
+/// Fold `pending_norm` into device amplitudes when it exceeds [`crate::gpu::MAX_PENDING_NORM`].
+pub(crate) fn fold_pending_norm_if_large_common(
+    ctx: &GpuContext,
+    buf: &mut GpuBuffer<f64>,
+    pending_norm: &mut f64,
+) -> Result<()> {
+    if *pending_norm > crate::gpu::MAX_PENDING_NORM {
+        let scale = *pending_norm;
+        let len = buf.len() as u64;
+        launch_scale_f64_buffer(ctx, buf.raw_mut(), len, scale)?;
+        *pending_norm = 1.0;
     }
     Ok(())
 }
@@ -380,7 +632,13 @@ pub(super) fn read_measure_log_slot(
         .memcpy_dtoh(&log.raw().slice(0..slots + 1), &mut host)
         .map_err(|e| driver_err("measure log dtoh", e))?;
     device.count_drain();
-    let norm = host[0];
+    // Collapse/reset kernels already folded `log[0]` into the amplitudes when it crossed
+    // `MAX_PENDING_NORM`, so the remaining deferred norm is 1.0.
+    let norm = if host[0] > crate::gpu::MAX_PENDING_NORM {
+        1.0
+    } else {
+        host[0]
+    };
     let outcomes = host[1..].iter().map(|&v| v != 0.0).collect();
     Ok((norm, outcomes))
 }
@@ -553,4 +811,44 @@ pub(super) fn launch_pauli_expect_stage1(
         unsafe { launch_counted(builder, cfg, kernel_name, device, u64::from(launch_groups)) }?;
     }
     Ok(num_masks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_mcu_qubits_rejects_duplicates_and_oversized_counts() {
+        // Duplicate controls.
+        assert!(validate_mcu_qubits(4, &[0, 0], 2).is_err());
+        // Control equals target.
+        assert!(validate_mcu_qubits(4, &[1, 2], 2).is_err());
+        // Total qubit count exceeds register width `n`.
+        assert!(validate_mcu_qubits(2, &[0, 1], 1).is_err());
+        // Total qubit count exceeds `MAX_PARAM_QUBITS`.
+        let many: Vec<usize> = (0..MAX_PARAM_QUBITS).collect();
+        assert!(validate_mcu_qubits(MAX_PARAM_QUBITS + 2, &many, MAX_PARAM_QUBITS).is_err());
+        // Valid MCU sorts qubits and computes exact masks.
+        let (list, count, ctrl_mask, tgt_mask) = validate_mcu_qubits(5, &[3, 1], 2).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(&list.q[..3], &[1, 2, 3]);
+        assert_eq!(ctrl_mask, (1u64 << 1) | (1u64 << 3));
+        assert_eq!(tgt_mask, 1u64 << 2);
+    }
+
+    #[test]
+    fn build_unitary_meta_validates_and_builds_offsets() {
+        assert!(build_unitary_meta(4, &[], 1).is_err());
+        assert!(build_unitary_meta(5, &[0, 1, 2, 3, 4], 1024).is_err());
+        assert!(build_unitary_meta(2, &[0, 1, 2], 64).is_err());
+        assert!(build_unitary_meta(4, &[1, 1], 16).is_err());
+        assert!(build_unitary_meta(4, &[0, 2], 15).is_err());
+        let meta = build_unitary_meta(4, &[3, 1], 16).unwrap();
+        assert_eq!(meta.k, 2);
+        assert_eq!(&meta.sorted[..2], &[1, 3]);
+        assert_eq!(
+            &meta.offsets[..4],
+            &[0, 1u64 << 1, 1u64 << 3, (1u64 << 3) | (1u64 << 1)]
+        );
+    }
 }

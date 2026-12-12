@@ -17,13 +17,6 @@ struct SpectralMat4x4 {
     double v[48];
 };
 
-struct SpectralUnitaryMeta {
-    unsigned long long offsets[16];
-    int sorted[4];
-    int k;
-    int pad;
-};
-
 __device__ __forceinline__ bool spectral_is_subnormal(double x) {
     unsigned long long bits = (unsigned long long)__double_as_longlong(x);
     unsigned long long exp = (bits >> 52) & 0x7FFULL;
@@ -338,7 +331,7 @@ extern "C" __global__ void spectral_apply_unitary_nq(
     double2 * __restrict__ kets,
     unsigned long long dim,
     unsigned long long groups,
-    SpectralUnitaryMeta meta,
+    UnitaryMeta meta,
     const double2 * __restrict__ u_mat,
     unsigned int y_off)
 {

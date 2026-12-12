@@ -1,6 +1,6 @@
 //! Measurement launchers: probabilities, reductions, collapse, and the device measure log.
 
-use cudarc::driver::{LaunchConfig, PushKernelArg};
+use cudarc::driver::PushKernelArg;
 use num_complex::Complex64;
 
 use crate::error::Result;
@@ -11,8 +11,9 @@ use super::super::common::probabilities_through_scratch_common;
 use super::super::common::{
     begin_measure_log_slot, launch_compute_probabilities_common, launch_measure_logged_core,
     measure_collapse_common, measure_prob_one_common, read_measure_log_slot,
+    reduced_density_matrix_1q_common,
 };
-use super::super::{check_pair, check_qubit, ensure_capacity, launch_counted, linear_cfg};
+use super::super::{check_pair, ensure_capacity, launch_counted, linear_cfg};
 use super::BLOCK_SIZE;
 
 /// Per-basis-state probabilities with `pending_norm^2` applied. With `parallel`, a readback
@@ -69,76 +70,21 @@ pub(crate) fn reduced_density_matrix_1q(
     state: &GpuState,
     qubit: usize,
 ) -> Result<[[Complex64; 2]; 2]> {
-    let n = state.num_qubits();
-    check_qubit(n, qubit)?;
-    let pairs: u64 = 1u64 << (n - 1);
-    let elems_per_block = 2u64 * BLOCK_SIZE as u64;
-    let num_blocks = pairs.div_ceil(elems_per_block).max(1) as u32;
-
-    let device = ctx.device();
-    let stream = device.stream()?;
-    let stage1 = device.function("rdm_qubit")?;
-    let stage2 = device.function("rdm_qubit_finalize")?;
-    let shared_bytes = 4 * BLOCK_SIZE * std::mem::size_of::<f64>() as u32;
-    let stage1_cfg = LaunchConfig {
-        grid_dim: (num_blocks, 1, 1),
-        block_dim: (BLOCK_SIZE, 1, 1),
-        shared_mem_bytes: shared_bytes,
-    };
-    let stage2_cfg = LaunchConfig {
-        grid_dim: (1, 1, 1),
-        block_dim: (BLOCK_SIZE, 1, 1),
-        shared_mem_bytes: shared_bytes,
-    };
-
-    let mut scratch = ctx.launcher_scratch();
-    let scratch = &mut *scratch;
-    let partials = ensure_capacity(
-        &mut scratch.measure_partials,
-        device,
-        4 * num_blocks as usize,
+    let host = reduced_density_matrix_1q_common(
+        ctx,
+        state.num_qubits(),
+        state.pending_norm(),
+        state.buffer().raw(),
+        qubit,
+        4,
+        "rdm_qubit",
+        "rdm_qubit_finalize",
+        false,
     )?;
-
-    let qubit_i = qubit as i32;
-    {
-        let mut builder = stream.launch_builder(&stage1);
-        let state_buf = state.buffer().raw();
-        builder
-            .arg(state_buf)
-            .arg(&pairs)
-            .arg(&qubit_i)
-            .arg(partials.raw_mut());
-        // SAFETY: signature matches kernel; num_blocks * 2*BLOCK_SIZE covers pairs and
-        // out_partials holds 4*num_blocks f64s.
-        unsafe { launch_counted(builder, stage1_cfg, "rdm_qubit", device, 1) }?;
-    }
-
-    let result = ensure_capacity(&mut scratch.rdm_result, device, 4)?;
-    let count_u32 = num_blocks;
-    {
-        let mut builder = stream.launch_builder(&stage2);
-        builder
-            .arg(scratch.measure_partials.as_ref().unwrap().raw())
-            .arg(&count_u32)
-            .arg(result.raw_mut());
-        // SAFETY: signature matches kernel; one block of BLOCK_SIZE threads, grid-stride
-        // loop over `count_u32` four-column partials. Both buffers held by the scratch guard.
-        unsafe { launch_counted(builder, stage2_cfg, "rdm_qubit_finalize", device, 0) }?;
-    }
-
-    let mut host_result = [0.0_f64; 4];
-    scratch
-        .rdm_result
-        .as_ref()
-        .unwrap()
-        .copy_to_host(device, &mut host_result[..])?;
-    let norm_sq = state.pending_norm() * state.pending_norm();
-    let p0 = host_result[0] * norm_sq;
-    let p1 = host_result[1] * norm_sq;
-    let r = Complex64::new(host_result[2], host_result[3]) * norm_sq;
+    let r = Complex64::new(host[2], host[3]);
     Ok([
-        [Complex64::new(p0, 0.0), r.conj()],
-        [r, Complex64::new(p1, 0.0)],
+        [Complex64::new(host[0], 0.0), r.conj()],
+        [r, Complex64::new(host[1], 0.0)],
     ])
 }
 
@@ -257,6 +203,7 @@ pub(crate) fn begin_measure_log(
     state: &mut GpuState,
     capacity: usize,
 ) -> Result<()> {
+    state.fold_pending_norm_if_large()?;
     begin_measure_log_slot(ctx, state.norm_in_log, &mut state.measure_log, capacity)
 }
 

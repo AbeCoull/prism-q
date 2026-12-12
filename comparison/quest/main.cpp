@@ -25,6 +25,10 @@
 #include <omp.h>
 #endif
 
+#ifdef QUEST_RUNNER_GPU
+extern "C" void questGpuReadoutProbs(const void* gpuAmps, double* hostOut, size_t numProbs, bool densityMatrix);
+#endif
+
 namespace {
 
 enum class OpKind { H, Cx, Swap, Rx, Ry, Rz, Cp, Rzz };
@@ -217,7 +221,13 @@ Probs run(const Program& program, bool densityMatrix = false) {
     const size_t numProbs = static_cast<size_t>(1ULL << program.numQubits);
     Probs probs{std::unique_ptr<double[]>(new double[numProbs]), numProbs};
     double* out = probs.data.get();
-#ifndef QUEST_RUNNER_GPU
+#ifdef QUEST_RUNNER_GPU
+    if (qureg.isGpuAccelerated && qureg.gpuAmps != nullptr) {
+        questGpuReadoutProbs(qureg.gpuAmps, out, numProbs, densityMatrix);
+        destroyQureg(qureg);
+        return probs;
+    }
+#else
     if (!densityMatrix) {
         const qcomp* amps = qureg.cpuAmps;
 #ifdef _OPENMP
@@ -260,9 +270,29 @@ void printTimes(const Program& program, bool dm, const std::vector<double>& time
     std::printf("]}\n");
 }
 
+void writeProbabilities(const std::string& path, const Probs& probs) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(probs.data.get()),
+              static_cast<std::streamsize>(probs.size * sizeof(double)));
+    if (!out) fail(4, "failed to write the probability vector");
+}
+
+void printExec(const Program& program, bool dm, double build_ms, double first_ms, const std::vector<double>& times) {
+    std::printf(
+        "{\"schema\":\"prismq-compare-runner/3\",\"simulator\":\"%s\",\"version\":\"%s\","
+        "\"num_qubits\":%d,\"num_operations\":%zu,\"threads\":\"%d\","
+        "\"build_ms\":%.4f,\"first_ms\":%.4f,\"times_ms\":[",
+        simulatorName(dm), QUEST_RUNNER_TAG, program.numQubits, program.ops.size(), threads(),
+        build_ms, first_ms);
+    for (size_t i = 0; i < times.size(); ++i) std::printf("%s%.4f", i ? "," : "", times[i]);
+    std::printf("]}\n");
+}
+
 [[noreturn]] void usage() {
     fail(1,
-         "Usage: quest_runner time|dm-time <iterations>              (gate list on stdin)\n"
+         "Usage: quest_runner exec|dm-exec [--iterations K] [--min-iterations M] [--budget-ms B] "
+         "[--min-window-ms W] [--max-iterations C] [--out PATH]\n"
+         "       quest_runner time|dm-time <iterations>              (gate list on stdin)\n"
          "       quest_runner probabilities|dm-probabilities <path>  (gate list on stdin)\n"
          "       quest_runner version");
 }
@@ -277,25 +307,83 @@ int main(int argc, char** argv) {
                     QUEST_RUNNER_TAG, QUEST_RUNNER_BUILD);
         return 0;
     }
-    if (argc != 3) usage();
-    const bool dm = (command == "dm-time" || command == "dm-probabilities");
+    const bool dm = (command == "dm-time" || command == "dm-probabilities" || command == "dm-exec");
+    const bool isExec = (command == "exec" || command == "dm-exec");
     const bool isTime = (command == "time" || command == "dm-time");
     const bool isProbs = (command == "probabilities" || command == "dm-probabilities");
-    if (!isTime && !isProbs) usage();
+    if (!isExec && !isTime && !isProbs) usage();
+    if (!isExec && argc != 3) usage();
+
+    int iterations = 5;
+    int minIterations = 1;
+    int maxIterations = -1;
+    double budgetMs = 1e30;
+    double minWindowMs = 0.0;
+    std::string outPath;
+    if (isExec) {
+        for (int i = 2; i < argc; i += 2) {
+            if (i + 1 >= argc) usage();
+            const std::string flag = argv[i];
+            const std::string val = argv[i + 1];
+            if (flag == "--mode" || flag == "--shots" || flag == "--keys") {
+                continue;
+            } else if (flag == "--iterations") {
+                iterations = std::atoi(val.c_str());
+            } else if (flag == "--min-iterations") {
+                minIterations = std::atoi(val.c_str());
+            } else if (flag == "--max-iterations") {
+                maxIterations = std::atoi(val.c_str());
+            } else if (flag == "--budget-ms") {
+                budgetMs = std::atof(val.c_str());
+            } else if (flag == "--min-window-ms") {
+                minWindowMs = std::atof(val.c_str());
+            } else if (flag == "--out") {
+                outPath = val;
+            } else {
+                fail(1, "unknown exec flag " + flag);
+            }
+        }
+        if (maxIterations < iterations) maxIterations = iterations;
+    }
 
     initQuESTEnv();
+    const auto buildStart = std::chrono::steady_clock::now();
     const Program program = parseGateList(std::cin);
+    const double buildMs = elapsedMs(buildStart);
     if (!dm && !program.noise.empty()) {
         finalizeQuESTEnv();
-        fail(3, "statevector mode does not support noise directives; use dm-time or dm-probabilities");
+        fail(3, "statevector mode does not support noise directives; use dm-time, dm-probabilities, or dm-exec");
     }
-    if (isTime) {
-        const int iterations = std::atoi(argv[2]);
-        if (iterations <= 0) usage();
-        volatile double sink = run(program, dm).data[0];
+    if (isExec) {
+        const auto coldStart = std::chrono::steady_clock::now();
+        Probs first = run(program, dm);
+        const double firstMs = elapsedMs(coldStart);
+        volatile double sink = first.data[0];
+        if (!outPath.empty()) writeProbabilities(outPath, first);
+        first.data.reset();
+        const int effectiveMin = (firstMs >= budgetMs) ? std::min(minIterations, 1) : minIterations;
         std::vector<double> times;
         times.reserve(static_cast<size_t>(iterations));
-        for (int i = 0; i < iterations; ++i) {
+        double elapsed = 0.0;
+        for (int i = 0; i < maxIterations; ++i) {
+            if (i >= effectiveMin && elapsed >= budgetMs) break;
+            if (i >= iterations && elapsed >= minWindowMs) break;
+            const auto start = std::chrono::steady_clock::now();
+            Probs probs = run(program, dm);
+            const double ms = elapsedMs(start);
+            elapsed += ms;
+            times.push_back(ms);
+            sink = probs.data[0];
+        }
+        (void)sink;
+        printExec(program, dm, buildMs, firstMs, times);
+    } else if (isTime) {
+        const int iters = std::atoi(argv[2]);
+        if (iters <= 0) usage();
+        volatile double sink = run(program, dm).data[0];
+        std::vector<double> times;
+        times.reserve(static_cast<size_t>(iters));
+        for (int i = 0; i < iters; ++i) {
             const auto start = std::chrono::steady_clock::now();
             Probs probs = run(program, dm);
             times.push_back(elapsedMs(start));
@@ -307,10 +395,7 @@ int main(int argc, char** argv) {
         const auto start = std::chrono::steady_clock::now();
         Probs probs = run(program, dm);
         const double first_ms = elapsedMs(start);
-        std::ofstream out(argv[2], std::ios::binary);
-        out.write(reinterpret_cast<const char*>(probs.data.get()),
-                  static_cast<std::streamsize>(probs.size * sizeof(double)));
-        if (!out) fail(4, "failed to write the probability vector");
+        writeProbabilities(argv[2], probs);
         std::printf(
             "{\"schema\":\"prismq-compare-runner/2\",\"simulator\":\"%s\",\"num_qubits\":%d,"
             "\"num_operations\":%zu,\"length\":%zu,\"dtype\":\"<f8\",\"path\":\"%s\",\"first_ms\":%.4f}\n",

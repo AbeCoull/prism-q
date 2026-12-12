@@ -8,6 +8,7 @@ a discrepancy in the claim.
 from __future__ import annotations
 
 import ctypes
+import datetime as dt
 import glob
 import importlib.util
 import json
@@ -18,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import warnings
 from importlib import metadata
 from typing import Any
@@ -63,6 +65,20 @@ def _run(cmd: list[str], cwd: str | None = None) -> str | None:
     return out.stdout.strip()
 
 
+def _win_cpu_model() -> str | None:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+        text = str(value).strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    return _run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"])
+
+
 def _cpu_model() -> str:
     if sys.platform == "linux":
         try:
@@ -75,12 +91,7 @@ def _cpu_model() -> str:
     elif sys.platform == "darwin":
         return _run(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor() or "unknown"
     elif sys.platform == "win32":
-        return (
-            _run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"])
-            or os.environ.get("PROCESSOR_IDENTIFIER")
-            or platform.processor()
-            or "unknown"
-        )
+        return _win_cpu_model() or os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or "unknown"
     return platform.processor() or "unknown"
 
 
@@ -150,7 +161,7 @@ def _packages() -> dict[str, str | None]:
 
 
 def contraction_optimizer() -> dict[str, Any] | None:
-    """The cotengra `auto-hq` settings quimb's tensor network runs with on this host, kahypar included."""
+    """The cotengra `auto` settings quimb's tensor network runs with on this host, kahypar included."""
     if importlib.util.find_spec("cotengra") is None:
         return None
     from cotengra.hyperoptimizers.hyper import get_default_hq_methods, get_default_optlib
@@ -159,7 +170,7 @@ def contraction_optimizer() -> dict[str, Any] | None:
         warnings.simplefilter("ignore")
         methods = list(get_default_hq_methods())
     return {
-        "preset": "auto-hq, a fresh optimizer per observable with cache=False",
+        "preset": "auto, a fresh optimizer per observable with cache=False",
         "hyper_methods": methods,
         "optlib": get_default_optlib(),
         "kahypar_available": importlib.util.find_spec("kahypar") is not None,
@@ -277,16 +288,58 @@ def secondary_python(executable: str | None) -> dict[str, Any] | None:
         return None
 
 
-def host_details() -> dict[str, Any]:
-    """CPU features, affinity, clock, power plan, GPU, NumPy BLAS and the relevant environment."""
-    info: dict[str, Any] = {}
+HIGH_PERFORMANCE_POWER_GUIDS = (
+    "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    "e9a42b02-d5df-448d-aa00-03f14749eb61",
+)
+
+
+def cpu_flags() -> list[str] | None:
+    """CPU SIMD feature flags detected by NumPy, or None if unavailable."""
     try:
         from numpy._core._multiarray_umath import __cpu_features__
 
         wanted = ("SSE42", "AVX", "F16C", "FMA3", "AVX2", "AVX512F", "AVX512BW", "AVX512VL", "ASIMD", "SVE")
-        info["cpu_flags"] = sorted(k for k in wanted if __cpu_features__.get(k))
+        return sorted(k for k in wanted if __cpu_features__.get(k))
     except ImportError:
-        info["cpu_flags"] = None
+        return None
+
+
+def stim_simd_warning(build: dict[str, Any] | None = None, flags: list[str] | None = None) -> str | None:
+    """Warning when Stim fell back to a scalar extension on an AVX2 host."""
+    detected_flags = cpu_flags() if flags is None else flags
+    if not detected_flags or "AVX2" not in detected_flags:
+        return None
+    info = stim_build() if build is None else build
+    if not info:
+        return None
+    module = info.get("module")
+    if module and module != "stim._stim_avx2":
+        return (
+            f"Stim loaded `{module}` on an AVX2 host (MSVC SSE2 wheels drop to 64-bit scalar words on Windows); "
+            "run `python comparison/build_stim.py` to build `_stim_avx2`"
+        )
+    return None
+
+
+def power_plan_warning(plan: str | None = None) -> str | None:
+    """Warning when a Windows host is not on High performance or Ultimate performance."""
+    if sys.platform != "win32" and plan is None:
+        return None
+    active = _run(["powercfg", "/getactivescheme"]) if plan is None else plan
+    if not active:
+        return None
+    low = active.lower()
+    if any(guid in low for guid in HIGH_PERFORMANCE_POWER_GUIDS):
+        return None
+    if "high performance" in low or "ultimate performance" in low:
+        return None
+    return f"Windows power plan is not High performance ({active}); CPU boost clocks may throttle"
+
+
+def host_details() -> dict[str, Any]:
+    """CPU features, affinity, clock, power plan, GPU, NumPy BLAS and the relevant environment."""
+    info: dict[str, Any] = {"cpu_flags": cpu_flags()}
     if psutil is not None:
         proc = psutil.Process()
         info["cpu_affinity"] = proc.cpu_affinity() if hasattr(proc, "cpu_affinity") else None
@@ -312,10 +365,14 @@ def host_details() -> dict[str, Any]:
 
 
 def quiet_machine_warnings() -> list[str]:
-    """Load checks that catch the most common source of bad numbers."""
-    if psutil is None:
-        return ["psutil not installed; skipped quiet-machine checks"]
+    """Load and power plan checks that catch the most common sources of noisy numbers."""
     out: list[str] = []
+    plan_warn = power_plan_warning()
+    if plan_warn:
+        out.append(plan_warn)
+    if psutil is None:
+        out.append("psutil not installed; skipped CPU load checks")
+        return out
     load = psutil.cpu_percent(interval=1.0)
     if load > 25.0:
         out.append(f"CPU was {load:.0f}% busy before the run started; timings will be noisy")
@@ -325,3 +382,111 @@ def quiet_machine_warnings() -> list[str]:
             out.append(f"another cargo process is running ({name})")
             break
     return out
+
+
+def bench_lock_path(repo_root: str = REPO_ROOT) -> str:
+    """Measurement lock path shared with `scripts/bench_lock.sh`."""
+    override = os.environ.get("PRISM_BENCH_LOCK")
+    if override:
+        return override
+    common = _run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo_root)
+    base = os.path.dirname(common) if common else repo_root
+    return os.path.join(base, "bench_results", "MEASURING")
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if psutil is not None:
+        return psutil.pid_exists(pid)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_lock_pid(path: str) -> int | None:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("pid:"):
+                    return int(line.split(":", 1)[1].strip())
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+class BenchLock:
+    """Acquire and release the measurement lock using the same protocol as `scripts/bench_lock.sh`."""
+
+    def __init__(self, task: str, out: str, force: bool = False, repo_root: str = REPO_ROOT) -> None:
+        self.task = task
+        self.out = out
+        self.force = force
+        self.repo_root = repo_root
+        self.path: str | None = None
+        self.held = False
+        self._prev_env: str | None = None
+
+    def acquire(self) -> tuple[bool, str | None]:
+        if os.environ.get("PRISM_BENCH_LOCK_HELD"):
+            return True, None
+        path = bench_lock_path(self.repo_root)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        pid = os.getpid()
+        started = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        body = f"pid: {pid}\nby: matrix.py\ntask: {self.task}\nout: {self.out}\nstarted: {started}\n"
+        for _ in range(5):
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(body)
+                break
+            except FileExistsError:
+                holder = _read_lock_pid(path)
+                if holder is None:
+                    time.sleep(0.2)
+                    holder = _read_lock_pid(path)
+                if holder is not None and _pid_alive(holder):
+                    if not self.force:
+                        try:
+                            with open(path, encoding="utf-8") as handle:
+                                content = handle.read().strip()
+                        except OSError:
+                            content = f"pid: {holder}"
+                        return (
+                            False,
+                            f"a measurement is running on this host ({path}):\n"
+                            + "\n".join(f"    {line}" for line in content.splitlines())
+                            + "\nWait for it to finish, or pass --force-lock to measure anyway.",
+                        )
+                    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(body)
+                    break
+                if _read_lock_pid(path) == holder:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+        if _read_lock_pid(path) != pid:
+            return False, f"could not acquire {path}; another process keeps replacing it"
+        self.path = path
+        self.held = True
+        self._prev_env = os.environ.get("PRISM_BENCH_LOCK_HELD")
+        os.environ["PRISM_BENCH_LOCK_HELD"] = "1"
+        return True, None
+
+    def release(self) -> None:
+        if not self.held:
+            return
+        self.held = False
+        if self._prev_env is None:
+            os.environ.pop("PRISM_BENCH_LOCK_HELD", None)
+        else:
+            os.environ["PRISM_BENCH_LOCK_HELD"] = self._prev_env
+        if self.path and os.path.exists(self.path) and _read_lock_pid(self.path) == os.getpid():
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass

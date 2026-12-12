@@ -61,7 +61,7 @@ comparison/.venv/Scripts/python comparison/matrix.py report comparison/results/m
 | `variational` | Adjoint gradients (`grad`) and 20-point energy sweeps (`sweep`) vs PennyLane Lightning and Aer | ~30 min |
 | `clifford_t` | Near-Clifford brickwork with T/Tdg gates vs Aer extended stabilizer | ~30 min |
 | `sparse` | Non-local sparse statevector circuits vs Aer statevector, MPS and automatic | ~15 min |
-| `reference` | Full published run combining all sections and scaling ladders (sized for 24 threads, 32 GB) | ~7 h (detached) |
+| `reference` | Full published run combining all sections and scaling ladders (sized for 24 threads, 32 GB) | ~4 h (detached) |
 | `full` | Adds every peer at every dense size, QV 26q, and extra thread counts | longer |
 
 Useful flags for partial reruns (run long profiles detached on an idle host):
@@ -72,6 +72,8 @@ Useful flags for partial reruns (run long profiles detached on an idle host):
 - `--drop-other-simulators`: with `--replace`, also retire records for simulators no longer in the profile.
 - `--retire TEXT`: move records whose workload id contains `TEXT` to `superseded.jsonl`.
 - `--affinity auto|p-cores|none`: pin runs at or below the P-core count to P-cores (`auto` by default).
+- `--strict`: refuse to measure on a dirty git tree, busy host, power plan other than High performance, or scalar Stim build.
+- `--force-lock`: take the measurement lock from a live holder if another benchmark marker is present.
 
 Format, lint, and test the harness:
 
@@ -110,8 +112,8 @@ comparison/.venv/Scripts/python -m unittest discover -s comparison/tests
 
 | Variable | Default |
 | --- | --- |
-| `PRISMQ_CMP_RUNNER` | `target/release/examples/compare_runner` |
-| `PRISMQ_CMP_RUNNER_GPU` | `target/gpu/release/examples/compare_runner` (`parallel gpu`) |
+| `PRISMQ_CMP_RUNNER` | `target/release/compare_runner` |
+| `PRISMQ_CMP_RUNNER_GPU` | `target/gpu/release/compare_runner` (`parallel gpu`) |
 | `PRISMQ_CMP_PEERS` | `comparison/peers/target/release/peers` |
 | `PRISMQ_CMP_QUEST` | `comparison/quest/build/[Release/]quest_runner` |
 | `PRISMQ_CMP_QUEST_GPU` | `comparison/quest/build-gpu/[Release/]quest_runner` |

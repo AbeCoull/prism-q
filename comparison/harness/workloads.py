@@ -46,6 +46,8 @@ GATE_SET = (
     "swap",
     "cp",
     "rzz",
+    "rxx",
+    "ryy",
     "measure",
     "reset",
     "if",
@@ -750,7 +752,7 @@ def _gate(parts: list[str]) -> tuple[str, list[int], float | None]:
         return name, [int(parts[1])], float(parts[2])
     if name in ("cx", "cz", "swap"):
         return name, [int(parts[1]), int(parts[2])], None
-    if name in ("cp", "rzz"):
+    if name in ("cp", "rzz", "rxx", "ryy"):
         return name, [int(parts[1]), int(parts[2])], float(parts[3])
     raise ValueError(f"unsupported gate `{' '.join(parts)}`")
 
@@ -785,7 +787,11 @@ def sweep_points(num_params: int, points: int, seed: int = CIRCUIT_SEED) -> np.n
 def rotation_angles(text: str) -> list[float]:
     """Angles of every parameterized rotation gate in circuit order, matching `Parameters::all_rotations`."""
     _, _, inst = parse(text)
-    return [float(angle) for kind, name, _, angle in inst if kind == "gate" and name in ("rx", "ry", "rz", "rzz")]
+    return [
+        float(angle)
+        for kind, name, _, angle in inst
+        if kind == "gate" and name in ("rx", "ry", "rz", "rzz", "rxx", "ryy")
+    ]
 
 
 def variational_sidecar(wl: Workload) -> str:
@@ -948,6 +954,130 @@ def sparse_walk(
             body.append(f"t {a}")
     _measure(body, list(range(n)))
     return Workload("sparse_walk", n, "counts", _text(n, body, n), {"k": k, "seed": seed}, shots)
+
+
+@_recipe
+def real_hea(
+    n: int,
+    layers: int = 5,
+    mode: str = "probs",
+    hamiltonian: str = "tfim",
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Hardware efficient ansatz using only `ry` and `cx` for real statevector and adjoint paths."""
+    rng = _rng(seed)
+    body: list[str] = []
+    for _ in range(layers):
+        for q in range(n):
+            body.append(f"ry {q} {_angle(rng)}")
+        for q in range(n - 1):
+            body.append(f"cx {q} {q + 1}")
+    params: dict[str, Any] = {"layers": layers, "seed": seed}
+    if mode == "grad":
+        params["hamiltonian"] = hamiltonian
+    return Workload("real_hea", n, mode, _text(n, body), params)
+
+
+@_recipe
+def qaoa_complete(
+    n: int,
+    layers: int = 2,
+    mode: str = "probs",
+    shots: int = 10_000,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Uniform complete graph QAOA (full permutation symmetry for Dicke orbit quotienting)."""
+    rng = _rng(seed)
+    body = [f"h {q}" for q in range(n)]
+    for _ in range(layers):
+        gamma, beta = _angle(rng), _angle(rng)
+        for a in range(n):
+            for b in range(a + 1, n):
+                body.append(f"rzz {a} {b} {gamma}")
+        for q in range(n):
+            body.append(f"rx {q} {beta}")
+    params: dict[str, Any] = {"layers": layers, "seed": seed}
+    if mode == "counts":
+        _measure(body, list(range(n)))
+        return Workload("qaoa_complete", n, "counts", _text(n, body, n), params, shots)
+    return Workload("qaoa_complete", n, mode, _text(n, body), params)
+
+
+@_recipe
+def xy_qaoa(
+    n: int,
+    layers: int = 2,
+    mode: str = "probs",
+    shots: int = 10_000,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """XY mixer QAOA at half filling conserving Hamming weight for the U(1) subspace."""
+    rng = _rng(seed)
+    body = [f"x {q}" for q in range(0, n, 2)]
+    for _ in range(layers):
+        gamma = _angle(rng)
+        beta = _angle(rng)
+        for q in range(n - 1):
+            body.append(f"rzz {q} {q + 1} {gamma}")
+        for parity in (0, 1):
+            for q in range(parity, n - 1, 2):
+                body.append(f"rxx {q} {q + 1} {beta}")
+                body.append(f"ryy {q} {q + 1} {beta}")
+    params: dict[str, Any] = {"layers": layers, "seed": seed}
+    if mode == "counts":
+        _measure(body, list(range(n)))
+        return Workload("xy_qaoa", n, "counts", _text(n, body, n), params, shots)
+    return Workload("xy_qaoa", n, mode, _text(n, body), params)
+
+
+@_recipe
+def tfim_plus(
+    n: int,
+    steps: int = 4,
+    mode: str = "expval",
+    dt: float = 0.1,
+    observables: int | None = 4,
+) -> Workload:
+    """Trotterized Ising chain from |+>^n (global X-parity Z2 symmetry)."""
+    angle = repr(2.0 * dt)
+    body = [f"h {q}" for q in range(n)]
+    for _ in range(steps):
+        for parity in (0, 1):
+            body += [f"rzz {i} {i + 1} {angle}" for i in range(parity, n - 1, 2)]
+        body += [f"rx {q} {angle}" for q in range(n)]
+    params: dict[str, Any] = {"dt": dt, "steps": steps}
+    if observables is not None:
+        params["observables"] = observables
+    return Workload("tfim_plus", n, mode, _text(n, body), params)
+
+
+@_recipe
+def grid2d(
+    rows: int,
+    cols: int,
+    depth: int = 4,
+    observables: int = 4,
+    seed: int = CIRCUIT_SEED,
+) -> Workload:
+    """Shallow 2D grid brickwork (`rows x cols`) for tensor network contraction."""
+    n = rows * cols
+    rng = _rng(seed)
+    body: list[str] = []
+    for layer in range(depth):
+        for q in range(n):
+            body.append(f"rz {q} {_angle(rng)}")
+            body.append(f"ry {q} {_angle(rng)}")
+            body.append(f"rz {q} {_angle(rng)}")
+        if layer % 2 == 0:
+            for r in range(rows):
+                for c in range((layer // 2) % 2, cols - 1, 2):
+                    body.append(f"cz {r * cols + c} {r * cols + c + 1}")
+        else:
+            for r in range((layer // 2) % 2, rows - 1, 2):
+                for c in range(cols):
+                    body.append(f"cz {r * cols + c} {(r + 1) * cols + c}")
+    params: dict[str, Any] = {"cols": cols, "depth": depth, "observables": observables, "rows": rows, "seed": seed}
+    return Workload("grid2d", n, "expval", _text(n, body), params)
 
 
 def gate_names(text: str) -> set[str]:

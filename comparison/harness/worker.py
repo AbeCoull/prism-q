@@ -46,9 +46,20 @@ SIM_SEED = 42
 STATS_CHUNK_BYTES = 1 << 26
 SINGLE_FIXED = frozenset({"h", "x", "z", "s", "sdg", "t", "tdg"})
 TWO_FIXED = frozenset({"cx", "cz", "swap"})
-ROTATION_GATES = frozenset({"rx", "ry", "rz", "rzz"})
+ROTATION_GATES = frozenset({"rx", "ry", "rz", "rzz", "rxx", "ryy"})
 VALID_FLAGS = frozenset(
-    {"--mode", "--shots", "--iterations", "--threads", "--out", "--budget-ms", "--min-iterations", "--keys"}
+    {
+        "--mode",
+        "--shots",
+        "--iterations",
+        "--threads",
+        "--out",
+        "--budget-ms",
+        "--min-iterations",
+        "--min-window-ms",
+        "--max-iterations",
+        "--keys",
+    }
 )
 
 
@@ -220,7 +231,7 @@ class Aer(_Adapter):
             getattr(qc, name)(angle, qubits[0])
         elif name in TWO_FIXED:
             getattr(qc, name)(qubits[0], qubits[1])
-        elif name in ("cp", "rzz"):
+        elif name in ("cp", "rzz", "rxx", "ryy"):
             getattr(qc, name)(angle, qubits[0], qubits[1])
         else:
             raise RuntimeError(f"Aer adapter carries no `{name}` gate")
@@ -281,6 +292,10 @@ class Aer(_Adapter):
             for key in self.keys:
                 qc.save_probabilities(z_terms(key), label=key)
         self.num_bits = clbits
+        has_dynamic = any(inst[0] in ("reset", "if") for inst in instructions)
+        self.shot_branching = has_dynamic and self.method == "statevector"
+        if self.shot_branching:
+            self.backend.set_options(shot_branching_enable=True, shot_branching_sampling_enable=True)
         if parse_noise(text):
             from qiskit_aer.noise import NoiseModel, amplitude_damping_error, depolarizing_error
 
@@ -341,6 +356,8 @@ class Aer(_Adapter):
             "fusion_applied": (meta.get("fusion") or {}).get("applied"),
         }
         opts = self.backend.options
+        if getattr(self, "shot_branching", False):
+            out.setdefault("details", {})["shot_branching"] = True
         if self.method in ("matrix_product_state", "automatic"):
             out["details"] = {"mps_lapack": opts.mps_lapack, "mps_omp_threads": opts.mps_omp_threads}
         if self.method == "matrix_product_state":
@@ -391,6 +408,8 @@ class Qsim(_Adapter):
             "swap": lambda q, _: cirq.SWAP(q[0], q[1]),
             "cp": lambda q, a: cirq.CZPowGate(exponent=a / np.pi)(q[0], q[1]),
             "rzz": lambda q, a: cirq.ZZPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
+            "rxx": lambda q, a: cirq.XXPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
+            "ryy": lambda q, a: cirq.YYPowGate(exponent=a / np.pi, global_shift=-0.5)(q[0], q[1]),
         }
         ops = []
         measured: dict[int, int] = {}
@@ -567,7 +586,7 @@ class Stim(_Adapter):
 class Quimb(_Adapter):
     """quimb's exact tensor network (`quimb-tn`) or its CircuitMPS under a bond cap (`quimb-mps:<cap>`)."""
 
-    MPS_CUTOFF = 1e-16
+    MPS_CUTOFF = 1e-12
 
     def __init__(self, name: str, threads: int) -> None:
         super().__init__()
@@ -611,7 +630,7 @@ class Quimb(_Adapter):
         return circuit
 
     def _optimizer(self):
-        return self.cotengra.AutoHQOptimizer(cache=False)
+        return self.cotengra.AutoOptimizer(cache=False)
 
     def execute(self, prepared, mode: str, shots: int):
         if not self.mps:
@@ -658,7 +677,7 @@ class Quimb(_Adapter):
 
 def optimizer_details(methods, optlib) -> dict:
     return {
-        "preset": "auto-hq",
+        "preset": "auto",
         "cache": False,
         "hyper_methods": list(methods),
         "optlib": optlib,
@@ -740,6 +759,10 @@ class PrismQPy(_Adapter):
                     b.cphase(angle, qubits[0], qubits[1])
                 elif name == "rzz":
                     b.rzz(angle, qubits[0], qubits[1])
+                elif name == "rxx":
+                    b.rxx(angle, qubits[0], qubits[1])
+                elif name == "ryy":
+                    b.ryy(angle, qubits[0], qubits[1])
                 else:
                     raise RuntimeError(f"prismq-py adapter carries no `{name}` gate")
             elif kind == "measure":
@@ -787,41 +810,47 @@ class PrismQPy(_Adapter):
 
     def execute(self, circuit, mode: str, shots: int):
         if mode == "grad":
-            return circuit.expectation_gradient(self.initial_angles, self.hamiltonian, SIM_SEED)
+            res = circuit.expectation_gradient(self.initial_angles, self.hamiltonian, SIM_SEED)
+            return res, (float(res.value), res.gradient)
         if mode == "sweep":
-            return circuit.expectation_many(self.sweep_points, self.hamiltonian, SIM_SEED)
+            res = circuit.expectation_many(self.sweep_points, self.hamiltonian, SIM_SEED)
+            return res, [r.mean for r in res]
         sim = self.pq.simulate(circuit).backend(self.backend).seed(SIM_SEED)
         if self.noise_model is not None:
             sim = sim.noise(self.noise_model)
         if mode == "probs":
-            return sim.run()
+            res = sim.run()
+            probs = res.probabilities
+            if probs is None:
+                raise RuntimeError("prismq-py backend exposed no probability distribution")
+            return res, probs
         if mode == "expval":
-            return sim.expectation(self.observables)
-        return sim.sample_counts(shots)
+            res = sim.expectation(self.observables)
+            return res, list(res.values)
+        res = sim.sample_counts(shots)
+        return res, res.counts()
 
     def _probs_array(self, result):
-        if result.probabilities is None:
-            raise RuntimeError("prismq-py backend exposed no probability distribution")
-        return result.probabilities
+        return result[1]
 
     def output(self, result, mode: str) -> bytes:
+        _, payload = result
         if mode == "grad":
-            return grad_text(float(result.value), result.gradient)
+            return grad_text(payload[0], payload[1])
         if mode == "sweep":
-            return sweep_text([r.mean for r in result])
+            return sweep_text(payload)
         if mode == "probs":
-            if result.probabilities is None:
-                raise RuntimeError("prismq-py backend exposed no probability distribution")
-            return probs_bytes(result.probabilities)
+            return probs_bytes(payload)
         if mode == "expval":
-            return values_text(self.keys, result.values)
-        pairs = [(int(k[::-1], 2), int(c)) for k, c in result.counts().items()]
+            return values_text(self.keys, payload)
+        pairs = [(int(k[::-1], 2), int(c)) for k, c in payload.items()]
         return counts_text_from_ints(pairs, self.num_bits).encode()
 
     def details(self, result) -> dict:
-        if not hasattr(result, "metadata"):
+        raw = result[0]
+        if not hasattr(raw, "metadata"):
             return {"resolved_backend": "PreparedCircuit", "exactness": "Exact", "placement": "Host"}
-        meta = result.metadata
+        meta = raw.metadata
         out: dict = {
             "resolved_backend": meta.backend,
             "route": meta.reason,
@@ -932,6 +961,8 @@ class PennyLaneLightning(_Adapter):
             "ry": lambda q, v: qml.RY(v, wires=q[0]),
             "rz": lambda q, v: qml.RZ(v, wires=q[0]),
             "rzz": lambda q, v: qml.IsingZZ(v, wires=q),
+            "rxx": lambda q, v: qml.IsingXX(v, wires=q),
+            "ryy": lambda q, v: qml.IsingYY(v, wires=q),
             "h": lambda q, _: qml.Hadamard(wires=q[0]),
             "x": lambda q, _: qml.PauliX(wires=q[0]),
             "z": lambda q, _: qml.PauliZ(wires=q[0]),
@@ -1063,6 +1094,8 @@ def main() -> int:
     out_path = args.get("--out")
     budget_ms = float(args.get("--budget-ms", "inf"))
     min_iterations = int(args.get("--min-iterations", "1"))
+    min_window_ms = float(args.get("--min-window-ms", "0.0"))
+    max_iterations = max(iterations, int(args.get("--max-iterations", str(iterations))))
 
     import_start = time.perf_counter()
     sim = make(name, threads)
@@ -1083,12 +1116,17 @@ def main() -> int:
     hashes = [sim.write_output(result, mode, out_path) if out_path else sim.output_hash(result, mode)]
     del result
 
+    effective_min = min(min_iterations, 1) if first_ms >= budget_ms else min_iterations
     times_ms: list[float] = []
     internal_ms: list[float] = []
-    for i in range(iterations):
-        if i >= min_iterations and sum(times_ms) >= budget_ms:
+    elapsed_ms = 0.0
+    for i in range(max_iterations):
+        if i >= effective_min and elapsed_ms >= budget_ms:
+            break
+        if i >= iterations and elapsed_ms >= min_window_ms:
             break
         result, ms = _timed(sim, prepared, mode, shots)
+        elapsed_ms += ms
         times_ms.append(ms)
         info = sim.details(result)
         if "internal_ms" in info:

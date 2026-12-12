@@ -718,7 +718,7 @@ class ProfileCellTests(unittest.TestCase):
 
     def test_tn_rows_stay_inside_the_cone_reference(self) -> None:
         tn = self._group("tn")
-        self.assertEqual([c.workload.num_qubits for c in tn], [32, 64, 128, 256])
+        self.assertEqual([c.workload.num_qubits for c in tn], [32, 64, 128, 256, 64, 36])
         for cell in tn:
             self.assertEqual(cell.workload.mode, "expval")
             self.assertIn("quimb-tn", cell.simulators)
@@ -867,13 +867,14 @@ class NativeTimingTests(unittest.TestCase):
 
         def run_process(argv, stdin_text, env, timeout_s):
             calls.append(argv)
-            if "probabilities" in argv:
-                out = json.dumps({"length": 4, "first_ms": 12.5})
-                return runners.ProcessResult(0, out, "", 900.0, 10.0, False)
-            return runners.ProcessResult(0, json.dumps({"times_ms": [11.0, 12.0]}), "", 50.0, 10.0, False)
+            out = json.dumps({"build_ms": 1.0, "first_ms": 12.5, "times_ms": [11.0, 12.0]})
+            return runners.ProcessResult(0, out, "", 900.0, 10.0, False)
 
         with mock.patch.object(runners, "run_process", run_process):
             obs = runners.execute(runners.resolve("quest"), workloads.rcs(2, 1), 8, 3, 1, 1.0, 60.0, "out.f64")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("exec", calls[0])
+        self.assertIn("--out", calls[0])
         self.assertEqual(obs["phases"]["first_ms"], 12.5)
         self.assertEqual(obs["phases"]["process_wall_ms"], 900.0)
         cell = profiles.ladder("dense/rcs", [workloads.rcs(2, 1)], ["quest"], [8], ceiling_s=0.01)[0]
@@ -1012,13 +1013,23 @@ class SmokeTests(unittest.TestCase):
 
         return execute
 
-    def _run(self, profile, outputs, status=None, version="1.0"):
+    def _run(self, profile, outputs, status=None, version="1.0", simd_warning=None):
         with (
             mock.patch.object(runners, "execute", self._fake(outputs, status)),
             mock.patch.object(runners, "version", lambda sim: version),
             mock.patch.object(runners, "_executable", lambda sim: None),
+            mock.patch.object(provenance, "stim_simd_warning", lambda *a, **k: simd_warning),
         ):
             return matrix.smoke_check(profile, quiet=True)
+
+    def test_scalar_stim_fails_smoke_on_avx2_host(self) -> None:
+        result = self._run(
+            self._profile(["prismq", "stim"]),
+            {"prismq": "5 100\n"},
+            simd_warning="Stim loaded `stim._stim_sse2` on an AVX2 host",
+        )
+        self.assertFalse(result["stim"]["ok"])
+        self.assertEqual(result["stim"]["checks"]["simd"]["result"], "fail")
 
     def test_agreeing_peer_passes(self) -> None:
         result = self._run(self._profile(["prismq", "stim"]), {"prismq": "5 100\n"})
@@ -1169,7 +1180,7 @@ class PageTests(unittest.TestCase):
                     "statevector-against-fp32-peers",
                     "Statevector against fp32 peers",
                     "1.42x to 14.8x",
-                    "Aer fp32 and qsim fp32 over PRISM-Q · 12 rows · fp32 peers, PRISM-Q fp64",
+                    "qsim fp32 over PRISM-Q · 12 rows · fp32 peers, PRISM-Q fp64",
                 ),
                 ("stabilizer", "Stabilizer", "0.54x to 1.12x", "Stim over PRISM-Q · 3 rows · 1 thread"),
                 (
@@ -1195,7 +1206,7 @@ class PageTests(unittest.TestCase):
                     "shot-sampling",
                     "Shot sampling",
                     "1.57x to 69.7x",
-                    "Aer, Aer fp32 and qsim fp32 over PRISM-Q · 6 rows · PRISM-Q fp64",
+                    "Aer and qsim fp32 over PRISM-Q · 6 rows · PRISM-Q fp64",
                 ),
                 ("disjoint-components", "Disjoint components", "2.83x to 142x", "Aer MPS over PRISM-Q · 4 rows"),
             ],
@@ -1307,7 +1318,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(rows["QuEST"], ["double", "20", "6.00 ms", "wider rungs not run"])
         self.assertEqual(rows["qsim fp32"], ["single", "29*", "30.00 s", "one call over the rung budget at 30 qubits"])
         self.assertEqual(rows["Stim"], ["exact (tableau)", "1,000", "1.00 ms", "timeout at 10,000 qubits"])
-        self.assertEqual(rows["PRISM-Q 1 thread"], ["double", "100,000", "100 ms", "top of the ladder"])
+        self.assertEqual(rows["PRISM-Q 1 thread"], ["exact (tableau)", "100,000", "100 ms", "top of the ladder"])
         tiles = re.findall(r'<li class="pq-reach-t" data-tab="([a-z]+)">(.*?)</li>', page)
         self.assertEqual([t[0] for t in tiles], ["dense", "stabilizer"])
         dense = re.findall(r'<span class="pq-reach-s">([^<]+)</span>', tiles[0][1])
@@ -2163,6 +2174,7 @@ class Phase3VariationalCliffordTSparseTests(unittest.TestCase):
                 mock.patch.object(matrix, "smoke_check", lambda p: {}),
                 mock.patch.object(runners, "execute", execute),
                 mock.patch.object(runners, "version", lambda sim: "1"),
+                mock.patch.object(runners, "_executable", lambda sim: None),
                 mock.patch.object(provenance, "host_details", lambda: {}),
                 mock.patch.object(provenance, "quiet_machine_warnings", lambda: []),
                 mock.patch.object(runners, "native_builds", lambda: {}),
@@ -2199,10 +2211,157 @@ class Phase3VariationalCliffordTSparseTests(unittest.TestCase):
         ):
             res = matrix.smoke_check(profiles.Profile("t", "", [cell]), quiet=True)
         self.assertTrue(all(v["ok"] for v in res.values()), res)
-        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:16"]["checks"]), 16)
+        self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:16"]["checks"]), len(runners.UNITARY) + 1)
         self.assertEqual(sum(k.startswith("gate ") for k in res["aer-mps:2"]["checks"]), 0)
-        self.assertEqual(gate_calls.count("aer-mps:16"), 17)
+        self.assertEqual(gate_calls.count("aer-mps:16"), len(runners.UNITARY) + 2)
         self.assertEqual(gate_calls.count("aer-mps:2"), 1)
+
+
+class PerfAuditFixTests(unittest.TestCase):
+    def test_bench_lock_acquire_conflict_stale_and_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = os.path.join(tmp, "MEASURING")
+            with mock.patch.dict(os.environ, {"PRISM_BENCH_LOCK": lock_path}, clear=False):
+                os.environ.pop("PRISM_BENCH_LOCK_HELD", None)
+                lock = provenance.BenchLock("smoke", tmp)
+                ok, err = lock.acquire()
+                self.assertTrue(ok, err)
+                self.assertTrue(os.path.exists(lock_path))
+                with open(lock_path, encoding="utf-8") as handle:
+                    text = handle.read()
+                self.assertIn(f"pid: {os.getpid()}\n", text)
+                self.assertIn("by: matrix.py\n", text)
+                # Without PRISM_BENCH_LOCK_HELD, a second contender sees the live pid and refuses.
+                os.environ.pop("PRISM_BENCH_LOCK_HELD", None)
+                contender = provenance.BenchLock("other", tmp)
+                ok2, err2 = contender.acquire()
+                self.assertFalse(ok2)
+                self.assertIn("a measurement is running", err2 or "")
+                os.environ["PRISM_BENCH_LOCK_HELD"] = "1"
+                lock.release()
+                self.assertFalse(os.path.exists(lock_path))
+                # A stale lock naming a dead pid is replaced automatically.
+                with open(lock_path, "w", encoding="utf-8") as handle:
+                    handle.write("pid: 999999\nby: old\n")
+                stale_lock = provenance.BenchLock("smoke", tmp)
+                ok3, err3 = stale_lock.acquire()
+                self.assertTrue(ok3, err3)
+                stale_lock.release()
+                self.assertFalse(os.path.exists(lock_path))
+
+    def test_power_plan_and_stim_simd_warnings(self) -> None:
+        self.assertIsNone(
+            provenance.power_plan_warning("Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)")
+        )
+        warn = provenance.power_plan_warning("Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)")
+        self.assertIsNotNone(warn)
+        self.assertIn("Balanced", warn or "")
+        self.assertIsNone(provenance.stim_simd_warning({"version": "1.16.0", "module": "stim._stim_avx2"}, ["AVX2"]))
+        sse = provenance.stim_simd_warning({"version": "1.16.0", "module": "stim._stim_sse2"}, ["AVX2"])
+        self.assertIsNotNone(sse)
+        self.assertIn("stim._stim_sse2", sse or "")
+        self.assertIsNone(provenance.stim_simd_warning({"version": "1.16.0", "module": "stim._stim_sse2"}, ["SSE42"]))
+
+    def test_strict_errors_catch_dirty_warnings_and_scalar_stim(self) -> None:
+        manifest = {
+            "machine_warnings": ["CPU was 40% busy"],
+            "provenance": {
+                "toolchain": {"git_dirty": True},
+                "host": {"cpu_flags": ["AVX2"]},
+                "python": {"stim_build": {"version": "1.16.0", "module": "stim._stim_sse2"}},
+            },
+        }
+        errs = matrix._strict_errors(manifest, ["prismq", "stim"])
+        self.assertEqual(len(errs), 3)
+        self.assertTrue(any("uncommitted" in e for e in errs))
+        self.assertTrue(any("40% busy" in e for e in errs))
+        self.assertTrue(any("stim._stim_sse2" in e for e in errs))
+
+    def test_native_exec_passes_adaptive_window_and_dm_command(self) -> None:
+        seen = []
+
+        def run_process(argv, stdin_text, env, timeout_s):
+            seen.append(argv)
+            return runners.ProcessResult(0, json.dumps({"first_ms": 5.0, "times_ms": [5.0] * 5}), "", 40.0, 10.0, False)
+
+        with mock.patch.object(runners, "run_process", run_process):
+            runners.execute(runners.resolve("quest"), workloads.rcs(2, 1), 8, 5, 2, 1.0, 60.0, "out.f64")
+            runners.execute(runners.resolve("quest-dm-gpu"), workloads.noisy_rcs(4, 2), 8, 5, 2, 1.0, 60.0, "out.f64")
+            runners.execute(runners.resolve("spinoza"), workloads.rcs(2, 1), 8, 1, 1, 0.0, 60.0, "out.f64")
+        self.assertIn("exec", seen[0])
+        self.assertIn("--min-window-ms", seen[0])
+        self.assertIn("dm-exec", seen[1])
+        self.assertNotIn("--min-window-ms", seen[2])
+
+    def test_quimb_mps_cutoff_matches_prismq(self) -> None:
+        from harness import worker
+
+        self.assertEqual(worker.Quimb.MPS_CUTOFF, runners.PRISMQ_MPS_SVD_EPSILON)
+
+    def test_dm_gpu_ratio_pairs_with_prismq_dm_gpu_and_excludes_prismq_py_from_kpis(self) -> None:
+        dm = workloads.noisy_rcs(10, 4, channel="depol")
+        gr = workloads.var_hea(16, 2, "tfim", mode="grad")
+        sw = workloads.var_hea(16, 2, "tfim", mode="sweep", points=20)
+        records = [
+            _make_record("dm", dm, "prismq:density-matrix", [10.0, 10.0, 10.0]),
+            _make_record("dm", dm, "prismq:dm-gpu", [2.0, 2.0, 2.0]),
+            _make_record("dm", dm, "aer-density-matrix", [40.0, 40.0, 40.0]),
+            _make_record("dm", dm, "quest-dm-gpu", [12.0, 12.0, 12.0]),
+            _make_record("grad", gr, "prismq", [1.0, 1.0, 1.0]),
+            _make_record("grad", gr, "prismq-py", [1.05, 1.05, 1.05]),
+            _make_record("sweep", sw, "prismq", [4.0, 4.0, 4.0]),
+            _make_record("sweep", sw, "prismq-py", [4.2, 4.2, 4.2]),
+            _make_record("sweep", sw, "aer-statevector", [40.0, 40.0, 40.0]),
+        ]
+        md, payload = _render_page(_provenance_manifest(), records)
+        quest_dm = next(o for o in payload["observations"] if o["simulator"] == "quest-dm-gpu")
+        aer_dm = next(o for o in payload["observations"] if o["simulator"] == "aer-density-matrix")
+        self.assertAlmostEqual(quest_dm["ratio"], 6.0, places=3)
+        self.assertAlmostEqual(aer_dm["ratio"], 4.0, places=3)
+        self.assertEqual(payload["meta"]["ratio_base_overrides"], {"dm|quest-dm-gpu": "prismq:dm-gpu"})
+        # grad has no external peer here, so it does not render a peer KPI tile.
+        self.assertNotIn('class="pq-kpi"><a href="#adjoint-gradients"', md)
+        # sweep KPI tile uses external peers only (10.0x, not 1.05x from prismq-py).
+        self.assertIn(
+            '<a href="#parameter-sweeps"><span class="pq-kpi-l">Variational parameter sweeps</span>'
+            '<span class="pq-kpi-v"><span>10.0</span><i>x</i></span>',
+            md,
+        )
+        self.assertNotIn("<td>PRISM-Q Python</td>", md)
+
+    def test_warm_over_cold_for_prismq_and_aer_wrapper_overhead_notes(self) -> None:
+        wl = workloads.rcs(16, 8)
+        pq = _bare("r", "prismq", wl, "headline")
+        pq.update(phases={"first_ms": 10.0}, stats={"median_ms": 15.0})
+        aer = _bare("r", "aer-statevector", wl, "headline")
+        aer.update(phases={"first_ms": 20.0}, stats={"median_ms": 20.0}, internal_ms=[5.0, 5.0, 5.0])
+        notes = " ".join(pages._shared_notes([pq, aer], ["prismq", "aer-statevector"]))
+        self.assertIn("PRISM-Q rcs 16q d8 (10.0 ms cold, 15.0 ms warm)", notes)
+        self.assertIn("Aer wall time exceeds its reported internal time", notes)
+
+    def test_setup_recovers_cpu_model_and_surfaces_warnings_and_env(self) -> None:
+        manifest = _provenance_manifest()
+        manifest["affinity_policy"] = "auto"
+        manifest["provenance"]["host"]["cpu_model"] = "Intel(R) Core(TM) Ultra 7 270K Plus"
+        manifest["provenance"]["secondary_python"] = {"version": "3.12.10", "packages": {}}
+        newest = manifest["supplementary_runs"][-1]
+        newest["provenance"]["host"]["cpu_model"] = "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel"
+        newest["provenance"]["host"]["cpu_flags"] = ["AVX2"]
+        newest["provenance"]["host"]["p_cores"] = [0, 1, 2, 3]
+        newest["provenance"]["python"]["stim_build"] = {"version": "1.16.0", "module": "stim._stim_sse2"}
+        newest["machine_warnings"] = ["CPU was 40% busy before the run started"]
+        wl = workloads.clifford(4, 100)
+        records = [
+            _bare(NEW_RUN, "prismq:gpu", workloads.rcs(4, 2), "gpu"),
+            _bare(NEW_RUN, "stim", wl, "headline", threads=1),
+        ]
+        text = " ".join(" ".join(pages._setup(manifest, records)).split())
+        self.assertIn("Intel Core Ultra 7 270K Plus", text)
+        self.assertIn("`parallel`, `gpu`", text)
+        self.assertIn("| Python (secondary) | 3.12.10 |", text)
+        self.assertIn("| Affinity | `auto` (4 P-cores) |", text)
+        self.assertIn("CPU was 40% busy", text)
+        self.assertIn("loaded `stim._stim_sse2`", text)
 
 
 if __name__ == "__main__":

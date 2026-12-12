@@ -103,12 +103,37 @@ busy_processes() {
     fi
 }
 
+host_power_plan() {
+    if [[ -n "${PRISM_BENCH_POWER_PLAN:-}" ]]; then
+        printf '%s' "$PRISM_BENCH_POWER_PLAN"
+    elif command -v powercfg.exe >/dev/null 2>&1; then
+        powercfg.exe /getactivescheme 2>/dev/null | tr -d '\r'
+    fi
+}
+
+check_power_plan() {
+    local plan low
+    if [[ -n "${PRISM_BENCH_HOST_LOAD:-}" && -z "${PRISM_BENCH_POWER_PLAN:-}" ]]; then
+        return 0
+    fi
+    plan="$(host_power_plan)"
+    [[ -n "$plan" ]] || return 0
+    low="$(printf '%s' "$plan" | tr '[:upper:]' '[:lower:]')"
+    case "$low" in
+        *8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c*|*e9a42b02-d5df-448d-aa00-03f14749eb61*|*"high performance"*|*"ultimate performance"*)
+            return 0
+            ;;
+    esac
+    echo ">>> warning: Windows power plan is not High performance ($plan); boost clocks may throttle" >&2
+}
+
 # Stop with exit 2, or wait up to WAIT_IDLE seconds, while other work holds more of
 # the host than MAX_HOST_LOAD percent. Under SETTLE the host must then read quiet
 # for that many seconds in a row before the caller measures; a busy reading
 # restarts the window and the busy time counts against WAIT_IDLE.
 preflight() {
     local load="" waited=0 quiet_since="" settle="${SETTLE:-0}"
+    check_power_plan
     if (( MAX_HOST_LOAD > 0 )); then
         load="$(host_load)"
         if [[ -z "$load" ]]; then

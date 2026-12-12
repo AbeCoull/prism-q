@@ -220,6 +220,16 @@ fn parse_gate_list_and_noise(text: &str) -> (Circuit, Option<NoiseModel>) {
                 check_qubits(&[qubit], n, line);
                 circuit.add_reset(qubit);
             }
+            ["rxx", a, b, theta] => {
+                let (a, b) = (parse_index(a), parse_index(b));
+                check_qubits(&[a, b], n, line);
+                circuit.add_pauli_rotation(parse_angle(theta), &[PauliTerm::x(a), PauliTerm::x(b)]);
+            }
+            ["ryy", a, b, theta] => {
+                let (a, b) = (parse_index(a), parse_index(b));
+                check_qubits(&[a, b], n, line);
+                circuit.add_pauli_rotation(parse_angle(theta), &[PauliTerm::y(a), PauliTerm::y(b)]);
+            }
             ["if", bit, value, rest @ ..] => {
                 let Some((gate, targets)) = parse_gate(rest) else {
                     fail(3, format!("unsupported conditional `{line}`"));
@@ -310,6 +320,10 @@ fn parse_backend(name: &str) -> BackendKind {
             "stabilizer-rank" => BackendKind::StabilizerRank,
             #[cfg(feature = "gpu")]
             "gpu" => BackendKind::StatevectorGpu {
+                context: gpu_context(),
+            },
+            #[cfg(feature = "gpu")]
+            "auto-gpu" => BackendKind::AutoGpu {
                 context: gpu_context(),
             },
             #[cfg(feature = "gpu")]
@@ -594,6 +608,8 @@ struct ExecArgs {
     backend: String,
     budget_ms: f64,
     min_iterations: usize,
+    min_window_ms: f64,
+    max_iterations: Option<usize>,
     keys: Option<String>,
 }
 
@@ -606,6 +622,8 @@ fn parse_exec_args(args: &[String]) -> ExecArgs {
         backend: "auto".to_string(),
         budget_ms: f64::INFINITY,
         min_iterations: 1,
+        min_window_ms: 0.0,
+        max_iterations: None,
         keys: None,
     };
     let mut it = args.iter();
@@ -621,6 +639,8 @@ fn parse_exec_args(args: &[String]) -> ExecArgs {
             "--backend" => parsed.backend = value.clone(),
             "--budget-ms" => parsed.budget_ms = parse_angle(value),
             "--min-iterations" => parsed.min_iterations = parse_index(value),
+            "--min-window-ms" => parsed.min_window_ms = parse_angle(value),
+            "--max-iterations" => parsed.max_iterations = Some(parse_index(value)),
             "--keys" => parsed.keys = Some(value.clone()),
             other => fail(1, format!("unknown exec flag {other}")),
         }
@@ -673,10 +693,22 @@ fn measure_and_report<F, G>(
 
     after_cold(&mut meta);
 
+    let cap = args
+        .max_iterations
+        .unwrap_or(args.iterations)
+        .max(args.iterations);
+    let effective_min = if first_ms >= args.budget_ms {
+        args.min_iterations.min(1)
+    } else {
+        args.min_iterations
+    };
     let mut times_ms: Vec<f64> = Vec::with_capacity(args.iterations);
     let mut elapsed_ms = 0.0;
-    for i in 0..args.iterations {
-        if i >= args.min_iterations && elapsed_ms >= args.budget_ms {
+    for i in 0..cap {
+        if i >= effective_min && elapsed_ms >= args.budget_ms {
+            break;
+        }
+        if i >= args.iterations && elapsed_ms >= args.min_window_ms {
             break;
         }
         let (output, _, ms) = execute();
@@ -706,7 +738,7 @@ fn measure_and_report<F, G>(
          \"build_ms\":{:.4},\"plan_median_us\":{plan_median},\"plan\":{},\
          \"resolved_backend\":{},\"route\":{},\"engine\":{},\"exactness\":{},\"placement\":{},\"bond\":{bond},\
          \"first_ms\":{first_ms:.4},\"times_ms\":[{}],\"output_hashes\":[{hash_list}]}}",
-        env!("CARGO_PKG_VERSION"),
+        env!("PRISM_Q_VERSION"),
         meta.num_qubits,
         meta.num_operations,
         json_str(&args.backend),
@@ -1257,7 +1289,7 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("version") => println!(
             "{{\"simulator\":\"prismq\",\"version\":\"{}\"}}",
-            env!("CARGO_PKG_VERSION")
+            env!("PRISM_Q_VERSION")
         ),
         Some("export") if args.len() == 4 || args.len() == 5 => {
             let n: usize = args[3].parse().unwrap_or_else(|_| usage());

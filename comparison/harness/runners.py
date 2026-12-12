@@ -26,9 +26,7 @@ from .workloads import Workload, gate_names, has_noise
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = ".exe" if sys.platform == "win32" else ""
-RUNNER = os.environ.get(
-    "PRISMQ_CMP_RUNNER", os.path.join(REPO_ROOT, "target", "release", "examples", "compare_runner" + EXE)
-)
+RUNNER = os.environ.get("PRISMQ_CMP_RUNNER", os.path.join(REPO_ROOT, "target", "release", "compare_runner" + EXE))
 PEERS = os.environ.get(
     "PRISMQ_CMP_PEERS", os.path.join(REPO_ROOT, "comparison", "peers", "target", "release", "peers" + EXE)
 )
@@ -60,11 +58,11 @@ PYTHON_ENVS: dict[str, tuple[str, str | None]] = {
 # stays the `parallel` build.
 RUNNER_GPU = os.environ.get(
     "PRISMQ_CMP_RUNNER_GPU",
-    os.path.join(REPO_ROOT, "target", "gpu", "release", "examples", "compare_runner" + EXE),
+    os.path.join(REPO_ROOT, "target", "gpu", "release", "compare_runner" + EXE),
 )
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
 
-UNITARY = {"h", "x", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz"}
+UNITARY = {"h", "x", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap", "cp", "rzz", "rxx", "ryy"}
 CLIFFORD = {"h", "x", "z", "s", "sdg", "cx", "cz", "swap", "measure", "reset", "if"}
 CLIFFORD_T = CLIFFORD | {"t", "tdg"}
 LEGACY_GATES = {"h", "cx", "swap", "rx", "ry", "rz", "cp", "rzz"}
@@ -76,6 +74,13 @@ MEMORY_REFUSAL = "dense state of"
 # Warm calls of these OpenMP peers ran faster with idle worker threads sleeping than spinning
 # between calls, on both a 20- and a 24-qubit row; PRISM-Q's environment is left unchanged.
 OMP_PASSIVE = (("OMP_WAIT_POLICY", "PASSIVE"),)
+# OpenBLAS and MKL default to all logical cores, which oversubscribes OpenMP threads in
+# Aer MPS and slows down small SVD and tensor contraction calls in quimb.
+SINGLE_THREAD_BLAS = (
+    ("OPENBLAS_NUM_THREADS", "1"),
+    ("MKL_NUM_THREADS", "1"),
+    ("BLIS_NUM_THREADS", "1"),
+)
 SPINOZA_H_FAULT = (
     "Spinoza's multithreaded H (2 or more threads, 15 or more qubits) returns a state 0.05 to 0.3 "
     "from the reference in total variation distance at git f900971"
@@ -103,11 +108,25 @@ class Simulator:
     gpu: bool = False
 
 
-def _sim(name: str, label: str, modes: set[str], *, gates=None, omp: bool = False, **kw: Any) -> Simulator:
+def _sim(
+    name: str,
+    label: str,
+    modes: set[str],
+    *,
+    gates=None,
+    omp: bool = False,
+    blas_single: bool = False,
+    **kw: Any,
+) -> Simulator:
     if gates is not None:
         kw["gates"] = frozenset(gates)
+    env = list(kw.get("env", ()))
     if omp:
-        kw["env"] = OMP_PASSIVE
+        env.extend(OMP_PASSIVE)
+    if blas_single:
+        env.extend(SINGLE_THREAD_BLAS)
+    if env:
+        kw["env"] = tuple(env)
     return Simulator(name, label, modes=frozenset(modes), **kw)
 
 
@@ -157,6 +176,7 @@ def _registry() -> dict[str, Simulator]:
             {"probs", "counts"},
             representation="Aer picks the method per circuit",
             omp=True,
+            blas_single=True,
             noise=True,
         ),
         _sim(
@@ -182,6 +202,7 @@ def _registry() -> dict[str, Simulator]:
             dm,
             representation="matrix product state",
             omp=True,
+            blas_single=True,
             noise=True,
         ),
         _sim(
@@ -209,6 +230,7 @@ def _registry() -> dict[str, Simulator]:
             representation="tensor network contracted per observable over its reverse light cone",
             gates=NON_T_UNITARY,
             omp=True,
+            blas_single=True,
         ),
         _sim(
             "quimb-mps",
@@ -217,6 +239,7 @@ def _registry() -> dict[str, Simulator]:
             representation="matrix product state",
             gates=NON_T_UNITARY | {"measure"},
             omp=True,
+            blas_single=True,
         ),
         _sim(
             "qsim",
@@ -238,12 +261,12 @@ def _registry() -> dict[str, Simulator]:
             omp=True,
             python_env="py312",
         ),
-        _sim("quest", "QuEST (OpenMP)", {"probs"}, kind="legacy", gates=LEGACY_GATES, dense=True, omp=True),
+        _sim("quest", "QuEST (OpenMP)", {"probs"}, kind="native", gates=LEGACY_GATES, dense=True, omp=True),
         _sim(
             "quest-gpu",
             "QuEST (CUDA)",
             {"probs"},
-            kind="legacy",
+            kind="native",
             representation="dense statevector on a CUDA device",
             gates=LEGACY_GATES,
             gpu=True,
@@ -252,7 +275,7 @@ def _registry() -> dict[str, Simulator]:
             "quest-dm-gpu",
             "QuEST (density matrix, CUDA)",
             {"probs"},
-            kind="legacy",
+            kind="native",
             representation="exact density matrix on a CUDA device",
             gates=LEGACY_GATES,
             noise=True,
@@ -263,12 +286,12 @@ def _registry() -> dict[str, Simulator]:
             "spinoza",
             "Spinoza",
             {"probs"},
-            kind="legacy",
+            kind="native",
             gates=LEGACY_GATES,
             dense=True,
             gate_faults=(("h", SPINOZA_H_FAULT),),
         ),
-        _sim("qip", "RustQIP (qip)", {"probs"}, kind="legacy", gates=LEGACY_GATES, dense=True),
+        _sim("qip", "RustQIP (qip)", {"probs"}, kind="native", gates=LEGACY_GATES, dense=True),
     ]
     return {s.name: s for s in sims}
 
@@ -286,6 +309,7 @@ PRISMQ_BACKENDS = {
     "tensor-network": ("tensor network", False),
     "stabilizer-rank": ("stabilizer rank", False),
     "gpu": ("dense statevector on a CUDA device", False),
+    "auto-gpu": ("auto dispatch with CUDA device", False),
     "dm-gpu": ("exact density matrix on a CUDA device", False),
     "mwpm": ("minimum-weight perfect matching decoder", False),
     "uf": ("union-find decoder", False),
@@ -343,7 +367,7 @@ def resolve(name: str) -> Simulator:
             backend=backend,
             env=env,
             density_matrix=backend in ("density-matrix", "dm-gpu"),
-            gpu=backend in ("gpu", "dm-gpu"),
+            gpu=backend in ("gpu", "dm-gpu", "auto-gpu"),
         )
     if base in ("aer-mps", "quimb-mps"):
         return replace(
@@ -356,6 +380,8 @@ def resolve(name: str) -> Simulator:
 
 
 PRISMQ_MPS_SVD_EPSILON = 1e-12
+FAST_WINDOW_MS = 200.0
+FAST_MAX_ITERATIONS = 25
 _PROB_VECTOR = "a probability vector"
 TIMED_OUTPUT = {
     "probs": {
@@ -409,7 +435,7 @@ MODE_WORDS = {
 def applicable(sim: Simulator, workload: Workload) -> str | None:
     """None when the simulator can run the workload, otherwise the reason it cannot."""
     if workload.mode not in sim.modes:
-        source = "adapter" if sim.kind == "legacy" else "simulator configuration"
+        source = "adapter" if sim.kind in ("legacy", "native") else "simulator configuration"
         return f"{source} offers no {MODE_WORDS[workload.mode]}"
     if workload.mode not in ("qec_sample", "qec_decode"):
         if has_noise(workload.text) and not sim.noise:
@@ -445,7 +471,7 @@ def applicable(sim: Simulator, workload: Workload) -> str | None:
 def _executable(sim: Simulator) -> str | None:
     if sim.kind == "exec":
         return RUNNER_GPU if sim.gpu else RUNNER
-    if sim.kind == "legacy":
+    if sim.kind in ("legacy", "native"):
         if sim.name.startswith("quest"):
             return QUEST_GPU if sim.gpu else QUEST
         return PEERS
@@ -689,9 +715,10 @@ def execute(
         env["PRISMQ_CMP_AFFINITY"] = ",".join(str(c) for c in affinity)
     extra_kw = {"affinity": affinity} if affinity else {}
     base = _base_argv(sim)
-    if sim.kind in ("exec", "python"):
+    if sim.kind in ("exec", "native", "python"):
+        cmd = "dm-exec" if sim.kind == "native" and sim.density_matrix else "exec"
         common = [
-            "exec",
+            cmd,
             "--mode",
             workload.mode,
             "--shots",
@@ -703,11 +730,23 @@ def execute(
             "--min-iterations",
             str(min_iterations),
         ]
+        if budget_s > 0.0 and iterations >= 2:
+            common += [
+                "--min-window-ms",
+                str(FAST_WINDOW_MS),
+                "--max-iterations",
+                str(max(iterations, FAST_MAX_ITERATIONS)),
+            ]
         if out_path:
             common += ["--out", out_path]
         if keys_path:
             common += ["--keys", keys_path]
-        tail = ["--backend", sim.backend or "auto"] if sim.kind == "exec" else ["--threads", str(threads)]
+        if sim.kind == "exec":
+            tail = ["--backend", sim.backend or "auto"]
+        elif sim.kind == "python":
+            tail = ["--threads", str(threads)]
+        else:
+            tail = []
         proc = run_process([*base, *common, *tail], workload.text, env, timeout_s, **extra_kw)
         obs = _init_obs(proc, affinity)
         if obs["status"] != "ok":
@@ -756,9 +795,14 @@ def execute(
         cold = None
     if cold is not None:
         obs["phases"]["first_ms"] = cold
-    # Cold process time bounds one call from above; the budget rule matches exec runners.
-    affordable = int(budget_s * 1000.0 // max(first.wall_ms, 1e-3))
-    count = max(min_iterations, min(iterations, affordable))
+    # Use the timed cold call when reported so writing a large probability file does not starve warm samples.
+    call_ms = cold if cold is not None else first.wall_ms
+    affordable = int(budget_s * 1000.0 // max(call_ms, 1e-3))
+    target = iterations
+    if budget_s > 0.0 and iterations >= 2 and call_ms < FAST_WINDOW_MS / iterations:
+        needed = int(math.ceil(FAST_WINDOW_MS / max(call_ms, 1e-3)))
+        target = min(max(iterations, FAST_MAX_ITERATIONS), max(iterations, needed))
+    count = max(min_iterations, min(target, affordable))
     timed = run_process([*base, time_cmd, str(count)], workload.text, env, timeout_s, **extra_kw)
     status, reason = classify(timed)
     if status != "ok":

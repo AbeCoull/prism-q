@@ -377,6 +377,24 @@ fn usage() -> ! {
     )
 }
 
+fn write_probabilities(path: &str, probs: &[f64]) {
+    let write_probs = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(path)?;
+        let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
+        for chunk in probs.chunks(1 << 13) {
+            buf.clear();
+            for p in chunk {
+                buf.extend_from_slice(&p.to_le_bytes());
+            }
+            file.write_all(&buf)?;
+        }
+        file.flush()
+    };
+    write_probs().unwrap_or_else(|err| {
+        fail(5, format!("failed to write the probability vector: {err}"))
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
@@ -448,6 +466,86 @@ fn main() {
             }
             println!("]}}");
         }
+        "exec" => {
+            let mut iterations: usize = 5;
+            let mut min_iterations: usize = 1;
+            let mut max_iterations: Option<usize> = None;
+            let mut budget_ms: f64 = f64::INFINITY;
+            let mut min_window_ms: f64 = 0.0;
+            let mut out_path: Option<String> = None;
+            let mut i = 3;
+            while i < args.len() {
+                let flag = args[i].as_str();
+                let val = args.get(i + 1).unwrap_or_else(|| usage());
+                match flag {
+                    "--mode" | "--shots" | "--keys" => {}
+                    "--iterations" => iterations = val.parse().unwrap_or_else(|_| usage()),
+                    "--min-iterations" => min_iterations = val.parse().unwrap_or_else(|_| usage()),
+                    "--max-iterations" => {
+                        max_iterations = Some(val.parse().unwrap_or_else(|_| usage()))
+                    }
+                    "--budget-ms" => budget_ms = val.parse().unwrap_or_else(|_| usage()),
+                    "--min-window-ms" => min_window_ms = val.parse().unwrap_or_else(|_| usage()),
+                    "--out" => out_path = Some(val.clone()),
+                    other => fail(1, format!("unknown exec flag {other}")),
+                }
+                i += 2;
+            }
+            let cap = max_iterations.unwrap_or(iterations).max(iterations);
+            let build_start = Instant::now();
+            let program = parse_gate_list(&read_stdin());
+            let mut prepared = prepare(sim.kind, &program);
+            let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+
+            let cold_start = Instant::now();
+            let first = run(&mut prepared, sim.lsb_first);
+            let first_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+            if let Some(ref path) = out_path {
+                write_probabilities(path, &first);
+            }
+            std::hint::black_box(first);
+
+            let effective_min = if first_ms >= budget_ms {
+                min_iterations.min(1)
+            } else {
+                min_iterations
+            };
+            let mut times_ms = Vec::with_capacity(iterations);
+            let mut elapsed_ms = 0.0;
+            for step in 0..cap {
+                if step >= effective_min && elapsed_ms >= budget_ms {
+                    break;
+                }
+                if step >= iterations && elapsed_ms >= min_window_ms {
+                    break;
+                }
+                let start = Instant::now();
+                let probs = run(&mut prepared, sim.lsb_first);
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                elapsed_ms += ms;
+                times_ms.push(ms);
+                std::hint::black_box(probs);
+            }
+            print!(
+                "{{\"schema\":\"prismq-compare-runner/3\",\"simulator\":\"{}\",\"version\":\"{}\",\
+                 \"num_qubits\":{},\"num_operations\":{},\"threads\":\"{}\",\
+                 \"build_ms\":{:.4},\"first_ms\":{:.4},\"times_ms\":[",
+                sim.name,
+                sim.version,
+                program.num_qubits,
+                program.ops.len(),
+                threads,
+                build_ms,
+                first_ms
+            );
+            for (idx, t) in times_ms.iter().enumerate() {
+                if idx > 0 {
+                    print!(",");
+                }
+                print!("{t:.4}");
+            }
+            println!("]}}");
+        }
         "probabilities" => {
             let path = args.get(3).unwrap_or_else(|| usage());
             let program = parse_gate_list(&read_stdin());
@@ -455,13 +553,7 @@ fn main() {
             let start = Instant::now();
             let probs = run(&mut prepared, sim.lsb_first);
             let first_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let mut bytes = Vec::with_capacity(probs.len() * 8);
-            for p in &probs {
-                bytes.extend_from_slice(&p.to_le_bytes());
-            }
-            std::fs::write(path, &bytes).unwrap_or_else(|err| {
-                fail(5, format!("failed to write the probability vector: {err}"))
-            });
+            write_probabilities(path, &probs);
             let mut out = std::io::stdout();
             writeln!(
                 out,

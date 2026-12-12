@@ -37,7 +37,7 @@ MARK_WORDS = {
 WARM_OVER_COLD = 1.2
 QFT_CONTROL = profiles.QFT_CONTROL
 SCALING = ["prismq", "aer-statevector", "qsim", "quest"]
-MEMORY = ["prismq", "aer-statevector", "quest", "aer-statevector-f32", "qsim"]
+MEMORY = ["prismq", "aer-statevector", "quest", "qsim"]
 COLUMN = {
     "aer-statevector": "Aer",
     "aer-statevector-f32": "Aer fp32",
@@ -45,6 +45,7 @@ COLUMN = {
     "prismq:tensor-network": "PRISM-Q TN",
     "prismq:no-qft-block": "PRISM-Q, QFT recognition off",
     "prismq:gpu": "PRISM-Q GPU",
+    "prismq:auto-gpu": "PRISM-Q Auto GPU",
     "prismq:density-matrix": "PRISM-Q DM",
     "prismq:dm-gpu": "PRISM-Q DM GPU",
     "prismq:mwpm": "PRISM-Q MWPM",
@@ -166,13 +167,13 @@ SECTIONS: list[Section] = [
     Section(
         "sv32",
         "Statevector against fp32 peers",
-        "Statevector · PRISM-Q fp64, peers fp32",
+        "Statevector · PRISM-Q fp64, peer fp32",
         "headline",
         DENSE,
-        ["prismq", "aer-statevector-f32", "qsim"],
+        ["prismq", "qsim"],
         "qsim",
         [
-            "qsim and Aer fp32 store single-precision amplitudes, half the bytes PRISM-Q moves per amplitude.",
+            "qsim stores single-precision amplitudes, half the bytes PRISM-Q moves per amplitude.",
             "fp32 outputs are checked at a tolerance of 1e-5 instead of 1e-8.",
         ],
         chip="fp32 peers",
@@ -240,7 +241,7 @@ SECTIONS: list[Section] = [
         "Tensor network expectation values",
         "Expectation values · {observables} · brickwork depth {depth}",
         "tn",
-        ("rcs", "tfim"),
+        ("rcs", "tfim", "tfim_plus", "grid2d"),
         ["prismq", "prismq:tensor-network", "prismq:mps-256", "quimb-tn", "aer-mps"],
         "quimb-tn",
         [
@@ -255,7 +256,7 @@ SECTIONS: list[Section] = [
         "Statevector sampling · rcs depth 10",
         "sampling",
         ("sampling",),
-        ["prismq", "aer-statevector", "aer-statevector-f32", "qsim"],
+        ["prismq", "aer-statevector", "qsim"],
         "aer-statevector",
         ["Time covers building the state and drawing every shot."],
         chip="Sampling",
@@ -277,17 +278,15 @@ SECTIONS: list[Section] = [
         "Circuit zoo, statevector",
         "Statevector · full probability vector",
         "zoo",
-        ("hea", "qaoa", "tfim", "adder"),
-        ["prismq", "aer-statevector", "quest", "spinoza", "qip", "aer-statevector-f32", "qsim"],
+        ("hea", "qaoa", "qaoa_complete", "xy_qaoa", "tfim", "adder"),
+        ["prismq", "aer-statevector", "quest", "spinoza", "qip", "qsim"],
         "aer-statevector",
         [
             "Hardware-efficient ansatz, QAOA on a random 3-regular graph, a 10-step Trotterized Ising chain, "
             "and a ripple-carry adder over a superposed register.",
             "QAOA and Ising rows use RX and RZZ. QuEST applies them natively and qip as one matrix each; "
             "Spinoza decomposes RZZ into two phase gates and a controlled phase.",
-            "Aer fp32 exits with an access violation on CP when fusion is on and on RZZ, so it has no QFT, "
-            "QAOA or Ising timings.",
-            "qsim and Aer fp32 store single-precision amplitudes and are checked at 1e-5.",
+            "qsim stores single-precision amplitudes and is checked at 1e-5.",
         ],
         chip="Zoo dense",
         split="family",
@@ -309,7 +308,7 @@ SECTIONS: list[Section] = [
         "Circuit zoo, W state",
         "Sampled · {shots}",
         "zoo",
-        ("wstate",),
+        ("wstate", "qaoa_complete"),
         ["prismq", "aer-mps", "aer-automatic"],
         "aer-mps",
         ["The W state holds n nonzero amplitudes and needs bond 2 across every cut."],
@@ -320,8 +319,8 @@ SECTIONS: list[Section] = [
         "GPU statevector, fp64",
         "Statevector · CUDA · fp64 · probability vector on host",
         "gpu",
-        ("rcs", "qft", "qv", "hea", "qaoa", "tfim"),
-        ["prismq:gpu", "quest-gpu", "prismq:statevector"],
+        ("rcs", "qft", "qv", "hea", "real_hea", "qaoa", "tfim"),
+        ["prismq:gpu", "prismq:auto-gpu", "quest-gpu", "prismq:statevector"],
         "quest-gpu",
         [
             "Every GPU simulator runs fp64 on CUDA device 0 and copies the full 2^n probability vector back "
@@ -340,13 +339,13 @@ SECTIONS: list[Section] = [
         "Mid-circuit measure, feed-forward and reset · {shots}",
         "midcircuit",
         ("midcircuit", "midcircuit_clifford"),
-        ["prismq", "prismq@1", "aer-statevector", "aer-automatic", "stim", "aer-stabilizer"],
+        ["prismq", "prismq@1", "aer-statevector", "stim", "aer-stabilizer"],
         "aer-statevector",
         [
             "Three rounds of data evolution, ancilla parity measurement, conditional X feed-forward and "
             "ancilla reset, followed by final data readout.",
-            "Non-Clifford rows compare against Qiskit Aer; Clifford rows compare against Stim at 1 thread "
-            "and Aer stabilizer.",
+            "Non-Clifford rows compare against Qiskit Aer with shot branching enabled; Clifford rows compare "
+            "against Stim at 1 thread and Aer stabilizer.",
         ],
         chip="Mid-circuit",
         anchor="mid-circuit",
@@ -378,8 +377,8 @@ SECTIONS: list[Section] = [
         ["prismq", "prismq@1", "stim"],
         "stim",
         [
-            "Both parse the same .stim circuit, compile a detector sampler and draw packed detector and "
-            "observable shots inside the timed call.",
+            "Both parse the .stim circuit outside the timer, then compile a detector sampler and draw packed "
+            "detector and observable shots inside the timed call.",
             "Logical error rate and detector trigger rates are checked statistically against each other.",
         ],
         chip="QEC sample",
@@ -415,7 +414,7 @@ SECTIONS: list[Section] = [
             "Identical depolarizing or amplitude-damping channels after each gate layer; returns the full "
             "2^n diagonal probability vector in fp64.",
             "PRISM-Q and QuEST share depolarizing rate p; Aer scales p by 4/3 (1q) and 16/15 (2q) to match.",
-            "Ratios divide each peer column by CPU PRISM-Q DM; PRISM-Q DM GPU is shown beside it.",
+            "Ratios pair Aer density matrix with CPU PRISM-Q DM, and QuEST DM GPU with PRISM-Q DM GPU.",
         ],
         chip="Density matrix",
         split="family",
@@ -453,8 +452,8 @@ SECTIONS: list[Section] = [
         "Adjoint gradients",
         "Variational HEA · exact energy and adjoint gradient · TFIM and Heisenberg",
         "grad",
-        ("var_hea",),
-        ["prismq", "prismq-py", "pennylane-lightning"],
+        ("var_hea", "real_hea"),
+        ["prismq", "prismq:auto-gpu", "prismq-py", "pennylane-lightning"],
         "prismq-py",
         [
             "Computes Hamiltonian expectation and all 2*n*L rotation derivatives in fp64 by reverse-mode adjoint.",
@@ -469,7 +468,7 @@ SECTIONS: list[Section] = [
         "Variational parameter sweeps",
         "Variational HEA · 20 parameter bindings · reusable fusion plan",
         "sweep",
-        ("var_hea",),
+        ("var_hea", "real_hea"),
         ["prismq", "prismq-py", "pennylane-lightning", "aer-statevector"],
         "aer-statevector",
         [
@@ -740,11 +739,17 @@ def _comparison(
             if "@" not in s and threads:
                 header[i] = _column(f"{s}@{threads}")
     tables = _html_table(["Workload"] + header, table)
-    own_time = ", the time Aer reports for itself" if any(s.startswith("aer") for s in present) else ""
-    tables += (
-        f'<p class="pq-note">Cold call, fastest warm call{own_time}, and the smallest '
-        "shift in a marginal a sampled check detects:</p>"
-    )
+    caption_parts = ["Cold call", "fastest warm call"]
+    if any(s.startswith("aer") for s in present):
+        caption_parts.append("the time Aer reports for itself")
+    if any(
+        (r.get("validation") or {}).get("min_detectable") is not None
+        for recs in rows.values()
+        for s in present
+        if (r := _pick(recs, s))
+    ):
+        caption_parts.append("the smallest shift in a marginal a sampled check detects")
+    tables += f'<p class="pq-note">{_and(caption_parts)}:</p>'
     tables += _html_table(["Workload"] + header, detail)
     return values, tables, present, marks - {""}
 
@@ -892,13 +897,15 @@ def _cutoffs(recs: list[dict]) -> str:
     parts = [f"PRISM-Q drops singular values at or below {runners.PRISMQ_MPS_SVD_EPSILON:g} of the largest"]
     if any(r["simulator"].startswith("aer-mps") for r in recs):
         parts.append(
-            f"Aer runs with `matrix_product_state_truncation_threshold` {aer:g}"
+            f"Aer discards trailing singular values whose squared sum is below {aer:g} "
+            "(`matrix_product_state_truncation_threshold`)"
             if aer is not None
-            else "Aer runs with its default `matrix_product_state_truncation_threshold`"
+            else "Aer runs with its default `matrix_product_state_truncation_threshold` (1e-16 on the sum of squared "
+            "singular values)"
         )
     if quimb is not None:
-        same = " (the value of Aer's threshold)" if aer is not None and quimb == aer else ""
-        parts.append(f"quimb's CircuitMPS runs with `cutoff` {quimb:g}{same}")
+        same = " (matching PRISM-Q's relative singular-value cutoff)" if quimb == runners.PRISMQ_MPS_SVD_EPSILON else ""
+        parts.append(f"quimb's CircuitMPS runs with relative `cutoff` {quimb:g}{same}")
     return "Truncation besides the bond cap: " + "; ".join(parts) + "."
 
 
@@ -921,18 +928,32 @@ def _shared_notes(recs: list[dict], sims: list[str]) -> list[str]:
             + "."
         )
     slow = []
+    wrapper_gap = []
     for r in recs:
         first = (r.get("phases") or {}).get("first_ms")
         median = (r.get("stats") or {}).get("median_ms")
-        if not r["simulator"].startswith("prismq") and r["status"] == "ok" and first and median:
+        if r["status"] == "ok" and first and median:
             if median > WARM_OVER_COLD * first:
                 slow.append(
                     f"{_column(r['simulator'])} {aggregate.row_label(r['workload'])} "
                     f"({_ms(first)} cold, {_ms(median)} warm)"
                 )
+        internal = r.get("internal_ms") or []
+        if r["status"] == "ok" and r["simulator"].startswith("aer") and median and median >= 5.0 and internal:
+            int_med = statistics.median(internal)
+            if int_med > 0 and median > 1.5 * int_med:
+                wrapper_gap.append(
+                    f"{_column(r['simulator'])} {aggregate.row_label(r['workload'])} "
+                    f"({_ms(median)} wall, {_ms(int_med)} internal)"
+                )
     if slow:
         notes.append(
             f"Warm median more than {round((WARM_OVER_COLD - 1) * 100)}% above the cold call: " + _and(slow) + "."
+        )
+    if wrapper_gap:
+        notes.append(
+            "Aer wall time exceeds its reported internal time by more than 1.5x "
+            "(Python wrapper and circuit serialization overhead): " + _and(wrapper_gap) + "."
         )
     detectable = defaultdict(list)
     for r in recs:
@@ -1001,19 +1022,36 @@ def _qubit_span(rows: dict[str, list[dict]]) -> str:
     return f"{ns[0]:,} to {ns[-1]:,} qubits" if len(ns) > 1 else f"{ns[0]:,} qubits"
 
 
+_TABLEAU_BACKENDS = frozenset({"Stabilizer", "CompiledStabilizer", "FactoredStabilizer", "QecCompiledSampler"})
+_TABLEAU_FAMILIES = frozenset({"clifford", "ghz", "bv", "midcircuit_clifford"})
+
+
+def _effective_precision(record: dict) -> str:
+    prec = record.get("precision") or "n/a"
+    if record["simulator"].startswith("prismq") and prec == "double":
+        backend = record.get("resolved_backend") or ""
+        wl = record.get("workload") or {}
+        if backend in _TABLEAU_BACKENDS or wl.get("mode") == "qec_sample" or wl.get("family") in _TABLEAU_FAMILIES:
+            return "exact (tableau)"
+    return prec
+
+
 def _summary(records: list[dict], ratio: dict, derived: dict) -> list[str]:
     if not ratio:
         return []
-    tops = _top_ratios(derived)
+    tops = [x for x in _top_ratios(derived) if aggregate.is_external_peer(x["comparator"])]
+    if not tops:
+        return []
     peer_threads: dict[str, set[int]] = defaultdict(set)
     for x in tops:
         peer_threads[x["comparator"]].add(x["threads"])
+    by_key = {(r["group"], r["workload"]["workload_id"], r["simulator"], r["threads"]): r for r in records}
     precision = {r["simulator"]: r.get("precision") for r in records}
     table = []
     for section in SECTIONS:
         wids = set(_section_rows(records, section.group, section.families))
         for s in section.sims:
-            if not aggregate.is_peer(s, section.group):
+            if not aggregate.is_external_peer(s):
                 continue
             picked = [
                 x for x in tops if x["group"] == section.group and x["workload_id"] in wids and x["comparator"] == s
@@ -1022,10 +1060,30 @@ def _summary(records: list[dict], ratio: dict, derived: dict) -> list[str]:
                 continue
             threads = _and(sorted({x["threads"] for x in picked}))
             peer = precision.get(s) or "n/a"
-            shown = "fp32 peer, PRISM-Q fp64" if peer == "single" else f"{peer}, PRISM-Q double"
+            pq_precs = {
+                _effective_precision(rec)
+                for x in picked
+                if (
+                    rec := by_key.get(
+                        (
+                            x["group"],
+                            x["workload_id"],
+                            x.get("prismq_simulator") or aggregate.ratio_base(x["group"], s),
+                            x["threads"],
+                        )
+                    )
+                )
+            }
+            pq_prec = _only(pq_precs) or "double"
+            if peer == "single" and pq_prec == "double":
+                shown = "fp32 peer, PRISM-Q fp64"
+            else:
+                shown = f"{peer}, PRISM-Q {pq_prec}"
             table.append(
                 [section.heading, _column(s), shown, threads, str(len(picked)), _span([x["ratio"] for x in picked])]
             )
+    if not table:
+        return []
     counts = defaultdict(list)
     for peer, threads in sorted(peer_threads.items()):
         counts[_and(sorted(threads))].append(_column(peer))
@@ -1040,12 +1098,12 @@ def _summary(records: list[dict], ratio: dict, derived: dict) -> list[str]:
 def _tiles(
     built: list[tuple[Section, dict, list[float], str, set[str]]], records: list[dict], derived: dict
 ) -> list[str]:
-    """One link per section to its heading, with the range over every validated peer; `perf.js` draws the track."""
-    tops = _top_ratios(derived)
+    """One link per section with the range over validated external peers; `perf.js` draws the track."""
+    tops = [x for x in _top_ratios(derived) if aggregate.is_external_peer(x["comparator"])]
     precision = {r["simulator"]: r.get("precision") for r in records}
     items = []
     for section, rows, _, _, _ in built:
-        peers = [s for s in section.sims if aggregate.is_peer(s, section.group)]
+        peers = [s for s in section.sims if aggregate.is_external_peer(s)]
         picked = [
             x for x in tops if x["group"] == section.group and x["workload_id"] in rows and x["comparator"] in peers
         ]
@@ -1054,8 +1112,10 @@ def _tiles(
         values = [x["ratio"] for x in picked]
         shown = [s for s in peers if any(x["comparator"] == s for x in picked)]
         count = len({x["workload_id"] for x in picked})
+        bases = list(dict.fromkeys(aggregate.ratio_base(section.group, s) for s in shown))
+        base_text = _column(bases[0]) if len(bases) == 1 else _and([_column(b) for b in bases])
         notes = [
-            f"{_and([_column(s) for s in shown])} over {_column(aggregate.RATIO_BASE.get(section.group, 'prismq'))}",
+            f"{_and([_column(s) for s in shown])} over {base_text}",
             f"{count} row" + ("s" if count != 1 else ""),
         ]
         if {x["threads"] for x in picked} == {1}:
@@ -1384,6 +1444,11 @@ def _suite(suite: dict | None) -> list[str]:
             )
             + ". Every other row includes the dense probability vector."
         )
+    if any(r["family"] == "qft" for r in suite["rows"]):
+        lines.append(
+            "- `bench_suite` runs QFT on the zero state; the comparison matrix prepends seeded Ry and Rz rotations "
+            "so phase differences appear in the probability vector."
+        )
     lines.append("")
     return lines + _figure(
         "suite",
@@ -1395,15 +1460,24 @@ def _suite(suite: dict | None) -> list[str]:
 
 def _runs(manifest: dict) -> list[dict]:
     """The base run and every supplementary run, oldest first; a run that recorded no provenance has none."""
-    base = {k: manifest.get(k) for k in ("run_id", "provenance", "simulators")}
+    base = {k: manifest.get(k) for k in ("run_id", "provenance", "simulators", "machine_warnings", "affinity_policy")}
     return sorted([base, *manifest.get("supplementary_runs", [])], key=lambda r: r["run_id"])
 
 
+def _is_fallback_cpu_model(model: str | None) -> bool:
+    return bool(model and "Family " in model and "Stepping " in model)
+
+
 def _current(manifest: dict) -> dict:
-    """The newest run that recorded provenance, carrying forward simulator versions and toolchain fields."""
+    """The newest run that recorded provenance, carrying forward simulator versions, CPU model and toolchain fields."""
     runs = [r for r in _runs(manifest) if r.get("provenance")]
     simulators = {name: dict(entry) for name, entry in runs[-1]["simulators"].items()}
-    prov = {**runs[-1]["provenance"], "toolchain": dict(runs[-1]["provenance"].get("toolchain") or {})}
+    prov = {
+        **runs[-1]["provenance"],
+        "host": dict(runs[-1]["provenance"].get("host") or {}),
+        "toolchain": dict(runs[-1]["provenance"].get("toolchain") or {}),
+    }
+    good_cpu = None
     for run in runs:
         for name, entry in run["simulators"].items():
             if entry.get("version"):
@@ -1412,6 +1486,13 @@ def _current(manifest: dict) -> dict:
         for key in ("rustc", "rustc_peers"):
             if tc.get(key):
                 prov["toolchain"][key] = tc[key]
+        if run["provenance"].get("secondary_python"):
+            prov["secondary_python"] = run["provenance"]["secondary_python"]
+        cpu = (run["provenance"].get("host") or {}).get("cpu_model")
+        if cpu and not _is_fallback_cpu_model(cpu):
+            good_cpu = cpu
+    if good_cpu and _is_fallback_cpu_model(prov["host"].get("cpu_model")):
+        prov["host"]["cpu_model"] = good_cpu
     return {**runs[-1], "provenance": prov, "simulators": simulators}
 
 
@@ -1447,19 +1528,72 @@ def _older_runs(manifest: dict, records: list[dict]) -> list[str]:
     return bullets + [""] if bullets else []
 
 
-def _setup(manifest: dict, records: list[dict]) -> list[str]:
+def _run_warnings(manifest: dict, records: list[dict], derived: dict | None = None) -> list[str]:
+    """Host, SIMD, and mixed run pairing caveats affecting shown records."""
+    runs = {r["run_id"]: r for r in _runs(manifest)}
+    used_ids = {r["run_id"] for r in records}
+    bullets: list[str] = []
+    warned = []
+    for run_id in sorted(used_ids):
+        msgs = (runs.get(run_id) or {}).get("machine_warnings") or []
+        if msgs:
+            warned.append(f"`{run_id}` ({'; '.join(msgs)})")
+    if warned:
+        bullets.append("- Host warnings recorded before measurement: " + _and(warned) + ".")
+    stim_runs = sorted({r["run_id"] for r in records if r["simulator"] == "stim" and r["status"] == "ok"})
+    scalar_stim = []
+    for run_id in stim_runs:
+        prov = (runs.get(run_id) or {}).get("provenance") or {}
+        flags = (prov.get("host") or {}).get("cpu_flags") or []
+        mod = ((prov.get("python") or {}).get("stim_build") or {}).get("module")
+        if "AVX2" in flags and mod and mod != "stim._stim_avx2":
+            count = sum(1 for r in records if r["simulator"] == "stim" and r["run_id"] == run_id)
+            scalar_stim.append(f"{count} row{'s' if count != 1 else ''} in `{run_id}` loaded `{mod}`")
+    if scalar_stim:
+        bullets.append(
+            "- Stim ran without its AVX2 extension on an AVX2 host ("
+            + _and(scalar_stim)
+            + "; MSVC SSE2 wheels drop to 64-bit scalar words on Windows)."
+        )
+    if derived:
+        tops = _top_ratios(derived)
+        mixed = [x for x in tops if x.get("run_id") != x.get("prismq_run_id")]
+        if mixed:
+            bullets.append(f"- {len(mixed)} of {len(tops)} shown ratios pair records collected in different runs.")
+    return bullets
+
+
+def _setup(manifest: dict, records: list[dict], derived: dict | None = None) -> list[str]:
     current = _current(manifest)
     prov, simulators = current["provenance"], current["simulators"]
     host, tool, py = prov["host"], prov["toolchain"], prov["python"]
-    runs = f"`{manifest['run_id']}` and {len(manifest.get('supplementary_runs', []))} supplementary runs"
+    sup = len(manifest.get("supplementary_runs", []))
+    runs = f"`{manifest['run_id']}`" + (f" and {sup} supplementary " + ("run" if sup == 1 else "runs") if sup else "")
     if current["run_id"] != manifest["run_id"]:
         runs += f"; the rows below describe `{current['run_id']}`"
         if current.get("provenance_collected"):
             runs += f" (provenance collected {current['provenance_collected']})"
+    seen_full = {r["simulator"] for r in records}
+    features = "`parallel`, `gpu`" if seen_full & {"prismq:gpu", "prismq:dm-gpu"} else "`parallel`"
+    pq_parts = [
+        simulators["prismq"].get("version"),
+        f"rustc {tool['rustc']}" if tool.get("rustc") else None,
+        features,
+    ]
     rows = [
         ["Host", _host_line(host)],
-        ["PRISM-Q", f"{simulators['prismq'].get('version')}, rustc {tool.get('rustc')}, `parallel`"],
+        ["PRISM-Q", ", ".join(str(p) for p in pq_parts if p)],
         ["Python", py.get("version")],
+    ]
+    sec_py = prov.get("secondary_python") or {}
+    if sec_py.get("version"):
+        rows.append(["Python (secondary)", sec_py["version"]])
+    affinity = current.get("affinity_policy") or manifest.get("affinity_policy")
+    if affinity:
+        p_cores = host.get("p_cores") or []
+        aff_val = f"`{affinity}` ({len(p_cores)} P-cores)" if p_cores else f"`{affinity}`"
+        rows.append(["Affinity", aff_val])
+    rows += [
         ["Commit", _commit(tool)],
         ["Runs", runs],
     ]
@@ -1489,7 +1623,8 @@ def _setup(manifest: dict, records: list[dict]) -> list[str]:
             if name in built:
                 value += f", built with {built[name]}" if built[name] else ", compiler not recorded"
             rows.append([aggregate.label(name), value])
-    return _older_runs(manifest, records) + _table(["Item", "Value"], rows)
+    notes = _run_warnings(manifest, records, derived) + [b for b in _older_runs(manifest, records) if b]
+    return (notes + [""] if notes else []) + _table(["Item", "Value"], rows)
 
 
 def _cpu_name(model: str | None) -> str:
@@ -1687,7 +1822,7 @@ def _scaling_section(records: list[dict], host: dict) -> list[str]:
             marks.add(mark)
             n = f"{x['n']:,}{mark}" if x["n"] else "none"
             median = _ms(record["stats"].get("median_ms")) if record else "n/a"
-            precision = _only(r.get("precision") for r in sims[name]) or "n/a"
+            precision = _only(_effective_precision(r) for r in sims[name]) or "n/a"
             table.append([_ladder_label(key), _column(name), precision, n, median, x["stop"]])
         tile = _reach_tile(key, sims, reach)
         if tile:
@@ -1843,7 +1978,7 @@ def page(results_dir: str, manifest: dict, records: list[dict], derived: dict, s
     lines += _memory(records)
     lines += _correctness(records)
     lines += _suite(suite)
-    lines += ["## Setup and versions", ""] + _setup(manifest, records)
+    lines += ["## Setup and versions", ""] + _setup(manifest, records, derived)
     hours = _measured_hours(manifest)
     took = f"these results took {hours:.1f} h of measurement" if hours else "several hours"
     lines += [
@@ -1858,7 +1993,7 @@ def page(results_dir: str, manifest: dict, records: list[dict], derived: dict, s
         "Rerun the PRISM-Q suite (rewrites `suite.json` beside this page):",
         "",
         "```bash",
-        "cargo run --release --features parallel --example bench_suite",
+        "cargo run -p prism-q-tools --release --features parallel --bin bench_suite",
         "```",
         "",
         '<script src="data.js"></script>',
@@ -1896,6 +2031,7 @@ def _meta(records: list[dict]) -> dict:
         "names": {s: _column(s) for s in sorted(sims)},
         "versions": dict(aggregate.SHORT),
         "ratio_base": dict(aggregate.RATIO_BASE),
+        "ratio_base_overrides": {f"{g}|{s}": b for (g, s), b in aggregate.RATIO_BASE_OVERRIDE.items()},
         "py_peer_groups": sorted(aggregate.PRISMQ_PY_PEER_GROUPS),
         "families": list(aggregate.FAMILY_ORDER),
         "memory_sims": list(MEMORY),

@@ -924,6 +924,75 @@ fn threshold_truncation_drops_below_epsilon_and_reports_the_one_norm() {
     assert_eq!(sum.terms.len(), coeffs.len());
 }
 
+#[test]
+fn pauli_path_rejects_invalid_noise_event_qubits_and_arity() {
+    use crate::circuit::noise::{NoiseChannel, NoiseEvent};
+    use crate::circuit::smallvec;
+
+    let mut circuit = Circuit::new(2, 0);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    let obs = [PauliTerm::z(0)];
+
+    // Out-of-range qubit on 1q channel.
+    let mut noise_oob = NoiseModel::noiseless_for(&circuit);
+    noise_oob.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::Depolarizing { p: 0.05 },
+        qubits: smallvec![2],
+    });
+    assert!(matches!(
+        run_pauli_path_observable(&circuit, &noise_oob, &obs, 0.0, 0),
+        Err(PrismError::InvalidQubit {
+            index: 2,
+            register_size: 2
+        })
+    ));
+
+    // Wrong arity: empty qubits on 1q channel.
+    let mut noise_empty = NoiseModel::noiseless_for(&circuit);
+    noise_empty.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::Depolarizing { p: 0.05 },
+        qubits: smallvec![],
+    });
+    assert!(matches!(
+        run_pauli_path_observable(&circuit, &noise_empty, &obs, 0.0, 0),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+
+    // Wrong arity: 2 qubits on 1q channel.
+    let mut noise_too_many = NoiseModel::noiseless_for(&circuit);
+    noise_too_many.after_gate[0].push(NoiseEvent {
+        channel: NoiseChannel::Depolarizing { p: 0.05 },
+        qubits: smallvec![0, 1],
+    });
+    assert!(matches!(
+        run_pauli_path_observable(&circuit, &noise_too_many, &obs, 0.0, 0),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+
+    // Wrong arity: 1 qubit on 2q channel.
+    let mut noise_short_2q = NoiseModel::noiseless_for(&circuit);
+    noise_short_2q.after_gate[1].push(NoiseEvent {
+        channel: NoiseChannel::TwoQubitDepolarizing { p: 0.05 },
+        qubits: smallvec![0],
+    });
+    assert!(matches!(
+        run_pauli_path_observable(&circuit, &noise_short_2q, &obs, 0.0, 0),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+
+    // Duplicate qubits on 2q channel.
+    let mut noise_dup_2q = NoiseModel::noiseless_for(&circuit);
+    noise_dup_2q.after_gate[1].push(NoiseEvent {
+        channel: NoiseChannel::TwoQubitDepolarizing { p: 0.05 },
+        qubits: smallvec![0, 0],
+    });
+    assert!(matches!(
+        run_pauli_path_observable(&circuit, &noise_dup_2q, &obs, 0.0, 0),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+}
+
 mod rotations;
 mod spp_astar;
 

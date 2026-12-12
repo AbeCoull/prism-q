@@ -240,23 +240,6 @@ fn mask_popcount(mask: &[u64]) -> usize {
     mask.iter().map(|w| w.count_ones() as usize).sum()
 }
 
-fn truncate_to_budget<K: SpdKey>(
-    sum: &mut WeightedPauliSum<K>,
-    max_terms: usize,
-    discard: &mut SpdDiscardStats,
-) {
-    let surplus = sum.terms.len().saturating_sub(max_terms);
-    if surplus == 0 {
-        return;
-    }
-    sum.terms.select_nth_unstable_by(surplus - 1, |a, b| {
-        a.1.norm_sqr().total_cmp(&b.1.norm_sqr())
-    });
-    for (_, coeff) in sum.terms.drain(..surplus) {
-        discard.record_norm_sqr(coeff.norm_sqr());
-    }
-}
-
 fn apply_layer_backward<K: SpdKey>(
     sum: &mut WeightedPauliSum<K>,
     layer: &[Instruction],
@@ -284,8 +267,7 @@ fn apply_layer_backward<K: SpdKey>(
             }
             SpdTruncation::Budget { max_terms } => {
                 if sum.terms.len() > max_terms {
-                    sum.truncate(0.0, discard);
-                    truncate_to_budget(sum, max_terms, discard);
+                    sum.truncate_to_budget(max_terms, discard);
                 }
                 check_spd_term_ceiling(sum.terms.len(), "mitm")?;
             }
@@ -593,34 +575,15 @@ fn run_mitm_typed<K: SpdKey>(
     };
 
     match options.schedule {
-        MitmScheduleMode::FixedFraction(frac) => {
-            let split = ((total_layers as f64) * frac.clamp(0.0, 1.0)).round() as usize;
-            let split = split.min(total_layers);
-            let t0 = Instant::now();
-            for layer in &layers[..split] {
-                for inst in layer {
-                    mps.apply(inst)?;
+        MitmScheduleMode::FixedFraction(_) | MitmScheduleMode::FixedLayer(_) => {
+            let split = match options.schedule {
+                MitmScheduleMode::FixedFraction(frac) => {
+                    ((total_layers as f64) * frac.clamp(0.0, 1.0)).round() as usize
                 }
+                MitmScheduleMode::FixedLayer(split) => split,
+                MitmScheduleMode::OnlinePingPong => unreachable!(),
             }
-            forward_secs = t0.elapsed().as_secs_f64();
-            fwd = split;
-
-            let t1 = Instant::now();
-            for layer in layers[split..].iter().rev() {
-                apply_layer_backward(
-                    &mut sum,
-                    layer,
-                    &mut support,
-                    options.enable_light_cone,
-                    options.spd_truncation,
-                    &mut discard,
-                    &mut peak_terms,
-                )?;
-            }
-            backward_secs = t1.elapsed().as_secs_f64();
-        }
-        MitmScheduleMode::FixedLayer(split) => {
-            let split = split.min(total_layers);
+            .min(total_layers);
             let t0 = Instant::now();
             for layer in &layers[..split] {
                 for inst in layer {

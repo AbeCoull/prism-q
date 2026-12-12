@@ -78,6 +78,58 @@ pub(crate) enum DiagOp {
 }
 
 impl DiagOp {
+    /// Evaluate this diagonal operation's phase on a single computational basis state `basis`.
+    #[inline]
+    pub(super) fn eval_on_basis(&self, basis: u64) -> Complex64 {
+        match *self {
+            Self::Phase1q { qubit, d0, d1 } => {
+                if (basis >> qubit) & 1 == 1 {
+                    d1
+                } else {
+                    d0
+                }
+            }
+            Self::Phase2q { q0, q1, phase } => {
+                if ((basis >> q0) & 1 == 1) && ((basis >> q1) & 1 == 1) {
+                    phase
+                } else {
+                    Complex64::new(1.0, 0.0)
+                }
+            }
+            Self::Parity2q { q0, q1, same, diff } => {
+                if ((basis >> q0) & 1) == ((basis >> q1) & 1) {
+                    same
+                } else {
+                    diff
+                }
+            }
+            Self::Diag2q { q0, q1, phases } => {
+                let idx = (((basis >> q0) & 1) << 1) | ((basis >> q1) & 1);
+                phases[idx as usize]
+            }
+            Self::McuDiag {
+                ctrl_mask,
+                target,
+                d0,
+                d1,
+            } => {
+                if (basis & ctrl_mask) == ctrl_mask {
+                    if (basis >> target) & 1 == 1 { d1 } else { d0 }
+                } else {
+                    Complex64::new(1.0, 0.0)
+                }
+            }
+            Self::PauliZ { zmask, theta } => {
+                let sign = if (basis & zmask).count_ones() & 1 == 1 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                Complex64::from_polar(1.0, -0.5 * theta * sign)
+            }
+        }
+    }
+
     pub(crate) fn adjoint(&self) -> Self {
         match *self {
             Self::Phase1q { qubit, d0, d1 } => Self::Phase1q {
@@ -287,6 +339,26 @@ fn paulis_commute(x1: u64, z1: u64, x2: u64, z2: u64) -> bool {
     ((x1 & z2).count_ones() + (z1 & x2).count_ones()).is_multiple_of(2)
 }
 
+#[inline(always)]
+fn c_finite(z: Complex64) -> bool {
+    z.re.is_finite() && z.im.is_finite()
+}
+
+#[inline(always)]
+fn norm_within_phase_tol(z: Complex64) -> bool {
+    c_finite(z) && z.norm() <= PHASE_TOL
+}
+
+#[inline(always)]
+fn mat2_finite(m: &[[Complex64; 2]; 2]) -> bool {
+    c_finite(m[0][0]) && c_finite(m[0][1]) && c_finite(m[1][0]) && c_finite(m[1][1])
+}
+
+#[inline(always)]
+fn mat4_finite(m: &[[Complex64; 4]; 4]) -> bool {
+    m.iter().all(|row| row.iter().all(|&z| c_finite(z)))
+}
+
 /// True when a 4x4 matrix preserves Hamming weight `(00), ({01, 10}), (11)`.
 #[inline]
 fn is_u1_conserving_4x4(m: &[[Complex64; 4]; 4]) -> bool {
@@ -302,9 +374,10 @@ fn is_u1_conserving_4x4(m: &[[Complex64; 4]; 4]) -> bool {
         (3, 1),
         (3, 2),
     ];
-    FORBIDDEN
-        .iter()
-        .all(|&(r, c)| m[r][c].norm_sqr() < PHASE_TOL * PHASE_TOL)
+    mat4_finite(m)
+        && FORBIDDEN
+            .iter()
+            .all(|&(r, c)| m[r][c].norm_sqr() < PHASE_TOL * PHASE_TOL)
 }
 
 #[inline]
@@ -323,6 +396,9 @@ fn exp_minus_i_offdiag_2x2(h10: Complex64) -> [[Complex64; 2]; 2] {
 /// Try combining two commuting weight-2 XY Pauli rotations with equal `(xmask, z_outer)`
 /// into a `U(1)`-conserving [`Mix2qOp`].
 fn try_pair_weight2(a: PendingPauli, b: PendingPauli) -> Option<Mix2qOp> {
+    if !a.theta.is_finite() || !b.theta.is_finite() {
+        return None;
+    }
     if a.xmask != b.xmask || a.z_outer != b.z_outer {
         return None;
     }
@@ -354,10 +430,13 @@ fn try_pair_weight2(a: PendingPauli, b: PendingPauli) -> Option<Mix2qOp> {
 
     let c00 = eval(0, 0);
     let c11 = eval(1, 1);
-    if c00.norm() > PHASE_TOL || c11.norm() > PHASE_TOL {
+    if !norm_within_phase_tol(c00) || !norm_within_phase_tol(c11) {
         return None;
     }
     let h10 = eval(0, 1);
+    if !c_finite(h10) {
+        return None;
+    }
     let one = Complex64::new(1.0, 0.0);
     Some(Mix2qOp {
         q0,
@@ -387,6 +466,9 @@ fn try_group_weight4(terms: &[PendingPauli]) -> Option<Mix4qOp> {
 
     let mut local_z = SmallVec::<[(u8, Complex64); 8]>::with_capacity(terms.len());
     for t in terms {
+        if !t.theta.is_finite() {
+            return None;
+        }
         let mut lz = 0u8;
         for (bit, &q) in qubits.iter().enumerate() {
             if (t.zmask >> q) & 1 == 1 {
@@ -411,7 +493,7 @@ fn try_group_weight4(terms: &[PendingPauli]) -> Option<Mix4qOp> {
     }
 
     for (s, &c) in coeff.iter().enumerate() {
-        if s.count_ones() != 2 && c.norm() > PHASE_TOL {
+        if !c_finite(c) || (s.count_ones() != 2 && !norm_within_phase_tol(c)) {
             return None;
         }
     }
@@ -437,7 +519,7 @@ fn try_group_weight4(terms: &[PendingPauli]) -> Option<Mix4qOp> {
 }
 
 /// Try recognizing a 4-qubit dense `Gate::Unitary` as a particle-conserving [`Mix4qOp`].
-fn try_unitary4_as_mix4q(targets: &[usize], mat: &[Complex64]) -> Option<Mix4qOp> {
+pub(super) fn try_unitary4_as_mix4q(targets: &[usize], mat: &[Complex64]) -> Option<Mix4qOp> {
     if targets.len() != 4 || mat.len() != 256 {
         return None;
     }
@@ -467,11 +549,14 @@ fn try_unitary4_as_mix4q(targets: &[usize], mat: &[Complex64]) -> Option<Mix4qOp
         for c in 0u8..16 {
             let mc = to_mat_idx(c);
             let entry = mat[mr * 16 + mc];
+            if !c_finite(entry) {
+                return None;
+            }
             if r == c {
-                if w != 2 && (entry - one).norm() > PHASE_TOL {
+                if w != 2 && !norm_within_phase_tol(entry - one) {
                     return None;
                 }
-            } else if !(w == 2 && c == (r ^ 0b1111)) && entry.norm() > PHASE_TOL {
+            } else if !(w == 2 && c == (r ^ 0b1111)) && !norm_within_phase_tol(entry) {
                 return None;
             }
         }
@@ -499,58 +584,6 @@ fn try_unitary4_as_mix4q(targets: &[usize], mat: &[Complex64]) -> Option<Mix4qOp
         z_mask: 0,
         couplings,
     })
-}
-
-/// Evaluate a diagonal operation's phase on a single computational basis state `mask`.
-#[inline]
-fn eval_diag_on_basis(op: &DiagOp, mask: u64) -> Complex64 {
-    match *op {
-        DiagOp::Phase1q { qubit, d0, d1 } => {
-            if (mask >> qubit) & 1 == 1 {
-                d1
-            } else {
-                d0
-            }
-        }
-        DiagOp::Phase2q { q0, q1, phase } => {
-            if ((mask >> q0) & 1 == 1) && ((mask >> q1) & 1 == 1) {
-                phase
-            } else {
-                Complex64::new(1.0, 0.0)
-            }
-        }
-        DiagOp::Parity2q { q0, q1, same, diff } => {
-            if ((mask >> q0) & 1) == ((mask >> q1) & 1) {
-                same
-            } else {
-                diff
-            }
-        }
-        DiagOp::Diag2q { q0, q1, phases } => {
-            let idx = (((mask >> q0) & 1) << 1) | ((mask >> q1) & 1);
-            phases[idx as usize]
-        }
-        DiagOp::McuDiag {
-            ctrl_mask,
-            target,
-            d0,
-            d1,
-        } => {
-            if (mask & ctrl_mask) == ctrl_mask {
-                if (mask >> target) & 1 == 1 { d1 } else { d0 }
-            } else {
-                Complex64::new(1.0, 0.0)
-            }
-        }
-        DiagOp::PauliZ { zmask, theta } => {
-            let sign = if (mask & zmask).count_ones() & 1 == 1 {
-                -1.0
-            } else {
-                1.0
-            };
-            Complex64::from_polar(1.0, -0.5 * theta * sign)
-        }
-    }
 }
 
 struct CompilerState {
@@ -586,7 +619,7 @@ impl CompilerState {
 
     fn push_diag(&mut self, op: DiagOp, inst_idx: usize) {
         if !self.has_superposition {
-            self.initial_phase *= eval_diag_on_basis(&op, self.initial_mask);
+            self.initial_phase *= op.eval_on_basis(self.initial_mask);
             return;
         }
         if !self.record_ops {
@@ -706,6 +739,9 @@ impl CompilerState {
         theta: f64,
         inst_idx: usize,
     ) -> bool {
+        if !theta.is_finite() {
+            return false;
+        }
         if xmask == 0 {
             if !self.check_pending_commutes(zmask, true) {
                 // Check exact Pauli commutation for Z-string vs pending XY rotations.
@@ -790,6 +826,9 @@ impl CompilerState {
         mat: &[[Complex64; 4]; 4],
         inst_idx: usize,
     ) -> bool {
+        if !mat4_finite(mat) {
+            return false;
+        }
         let mask = (1u64 << q0) | (1u64 << q1);
         if is_diagonal_4x4(mat) {
             if !self.check_pending_commutes(mask, true) {
@@ -872,6 +911,11 @@ impl CompilerState {
                 true
             }
             Gate::Z | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg | Gate::Rz(_) | Gate::P(_) => {
+                if let Gate::Rz(theta) | Gate::P(theta) = gate
+                    && !theta.is_finite()
+                {
+                    return false;
+                }
                 let q = targets[0];
                 let bit = 1u64 << q;
                 if !self.check_pending_commutes(bit, true) {
@@ -890,6 +934,9 @@ impl CompilerState {
                 true
             }
             Gate::Fused(mat) => {
+                if !mat2_finite(mat) {
+                    return false;
+                }
                 let q = targets[0];
                 let bit = 1u64 << q;
                 if is_diagonal_2x2(mat) {
@@ -930,6 +977,9 @@ impl CompilerState {
                     return false;
                 }
                 for &(q, mat) in data.gates() {
+                    if !mat2_finite(&mat) {
+                        return false;
+                    }
                     let bit = 1u64 << q;
                     if !self.check_pending_commutes(bit, true) {
                         return false;
@@ -964,6 +1014,9 @@ impl CompilerState {
                 true
             }
             Gate::Rzz(theta) => {
+                if !theta.is_finite() {
+                    return false;
+                }
                 let (q0, q1) = (targets[0], targets[1]);
                 let mask = (1u64 << q0) | (1u64 << q1);
                 if !self.pending.is_empty()
@@ -1009,7 +1062,7 @@ impl CompilerState {
                 true
             }
             Gate::Cu(mat) => {
-                if !is_diagonal_2x2(mat) {
+                if !mat2_finite(mat) || !is_diagonal_2x2(mat) {
                     return false;
                 }
                 let (ctrl, tgt) = (targets[0], targets[1]);
@@ -1030,7 +1083,7 @@ impl CompilerState {
                 true
             }
             Gate::Mcu(data) => {
-                if !is_diagonal_2x2(data.mat()) {
+                if !mat2_finite(data.mat()) || !is_diagonal_2x2(data.mat()) {
                     return false;
                 }
                 let (&target, controls) = targets.split_last().expect("Mcu has a target");
@@ -1067,6 +1120,9 @@ impl CompilerState {
             Gate::BatchPhase(data) => {
                 let ctrl = targets[0];
                 for &(tgt, phase) in data.phases() {
+                    if !c_finite(phase) {
+                        return false;
+                    }
                     let mask = (1u64 << ctrl) | (1u64 << tgt);
                     if !self.check_pending_commutes(mask, true) {
                         return false;
@@ -1085,6 +1141,9 @@ impl CompilerState {
             }
             Gate::BatchRzz(data) => {
                 for &(q0, q1, theta) in data.edges() {
+                    if !theta.is_finite() {
+                        return false;
+                    }
                     let mask = (1u64 << q0) | (1u64 << q1);
                     if !self.check_pending_commutes(mask, true) {
                         return false;
@@ -1100,6 +1159,9 @@ impl CompilerState {
                 for entry in data.entries() {
                     match *entry {
                         DiagEntry::Phase1q { qubit, d0, d1 } => {
+                            if !c_finite(d0) || !c_finite(d1) {
+                                return false;
+                            }
                             let bit = 1u64 << qubit;
                             if !self.check_pending_commutes(bit, true) {
                                 return false;
@@ -1108,6 +1170,9 @@ impl CompilerState {
                             self.push_diag(DiagOp::Phase1q { qubit, d0, d1 }, inst_idx);
                         }
                         DiagEntry::Phase2q { q0, q1, phase } => {
+                            if !c_finite(phase) {
+                                return false;
+                            }
                             let mask = (1u64 << q0) | (1u64 << q1);
                             if !self.check_pending_commutes(mask, true) {
                                 return false;
@@ -1116,6 +1181,9 @@ impl CompilerState {
                             self.push_diag(DiagOp::Phase2q { q0, q1, phase }, inst_idx);
                         }
                         DiagEntry::Parity2q { q0, q1, same, diff } => {
+                            if !c_finite(same) || !c_finite(diff) {
+                                return false;
+                            }
                             let mask = (1u64 << q0) | (1u64 << q1);
                             if !self.check_pending_commutes(mask, true) {
                                 return false;

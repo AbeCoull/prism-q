@@ -13,88 +13,8 @@ use crate::hash::FxHashMap;
 use crate::limits::ResolvedLimits;
 use crate::observable::{i_pow, pauli_masks};
 
-use super::bipartite::BipartiteSubspaceSv;
-use super::detect::{SubspaceKind, SubspaceOp, SubspacePlan, detect_subspace_plan};
-use super::half_split::HalfSplitSubspaceSv;
-
-enum AdjointState {
-    Bipartite(BipartiteSubspaceSv),
-    HalfSplit(Box<HalfSplitSubspaceSv>),
-}
-
-impl AdjointState {
-    fn new(plan: &SubspacePlan) -> Result<Self> {
-        match plan.kind {
-            SubspaceKind::Bipartite2Sector | SubspaceKind::MultiSector => {
-                Ok(Self::Bipartite(BipartiteSubspaceSv::new(plan)?))
-            }
-            SubspaceKind::SingleHalfSplit => {
-                Ok(Self::HalfSplit(Box::new(HalfSplitSubspaceSv::new(plan)?)))
-            }
-        }
-    }
-
-    fn new_zero(plan: &SubspacePlan) -> Result<Self> {
-        match plan.kind {
-            SubspaceKind::Bipartite2Sector | SubspaceKind::MultiSector => {
-                Ok(Self::Bipartite(BipartiteSubspaceSv::new_zero(plan)?))
-            }
-            SubspaceKind::SingleHalfSplit => Ok(Self::HalfSplit(Box::new(
-                HalfSplitSubspaceSv::new_zero(plan)?,
-            ))),
-        }
-    }
-
-    fn apply_op(&mut self, op: &SubspaceOp) {
-        match self {
-            Self::Bipartite(sv) => sv.apply_op(op),
-            Self::HalfSplit(sv) => sv.apply_op(op),
-        }
-    }
-
-    fn apply_op_inverse(&mut self, op: &SubspaceOp) {
-        match self {
-            Self::Bipartite(sv) => sv.apply_op_inverse(op),
-            Self::HalfSplit(sv) => sv.apply_op_inverse(op),
-        }
-    }
-
-    fn apply_hamiltonian_projected(
-        &self,
-        terms: &[(f64, u64, u64, u32)],
-        lambda: &mut Self,
-    ) -> f64 {
-        match (self, lambda) {
-            (Self::Bipartite(phi), Self::Bipartite(lam)) => {
-                phi.apply_hamiltonian_projected(terms, lam)
-            }
-            (Self::HalfSplit(phi), Self::HalfSplit(lam)) => {
-                phi.apply_hamiltonian_projected(terms, lam)
-            }
-            _ => unreachable!("phi and lambda share the same subspace layout"),
-        }
-    }
-
-    fn pauli_sandwich(&self, lambda: &Self, xmask: u64, zmask: u64, num_y: u32) -> Complex64 {
-        match (self, lambda) {
-            (Self::Bipartite(phi), Self::Bipartite(lam)) => {
-                phi.pauli_sandwich(lam, xmask, zmask, num_y)
-            }
-            (Self::HalfSplit(phi), Self::HalfSplit(lam)) => {
-                phi.pauli_sandwich(lam, xmask, zmask, num_y)
-            }
-            _ => unreachable!("phi and lambda share the same subspace layout"),
-        }
-    }
-
-    fn diag_sandwiches_im(&self, lambda: &Self, zmasks: &[u64]) -> Vec<f64> {
-        match (self, lambda) {
-            (Self::Bipartite(phi), Self::Bipartite(lam)) => phi.diag_sandwiches_im(lam, zmasks),
-            (Self::HalfSplit(phi), Self::HalfSplit(lam)) => phi.diag_sandwiches_im(lam, zmasks),
-            _ => unreachable!("phi and lambda share the same subspace layout"),
-        }
-    }
-}
+use super::SubspaceState;
+use super::detect::{SubspaceOp, SubspacePlan, detect_subspace_plan};
 
 type PauliGroupTerms = SmallVec<[(f64, u64, u32); 8]>;
 
@@ -313,12 +233,12 @@ fn run_subspace_adjoint_with_plan(
         return Ok(None);
     }
 
-    let mut phi = AdjointState::new(plan)?;
+    let mut phi = SubspaceState::new(plan)?;
     for op in &plan.ops {
         phi.apply_op(op);
     }
 
-    let mut lambda = AdjointState::new_zero(plan)?;
+    let mut lambda = SubspaceState::new_zero(plan)?;
     let value = phi.apply_hamiltonian_projected(&masked, &mut lambda);
     let mut gradient = vec![0.0f64; params.num_slots()];
 

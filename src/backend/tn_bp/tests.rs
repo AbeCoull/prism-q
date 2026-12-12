@@ -572,3 +572,124 @@ fn simulate_expectation_marginals_rdm_and_auto_never_selects_tn_bp() {
     let auto_out = simulate(&cliff).seed(SEED).run().unwrap();
     assert_ne!(auto_out.metadata.backend, ResolvedBackend::TensorNetworkBp);
 }
+
+#[test]
+fn born_sampling_branching_tree_matches_statevector() {
+    // 3-qubit branching tree 1 -- 0 -- 2 where collapsing the root q0 leaves
+    // q1 and q2 correlated through the already-measured vertex q0.
+    let mut ghz_x0 = Circuit::new(3, 0);
+    ghz_x0.add_gate(Gate::H, &[0]);
+    ghz_x0.add_gate(Gate::Cx, &[0, 1]);
+    ghz_x0.add_gate(Gate::Cx, &[0, 2]);
+    ghz_x0.add_gate(Gate::H, &[0]);
+
+    let mut bp_ghz = TensorNetworkBpBackend::new(SEED, 8);
+    bp_ghz.init(3, 0).unwrap();
+    bp_ghz.apply_instructions(&ghz_x0.instructions).unwrap();
+    let shots_ghz = bp_ghz.sample_basis_states(4_000, SEED).unwrap();
+    let mut hist_ghz = [0usize; 8];
+    for &word in shots_ghz.words() {
+        hist_ghz[word as usize] += 1;
+    }
+    let mut sv_ghz = StatevectorBackend::new(SEED);
+    sv_ghz.init(3, 0).unwrap();
+    sv_ghz.apply_instructions(&ghz_x0.instructions).unwrap();
+    let sv_probs_ghz = sv_ghz.probabilities().unwrap();
+    for (outcome, (&count, &exact)) in hist_ghz.iter().zip(&sv_probs_ghz).enumerate() {
+        if exact < 1e-12 {
+            assert_eq!(
+                count, 0,
+                "forbidden branching-tree outcome {outcome:03b} appeared {count} times"
+            );
+        } else {
+            let emp = count as f64 / shots_ghz.num_shots() as f64;
+            assert!(
+                (emp - exact).abs() < 0.025,
+                "outcome {outcome:03b}: empirical {emp:.4} vs exact {exact:.4}"
+            );
+        }
+    }
+
+    // Non-Clifford branching tree 1 -- 0 -- 2 with asymmetric rotations on all three sites.
+    let mut tree = Circuit::new(3, 0);
+    tree.add_gate(Gate::Ry(0.9), &[0]);
+    tree.add_gate(Gate::Ry(0.4), &[1]);
+    tree.add_gate(Gate::Ry(-0.5), &[2]);
+    tree.add_gate(Gate::Cx, &[0, 1]);
+    tree.add_gate(Gate::Cx, &[0, 2]);
+    tree.add_gate(Gate::Rx(1.1), &[0]);
+    tree.add_gate(Gate::Rzz(0.7), &[0, 1]);
+    tree.add_gate(Gate::Rzz(-0.8), &[0, 2]);
+    tree.add_gate(Gate::Ry(0.8), &[0]);
+    tree.add_gate(Gate::Rx(0.6), &[1]);
+    tree.add_gate(Gate::Ry(-0.7), &[2]);
+
+    let mut bp = TensorNetworkBpBackend::new(SEED, 16);
+    bp.init(3, 0).unwrap();
+    bp.apply_instructions(&tree.instructions).unwrap();
+    let num_shots = 20_000;
+    let shots = bp.sample_basis_states(num_shots, SEED).unwrap();
+    let mut hist = [0usize; 8];
+    for &word in shots.words() {
+        hist[word as usize] += 1;
+    }
+
+    let mut sv = StatevectorBackend::new(SEED);
+    sv.init(3, 0).unwrap();
+    sv.apply_instructions(&tree.instructions).unwrap();
+    let sv_probs = sv.probabilities().unwrap();
+
+    let mut tvd = 0.0f64;
+    for (outcome, (&count, &exact)) in hist.iter().zip(&sv_probs).enumerate() {
+        let emp = count as f64 / num_shots as f64;
+        tvd += 0.5 * (emp - exact).abs();
+        assert!(
+            (emp - exact).abs() < 0.015,
+            "branching tree outcome {outcome:03b}: empirical {emp:.4} vs exact {exact:.4}"
+        );
+    }
+    assert!(tvd < 0.02, "branching tree TVD {tvd:.4}");
+}
+
+#[test]
+fn born_sampling_four_cycle_matches_statevector() {
+    // 4-qubit cycle 0 -- 1 -- 2 -- 3 -- 0: once q0 collapses in the Z basis, the
+    // remaining graph forms a path 1 -- 2 -- 3, and BP re-convergence propagates
+    // every measurement around the cycle through already-measured vertices.
+    let mut cycle = Circuit::new(4, 0);
+    for q in 0..4 {
+        cycle.add_gate(Gate::H, &[q]);
+    }
+    for &(u, v) in &[(0, 1), (1, 2), (2, 3), (3, 0)] {
+        cycle.add_gate(Gate::Cz, &[u, v]);
+    }
+    cycle.add_gate(Gate::Ry(0.9), &[1]);
+    cycle.add_gate(Gate::Rx(0.7), &[2]);
+    cycle.add_gate(Gate::Ry(-0.8), &[3]);
+
+    let mut bp = TensorNetworkBpBackend::new(SEED, 16);
+    bp.init(4, 0).unwrap();
+    bp.apply_instructions(&cycle.instructions).unwrap();
+    let num_shots = 20_000;
+    let shots = bp.sample_basis_states(num_shots, SEED).unwrap();
+    let mut hist = [0usize; 16];
+    for &word in shots.words() {
+        hist[word as usize] += 1;
+    }
+
+    let mut sv = StatevectorBackend::new(SEED);
+    sv.init(4, 0).unwrap();
+    sv.apply_instructions(&cycle.instructions).unwrap();
+    let sv_probs = sv.probabilities().unwrap();
+
+    let mut tvd = 0.0f64;
+    for (outcome, (&count, &exact)) in hist.iter().zip(&sv_probs).enumerate() {
+        let emp = count as f64 / num_shots as f64;
+        tvd += 0.5 * (emp - exact).abs();
+        assert!(
+            (emp - exact).abs() < 0.015,
+            "4-cycle outcome {outcome:04b}: empirical {emp:.4} vs exact {exact:.4}"
+        );
+    }
+    assert!(tvd < 0.025, "4-cycle TVD {tvd:.4}");
+}

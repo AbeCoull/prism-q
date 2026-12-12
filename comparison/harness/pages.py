@@ -1566,16 +1566,22 @@ def _setup(manifest: dict, records: list[dict], derived: dict | None = None) -> 
     current = _current(manifest)
     prov, simulators = current["provenance"], current["simulators"]
     host, tool, py = prov["host"], prov["toolchain"], prov["python"]
-    runs = f"`{manifest['run_id']}` and {len(manifest.get('supplementary_runs', []))} supplementary runs"
+    sup = len(manifest.get("supplementary_runs", []))
+    runs = f"`{manifest['run_id']}`" + (f" and {sup} supplementary " + ("run" if sup == 1 else "runs") if sup else "")
     if current["run_id"] != manifest["run_id"]:
         runs += f"; the rows below describe `{current['run_id']}`"
         if current.get("provenance_collected"):
             runs += f" (provenance collected {current['provenance_collected']})"
     seen_full = {r["simulator"] for r in records}
     features = "`parallel`, `gpu`" if seen_full & {"prismq:gpu", "prismq:dm-gpu"} else "`parallel`"
+    pq_parts = [
+        simulators["prismq"].get("version"),
+        f"rustc {tool['rustc']}" if tool.get("rustc") else None,
+        features,
+    ]
     rows = [
         ["Host", _host_line(host)],
-        ["PRISM-Q", f"{simulators['prismq'].get('version')}, rustc {tool.get('rustc')}, {features}"],
+        ["PRISM-Q", ", ".join(str(p) for p in pq_parts if p)],
         ["Python", py.get("version")],
     ]
     sec_py = prov.get("secondary_python") or {}

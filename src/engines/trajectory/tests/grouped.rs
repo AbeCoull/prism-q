@@ -964,18 +964,18 @@ fn host_fused_trajectory_handles_from_nonzero_and_control_flow() {
 
 #[cfg(feature = "gpu")]
 #[test]
-fn gpu_configured_statevector_declines_pre_init_reseed_and_host_pre_fuse() {
+fn gpu_configured_statevector_reseeds_for_shot_and_declines_host_pre_fuse() {
     use crate::backend::sealed::Sealed;
 
     let Ok(ctx) = crate::gpu::GpuContext::new(0) else {
         if crate::env_knobs::bool_knob("PRISM_REQUIRE_GPU", false) {
-            panic!("GPU required for pre-init reseed regression test");
+            panic!("GPU required for GPU statevector reseed regression test");
         }
         return;
     };
     let mut sv = StatevectorBackend::new(42).with_gpu(ctx);
     assert!(sv.is_gpu_configured());
-    assert!(!sv.reseed_for_shot(99));
+    assert!(sv.reseed_for_shot(99));
 
     let mut circuit = Circuit::new(14, 0);
     for q in 0..14 {

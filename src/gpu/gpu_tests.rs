@@ -288,3 +288,101 @@ fn dropped_state_reclaims_vram_before_rejecting_next_check() {
         "max_q={max_q} must still fit immediately after drop"
     );
 }
+
+#[test]
+fn gpu_state_reset_to_zero_and_backend_init_reuse_matching_buffer() {
+    use crate::backend::Backend;
+    use crate::backend::statevector::StatevectorBackend;
+    use crate::circuit::Instruction;
+    use crate::gates::Gate;
+    use cudarc::driver::DevicePtr;
+
+    let Some(ctx) = crate::test_support::gpu_context_or_skip() else {
+        return;
+    };
+    let stream = ctx.device().stream().expect("device stream");
+
+    let mut sv = StatevectorBackend::new(42).with_gpu(ctx.clone());
+    sv.init(4, 4).expect("initial GPU init");
+    let ptr_before = {
+        let buf = sv.gpu_buffer().expect("gpu buffer resident");
+        let (ptr, _sync) = buf.raw().device_ptr(stream);
+        ptr
+    };
+
+    // Mutate amplitudes and defer a pending norm away from 1 through measurement collapse.
+    sv.apply(&Instruction::Gate {
+        gate: Gate::H,
+        targets: smallvec::smallvec![0],
+    })
+    .unwrap();
+    sv.apply(&Instruction::Gate {
+        gate: Gate::Cx,
+        targets: smallvec::smallvec![0, 1],
+    })
+    .unwrap();
+    sv.apply(&Instruction::Measure {
+        qubit: 0,
+        classical_bit: 0,
+    })
+    .unwrap();
+
+    // Reinit at the same width resets in place and keeps the exact same device allocation.
+    sv.init(4, 2).expect("same width GPU reinit");
+    let ptr_after = {
+        let buf = sv.gpu_buffer().expect("gpu buffer still resident");
+        let (ptr, _sync) = buf.raw().device_ptr(stream);
+        ptr
+    };
+    assert_eq!(
+        ptr_before, ptr_after,
+        "same width init must reuse the existing GpuState buffer"
+    );
+    let amps = sv.export_statevector().unwrap();
+    assert_eq!(amps.len(), 16);
+    assert!((amps[0] - Complex64::new(1.0, 0.0)).norm() < 1e-12);
+    for (i, a) in amps.iter().enumerate().skip(1) {
+        assert!(a.norm() < 1e-12, "stale amplitude at basis {i}: {a}");
+    }
+    assert_eq!(sv.classical_results(), &[false, false]);
+}
+
+#[test]
+fn gpu_statevector_reinit_width_change_drops_prior_buffer_before_budget() {
+    use crate::backend::Backend;
+    use crate::backend::statevector::StatevectorBackend;
+    use crate::error::PrismError;
+
+    let Some(ctx) = crate::test_support::gpu_context_or_skip() else {
+        return;
+    };
+
+    let mut sv = StatevectorBackend::new(42).with_gpu(ctx);
+    sv.init(4, 0).expect("initial GPU init");
+    assert!(sv.gpu_buffer().is_some());
+
+    // A mismatched width that exceeds the device budget must drop the prior buffer
+    // before failing the budget check, so reinit never transiently holds two buffers.
+    let err = sv
+        .init(40, 0)
+        .expect_err("oversized width must fail device budgeting");
+    assert!(
+        matches!(err, PrismError::ResourceLimit(_)),
+        "expected ResourceLimit, got {err:?}"
+    );
+    assert!(
+        sv.gpu_buffer().is_none(),
+        "prior GpuState buffer must be dropped before budgeting a different width"
+    );
+
+    // Subsequent reinits across smaller and larger widths allocate clean buffers.
+    sv.init(5, 0).expect("reinit at width 5");
+    let amps5 = sv.export_statevector().unwrap();
+    assert_eq!(amps5.len(), 32);
+    assert!((amps5[0] - Complex64::new(1.0, 0.0)).norm() < 1e-12);
+
+    sv.init(3, 0).expect("reinit at width 3");
+    let amps3 = sv.export_statevector().unwrap();
+    assert_eq!(amps3.len(), 8);
+    assert!((amps3[0] - Complex64::new(1.0, 0.0)).norm() < 1e-12);
+}

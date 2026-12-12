@@ -44,7 +44,59 @@ pub(super) struct U1MultiGate2q {
 
 impl U1MultiGate2q {
     #[inline(always)]
-    fn swap() -> Self {
+    fn into_single(self) -> U1Gate2q {
+        U1Gate2q {
+            g00: self.g00,
+            g11: self.g11,
+            g_mid: self.g_mid,
+            is_diagonal: self.kind == U1GateKind::Diagonal,
+        }
+    }
+}
+
+/// `Z_2`-conserving adjacent two-qubit gate split into even `{|00>, |11>}` and odd
+/// `{|01>, |10>}` parity blocks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Z2Gate2q {
+    pub(super) g_even: [[Complex64; 2]; 2],
+    pub(super) g_odd: [[Complex64; 2]; 2],
+    pub(super) is_diagonal: bool,
+}
+
+impl Z2Gate2q {
+    #[inline(always)]
+    fn conjugate_x(self, x0: bool, x1: bool) -> Self {
+        let rev = |m: [[Complex64; 2]; 2]| [[m[1][1], m[1][0]], [m[0][1], m[0][0]]];
+        match (x0, x1) {
+            (false, false) => self,
+            (true, true) => Self {
+                g_even: rev(self.g_even),
+                g_odd: rev(self.g_odd),
+                is_diagonal: self.is_diagonal,
+            },
+            (true, false) => Self {
+                g_even: rev(self.g_odd),
+                g_odd: rev(self.g_even),
+                is_diagonal: self.is_diagonal,
+            },
+            (false, true) => Self {
+                g_even: self.g_odd,
+                g_odd: self.g_even,
+                is_diagonal: self.is_diagonal,
+            },
+        }
+    }
+}
+
+trait SymGate2q: Copy {
+    fn swap_gate() -> Self;
+    fn swap_qubits(self) -> Self;
+    fn absorb_right_diag(&mut self, dl: [Complex64; 2], dr: [Complex64; 2]);
+}
+
+impl SymGate2q for U1MultiGate2q {
+    #[inline(always)]
+    fn swap_gate() -> Self {
         Self {
             g00: ONE,
             g11: ONE,
@@ -77,30 +129,11 @@ impl U1MultiGate2q {
         self.g_mid[1][0] *= d01;
         self.g_mid[1][1] *= d10;
     }
-
-    #[inline(always)]
-    fn into_single(self) -> U1Gate2q {
-        U1Gate2q {
-            g00: self.g00,
-            g11: self.g11,
-            g_mid: self.g_mid,
-            is_diagonal: self.kind == U1GateKind::Diagonal,
-        }
-    }
 }
 
-/// `Z_2`-conserving adjacent two-qubit gate split into even `{|00>, |11>}` and odd
-/// `{|01>, |10>}` parity blocks.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Z2Gate2q {
-    pub(super) g_even: [[Complex64; 2]; 2],
-    pub(super) g_odd: [[Complex64; 2]; 2],
-    pub(super) is_diagonal: bool,
-}
-
-impl Z2Gate2q {
+impl SymGate2q for Z2Gate2q {
     #[inline(always)]
-    fn swap() -> Self {
+    fn swap_gate() -> Self {
         Self {
             g_even: [[ONE, ZERO], [ZERO, ONE]],
             g_odd: [[ZERO, ONE], [ONE, ZERO]],
@@ -117,29 +150,6 @@ impl Z2Gate2q {
                 [self.g_odd[0][1], self.g_odd[0][0]],
             ],
             is_diagonal: self.is_diagonal,
-        }
-    }
-
-    #[inline(always)]
-    fn conjugate_x(self, x0: bool, x1: bool) -> Self {
-        let rev = |m: [[Complex64; 2]; 2]| [[m[1][1], m[1][0]], [m[0][1], m[0][0]]];
-        match (x0, x1) {
-            (false, false) => self,
-            (true, true) => Self {
-                g_even: rev(self.g_even),
-                g_odd: rev(self.g_odd),
-                is_diagonal: self.is_diagonal,
-            },
-            (true, false) => Self {
-                g_even: rev(self.g_odd),
-                g_odd: rev(self.g_even),
-                is_diagonal: self.is_diagonal,
-            },
-            (false, true) => Self {
-                g_even: self.g_odd,
-                g_odd: self.g_even,
-                is_diagonal: self.is_diagonal,
-            },
         }
     }
 
@@ -293,6 +303,22 @@ fn conjugate_4x4_hh(m: &[[Complex64; 4]; 4]) -> [[Complex64; 4]; 4] {
         let col = wht4([tmp[0][c], tmp[1][c], tmp[2][c], tmp[3][c]]);
         for (row, &val) in out.iter_mut().zip(&col) {
             row[c] = val * 0.25;
+        }
+    }
+    out
+}
+
+/// Right-multiply a 4x4 matrix by `X^{f0} x X^{f1}`.
+#[inline]
+fn right_mul_4x4_x(m: &[[Complex64; 4]; 4], f0: bool, f1: bool) -> [[Complex64; 4]; 4] {
+    let mask = (usize::from(f0) << 1) | usize::from(f1);
+    if mask == 0 {
+        return *m;
+    }
+    let mut out = [[ZERO; 4]; 4];
+    for (dst, src) in out.iter_mut().zip(m) {
+        for c in 0..4 {
+            dst[c] = src[c ^ mask];
         }
     }
     out
@@ -639,58 +665,43 @@ fn cphase_matrix_4x4(phase: Complex64) -> [[Complex64; 4]; 4] {
 }
 
 #[derive(Clone)]
-struct U1PendingPair {
+struct PendingPair<M> {
     a: usize,
     b: usize,
     mat: [[Complex64; 4]; 4],
-    is_u1: bool,
+    meta: M,
 }
 
 #[derive(Clone)]
-struct U1PlannerState {
+struct PlannerState<G, M, E> {
     logical_to_site: Vec<usize>,
     site_to_logical: Vec<usize>,
     touched: Vec<bool>,
-    init_bits: Vec<u8>,
-    global_phase: Complex64,
     pending_diag: Vec<[Complex64; 2]>,
     occupied: Vec<bool>,
-    current_layer: Vec<(usize, U1MultiGate2q)>,
+    current_layer: Vec<(usize, G)>,
     layers_len: usize,
     two_qubit_count: usize,
     pending_slot: Vec<Option<usize>>,
-    pending_ops: Vec<Option<U1PendingPair>>,
+    pending_ops: Vec<Option<PendingPair<M>>>,
     active_pending: usize,
-    non_u1_pending: usize,
+    extra: E,
 }
 
-struct U1Planner {
+struct PlannerCore<G, M, E> {
     n: usize,
-    state: U1PlannerState,
-    layers: Vec<Vec<(usize, U1MultiGate2q)>>,
-    clean_snap: Option<Box<U1PlannerState>>,
+    state: PlannerState<G, M, E>,
+    layers: Vec<Vec<(usize, G)>>,
 }
 
-struct U1Candidate {
-    consumed: usize,
-    init_bits: Vec<u8>,
-    global_phase: Complex64,
-    final_logical_to_site: Vec<usize>,
-    final_site_to_logical: Vec<usize>,
-    layers: Vec<Vec<(usize, U1MultiGate2q)>>,
-    post_diag: Vec<(usize, [Complex64; 2])>,
-}
-
-impl U1Planner {
-    fn new(n: usize) -> Self {
+impl<G: SymGate2q, M: Copy, E: Clone> PlannerCore<G, M, E> {
+    fn new(n: usize, extra: E) -> Self {
         Self {
             n,
-            state: U1PlannerState {
+            state: PlannerState {
                 logical_to_site: (0..n).collect(),
                 site_to_logical: (0..n).collect(),
                 touched: vec![false; n],
-                init_bits: vec![0; n],
-                global_phase: ONE,
                 pending_diag: vec![[ONE, ONE]; n],
                 occupied: vec![false; n],
                 current_layer: Vec::new(),
@@ -699,14 +710,13 @@ impl U1Planner {
                 pending_slot: vec![None; n],
                 pending_ops: Vec::new(),
                 active_pending: 0,
-                non_u1_pending: 0,
+                extra,
             },
             layers: Vec::new(),
-            clean_snap: None,
         }
     }
 
-    fn rollback(&mut self, snap: U1PlannerState) {
+    fn rollback(&mut self, snap: PlannerState<G, M, E>) {
         self.layers.truncate(snap.layers_len);
         self.state = snap;
     }
@@ -722,17 +732,7 @@ impl U1Planner {
         self.state.occupied.fill(false);
     }
 
-    fn emit_diag_1q(&mut self, site: usize, d0: Complex64, d1: Complex64) {
-        if !self.state.touched[site] {
-            let b = self.state.init_bits[site] as usize;
-            self.state.global_phase *= if b == 0 { d0 } else { d1 };
-            return;
-        }
-        self.state.pending_diag[site][0] *= d0;
-        self.state.pending_diag[site][1] *= d1;
-    }
-
-    fn emit_adjacent_2q(&mut self, left_site: usize, mut gate: U1MultiGate2q) {
+    fn emit_adjacent_2q(&mut self, left_site: usize, mut gate: G) {
         let right_site = left_site + 1;
         if self.state.occupied[left_site] || self.state.occupied[right_site] {
             self.flush_layer();
@@ -752,9 +752,14 @@ impl U1Planner {
         self.state.two_qubit_count += 1;
     }
 
-    fn emit_virtual_swap(&mut self, left_site: usize) {
-        self.emit_adjacent_2q(left_site, U1MultiGate2q::swap());
+    fn emit_virtual_swap(
+        &mut self,
+        left_site: usize,
+        on_swap: &mut impl FnMut(&mut E, usize, usize),
+    ) {
+        self.emit_adjacent_2q(left_site, G::swap_gate());
         let right_site = left_site + 1;
+        on_swap(&mut self.state.extra, left_site, right_site);
         let q_left = self.state.site_to_logical[left_site];
         let q_right = self.state.site_to_logical[right_site];
         self.state.site_to_logical.swap(left_site, right_site);
@@ -762,7 +767,13 @@ impl U1Planner {
         self.state.logical_to_site[q_right] = left_site;
     }
 
-    fn emit_routed_2q(&mut self, q0: usize, q1: usize, gate: U1MultiGate2q) {
+    fn emit_routed_2q(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        gate: G,
+        mut on_swap: impl FnMut(&mut E, usize, usize),
+    ) {
         let p0 = self.state.logical_to_site[q0];
         let p1 = self.state.logical_to_site[q1];
         let k = p0.min(p1);
@@ -770,169 +781,95 @@ impl U1Planner {
         let aligned = if p0 < p1 { gate } else { gate.swap_qubits() };
         if m - k > 1 {
             for s in (k + 1..m).rev() {
-                self.emit_virtual_swap(s);
+                self.emit_virtual_swap(s, &mut on_swap);
             }
         }
         self.emit_adjacent_2q(k, aligned);
     }
 
-    fn commit_2q_matrix(&mut self, a: usize, b: usize, mat: &[[Complex64; 4]; 4]) -> bool {
-        let p0 = self.state.logical_to_site[a];
-        let p1 = self.state.logical_to_site[b];
-        let Some((f0, f1, gate)) =
-            match_2q_u1_multi(mat, !self.state.touched[p0], !self.state.touched[p1])
-        else {
-            return false;
-        };
-        if f0 != 0 {
-            self.state.init_bits[p0] ^= 1;
-        }
-        if f1 != 0 {
-            self.state.init_bits[p1] ^= 1;
-        }
-        self.state.touched[p0] = true;
-        self.state.touched[p1] = true;
-        self.emit_routed_2q(a, b, gate);
-        true
+    fn push_pending(&mut self, a: usize, b: usize, mat: [[Complex64; 4]; 4], meta: M) {
+        let slot = self.state.pending_ops.len();
+        self.state
+            .pending_ops
+            .push(Some(PendingPair { a, b, mat, meta }));
+        self.state.pending_slot[a] = Some(slot);
+        self.state.pending_slot[b] = Some(slot);
+        self.state.active_pending += 1;
     }
 
-    fn flush_qubit(&mut self, q: usize) -> bool {
-        let Some(slot) = self.state.pending_slot[q] else {
-            return true;
-        };
+    fn pop_pending(&mut self, slot: usize) -> PendingPair<M> {
         let op = self.state.pending_ops[slot]
             .take()
             .expect("pending slot must hold an active pair");
         self.state.pending_slot[op.a] = None;
         self.state.pending_slot[op.b] = None;
         self.state.active_pending -= 1;
-        if !op.is_u1 {
-            self.state.non_u1_pending -= 1;
-        }
         if self.state.active_pending == 0 {
             self.state.pending_ops.clear();
         }
-        self.commit_2q_matrix(op.a, op.b, &op.mat)
+        op
+    }
+}
+
+trait SymPlanner {
+    const ALLOW_CLIFFORD_1Q: bool;
+    type Gate: SymGate2q;
+    type Meta: Copy;
+    type Extra: Clone;
+
+    fn core(&self) -> &PlannerCore<Self::Gate, Self::Meta, Self::Extra>;
+    fn core_mut(&mut self) -> &mut PlannerCore<Self::Gate, Self::Meta, Self::Extra>;
+
+    fn extract_commit_gate(
+        &self,
+        a: usize,
+        b: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Option<Self::Gate>;
+    fn on_pop_pending(&mut self, meta: Self::Meta);
+    fn on_virtual_swap(extra: &mut Self::Extra, left_site: usize, right_site: usize);
+    fn accepts_cu(u: &[[Complex64; 2]; 2]) -> bool;
+
+    fn try_apply_1q(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) -> bool;
+    fn push_2q_matrix(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) -> bool;
+    fn try_atomic_batch<F>(&mut self, body: F) -> bool
+    where
+        F: FnOnce(&mut Self) -> bool;
+
+    /// Validate before popping so a failed commit never drops the pending pair.
+    fn flush_qubit(&mut self, q: usize) -> bool {
+        let Some(slot) = self.core().state.pending_slot[q] else {
+            return true;
+        };
+        let (a, b, mat) = {
+            let op = self.core().state.pending_ops[slot]
+                .as_ref()
+                .expect("pending slot must hold an active pair");
+            (op.a, op.b, op.mat)
+        };
+        let Some(gate) = self.extract_commit_gate(a, b, &mat) else {
+            return false;
+        };
+        let op = self.core_mut().pop_pending(slot);
+        self.on_pop_pending(op.meta);
+        let p0 = self.core().state.logical_to_site[op.a];
+        let p1 = self.core().state.logical_to_site[op.b];
+        self.core_mut().state.touched[p0] = true;
+        self.core_mut().state.touched[p1] = true;
+        self.core_mut()
+            .emit_routed_2q(op.a, op.b, gate, Self::on_virtual_swap);
+        true
     }
 
     fn flush_all_pending(&mut self) -> bool {
-        for slot in 0..self.state.pending_ops.len() {
-            if let Some(op) = self.state.pending_ops[slot].take() {
-                self.state.pending_slot[op.a] = None;
-                self.state.pending_slot[op.b] = None;
-                self.state.active_pending -= 1;
-                if !op.is_u1 {
-                    self.state.non_u1_pending -= 1;
-                }
-                if !self.commit_2q_matrix(op.a, op.b, &op.mat) {
-                    return false;
-                }
-            }
-        }
-        self.state.pending_ops.clear();
-        true
-    }
-
-    fn try_apply_1q(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) -> bool {
-        if qubit >= self.n || !mat2_finite(u) {
-            return false;
-        }
-        let diag = is_1q_diag(u);
-        let antidiag = !diag && is_1q_antidiag(u);
-        if !diag && !antidiag {
-            return false;
-        }
-        if antidiag
-            && (self.state.touched[self.state.logical_to_site[qubit]]
-                || self.state.pending_slot[qubit].is_some())
-        {
-            return false;
-        }
-        if !self.flush_qubit(qubit) {
-            return false;
-        }
-        let site = self.state.logical_to_site[qubit];
-        if diag {
-            self.emit_diag_1q(site, u[0][0], u[1][1]);
-            return true;
-        }
-        let old_b = self.state.init_bits[site] as usize;
-        let new_b = 1 - old_b;
-        self.state.global_phase *= u[new_b][old_b];
-        self.state.init_bits[site] = new_b as u8;
-        true
-    }
-
-    fn push_2q_matrix(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) -> bool {
-        if q0 == q1 || q0 >= self.n || q1 >= self.n || !mat4_finite(mat) {
-            return false;
-        }
-        let (a, b, canon) = if q0 < q1 {
-            (q0, q1, *mat)
-        } else {
-            (q1, q0, swap_gate_qubits(mat))
-        };
-
-        if let Some(slot) = self.state.pending_slot[a]
-            && self.state.pending_slot[b] == Some(slot)
-        {
-            let p0 = self.state.logical_to_site[a];
-            let p1 = self.state.logical_to_site[b];
-            let allow0 = !self.state.touched[p0];
-            let allow1 = !self.state.touched[p1];
-            let old_op = self.state.pending_ops[slot]
-                .as_ref()
-                .expect("active pending pair");
-            let merged = mat_mul_4x4(&canon, &old_op.mat);
-            let new_u1 = match_2q_u1_multi(&merged, allow0, allow1).is_some();
-            if !new_u1 && match_2q_z2(&merged, allow0, allow1).is_none() {
+        let mut slot = 0;
+        while slot < self.core().state.pending_ops.len() {
+            if let Some(q) = self.core().state.pending_ops[slot].as_ref().map(|op| op.a)
+                && !self.flush_qubit(q)
+            {
                 return false;
             }
-            if !new_u1 && self.state.non_u1_pending == 0 && self.clean_snap.is_none() {
-                self.clean_snap = Some(Box::new(self.state.clone()));
-            }
-            let op = self.state.pending_ops[slot]
-                .as_mut()
-                .expect("active pending pair");
-            if op.is_u1 && !new_u1 {
-                self.state.non_u1_pending += 1;
-            } else if !op.is_u1 && new_u1 {
-                self.state.non_u1_pending -= 1;
-            }
-            op.mat = merged;
-            op.is_u1 = new_u1;
-            return true;
-        }
-
-        let p0 = self.state.logical_to_site[a];
-        let p1 = self.state.logical_to_site[b];
-        let allow0 = !self.state.touched[p0] && self.state.pending_slot[a].is_none();
-        let allow1 = !self.state.touched[p1] && self.state.pending_slot[b].is_none();
-        let is_u1 = match_2q_u1_multi(&canon, allow0, allow1).is_some();
-        if !is_u1 && match_2q_z2(&canon, allow0, allow1).is_none() {
-            return false;
-        }
-
-        if !self.flush_qubit(a) || !self.flush_qubit(b) {
-            return false;
-        }
-
-        if !is_u1 && self.state.non_u1_pending == 0 && self.clean_snap.is_none() {
-            self.clean_snap = Some(Box::new(self.state.clone()));
-        }
-
-        let slot = self.state.pending_ops.len();
-        self.state.pending_ops.push(Some(U1PendingPair {
-            a,
-            b,
-            mat: canon,
-            is_u1,
-        }));
-        self.state.pending_slot[a] = Some(slot);
-        self.state.pending_slot[b] = Some(slot);
-        self.state.active_pending += 1;
-        if !is_u1 {
-            self.state.non_u1_pending += 1;
+            slot += 1;
         }
         true
     }
@@ -958,25 +895,6 @@ impl U1Planner {
         }
     }
 
-    fn try_atomic_batch<F>(&mut self, body: F) -> bool
-    where
-        F: FnOnce(&mut Self) -> bool,
-    {
-        let had_clean_snap = self.clean_snap.is_some();
-        let batch_snap = self.state.clone();
-        if !body(self) {
-            if !had_clean_snap {
-                self.clean_snap = None;
-                self.rollback(batch_snap);
-            }
-            return false;
-        }
-        if self.state.non_u1_pending > 0 && !had_clean_snap {
-            self.clean_snap = Some(Box::new(batch_snap));
-        }
-        true
-    }
-
     fn try_instruction(&mut self, instruction: &Instruction) -> bool {
         match instruction {
             Instruction::Barrier { .. } => true,
@@ -987,11 +905,13 @@ impl U1Planner {
             | Instruction::Region(_) => false,
             Instruction::Gate { gate, targets } => match gate {
                 Gate::Id => true,
-                Gate::X | Gate::Y => self.try_apply_1q(targets[0], &gate.matrix_2x2()),
-                Gate::Z | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg => {
+                Gate::X | Gate::Y | Gate::Z | Gate::S | Gate::Sdg | Gate::T | Gate::Tdg => {
                     self.try_apply_1q(targets[0], &gate.matrix_2x2())
                 }
-                Gate::Rz(theta) | Gate::P(theta) | Gate::Rx(theta) | Gate::Ry(theta) => {
+                Gate::H | Gate::SX | Gate::SXdg => {
+                    Self::ALLOW_CLIFFORD_1Q && self.try_apply_1q(targets[0], &gate.matrix_2x2())
+                }
+                Gate::Rx(theta) | Gate::Ry(theta) | Gate::Rz(theta) | Gate::P(theta) => {
                     if !theta.is_finite() {
                         return false;
                     }
@@ -1016,7 +936,7 @@ impl U1Planner {
                     self.push_2q_matrix(targets[0], targets[1], &mat)
                 }
                 Gate::Cu(u) => {
-                    if !is_1q_diag(u) {
+                    if !Self::accepts_cu(u) {
                         return false;
                     }
                     let mat = cu_matrix_4x4(u);
@@ -1084,40 +1004,284 @@ impl U1Planner {
                     });
                     ok
                 }),
-                Gate::H
-                | Gate::SX
-                | Gate::SXdg
-                | Gate::Cx
-                | Gate::Mcu(_)
-                | Gate::QftBlock { .. }
-                | Gate::Unitary(_) => false,
+                Gate::Cx | Gate::Mcu(_) | Gate::QftBlock { .. } | Gate::Unitary(_) => false,
             },
         }
+    }
+}
+
+#[derive(Clone)]
+struct U1Extra {
+    init_bits: Vec<u8>,
+    global_phase: Complex64,
+    non_u1_pending: usize,
+}
+
+type U1PlannerState = PlannerState<U1MultiGate2q, bool, U1Extra>;
+
+struct U1Planner {
+    core: PlannerCore<U1MultiGate2q, bool, U1Extra>,
+    clean_snap: Option<Box<U1PlannerState>>,
+}
+
+struct U1Candidate {
+    consumed: usize,
+    init_bits: Vec<u8>,
+    global_phase: Complex64,
+    final_logical_to_site: Vec<usize>,
+    final_site_to_logical: Vec<usize>,
+    layers: Vec<Vec<(usize, U1MultiGate2q)>>,
+    post_diag: Vec<(usize, [Complex64; 2])>,
+}
+
+impl U1Planner {
+    fn new(n: usize) -> Self {
+        Self {
+            core: PlannerCore::new(
+                n,
+                U1Extra {
+                    init_bits: vec![0; n],
+                    global_phase: ONE,
+                    non_u1_pending: 0,
+                },
+            ),
+            clean_snap: None,
+        }
+    }
+
+    #[inline]
+    fn match_u1_or_z2(
+        mat: &[[Complex64; 4]; 4],
+        allow0: bool,
+        allow1: bool,
+    ) -> Option<(bool, u8, u8)> {
+        if let Some((f0, f1, _)) = match_2q_u1_multi(mat, allow0, allow1) {
+            Some((true, f0, f1))
+        } else if let Some((f0, f1, _)) = match_2q_z2(mat, allow0, allow1) {
+            Some((false, f0, f1))
+        } else {
+            None
+        }
+    }
+
+    fn emit_diag_1q(&mut self, site: usize, d0: Complex64, d1: Complex64) {
+        if !self.core.state.touched[site] {
+            let b = self.core.state.extra.init_bits[site] as usize;
+            self.core.state.extra.global_phase *= if b == 0 { d0 } else { d1 };
+            return;
+        }
+        self.core.state.pending_diag[site][0] *= d0;
+        self.core.state.pending_diag[site][1] *= d1;
     }
 
     fn finish(mut self, consumed: usize) -> Option<U1Candidate> {
         if !self.flush_all_pending() {
             return None;
         }
-        if self.state.two_qubit_count < MIN_SYM_2Q_GATES {
+        if self.core.state.two_qubit_count < MIN_SYM_2Q_GATES {
             return None;
         }
-        self.flush_layer();
+        self.core.flush_layer();
         let mut post_diag = Vec::new();
-        for (site, &d) in self.state.pending_diag.iter().enumerate() {
+        for (site, &d) in self.core.state.pending_diag.iter().enumerate() {
             if d != [ONE, ONE] {
                 post_diag.push((site, d));
             }
         }
         Some(U1Candidate {
             consumed,
-            init_bits: self.state.init_bits,
-            global_phase: self.state.global_phase,
-            final_logical_to_site: self.state.logical_to_site,
-            final_site_to_logical: self.state.site_to_logical,
-            layers: self.layers,
+            init_bits: self.core.state.extra.init_bits,
+            global_phase: self.core.state.extra.global_phase,
+            final_logical_to_site: self.core.state.logical_to_site,
+            final_site_to_logical: self.core.state.site_to_logical,
+            layers: self.core.layers,
             post_diag,
         })
+    }
+}
+
+impl SymPlanner for U1Planner {
+    const ALLOW_CLIFFORD_1Q: bool = false;
+    type Gate = U1MultiGate2q;
+    type Meta = bool;
+    type Extra = U1Extra;
+
+    #[inline(always)]
+    fn core(&self) -> &PlannerCore<Self::Gate, Self::Meta, Self::Extra> {
+        &self.core
+    }
+
+    #[inline(always)]
+    fn core_mut(&mut self) -> &mut PlannerCore<Self::Gate, Self::Meta, Self::Extra> {
+        &mut self.core
+    }
+
+    #[inline]
+    fn extract_commit_gate(
+        &self,
+        _a: usize,
+        _b: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Option<U1MultiGate2q> {
+        match_2q_u1_multi(mat, false, false).map(|(_, _, g)| g)
+    }
+
+    #[inline(always)]
+    fn on_pop_pending(&mut self, is_u1: bool) {
+        if !is_u1 {
+            self.core.state.extra.non_u1_pending -= 1;
+        }
+    }
+
+    #[inline(always)]
+    fn on_virtual_swap(_extra: &mut U1Extra, _left_site: usize, _right_site: usize) {}
+
+    #[inline(always)]
+    fn accepts_cu(u: &[[Complex64; 2]; 2]) -> bool {
+        is_1q_diag(u)
+    }
+
+    fn try_apply_1q(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) -> bool {
+        if qubit >= self.core.n || !mat2_finite(u) {
+            return false;
+        }
+        let diag = is_1q_diag(u);
+        let antidiag = !diag && is_1q_antidiag(u);
+        if !diag && !antidiag {
+            return false;
+        }
+        if antidiag
+            && (self.core.state.touched[self.core.state.logical_to_site[qubit]]
+                || self.core.state.pending_slot[qubit].is_some())
+        {
+            return false;
+        }
+        if !self.flush_qubit(qubit) {
+            return false;
+        }
+        let site = self.core.state.logical_to_site[qubit];
+        if diag {
+            self.emit_diag_1q(site, u[0][0], u[1][1]);
+            return true;
+        }
+        let old_b = self.core.state.extra.init_bits[site] as usize;
+        let new_b = 1 - old_b;
+        self.core.state.extra.global_phase *= u[new_b][old_b];
+        self.core.state.extra.init_bits[site] = new_b as u8;
+        true
+    }
+
+    fn push_2q_matrix(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) -> bool {
+        if q0 == q1 || q0 >= self.core.n || q1 >= self.core.n || !mat4_finite(mat) {
+            return false;
+        }
+        let (a, b, canon) = if q0 < q1 {
+            (q0, q1, *mat)
+        } else {
+            (q1, q0, swap_gate_qubits(mat))
+        };
+
+        if let Some(slot) = self.core.state.pending_slot[a]
+            && self.core.state.pending_slot[b] == Some(slot)
+        {
+            let p0 = self.core.state.logical_to_site[a];
+            let p1 = self.core.state.logical_to_site[b];
+            let allow0 = !self.core.state.touched[p0];
+            let allow1 = !self.core.state.touched[p1];
+            let old_op = self.core.state.pending_ops[slot]
+                .as_ref()
+                .expect("active pending pair");
+            let merged = mat_mul_4x4(&canon, &old_op.mat);
+            let Some((new_u1, f0, f1)) = Self::match_u1_or_z2(&merged, allow0, allow1) else {
+                return false;
+            };
+            if !new_u1 && self.core.state.extra.non_u1_pending == 0 && self.clean_snap.is_none() {
+                self.clean_snap = Some(Box::new(self.core.state.clone()));
+            }
+            if f0 != 0 {
+                self.core.state.extra.init_bits[p0] ^= 1;
+            }
+            if f1 != 0 {
+                self.core.state.extra.init_bits[p1] ^= 1;
+            }
+            let stripped = right_mul_4x4_x(&merged, f0 != 0, f1 != 0);
+            let op = self.core.state.pending_ops[slot]
+                .as_mut()
+                .expect("active pending pair");
+            if op.meta && !new_u1 {
+                self.core.state.extra.non_u1_pending += 1;
+            } else if !op.meta && new_u1 {
+                self.core.state.extra.non_u1_pending -= 1;
+            }
+            op.mat = stripped;
+            op.meta = new_u1;
+            return true;
+        }
+
+        if Self::match_u1_or_z2(&canon, true, true).is_none() {
+            return false;
+        }
+
+        // Flush `a` and `b` before checking initial-flip eligibility so virtual SWAPs
+        // update `touched` and `logical_to_site` first; rollback atomically on failure.
+        let needs_flush =
+            self.core.state.pending_slot[a].is_some() || self.core.state.pending_slot[b].is_some();
+        let snap = needs_flush.then(|| self.core.state.clone());
+        if needs_flush && (!self.flush_qubit(a) || !self.flush_qubit(b)) {
+            if let Some(s) = snap {
+                self.core.rollback(s);
+            }
+            return false;
+        }
+
+        let p0 = self.core.state.logical_to_site[a];
+        let p1 = self.core.state.logical_to_site[b];
+        let allow0 = !self.core.state.touched[p0];
+        let allow1 = !self.core.state.touched[p1];
+        let Some((is_u1, f0, f1)) = Self::match_u1_or_z2(&canon, allow0, allow1) else {
+            if let Some(s) = snap {
+                self.core.rollback(s);
+            }
+            return false;
+        };
+
+        if !is_u1 && self.core.state.extra.non_u1_pending == 0 && self.clean_snap.is_none() {
+            self.clean_snap = Some(Box::new(self.core.state.clone()));
+        }
+
+        // Apply and strip any initial-state flip immediately so pending matrices are always
+        // conserving without flips even if later virtual SWAPs touch these sites.
+        if f0 != 0 {
+            self.core.state.extra.init_bits[p0] ^= 1;
+        }
+        if f1 != 0 {
+            self.core.state.extra.init_bits[p1] ^= 1;
+        }
+        let stripped = right_mul_4x4_x(&canon, f0 != 0, f1 != 0);
+        self.core.push_pending(a, b, stripped, is_u1);
+        if !is_u1 {
+            self.core.state.extra.non_u1_pending += 1;
+        }
+        true
+    }
+
+    fn try_atomic_batch<F>(&mut self, body: F) -> bool
+    where
+        F: FnOnce(&mut Self) -> bool,
+    {
+        let had_clean_snap = self.clean_snap.is_some();
+        let batch_snap = self.core.state.clone();
+        if !body(self) {
+            if !had_clean_snap {
+                self.clean_snap = None;
+                self.core.rollback(batch_snap);
+            }
+            return false;
+        }
+        if self.core.state.extra.non_u1_pending > 0 && !had_clean_snap {
+            self.clean_snap = Some(Box::new(batch_snap));
+        }
+        true
     }
 }
 
@@ -1127,22 +1291,22 @@ fn plan_u1_multi(num_qubits: usize, instructions: &[Instruction]) -> Option<U1Ca
 
     for (idx, instr) in instructions.iter().enumerate() {
         if planner.try_instruction(instr) {
-            if planner.state.non_u1_pending == 0 {
+            if planner.core.state.extra.non_u1_pending == 0 {
                 clean_consumed = idx + 1;
                 planner.clean_snap = None;
             }
         } else {
             if let Some(snap) = planner.clean_snap.take() {
-                planner.rollback(*snap);
+                planner.core.rollback(*snap);
             }
             break;
         }
     }
 
-    if planner.state.non_u1_pending > 0
+    if planner.core.state.extra.non_u1_pending > 0
         && let Some(snap) = planner.clean_snap.take()
     {
-        planner.rollback(*snap);
+        planner.core.rollback(*snap);
     }
 
     planner.finish(clean_consumed)
@@ -1289,454 +1453,70 @@ fn finalize_u1_candidate(cand: U1Candidate) -> SymPlan {
 }
 
 #[derive(Clone)]
-struct Z2PendingPair {
-    a: usize,
-    b: usize,
-    mat: [[Complex64; 4]; 4],
-}
-
-#[derive(Clone)]
-struct Z2PlannerState {
-    logical_to_site: Vec<usize>,
-    site_to_logical: Vec<usize>,
-    touched: Vec<bool>,
+struct Z2Extra {
     init_comp: Vec<[Complex64; 2]>,
-    pending_diag: Vec<[Complex64; 2]>,
     x_flip: Vec<bool>,
-    occupied: Vec<bool>,
-    current_layer: Vec<(usize, Z2Gate2q)>,
-    layers_len: usize,
-    two_qubit_count: usize,
-    pending_slot: Vec<Option<usize>>,
-    pending_ops: Vec<Option<Z2PendingPair>>,
-    active_pending: usize,
 }
 
 struct Z2Planner {
-    n: usize,
     h_frame: bool,
-    state: Z2PlannerState,
-    layers: Vec<Vec<(usize, Z2Gate2q)>>,
+    core: PlannerCore<Z2Gate2q, (), Z2Extra>,
 }
 
 impl Z2Planner {
     fn new(n: usize, h_frame: bool) -> Self {
         Self {
-            n,
             h_frame,
-            state: Z2PlannerState {
-                logical_to_site: (0..n).collect(),
-                site_to_logical: (0..n).collect(),
-                touched: vec![false; n],
-                init_comp: vec![[ONE, ZERO]; n],
-                pending_diag: vec![[ONE, ONE]; n],
-                x_flip: vec![false; n],
-                occupied: vec![false; n],
-                current_layer: Vec::new(),
-                layers_len: 0,
-                two_qubit_count: 0,
-                pending_slot: vec![None; n],
-                pending_ops: Vec::new(),
-                active_pending: 0,
-            },
-            layers: Vec::new(),
+            core: PlannerCore::new(
+                n,
+                Z2Extra {
+                    init_comp: vec![[ONE, ZERO]; n],
+                    x_flip: vec![false; n],
+                },
+            ),
         }
     }
 
-    fn rollback(&mut self, snap: Z2PlannerState) {
-        self.layers.truncate(snap.layers_len);
-        self.state = snap;
-    }
-
-    fn flush_layer(&mut self) {
-        if self.state.current_layer.is_empty() {
-            return;
-        }
-        let mut gates = std::mem::take(&mut self.state.current_layer);
-        gates.sort_unstable_by_key(|&(left_site, _)| left_site);
-        self.layers.push(gates);
-        self.state.layers_len = self.layers.len();
-        self.state.occupied.fill(false);
-    }
-
-    fn emit_adjacent_2q(&mut self, left_site: usize, mut gate: Z2Gate2q) {
-        let right_site = left_site + 1;
-        if self.state.occupied[left_site] || self.state.occupied[right_site] {
-            self.flush_layer();
-        }
-        let dl = self.state.pending_diag[left_site];
-        let dr = self.state.pending_diag[right_site];
-        if dl != [ONE, ONE] || dr != [ONE, ONE] {
-            gate.absorb_right_diag(dl, dr);
-            self.state.pending_diag[left_site] = [ONE, ONE];
-            self.state.pending_diag[right_site] = [ONE, ONE];
-        }
-        self.state.occupied[left_site] = true;
-        self.state.occupied[right_site] = true;
-        self.state.touched[left_site] = true;
-        self.state.touched[right_site] = true;
-        self.state.current_layer.push((left_site, gate));
-        self.state.two_qubit_count += 1;
-    }
-
-    fn emit_virtual_swap(&mut self, left_site: usize) {
-        self.emit_adjacent_2q(left_site, Z2Gate2q::swap());
-        let right_site = left_site + 1;
-        self.state.x_flip.swap(left_site, right_site);
-        let q_left = self.state.site_to_logical[left_site];
-        let q_right = self.state.site_to_logical[right_site];
-        self.state.site_to_logical.swap(left_site, right_site);
-        self.state.logical_to_site[q_left] = right_site;
-        self.state.logical_to_site[q_right] = left_site;
-    }
-
-    fn emit_routed_2q(&mut self, q0: usize, q1: usize, gate: Z2Gate2q) {
-        let p0 = self.state.logical_to_site[q0];
-        let p1 = self.state.logical_to_site[q1];
-        let k = p0.min(p1);
-        let m = p0.max(p1);
-        let aligned = if p0 < p1 { gate } else { gate.swap_qubits() };
-        if m - k > 1 {
-            for s in (k + 1..m).rev() {
-                self.emit_virtual_swap(s);
-            }
-        }
-        self.emit_adjacent_2q(k, aligned);
-    }
-
-    fn validate_2q(&self, mat: &[[Complex64; 4]; 4], allow0: bool, allow1: bool) -> bool {
+    #[inline]
+    fn match_flips(
+        &self,
+        mat: &[[Complex64; 4]; 4],
+        allow0: bool,
+        allow1: bool,
+    ) -> Option<(bool, bool)> {
         if self.h_frame {
-            match_2q_z2_hframe(mat, allow0, allow1).is_some()
+            match_2q_z2_hframe(mat, allow0, allow1).map(|(h0, h1, _)| (h0, h1))
         } else {
-            match_2q_z2(mat, allow0, allow1).is_some()
+            match_2q_z2(mat, allow0, allow1).map(|(f0, f1, _)| (f0 != 0, f1 != 0))
         }
     }
 
-    fn commit_2q_matrix(&mut self, a: usize, b: usize, mat: &[[Complex64; 4]; 4]) -> bool {
-        let p0 = self.state.logical_to_site[a];
-        let p1 = self.state.logical_to_site[b];
-        let mut gate = if self.h_frame {
-            let Some((h0, h1, g)) =
-                match_2q_z2_hframe(mat, !self.state.touched[p0], !self.state.touched[p1])
-            else {
-                return false;
-            };
-            if h0 {
-                self.state.init_comp[p0] = apply_h_vec(self.state.init_comp[p0]);
+    fn strip_initial_flips(
+        &mut self,
+        p0: usize,
+        p1: usize,
+        mat: &[[Complex64; 4]; 4],
+        fl0: bool,
+        fl1: bool,
+    ) -> [[Complex64; 4]; 4] {
+        if self.h_frame {
+            if fl0 {
+                self.core.state.extra.init_comp[p0] =
+                    apply_h_vec(self.core.state.extra.init_comp[p0]);
             }
-            if h1 {
-                self.state.init_comp[p1] = apply_h_vec(self.state.init_comp[p1]);
+            if fl1 {
+                self.core.state.extra.init_comp[p1] =
+                    apply_h_vec(self.core.state.extra.init_comp[p1]);
             }
-            g
+            right_mul_4x4_h(mat, fl0, fl1)
         } else {
-            let Some((f0, f1, g)) =
-                match_2q_z2(mat, !self.state.touched[p0], !self.state.touched[p1])
-            else {
-                return false;
-            };
-            if f0 != 0 {
-                self.state.init_comp[p0].swap(0, 1);
+            if fl0 {
+                self.core.state.extra.init_comp[p0].swap(0, 1);
             }
-            if f1 != 0 {
-                self.state.init_comp[p1].swap(0, 1);
+            if fl1 {
+                self.core.state.extra.init_comp[p1].swap(0, 1);
             }
-            g
-        };
-
-        self.state.touched[p0] = true;
-        self.state.touched[p1] = true;
-        gate = gate.conjugate_x(self.state.x_flip[p0], self.state.x_flip[p1]);
-        self.emit_routed_2q(a, b, gate);
-        true
-    }
-
-    fn flush_qubit(&mut self, q: usize) -> bool {
-        let Some(slot) = self.state.pending_slot[q] else {
-            return true;
-        };
-        let op = self.state.pending_ops[slot]
-            .take()
-            .expect("pending slot must hold an active pair");
-        self.state.pending_slot[op.a] = None;
-        self.state.pending_slot[op.b] = None;
-        self.state.active_pending -= 1;
-        if self.state.active_pending == 0 {
-            self.state.pending_ops.clear();
-        }
-        self.commit_2q_matrix(op.a, op.b, &op.mat)
-    }
-
-    fn flush_all_pending(&mut self) -> bool {
-        for slot in 0..self.state.pending_ops.len() {
-            if let Some(op) = self.state.pending_ops[slot].take() {
-                self.state.pending_slot[op.a] = None;
-                self.state.pending_slot[op.b] = None;
-                self.state.active_pending -= 1;
-                if !self.commit_2q_matrix(op.a, op.b, &op.mat) {
-                    return false;
-                }
-            }
-        }
-        self.state.pending_ops.clear();
-        true
-    }
-
-    fn try_apply_1q(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) -> bool {
-        if qubit >= self.n || !mat2_finite(u) {
-            return false;
-        }
-        let site_now = self.state.logical_to_site[qubit];
-        let untouched = !self.state.touched[site_now] && self.state.pending_slot[qubit].is_none();
-
-        if untouched {
-            if !self.h_frame {
-                if !is_1q_diag(u) && !is_1q_antidiag(u) {
-                    return false;
-                }
-                self.state.init_comp[site_now] = apply_2x2(u, self.state.init_comp[site_now]);
-                return true;
-            }
-            let uh = conjugate_2x2_h(u);
-            let next_vec = apply_2x2(u, self.state.init_comp[site_now]);
-            let ok = is_1q_diag(&uh)
-                || is_1q_antidiag(&uh)
-                || is_h_basis_vec(next_vec)
-                || (is_z_basis_vec(self.state.init_comp[site_now])
-                    && (is_1q_diag(u) || is_1q_antidiag(u)));
-            if !ok {
-                return false;
-            }
-            self.state.init_comp[site_now] = next_vec;
-            return true;
-        }
-
-        let u_frame = if self.h_frame { conjugate_2x2_h(u) } else { *u };
-        if !is_1q_diag(&u_frame) && !is_1q_antidiag(&u_frame) {
-            return false;
-        }
-        if !self.flush_qubit(qubit) {
-            return false;
-        }
-        let site = self.state.logical_to_site[qubit];
-        let u_eff = if self.state.x_flip[site] {
-            [
-                [u_frame[1][1], u_frame[1][0]],
-                [u_frame[0][1], u_frame[0][0]],
-            ]
-        } else {
-            u_frame
-        };
-        if is_1q_diag(&u_eff) {
-            self.state.pending_diag[site][0] *= u_eff[0][0];
-            self.state.pending_diag[site][1] *= u_eff[1][1];
-            return true;
-        }
-        // Antidiagonal `[[0, a], [b, 0]] = X * diag(b, a)`.
-        self.state.pending_diag[site][0] *= u_eff[1][0];
-        self.state.pending_diag[site][1] *= u_eff[0][1];
-        self.state.x_flip[site] = !self.state.x_flip[site];
-        true
-    }
-
-    fn push_2q_matrix(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) -> bool {
-        if q0 == q1 || q0 >= self.n || q1 >= self.n || !mat4_finite(mat) {
-            return false;
-        }
-        let (a, b, canon) = if q0 < q1 {
-            (q0, q1, *mat)
-        } else {
-            (q1, q0, swap_gate_qubits(mat))
-        };
-
-        if let Some(slot) = self.state.pending_slot[a]
-            && self.state.pending_slot[b] == Some(slot)
-        {
-            let p0 = self.state.logical_to_site[a];
-            let p1 = self.state.logical_to_site[b];
-            let old = self.state.pending_ops[slot]
-                .as_ref()
-                .expect("active pending pair");
-            let merged = mat_mul_4x4(&canon, &old.mat);
-            if !self.validate_2q(&merged, !self.state.touched[p0], !self.state.touched[p1]) {
-                return false;
-            }
-            self.state.pending_ops[slot]
-                .as_mut()
-                .expect("active pending pair")
-                .mat = merged;
-            return true;
-        }
-
-        let p0 = self.state.logical_to_site[a];
-        let p1 = self.state.logical_to_site[b];
-        let allow0 = !self.state.touched[p0] && self.state.pending_slot[a].is_none();
-        let allow1 = !self.state.touched[p1] && self.state.pending_slot[b].is_none();
-        if !self.validate_2q(&canon, allow0, allow1) {
-            return false;
-        }
-
-        if !self.flush_qubit(a) || !self.flush_qubit(b) {
-            return false;
-        }
-
-        let slot = self.state.pending_ops.len();
-        self.state
-            .pending_ops
-            .push(Some(Z2PendingPair { a, b, mat: canon }));
-        self.state.pending_slot[a] = Some(slot);
-        self.state.pending_slot[b] = Some(slot);
-        self.state.active_pending += 1;
-        true
-    }
-
-    fn apply_pauli_rot(&mut self, theta: f64, targets: &[usize], axes: &[PauliAxis]) -> bool {
-        if !theta.is_finite() {
-            return false;
-        }
-        match axes.len() {
-            1 => {
-                let u = match axes[0] {
-                    PauliAxis::X => Gate::Rx(theta).matrix_2x2(),
-                    PauliAxis::Y => Gate::Ry(theta).matrix_2x2(),
-                    PauliAxis::Z => Gate::Rz(theta).matrix_2x2(),
-                };
-                self.try_apply_1q(targets[0], &u)
-            }
-            2 => {
-                let mat = pauli_rot_2q_matrix(theta, axes[0], axes[1]);
-                self.push_2q_matrix(targets[0], targets[1], &mat)
-            }
-            _ => false,
-        }
-    }
-
-    fn try_atomic_batch<F>(&mut self, body: F) -> bool
-    where
-        F: FnOnce(&mut Self) -> bool,
-    {
-        let snap = self.state.clone();
-        if !body(self) {
-            self.rollback(snap);
-            return false;
-        }
-        true
-    }
-
-    fn try_instruction(&mut self, instruction: &Instruction) -> bool {
-        match instruction {
-            Instruction::Barrier { .. } => true,
-            Instruction::Measure { .. }
-            | Instruction::Reset { .. }
-            | Instruction::Save { .. }
-            | Instruction::Conditional { .. }
-            | Instruction::Region(_) => false,
-            Instruction::Gate { gate, targets } => match gate {
-                Gate::Id => true,
-                Gate::X
-                | Gate::Y
-                | Gate::Z
-                | Gate::H
-                | Gate::S
-                | Gate::Sdg
-                | Gate::T
-                | Gate::Tdg
-                | Gate::SX
-                | Gate::SXdg => self.try_apply_1q(targets[0], &gate.matrix_2x2()),
-                Gate::Rx(theta) | Gate::Ry(theta) | Gate::Rz(theta) | Gate::P(theta) => {
-                    if !theta.is_finite() {
-                        return false;
-                    }
-                    self.try_apply_1q(targets[0], &gate.matrix_2x2())
-                }
-                Gate::Fused(u) => self.try_apply_1q(targets[0], u),
-                Gate::MultiFused(data) => self.try_atomic_batch(|p| {
-                    for &(q, ref u) in &data.gates {
-                        if !p.try_apply_1q(q, u) {
-                            return false;
-                        }
-                    }
-                    true
-                }),
-                Gate::Cz => self.push_2q_matrix(targets[0], targets[1], &Gate::Cz.matrix_4x4()),
-                Gate::Swap => self.push_2q_matrix(targets[0], targets[1], &Gate::Swap.matrix_4x4()),
-                Gate::Rzz(theta) => {
-                    if !theta.is_finite() {
-                        return false;
-                    }
-                    let mat = rzz_matrix_4x4(*theta);
-                    self.push_2q_matrix(targets[0], targets[1], &mat)
-                }
-                Gate::Cu(u) => {
-                    if !mat2_finite(u) {
-                        return false;
-                    }
-                    let mat = cu_matrix_4x4(u);
-                    self.push_2q_matrix(targets[0], targets[1], &mat)
-                }
-                Gate::BatchPhase(data) => {
-                    let ctrl = targets[0];
-                    self.try_atomic_batch(|p| {
-                        for &(target, phase) in &data.phases {
-                            if !c_finite(phase) {
-                                return false;
-                            }
-                            let mat = cphase_matrix_4x4(phase);
-                            if !p.push_2q_matrix(ctrl, target, &mat) {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                }
-                Gate::BatchRzz(data) => self.try_atomic_batch(|p| {
-                    for &(q0, q1, theta) in &data.edges {
-                        if !theta.is_finite() {
-                            return false;
-                        }
-                        let mat = rzz_matrix_4x4(theta);
-                        if !p.push_2q_matrix(q0, q1, &mat) {
-                            return false;
-                        }
-                    }
-                    true
-                }),
-                Gate::DiagonalBatch(data) => self.try_atomic_batch(|p| {
-                    for entry in &data.entries {
-                        if let Some((q, mat)) = entry.as_1q_matrix() {
-                            if !p.try_apply_1q(q, &mat) {
-                                return false;
-                            }
-                        } else if let Some((q0, q1, mat)) = entry.as_2q_matrix() {
-                            if !p.push_2q_matrix(q0, q1, &mat) {
-                                return false;
-                            }
-                        } else {
-                            return false;
-                        }
-                    }
-                    true
-                }),
-                Gate::Fused2q(mat) => self.push_2q_matrix(targets[0], targets[1], mat),
-                Gate::Multi2q(data) => self.try_atomic_batch(|p| {
-                    for &(q0, q1, ref mat) in &data.gates {
-                        if !p.push_2q_matrix(q0, q1, mat) {
-                            return false;
-                        }
-                    }
-                    true
-                }),
-                Gate::PauliRot(data) => self.apply_pauli_rot(data.theta(), targets, data.axes()),
-                Gate::MultiPauliRot(data) => self.try_atomic_batch(|p| {
-                    let mut ok = true;
-                    data.for_each_rotation(|theta, rot_targets, axes| {
-                        if ok && !p.apply_pauli_rot(theta, rot_targets, axes) {
-                            ok = false;
-                        }
-                    });
-                    ok
-                }),
-                Gate::Cx | Gate::Mcu(_) | Gate::QftBlock { .. } | Gate::Unitary(_) => false,
-            },
+            right_mul_4x4_x(mat, fl0, fl1)
         }
     }
 
@@ -1744,21 +1524,29 @@ impl Z2Planner {
         if !self.flush_all_pending() {
             return None;
         }
-        if self.state.two_qubit_count < MIN_SYM_2Q_GATES {
+        if self.core.state.two_qubit_count < MIN_SYM_2Q_GATES {
             return None;
         }
-        self.flush_layer();
+        self.core.flush_layer();
 
         let h_mat = Gate::H.matrix_2x2();
         let init_frame: Vec<[Complex64; 2]> = self
+            .core
             .state
+            .extra
             .init_comp
             .into_iter()
             .map(|v| if self.h_frame { apply_h_vec(v) } else { v })
             .collect();
 
-        let mut post_1q = Vec::with_capacity(self.n);
-        for (&d, &xf) in self.state.pending_diag.iter().zip(&self.state.x_flip) {
+        let mut post_1q = Vec::with_capacity(self.core.n);
+        for (&d, &xf) in self
+            .core
+            .state
+            .pending_diag
+            .iter()
+            .zip(&self.core.state.extra.x_flip)
+        {
             if !self.h_frame && !xf && d == [ONE, ONE] {
                 post_1q.push(None);
                 continue;
@@ -1779,15 +1567,198 @@ impl Z2Planner {
         Some(MultiSymPlan {
             consumed,
             global_phase: ONE,
-            final_logical_to_site: self.state.logical_to_site,
-            final_site_to_logical: self.state.site_to_logical,
+            final_logical_to_site: self.core.state.logical_to_site,
+            final_site_to_logical: self.core.state.site_to_logical,
             payload: MultiLayers::Z2 {
                 h_frame: self.h_frame,
                 init_frame,
-                layers: self.layers,
+                layers: self.core.layers,
                 post_1q,
             },
         })
+    }
+}
+
+impl SymPlanner for Z2Planner {
+    const ALLOW_CLIFFORD_1Q: bool = true;
+    type Gate = Z2Gate2q;
+    type Meta = ();
+    type Extra = Z2Extra;
+
+    #[inline(always)]
+    fn core(&self) -> &PlannerCore<Self::Gate, Self::Meta, Self::Extra> {
+        &self.core
+    }
+
+    #[inline(always)]
+    fn core_mut(&mut self) -> &mut PlannerCore<Self::Gate, Self::Meta, Self::Extra> {
+        &mut self.core
+    }
+
+    #[inline]
+    fn extract_commit_gate(
+        &self,
+        a: usize,
+        b: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Option<Z2Gate2q> {
+        let gate = if self.h_frame {
+            match_2q_z2_hframe(mat, false, false).map(|(_, _, g)| g)?
+        } else {
+            match_2q_z2(mat, false, false).map(|(_, _, g)| g)?
+        };
+        let p0 = self.core.state.logical_to_site[a];
+        let p1 = self.core.state.logical_to_site[b];
+        Some(gate.conjugate_x(
+            self.core.state.extra.x_flip[p0],
+            self.core.state.extra.x_flip[p1],
+        ))
+    }
+
+    #[inline(always)]
+    fn on_pop_pending(&mut self, _meta: ()) {}
+
+    #[inline(always)]
+    fn on_virtual_swap(extra: &mut Z2Extra, left_site: usize, right_site: usize) {
+        extra.x_flip.swap(left_site, right_site);
+    }
+
+    #[inline(always)]
+    fn accepts_cu(u: &[[Complex64; 2]; 2]) -> bool {
+        mat2_finite(u)
+    }
+
+    fn try_apply_1q(&mut self, qubit: usize, u: &[[Complex64; 2]; 2]) -> bool {
+        if qubit >= self.core.n || !mat2_finite(u) {
+            return false;
+        }
+        let site_now = self.core.state.logical_to_site[qubit];
+        let untouched =
+            !self.core.state.touched[site_now] && self.core.state.pending_slot[qubit].is_none();
+
+        if untouched {
+            if !self.h_frame {
+                if !is_1q_diag(u) && !is_1q_antidiag(u) {
+                    return false;
+                }
+                self.core.state.extra.init_comp[site_now] =
+                    apply_2x2(u, self.core.state.extra.init_comp[site_now]);
+                return true;
+            }
+            let uh = conjugate_2x2_h(u);
+            let next_vec = apply_2x2(u, self.core.state.extra.init_comp[site_now]);
+            let ok = is_1q_diag(&uh)
+                || is_1q_antidiag(&uh)
+                || is_h_basis_vec(next_vec)
+                || (is_z_basis_vec(self.core.state.extra.init_comp[site_now])
+                    && (is_1q_diag(u) || is_1q_antidiag(u)));
+            if !ok {
+                return false;
+            }
+            self.core.state.extra.init_comp[site_now] = next_vec;
+            return true;
+        }
+
+        let u_frame = if self.h_frame { conjugate_2x2_h(u) } else { *u };
+        if !is_1q_diag(&u_frame) && !is_1q_antidiag(&u_frame) {
+            return false;
+        }
+        if !self.flush_qubit(qubit) {
+            return false;
+        }
+        let site = self.core.state.logical_to_site[qubit];
+        let u_eff = if self.core.state.extra.x_flip[site] {
+            [
+                [u_frame[1][1], u_frame[1][0]],
+                [u_frame[0][1], u_frame[0][0]],
+            ]
+        } else {
+            u_frame
+        };
+        if is_1q_diag(&u_eff) {
+            self.core.state.pending_diag[site][0] *= u_eff[0][0];
+            self.core.state.pending_diag[site][1] *= u_eff[1][1];
+            return true;
+        }
+        // Antidiagonal `[[0, a], [b, 0]] = X * diag(b, a)`.
+        self.core.state.pending_diag[site][0] *= u_eff[1][0];
+        self.core.state.pending_diag[site][1] *= u_eff[0][1];
+        self.core.state.extra.x_flip[site] = !self.core.state.extra.x_flip[site];
+        true
+    }
+
+    fn push_2q_matrix(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) -> bool {
+        if q0 == q1 || q0 >= self.core.n || q1 >= self.core.n || !mat4_finite(mat) {
+            return false;
+        }
+        let (a, b, canon) = if q0 < q1 {
+            (q0, q1, *mat)
+        } else {
+            (q1, q0, swap_gate_qubits(mat))
+        };
+
+        if let Some(slot) = self.core.state.pending_slot[a]
+            && self.core.state.pending_slot[b] == Some(slot)
+        {
+            let p0 = self.core.state.logical_to_site[a];
+            let p1 = self.core.state.logical_to_site[b];
+            let allow0 = !self.core.state.touched[p0];
+            let allow1 = !self.core.state.touched[p1];
+            let old = self.core.state.pending_ops[slot]
+                .as_ref()
+                .expect("active pending pair");
+            let merged = mat_mul_4x4(&canon, &old.mat);
+            let Some((fl0, fl1)) = self.match_flips(&merged, allow0, allow1) else {
+                return false;
+            };
+            let stripped = self.strip_initial_flips(p0, p1, &merged, fl0, fl1);
+            self.core.state.pending_ops[slot]
+                .as_mut()
+                .expect("active pending pair")
+                .mat = stripped;
+            return true;
+        }
+
+        if self.match_flips(&canon, true, true).is_none() {
+            return false;
+        }
+
+        let needs_flush =
+            self.core.state.pending_slot[a].is_some() || self.core.state.pending_slot[b].is_some();
+        let snap = needs_flush.then(|| self.core.state.clone());
+        if needs_flush && (!self.flush_qubit(a) || !self.flush_qubit(b)) {
+            if let Some(s) = snap {
+                self.core.rollback(s);
+            }
+            return false;
+        }
+
+        let p0 = self.core.state.logical_to_site[a];
+        let p1 = self.core.state.logical_to_site[b];
+        let allow0 = !self.core.state.touched[p0];
+        let allow1 = !self.core.state.touched[p1];
+        let Some((fl0, fl1)) = self.match_flips(&canon, allow0, allow1) else {
+            if let Some(s) = snap {
+                self.core.rollback(s);
+            }
+            return false;
+        };
+
+        let stripped = self.strip_initial_flips(p0, p1, &canon, fl0, fl1);
+        self.core.push_pending(a, b, stripped, ());
+        true
+    }
+
+    fn try_atomic_batch<F>(&mut self, body: F) -> bool
+    where
+        F: FnOnce(&mut Self) -> bool,
+    {
+        let snap = self.core.state.clone();
+        if !body(self) {
+            self.core.rollback(snap);
+            return false;
+        }
+        true
     }
 }
 

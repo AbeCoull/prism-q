@@ -9,8 +9,9 @@ mod tebd_multi;
 use super::MpsBackend;
 use crate::circuit::Instruction;
 use crate::error::Result;
+use crate::limits::ResolvedLimits;
 use detect_multi::{MultiLayers, MultiSymPlan, SymPlan, detect_sym_prefix};
-use tebd::{U1Mps, U1WorkerScratch};
+use tebd::{LayerReport, U1Mps, U1WorkerScratch};
 use tebd_multi::MultiSymMps;
 
 /// Minimum chain width at which symmetry parallel TEBD runs on the global Rayon pool
@@ -136,33 +137,50 @@ impl MpsBackend {
         }
     }
 
-    fn execute_u1_plan(
-        &mut self,
-        plan: &detect::U1Plan,
-    ) -> Result<(Vec<super::SiteTensor>, usize)> {
-        let mut mps = U1Mps::from_basis_bits(&plan.init_bits);
-
+    fn alloc_symmetry_workspaces() -> Vec<U1WorkerScratch> {
         #[cfg(feature = "parallel")]
         let num_workers = rayon::current_num_threads().max(1);
         #[cfg(not(feature = "parallel"))]
         let num_workers = 1usize;
 
-        let mut workspaces: Vec<U1WorkerScratch> = (0..num_workers)
+        (0..num_workers)
             .map(|_| U1WorkerScratch::default())
-            .collect();
+            .collect()
+    }
 
-        let num_layers = plan.layers.len();
+    fn run_symmetry_layers<M, L, FApply, FRecanon>(
+        &mut self,
+        mps: &mut M,
+        layers: &[L],
+        workspaces: &mut [U1WorkerScratch],
+        mut apply_layer: FApply,
+        mut recanon: FRecanon,
+    ) -> Result<()>
+    where
+        FApply: FnMut(
+            &mut M,
+            &L,
+            usize,
+            f64,
+            u128,
+            &ResolvedLimits,
+            &mut [U1WorkerScratch],
+        ) -> Result<LayerReport>,
+        FRecanon: FnMut(&mut M, &mut [U1WorkerScratch]) -> Result<()>,
+    {
+        let num_layers = layers.len();
         let mut base_angle = self.truncation_angle;
         let mut cum_delta = 0.0f64;
 
-        for (layer_idx, layer) in plan.layers.iter().enumerate() {
-            let report = mps.apply_layer(
+        for (layer_idx, layer) in layers.iter().enumerate() {
+            let report = apply_layer(
+                mps,
                 layer,
                 self.max_bond_dim,
                 self.svd_epsilon,
                 self.workspace_cap,
                 &self.limits,
-                &mut workspaces,
+                workspaces,
             )?;
             self.bond_high_water = self.bond_high_water.max(report.peak_bond);
             if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
@@ -172,11 +190,28 @@ impl MpsBackend {
                 self.check_min_fidelity()?;
             }
             if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
-                mps.recanonicalize_exact(&mut workspaces)?;
+                recanon(mps, workspaces)?;
                 base_angle = self.truncation_angle;
                 cum_delta = 0.0;
             }
         }
+        Ok(())
+    }
+
+    fn execute_u1_plan(
+        &mut self,
+        plan: &detect::U1Plan,
+    ) -> Result<(Vec<super::SiteTensor>, usize)> {
+        let mut mps = U1Mps::from_basis_bits(&plan.init_bits);
+        let mut workspaces = Self::alloc_symmetry_workspaces();
+
+        self.run_symmetry_layers(
+            &mut mps,
+            &plan.layers,
+            &mut workspaces,
+            U1Mps::apply_layer,
+            U1Mps::recanonicalize_exact,
+        )?;
 
         for &(site, diag) in &plan.post_diag {
             mps.apply_diag_1q(site, diag);
@@ -190,17 +225,7 @@ impl MpsBackend {
         &mut self,
         plan: &MultiSymPlan,
     ) -> Result<(Vec<super::SiteTensor>, usize)> {
-        #[cfg(feature = "parallel")]
-        let num_workers = rayon::current_num_threads().max(1);
-        #[cfg(not(feature = "parallel"))]
-        let num_workers = 1usize;
-
-        let mut workspaces: Vec<U1WorkerScratch> = (0..num_workers)
-            .map(|_| U1WorkerScratch::default())
-            .collect();
-
-        let mut base_angle = self.truncation_angle;
-        let mut cum_delta = 0.0f64;
+        let mut workspaces = Self::alloc_symmetry_workspaces();
 
         match &plan.payload {
             MultiLayers::U1Multi {
@@ -211,29 +236,22 @@ impl MpsBackend {
                 ..
             } => {
                 let mut mps = MultiSymMps::from_u1_basis_bits(init_bits, init_site_comp);
-                let num_layers = layers.len();
-                for (layer_idx, layer) in layers.iter().enumerate() {
-                    let report = mps.apply_u1_multi_layer(
-                        layer,
-                        self.max_bond_dim,
-                        self.svd_epsilon,
-                        self.workspace_cap,
-                        &self.limits,
-                        &mut workspaces,
-                    )?;
-                    self.bond_high_water = self.bond_high_water.max(report.peak_bond);
-                    if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
-                        self.truncation_discarded += report.sum_rel_d;
-                        cum_delta += report.sum_abs_delta;
-                        self.truncation_angle = base_angle + cum_delta.clamp(0.0, 1.0).asin();
-                        self.check_min_fidelity()?;
-                    }
-                    if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
-                        mps.recanonicalize_exact(&mut workspaces)?;
-                        base_angle = self.truncation_angle;
-                        cum_delta = 0.0;
-                    }
-                }
+                self.run_symmetry_layers(
+                    &mut mps,
+                    layers,
+                    &mut workspaces,
+                    |m, layer, max_bond_dim, svd_epsilon, workspace_cap, limits, ws| {
+                        m.apply_u1_multi_layer(
+                            layer,
+                            max_bond_dim,
+                            svd_epsilon,
+                            workspace_cap,
+                            limits,
+                            ws,
+                        )
+                    },
+                    MultiSymMps::recanonicalize_exact,
+                )?;
                 for &(site, diag) in post_diag {
                     mps.apply_diag_1q(site, diag);
                 }
@@ -249,29 +267,22 @@ impl MpsBackend {
             } => {
                 let (mut mps, init_phase) =
                     MultiSymMps::from_z2_product_state(init_frame, &mut workspaces)?;
-                let num_layers = layers.len();
-                for (layer_idx, layer) in layers.iter().enumerate() {
-                    let report = mps.apply_z2_layer(
-                        layer,
-                        self.max_bond_dim,
-                        self.svd_epsilon,
-                        self.workspace_cap,
-                        &self.limits,
-                        &mut workspaces,
-                    )?;
-                    self.bond_high_water = self.bond_high_water.max(report.peak_bond);
-                    if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
-                        self.truncation_discarded += report.sum_rel_d;
-                        cum_delta += report.sum_abs_delta;
-                        self.truncation_angle = base_angle + cum_delta.clamp(0.0, 1.0).asin();
-                        self.check_min_fidelity()?;
-                    }
-                    if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
-                        mps.recanonicalize_exact(&mut workspaces)?;
-                        base_angle = self.truncation_angle;
-                        cum_delta = 0.0;
-                    }
-                }
+                self.run_symmetry_layers(
+                    &mut mps,
+                    layers,
+                    &mut workspaces,
+                    |m, layer, max_bond_dim, svd_epsilon, workspace_cap, limits, ws| {
+                        m.apply_z2_layer(
+                            layer,
+                            max_bond_dim,
+                            svd_epsilon,
+                            workspace_cap,
+                            limits,
+                            ws,
+                        )
+                    },
+                    MultiSymMps::recanonicalize_exact,
+                )?;
                 let sites = mps.to_dense_sites(
                     plan.global_phase * init_phase,
                     Some(post_1q),
@@ -308,15 +319,17 @@ impl MpsBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::detect::{U1Gate2q, U1Layer, detect_u1_prefix};
+    use super::detect::{U1Gate2q, U1Layer};
     use super::tebd::{U1Mps, U1WorkerScratch};
+    use super::{SymmetrySummary, detect_symmetry_summary};
     use crate::backend::Backend;
+    use crate::backend::mps::gates::pauli_rot_2q_matrix;
     use crate::backend::mps::{MpsBackend, ONE, ZERO};
     use crate::backend::statevector::StatevectorBackend;
     use crate::circuit::Circuit;
     use crate::gates::Gate;
     use crate::limits::ResolvedLimits;
-    use crate::pauli::PauliTerm;
+    use crate::pauli::{PauliAxis, PauliTerm};
     use crate::{BackendKind, sim};
     use num_complex::Complex64;
     use rand::RngExt;
@@ -376,7 +389,10 @@ mod tests {
     fn u1_xxz_untruncated_parity_vs_statevector() {
         for &seed in &[42u64, 0xDEAD_BEEF] {
             let circuit = build_xxz_circuit(12, 6, 0.25, seed, true);
-            assert!(detect_u1_prefix(circuit.num_qubits, &circuit.instructions).is_some());
+            assert!(matches!(
+                detect_symmetry_summary(circuit.num_qubits, &circuit.instructions),
+                Some(SymmetrySummary::U1Single { .. })
+            ));
 
             let mut sv = StatevectorBackend::new(seed);
             sv.init(circuit.num_qubits, 0).unwrap();
@@ -495,9 +511,12 @@ mod tests {
         // n = 12 triggers 2q fusion in sim::simulate, folding initial X gates into Fused2q/Multi2q.
         let circuit = build_xxz_circuit(12, 4, 0.25, 42, true);
         let fused = crate::circuit::fusion::fuse_circuit(&circuit, true);
-        let plan = detect_u1_prefix(fused.num_qubits, &fused.instructions)
-            .expect("fused 12q Néel XXZ circuit must still match U(1) prefix");
-        assert_eq!(plan.consumed, fused.instructions.len());
+        assert_eq!(
+            detect_symmetry_summary(fused.num_qubits, &fused.instructions),
+            Some(SymmetrySummary::U1Single {
+                consumed: fused.instructions.len(),
+            })
+        );
 
         let sv_res = sim::simulate(&circuit)
             .backend(BackendKind::Statevector)
@@ -534,8 +553,12 @@ mod tests {
         c.add_gate(Gate::Cx, &[2, 3]);
         c.add_gate(Gate::Ry(-0.3), &[7]);
 
-        let plan = detect_u1_prefix(n, &c.instructions).unwrap();
-        assert_eq!(plan.consumed, prefix_len);
+        assert_eq!(
+            detect_symmetry_summary(n, &c.instructions),
+            Some(SymmetrySummary::U1Single {
+                consumed: prefix_len,
+            })
+        );
 
         let mut sv = StatevectorBackend::new(42);
         sv.init(n, 0).unwrap();
@@ -673,7 +696,10 @@ mod tests {
     fn u1_16q_untruncated_xxz_parity_both_seeds() {
         for &seed in &[42u64, 0xDEAD_BEEF] {
             let circuit = build_xxz_circuit(16, 4, 0.25, seed, true);
-            assert!(detect_u1_prefix(circuit.num_qubits, &circuit.instructions).is_some());
+            assert!(matches!(
+                detect_symmetry_summary(circuit.num_qubits, &circuit.instructions),
+                Some(SymmetrySummary::U1Single { .. })
+            ));
 
             let mut sv = StatevectorBackend::new(seed);
             sv.init(circuit.num_qubits, 0).unwrap();
@@ -833,7 +859,10 @@ mod tests {
         c.add_gate(Gate::Fused2q(Box::new(xxz_gate(0.3, 1.0, 0.4))), &[1, 2]);
         c.add_gate(Gate::Fused2q(Box::new(xxz_gate(0.3, 0.8, 0.2))), &[3, 4]);
 
-        assert!(detect_u1_prefix(n, &c.instructions).is_some());
+        assert!(matches!(
+            detect_symmetry_summary(n, &c.instructions),
+            Some(SymmetrySummary::U1Single { .. } | SymmetrySummary::U1Multi { .. })
+        ));
 
         let mut sv = StatevectorBackend::new(42);
         sv.init(n, 0).unwrap();
@@ -859,12 +888,12 @@ mod tests {
         let mut uninit = MpsBackend::new(42, 16);
         uninit.apply_instructions(&[]).unwrap();
         let small = build_xxz_circuit(3, 4, 0.3, 42, true);
-        assert!(detect_u1_prefix(3, &small.instructions).is_none());
+        assert!(detect_symmetry_summary(3, &small.instructions).is_none());
         let mut mps_small = MpsBackend::new(42, 16);
         mps_small.init(3, 0).unwrap();
         mps_small.apply_instructions(&small.instructions).unwrap();
 
-        // 2. Non-finite parameters are rejected cleanly by detect_u1_prefix.
+        // 2. Non-finite parameters are rejected cleanly by detect_symmetry_summary.
         for bad_gate in [
             Gate::Rz(f64::NAN),
             Gate::P(f64::INFINITY),
@@ -880,7 +909,7 @@ mod tests {
             c.add_gate(bad_gate, targets);
             c.add_gate(Gate::Cz, &[0, 1]);
             c.add_gate(Gate::Cz, &[2, 3]);
-            assert!(detect_u1_prefix(4, &c.instructions).is_none());
+            assert!(detect_symmetry_summary(4, &c.instructions).is_none());
         }
 
         // 3. DiagonalBatch with 1q + 2q entries matches StatevectorBackend.
@@ -913,7 +942,10 @@ mod tests {
         );
         db_circ.add_gate(Gate::Fused2q(Box::new(xxz_gate(0.3, 0.8, 0.3))), &[1, 2]);
         db_circ.add_gate(Gate::Fused2q(Box::new(xxz_gate(0.3, 0.8, 0.3))), &[3, 4]);
-        assert!(detect_u1_prefix(6, &db_circ.instructions).is_some());
+        assert!(matches!(
+            detect_symmetry_summary(6, &db_circ.instructions),
+            Some(SymmetrySummary::U1Single { .. } | SymmetrySummary::U1Multi { .. })
+        ));
         let mut sv = StatevectorBackend::new(42);
         sv.init(6, 0).unwrap();
         sv.apply_instructions(&db_circ.instructions).unwrap();
@@ -944,7 +976,10 @@ mod tests {
             phase_swap.add_gate(Gate::Rz(0.2 + 0.1 * q as f64), &[q]);
         }
         phase_swap.add_gate(Gate::Fused2q(Box::new(raw)), &[0, 4]);
-        assert!(detect_u1_prefix(6, &phase_swap.instructions).is_some());
+        assert!(matches!(
+            detect_symmetry_summary(6, &phase_swap.instructions),
+            Some(SymmetrySummary::U1Single { .. } | SymmetrySummary::U1Multi { .. })
+        ));
         let mut sv2 = StatevectorBackend::new(42);
         sv2.init(6, 0).unwrap();
         sv2.apply_instructions(&phase_swap.instructions).unwrap();
@@ -970,8 +1005,12 @@ mod tests {
             })),
             &[0, 1, 2, 3],
         );
-        let plan = detect_u1_prefix(6, &partial.instructions).unwrap();
-        assert_eq!(plan.consumed, prefix_len);
+        assert_eq!(
+            detect_symmetry_summary(6, &partial.instructions),
+            Some(SymmetrySummary::U1Single {
+                consumed: prefix_len,
+            })
+        );
         let mut sv3 = StatevectorBackend::new(42);
         sv3.init(6, 0).unwrap();
         sv3.apply_instructions(&partial.instructions).unwrap();
@@ -1023,5 +1062,194 @@ mod tests {
             res,
             Err(crate::error::PrismError::ResourceLimit(_))
         ));
+    }
+
+    fn right_mul_x(mat: &[[Complex64; 4]; 4], flip0: bool, flip1: bool) -> [[Complex64; 4]; 4] {
+        let mask = (usize::from(flip0) << 1) | usize::from(flip1);
+        let mut out = [[ZERO; 4]; 4];
+        for r in 0..4 {
+            for c in 0..4 {
+                out[r][c] = mat[r][c ^ mask];
+            }
+        }
+        out
+    }
+
+    fn right_mul_h(mat: &[[Complex64; 4]; 4], h0: bool, h1: bool) -> [[Complex64; 4]; 4] {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cur = *mat;
+        if h0 {
+            let mut next = [[ZERO; 4]; 4];
+            for r in 0..4 {
+                next[r][0] = (cur[r][0] + cur[r][2]) * s;
+                next[r][2] = (cur[r][0] - cur[r][2]) * s;
+                next[r][1] = (cur[r][1] + cur[r][3]) * s;
+                next[r][3] = (cur[r][1] - cur[r][3]) * s;
+            }
+            cur = next;
+        }
+        if h1 {
+            let mut next = [[ZERO; 4]; 4];
+            for r in 0..4 {
+                next[r][0] = (cur[r][0] + cur[r][1]) * s;
+                next[r][1] = (cur[r][0] - cur[r][1]) * s;
+                next[r][2] = (cur[r][2] + cur[r][3]) * s;
+                next[r][3] = (cur[r][2] - cur[r][3]) * s;
+            }
+            cur = next;
+        }
+        cur
+    }
+
+    fn assert_mps_matches_sv(circuit: &Circuit, label: &str) {
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(circuit.num_qubits, 0).unwrap();
+        sv.apply_instructions(&circuit.instructions).unwrap();
+
+        let mut mps = MpsBackend::new(42, 64);
+        mps.init(circuit.num_qubits, 0).unwrap();
+        mps.apply_instructions(&circuit.instructions).unwrap();
+
+        let err = state_l2_diff(
+            &sv.export_statevector().unwrap(),
+            &mps.export_statevector().unwrap(),
+        );
+        assert!(err < 1e-12, "{label}: L2 diff {err:.3e}");
+    }
+
+    #[test]
+    fn u1_planner_no_silent_drop_overlapping_and_disjoint_pending_flips() {
+        let raw_xxz = xxz_gate(0.35, 0.9, 0.4);
+        let xxz_ix = right_mul_x(&raw_xxz, false, true);
+        let xxz_xi = right_mul_x(&raw_xxz, true, false);
+
+        // Overlapping trigger: flushing Cz(0, 3) routes across site 2 and marks it touched
+        // before Fused2q(U_xxz * (I x X))(0, 2) can claim an initial flip on qubit 2.
+        let mut overlap = Circuit::new(4, 0);
+        overlap.add_gate(Gate::Cz, &[0, 3]);
+        overlap.add_gate(Gate::Fused2q(Box::new(xxz_ix)), &[0, 2]);
+        overlap.add_gate(Gate::Z, &[0]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &overlap.instructions),
+            Some(SymmetrySummary::U1Single { consumed: 1 })
+                | Some(SymmetrySummary::U1Multi { consumed: 1, .. })
+                | None
+        ));
+        assert_mps_matches_sv(&overlap, "u1_overlap_pending_flip");
+
+        // Disjoint trigger: pending Fused2q(U_xxz * (X x I))(1, 2) must not be dropped when
+        // Cz(0, 1) flushes Cz(0, 3) first and virtual-SWAPs across sites 1 and 2.
+        let mut disjoint = Circuit::new(4, 0);
+        disjoint.add_gate(Gate::Cz, &[0, 3]);
+        disjoint.add_gate(Gate::Fused2q(Box::new(xxz_xi)), &[1, 2]);
+        disjoint.add_gate(Gate::Cz, &[0, 1]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &disjoint.instructions),
+            Some(SymmetrySummary::U1Single { consumed: 3 })
+                | Some(SymmetrySummary::U1Multi { consumed: 3, .. })
+        ));
+        assert_mps_matches_sv(&disjoint, "u1_disjoint_pending_flip");
+
+        // Merge-after-push flip on a disjoint pending pair before routing crosses its sites.
+        let mut merged_disjoint = Circuit::new(4, 0);
+        merged_disjoint.add_gate(Gate::Cz, &[0, 3]);
+        merged_disjoint.add_gate(Gate::Cz, &[1, 2]);
+        merged_disjoint.add_gate(Gate::Fused2q(Box::new(xxz_xi)), &[1, 2]);
+        merged_disjoint.add_gate(Gate::Cz, &[0, 1]);
+        assert_mps_matches_sv(&merged_disjoint, "u1_merged_disjoint_pending_flip");
+    }
+
+    #[test]
+    fn z2_planner_no_silent_drop_z_frame_and_h_frame_pending_flips() {
+        let rxx = pauli_rot_2q_matrix(0.65, PauliAxis::X, PauliAxis::X);
+        let cz = Gate::Cz.matrix_4x4();
+        // `Rxx * Cz` is Z-frame Z2-conserving, neither U(1)-conserving nor H-frame Z2-conserving.
+        let rxx_cz = crate::gates::mat_mul_4x4(&rxx, &cz);
+        let rxx_ix = right_mul_x(&rxx, false, true);
+        let rxx_xi = right_mul_x(&rxx, true, false);
+        let rxx_ih = right_mul_h(&rxx, false, true);
+        let rxx_hi = right_mul_h(&rxx, true, false);
+
+        // Z2 Z-frame overlapping trigger.
+        let mut z2_z_overlap = Circuit::new(4, 0);
+        z2_z_overlap.add_gate(Gate::Fused2q(Box::new(rxx_cz)), &[0, 3]);
+        z2_z_overlap.add_gate(Gate::Fused2q(Box::new(rxx_ix)), &[0, 2]);
+        z2_z_overlap.add_gate(Gate::Z, &[0]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &z2_z_overlap.instructions),
+            Some(SymmetrySummary::Z2 {
+                consumed: 1,
+                h_frame: false,
+                ..
+            }) | None
+        ));
+        assert_mps_matches_sv(&z2_z_overlap, "z2_z_overlap_pending_flip");
+
+        // Z2 Z-frame disjoint trigger.
+        let mut z2_z_disjoint = Circuit::new(4, 0);
+        z2_z_disjoint.add_gate(Gate::Fused2q(Box::new(rxx_cz)), &[0, 3]);
+        z2_z_disjoint.add_gate(Gate::Fused2q(Box::new(rxx_xi)), &[1, 2]);
+        z2_z_disjoint.add_gate(Gate::Fused2q(Box::new(rxx_cz)), &[0, 1]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &z2_z_disjoint.instructions),
+            Some(SymmetrySummary::Z2 {
+                consumed: 3,
+                h_frame: false,
+                ..
+            })
+        ));
+        assert_mps_matches_sv(&z2_z_disjoint, "z2_z_disjoint_pending_flip");
+
+        // Z2 H-frame overlapping trigger (with leading H to force H-frame, and without).
+        let mut z2_h_overlap = Circuit::new(4, 0);
+        z2_h_overlap.add_gate(Gate::H, &[0]);
+        z2_h_overlap.add_gate(Gate::Rzz(0.45), &[0, 3]);
+        z2_h_overlap.add_gate(Gate::Fused2q(Box::new(rxx_ih)), &[0, 2]);
+        z2_h_overlap.add_gate(Gate::X, &[0]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &z2_h_overlap.instructions),
+            Some(SymmetrySummary::Z2 {
+                consumed: 2,
+                h_frame: true,
+                ..
+            }) | None
+        ));
+        assert_mps_matches_sv(&z2_h_overlap, "z2_h_overlap_pending_flip");
+
+        let mut z2_h_overlap_bare = Circuit::new(4, 0);
+        z2_h_overlap_bare.add_gate(Gate::Rzz(0.45), &[0, 3]);
+        z2_h_overlap_bare.add_gate(Gate::Fused2q(Box::new(rxx_ih)), &[0, 2]);
+        z2_h_overlap_bare.add_gate(Gate::X, &[0]);
+        assert_mps_matches_sv(&z2_h_overlap_bare, "z2_h_overlap_bare_pending_flip");
+
+        // Z2 H-frame disjoint trigger (with leading H and bare).
+        let mut z2_h_disjoint = Circuit::new(4, 0);
+        z2_h_disjoint.add_gate(Gate::H, &[0]);
+        z2_h_disjoint.add_gate(Gate::Rzz(0.45), &[0, 3]);
+        z2_h_disjoint.add_gate(Gate::Fused2q(Box::new(rxx_hi)), &[1, 2]);
+        z2_h_disjoint.add_gate(Gate::Rzz(0.35), &[0, 1]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &z2_h_disjoint.instructions),
+            Some(SymmetrySummary::Z2 {
+                consumed: 4,
+                h_frame: true,
+                ..
+            })
+        ));
+        assert_mps_matches_sv(&z2_h_disjoint, "z2_h_disjoint_pending_flip");
+
+        let mut z2_h_disjoint_bare = Circuit::new(4, 0);
+        z2_h_disjoint_bare.add_gate(Gate::Rzz(0.45), &[0, 3]);
+        z2_h_disjoint_bare.add_gate(Gate::Fused2q(Box::new(rxx_hi)), &[1, 2]);
+        z2_h_disjoint_bare.add_gate(Gate::Rzz(0.35), &[0, 1]);
+        assert!(matches!(
+            detect_symmetry_summary(4, &z2_h_disjoint_bare.instructions),
+            Some(SymmetrySummary::Z2 {
+                consumed: 3,
+                h_frame: true,
+                ..
+            })
+        ));
+        assert_mps_matches_sv(&z2_h_disjoint_bare, "z2_h_disjoint_bare_pending_flip");
     }
 }

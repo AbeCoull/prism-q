@@ -268,7 +268,11 @@ impl PyPreparedCircuit {
     #[pyo3(signature = (values, seed = DEFAULT_SEED))]
     fn run(&self, py: Python<'_>, values: Vec<f64>, seed: u64) -> PyPrismResult<PyRunOutcome> {
         let outcome: RunOutcome = py.detach(|| self.locked().run(&values, seed))?;
-        Ok(PyRunOutcome::from_outcome_with_limits(outcome, self.limits))
+        Ok(PyRunOutcome::from_outcome_with_limits(
+            py,
+            outcome,
+            self.limits,
+        ))
     }
 
     /// Bind `values` and collect `num_shots` measurement records.
@@ -372,7 +376,7 @@ impl PyPreparedCircuit {
         let outcomes = py.detach(|| self.locked().run_many(&rows, seed))?;
         Ok(outcomes
             .into_iter()
-            .map(|o| PyRunOutcome::from_outcome_with_limits(o, self.limits))
+            .map(|o| PyRunOutcome::from_outcome_with_limits(py, o, self.limits))
             .collect())
     }
 

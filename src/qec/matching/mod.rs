@@ -34,6 +34,13 @@ const EVENT_PAIR: u8 = 1;
 const EVENT_BOUNDARY: u8 = 2;
 const EVENT_EXPAND: u8 = 3;
 
+#[derive(Debug, Clone, Copy)]
+struct AdjEdge {
+    target: u32,
+    edge: u32,
+    weight: i64,
+}
+
 /// Exact minimum-weight perfect matching decoder compiled from a graphlike
 /// detector error model.
 ///
@@ -53,9 +60,7 @@ pub struct MatchingDecoder {
     num_observables: usize,
     obs_words: usize,
     adj_offsets: Vec<u32>,
-    adj_target: Vec<u32>,
-    adj_weight: Vec<i64>,
-    adj_edge: Vec<u32>,
+    adj: Vec<AdjEdge>,
     edge_obs: Vec<u64>,
     boundary_dist: Vec<i64>,
     boundary_obs: Vec<u64>,
@@ -123,18 +128,25 @@ impl MatchingDecoder {
         }
         let slots = *adj_offsets.last().unwrap() as usize;
         let mut cursor = adj_offsets.clone();
-        let mut adj_target = vec![0u32; slots];
-        let mut adj_weight = vec![0i64; slots];
-        let mut adj_edge = vec![0u32; slots];
+        let mut adj = vec![
+            AdjEdge {
+                target: 0,
+                edge: 0,
+                weight: 0,
+            };
+            slots
+        ];
         for edge in 0..edge_u.len() {
             if edge_v[edge] == BOUNDARY {
                 continue;
             }
             for (from, to) in [(edge_u[edge], edge_v[edge]), (edge_v[edge], edge_u[edge])] {
                 let at = cursor[from as usize] as usize;
-                adj_target[at] = to;
-                adj_weight[at] = weights[edge];
-                adj_edge[at] = edge as u32;
+                adj[at] = AdjEdge {
+                    target: to,
+                    edge: edge as u32,
+                    weight: weights[edge],
+                };
                 cursor[from as usize] += 1;
             }
         }
@@ -167,10 +179,9 @@ impl MatchingDecoder {
                 };
                 boundary_obs[at * obs_words + word] = base ^ edge_row[word];
             }
-            for slot in adj_offsets[at] as usize..adj_offsets[at + 1] as usize {
-                let next = adj_target[slot];
-                if !settled[next as usize] {
-                    heap.push(Reverse((dist + adj_weight[slot], next, v, adj_edge[slot])));
+            for &ae in &adj[adj_offsets[at] as usize..adj_offsets[at + 1] as usize] {
+                if !settled[ae.target as usize] {
+                    heap.push(Reverse((dist + ae.weight, ae.target, v, ae.edge)));
                 }
             }
         }
@@ -181,9 +192,7 @@ impl MatchingDecoder {
                 num_observables,
                 obs_words,
                 adj_offsets,
-                adj_target,
-                adj_weight,
-                adj_edge,
+                adj,
                 edge_obs,
                 boundary_dist,
                 boundary_obs,
@@ -287,7 +296,7 @@ impl MatchingDecoder {
         }
 
         while s.roots > 0 {
-            let Some(Reverse(event)) = s.events.pop() else {
+            let Some(event) = s.events.pop() else {
                 return Err(s.stuck());
             };
             debug_assert!(event.time >= s.now);
@@ -347,18 +356,24 @@ impl MatchingDecoder {
                     hs.boundary_best_entry[defect as usize] = entry;
                     hs.boundary_best_edge[defect as usize] = b_edge;
                     if prev != NONE && s.nodes[s.top[defect as usize] as usize].label == Label::S {
-                        s.push_event(cand - s.radius(defect), EVENT_BOUNDARY, defect);
+                        s.push_boundary_event(cand - s.radius(defect), defect);
                     }
                 }
             }
         }
 
-        for slot in self.adj_offsets[at] as usize..self.adj_offsets[at + 1] as usize {
-            let next = self.adj_target[slot];
+        let b_dist = if DYNAMIC {
+            hs.as_deref().unwrap().boundary_best_dist[defect as usize]
+        } else {
+            self.boundary_dist[s.defects[defect as usize] as usize]
+        };
+
+        for &ae in &self.adj[self.adj_offsets[at] as usize..self.adj_offsets[at + 1] as usize] {
+            let next = ae.target;
             let edge_w = if DYNAMIC {
-                hs.as_deref().unwrap().edge_weight[self.adj_edge[slot] as usize]
+                hs.as_deref().unwrap().edge_weight[ae.edge as usize]
             } else {
-                self.adj_weight[slot]
+                ae.weight
             };
             let reach = dist + edge_w;
             let mut reached = false;
@@ -369,20 +384,13 @@ impl MatchingDecoder {
                     if met.defect == defect {
                         reached = true;
                     } else {
-                        s.offer(
-                            defect,
-                            entry,
-                            met.defect,
-                            other,
-                            reach + met.dist,
-                            self.adj_edge[slot],
-                        );
+                        s.offer(defect, entry, met.defect, other, reach + met.dist, ae.edge);
                     }
                     other = met.next;
                 }
             }
-            if !reached {
-                s.heaps[defect as usize].push(Reverse((reach, next, entry, self.adj_edge[slot])));
+            if !reached && reach <= b_dist {
+                s.heaps[defect as usize].push(Reverse((reach, next, entry, ae.edge)));
             }
         }
     }
@@ -395,7 +403,7 @@ impl MatchingDecoder {
     ) {
         let radius = s.radius(defect);
         if let Some(&Reverse((dist, ..))) = s.heaps[defect as usize].peek() {
-            s.push_event((dist - radius).max(0), EVENT_FRONTIER, defect);
+            s.push_frontier_event((dist - radius).max(0), defect);
         }
         let boundary = if DYNAMIC {
             hs.unwrap().boundary_best_dist[defect as usize]
@@ -404,7 +412,7 @@ impl MatchingDecoder {
         };
         if boundary < INF {
             debug_assert!(boundary >= radius);
-            s.push_event(boundary - radius, EVENT_BOUNDARY, defect);
+            s.push_boundary_event(boundary - radius, defect);
         }
     }
 
@@ -419,7 +427,7 @@ impl MatchingDecoder {
         let mut defect = s.nodes[node as usize].head;
         loop {
             for at in 0..s.incident[defect as usize].len() {
-                let pair = s.incident[defect as usize][at];
+                let pair = s.incident[defect as usize][at].1;
                 s.schedule_pair(pair);
             }
             if label == Label::S {
@@ -442,6 +450,9 @@ impl MatchingDecoder {
         mut hs: Option<&mut MatchHeraldScratch>,
         defect: u32,
     ) {
+        if s.frontier_time[defect as usize] == s.now {
+            s.frontier_time[defect as usize] = INF;
+        }
         if s.nodes[s.top[defect as usize] as usize].label != Label::S {
             return;
         }
@@ -469,7 +480,7 @@ impl MatchingDecoder {
             self.settle::<DYNAMIC>(s, hs.as_deref_mut(), defect, vertex, dist, prev, via);
         }
         if let Some(&Reverse((dist, ..))) = s.heaps[defect as usize].peek() {
-            s.push_event(dist - radius, EVENT_FRONTIER, defect);
+            s.push_frontier_event(dist - radius, defect);
         }
     }
 
@@ -479,7 +490,11 @@ impl MatchingDecoder {
         hs: Option<&MatchHeraldScratch>,
         pair: u32,
     ) {
-        let Pair { a, b, cand, .. } = s.pairs[pair as usize];
+        let p = &mut s.pairs[pair as usize];
+        if p.scheduled_time == s.now {
+            p.scheduled_time = INF;
+        }
+        let Pair { a, b, cand, .. } = *p;
         let (x, y) = (s.top[a as usize], s.top[b as usize]);
         if x == y || cand - s.radius(a) - s.radius(b) != 0 {
             return;
@@ -504,6 +519,9 @@ impl MatchingDecoder {
         hs: Option<&MatchHeraldScratch>,
         defect: u32,
     ) {
+        if s.boundary_time[defect as usize] == s.now {
+            s.boundary_time[defect as usize] = INF;
+        }
         let x = s.top[defect as usize];
         let boundary = if DYNAMIC {
             hs.unwrap().boundary_best_dist[defect as usize]
@@ -1014,6 +1032,7 @@ struct Pair {
     a: u32,
     b: u32,
     cand: i64,
+    scheduled_time: i64,
     meet_a: u32,
     meet_b: u32,
     via: u32,
@@ -1060,12 +1079,120 @@ struct CycleLink {
     pair: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Event {
     time: i64,
     kind: u8,
     id: u32,
 }
+
+/// Monotone radix heap ordered by ascending `time`, with exact
+/// `(EVENT_FRONTIER < EVENT_PAIR < EVENT_BOUNDARY < EVENT_EXPAND)` priority at
+/// equal timestamps.
+struct EventRadixHeap {
+    last: u64,
+    len: usize,
+    nonempty_mask: u64,
+    cur: [Vec<u32>; 4],
+    buckets: [Vec<Event>; 64],
+}
+
+impl EventRadixHeap {
+    fn new() -> Self {
+        Self {
+            last: 0,
+            len: 0,
+            nonempty_mask: 0,
+            cur: std::array::from_fn(|_| Vec::new()),
+            buckets: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.last = 0;
+        self.len = 0;
+        for c in &mut self.cur {
+            c.clear();
+        }
+        let mut mask = self.nonempty_mask;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            self.buckets[b].clear();
+            mask &= mask - 1;
+        }
+        self.nonempty_mask = 0;
+    }
+
+    #[inline]
+    fn push(&mut self, event: Event) {
+        debug_assert!(event.time >= 0);
+        let key = event.time as u64;
+        debug_assert!(key >= self.last);
+        self.len += 1;
+        let diff = key ^ self.last;
+        if diff == 0 {
+            self.cur[event.kind as usize].push(event.id);
+        } else {
+            let b = (63 - diff.leading_zeros()) as usize;
+            self.buckets[b].push(event);
+            self.nonempty_mask |= 1u64 << b;
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<Event> {
+        if self.len == 0 {
+            return None;
+        }
+        for kind in 0..4usize {
+            if let Some(id) = self.cur[kind].pop() {
+                self.len -= 1;
+                return Some(Event {
+                    time: self.last as i64,
+                    kind: kind as u8,
+                    id,
+                });
+            }
+        }
+        let b = self.nonempty_mask.trailing_zeros() as usize;
+        self.nonempty_mask &= !(1u64 << b);
+        let (lo, hi) = self.buckets.split_at_mut(b);
+        let bucket = &mut hi[0];
+        let mut min_key = u64::MAX;
+        for ev in bucket.iter() {
+            let k = ev.time as u64;
+            if k < min_key {
+                min_key = k;
+            }
+        }
+        self.last = min_key;
+        for &ev in bucket.iter() {
+            let diff = (ev.time as u64) ^ min_key;
+            if diff == 0 {
+                self.cur[ev.kind as usize].push(ev.id);
+            } else {
+                let nb = (63 - diff.leading_zeros()) as usize;
+                lo[nb].push(ev);
+                self.nonempty_mask |= 1u64 << nb;
+            }
+        }
+        bucket.clear();
+        for kind in 0..4usize {
+            if let Some(id) = self.cur[kind].pop() {
+                self.len -= 1;
+                return Some(Event {
+                    time: self.last as i64,
+                    kind: kind as u8,
+                    id,
+                });
+            }
+        }
+        unreachable!("non-empty bucket must populate cur")
+    }
+}
+
+const PAIR_LUT_CAP: usize = 64;
+const PAIR_LUT_MASK: u32 = 0xFFF;
 
 /// Reusable per-shot matching state. Vertex slots are validated by stamp, so
 /// nothing sized by the graph is cleared between shots; the per-defect pools
@@ -1078,14 +1205,19 @@ pub(super) struct MatchScratch {
     heaps: Vec<Frontier>,
     defects: Vec<u32>,
     pairs: Vec<Pair>,
-    incident: Vec<Vec<u32>>,
+    incident: Vec<Vec<(u32, u32)>>,
+    pair_lut: Vec<u32>,
+    lut_gen: u32,
+    use_lut: bool,
+    frontier_time: Vec<i64>,
+    boundary_time: Vec<i64>,
     nodes: Vec<Node>,
     cycles: Vec<CycleLink>,
     defect_next: Vec<u32>,
     inner: Vec<i64>,
     top: Vec<u32>,
     trees: Vec<Vec<u32>>,
-    events: BinaryHeap<Reverse<Event>>,
+    events: EventRadixHeap,
     mark: Vec<u64>,
     mark_stamp: u64,
     path_x: Vec<u32>,
@@ -1106,13 +1238,18 @@ impl MatchScratch {
             defects: Vec::new(),
             pairs: Vec::new(),
             incident: Vec::new(),
+            pair_lut: vec![0; PAIR_LUT_CAP * PAIR_LUT_CAP],
+            lut_gen: 0,
+            use_lut: false,
+            frontier_time: Vec::new(),
+            boundary_time: Vec::new(),
             nodes: Vec::new(),
             cycles: Vec::new(),
             defect_next: Vec::new(),
             inner: Vec::new(),
             top: Vec::new(),
             trees: Vec::new(),
-            events: BinaryHeap::new(),
+            events: EventRadixHeap::new(),
             mark: Vec::new(),
             mark_stamp: 0,
             path_x: Vec::new(),
@@ -1137,6 +1274,18 @@ impl MatchScratch {
         self.defect_next.clear();
         self.inner.clear();
         self.top.clear();
+        self.frontier_time.clear();
+        self.boundary_time.clear();
+        self.frontier_time.resize(k, INF);
+        self.boundary_time.resize(k, INF);
+        self.use_lut = k <= PAIR_LUT_CAP;
+        if self.use_lut {
+            self.lut_gen = self.lut_gen.wrapping_add(1) & 0xF_FFFF;
+            if self.lut_gen == 0 {
+                self.pair_lut.fill(0);
+                self.lut_gen = 1;
+            }
+        }
         if self.heaps.len() < k {
             self.heaps.resize_with(k, BinaryHeap::new);
             self.incident.resize_with(k, Vec::new);
@@ -1190,12 +1339,43 @@ impl MatchScratch {
         n.slope = slope;
     }
 
+    #[inline]
     fn push_event(&mut self, delay: i64, kind: u8, id: u32) {
-        self.events.push(Reverse(Event {
+        self.events.push(Event {
             time: self.now + delay,
             kind,
             id,
-        }));
+        });
+    }
+
+    #[inline]
+    fn push_frontier_event(&mut self, delay: i64, defect: u32) {
+        let time = self.now + delay;
+        let slot = &mut self.frontier_time[defect as usize];
+        if *slot == time {
+            return;
+        }
+        *slot = time;
+        self.events.push(Event {
+            time,
+            kind: EVENT_FRONTIER,
+            id: defect,
+        });
+    }
+
+    #[inline]
+    fn push_boundary_event(&mut self, delay: i64, defect: u32) {
+        let time = self.now + delay;
+        let slot = &mut self.boundary_time[defect as usize];
+        if *slot == time {
+            return;
+        }
+        *slot = time;
+        self.events.push(Event {
+            time,
+            kind: EVENT_BOUNDARY,
+            id: defect,
+        });
     }
 
     fn offer(
@@ -1207,13 +1387,18 @@ impl MatchScratch {
         cand: i64,
         via: u32,
     ) {
-        let found = self.incident[defect as usize]
-            .iter()
-            .copied()
-            .find(|&pair| {
-                let p = &self.pairs[pair as usize];
-                p.a == other || p.b == other
-            });
+        let found = if self.use_lut {
+            let cell = self.pair_lut[(defect as usize) * PAIR_LUT_CAP + (other as usize)];
+            if (cell >> 12) == self.lut_gen {
+                Some(cell & PAIR_LUT_MASK)
+            } else {
+                None
+            }
+        } else {
+            self.incident[defect as usize]
+                .iter()
+                .find_map(|&(o, pair)| (o == other).then_some(pair))
+        };
         let pair = match found {
             Some(pair) => {
                 let p = &mut self.pairs[pair as usize];
@@ -1237,12 +1422,18 @@ impl MatchScratch {
                     a: defect,
                     b: other,
                     cand,
+                    scheduled_time: INF,
                     meet_a: entry,
                     meet_b: other_entry,
                     via,
                 });
-                self.incident[defect as usize].push(pair);
-                self.incident[other as usize].push(pair);
+                self.incident[defect as usize].push((other, pair));
+                self.incident[other as usize].push((defect, pair));
+                if self.use_lut {
+                    let encoded = (self.lut_gen << 12) | pair;
+                    self.pair_lut[(defect as usize) * PAIR_LUT_CAP + (other as usize)] = encoded;
+                    self.pair_lut[(other as usize) * PAIR_LUT_CAP + (defect as usize)] = encoded;
+                }
                 pair
             }
         };
@@ -1250,7 +1441,13 @@ impl MatchScratch {
     }
 
     fn schedule_pair(&mut self, pair: u32) {
-        let Pair { a, b, cand, .. } = self.pairs[pair as usize];
+        let Pair {
+            a,
+            b,
+            cand,
+            scheduled_time,
+            ..
+        } = self.pairs[pair as usize];
         let (x, y) = (self.top[a as usize], self.top[b as usize]);
         if x == y {
             return;
@@ -1267,7 +1464,16 @@ impl MatchScratch {
         } else {
             slack
         };
-        self.push_event(delay, EVENT_PAIR, pair);
+        let time = self.now + delay;
+        if scheduled_time == time {
+            return;
+        }
+        self.pairs[pair as usize].scheduled_time = time;
+        self.events.push(Event {
+            time,
+            kind: EVENT_PAIR,
+            id: pair,
+        });
     }
 
     /// The endpoint of `pair` inside top-level `node`.

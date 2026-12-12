@@ -1092,8 +1092,10 @@ impl Backend for MpsBackend {
         self.num_qubits
     }
 
-    /// Sequential conditional sampling over the chain: `O(n·χ²)` per shot after
-    /// one `O(n·χ³)` sweep for the right environments.
+    /// Sequential conditional sampling over the chain: moves the orthogonality
+    /// center to site 0 so every right environment is the identity, then draws
+    /// each shot in `O(n·χ²)` work without allocating or contracting right
+    /// environment matrices.
     ///
     /// Each shot draws from its own ChaCha8 substream keyed on `(seed, shot)`
     /// (streams 2 and up: 0 is the backend's own draw stream, 1 the
@@ -1102,8 +1104,7 @@ impl Backend for MpsBackend {
     /// `MIN_SHOTS_FOR_PAR`.
     ///
     /// Sites are visited left to right and each bit is recorded against the
-    /// logical qubit currently hosted there, so a layout permuted by SWAP
-    /// routing needs no canonicalization pass.
+    /// logical qubit currently hosted there.
     fn sample_basis_states(&mut self, num_shots: usize, seed: u64) -> Result<BasisSamples> {
         let n = self.num_qubits;
         let mut samples = BasisSamples::new(num_shots, n);
@@ -1111,14 +1112,14 @@ impl Backend for MpsBackend {
             return Ok(samples);
         }
 
-        #[cfg(feature = "parallel")]
-        let right = crate::backend::hybrid::on_narrow_pool(self.env_uses_faer(), || {
-            self.right_environments()
-        });
-        #[cfg(not(feature = "parallel"))]
-        let right = self.right_environments();
+        if self.center.is_some() {
+            self.move_center(0);
+        } else {
+            self.establish_center(0);
+        }
+
         let mut first = vec![ZERO; 2 * self.sites[0].bond_right];
-        require_weight(self.site_conditional_weights(0, &[ONE], &right[0], &mut first))?;
+        require_weight(self.site_conditional_weights_canonical(0, &[ONE], &mut first))?;
         let max_bond = self
             .sites
             .iter()
@@ -1133,9 +1134,9 @@ impl Backend for MpsBackend {
                 rng.set_stream(shot as u64 + 2);
                 left[0] = ONE;
                 left[1..].fill(ZERO);
-                for (site, right_env) in right.iter().enumerate() {
+                for site in 0..n {
                     let br = self.sites[site].bond_right;
-                    let prob = self.site_conditional_weights(site, left, right_env, w);
+                    let prob = self.site_conditional_weights_canonical(site, left, w);
 
                     let total = prob[0] + prob[1];
                     let prob_one = if total > 0.0 {

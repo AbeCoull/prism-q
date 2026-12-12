@@ -6,6 +6,8 @@ use super::{
     CHOL_QR_MIN_DIAG_RATIO, CHOL_QR_MIN_ELEMS, CHOL_QR_SINGLE_PASS_RATIO, ensure_mem_stack,
 };
 use super::{QR_MAX_PASSES, QR_PASS_RETAIN, QR_RANK_REL_TOL, TensorScalar, l2_norm, scratch_slice};
+#[cfg(feature = "parallel")]
+use crate::backend::gemm::faer_par;
 
 /// Thin QR factorization: after [`ThinQr::factorize`], `q` holds `rank`
 /// orthonormal columns of length `rows` in column-major order, `r` is `rank`
@@ -76,7 +78,9 @@ impl<T: TensorScalar> ThinQr<T> {
     pub(crate) fn factorize(&mut self, a: &[T], rows: usize, cols: usize) {
         #[cfg(feature = "parallel")]
         if rows * cols >= T::QR_FAER_MIN_ELEMS {
-            self.factorize_faer_par(a, rows, cols, faer::get_global_parallelism());
+            let work = rows * cols * rows.min(cols);
+            let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
+            self.factorize_faer_par(a, rows, cols, par);
             return;
         }
         self.factorize_gram_schmidt(a, rows, cols)
@@ -169,7 +173,8 @@ impl<T: TensorScalar> ThinQr<T> {
         if rows < cols || cols == 0 || rows * cols < CHOL_QR_MIN_ELEMS {
             return false;
         }
-        let par = faer::get_global_parallelism();
+        let work = rows * cols * cols;
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         let req = cholesky_in_place_scratch::<T>(cols, par, Default::default());
         let stack = ensure_mem_stack(&mut self.faer_scratch, req);
 
@@ -284,7 +289,8 @@ impl<T: TensorScalar> ThinQr<T> {
         if rows < bond || bond == 0 || bond * rows < CHOL_QR_MIN_ELEMS {
             return false;
         }
-        let par = faer::get_global_parallelism();
+        let work = bond * rows * bond;
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         let req = cholesky_in_place_scratch::<T>(bond, par, Default::default());
         let stack = ensure_mem_stack(&mut self.faer_scratch, req);
 
@@ -473,7 +479,8 @@ pub(crate) fn absorb_upper_right<T: TensorScalar>(
     use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
     use faer::{Accum, MatMut, MatRef};
 
-    let par = faer::get_global_parallelism();
+    let work = k * k * width;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     // Row-major out = R * rhs <=> column-major out^T = rhs^T * R^T = rhs^T * L.
     tri_matmul(
         MatMut::from_column_major_slice_mut(out, width, k),
@@ -501,7 +508,8 @@ pub(crate) fn absorb_lower_left<T: TensorScalar>(
     use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
     use faer::{Accum, MatMut, MatRef};
 
-    let par = faer::get_global_parallelism();
+    let work = rows_left * k * k;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     // Row-major out = lhs * L <=> column-major out^T = L^T * lhs^T.
     tri_matmul(
         MatMut::from_column_major_slice_mut(out, k, rows_left),

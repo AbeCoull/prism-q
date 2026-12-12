@@ -1,6 +1,8 @@
 //! Thin SVD, residual probe, shifted-Cholesky full-rank certificate, and one-sided
 //! Gram EVD, generic over `Complex64` (MPS) and `f64` (MPO).
 
+#[cfg(feature = "parallel")]
+use crate::backend::gemm::faer_par;
 use crate::linalg::{JacobiWorkspace, SvdResult, svd_jacobi_into};
 
 use super::TensorScalar;
@@ -93,11 +95,8 @@ pub(crate) fn svd_with_workspace<T: TensorScalar>(
 ) {
     #[cfg(feature = "parallel")]
     if m * n >= FAER_SVD_MIN_ELEMS {
-        let par = if crate::backend::serial_kernels() {
-            faer::Par::Seq
-        } else {
-            faer::get_global_parallelism()
-        };
+        let work = m * n * m.min(n);
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         svd_faer_into_par(ws, a, m, n, par);
         return;
     }
@@ -129,11 +128,8 @@ pub(crate) fn svd_singular_values_with_workspace<'a, T: TensorScalar>(
 ) -> &'a [f64] {
     #[cfg(feature = "parallel")]
     if m * n >= FAER_SVD_MIN_ELEMS {
-        let par = if crate::backend::serial_kernels() {
-            faer::Par::Seq
-        } else {
-            faer::get_global_parallelism()
-        };
+        let work = m * n * m.min(n);
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         if faer_svd_core(ws, a, m, n, false, false, par) {
             return &ws.result.s;
         }
@@ -281,7 +277,8 @@ pub(crate) fn try_full_rank_no_svd<T: TensorScalar, const PHYS_DIM: usize>(
         return None;
     }
 
-    let par = faer::get_global_parallelism();
+    let work = m * n * dim;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     let req = cholesky_in_place_scratch::<T>(dim, par, Default::default());
     let stack = ensure_mem_stack(&mut ws.faer_scratch, req);
 
@@ -416,7 +413,8 @@ pub(crate) fn try_gram_evd_factor<T: TensorScalar, const PHYS_DIM: usize>(
     };
     let k_cap = max_bond_dim;
 
-    let par = faer::get_global_parallelism();
+    let work = m * n * dim;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     let bs = recommended_block_size::<T>(dim, dim);
     let real_params = <SelfAdjointEvdParams as Auto<f64>>::auto();
 

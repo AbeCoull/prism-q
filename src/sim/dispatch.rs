@@ -85,7 +85,13 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
         let hi = *targets.iter().max().expect("two or more targets");
         let rank = match gate {
             Gate::Cx | Gate::Cz | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
-            Gate::Rzz(theta) => 1.0 + theta.sin().abs(),
+            Gate::Rzz(theta) => {
+                if (0.5 * theta).sin().abs() > 1e-4 {
+                    2.0
+                } else {
+                    1.0
+                }
+            }
             _ => 4.0,
         };
         let block = qubit_block[lo];

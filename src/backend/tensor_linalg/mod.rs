@@ -7,6 +7,8 @@ mod svd;
 
 use num_complex::Complex64;
 
+#[cfg(feature = "parallel")]
+use crate::backend::gemm::faer_par;
 use crate::backend::gemm::{gemm_nh, gemm_nn, gemm_nn_f64, gemm_nt_f64};
 use crate::linalg::{JacobiScalar, SvdResult};
 
@@ -409,7 +411,7 @@ impl TensorScalar for Complex64 {
         use faer::linalg::matmul::matmul;
         use faer::{Accum, MatMut, MatRef};
 
-        let par = faer::get_global_parallelism();
+        let par = faer_par(m * n * chi_new);
         let a_mat = MatRef::from_column_major_slice(a, m, n);
         match weight {
             WeightSide::Right => {
@@ -641,7 +643,7 @@ impl TensorScalar for f64 {
         use faer::linalg::matmul::matmul;
         use faer::{Accum, MatMut, MatRef};
 
-        let par = faer::get_global_parallelism();
+        let par = faer_par(m * n * chi_new);
         let a_mat = MatRef::from_column_major_slice(a, m, n);
         match weight {
             WeightSide::Right => {
@@ -792,10 +794,17 @@ pub(crate) fn fill_isometry_left<T: TensorScalar>(
     chi: usize,
 ) {
     out.resize(total_rows * chi, T::ZERO);
-    for r in 0..total_rows {
-        let dst = &mut out[r * chi..(r + 1) * chi];
-        for (gamma, d) in dst.iter_mut().enumerate() {
-            *d = columns[gamma * stride + r];
+    const TILE: usize = 16;
+    for r0 in (0..total_rows).step_by(TILE) {
+        let r_end = (r0 + TILE).min(total_rows);
+        for c0 in (0..chi).step_by(TILE) {
+            let c_end = (c0 + TILE).min(chi);
+            for r in r0..r_end {
+                let dst = &mut out[r * chi + c0..r * chi + c_end];
+                for (offset, d) in dst.iter_mut().enumerate() {
+                    *d = columns[(c0 + offset) * stride + r];
+                }
+            }
         }
     }
 }
@@ -809,10 +818,18 @@ pub(crate) fn fill_scaled_u_left<T: TensorScalar>(
 ) {
     let stride = svd_result.u_rows;
     out.resize(total_rows * chi, T::ZERO);
-    for r in 0..total_rows {
-        let dst = &mut out[r * chi..(r + 1) * chi];
-        for (gamma, d) in dst.iter_mut().enumerate() {
-            *d = svd_result.u[gamma * stride + r].scale_real(svd_result.s[gamma]);
+    const TILE: usize = 16;
+    for r0 in (0..total_rows).step_by(TILE) {
+        let r_end = (r0 + TILE).min(total_rows);
+        for c0 in (0..chi).step_by(TILE) {
+            let c_end = (c0 + TILE).min(chi);
+            for r in r0..r_end {
+                let dst = &mut out[r * chi + c0..r * chi + c_end];
+                for (offset, d) in dst.iter_mut().enumerate() {
+                    let gamma = c0 + offset;
+                    *d = svd_result.u[gamma * stride + r].scale_real(svd_result.s[gamma]);
+                }
+            }
         }
     }
 }

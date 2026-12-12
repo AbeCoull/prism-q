@@ -322,7 +322,8 @@ fn require_exact_rejects_a_wide_register_past_its_cap_before_running() {
 )]
 fn auto_wide_register_within_its_cap_keeps_the_register() {
     // 21 T gates all on qubit 0 keep the register at one qubit, so the dry run admits
-    // it past the T bound. The chain copies qubit 0 everywhere.
+    // it past the T bound. Extra Hadamards on qubits 1..=9 push structural support past
+    // the sparse pre-check so the circuit genuinely tests the register route.
     let mut circuit = Circuit::new(31, 0);
     circuit.add_gate(Gate::H, &[0]);
     for _ in 0..21 {
@@ -331,6 +332,9 @@ fn auto_wide_register_within_its_cap_keeps_the_register() {
     circuit.add_gate(Gate::H, &[0]);
     for q in 0..30 {
         circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    for q in 1..=9 {
+        circuit.add_gate(Gate::H, &[q]);
     }
     let circuit = measure_all(&circuit);
     assert!(decide_clifford_register(
@@ -351,7 +355,12 @@ fn auto_wide_register_within_its_cap_keeps_the_register() {
         .shots(64)
         .unwrap();
     assert_eq!(result.metadata.backend, ResolvedBackend::StabilizerRank);
-    assert!(result.shots.iter().all(|s| s.iter().all(|&b| b == s[0])));
+    assert!(
+        result
+            .shots
+            .iter()
+            .all(|s| s[10..].iter().all(|&b| b == s[0]))
+    );
 }
 
 // The mid-circuit Clifford+T route: one circuit on each side of each tier, the plan

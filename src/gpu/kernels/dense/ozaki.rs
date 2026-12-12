@@ -12,8 +12,9 @@ use super::super::{ensure_capacity, launch_counted, linear_cfg, stage_complex, s
 /// Narrowest state where the 5-qubit Ozaki-II cluster path runs.
 pub(crate) const OZAKI_5Q_MIN_QUBITS: usize = 20;
 
-/// Fewest `Dense2q` ops a 5-qubit cluster must absorb to beat `apply_mixed_tile`.
-pub(crate) const OZAKI_5Q_MIN_DENSE2Q: usize = 4;
+/// Minimum FP64 instruction score a 5-qubit cluster must absorb to beat `apply_mixed_tile`
+/// (`Dense2q = 15`, general `Mat1 = 8`, structured `Mat1 = 4`, non-trivial `Diag1 = 1`, `Diag2 = 2`).
+pub(crate) const OZAKI_5Q_MIN_WORK: usize = 60;
 
 const OZAKI_NUM_MOD: usize = 15;
 const OZAKI_5Q_PACKED_WORDS: usize = OZAKI_NUM_MOD * 2 * 3 * 4 * 32;

@@ -152,20 +152,31 @@ impl MpsBackend {
             });
         } else {
             let (col0, col1) = mat.split_at_mut(br * rows);
-            for alpha in 0..bl {
-                let base = alpha * chunk_size;
-                let t00 = &theta[base..base + br];
-                let t01 = &theta[base + br..base + 2 * br];
-                let t10 = &theta[base + 2 * br..base + 3 * br];
-                let t11 = &theta[base + 3 * br..base + 4 * br];
-                let r0 = alpha * 2;
-                for beta in 0..br {
-                    let (z00, z01, z10, z11) = (t00[beta], t01[beta], t10[beta], t11[beta]);
-                    let off = beta * rows + r0;
-                    col0[off] = g[0][0] * z00 + g[0][1] * z01 + g[0][2] * z10 + g[0][3] * z11;
-                    col0[off + 1] = g[2][0] * z00 + g[2][1] * z01 + g[2][2] * z10 + g[2][3] * z11;
-                    col1[off] = g[1][0] * z00 + g[1][1] * z01 + g[1][2] * z10 + g[1][3] * z11;
-                    col1[off + 1] = g[3][0] * z00 + g[3][1] * z01 + g[3][2] * z10 + g[3][3] * z11;
+            const TILE: usize = 16;
+            for a0 in (0..bl).step_by(TILE) {
+                let a_end = (a0 + TILE).min(bl);
+                for b0 in (0..br).step_by(TILE) {
+                    let b_end = (b0 + TILE).min(br);
+                    for alpha in a0..a_end {
+                        let base = alpha * chunk_size;
+                        let t00 = &theta[base..base + br];
+                        let t01 = &theta[base + br..base + 2 * br];
+                        let t10 = &theta[base + 2 * br..base + 3 * br];
+                        let t11 = &theta[base + 3 * br..base + 4 * br];
+                        let r0 = alpha * 2;
+                        for beta in b0..b_end {
+                            let (z00, z01, z10, z11) = (t00[beta], t01[beta], t10[beta], t11[beta]);
+                            let off = beta * rows + r0;
+                            col0[off] =
+                                g[0][0] * z00 + g[0][1] * z01 + g[0][2] * z10 + g[0][3] * z11;
+                            col0[off + 1] =
+                                g[2][0] * z00 + g[2][1] * z01 + g[2][2] * z10 + g[2][3] * z11;
+                            col1[off] =
+                                g[1][0] * z00 + g[1][1] * z01 + g[1][2] * z10 + g[1][3] * z11;
+                            col1[off + 1] =
+                                g[3][0] * z00 + g[3][1] * z01 + g[3][2] * z10 + g[3][3] * z11;
+                        }
+                    }
                 }
             }
         }

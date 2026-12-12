@@ -124,7 +124,7 @@ pub(super) fn decide_tensor_expectations(
 /// observables on a four-layer brickwork stay under it at any width, and on an
 /// eight-layer one up to 64 qubits.
 /// Bracketed by `auto/expectation_above_cap` (`su4_brick_d4/64` and `brickwork_d8_local/64` against `brickwork_d8_local/128`).
-const TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE: f64 = 8e4;
+const TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE: f64 = 18e3;
 
 /// Block-start cuts per observable from which the same route also weighs circuits under
 /// the estimate floor. At small bonds each block costs the MPS run about 12 us on
@@ -141,7 +141,7 @@ const TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE: usize = 24;
 /// deep brickwork, whose cones spread across the chain, would decline in the planner
 /// after 1 to 4 ms of dry run.
 /// Bracketed by `auto/expectation_above_cap` (`rcs_d4/128` against `brickwork_d8_local/64`).
-const TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE: usize = 2;
+const TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE: usize = 1;
 
 /// Fixed [`mps_apply_cost`] units per observable for scalar tensor planning
 /// (`plan_pairs`), subtracted from `mps_cost` before converting the remaining
@@ -152,7 +152,7 @@ const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 = 4_000.0;
 /// 140 ns per element contracted against 50 to 70 ns per unit on brickwork
 /// circuits, both on one thread.
 /// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
-const TENSOR_ELEMENT_MPS_COST: f64 = 1.5;
+const TENSOR_ELEMENT_MPS_COST: f64 = 0.5;
 
 /// The scalar tensor route for an `Auto` expectation above the statevector cap,
 /// where the alternative is the MPS `Auto` resolves to rather than a dense run.
@@ -265,6 +265,25 @@ fn clifford_register_work(width: usize, rotation_work: f64, measured: usize) -> 
 /// the register must also cost less than the dense run over each independent block. When
 /// a block passes the cap no dense run is exact, so a register that splits is taken
 /// whatever the cap.
+fn below_cap_sparse_cap(n: usize) -> usize {
+    (1usize << n.saturating_sub(10)).clamp(fingerprint::SMALL_SPARSE_SUPPORT_CAP, 4_096)
+}
+
+fn auto_sparse_beats_clifford_register(circuit: &Circuit, limits: &ResolvedLimits) -> bool {
+    let n = circuit.num_qubits;
+    if !(fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS).contains(&n)
+        || !circuit.has_entangling_gates()
+        || circuit.is_clifford_only()
+        || !circuit.has_terminal_measurements_only()
+        || circuit.save_points().next().is_some()
+    {
+        return false;
+    }
+    let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
+    fp.has_exact_small_support() && fp.log2_support_bound <= limits.sparse_qubits.value
+}
+
+/// True when the Clifford plus T register route should handle `circuit` under `Auto`.
 ///
 /// A bound from the T count decides most circuits. The rest take a tableau dry run that
 /// plans the split.
@@ -666,6 +685,17 @@ pub(super) fn select_auto_waterfall(
         {
             return Ok(AutoWaterfallOutcome::Plan(real_plan, None));
         }
+        if !opts.decomposed
+            && n == limits.statevector_qubits.value.saturating_add(1)
+            && specialized::auto_real_statevector_eligible(circuit, limits)
+        {
+            return Ok(AutoWaterfallOutcome::Plan(
+                BackendPlan::RealStatevector {
+                    accel: dispatch::Accel::Cpu,
+                },
+                None,
+            ));
+        }
         if let Some(observables) = opts.tensor_observables
             && let Some(planned) =
                 decide_tensor_over_mps_for_plan(circuit, observables, &mps_plan, limits)
@@ -684,16 +714,6 @@ pub(super) fn select_auto_waterfall(
             return Ok(AutoWaterfallOutcome::Plan(
                 BackendPlan::Sparse,
                 Some(Box::new(probe)),
-            ));
-        }
-        if n == limits.statevector_qubits.value.saturating_add(1)
-            && specialized::auto_real_statevector_eligible(circuit, limits)
-        {
-            return Ok(AutoWaterfallOutcome::Plan(
-                BackendPlan::RealStatevector {
-                    accel: dispatch::Accel::Cpu,
-                },
-                None,
             ));
         }
         return Ok(AutoWaterfallOutcome::Plan(mps_plan, None));
@@ -716,7 +736,10 @@ pub(super) fn select_auto_waterfall(
         .then(|| fingerprint::CircuitFingerprint::analyze(circuit, exact_mps_cap));
 
     if check_sparse {
-        if fp.expect("fingerprint analyzed").has_exact_small_support() {
+        if fp
+            .expect("fingerprint analyzed")
+            .exact_support_within(below_cap_sparse_cap(n))
+        {
             return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None));
         }
         if let fingerprint::SmallSparseProbe::Fits(probe) =
@@ -822,15 +845,18 @@ pub(super) fn decide_shots_with_probe(
             None,
         ));
     }
-    if kind.is_auto() && decide_clifford_register(circuit, limits) {
+    let prefer_sparse = kind.is_auto() && auto_sparse_beats_clifford_register(circuit, limits);
+    if !prefer_sparse && kind.is_auto() && decide_clifford_register(circuit, limits) {
         return Ok((ShotRoute::StabilizerRank, None));
     }
-    if kind.is_auto()
+    if !prefer_sparse
+        && kind.is_auto()
         && decide_mid_circuit_clifford_t(circuit, num_shots, limits) != MidCircuitRoute::Decline
     {
         return Ok((ShotRoute::StabilizerRank, None));
     }
-    if kind.is_auto()
+    if !prefer_sparse
+        && kind.is_auto()
         && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit)
     {
         if should_use_compiled_clifford_sampling(kind, &rewritten, num_shots) {
@@ -963,10 +989,13 @@ pub(super) fn decide_expectations(
             }))
         }
         _ if kind.is_auto() => {
-            if let Some(plan) = decide_register_expectations(circuit, observables, limits) {
+            let prefer_sparse = auto_sparse_beats_clifford_register(circuit, limits);
+            if !prefer_sparse
+                && let Some(plan) = decide_register_expectations(circuit, observables, limits)
+            {
                 return Ok(ExpectationRoute::Register(Box::new(plan)));
             }
-            if let Some(rewritten) = specialized::try_auto_zx_teleport(circuit) {
+            if !prefer_sparse && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit) {
                 if rewritten.is_clifford_only() {
                     return Ok(ExpectationRoute::TeleportedClifford(Box::new(rewritten)));
                 }
@@ -1121,7 +1150,12 @@ pub(super) fn decide_marginals(
         }
         _ => {}
     }
-    if kind.is_auto() && supports_pauli_marginal_backend(circuit) && circuit.has_t_gates() {
+    let prefer_sparse = kind.is_auto() && auto_sparse_beats_clifford_register(circuit, limits);
+    if !prefer_sparse
+        && kind.is_auto()
+        && supports_pauli_marginal_backend(circuit)
+        && circuit.has_t_gates()
+    {
         let observables: Vec<Vec<PauliTerm>> = (0..circuit.num_qubits)
             .map(|q| vec![PauliTerm::z(q)])
             .collect();
@@ -1129,7 +1163,8 @@ pub(super) fn decide_marginals(
             return Ok(MarginalRoute::Register(Box::new(plan)));
         }
     }
-    if kind.is_auto()
+    if !prefer_sparse
+        && kind.is_auto()
         && !has_nonunitary_or_classical_ops(circuit)
         && let Some(rewritten) = specialized::try_auto_zx_teleport(circuit)
     {

@@ -216,6 +216,59 @@ fn factor_real_diag(m: &[[Complex64; 2]; 2]) -> Option<([[Complex64; 2]; 2], [Co
     Some((r, [p0, p1]))
 }
 
+type ZyzFactors = ([Complex64; 2], [[Complex64; 2]; 2], [Complex64; 2]);
+
+/// Factor unitary `m = diag(dl[0], dl[1]) * r * diag(1, q1)` with `r` purely real (`Rz * Ry * Rz`).
+fn factor_zyz(m: &[[Complex64; 2]; 2]) -> Option<ZyzFactors> {
+    let (a, b, c, d) = (m[0][0], m[0][1], m[1][0], m[1][1]);
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() {
+        return None;
+    }
+    let na = a.norm();
+    let nb = b.norm();
+    let nc = c.norm();
+    let scale = na.max(nb).max(nc).max(d.norm());
+    if scale == 0.0 || na <= AXIS_TOL * scale || nb <= AXIS_TOL * scale || nc <= AXIS_TOL * scale {
+        return None;
+    }
+    let p0 = a / na;
+    let b_rot = b * p0.conj();
+    let q1 = b_rot / b_rot.norm();
+    let p1 = c / nc;
+    let d_rot = d * p1.conj() * q1.conj();
+    if !d_rot.is_finite() || d_rot.im.abs() > AXIS_TOL * scale {
+        return None;
+    }
+    let r11 = d_rot.re;
+    let err_tol = 4.0 * AXIS_TOL * AXIS_TOL * scale * scale;
+    let err = (p0 * na - a).norm_sqr()
+        + (p0 * q1 * nb - b).norm_sqr()
+        + (p1 * nc - c).norm_sqr()
+        + (p1 * q1 * r11 - d).norm_sqr();
+    if !err.is_finite() || err > err_tol {
+        return None;
+    }
+    let r = [
+        [Complex64::new(na, 0.0), Complex64::new(nb, 0.0)],
+        [Complex64::new(nc, 0.0), Complex64::new(r11, 0.0)],
+    ];
+    Some(([p0, p1], r, [ONE, q1]))
+}
+
+fn push_diag1<'a>(ops: &mut Vec<TileOp<'a>>, q: usize, d: [Complex64; 2]) {
+    if let Some(TileOp::Diag1 {
+        q: prev_q,
+        d: prev_d,
+    }) = ops.last_mut()
+        && *prev_q == q
+    {
+        prev_d[0] *= d[0];
+        prev_d[1] *= d[1];
+        return;
+    }
+    ops.push(TileOp::Diag1 { q, d });
+}
+
 impl TileOp<'_> {
     /// Qubits the op reads or writes, and the subset it moves between basis states.
     fn masks(&self) -> (u64, u64) {
@@ -269,10 +322,7 @@ impl TileOp<'_> {
 
 fn push_1q<'a>(ops: &mut Vec<TileOp<'a>>, q: usize, m: [[Complex64; 2]; 2]) {
     if is_diagonal_2x2(&m) {
-        ops.push(TileOp::Diag1 {
-            q,
-            d: [m[0][0], m[1][1]],
-        });
+        push_diag1(ops, q, [m[0][0], m[1][1]]);
     } else if is_antidiagonal_2x2(&m) {
         ops.push(TileOp::Anti1 {
             q,
@@ -282,10 +332,14 @@ fn push_1q<'a>(ops: &mut Vec<TileOp<'a>>, q: usize, m: [[Complex64; 2]; 2]) {
         ops.push(TileOp::Mat1 { q, m });
     } else if let Some((d, r)) = factor_diag_real(&m) {
         ops.push(TileOp::Mat1 { q, m: r });
-        ops.push(TileOp::Diag1 { q, d });
+        push_diag1(ops, q, d);
     } else if let Some((r, d)) = factor_real_diag(&m) {
-        ops.push(TileOp::Diag1 { q, d });
+        push_diag1(ops, q, d);
         ops.push(TileOp::Mat1 { q, m: r });
+    } else if let Some((dl, r, dr)) = factor_zyz(&m) {
+        push_diag1(ops, q, dr);
+        ops.push(TileOp::Mat1 { q, m: r });
+        push_diag1(ops, q, dl);
     } else {
         ops.push(TileOp::Mat1 { q, m });
     }
@@ -549,6 +603,22 @@ fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
     qubits
 }
 
+fn op_ozaki_work(op: &TileOp<'_>) -> usize {
+    match op {
+        TileOp::Dense2q { .. } => 15,
+        TileOp::Mat1 { m, .. } => {
+            if mat1_form(m) != 0 {
+                4
+            } else {
+                8
+            }
+        }
+        TileOp::Diag1 { d, .. } => usize::from(unit_axis_pair(*d).is_none()),
+        TileOp::Diag2 { .. } => 2,
+        TileOp::Anti1 { .. } | TileOp::Cx { .. } | TileOp::Swap { .. } | TileOp::Gate { .. } => 0,
+    }
+}
+
 pub(crate) fn plan_with_ozaki(
     ops: &[TileOp<'_>],
     n: usize,
@@ -567,19 +637,18 @@ pub(crate) fn plan_with_ozaki(
             }
         })
         .collect();
+    let op_work: Vec<usize> = if use_ozaki_5q && n >= 5 {
+        ops.iter().map(op_ozaki_work).collect()
+    } else {
+        Vec::new()
+    };
     let ozaki_geom = Geometry {
         anchor: 0,
         budget: 5,
         max_ops: 256,
         max_coefs: usize::MAX,
     };
-    let mut dense2q_rem: usize = if use_ozaki_5q && n >= 5 {
-        ops.iter()
-            .filter(|op| matches!(op, TileOp::Dense2q { .. }))
-            .count()
-    } else {
-        0
-    };
+    let mut work_rem: usize = op_work.iter().sum();
     let mut planner = Planner {
         shapes: &shapes,
         geometry,
@@ -594,24 +663,38 @@ pub(crate) fn plan_with_ozaki(
     while !planner.rem.is_empty() {
         let mut emitted_ozaki = false;
         let mut taken;
-        if dense2q_rem >= k::OZAKI_5Q_MIN_DENSE2Q {
+        if work_rem >= k::OZAKI_5Q_MIN_WORK {
             planner.geometry = &ozaki_geom;
-            let qmask = planner.grow();
+            let grow_mask = planner.grow();
+            let mut best_mask = grow_mask;
             taken = std::mem::take(&mut planner.taken);
-            planner.scan(qmask, &mut taken, false);
+            planner.scan(grow_mask, &mut taken, false);
+            let mut best_work: usize = taken.iter().map(|&i| op_work[i as usize]).sum();
+            let mut scratch = Vec::new();
+            if n <= 64 {
+                for start in 0..=n - 5 {
+                    let cand = 0x1Fu64 << start;
+                    if cand == grow_mask {
+                        continue;
+                    }
+                    planner.scan(cand, &mut scratch, false);
+                    let w: usize = scratch.iter().map(|&i| op_work[i as usize]).sum();
+                    if w > best_work {
+                        best_work = w;
+                        best_mask = cand;
+                        std::mem::swap(&mut taken, &mut scratch);
+                    }
+                }
+            }
             planner.geometry = geometry;
-            let d2q = taken
-                .iter()
-                .filter(|&&i| matches!(ops[i as usize], TileOp::Dense2q { .. }))
-                .count();
-            if d2q >= k::OZAKI_5Q_MIN_DENSE2Q && qmask.count_ones() <= 5 {
+            if best_work >= k::OZAKI_5Q_MIN_WORK && best_mask.count_ones() <= 5 {
                 let start = out.order.len();
                 out.order.extend_from_slice(&taken);
                 out.steps.push(Step::Ozaki5q {
-                    qubits: pad_mask_to_5(qmask, n),
+                    qubits: pad_mask_to_5(best_mask, n),
                     ops: start..out.order.len(),
                 });
-                dense2q_rem -= d2q;
+                work_rem -= best_work;
                 emitted_ozaki = true;
             } else {
                 planner.taken = taken;
@@ -638,12 +721,9 @@ pub(crate) fn plan_with_ozaki(
                 out.order.push(planner.rem[0]);
                 out.steps.push(Step::Single(planner.rem[0]));
             }
-            if dense2q_rem > 0 {
-                let d2q = taken
-                    .iter()
-                    .filter(|&&i| matches!(ops[i as usize], TileOp::Dense2q { .. }))
-                    .count();
-                dense2q_rem -= d2q;
+            if work_rem > 0 {
+                let w: usize = taken.iter().map(|&i| op_work[i as usize]).sum();
+                work_rem -= w;
             }
         }
         let mut next = taken.iter().peekable();

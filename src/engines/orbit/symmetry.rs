@@ -396,28 +396,16 @@ pub(super) fn extract_layers(circuit: &Circuit, tol: f64) -> Result<Vec<LayerOp>
     Ok(layers)
 }
 
-fn wl1_refine(n: usize, layers: &[LayerOp], inv_tol: f64) -> (Vec<usize>, usize) {
+fn init_local_colors(n: usize, layers: &[LayerOp], inv_tol: f64) -> (Vec<usize>, usize) {
     let mut init_sig: Vec<Vec<(usize, u8, i64)>> = vec![Vec::new(); n];
-    let mut adj: Vec<Vec<(usize, u8, i64, usize)>> = vec![Vec::new(); n];
-
     for (li, layer) in layers.iter().enumerate() {
         match layer {
-            LayerOp::Diagonal { rz, rzz, cphase } => {
+            LayerOp::Diagonal { rz, .. } => {
                 for (q, &a) in rz.iter().enumerate() {
                     let qa = quantize(a, inv_tol);
                     if qa != 0 {
                         init_sig[q].push((li, 10, qa));
                     }
-                }
-                for &(u, v, a) in rzz {
-                    let qa = quantize(a, inv_tol);
-                    adj[u].push((li, 1, qa, v));
-                    adj[v].push((li, 1, qa, u));
-                }
-                for &(u, v, a) in cphase {
-                    let qa = quantize(a, inv_tol);
-                    adj[u].push((li, 2, qa, v));
-                    adj[v].push((li, 2, qa, u));
                 }
             }
             LayerOp::SingleQubit { tags, .. } => {
@@ -430,12 +418,37 @@ fn wl1_refine(n: usize, layers: &[LayerOp], inv_tol: f64) -> (Vec<usize>, usize)
 
     let mut color = vec![0usize; n];
     let mut map: FxHashMap<Vec<(usize, u8, i64)>, usize> = FxHashMap::default();
-    for q in 0..n {
+    for (q, sig) in init_sig.into_iter().enumerate() {
         let next = map.len();
-        color[q] = *map.entry(init_sig[q].clone()).or_insert(next);
+        color[q] = *map.entry(sig).or_insert(next);
+    }
+    let num_classes = map.len();
+    (color, num_classes)
+}
+
+fn wl1_refine(
+    n: usize,
+    layers: &[LayerOp],
+    inv_tol: f64,
+    mut color: Vec<usize>,
+    mut num_classes: usize,
+) -> (Vec<usize>, usize) {
+    let mut adj: Vec<Vec<(usize, u8, i64, usize)>> = vec![Vec::new(); n];
+    for (li, layer) in layers.iter().enumerate() {
+        if let LayerOp::Diagonal { rzz, cphase, .. } = layer {
+            for &(u, v, a) in rzz {
+                let qa = quantize(a, inv_tol);
+                adj[u].push((li, 1, qa, v));
+                adj[v].push((li, 1, qa, u));
+            }
+            for &(u, v, a) in cphase {
+                let qa = quantize(a, inv_tol);
+                adj[u].push((li, 2, qa, v));
+                adj[v].push((li, 2, qa, u));
+            }
+        }
     }
 
-    let mut num_classes = map.len();
     for _ in 0..n {
         if num_classes == n {
             break;
@@ -1033,14 +1046,16 @@ pub(super) fn detect_symmetry(n: usize, layers: &[LayerOp], tol: f64) -> Option<
     if all_local_hashes_distinct(n, layers, inv_tol) {
         return None;
     }
-    let (wl_colors, num_classes) = wl1_refine(n, layers, inv_tol);
-    if num_classes == n {
+    let (init_colors, init_classes) = init_local_colors(n, layers, inv_tol);
+    if init_classes == n {
         return None;
     }
-    if let Some(twins) = detect_twin_blocks(n, layers, &wl_colors, inv_tol) {
+    if let Some(twins) = detect_twin_blocks(n, layers, &init_colors, inv_tol) {
         return Some(DetectedSymmetry::TwinBlocks(twins));
     }
-    if num_classes == 1
+    if n <= 31
+        && init_classes == 1
+        && wl1_refine(n, layers, inv_tol, init_colors, init_classes).1 == 1
         && let Some(z2_flip) = check_engine_b_eligibility(layers, tol)
         && let Some(adj) = extract_uniform_edge_graph(n, layers, tol)
     {

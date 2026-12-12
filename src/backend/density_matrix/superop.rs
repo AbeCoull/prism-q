@@ -293,8 +293,27 @@ impl DeferredSuperoperators {
         true
     }
 
-    /// Sweep every pending map into the buffer.
+    /// Sweep every pending map into the buffer. On CPU buffers past the last
+    /// level cache, pairs of pending single-qubit maps are folded via Kronecker
+    /// product into one 16x16 sweep to halve memory traffic.
     pub(crate) fn flush(&mut self, dm: &mut DensityMatrixBackend) {
+        if self.min_maps == MIN_FOLDED_MAPS_PAST_CACHE && !dm.sv.is_gpu_resident() {
+            let mut held: Option<(usize, [[Complex64; 4]; 4])> = None;
+            for (qubit, pending) in self.pending.iter_mut().enumerate() {
+                if let Some(s) = pending.take() {
+                    if let Some((q0, s0)) = held.take() {
+                        let pair = kron_block_superoperators(&s0, &s);
+                        dm.apply_2q_superoperator(q0, qubit, &pair);
+                    } else {
+                        held = Some((qubit, s));
+                    }
+                }
+            }
+            if let Some((q, s)) = held {
+                dm.apply_block_superoperator_infallible(q, &s);
+            }
+            return;
+        }
         for (qubit, pending) in self.pending.iter_mut().enumerate() {
             if let Some(s) = pending.take() {
                 dm.apply_block_superoperator_infallible(qubit, &s);

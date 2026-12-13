@@ -97,7 +97,6 @@ use std::collections::HashMap;
 use num_complex::Complex64;
 
 use crate::backend::Backend;
-use crate::backend::sparse::MAX_SPARSE_INDEX_QUBITS;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::parity_ancilla::rewrite_parity_ancillas;
 use crate::circuit::{Circuit, Instruction, SaveRecord, SaveSpec, SavedValue};

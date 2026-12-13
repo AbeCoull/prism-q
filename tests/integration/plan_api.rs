@@ -368,21 +368,15 @@ fn tensor_slice_budget_failure_is_reported_before_execution() {
 }
 
 #[test]
-fn sparse_basis_index_limit_matches_execution() {
+fn sparse_wide_register_plan_matches_execution() {
     let n = u128::BITS as usize + 1;
     let mut circuit = Circuit::new(n, 0);
     for q in 1..n {
         circuit.add_gate(Gate::Cx, &[q - 1, q]);
     }
     let request = || simulate(&circuit).backend(BackendKind::Sparse).seed(42);
-    assert!(matches!(
-        request().plan(Query::Run).unwrap().would_fail,
-        Some(prism_q::PrismError::ResourceLimit(_))
-    ));
-    assert!(matches!(
-        request().run(),
-        Err(prism_q::PrismError::ResourceLimit(_))
-    ));
+    assert!(request().plan(Query::Run).unwrap().would_fail.is_none());
+    assert!(request().run().is_ok());
 }
 
 #[test]

@@ -1116,7 +1116,7 @@ pub(super) fn general_noise_plan(
     let family = if !circuit.has_entangling_gates() && !noise_model.has_two_qubit_kraus() {
         Family::ProductState
     } else if circuit.num_qubits > limits.statevector_qubits.value {
-        if circuit.is_sparse_friendly() && circuit.num_qubits <= MAX_SPARSE_INDEX_QUBITS {
+        if circuit.is_sparse_friendly() {
             Family::Sparse
         } else {
             Family::Mps

@@ -266,8 +266,8 @@ pub(crate) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
 /// 2. All Clifford gates -> `Stabilizer` (`O(n^2)`), or exact
 ///    `DeterministicPauli` for unitary expectations
 /// 3. Above the statevector memory cap:
-///    - `Sparse` when `n <= 128` and sparse-friendly, structurally bounded within
-///      the scaled support cap, or fitting the small-support probe
+///    - `Sparse` when sparse-friendly, structurally bounded within the scaled
+///      support cap, or fitting the small-support probe
 ///    - GPU `RealStatevector` under `AutoGpu` when structurally real and VRAM fits
 ///    - Local scalar `TensorNetwork` for expectations and marginals when cheaper
 ///      than MPS
@@ -276,7 +276,7 @@ pub(crate) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
 ///      a low-bond exact 1D MPS bound
 ///    - Otherwise -> `Mps` (bounded bond dimension)
 /// 4. At or below the statevector memory cap:
-///    - `Sparse` for `16..=128` qubits with exact small support or fitting the
+///    - `Sparse` from 16 qubits with exact small support or fitting the
 ///      small-support probe
 ///    - Local scalar `TensorNetwork` for expectations and marginals from 18 qubits
 ///    - Partial independence -> `Factored`

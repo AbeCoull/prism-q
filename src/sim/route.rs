@@ -271,7 +271,7 @@ fn below_cap_sparse_cap(n: usize) -> usize {
 
 fn auto_sparse_beats_clifford_register(circuit: &Circuit, limits: &ResolvedLimits) -> bool {
     let n = circuit.num_qubits;
-    if !(fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS).contains(&n)
+    if n < fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS
         || !circuit.has_entangling_gates()
         || circuit.is_clifford_only()
         || !circuit.has_terminal_measurements_only()
@@ -648,39 +648,37 @@ pub(super) fn select_auto_waterfall(
             exact: false,
         };
         let mut try_scaled_sparse: Option<usize> = None;
-        if n <= MAX_SPARSE_INDEX_QUBITS {
-            if circuit.is_sparse_friendly() {
+        if circuit.is_sparse_friendly() {
+            return Ok(if opts.decomposed {
+                AutoWaterfallOutcome::DecomposedFallback
+            } else {
+                AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
+            });
+        }
+        let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
+        let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
+        if fp.exact_support_within(sparse_cap) {
+            return Ok(if opts.decomposed {
+                AutoWaterfallOutcome::DecomposedFallback
+            } else {
+                AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
+            });
+        }
+        match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
+            fingerprint::SmallSparseProbe::Fits(probe) => {
                 return Ok(if opts.decomposed {
                     AutoWaterfallOutcome::DecomposedFallback
                 } else {
-                    AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
+                    AutoWaterfallOutcome::Plan(BackendPlan::Sparse, Some(probe))
                 });
             }
-            let fp = fingerprint::CircuitFingerprint::analyze(circuit, 0);
-            let sparse_cap = dispatch::auto_sparse_support_cap(circuit, limits);
-            if fp.exact_support_within(sparse_cap) {
-                return Ok(if opts.decomposed {
-                    AutoWaterfallOutcome::DecomposedFallback
-                } else {
-                    AutoWaterfallOutcome::Plan(BackendPlan::Sparse, None)
-                });
-            }
-            match fingerprint::probe_small_sparse(circuit, sparse_cap, limits) {
-                fingerprint::SmallSparseProbe::Fits(probe) => {
-                    return Ok(if opts.decomposed {
-                        AutoWaterfallOutcome::DecomposedFallback
-                    } else {
-                        AutoWaterfallOutcome::Plan(BackendPlan::Sparse, Some(probe))
-                    });
-                }
-                fingerprint::SmallSparseProbe::Exceeded => {
-                    if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP {
-                        try_scaled_sparse = Some(sparse_cap);
-                    }
-                }
-                fingerprint::SmallSparseProbe::Unsupported => {
+            fingerprint::SmallSparseProbe::Exceeded => {
+                if sparse_cap > fingerprint::SMALL_SPARSE_SUPPORT_CAP {
                     try_scaled_sparse = Some(sparse_cap);
                 }
+            }
+            fingerprint::SmallSparseProbe::Unsupported => {
+                try_scaled_sparse = Some(sparse_cap);
             }
         }
         if !opts.decomposed
@@ -722,8 +720,7 @@ pub(super) fn select_auto_waterfall(
         return Ok(AutoWaterfallOutcome::Plan(mps_plan, None));
     }
 
-    let check_sparse = (fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS..=MAX_SPARSE_INDEX_QUBITS)
-        .contains(&n)
+    let check_sparse = n >= fingerprint::MIN_BELOW_CAP_SPARSE_QUBITS
         && !opts.has_partial_independence
         && !opts.decomposed;
     let exact_mps_cap = if opts.allow_below_cap_exact_mps

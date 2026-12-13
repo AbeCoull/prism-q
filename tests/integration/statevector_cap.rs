@@ -123,8 +123,7 @@ fn require_exact_rejects_the_approximate_route() {
 }
 
 // Diagonal and permutation gates hold the all-zero start on a single basis
-// state, so the MPS route taken past the sparse index width never leaves bond 1
-// and has nothing to truncate. The route check used to reject the whole class.
+// state, so `Auto` takes the exact sparse route even above 128 qubits.
 #[test]
 fn require_exact_accepts_a_wide_basis_preserving_circuit() {
     const WIDE: usize = 130;
@@ -143,7 +142,7 @@ fn require_exact_accepts_a_wide_basis_preserving_circuit() {
         .require_exact()
         .marginals()
         .unwrap();
-    assert_eq!(result.metadata.backend, ResolvedBackend::Mps);
+    assert_eq!(result.metadata.backend, ResolvedBackend::Sparse);
     assert!(result.metadata.is_exact(), "{:?}", result.metadata);
     assert!(
         result
@@ -155,13 +154,15 @@ fn require_exact_accepts_a_wide_basis_preserving_circuit() {
     );
 }
 
-// One non-diagonal single-qubit gate is enough to leave the class, and the
-// rejection has to come back with it.
+// Enough branching gates exceed the sparse support cap, so `Auto` routes to
+// approximate MPS and `require_exact` rejects it.
 #[test]
 fn require_exact_still_rejects_a_wide_superposing_circuit() {
     const WIDE: usize = 130;
     let mut circuit = Circuit::new(WIDE, 0);
-    circuit.add_gate(Gate::H, &[0]);
+    for q in 0..16 {
+        circuit.add_gate(Gate::H, &[q]);
+    }
     for q in 1..WIDE {
         circuit.add_gate(Gate::Cx, &[q - 1, q]);
     }

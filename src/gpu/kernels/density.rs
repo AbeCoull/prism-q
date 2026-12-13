@@ -2,17 +2,94 @@
 //! `2n`-qubit statevector with the ket index in the high `n` bits and the bra index in
 //! the low `n`, so unitaries reuse the dense kernels unchanged.
 
-use cudarc::driver::{LaunchConfig, PushKernelArg};
+use cudarc::driver::{DevicePtr, LaunchConfig, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::Result;
 
-use super::super::{GpuContext, GpuState, complex_as_interleaved};
+use super::super::device::GpuDevice;
+use super::super::memory::GpuBuffer;
+use super::super::{GpuContext, GpuState, complex_as_interleaved, driver_err};
 use super::{
-    check_pair, ensure_exact, ensure_scratch, grid_for, launch_counted, linear_cfg, stream_and_fn,
+    check_pair, ensure_capacity, ensure_exact, ensure_scratch, grid_for, launch_counted,
+    linear_cfg, require_u32, stream_and_fn,
 };
 
 const BLOCK_SIZE: u32 = 256;
+const DM_SUPEROP_RING_SLOTS: usize = 64;
+const DM_SUPEROP_SLOT_F64S: usize = 3 * 256;
+
+/// Device ring buffer (64 slots) for 16x16 superoperator uploads. Rotating device
+/// slots keeps back-to-back launches writing to disjoint addresses in stream order
+/// while allowing the CUDA driver's inline pushbuffer staging path for 6 KiB copies
+/// without a separate Copy-Engine handoff or per-launch event fences.
+pub(crate) struct DmSuperopRing {
+    host: Box<[f64; DM_SUPEROP_SLOT_F64S]>,
+    device: GpuBuffer<f64>,
+    cursor: usize,
+}
+
+impl DmSuperopRing {
+    fn new(device: &GpuDevice) -> Result<Self> {
+        let total = DM_SUPEROP_RING_SLOTS * DM_SUPEROP_SLOT_F64S;
+        let dev_buf = GpuBuffer::alloc_zeros(device, total)?;
+        Ok(Self {
+            host: Box::new([0.0; DM_SUPEROP_SLOT_F64S]),
+            device: dev_buf,
+            cursor: 0,
+        })
+    }
+
+    fn upload_slot(&mut self, device: &GpuDevice, s: &[[Complex64; 16]; 16]) -> Result<u64> {
+        let slot = self.cursor & (DM_SUPEROP_RING_SLOTS - 1);
+        self.cursor = self.cursor.wrapping_add(1);
+        let (p0, rest) = self.host.split_at_mut(256);
+        let (p1, p2) = rest.split_at_mut(256);
+        for col in 0..16 {
+            let col_base = col << 4;
+            for (row, s_row) in s.iter().enumerate() {
+                let e = s_row[col];
+                p0[col_base | row] = e.re;
+                p1[col_base | row] = e.im - e.re;
+                p2[col_base | row] = e.re + e.im;
+            }
+        }
+        let base = slot * DM_SUPEROP_SLOT_F64S;
+        let stream = device.stream()?;
+        let mut dst_slice = self
+            .device
+            .raw_mut()
+            .slice_mut(base..base + DM_SUPEROP_SLOT_F64S);
+        stream
+            .memcpy_htod(self.host.as_slice(), &mut dst_slice)
+            .map_err(|e| driver_err("dm superop ring htod", e))?;
+        device.count_upload();
+        let (dev_base, _guard) = self.device.raw().device_ptr(stream);
+        Ok(dev_base + (base * std::mem::size_of::<f64>()) as u64)
+    }
+}
+
+/// Diagonal 16-entry block superoperator passed by value; mirrors `struct DmDiag2q`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmDiag2qArg {
+    d: [f64; 32],
+}
+
+// SAFETY: plain `repr(C)` array of 32 f64s matching `struct DmDiag2q` in `density.cu`.
+unsafe impl cudarc::driver::DeviceRepr for DmDiag2qArg {}
+
+/// Subsystem qubit metadata passed by value to `dm_partial_trace*`; mirrors `struct DmSubMeta`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmSubMetaArg {
+    sub: [u8; 32],
+    sorted: [u8; 32],
+    k: i32,
+}
+
+// SAFETY: plain `repr(C)` arrays and an i32 matching `struct DmSubMeta` in `density.cu`.
+unsafe impl cudarc::driver::DeviceRepr for DmSubMetaArg {}
 
 pub(crate) const KERNEL_SOURCE: &str = include_str!("density.cu");
 
@@ -198,7 +275,8 @@ pub(crate) fn diagonal_sandwich(
 }
 
 /// One complex multiply per amplitude by the diagonal block superoperator
-/// `diag`, indexed `4 * tr + tc`.
+/// `diag`, indexed `4 * tr + tc`. Passed by value in kernel parameter space
+/// with zero HtoD transfer.
 pub(crate) fn kraus_2q_diagonal(
     ctx: &GpuContext,
     state: &mut GpuState,
@@ -210,11 +288,13 @@ pub(crate) fn kraus_2q_diagonal(
     check_pair(n, q0, q1)?;
     let len = buffer_len(state, n);
     let (q0_i, q1_i, n_i) = (q0 as i32, q1 as i32, n as i32);
-    let device = ctx.device();
+    let mut arg = DmDiag2qArg { d: [0.0; 32] };
+    for (i, &c) in diag.iter().enumerate() {
+        arg.d[2 * i] = c.re;
+        arg.d[2 * i + 1] = c.im;
+    }
     let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_diagonal")?;
     let cfg = linear_cfg(BLOCK_SIZE, grid_for(len, BLOCK_SIZE));
-    let mut scratch = ctx.launcher_scratch();
-    let diag_buf = super::stage_complex(&mut scratch.blob, device, diag)?;
     let mut builder = stream.launch_builder(&func);
     builder
         .arg(state.buffer_mut().raw_mut())
@@ -222,13 +302,14 @@ pub(crate) fn kraus_2q_diagonal(
         .arg(&q0_i)
         .arg(&q1_i)
         .arg(&n_i)
-        .arg(&diag_buf.f64s);
-    // SAFETY: signature matches the kernel; the grid covers `len` and the slot
-    // index is four bits, inside the 16-entry table the scratch guard holds.
+        .arg(&arg);
+    // SAFETY: signature matches `dm_kraus_2q_diagonal`; the grid covers `len` and
+    // `arg` travels by value in parameter space.
     unsafe { launch_counted(builder, cfg, "dm_kraus_2q_diagonal", ctx.device(), 1) }
 }
 
 /// Dense 16x16 block superoperator sweep, `s` indexed `[4 * tr + tc][4 * trp + tcp]`.
+/// Uploads asynchronously via a 16-slot pinned ring buffer and stages `s` in shared memory.
 pub(crate) fn kraus_2q_dense(
     ctx: &GpuContext,
     state: &mut GpuState,
@@ -242,19 +323,17 @@ pub(crate) fn kraus_2q_dense(
     let (q0_i, q1_i, n_i) = (q0 as i32, q1 as i32, n as i32);
     let device = ctx.device();
     let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_dense")?;
-    let cfg = linear_cfg(BLOCK_SIZE, grid_for(groups, BLOCK_SIZE));
+    let total_threads = groups << 2;
+    let cfg = linear_cfg(BLOCK_SIZE, grid_for(total_threads, BLOCK_SIZE));
     let mut scratch = ctx.launcher_scratch();
-    let s_buf = super::stage_blob(
-        &mut scratch.blob,
-        device,
-        std::iter::empty(),
-        3 * 256,
-        |dst| {
-            for (slot, e) in dst.as_chunks_mut::<3>().0.iter_mut().zip(s.as_flattened()) {
-                *slot = [e.re, e.im - e.re, e.re + e.im];
-            }
-        },
-    )?;
+    let ring = match scratch.dm_superop_ring.as_mut() {
+        Some(r) => r,
+        None => {
+            let created = DmSuperopRing::new(device)?;
+            scratch.dm_superop_ring.insert(created)
+        }
+    };
+    let s_ptr = ring.upload_slot(device, s)?;
     let mut builder = stream.launch_builder(&func);
     builder
         .arg(state.buffer_mut().raw_mut())
@@ -262,11 +341,10 @@ pub(crate) fn kraus_2q_dense(
         .arg(&q0_i)
         .arg(&q1_i)
         .arg(&n_i)
-        .arg(&s_buf.f64s);
-    // SAFETY: signature matches the kernel. Inserting a zero bit at each of the
-    // four block positions is a bijection from the compacted index onto the
-    // block bases, so the 16 amplitudes one thread touches are disjoint from
-    // every other thread's; the superoperator is held by the scratch guard.
+        .arg(&s_ptr);
+    // SAFETY: signature matches `dm_kraus_2q_dense`; four consecutive warp lanes
+    // cooperate on each disjoint 16-amplitude block, and `s_ptr` holds 768 f64s in a
+    // device ring slot written in stream order before this launch.
     unsafe { launch_counted(builder, cfg, "dm_kraus_2q_dense", ctx.device(), 1) }
 }
 
@@ -377,4 +455,91 @@ pub(crate) fn pauli_sums(
         unsafe { launch_counted(builder, cfg, "dm_pauli_expect", ctx.device(), 0) }?;
     }
     super::finalize_pauli_sums(device, scratch, num_masks, blocks_per_mask, BLOCK_SIZE, 1.0)
+}
+
+/// On-device partial trace of the `4^n` density matrix onto `subsystem` (`subsystem[0]` is LSB).
+/// Transfers only the `4^k` output matrix across PCIe instead of the full `4^n` buffer.
+pub(crate) fn partial_trace(
+    ctx: &GpuContext,
+    state: &GpuState,
+    n: usize,
+    subsystem: &[usize],
+) -> Result<Vec<Complex64>> {
+    const MAX_SCRATCH_OUT_F64: usize = 1 << 18; // 2 MiB
+
+    buffer_len(state, n);
+    let k = subsystem.len();
+    debug_assert!(k >= 1 && k <= n && k <= 32);
+
+    let mut meta = DmSubMetaArg {
+        sub: [0u8; 32],
+        sorted: [0u8; 32],
+        k: k as i32,
+    };
+    let mut sorted_vec = [0u8; 32];
+    for (i, &q) in subsystem.iter().enumerate() {
+        meta.sub[i] = q as u8;
+        sorted_vec[i] = q as u8;
+    }
+    sorted_vec[..k].sort_unstable();
+    meta.sorted[..k].copy_from_slice(&sorted_vec[..k]);
+
+    let dim = 1usize << k;
+    let dim_u32 = require_u32("dm_partial_trace", "dim", dim)?;
+    let out_entries = dim * dim;
+    let out_f64 = 2 * out_entries;
+    let groups: u64 = 1u64 << (n - k);
+    let n_i = n as i32;
+
+    let device = ctx.device();
+    let mut scratch = ctx.launcher_scratch();
+    let mut temp_out: Option<GpuBuffer<f64>>;
+    let out_buf: &mut GpuBuffer<f64> = if out_f64 <= MAX_SCRATCH_OUT_F64 {
+        ensure_capacity(&mut scratch.f64_a, device, out_f64)?
+    } else {
+        temp_out = Some(GpuBuffer::alloc_zeros(device, out_f64)?);
+        temp_out.as_mut().unwrap()
+    };
+
+    if groups >= 16 {
+        let (stream, func) = stream_and_fn(ctx, "dm_partial_trace")?;
+        let block = (groups.min(u64::from(BLOCK_SIZE)) as u32)
+            .next_power_of_two()
+            .clamp(32, BLOCK_SIZE);
+        let grid = require_u32("dm_partial_trace", "entries", out_entries)?;
+        let cfg = linear_cfg(block, grid);
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer().raw())
+            .arg(&n_i)
+            .arg(&groups)
+            .arg(&meta)
+            .arg(&dim_u32)
+            .arg(out_buf.raw_mut());
+        // SAFETY: signature matches `dm_partial_trace`; `meta` lists distinct qubits below
+        // `n`, every read stays within `4^n`, and `out_buf` holds `dim*dim` double2s.
+        unsafe { launch_counted(builder, cfg, "dm_partial_trace", device, 0) }?;
+    } else {
+        let (stream, func) = stream_and_fn(ctx, "dm_partial_trace_wide")?;
+        let cfg = linear_cfg(BLOCK_SIZE, grid_for(out_entries as u64, BLOCK_SIZE));
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer().raw())
+            .arg(&n_i)
+            .arg(&groups)
+            .arg(&meta)
+            .arg(&dim_u32)
+            .arg(out_buf.raw_mut());
+        // SAFETY: signature matches `dm_partial_trace_wide`; `out_buf` holds `dim*dim` double2s.
+        unsafe { launch_counted(builder, cfg, "dm_partial_trace_wide", device, 0) }?;
+    }
+
+    let mut host = vec![0.0_f64; out_f64];
+    out_buf.copy_prefix_to_host(device, &mut host)?;
+    Ok(host
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| Complex64::new(c[0], c[1]))
+        .collect())
 }

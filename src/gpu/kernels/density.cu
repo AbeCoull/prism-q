@@ -7,6 +7,22 @@
 
 // Base of the (q0, q1) block for compacted index m: a zero bit inserted at
 // each of the four block positions in ascending order.
+struct DmDiag2q { double d[32]; };
+struct DmSubMeta { unsigned char sub[32]; unsigned char sorted[32]; int k; };
+
+__device__ __forceinline__ unsigned long long dm_insert_zero_bits_u8(
+    unsigned long long idx, const unsigned char *sorted, int count)
+{
+    for (int i = 0; i < count; ++i) {
+        int bit = (int)sorted[i];
+        unsigned long long mask_lo = (1ULL << bit) - 1ULL;
+        unsigned long long lo = idx & mask_lo;
+        unsigned long long hi = idx >> bit;
+        idx = (hi << (bit + 1)) | lo;
+    }
+    return idx;
+}
+
 __device__ __forceinline__ unsigned long long dm_block_base(
     unsigned long long m, int q0, int q1, int n)
 {
@@ -119,10 +135,10 @@ extern "C" __global__ void dm_diagonal_sandwich(
     state[i] = cmul(state[i], cmul(k, b));
 }
 
-// Diagonal 16-entry block superoperator: one complex multiply per amplitude,
-// slot 4 * tr + tc read from the ket bits (tr) and bra bits (tc) of (q0, q1).
+// Diagonal 16-entry block superoperator passed by value in kernel parameter space:
+// one complex multiply per amplitude, slot 4 * tr + tc read from ket/bra bits of (q0, q1).
 extern "C" __global__ void dm_kraus_2q_diagonal(
-    double2 *state, unsigned long long len, int q0, int q1, int n, const double2 *diag)
+    double2 *state, unsigned long long len, int q0, int q1, int n, DmDiag2q diag)
 {
     unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= len) return;
@@ -130,37 +146,72 @@ extern "C" __global__ void dm_kraus_2q_diagonal(
              | (int)(((i >> (q1 + n)) & 1ULL) << 2)
              | (int)(((i >> q0) & 1ULL) << 1)
              | (int)((i >> q1) & 1ULL);
-    state[i] = cmul(state[i], diag[slot]);
+    double2 d = make_double2(diag.d[2 * slot], diag.d[2 * slot + 1]);
+    state[i] = cmul(state[i], d);
 }
 
-// Dense 16x16 block superoperator `s`, one block of 16 amplitudes per thread. Entry
-// m = a + ib is stored as (a, b - a, a + b), row-major, as `apply_fused_2q`, so each
-// complex multiply-add issues three FMAs.
+// Dense 16x16 block superoperator `s` stored as three transposed [col][row] planes
+// (Re, Im - Re, Re + Im) read through the read-only cache (`__ldg`) with zero shared
+// memory or barrier overhead. Four consecutive warp lanes cooperate on each
+// 16-amplitude block via `__shfl_sync` hoisted outside the 4-row accumulator loop,
+// cutting register pressure ~3x while keeping Gauss's 3-FMA complex multiply count.
 extern "C" __global__ void dm_kraus_2q_dense(
     double2 * __restrict__ state, unsigned long long groups, int q0, int q1, int n,
     const double * __restrict__ s)
 {
-    unsigned long long m = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned long long gid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned long long m = gid >> 2;
     if (m >= groups) return;
-    unsigned long long base = dm_block_base(m, q0, q1, n);
-    unsigned long long idx[16];
-    double2 v[16];
-    double sum[16];
-    for (int k = 0; k < 16; ++k) {
-        idx[k] = base | dm_block_offset(k, q0, q1, n);
-        v[k] = state[idx[k]];
-        sum[k] = v[k].x + v[k].y;
+
+    const unsigned int active = __activemask();
+    const int lane = (int)(threadIdx.x & 31u);
+    const int lane4 = lane & 3;
+    const int group_base_lane = lane & ~3;
+    const unsigned long long base = dm_block_base(m, q0, q1, n);
+
+    unsigned long long my_offs[4];
+    double2 v[4];
+    double sum[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        int k = (j << 2) | lane4;
+        my_offs[j] = dm_block_offset(k, q0, q1, n);
+        v[j] = state[base | my_offs[j]];
+        sum[j] = v[j].x + v[j].y;
     }
-    for (int row = 0; row < 16; ++row) {
-        double k1 = 0.0, k2 = 0.0, k3 = 0.0;
+
+    const double *s0 = s;
+    const double *s1 = s + 256;
+    const double *s2 = s + 512;
+    double k1[4] = {0.0, 0.0, 0.0, 0.0};
+    double k2[4] = {0.0, 0.0, 0.0, 0.0};
+    double k3[4] = {0.0, 0.0, 0.0, 0.0};
+
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        double vx = v[j].x;
+        double vy = v[j].y;
+        double vs = sum[j];
         #pragma unroll
-        for (int col = 0; col < 16; ++col) {
-            const double *e = &s[3 * (row * 16 + col)];
-            k1 = fma(e[0], sum[col], k1);
-            k2 = fma(e[1], v[col].x, k2);
-            k3 = fma(e[2], v[col].y, k3);
+        for (int src = 0; src < 4; ++src) {
+            int src_lane = group_base_lane | src;
+            double cx = __shfl_sync(active, vx, src_lane);
+            double cy = __shfl_sync(active, vy, src_lane);
+            double cs = __shfl_sync(active, vs, src_lane);
+            int col_base = ((j << 2) | src) << 4;
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                int idx = col_base | (r << 2) | lane4;
+                k1[r] = fma(__ldg(&s0[idx]), cs, k1[r]);
+                k2[r] = fma(__ldg(&s1[idx]), cx, k2[r]);
+                k3[r] = fma(__ldg(&s2[idx]), cy, k3[r]);
+            }
         }
-        state[idx[row]] = make_double2(k1 - k3, k1 + k2);
+    }
+
+    #pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        state[base | my_offs[r]] = make_double2(k1[r] - k3[r], k1[r] + k2[r]);
     }
 }
 
@@ -274,4 +325,99 @@ extern "C" __global__ void dm_pauli_expect_finalize(
         result[2 * k] = sr[0];
         result[2 * k + 1] = si[0];
     }
+}
+
+// On-device partial trace of the 4^n density matrix onto `meta.sub[0..meta.k]`
+// (LSB = sub[0]). Block `entry` reduces all `groups = 2^(n-k)` traced terms for
+// output cell `(r, c) = (entry / dim, entry % dim)`. Used when `groups >= 16`.
+extern "C" __global__ void dm_partial_trace(
+    const double2 * __restrict__ state,
+    int n,
+    unsigned long long groups,
+    DmSubMeta meta,
+    unsigned int dim,
+    double2 * __restrict__ out)
+{
+    __shared__ double warp_re[32];
+    __shared__ double warp_im[32];
+    const unsigned int entry = blockIdx.x;
+    const unsigned int r = entry / dim;
+    const unsigned int c = entry - r * dim;
+    unsigned long long off_r = 0ULL;
+    unsigned long long off_c = 0ULL;
+    for (int i = 0; i < meta.k; ++i) {
+        unsigned long long bit = 1ULL << meta.sub[i];
+        if ((r >> i) & 1u) off_r |= bit;
+        if ((c >> i) & 1u) off_c |= bit;
+    }
+
+    double re = 0.0;
+    double im = 0.0;
+    for (unsigned long long e = threadIdx.x; e < groups; e += blockDim.x) {
+        unsigned long long base = dm_insert_zero_bits_u8(e, meta.sorted, meta.k);
+        unsigned long long row_idx = base | off_r;
+        unsigned long long col_idx = base | off_c;
+        double2 v = state[(row_idx << n) | col_idx];
+        re += v.x;
+        im += v.y;
+    }
+
+    const unsigned int lane = threadIdx.x & 31u;
+    const unsigned int warp = threadIdx.x >> 5;
+    for (int off = 16; off > 0; off >>= 1) {
+        re += __shfl_down_sync(0xffffffffu, re, off);
+        im += __shfl_down_sync(0xffffffffu, im, off);
+    }
+    if (lane == 0u) {
+        warp_re[warp] = re;
+        warp_im[warp] = im;
+    }
+    __syncthreads();
+    if (warp == 0u) {
+        unsigned int nwarps = (blockDim.x + 31u) >> 5;
+        double sre = (lane < nwarps) ? warp_re[lane] : 0.0;
+        double sim = (lane < nwarps) ? warp_im[lane] : 0.0;
+        for (int off = 16; off > 0; off >>= 1) {
+            sre += __shfl_down_sync(0xffffffffu, sre, off);
+            sim += __shfl_down_sync(0xffffffffu, sim, off);
+        }
+        if (lane == 0u) {
+            out[entry] = make_double2(sre, sim);
+        }
+    }
+}
+
+// Wide subsystem partial trace (one thread per output entry) when `groups < 16`,
+// including full-register permutation (`k == n`, `groups == 1`).
+extern "C" __global__ void dm_partial_trace_wide(
+    const double2 * __restrict__ state,
+    int n,
+    unsigned long long groups,
+    DmSubMeta meta,
+    unsigned int dim,
+    double2 * __restrict__ out)
+{
+    unsigned long long entry = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned long long total = (unsigned long long)dim * (unsigned long long)dim;
+    if (entry >= total) return;
+    unsigned int r = (unsigned int)(entry / dim);
+    unsigned int c = (unsigned int)(entry - (unsigned long long)r * dim);
+    unsigned long long off_r = 0ULL;
+    unsigned long long off_c = 0ULL;
+    for (int i = 0; i < meta.k; ++i) {
+        unsigned long long bit = 1ULL << meta.sub[i];
+        if ((r >> i) & 1u) off_r |= bit;
+        if ((c >> i) & 1u) off_c |= bit;
+    }
+    double re = 0.0;
+    double im = 0.0;
+    for (unsigned long long e = 0ULL; e < groups; ++e) {
+        unsigned long long base = dm_insert_zero_bits_u8(e, meta.sorted, meta.k);
+        unsigned long long row_idx = base | off_r;
+        unsigned long long col_idx = base | off_c;
+        double2 v = state[(row_idx << n) | col_idx];
+        re += v.x;
+        im += v.y;
+    }
+    out[entry] = make_double2(re, im);
 }

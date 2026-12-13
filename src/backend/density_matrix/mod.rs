@@ -870,23 +870,20 @@ impl Backend for DensityMatrixBackend {
         })
     }
 
-    /// Partial trace of the `4^n` buffer, `2^(n + k)` reads. At `k = n` the
-    /// buffer itself comes back, its rows and columns in `subsystem` order.
+    /// Partial trace of the `4^n` buffer, `2^(n + k)` reads. On the device,
+    /// the reduction runs on GPU and transfers only the `4^k` output matrix
+    /// across PCIe without hitting the full-register export cap.
     fn reduced_density_matrix(&mut self, subsystem: &[usize]) -> Result<Vec<Complex64>> {
         schmidt::validate_qubit_set(subsystem, self.num_qubits)?;
         let dim =
             reduced_density::reduced_density_side(self.name(), subsystem.len(), &self.limits)?;
         #[cfg(feature = "gpu")]
-        let readback = self
-            .sv
-            .gpu_state()
-            .map(|_| self.sv.export_statevector())
-            .transpose()?;
-        #[cfg(feature = "gpu")]
-        let buffer = readback.as_deref().unwrap_or(self.sv.state.as_slice());
-        #[cfg(not(feature = "gpu"))]
-        let buffer = self.sv.state.as_slice();
-        let mut rho = self.partial_trace(buffer, subsystem);
+        if let Some(gpu) = self.sv.gpu_state() {
+            let mut rho = dk::partial_trace(gpu.context(), gpu, self.num_qubits, subsystem)?;
+            reduced_density::normalize_trace(&mut rho, dim);
+            return Ok(rho);
+        }
+        let mut rho = self.partial_trace(&self.sv.state, subsystem);
         reduced_density::normalize_trace(&mut rho, dim);
         Ok(rho)
     }
@@ -1086,6 +1083,23 @@ impl Backend for DensityMatrixBackend {
             r11 += self.sv.state[i1 * d + i1];
         }
         Ok([[r00, r01], [r10, r11]])
+    }
+
+    fn reduced_density_matrix_2q(&mut self, q0: usize, q1: usize) -> Result<[[Complex64; 4]; 4]> {
+        assert_ne!(q0, q1, "reduced_density_matrix_2q needs distinct qubits");
+        schmidt::validate_qubit_set(&[q1, q0], self.num_qubits)?;
+        #[cfg(feature = "gpu")]
+        let mut flat = if let Some(gpu) = self.sv.gpu_state() {
+            dk::partial_trace(gpu.context(), gpu, self.num_qubits, &[q1, q0])?
+        } else {
+            self.partial_trace(&self.sv.state, &[q1, q0])
+        };
+        #[cfg(not(feature = "gpu"))]
+        let mut flat = self.partial_trace(&self.sv.state, &[q1, q0]);
+        reduced_density::normalize_trace(&mut flat, 4);
+        Ok(std::array::from_fn(|r| {
+            std::array::from_fn(|c| flat[r * 4 + c])
+        }))
     }
 
     /// Evolve `rho -> K rho K^dagger` for an arbitrary `K`, on the same kernel

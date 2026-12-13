@@ -107,7 +107,8 @@ pub(crate) fn evolve_density_matrix(
 
     let evolve = move || -> Result<DensityMatrixBackend> {
         let defer = circuit.num_qubits >= MIN_DEFERRED_QUBITS;
-        let mut deferred = DeferredSuperoperators::new(circuit.num_qubits);
+        let on_gpu = dm.placement() == crate::metadata::Placement::Device;
+        let mut deferred = DeferredSuperoperators::new(circuit.num_qubits, on_gpu);
         for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
             let mut trailing: &[NoiseEvent] = events;
             let mut folded_pair = None;

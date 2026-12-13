@@ -504,3 +504,60 @@ fn stabilizer_gpu_colmajor_single_upload_and_multiblock_det_census() {
         "partial deterministic run should read only 1 random mask + 1 run buffer: {part_census:?}"
     );
 }
+
+#[test]
+fn dm_gpu_diagonal_superop_zero_upload_and_device_rdm_census() {
+    use num_complex::Complex64;
+    use prism_q::backend::density_matrix::DensityMatrixBackend;
+
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+    let n = 8usize;
+    let mut dm = DensityMatrixBackend::new(42).with_gpu(ctx.clone());
+    dm.init(n, 0).unwrap();
+    let circuit = prism_q::circuits::random_circuit(n, 2, 0xDEAD_BEEF);
+    dm.apply_instructions(&circuit.instructions).unwrap();
+
+    // Diagonal 2q Kraus (tensor product of 1q phase damping) travels in kernel params: 0 uploads.
+    let z = Complex64::new(0.0, 0.0);
+    let o = Complex64::new(1.0, 0.0);
+    let g = 0.1_f64;
+    let k1 = [
+        [[o, z], [z, Complex64::new((1.0 - g).sqrt(), 0.0)]],
+        [[z, z], [z, Complex64::new(g.sqrt(), 0.0)]],
+    ];
+    let mut k2 = Vec::new();
+    for a in &k1 {
+        for b in &k1 {
+            let mut m = [[z; 4]; 4];
+            for r0 in 0..2 {
+                for r1 in 0..2 {
+                    for c0 in 0..2 {
+                        for c1 in 0..2 {
+                            m[r0 * 2 + r1][c0 * 2 + c1] = a[r0][c0] * b[r1][c1];
+                        }
+                    }
+                }
+            }
+            k2.push(m);
+        }
+    }
+    let before_diag = ctx.pass_census();
+    dm.apply_2q_kraus(0, 1, &k2);
+    let diag_census = ctx.pass_census() - before_diag;
+    assert_eq!(
+        diag_census.uploads, 0,
+        "diagonal 2q superop must travel by kernel parameter: {diag_census:?}"
+    );
+
+    let before_rdm = ctx.pass_census();
+    let rho = dm.reduced_density_matrix(&[0, 3, 6]).unwrap();
+    let rdm_census = ctx.pass_census() - before_rdm;
+    assert_eq!(rho.len(), 64);
+    assert_eq!(
+        (rdm_census.launches, rdm_census.drains),
+        (1, 1),
+        "device DM partial trace should run 1 launch and 1 tiny drain: {rdm_census:?}"
+    );
+}

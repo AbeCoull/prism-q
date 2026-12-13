@@ -125,6 +125,20 @@ fn min_folded_maps(num_qubits: usize) -> usize {
     }
 }
 
+/// GPU-calibrated fold floor: dense 16x16 superoperators issue 48 FP64 FMAs per
+/// amplitude, so inside GPU L2 (`bytes < 32 MiB`, `n <= 10`) folding pays only when
+/// absorbing at least three maps, and past L2 (`n >= 11`) when absorbing at least two.
+const GPU_L2_THRESHOLD_BYTES: usize = 32 << 20;
+
+fn min_folded_maps_gpu(num_qubits: usize) -> usize {
+    let bytes = size_of::<Complex64>() << (2 * num_qubits);
+    if bytes >= GPU_L2_THRESHOLD_BYTES {
+        MIN_FOLDED_MAPS_IN_CACHE
+    } else {
+        MIN_FOLDED_MAPS_SMALL
+    }
+}
+
 /// One-qubit block superoperators the exact noisy walk holds back per qubit.
 ///
 /// Gates and one-qubit channels on a qubit compose here rather than sweeping
@@ -188,10 +202,14 @@ impl PairChannel {
 }
 
 impl DeferredSuperoperators {
-    pub(crate) fn new(num_qubits: usize) -> Self {
+    pub(crate) fn new(num_qubits: usize, on_gpu: bool) -> Self {
         Self {
             pending: vec![None; num_qubits],
-            min_maps: min_folded_maps(num_qubits),
+            min_maps: if on_gpu {
+                min_folded_maps_gpu(num_qubits)
+            } else {
+                min_folded_maps(num_qubits)
+            },
         }
     }
 

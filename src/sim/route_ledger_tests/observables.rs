@@ -314,8 +314,12 @@ pub(super) fn observable_value(state: &[Complex64], observable: &PauliObservable
 fn grouped_observable_routes_match_the_unfused_statevector() {
     let n = 6;
     let observable = many_term_observable(n);
+    // Under --cfg prism_lowered_thresholds, TENSOR_ROUTE_MIN_QUBITS drops to 4, so
+    // Auto routes the shallow 2-layer 6-qubit brickwork to TensorNetwork instead of
+    // GroupedStatevector (still matching the unfused statevector mean).
+    let auto_grouped = !cfg!(prism_lowered_thresholds);
     for (circuit, kind, grouped) in [
-        (dense(n), BackendKind::Auto, true),
+        (dense(n), BackendKind::Auto, auto_grouped),
         (dense(n), BackendKind::Statevector, true),
         (clifford(n), BackendKind::Auto, false),
         (dense(n), BackendKind::Mps { max_bond_dim: 64 }, false),
@@ -600,9 +604,10 @@ fn below_cap_specialized_observable_expectation_and_variance_match_statevector()
         ResolvedBackend::StabilizerRank,
     );
 
-    // 3. ZxPhaseTeleport (6q Clifford+T whose T/Tdg pair teleports away to Clifford).
-    let mut zx = Circuit::new(6, 0);
-    for q in 0..6 {
+    // 3. ZxPhaseTeleport (3q Clifford+T: below MIN_AUTO_REGISTER_EXPECTATION_QUBITS
+    // even under lowered thresholds, and the T/Tdg pair teleports away to Clifford).
+    let mut zx = Circuit::new(3, 0);
+    for q in 0..3 {
         zx.add_gate(Gate::H, &[q]);
     }
     zx.add_gate(Gate::T, &[0]);
@@ -613,12 +618,11 @@ fn below_cap_specialized_observable_expectation_and_variance_match_statevector()
     zx.add_gate(Gate::H, &[1]);
     zx.add_gate(Gate::Cx, &[0, 1]);
     zx.add_gate(Gate::Tdg, &[0]);
-    for q in 0..5 {
-        zx.add_gate(Gate::Cx, &[q, q + 1]);
-    }
+    zx.add_gate(Gate::Cx, &[0, 1]);
+    zx.add_gate(Gate::Cx, &[1, 2]);
     let zx_obs = PauliObservable::from_terms([
         (0.7, vec![PauliTerm::z(0)]),
-        (-0.3, vec![PauliTerm::x(2), PauliTerm::z(4)]),
+        (-0.3, vec![PauliTerm::x(1), PauliTerm::z(2)]),
     ])
     .unwrap();
     assert_observable_route(
@@ -703,21 +707,25 @@ fn below_cap_specialized_observable_expectation_and_variance_match_statevector()
         ResolvedBackend::TensorNetwork,
     );
 
-    // 8. Factored (10q two disjoint 5-qubit complex blocks).
-    let mut fact = Circuit::new(10, 0);
-    for base in [0usize, 5] {
-        for q in base..base + 5 {
+    // 8. Factored (14q two disjoint 7-qubit complex blocks with a 7-qubit Mcu in each
+    // block so tensor size 4^7 exceeds AUTO_EXPECTATION_PEAK_BOUND even under lowered
+    // thresholds).
+    let mut fact = Circuit::new(14, 0);
+    let mcu_rx = Gate::mcu(Gate::Rx(0.41).matrix_2x2(), 6);
+    for base in [0usize, 7] {
+        for q in base..base + 7 {
             fact.add_gate(Gate::Ry(0.4 + 0.07 * q as f64), &[q]);
             fact.add_gate(Gate::Rz(0.3 + 0.05 * q as f64), &[q]);
         }
-        for q in base..base + 4 {
+        for q in base..base + 6 {
             fact.add_gate(Gate::Cx, &[q, q + 1]);
         }
-        fact.add_gate(Gate::Cx, &[base + 4, base]);
+        let targets: Vec<usize> = (base..base + 7).collect();
+        fact.add_gate(mcu_rx.clone(), &targets);
     }
     let fact_obs = PauliObservable::from_terms([
-        (0.5, vec![PauliTerm::z(0), PauliTerm::z(5)]),
-        (-0.3, vec![PauliTerm::x(2), PauliTerm::y(7)]),
+        (0.5, vec![PauliTerm::z(0), PauliTerm::z(7)]),
+        (-0.3, vec![PauliTerm::x(2), PauliTerm::y(9)]),
     ])
     .unwrap();
     assert_observable_route("factored", &fact, &fact_obs, ResolvedBackend::Factored);

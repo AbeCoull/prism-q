@@ -105,12 +105,27 @@ impl<'c> Simulate<'c, Seeded> {
             self.fork().expectation_values(&strings)?
         };
 
-        let mut state = None;
-        if specs
+        let has_state_vector = specs
             .iter()
-            .any(|spec| matches!(spec, ResultSpec::StateVector | ResultSpec::Amplitude(_)))
-        {
+            .any(|spec| matches!(spec, ResultSpec::StateVector));
+        let has_amplitude = specs
+            .iter()
+            .any(|spec| matches!(spec, ResultSpec::Amplitude(_)));
+        let native_tn_amplitude = !has_state_vector
+            && has_amplitude
+            && matches!(
+                self.kind,
+                super::BackendKind::TensorNetwork | super::BackendKind::TensorNetworkBounded { .. }
+            )
+            && self.noise_model.is_none()
+            && self.initial_state.is_none();
+
+        let mut state = None;
+        let mut tn_backend = None;
+        if has_state_vector || (has_amplitude && !native_tn_amplitude) {
             self.state_once(&mut state)?;
+        } else if native_tn_amplitude {
+            self.tn_once(&mut tn_backend)?;
         }
         let mut computed = Vec::with_capacity(specs.len());
         for (spec, sums) in specs.iter().zip(&requested) {
@@ -120,16 +135,30 @@ impl<'c> Simulate<'c, Seeded> {
                     ResultValue::StateVector(reverse_state(amplitudes, num_qubits))
                 }
                 (ResultSpec::Amplitude(states), _) => {
-                    let amplitudes = self.state_once(&mut state)?;
-                    ResultValue::Amplitude(
-                        states
+                    if native_tn_amplitude {
+                        let parsed = states
                             .iter()
-                            .map(|label| {
-                                let at = basis_index(label, num_qubits)?;
-                                Ok((label.clone(), amplitudes[at]))
-                            })
-                            .collect::<Result<Vec<_>>>()?,
-                    )
+                            .map(|label| parse_basis_bits(label, num_qubits))
+                            .collect::<Result<Vec<_>>>()?;
+                        let tn = self.tn_once(&mut tn_backend)?;
+                        let amplitudes = tn.amplitudes_of(&parsed)?;
+                        super::ensure_exact_result(
+                            self.require_exact,
+                            &super::backend_metadata(tn),
+                        )?;
+                        ResultValue::Amplitude(states.iter().cloned().zip(amplitudes).collect())
+                    } else {
+                        let amplitudes = self.state_once(&mut state)?;
+                        ResultValue::Amplitude(
+                            states
+                                .iter()
+                                .map(|label| {
+                                    let at = basis_index(label, num_qubits)?;
+                                    Ok((label.clone(), amplitudes[at]))
+                                })
+                                .collect::<Result<Vec<_>>>()?,
+                        )
+                    }
                 }
                 (ResultSpec::Probability(targets), _) => {
                     let targets = resolve(targets, num_qubits);
@@ -344,6 +373,34 @@ impl<'c> Simulate<'c, Seeded> {
         Ok(cache.as_deref().expect("just filled"))
     }
 
+    /// Execute the circuit on a tensor-network backend once for native amplitude
+    /// queries, reusing it across multiple `Amplitude` specs in the same call.
+    fn tn_once<'s>(
+        &self,
+        cache: &'s mut Option<crate::backend::tensornetwork::TensorNetworkBackend>,
+    ) -> Result<&'s crate::backend::tensornetwork::TensorNetworkBackend> {
+        if cache.is_none() {
+            self.reject_saves("state_vector")?;
+            let limits = self.resolved_limits()?;
+            let req = self.route_request(&limits);
+            let decision = super::decide_diagnostic_request(req, super::Diagnostic::StateVector)?;
+            super::reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+            let tolerance = match self.kind {
+                super::BackendKind::TensorNetworkBounded { tolerance } => Some(tolerance),
+                _ => None,
+            };
+            let mut tn = crate::backend::tensornetwork::TensorNetworkBackend::with_limits(
+                self.seed.seed,
+                tolerance,
+                &limits,
+            );
+            super::execute(&mut tn, self.circuit, &super::SimOptions::classical_only())?;
+            super::ensure_exact_result(self.require_exact, &super::backend_metadata(&tn))?;
+            *cache = Some(tn);
+        }
+        Ok(cache.as_ref().expect("just filled"))
+    }
+
     /// A copy of the request, so one builder can drive several terminals.
     fn fork(&self) -> Simulate<'c, Seeded> {
         Simulate {
@@ -489,6 +546,29 @@ fn resolve(targets: &Targets, num_qubits: usize) -> Vec<usize> {
         Targets::All => (0..num_qubits).collect(),
         Targets::These(qubits) => qubits.clone(),
     }
+}
+
+/// Parse a Braket basis bitstring into per-qubit bits (`bits[q]` for qubit `q`),
+/// where the leftmost character names qubit 0.
+fn parse_basis_bits(label: &str, num_qubits: usize) -> Result<Vec<bool>> {
+    if label.len() != num_qubits {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "basis state `{label}` names {} qubit(s) of {num_qubits}",
+                label.len()
+            ),
+        });
+    }
+    label
+        .chars()
+        .map(|bit| match bit {
+            '0' => Ok(false),
+            '1' => Ok(true),
+            other => Err(PrismError::InvalidParameter {
+                message: format!("basis state `{label}` has `{other}` where a bit belongs"),
+            }),
+        })
+        .collect()
 }
 
 /// Index of the basis state a Braket bitstring names: the leftmost character is

@@ -18,6 +18,7 @@ use super::plan::{
     plan_with_restarts,
 };
 use super::tensor::{BufferPool, Tensor, contract, contract_with, transpose};
+use crate::hash::FxHashMap;
 
 /// Peak-intermediate cap, slice budget and truncation tolerance one
 /// contraction runs under.
@@ -55,6 +56,24 @@ pub(super) struct SlicePlan {
     pub(super) peak: usize,
 }
 
+#[cfg(test)]
+impl SlicePlan {
+    pub(super) fn from_legs(legs: &[LegId], dims: &[usize], peak: usize) -> Self {
+        let count = dims.iter().product();
+        Self {
+            legs: SmallVec::from_slice(legs),
+            dims: SmallVec::from_slice(dims),
+            count,
+            peak,
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(super) fn legs(&self) -> &[LegId] {
+        &self.legs
+    }
+}
+
 thread_local! {
     pub(super) static LAST_SLICE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
     pub(super) static LAST_DISCARDED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
@@ -75,14 +94,81 @@ pub(super) fn last_discarded() -> f64 {
 
 /// Cost of one slice of a plan, and the legs a further slice could act on.
 ///
-/// `peak` is the largest intermediate, `total` sums them all, and `hot` holds
-/// every leg carried by an intermediate over the cap. Ranking on `total` as
-/// well as `peak` is what carries the search off a plateau, where several
-/// intermediates sit at the peak and no single leg reaches all of them.
+/// `peak` is the largest intermediate, `total` sums them all, `hoisted_flops`
+/// sums multiply-adds on slice-independent subtrees (executed once),
+/// `active_flops` sums multiply-adds on slice-dependent steps (executed per
+/// slice), and `hot` holds every leg carried by an intermediate over the cap.
+/// Ranking on `total` and multiply-add work as well as `peak` carries the
+/// search off a plateau, where several intermediates sit at the peak and no
+/// single leg reaches all of them.
 pub(super) struct SliceCost {
     pub(super) peak: usize,
     pub(super) total: usize,
+    pub(super) hoisted_flops: usize,
+    pub(super) active_flops: usize,
+    #[cfg(feature = "parallel")]
+    pub(super) active_par_flops: usize,
     pub(super) hot: Vec<LegId>,
+}
+
+impl SliceCost {
+    fn total_flops(&self, slice_count: usize) -> usize {
+        self.hoisted_flops
+            .saturating_add(slice_count.saturating_mul(self.active_flops))
+    }
+}
+
+/// Minimum contraction step multiply-adds (`m * k * n`) that dispatch in
+/// parallel inside faer when outer slices run sequentially.
+#[cfg(feature = "parallel")]
+const INNER_PAR_FLOPS_MIN: usize = 1 << 20;
+
+/// Minimum total slice work (complex multiply-adds) before extending a slice
+/// plan for multi-wave Rayon parallelism. Below this threshold extra slicing
+/// adds more scheduling overhead than it recovers.
+#[cfg(feature = "parallel")]
+const MIN_PAR_SLICE_WORK: usize = 1 << 18;
+
+/// Target waves per Rayon worker when extending a slice plan for parallel
+/// execution.
+#[cfg(feature = "parallel")]
+const PAR_SLICE_TARGET_WAVES: usize = 3;
+
+/// Maximum total multiply-add multiplier over the cap-fitting slice plan that
+/// parallel slice extension may pay to unlock concurrent waves.
+#[cfg(feature = "parallel")]
+const MAX_PAR_SLICE_FLOP_OVERHEAD: f64 = 2.0;
+
+/// Maximum combined intermediate elements across concurrent slice workers:
+/// 2^28 Complex64 elements (4 GiB), allowing full thread concurrency for
+/// slices up to 2^24 elements on a 16-thread host while capping worker count
+/// when individual slices are very large.
+#[cfg(feature = "parallel")]
+const MAX_CONCURRENT_SLICE_ELEMS: usize = 1 << 28;
+
+/// Worker count for parallel slice execution: bounded by available threads,
+/// slice count, and a combined intermediate memory ceiling across workers.
+#[cfg(feature = "parallel")]
+pub(super) fn slice_concurrency(
+    slice_peak: usize,
+    slice_count: usize,
+    peak_cap: usize,
+    threads: usize,
+) -> usize {
+    let mem_cap = peak_cap.max(MAX_CONCURRENT_SLICE_ELEMS);
+    let by_mem = mem_cap / slice_peak.max(1);
+    by_mem.clamp(1, slice_count.max(1)).min(threads.max(1))
+}
+
+fn contraction_flops(a: &TensorMeta, b: &TensorMeta) -> usize {
+    let a_elems = a.num_elements();
+    let mut b_free = 1usize;
+    for (bi, &leg) in b.legs.iter().enumerate() {
+        if !a.legs.contains(&leg) {
+            b_free = b_free.saturating_mul(b.shape[bi]);
+        }
+    }
+    a_elems.saturating_mul(b_free)
 }
 
 /// Replay `plan` over metadata with every leg in `sliced` pinned to extent 1.
@@ -95,15 +181,19 @@ pub(super) fn sliced_cost(
     sliced: &[LegId],
     cap: usize,
 ) -> SliceCost {
+    let mut dep = Vec::with_capacity(metas.len() + plan.pairs.len());
     let mut slots: Vec<Option<TensorMeta>> = metas
         .iter()
         .map(|meta| {
             let mut meta = meta.clone();
+            let mut is_dep = false;
             for (axis, leg) in meta.legs.iter().enumerate() {
                 if sliced.contains(leg) {
                     meta.shape[axis] = 1;
+                    is_dep = true;
                 }
             }
+            dep.push(is_dep);
             Some(meta)
         })
         .collect();
@@ -111,11 +201,27 @@ pub(super) fn sliced_cost(
     let mut cost = SliceCost {
         peak: 0,
         total: 0,
+        hoisted_flops: 0,
+        active_flops: 0,
+        #[cfg(feature = "parallel")]
+        active_par_flops: 0,
         hot: Vec::new(),
     };
     for &(i, j) in &plan.pairs {
         let a = slots[i].take().expect("planned pair is live");
         let b = slots[j].take().expect("planned pair is live");
+        let is_dep = dep[i] || dep[j];
+        dep.push(is_dep);
+        let flops = contraction_flops(&a, &b);
+        if is_dep {
+            cost.active_flops = cost.active_flops.saturating_add(flops);
+            #[cfg(feature = "parallel")]
+            if flops >= INNER_PAR_FLOPS_MIN {
+                cost.active_par_flops = cost.active_par_flops.saturating_add(flops);
+            }
+        } else {
+            cost.hoisted_flops = cost.hoisted_flops.saturating_add(flops);
+        }
         let result = contract_meta(&a, &b);
         let elements = result.num_elements();
         cost.peak = cost.peak.max(elements);
@@ -176,11 +282,522 @@ pub(super) fn choose_slices(
     search_slices(metas, plan, limits)
 }
 
+fn effective_slice_threads() -> usize {
+    #[cfg(feature = "parallel")]
+    {
+        if crate::backend::serial_kernels() {
+            1
+        } else {
+            rayon::current_num_threads().max(1)
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        1
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SliceMetrics {
+    peak: usize,
+    total: usize,
+    hoisted_flops: usize,
+    active_flops: usize,
+    #[cfg(feature = "parallel")]
+    active_par_flops: usize,
+}
+
+impl SliceMetrics {
+    fn total_flops(&self, slice_count: usize) -> usize {
+        self.hoisted_flops
+            .saturating_add(slice_count.saturating_mul(self.active_flops))
+    }
+}
+
+struct StepEffect {
+    step: u32,
+    elem_div: usize,
+    flop_div: usize,
+}
+
+struct CandMeta {
+    leg: LegId,
+    dim: usize,
+    effects: Vec<StepEffect>,
+}
+
+/// Precomputed per-candidate impact on a fixed contraction plan.
+///
+/// Pinning a leg to extent 1 leaves the leg topology of every planned pair
+/// intact, so each candidate leg only divides element and multiply-add counts
+/// on steps that carry it and marks ancestor steps slice-dependent. Reusing
+/// these tables evaluates each candidate without cloning `TensorMeta` trees.
+struct SliceSearchState {
+    cands: Vec<CandMeta>,
+    step_out_cands: Vec<SmallVec<[u32; 8]>>,
+    cur_elems: Vec<usize>,
+    cur_flops: Vec<usize>,
+    cur_dep: Vec<bool>,
+    sliced: Vec<bool>,
+    metrics: SliceMetrics,
+}
+
+impl SliceSearchState {
+    fn new(metas: &[TensorMeta], plan: &ContractionPlan) -> Option<Self> {
+        let raw_cands = sliceable_legs(metas);
+        let num_cands = raw_cands.len();
+        let num_steps = plan.pairs.len();
+        let leaf_count = metas.len();
+
+        let mut leg_to_cand: FxHashMap<LegId, u32> =
+            FxHashMap::with_capacity_and_hasher(num_cands, Default::default());
+        for (ci, &(leg, _)) in raw_cands.iter().enumerate() {
+            leg_to_cand.insert(leg, ci as u32);
+        }
+
+        let mut leaf_holders: Vec<SmallVec<[u32; 2]>> = vec![SmallVec::new(); num_cands];
+        for (slot, meta) in metas.iter().enumerate() {
+            for &leg in &meta.legs {
+                if let Some(&ci) = leg_to_cand.get(&leg) {
+                    let holders = &mut leaf_holders[ci as usize];
+                    let slot_u32 = slot as u32;
+                    if !holders.contains(&slot_u32) {
+                        holders.push(slot_u32);
+                    }
+                }
+            }
+        }
+
+        let mut parent = vec![u32::MAX; leaf_count + num_steps];
+        let mut slots: Vec<Option<TensorMeta>> = metas.iter().cloned().map(Some).collect();
+        slots.reserve(num_steps);
+        let mut cur_elems = Vec::with_capacity(num_steps);
+        let mut cur_flops = Vec::with_capacity(num_steps);
+        let mut step_out_cands: Vec<SmallVec<[u32; 8]>> = Vec::with_capacity(num_steps);
+        let mut cand_out: Vec<Vec<u32>> = vec![Vec::new(); num_cands];
+        let mut cand_flop: Vec<Vec<u32>> = vec![Vec::new(); num_cands];
+
+        let mut peak = 0usize;
+        let mut total = 0usize;
+        let mut hoisted_flops = 0usize;
+        for (step, &(i, j)) in plan.pairs.iter().enumerate() {
+            let dst = (leaf_count + step) as u32;
+            parent[i] = dst;
+            parent[j] = dst;
+            let a = slots[i].take().expect("planned pair is live");
+            let b = slots[j].take().expect("planned pair is live");
+            let flops = contraction_flops(&a, &b);
+            if flops == usize::MAX {
+                return None;
+            }
+            let step_u32 = step as u32;
+            for &leg in &a.legs {
+                if let Some(&ci) = leg_to_cand.get(&leg) {
+                    cand_flop[ci as usize].push(step_u32);
+                }
+            }
+            for &leg in &b.legs {
+                if !a.legs.contains(&leg)
+                    && let Some(&ci) = leg_to_cand.get(&leg)
+                {
+                    cand_flop[ci as usize].push(step_u32);
+                }
+            }
+            let result = contract_meta(&a, &b);
+            let elems = result.num_elements();
+            if elems == usize::MAX {
+                return None;
+            }
+            let mut out_c: SmallVec<[u32; 8]> = SmallVec::new();
+            for &leg in &result.legs {
+                if let Some(&ci) = leg_to_cand.get(&leg) {
+                    cand_out[ci as usize].push(step_u32);
+                    if !out_c.contains(&ci) {
+                        out_c.push(ci);
+                    }
+                }
+            }
+            step_out_cands.push(out_c);
+            cur_elems.push(elems);
+            cur_flops.push(flops);
+            peak = peak.max(elems);
+            total = total.checked_add(elems)?;
+            hoisted_flops = hoisted_flops.checked_add(flops)?;
+            slots.push(Some(result));
+        }
+
+        let mut cands = Vec::with_capacity(num_cands);
+        let mut dep_steps: Vec<u32> = Vec::new();
+        for (ci, &(leg, dim)) in raw_cands.iter().enumerate() {
+            dep_steps.clear();
+            for &leaf in &leaf_holders[ci] {
+                let mut cur = parent[leaf as usize];
+                while cur != u32::MAX {
+                    dep_steps.push(cur - leaf_count as u32);
+                    cur = parent[cur as usize];
+                }
+            }
+            dep_steps.sort_unstable();
+            dep_steps.dedup();
+
+            let outs = &cand_out[ci];
+            let flops = &cand_flop[ci];
+            let mut oi = 0usize;
+            let mut fi = 0usize;
+            let mut effects = Vec::with_capacity(dep_steps.len());
+            for &step in &dep_steps {
+                let mut elem_div = 1usize;
+                while oi < outs.len() && outs[oi] == step {
+                    elem_div = elem_div.checked_mul(dim)?;
+                    oi += 1;
+                }
+                let mut flop_div = 1usize;
+                while fi < flops.len() && flops[fi] == step {
+                    flop_div = flop_div.checked_mul(dim)?;
+                    fi += 1;
+                }
+                effects.push(StepEffect {
+                    step,
+                    elem_div,
+                    flop_div,
+                });
+            }
+            debug_assert_eq!(oi, outs.len());
+            debug_assert_eq!(fi, flops.len());
+
+            cands.push(CandMeta { leg, dim, effects });
+        }
+
+        Some(Self {
+            cands,
+            step_out_cands,
+            cur_elems,
+            cur_flops,
+            cur_dep: vec![false; num_steps],
+            sliced: vec![false; num_cands],
+            metrics: SliceMetrics {
+                peak,
+                total,
+                hoisted_flops,
+                active_flops: 0,
+                #[cfg(feature = "parallel")]
+                active_par_flops: 0,
+            },
+        })
+    }
+
+    fn eval_candidate(&self, ci: usize) -> SliceMetrics {
+        let mut total = self.metrics.total;
+        let mut hoisted_flops = self.metrics.hoisted_flops;
+        let mut active_flops = self.metrics.active_flops;
+        #[cfg(feature = "parallel")]
+        let mut active_par_flops = self.metrics.active_par_flops;
+        let mut touched_peak = false;
+        let effs = &self.cands[ci].effects;
+
+        for eff in effs {
+            let s = eff.step as usize;
+            let old_e = self.cur_elems[s];
+            if eff.elem_div > 1 {
+                let new_e = old_e / eff.elem_div;
+                total -= old_e - new_e;
+                if old_e == self.metrics.peak {
+                    touched_peak = true;
+                }
+            }
+            let old_f = self.cur_flops[s];
+            let new_f = if eff.flop_div > 1 {
+                old_f / eff.flop_div
+            } else {
+                old_f
+            };
+            if self.cur_dep[s] {
+                active_flops -= old_f - new_f;
+                #[cfg(feature = "parallel")]
+                {
+                    if old_f >= INNER_PAR_FLOPS_MIN {
+                        active_par_flops -= old_f;
+                    }
+                    if new_f >= INNER_PAR_FLOPS_MIN {
+                        active_par_flops += new_f;
+                    }
+                }
+            } else {
+                hoisted_flops -= old_f;
+                active_flops += new_f;
+                #[cfg(feature = "parallel")]
+                if new_f >= INNER_PAR_FLOPS_MIN {
+                    active_par_flops += new_f;
+                }
+            }
+        }
+
+        let peak = if touched_peak {
+            let mut max_e = 0usize;
+            let mut ei = 0usize;
+            for (s, &e) in self.cur_elems.iter().enumerate() {
+                while ei < effs.len() && (effs[ei].step as usize) < s {
+                    ei += 1;
+                }
+                let val = if ei < effs.len() && effs[ei].step as usize == s && effs[ei].elem_div > 1
+                {
+                    e / effs[ei].elem_div
+                } else {
+                    e
+                };
+                max_e = max_e.max(val);
+            }
+            max_e
+        } else {
+            self.metrics.peak
+        };
+
+        SliceMetrics {
+            peak,
+            total,
+            hoisted_flops,
+            active_flops,
+            #[cfg(feature = "parallel")]
+            active_par_flops,
+        }
+    }
+
+    fn commit(&mut self, ci: usize, next_metrics: SliceMetrics) {
+        self.sliced[ci] = true;
+        for eff in &self.cands[ci].effects {
+            let s = eff.step as usize;
+            if eff.elem_div > 1 {
+                self.cur_elems[s] /= eff.elem_div;
+            }
+            if eff.flop_div > 1 {
+                self.cur_flops[s] /= eff.flop_div;
+            }
+            self.cur_dep[s] = true;
+        }
+        self.metrics = next_metrics;
+    }
+
+    fn hot_candidates(&self, cap: usize, seen: &mut [bool], out: &mut Vec<usize>) {
+        out.clear();
+        seen.fill(false);
+        for (s, &elems) in self.cur_elems.iter().enumerate() {
+            if elems > cap {
+                for &ci in &self.step_out_cands[s] {
+                    let idx = ci as usize;
+                    if !self.sliced[idx] && !seen[idx] {
+                        seen[idx] = true;
+                        out.push(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn estimate_slice_wall(
+    metrics: &SliceMetrics,
+    count: usize,
+    peak_cap: usize,
+    threads: usize,
+) -> f64 {
+    let inner_par = crate::backend::hybrid::performance_cores()
+        .map_or(8, |p| p.count)
+        .min(threads)
+        .max(1) as f64;
+    let conc = slice_concurrency(metrics.peak, count, peak_cap, threads);
+    let hoisted = metrics.hoisted_flops as f64 / inner_par.min(2.0);
+    let active_wall = if conc <= 1 {
+        let par_part = metrics.active_par_flops as f64 / inner_par;
+        let seq_part = metrics
+            .active_flops
+            .saturating_sub(metrics.active_par_flops) as f64;
+        count as f64 * (par_part + seq_part)
+    } else {
+        let waves = count.div_ceil(conc);
+        let balance = if conc < 4 {
+            1.0
+        } else if waves == 1 {
+            1.12
+        } else if waves == 2 {
+            1.03
+        } else {
+            1.0
+        };
+        let per_worker = (count as f64 / conc as f64).max(waves as f64 * 0.85);
+        per_worker * balance * metrics.active_flops as f64
+    };
+    hoisted + active_wall
+}
+
 fn search_slices(
     metas: &[TensorMeta],
     plan: &ContractionPlan,
     limits: ContractionLimits,
 ) -> Option<SlicePlan> {
+    search_slices_for_threads(metas, plan, limits, effective_slice_threads())
+}
+
+pub(super) fn search_slices_for_threads(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    limits: ContractionLimits,
+    threads: usize,
+) -> Option<SlicePlan> {
+    let Some(mut state) = SliceSearchState::new(metas, plan) else {
+        return search_slices_fallback(metas, plan, limits, threads);
+    };
+    let mut legs: SmallVec<[LegId; 4]> = SmallVec::new();
+    let mut dims: SmallVec<[usize; 4]> = SmallVec::new();
+    let mut count = 1usize;
+    let mut seen = vec![false; state.cands.len()];
+    let mut hot: Vec<usize> = Vec::new();
+
+    while state.metrics.peak > limits.peak_cap {
+        state.hot_candidates(limits.peak_cap, &mut seen, &mut hot);
+        let mut best: Option<(SliceMetrics, usize, usize)> = None;
+        for &ci in &hot {
+            let dim = state.cands[ci].dim;
+            let next_count = count.saturating_mul(dim);
+            if next_count > limits.slice_budget {
+                continue;
+            }
+            let candidate = state.eval_candidate(ci);
+            let cand_flops = candidate.total_flops(next_count);
+            if best.as_ref().is_none_or(|(held, held_flops, _)| {
+                (candidate.peak, candidate.total, cand_flops) < (held.peak, held.total, *held_flops)
+            }) {
+                best = Some((candidate, cand_flops, ci));
+            }
+        }
+        let (candidate, _, ci) = best?;
+        if (candidate.peak, candidate.total) >= (state.metrics.peak, state.metrics.total) {
+            return None;
+        }
+        let leg = state.cands[ci].leg;
+        let dim = state.cands[ci].dim;
+        legs.push(leg);
+        dims.push(dim);
+        count *= dim;
+        state.commit(ci, candidate);
+    }
+
+    if legs.is_empty() {
+        return None;
+    }
+
+    #[cfg(feature = "parallel")]
+    {
+        if threads > 1 {
+            let base_flops = state.metrics.total_flops(count);
+            let target_slices = threads
+                .saturating_mul(PAR_SLICE_TARGET_WAVES)
+                .min(limits.slice_budget);
+            if base_flops >= MIN_PAR_SLICE_WORK && count < target_slices {
+                let max_flops = (base_flops as f64) * MAX_PAR_SLICE_FLOP_OVERHEAD;
+                let mem_cap = limits.peak_cap.max(MAX_CONCURRENT_SLICE_ELEMS);
+                let target_peak = (mem_cap / threads).max(1);
+                let mut best_wall =
+                    estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
+                let mut best_plan = SlicePlan {
+                    legs: legs.clone(),
+                    dims: dims.clone(),
+                    count,
+                    peak: state.metrics.peak,
+                };
+
+                while count < target_slices {
+                    let hot_cap = if state.metrics.peak > target_peak {
+                        target_peak
+                    } else {
+                        (state.metrics.peak / 4).max(1)
+                    };
+                    state.hot_candidates(hot_cap, &mut seen, &mut hot);
+                    let cur_wall =
+                        estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
+                    let need_peak_drop = state.metrics.peak > target_peak;
+
+                    let mut next_choice: Option<(SliceMetrics, f64, usize, usize)> = None;
+                    for &ci in &hot {
+                        let dim = state.cands[ci].dim;
+                        let next_count = count.saturating_mul(dim);
+                        if next_count > limits.slice_budget {
+                            continue;
+                        }
+                        let candidate = state.eval_candidate(ci);
+                        let cand_flops = candidate.total_flops(next_count);
+                        if (cand_flops as f64) > max_flops {
+                            continue;
+                        }
+                        let cand_wall =
+                            estimate_slice_wall(&candidate, next_count, limits.peak_cap, threads);
+                        let better = match &next_choice {
+                            None => true,
+                            Some((held, held_wall, held_flops, _)) => {
+                                let cand_wins_wall = cand_wall < cur_wall;
+                                let held_wins_wall = *held_wall < cur_wall;
+                                if need_peak_drop && !cand_wins_wall && !held_wins_wall {
+                                    (candidate.peak, candidate.total, cand_flops)
+                                        < (held.peak, held.total, *held_flops)
+                                } else {
+                                    (cand_wall.to_bits(), cand_flops, candidate.peak)
+                                        < (held_wall.to_bits(), *held_flops, held.peak)
+                                }
+                            }
+                        };
+                        if better {
+                            next_choice = Some((candidate, cand_wall, cand_flops, ci));
+                        }
+                    }
+
+                    let Some((candidate, cand_wall, _, ci)) = next_choice else {
+                        break;
+                    };
+                    if (candidate.peak, candidate.total)
+                        >= (state.metrics.peak, state.metrics.total)
+                        && cand_wall >= cur_wall
+                    {
+                        break;
+                    }
+                    let leg = state.cands[ci].leg;
+                    let dim = state.cands[ci].dim;
+                    legs.push(leg);
+                    dims.push(dim);
+                    count *= dim;
+                    state.commit(ci, candidate);
+                    if cand_wall < best_wall {
+                        best_wall = cand_wall;
+                        best_plan = SlicePlan {
+                            legs: legs.clone(),
+                            dims: dims.clone(),
+                            count,
+                            peak: state.metrics.peak,
+                        };
+                    }
+                }
+                return Some(best_plan);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = threads;
+
+    Some(SlicePlan {
+        legs,
+        dims,
+        count,
+        peak: state.metrics.peak,
+    })
+}
+
+/// Fallback when an unsliced contraction plan saturates `usize` arithmetic.
+fn search_slices_fallback(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    limits: ContractionLimits,
+    threads: usize,
+) -> Option<SlicePlan> {
+    let _ = threads;
     let candidates = sliceable_legs(metas);
     let mut legs: SmallVec<[LegId; 4]> = SmallVec::new();
     let mut dims: SmallVec<[usize; 4]> = SmallVec::new();
@@ -188,7 +805,7 @@ fn search_slices(
     let mut cost = sliced_cost(metas, plan, &legs, limits.peak_cap);
 
     while cost.peak > limits.peak_cap {
-        let mut best: Option<(SliceCost, LegId, usize)> = None;
+        let mut best: Option<(SliceCost, usize, LegId, usize)> = None;
         for &leg in &cost.hot {
             if legs.contains(&leg) {
                 continue;
@@ -196,19 +813,21 @@ fn search_slices(
             let Some(&(_, dim)) = candidates.iter().find(|&&(held, _)| held == leg) else {
                 continue;
             };
-            if count.saturating_mul(dim) > limits.slice_budget {
+            let next_count = count.saturating_mul(dim);
+            if next_count > limits.slice_budget {
                 continue;
             }
             legs.push(leg);
             let candidate = sliced_cost(metas, plan, &legs, limits.peak_cap);
             legs.pop();
-            if best.as_ref().is_none_or(|(held, _, _)| {
-                (candidate.peak, candidate.total) < (held.peak, held.total)
+            let cand_flops = candidate.total_flops(next_count);
+            if best.as_ref().is_none_or(|(held, held_flops, _, _)| {
+                (candidate.peak, candidate.total, cand_flops) < (held.peak, held.total, *held_flops)
             }) {
-                best = Some((candidate, leg, dim));
+                best = Some((candidate, cand_flops, leg, dim));
             }
         }
-        let (candidate, leg, dim) = best?;
+        let (candidate, _, leg, dim) = best?;
         if (candidate.peak, candidate.total) >= (cost.peak, cost.total) {
             return None;
         }
@@ -218,7 +837,11 @@ fn search_slices(
         cost = candidate;
     }
 
-    (!legs.is_empty()).then_some(SlicePlan {
+    if legs.is_empty() {
+        return None;
+    }
+
+    Some(SlicePlan {
         legs,
         dims,
         count,
@@ -268,9 +891,152 @@ pub(super) fn pin_axes(tensor: &Tensor, pinned: &[(usize, usize)]) -> Tensor {
     }
 }
 
-/// The network for slice `index`, every sliced leg pinned to the value that
-/// index names in mixed radix over [`SlicePlan::dims`].
-fn slice_network(tensors: &[Tensor], slice: &SlicePlan, index: usize) -> Vec<Tensor> {
+/// `(axis, slice_leg_index)` pairs for one slice-dependent leaf tensor.
+type LeafPinMap = SmallVec<[(usize, usize); 4]>;
+
+/// Pre-contracted slice-independent subtrees and active schedule shared across
+/// every slice of one [`contract_slices`] call.
+struct PreparedSlices {
+    leaf_count: usize,
+    total_slots: usize,
+    dep_leaves: Vec<(usize, LeafPinMap)>,
+    dep: Vec<bool>,
+    hoisted: Vec<Option<Tensor>>,
+    disjoint_clean: Vec<Tensor>,
+    active_pairs: Vec<(usize, usize, usize)>,
+    dep_roots: SmallVec<[usize; 4]>,
+}
+
+/// Contract every slice-independent subtree once and record the active pairs
+/// and leaf pin maps each slice replays.
+fn prepare_slices(tensors: &[Tensor], plan: &ContractionPlan, slice: &SlicePlan) -> PreparedSlices {
+    let leaf_count = tensors.len();
+    let total_slots = leaf_count + plan.pairs.len();
+    let mut dep = vec![false; total_slots];
+    let mut dep_leaves: Vec<(usize, LeafPinMap)> = Vec::new();
+    let mut leaf_consumed = vec![false; leaf_count];
+    let mut hoisted: Vec<Option<Tensor>> = vec![None; plan.pairs.len()];
+
+    for (slot, tensor) in tensors.iter().enumerate() {
+        let pinned_map: LeafPinMap = tensor
+            .legs
+            .iter()
+            .enumerate()
+            .filter_map(|(axis, leg)| {
+                slice
+                    .legs
+                    .iter()
+                    .position(|held| held == leg)
+                    .map(|which| (axis, which))
+            })
+            .collect();
+        if !pinned_map.is_empty() {
+            dep[slot] = true;
+            dep_leaves.push((slot, pinned_map));
+        }
+    }
+
+    let mut active_pairs = Vec::new();
+    let mut pre_pool = BufferPool::default();
+    for (step, &(i, j)) in plan.pairs.iter().enumerate() {
+        let dst = leaf_count + step;
+        let is_dep = dep[i] || dep[j];
+        dep[dst] = is_dep;
+        if is_dep {
+            active_pairs.push((i, j, dst));
+        } else {
+            let owned_a = if i < leaf_count {
+                leaf_consumed[i] = true;
+                None
+            } else {
+                Some(hoisted[i - leaf_count].take().expect("clean operand live"))
+            };
+            let owned_b = if j < leaf_count {
+                leaf_consumed[j] = true;
+                None
+            } else {
+                Some(hoisted[j - leaf_count].take().expect("clean operand live"))
+            };
+            let a_ref = owned_a.as_ref().unwrap_or_else(|| &tensors[i]);
+            let b_ref = owned_b.as_ref().unwrap_or_else(|| &tensors[j]);
+            let out = contract_with(a_ref, b_ref, &mut pre_pool);
+            if let Some(a) = owned_a {
+                pre_pool.give(a.data);
+            }
+            if let Some(b) = owned_b {
+                pre_pool.give(b.data);
+            }
+            hoisted[step] = Some(out);
+        }
+    }
+
+    let mut used_by_active = vec![false; total_slots];
+    for &(i, j, _) in &active_pairs {
+        used_by_active[i] = true;
+        used_by_active[j] = true;
+    }
+
+    let mut disjoint_clean = Vec::new();
+    for slot in 0..leaf_count {
+        if !dep[slot] && !leaf_consumed[slot] && !used_by_active[slot] {
+            disjoint_clean.push(tensors[slot].clone());
+        }
+    }
+    for (step, held) in hoisted.iter_mut().enumerate() {
+        if held.is_some() && !used_by_active[leaf_count + step] {
+            disjoint_clean.push(held.take().expect("checked is_some"));
+        }
+    }
+
+    let mut dep_roots = SmallVec::new();
+    for &(leaf_slot, _) in &dep_leaves {
+        if !used_by_active[leaf_slot] {
+            dep_roots.push(leaf_slot);
+        }
+    }
+    for &(_, _, dst) in &active_pairs {
+        if !used_by_active[dst] {
+            dep_roots.push(dst);
+        }
+    }
+
+    PreparedSlices {
+        leaf_count,
+        total_slots,
+        dep_leaves,
+        dep,
+        hoisted,
+        disjoint_clean,
+        active_pairs,
+        dep_roots,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn slice_hoist_stats(
+    tensors: &[Tensor],
+    plan: &ContractionPlan,
+    slice: &SlicePlan,
+) -> (usize, usize, usize) {
+    let prepared = prepare_slices(tensors, plan, slice);
+    let hoisted_pairs = plan.pairs.len() - prepared.active_pairs.len();
+    (
+        hoisted_pairs,
+        prepared.active_pairs.len(),
+        prepared.disjoint_clean.len(),
+    )
+}
+
+/// Replay the slice-dependent portion of `prepared` for slice `index`,
+/// borrowing hoisted clean tensors directly and recycling `slots` and `pool`.
+fn run_prepared_slice(
+    tensors: &[Tensor],
+    prepared: &PreparedSlices,
+    slice: &SlicePlan,
+    index: usize,
+    slots: &mut [Option<Tensor>],
+    pool: &mut BufferPool,
+) -> Tensor {
     let mut values: SmallVec<[usize; 4]> = SmallVec::new();
     let mut rest = index;
     for &dim in &slice.dims {
@@ -278,33 +1044,64 @@ fn slice_network(tensors: &[Tensor], slice: &SlicePlan, index: usize) -> Vec<Ten
         rest /= dim;
     }
 
-    tensors
-        .iter()
-        .map(|tensor| {
-            let pinned: SmallVec<[(usize, usize); 4]> = tensor
-                .legs
-                .iter()
-                .enumerate()
-                .filter_map(|(axis, leg)| {
-                    slice
-                        .legs
-                        .iter()
-                        .position(|held| held == leg)
-                        .map(|which| (axis, values[which]))
-                })
-                .collect();
-            if pinned.is_empty() {
-                tensor.clone()
+    for (leaf_slot, pinned_map) in &prepared.dep_leaves {
+        let pinned: SmallVec<[(usize, usize); 4]> = pinned_map
+            .iter()
+            .map(|&(axis, which)| (axis, values[which]))
+            .collect();
+        slots[*leaf_slot] = Some(pin_axes(&tensors[*leaf_slot], &pinned));
+    }
+
+    for &(i, j, dst) in &prepared.active_pairs {
+        let owned_a = prepared.dep[i].then(|| slots[i].take().expect("dep operand live"));
+        let owned_b = prepared.dep[j].then(|| slots[j].take().expect("dep operand live"));
+        let a_ref = owned_a.as_ref().unwrap_or_else(|| {
+            if i < prepared.leaf_count {
+                &tensors[i]
             } else {
-                pin_axes(tensor, &pinned)
+                prepared.hoisted[i - prepared.leaf_count]
+                    .as_ref()
+                    .expect("hoisted operand live")
             }
-        })
-        .collect()
+        });
+        let b_ref = owned_b.as_ref().unwrap_or_else(|| {
+            if j < prepared.leaf_count {
+                &tensors[j]
+            } else {
+                prepared.hoisted[j - prepared.leaf_count]
+                    .as_ref()
+                    .expect("hoisted operand live")
+            }
+        });
+        let out = contract_with(a_ref, b_ref, pool);
+        if let Some(a) = owned_a {
+            pool.give(a.data);
+        }
+        if let Some(b) = owned_b {
+            pool.give(b.data);
+        }
+        slots[dst] = Some(out);
+    }
+
+    if prepared.dep_roots.len() == 1 {
+        slots[prepared.dep_roots[0]].take().expect("dep root live")
+    } else {
+        let roots: Vec<Option<Tensor>> = prepared
+            .dep_roots
+            .iter()
+            .map(|&root| slots[root].take())
+            .collect();
+        join_disjoint(roots, pool)
+    }
 }
 
 /// Add `addend` into `total` elementwise, taking it whole when there is no
-/// running total yet.
-fn accumulate_slice(total: Option<Tensor>, addend: Tensor) -> Tensor {
+/// running total yet, and returning `addend`'s buffer to `pool` when merged.
+fn accumulate_slice_with_pool(
+    total: Option<Tensor>,
+    addend: Tensor,
+    pool: Option<&mut BufferPool>,
+) -> Tensor {
     let Some(mut total) = total else {
         return addend;
     };
@@ -312,54 +1109,123 @@ fn accumulate_slice(total: Option<Tensor>, addend: Tensor) -> Tensor {
     for (slot, term) in total.data.iter_mut().zip(&addend.data) {
         *slot += term;
     }
+    if let Some(pool) = pool {
+        pool.give(addend.data);
+    }
     total
 }
 
 /// Sum the slices of `plan` over every assignment of the sliced legs.
 ///
-/// Every slice replays the same tree over its own copy of the network, so the
-/// results carry identical legs and add elementwise.
-///
-/// The parallel arm runs slices in waves of as many as fit under `peak_cap`
-/// together, `peak_cap / slice.peak` of them. Each slice's intermediates reach
-/// up to `slice.peak`, so letting every worker take one at once would hold the
-/// sum of their peaks, which the cap was sized never to allow.
+/// Slice-independent subtrees are contracted once ahead of the loop and
+/// borrowed across every slice. Under `parallel`, up to [`slice_concurrency`]
+/// workers pull slices dynamically, each reusing one [`BufferPool`] inside
+/// `with_serial_kernels` so inner GEMMs and transposes stay sequential without
+/// oversubscribing threads.
 pub(super) fn contract_slices(
     tensors: &[Tensor],
     plan: &ContractionPlan,
     slice: &SlicePlan,
     peak_cap: usize,
 ) -> Tensor {
-    let run = |index: usize| {
-        let mut network = slice_network(tensors, slice, index);
-        replay_plan(&mut network, plan)
+    let prepared = prepare_slices(tensors, plan, slice);
+    if prepared.dep_leaves.is_empty() {
+        let mut pool = BufferPool::default();
+        let slots: Vec<Option<Tensor>> = prepared.disjoint_clean.into_iter().map(Some).collect();
+        let mut out = join_disjoint(slots, &mut pool);
+        let scale = slice.count as f64;
+        for val in &mut out.data {
+            *val *= scale;
+        }
+        return out;
+    }
+
+    let summed = {
+        #[cfg(feature = "parallel")]
+        {
+            let concurrency = if crate::backend::serial_kernels() {
+                1
+            } else {
+                slice_concurrency(
+                    slice.peak,
+                    slice.count,
+                    peak_cap,
+                    rayon::current_num_threads().max(1),
+                )
+            };
+            if concurrency <= 1 {
+                let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
+                let mut pool = BufferPool::default();
+                let mut total = None;
+                for index in 0..slice.count {
+                    let part =
+                        run_prepared_slice(tensors, &prepared, slice, index, &mut slots, &mut pool);
+                    total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+                }
+                total.expect("a slice plan holds at least one slice")
+            } else {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                (0..concurrency)
+                    .into_par_iter()
+                    .map(|_| {
+                        crate::backend::with_serial_kernels(|| {
+                            let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
+                            let mut pool = BufferPool::default();
+                            let mut total = None;
+                            loop {
+                                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if index >= slice.count {
+                                    break;
+                                }
+                                let part = run_prepared_slice(
+                                    tensors, &prepared, slice, index, &mut slots, &mut pool,
+                                );
+                                total =
+                                    Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+                            }
+                            total
+                        })
+                    })
+                    .reduce(
+                        || None,
+                        |left, right| match (left, right) {
+                            (Some(a), Some(b)) => {
+                                Some(accumulate_slice_with_pool(Some(a), b, None))
+                            }
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (None, None) => None,
+                        },
+                    )
+                    .expect("a slice plan holds at least one slice")
+            }
+        }
+
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = peak_cap;
+            let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
+            let mut pool = BufferPool::default();
+            let mut total = None;
+            for index in 0..slice.count {
+                let part =
+                    run_prepared_slice(tensors, &prepared, slice, index, &mut slots, &mut pool);
+                total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+            }
+            total.expect("a slice plan holds at least one slice")
+        }
     };
 
-    #[cfg(feature = "parallel")]
-    {
-        let wave = (peak_cap / slice.peak.max(1)).clamp(1, slice.count);
-        let mut total = None;
-        for start in (0..slice.count).step_by(wave) {
-            let end = (start + wave).min(slice.count);
-            let part = (start..end)
-                .into_par_iter()
-                .map(run)
-                .reduce_with(|left, right| accumulate_slice(Some(left), right))
-                .expect("a wave holds at least one slice");
-            total = Some(accumulate_slice(total, part));
-        }
-        total.expect("a slice plan holds at least one slice")
+    if prepared.disjoint_clean.is_empty() {
+        return summed;
     }
 
-    #[cfg(not(feature = "parallel"))]
-    {
-        let _ = peak_cap;
-        (0..slice.count)
-            .fold(None, |total, index| {
-                Some(accumulate_slice(total, run(index)))
-            })
-            .expect("a slice plan holds at least one slice")
+    let mut final_slots = Vec::with_capacity(1 + prepared.disjoint_clean.len());
+    final_slots.push(Some(summed));
+    for clean in prepared.disjoint_clean {
+        final_slots.push(Some(clean));
     }
+    let mut pool = BufferPool::default();
+    join_disjoint(final_slots, &mut pool)
 }
 
 /// Replay `plan` over `tensors`, holding the peak to the tensor-network cap.
@@ -850,14 +1716,17 @@ fn dirty_mask_hash(dirty: &[bool]) -> u64 {
     hash
 }
 
-/// [`metadata_fingerprint`] extended with the plan's pairs, the cap and the
-/// slice budget: everything [`choose_slices`] reads.
+/// [`metadata_fingerprint`] extended with the plan's pairs, the cap, the
+/// slice budget, and the active thread count: everything [`choose_slices`] reads.
 fn slice_key(tensors: &[Tensor], plan: &ContractionPlan, limits: ContractionLimits) -> u64 {
     let mut hash = fold(metadata_fingerprint(tensors), plan.pairs.len());
     for &(i, j) in &plan.pairs {
         hash = fold(fold(hash, i), j);
     }
-    fold(fold(hash, limits.peak_cap), limits.slice_budget)
+    fold(
+        fold(fold(hash, limits.peak_cap), limits.slice_budget),
+        effective_slice_threads(),
+    )
 }
 
 /// The entry in `slot` when its fingerprint matches `tensors`; otherwise plan
@@ -1097,7 +1966,26 @@ pub(super) fn contract_cached(
     backend: &str,
     operation: &str,
 ) -> Result<Tensor> {
+    let mut pool = BufferPool::default();
+    contract_cached_with_pool(tensors, slot, limits, backend, operation, &mut pool)
+}
+
+/// [`contract_cached`] reusing caller-owned `pool` when the cached plan fits
+/// without slicing or truncation.
+pub(super) fn contract_cached_with_pool(
+    tensors: &mut Vec<Tensor>,
+    slot: &mut Option<CachedPlan>,
+    limits: ContractionLimits,
+    backend: &str,
+    operation: &str,
+    pool: &mut BufferPool,
+) -> Result<Tensor> {
     let cached = cached_plan(tensors, slot);
+    if cached.plan.peak <= limits.peak_cap {
+        LAST_DISCARDED.with(|weight| weight.set(0.0));
+        LAST_SLICE_COUNT.with(|count| count.set(1));
+        return Ok(replay_plan_with_pool(tensors, &cached.plan, pool));
+    }
     contract_reusing(
         tensors,
         &cached.plan,

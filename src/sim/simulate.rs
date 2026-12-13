@@ -279,7 +279,7 @@ impl<'c> Simulate<'c, Seeded> {
 
     /// Refuse a circuit carrying save points on a terminal that cannot return
     /// them. Only [`Simulate::run`] has a place to put the records.
-    fn reject_saves(&self, terminal: &str) -> Result<()> {
+    pub(super) fn reject_saves(&self, terminal: &str) -> Result<()> {
         validate_kind_parameters(&self.kind)?;
         decline_saves(self.circuit, format_args!("{:?}", self.kind), terminal)
     }
@@ -926,6 +926,30 @@ impl<'c> Simulate<'c, Seeded> {
                 decide_register_subset(self.circuit, qubits, &self.resolved_limits()?)
         {
             return Ok(subset_probabilities(plan.values()));
+        }
+        if matches!(
+            self.kind,
+            BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. }
+        ) && self.noise_model.is_none()
+            && self.initial_state.is_none()
+        {
+            let limits = self.resolved_limits()?;
+            let req = self.route_request(&limits);
+            let decision = decide_run(req)?;
+            reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+            let tolerance = match self.kind {
+                BackendKind::TensorNetworkBounded { tolerance } => Some(tolerance),
+                _ => None,
+            };
+            let mut tn = crate::backend::tensornetwork::TensorNetworkBackend::with_limits(
+                self.seed_value(),
+                tolerance,
+                &limits,
+            );
+            execute(&mut tn, self.circuit, &SimOptions::classical_only())?;
+            let probs = tn.subset_probabilities(qubits)?;
+            ensure_exact_result(self.require_exact, &backend_metadata(&tn))?;
+            return Ok(probs);
         }
         let kind = format!("{:?}", self.kind);
         let outcome = self.run()?;

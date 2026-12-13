@@ -354,11 +354,7 @@ impl MpsBackend {
         if m - k == 1 {
             self.apply_adjacent_two_qubit(gate, k, left_is_first)?;
         } else {
-            let swap_mat = Gate::Swap.matrix_4x4();
-            for s in (k + 1..m).rev() {
-                self.apply_virtual_swap(s, &swap_mat)?;
-            }
-            self.apply_adjacent_two_qubit(gate, k, left_is_first)?;
+            self.apply_routed_two_qubit_gate(gate, k, m, left_is_first)?;
         }
         Ok(())
     }
@@ -380,6 +376,27 @@ impl MpsBackend {
                 self.apply(&instructions[i])?;
                 i += 1;
                 continue;
+            }
+            if k == 0 {
+                match &instructions[i] {
+                    Instruction::Gate {
+                        gate: Gate::BatchRzz(data),
+                        ..
+                    } if self.batch_rzz_needs_routing(&data.edges) => {
+                        self.apply_batch_rzz_scheduled(&data.edges)?;
+                        i += 1;
+                        continue;
+                    }
+                    Instruction::Gate {
+                        gate: Gate::Multi2q(data),
+                        ..
+                    } if self.multi2q_needs_routing(&data.gates) => {
+                        self.apply_multi2q_scheduled(&data.gates)?;
+                        i += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             let (mut ri, mut rk) = (i, k);
             let mut len = 0;
@@ -472,7 +489,7 @@ impl MpsBackend {
     }
 
     /// Steps [`Self::prepare_center`] walks to reach the pair at `left_site`.
-    fn entry_steps(&self, left_site: usize) -> usize {
+    pub(super) fn entry_steps(&self, left_site: usize) -> usize {
         match self.center {
             Some(at) if at <= left_site => left_site - at,
             Some(at) => at - left_site - 1,
@@ -616,9 +633,13 @@ impl MpsBackend {
                 }
             }
             Gate::BatchRzz(data) => {
-                for &(q0, q1, theta) in &data.edges {
-                    let g = Gate::Rzz(theta).matrix_4x4();
-                    self.apply_two_qubit_gate(&g, q0, q1)?;
+                if self.batch_rzz_needs_routing(&data.edges) {
+                    self.apply_batch_rzz_scheduled(&data.edges)?;
+                } else {
+                    for &(q0, q1, theta) in &data.edges {
+                        let g = Gate::Rzz(theta).matrix_4x4();
+                        self.apply_two_qubit_gate(&g, q0, q1)?;
+                    }
                 }
             }
             Gate::DiagonalBatch(data) => {
@@ -639,8 +660,12 @@ impl MpsBackend {
                 self.apply_two_qubit_gate(mat, targets[0], targets[1])?;
             }
             Gate::Multi2q(data) => {
-                for &(q0, q1, ref mat) in &data.gates {
-                    self.apply_two_qubit_gate(mat, q0, q1)?;
+                if self.multi2q_needs_routing(&data.gates) {
+                    self.apply_multi2q_scheduled(&data.gates)?;
+                } else {
+                    for &(q0, q1, ref mat) in &data.gates {
+                        self.apply_two_qubit_gate(mat, q0, q1)?;
+                    }
                 }
             }
             Gate::PauliRot(data) => {
@@ -670,6 +695,7 @@ impl MpsBackend {
         axes: &[crate::pauli::PauliAxis],
     ) -> Result<()> {
         match axes.len() {
+            0 => Ok(()),
             1 => {
                 let gate = match axes[0] {
                     crate::pauli::PauliAxis::X => Gate::Rx(theta),
@@ -684,16 +710,163 @@ impl MpsBackend {
                 let mat = pauli_rot_2q_matrix(theta, axes[0], axes[1]);
                 self.apply_two_qubit_gate(&mat, targets[0], targets[1])
             }
-            _ => {
-                let mut err: Result<()> = Ok(());
-                crate::circuit::pauli_rotation_lowering(theta, targets, axes, |gate, tgts| {
-                    if err.is_ok() {
-                        err = self.dispatch_gate(&gate, tgts);
-                    }
-                });
-                err
-            }
+            _ => self.apply_pauli_rot_mpo(theta, targets, axes),
         }
+    }
+
+    fn apply_pauli_rot_mpo(
+        &mut self,
+        theta: f64,
+        targets: &[usize],
+        axes: &[crate::pauli::PauliAxis],
+    ) -> Result<()> {
+        let half = 0.5 * theta;
+        let cos_half = half.cos();
+        let sin_half = half.sin();
+        if sin_half == 0.0 {
+            if cos_half < 0.0
+                && let Some(first_site) = self.sites.first_mut()
+            {
+                self.fresh_zero = false;
+                for z in &mut first_site.data {
+                    *z = -*z;
+                }
+            }
+            return Ok(());
+        }
+        if cos_half == 0.0 {
+            for (&q, &axis) in targets.iter().zip(axes) {
+                let mat = match axis {
+                    crate::pauli::PauliAxis::X => Gate::X.matrix_2x2(),
+                    crate::pauli::PauliAxis::Y => Gate::Y.matrix_2x2(),
+                    crate::pauli::PauliAxis::Z => Gate::Z.matrix_2x2(),
+                };
+                self.apply_single_qubit_gate(self.site_for_logical(q), &mat);
+            }
+            let phase = Complex64::new(0.0, -sin_half);
+            let s0 = self.site_for_logical(targets[0]);
+            for z in &mut self.sites[s0].data {
+                *z *= phase;
+            }
+            return Ok(());
+        }
+
+        let mut site_paulis: Vec<(usize, super::MpsPauliAxis)> = targets
+            .iter()
+            .zip(axes)
+            .map(|(&q, &axis)| {
+                let mps_axis = match axis {
+                    crate::pauli::PauliAxis::X => super::MpsPauliAxis::X,
+                    crate::pauli::PauliAxis::Y => super::MpsPauliAxis::Y,
+                    crate::pauli::PauliAxis::Z => super::MpsPauliAxis::Z,
+                };
+                (self.site_for_logical(q), mps_axis)
+            })
+            .collect();
+        site_paulis.sort_unstable_by_key(|&(site, _)| site);
+
+        let (first, last) = self.apply_pauli_rotation_mpo_uncompressed(
+            &site_paulis,
+            cos_half,
+            Complex64::new(0.0, -sin_half),
+        )?;
+        self.compress_mpo_span_left_to_right(first, last)
+    }
+
+    /// Compress an uncompressed MPO span `[first..=last]` left to right by single-site
+    /// SVD at each bond, advancing the orthogonality center from `first` to `last`.
+    fn compress_mpo_span_left_to_right(&mut self, first: usize, last: usize) -> Result<()> {
+        debug_assert_eq!(self.center, Some(first));
+        for s in first..last {
+            let bl = self.sites[s].bond_left;
+            let br = self.sites[s].bond_right;
+            let rows = bl * 2;
+            let cols = br;
+            let workspace = 5u128 * (rows as u128) * (cols as u128);
+            if workspace > self.workspace_cap {
+                return Err(crate::backend::workspace_allocation_error(
+                    "mps",
+                    "Pauli rotation MPO compression",
+                    workspace,
+                    &self.limits,
+                ));
+            }
+
+            let mat = scratch_slice(&mut self.scratch_mat, rows * cols);
+            let src = &self.sites[s].data;
+            for r in 0..rows {
+                let row_off = r * cols;
+                for c in 0..cols {
+                    mat[c * rows + r] = src[row_off + c];
+                }
+            }
+
+            #[cfg(feature = "gpu")]
+            let used_gpu_svd = if let Some(gpu) = self.gpu.as_ref()
+                && rows * cols >= crate::gpu::mps_svd_min_elems()
+            {
+                let ok = gpu.try_svd_complex(
+                    &self.scratch_mat[..rows * cols],
+                    rows,
+                    cols,
+                    &mut self.svd.result.u,
+                    &mut self.svd.result.s,
+                    &mut self.svd.result.vt,
+                )?;
+                if ok {
+                    self.svd.result.u_rows = rows;
+                    self.svd.result.vt_cols = cols;
+                }
+                ok
+            } else {
+                false
+            };
+            #[cfg(not(feature = "gpu"))]
+            let used_gpu_svd = false;
+
+            if !used_gpu_svd {
+                svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+            }
+
+            let chi_new =
+                truncated_svd_rank(&self.svd.result.s, self.svd_epsilon, self.max_bond_dim);
+            self.record_svd_truncation(chi_new);
+            self.check_min_fidelity()?;
+
+            let mut left_data = std::mem::take(&mut self.sites[s].data);
+            fill_isometry_site_data(
+                &mut left_data,
+                &self.svd.result.u,
+                self.svd.result.u_rows,
+                bl,
+                chi_new,
+            );
+            self.sites[s] = SiteTensor {
+                bond_left: bl,
+                bond_right: chi_new,
+                data: left_data,
+            };
+
+            fill_scaled_vt_data(&mut self.scratch_theta, &self.svd.result, chi_new, 1, cols);
+            let next_br = self.sites[s + 1].bond_right;
+            let next_cols = 2 * next_br;
+            let needed = chi_new * next_cols;
+            let dst = scratch_slice(&mut self.scratch_absorb, needed);
+            gemm_nn(
+                dst,
+                &self.scratch_theta[..chi_new * cols],
+                &self.sites[s + 1].data,
+                chi_new,
+                cols,
+                next_cols,
+            );
+            self.scratch_absorb.truncate(needed);
+            std::mem::swap(&mut self.sites[s + 1].data, &mut self.scratch_absorb);
+            self.sites[s + 1].bond_left = chi_new;
+            self.bond_high_water = self.bond_high_water.max(chi_new);
+            self.center = Some(s + 1);
+        }
+        Ok(())
     }
 }
 

@@ -6,6 +6,7 @@ mod canonical_svd;
 mod gates;
 mod measure_observables;
 mod multisym;
+mod tebd_routing;
 mod truncation;
 
 const EPS: f64 = 1e-10;

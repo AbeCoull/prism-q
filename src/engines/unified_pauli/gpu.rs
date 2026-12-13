@@ -8,12 +8,14 @@
 use std::f64::consts::FRAC_PI_4;
 use std::sync::Arc;
 
-use num_complex::Complex64;
-
 use super::astar::{ASTAR_TRIGGER_TERMS, ForwardReachability};
-use super::pauli_path::{ChannelAction, PathOp, PauliPathResult, pauli_path_ops};
+use super::pauli_path::{
+    ChannelAction, PathOp, PauliPathMarginalsResult, PauliPathResult, pauli_path_ops,
+};
 use super::spd::{InlinePauli, SpdKey, SpdObservableResult, SpdTruncation};
-use super::{PauliAxis, PauliTerm, count_branching_gates, pauli_vec_from_terms, snapped_sin_cos};
+use super::{
+    PauliAxis, PauliTerm, count_branching_gates, pauli_vec_hermitian_from_terms, snapped_sin_cos,
+};
 use crate::circuit::Circuit;
 use crate::circuit::noise::NoiseModel;
 use crate::error::{PrismError, Result};
@@ -649,6 +651,221 @@ impl GpuPauliState {
     }
 }
 
+/// Hoisted circuit lowering, forward reachability, and device buffers shared across
+/// repeated GPU Pauli path observable evaluations.
+struct PreparedGpuPauliPath {
+    num_qubits: usize,
+    wide: bool,
+    truncation: SpdTruncation,
+    eps_opt: Option<(f64, usize)>,
+    ops: Vec<PathOp>,
+    lowered_per_op: Vec<Vec<GpuStep>>,
+    reach: ForwardReachability,
+    state: GpuPauliState,
+    batch: Vec<PpCliffordOp>,
+}
+
+impl PreparedGpuPauliPath {
+    fn new(
+        ctx: &Arc<GpuContext>,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        truncation: SpdTruncation,
+    ) -> Result<Self> {
+        let n = circuit.num_qubits;
+        if n > GPU_PAULI_PATH_MAX_QUBITS {
+            return Err(PrismError::BackendUnsupported {
+                backend: "PauliPathGpu".into(),
+                operation: format!(
+                    "qubit count {n} exceeds the {GPU_PAULI_PATH_MAX_QUBITS}-qubit GPU bitmask limit"
+                ),
+            });
+        }
+
+        let (max_budget, eps_opt) = match truncation {
+            SpdTruncation::Threshold { epsilon, max_terms } => {
+                if !epsilon.is_finite() || epsilon < 0.0 {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!("epsilon must be finite and non-negative, got {epsilon}"),
+                    });
+                }
+                if max_terms > GPU_MAX_TERMS_CEILING {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!(
+                            "max_terms={max_terms} exceeds GPU ceiling {GPU_MAX_TERMS_CEILING}"
+                        ),
+                    });
+                }
+                let cap = if max_terms == 0 {
+                    GPU_EXACT_DEFAULT_CAP
+                } else {
+                    max_terms.max(GPU_EXACT_DEFAULT_CAP.min(max_terms.saturating_mul(2)))
+                };
+                (cap.min(GPU_MAX_TERMS_CEILING), Some((epsilon, max_terms)))
+            }
+            SpdTruncation::Budget { max_terms } => {
+                if max_terms == 0 || max_terms > GPU_MAX_TERMS_CEILING {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!(
+                            "budget max_terms must be in 1..={GPU_MAX_TERMS_CEILING}, got {max_terms}"
+                        ),
+                    });
+                }
+                (max_terms, None)
+            }
+        };
+
+        let ops = pauli_path_ops(circuit, noise, "PauliPathGpu")?;
+        let mut lowered_per_op: Vec<Vec<GpuStep>> = Vec::with_capacity(ops.len());
+        for op in &ops {
+            let mut steps = Vec::new();
+            lower_path_op(op, &mut steps)?;
+            lowered_per_op.push(steps);
+        }
+
+        let wide = n > 64;
+        let reach = ForwardReachability::from_path_ops(n, &ops, ops.len());
+        let state = GpuPauliState::new(ctx, max_budget, wide)?;
+        Ok(Self {
+            num_qubits: n,
+            wide,
+            truncation,
+            eps_opt,
+            ops,
+            lowered_per_op,
+            reach,
+            state,
+            batch: Vec::with_capacity(MAX_CLIFFORD_BATCH),
+        })
+    }
+
+    fn eval_observable(
+        &mut self,
+        ctx: &Arc<GpuContext>,
+        observable: &[PauliTerm],
+    ) -> Result<PauliPathResult> {
+        let init_pv = pauli_vec_hermitian_from_terms(self.num_qubits, observable)?;
+        let x0 = init_pv.x.first().copied().unwrap_or(0);
+        let x1 = init_pv.x.get(1).copied().unwrap_or(0);
+        let z0 = init_pv.z.first().copied().unwrap_or(0);
+        let z1 = init_pv.z.get(1).copied().unwrap_or(0);
+
+        let astar_plan = if self.wide {
+            let key = InlinePauli::<2>::from_words(&[x0, x1], &[z0, z1]);
+            self.reach
+                .plan_for_path_ops(&self.ops, self.ops.len(), &[(key, 1.0)])
+        } else {
+            let key = InlinePauli::<1>::from_words(&[x0], &[z0]);
+            self.reach
+                .plan_for_path_ops(&self.ops, self.ops.len(), &[(key, 1.0)])
+        };
+
+        self.state.init_single_term(ctx, x0, x1, z0, z1)?;
+        self.batch.clear();
+
+        if let Some(init_params) = astar_plan
+            .filter(self.ops.len())
+            .to_gpu_params(&self.reach.basis)
+        {
+            self.state.apply_astar_filter(ctx, &init_params)?;
+            if self.state.num_terms == 0 {
+                return Ok(PauliPathResult {
+                    mean: 0.0,
+                    peak_terms: 1,
+                    total_discarded: 0.0,
+                });
+            }
+        }
+
+        let mut peak_terms = self.state.num_terms;
+
+        for t in (0..self.ops.len()).rev() {
+            if astar_plan.skip_op[t] {
+                continue;
+            }
+            let step_filter = astar_plan.filter(t).to_gpu_params(&self.reach.basis);
+            let steps = &self.lowered_per_op[t];
+
+            for &step in steps {
+                match step {
+                    GpuStep::Clifford(op) => {
+                        let thresh_noise_flush = matches!(
+                            self.eps_opt,
+                            Some((eps, max_t)) if eps > 0.0 && max_t > 0 && self.state.num_terms > max_t
+                        ) && (11..=14).contains(&op.kind);
+
+                        if thresh_noise_flush || step_filter.is_some() {
+                            self.state.flush_cliffords(ctx, &mut self.batch)?;
+                            self.batch.push(op);
+                            self.state.flush_cliffords(ctx, &mut self.batch)?;
+                        } else {
+                            self.batch.push(op);
+                            if self.batch.len() == MAX_CLIFFORD_BATCH {
+                                self.state.flush_cliffords(ctx, &mut self.batch)?;
+                            }
+                        }
+                    }
+                    GpuStep::Rotation(rot) => {
+                        self.state.flush_cliffords(ctx, &mut self.batch)?;
+                        self.state.apply_rotation(ctx, &rot)?;
+                    }
+                    GpuStep::NonUnital {
+                        q,
+                        lx,
+                        ly,
+                        lz,
+                        z_shift,
+                    } => {
+                        self.state.flush_cliffords(ctx, &mut self.batch)?;
+                        self.state.apply_nonunital(ctx, q, lx, ly, lz, z_shift)?;
+                    }
+                }
+            }
+
+            if let Some(params) = step_filter
+                && self.state.num_terms >= ASTAR_TRIGGER_TERMS
+            {
+                self.state.flush_cliffords(ctx, &mut self.batch)?;
+                self.state.apply_astar_filter(ctx, &params)?;
+                if self.state.num_terms == 0 {
+                    break;
+                }
+            }
+
+            match self.truncation {
+                SpdTruncation::Budget { max_terms } => {
+                    if self.state.num_terms > max_terms {
+                        self.state.flush_cliffords(ctx, &mut self.batch)?;
+                        self.state.prune_top_b(ctx, max_terms)?;
+                    }
+                }
+                SpdTruncation::Threshold { epsilon, max_terms } => {
+                    if max_terms > 0 && self.state.num_terms > max_terms {
+                        self.state.flush_cliffords(ctx, &mut self.batch)?;
+                        self.state.prune_epsilon(ctx, epsilon)?;
+                    }
+                }
+            }
+            peak_terms = peak_terms.max(self.state.num_terms);
+        }
+
+        self.state.flush_cliffords(ctx, &mut self.batch)?;
+
+        if let SpdTruncation::Threshold { epsilon, .. } = self.truncation
+            && epsilon > 0.0
+        {
+            self.state.prune_epsilon(ctx, epsilon)?;
+        }
+
+        let (mean, total_discarded) = self.state.readout(ctx)?;
+        Ok(PauliPathResult {
+            mean,
+            peak_terms,
+            total_discarded,
+        })
+    }
+}
+
 fn run_gpu_core(
     ctx: &Arc<GpuContext>,
     circuit: &Circuit,
@@ -656,175 +873,83 @@ fn run_gpu_core(
     observable: &[PauliTerm],
     truncation: SpdTruncation,
 ) -> Result<PauliPathResult> {
-    let n = circuit.num_qubits;
-    if n > GPU_PAULI_PATH_MAX_QUBITS {
-        return Err(PrismError::BackendUnsupported {
-            backend: "PauliPathGpu".into(),
-            operation: format!(
-                "qubit count {n} exceeds the {GPU_PAULI_PATH_MAX_QUBITS}-qubit GPU bitmask limit"
-            ),
-        });
+    // Validate observable before allocating GPU buffers.
+    let _ = pauli_vec_hermitian_from_terms(circuit.num_qubits, observable)?;
+    PreparedGpuPauliPath::new(ctx, circuit, noise, truncation)?.eval_observable(ctx, observable)
+}
+
+/// Evaluate `Tr(rho P)` on a CUDA GPU under any [`SpdTruncation`] policy (`Threshold`
+/// or `Budget`).
+pub fn run_pauli_path_observable_with_gpu(
+    ctx: &Arc<GpuContext>,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observable: &[PauliTerm],
+    truncation: SpdTruncation,
+) -> Result<PauliPathResult> {
+    run_gpu_core(ctx, circuit, noise, observable, truncation)
+}
+
+/// Evaluate multiple Pauli observables on a CUDA GPU, hoisting circuit lowering,
+/// forward reachability, and device buffer allocation once across the batch.
+pub fn run_pauli_path_observables_gpu(
+    ctx: &Arc<GpuContext>,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observables: &[Vec<PauliTerm>],
+    truncation: SpdTruncation,
+) -> Result<Vec<PauliPathResult>> {
+    for obs in observables {
+        let _ = pauli_vec_hermitian_from_terms(circuit.num_qubits, obs)?;
     }
-
-    let (max_budget, eps_opt) = match truncation {
-        SpdTruncation::Threshold { epsilon, max_terms } => {
-            if !epsilon.is_finite() || epsilon < 0.0 {
-                return Err(PrismError::InvalidParameter {
-                    message: format!("epsilon must be finite and non-negative, got {epsilon}"),
-                });
-            }
-            if max_terms > GPU_MAX_TERMS_CEILING {
-                return Err(PrismError::InvalidParameter {
-                    message: format!(
-                        "max_terms={max_terms} exceeds GPU ceiling {GPU_MAX_TERMS_CEILING}"
-                    ),
-                });
-            }
-            let cap = if max_terms == 0 {
-                GPU_EXACT_DEFAULT_CAP
-            } else {
-                max_terms.max(GPU_EXACT_DEFAULT_CAP.min(max_terms.saturating_mul(2)))
-            };
-            (cap.min(GPU_MAX_TERMS_CEILING), Some((epsilon, max_terms)))
-        }
-        SpdTruncation::Budget { max_terms } => {
-            if max_terms == 0 || max_terms > GPU_MAX_TERMS_CEILING {
-                return Err(PrismError::InvalidParameter {
-                    message: format!(
-                        "budget max_terms must be in 1..={GPU_MAX_TERMS_CEILING}, got {max_terms}"
-                    ),
-                });
-            }
-            (max_terms, None)
-        }
-    };
-
-    let (init_pv, _) = pauli_vec_from_terms(n, observable)?;
-    let ops = pauli_path_ops(circuit, noise, "PauliPathGpu")?;
-
-    // Validate every lowered gate and channel upfront before allocating device buffers.
-    let mut lowered_per_op: Vec<Vec<GpuStep>> = Vec::with_capacity(ops.len());
-    for op in &ops {
-        let mut steps = Vec::new();
-        lower_path_op(op, &mut steps)?;
-        lowered_per_op.push(steps);
+    let mut prepared = PreparedGpuPauliPath::new(ctx, circuit, noise, truncation)?;
+    let mut out = Vec::with_capacity(observables.len());
+    for obs in observables {
+        out.push(prepared.eval_observable(ctx, obs)?);
     }
+    Ok(out)
+}
 
-    let wide = n > 64;
-    let x0 = init_pv.x.first().copied().unwrap_or(0);
-    let x1 = init_pv.x.get(1).copied().unwrap_or(0);
-    let z0 = init_pv.z.first().copied().unwrap_or(0);
-    let z1 = init_pv.z.get(1).copied().unwrap_or(0);
+/// Evaluate multiple Pauli observables on a CUDA GPU under fixed-budget truncation.
+pub fn run_pauli_path_observables_budgeted_gpu(
+    ctx: &Arc<GpuContext>,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observables: &[Vec<PauliTerm>],
+    max_terms: usize,
+) -> Result<Vec<PauliPathResult>> {
+    run_pauli_path_observables_gpu(
+        ctx,
+        circuit,
+        noise,
+        observables,
+        SpdTruncation::Budget { max_terms },
+    )
+}
 
-    // Precompute exact A* forward-reachability and light-cone skip plan on host.
-    let reach = ForwardReachability::from_path_ops(n, &ops, ops.len());
-    let astar_plan = if wide {
-        let key = InlinePauli::<2>::from_words(&[x0, x1], &[z0, z1]);
-        reach.plan_for_path_ops(&ops, ops.len(), &[(key, Complex64::new(1.0, 0.0))])
-    } else {
-        let key = InlinePauli::<1>::from_words(&[x0], &[z0]);
-        reach.plan_for_path_ops(&ops, ops.len(), &[(key, Complex64::new(1.0, 0.0))])
-    };
-
-    let mut state = GpuPauliState::new(ctx, max_budget, wide)?;
-    state.init_single_term(ctx, x0, x1, z0, z1)?;
-
-    // Check initial observable admissibility before starting the backward walk.
-    if let Some(init_params) = astar_plan.filter(ops.len()).to_gpu_params(&reach.basis) {
-        state.apply_astar_filter(ctx, &init_params)?;
-        if state.num_terms == 0 {
-            return Ok(PauliPathResult {
-                mean: 0.0,
-                peak_terms: 1,
-                total_discarded: 0.0,
-            });
-        }
+/// Per-qubit `(P(0), P(1))` marginals on a CUDA GPU sharing one hoisted circuit lowering
+/// and device allocation across all qubits.
+pub fn run_pauli_path_marginals_gpu(
+    ctx: &Arc<GpuContext>,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    truncation: SpdTruncation,
+) -> Result<PauliPathMarginalsResult> {
+    let observables: Vec<Vec<PauliTerm>> = (0..circuit.num_qubits)
+        .map(|q| vec![PauliTerm::z(q)])
+        .collect();
+    let results = run_pauli_path_observables_gpu(ctx, circuit, noise, &observables, truncation)?;
+    let mut marginals = Vec::with_capacity(results.len());
+    let mut peak_terms = 0usize;
+    let mut total_discarded = 0.0f64;
+    for r in results {
+        let p0 = ((1.0 + r.mean) * 0.5).clamp(0.0, 1.0);
+        marginals.push((p0, 1.0 - p0));
+        peak_terms = peak_terms.max(r.peak_terms);
+        total_discarded = total_discarded.max(r.total_discarded);
     }
-
-    let mut peak_terms = state.num_terms;
-    let mut batch: Vec<PpCliffordOp> = Vec::with_capacity(MAX_CLIFFORD_BATCH);
-
-    for t in (0..ops.len()).rev() {
-        if astar_plan.skip_op[t] {
-            continue;
-        }
-        let step_filter = astar_plan.filter(t).to_gpu_params(&reach.basis);
-        let steps = &lowered_per_op[t];
-
-        for &step in steps {
-            match step {
-                GpuStep::Clifford(op) => {
-                    let thresh_noise_flush = matches!(
-                        eps_opt,
-                        Some((eps, max_t)) if eps > 0.0 && max_t > 0 && state.num_terms > max_t
-                    ) && (11..=14).contains(&op.kind);
-
-                    if thresh_noise_flush || step_filter.is_some() {
-                        state.flush_cliffords(ctx, &mut batch)?;
-                        batch.push(op);
-                        state.flush_cliffords(ctx, &mut batch)?;
-                    } else {
-                        batch.push(op);
-                        if batch.len() == MAX_CLIFFORD_BATCH {
-                            state.flush_cliffords(ctx, &mut batch)?;
-                        }
-                    }
-                }
-                GpuStep::Rotation(rot) => {
-                    state.flush_cliffords(ctx, &mut batch)?;
-                    state.apply_rotation(ctx, &rot)?;
-                }
-                GpuStep::NonUnital {
-                    q,
-                    lx,
-                    ly,
-                    lz,
-                    z_shift,
-                } => {
-                    state.flush_cliffords(ctx, &mut batch)?;
-                    state.apply_nonunital(ctx, q, lx, ly, lz, z_shift)?;
-                }
-            }
-        }
-
-        if let Some(params) = step_filter
-            && state.num_terms >= ASTAR_TRIGGER_TERMS
-        {
-            state.flush_cliffords(ctx, &mut batch)?;
-            state.apply_astar_filter(ctx, &params)?;
-            if state.num_terms == 0 {
-                break;
-            }
-        }
-
-        match truncation {
-            SpdTruncation::Budget { max_terms } => {
-                if state.num_terms > max_terms {
-                    state.flush_cliffords(ctx, &mut batch)?;
-                    state.prune_top_b(ctx, max_terms)?;
-                }
-            }
-            SpdTruncation::Threshold { epsilon, max_terms } => {
-                if max_terms > 0 && state.num_terms > max_terms {
-                    state.flush_cliffords(ctx, &mut batch)?;
-                    state.prune_epsilon(ctx, epsilon)?;
-                }
-            }
-        }
-        peak_terms = peak_terms.max(state.num_terms);
-    }
-
-    state.flush_cliffords(ctx, &mut batch)?;
-
-    if let SpdTruncation::Threshold { epsilon, .. } = truncation
-        && epsilon > 0.0
-    {
-        state.prune_epsilon(ctx, epsilon)?;
-    }
-
-    let (mean, total_discarded) = state.readout(ctx)?;
-    Ok(PauliPathResult {
-        mean,
+    Ok(PauliPathMarginalsResult {
+        marginals,
         peak_terms,
         total_discarded,
     })
@@ -917,7 +1042,11 @@ pub fn run_spd_observable_budgeted_gpu(
 
 #[cfg(test)]
 mod tests {
-    use super::checked_hash_table_size;
+    use super::{GpuStep, checked_hash_table_size, lower_path_op};
+    use crate::circuit::Circuit;
+    use crate::circuit::noise::NoiseModel;
+    use crate::engines::unified_pauli::pauli_path::pauli_path_ops;
+    use crate::gates::Gate;
 
     #[test]
     fn hash_table_size_guard_rejects_full_or_oversized_table() {
@@ -928,5 +1057,29 @@ mod tests {
         assert!(checked_hash_table_size(10_000, 32_768, 8192).is_err());
         // Working capacity guard.
         assert!(checked_hash_table_size(513, 1024, 8192).is_err());
+    }
+
+    #[test]
+    fn gpu_lowering_accepts_reset_cu_and_mcu_gates() {
+        let mut c = Circuit::new(3, 0);
+        c.add_gate(Gate::cu(Gate::H.matrix_2x2()), &[0, 1]);
+        c.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[0, 1, 2]);
+        c.add_reset(1);
+        let noise = NoiseModel::noiseless_for(&c);
+        let ops = pauli_path_ops(&c, &noise, "PauliPathGpu").unwrap();
+        let mut steps = Vec::new();
+        for op in &ops {
+            lower_path_op(op, &mut steps).unwrap();
+        }
+        assert!(steps.iter().any(|s| matches!(
+            s,
+            GpuStep::NonUnital {
+                q: 1,
+                lx,
+                ly,
+                lz,
+                z_shift,
+            } if *lx == 0.0 && *ly == 0.0 && *lz == 0.0 && (*z_shift - 1.0).abs() < 1e-12
+        )));
     }
 }

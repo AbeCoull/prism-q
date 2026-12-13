@@ -3,7 +3,6 @@
 
 use std::time::Instant;
 
-use num_complex::Complex64;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -11,15 +10,15 @@ use super::spd::{
     InlinePauli, SpdDiscardStats, SpdKey, SpdTruncation, WeightedPauliSum, with_spd_key,
 };
 use super::{
-    PauliTerm, SPD_MAX_TERMS_CEILING, check_spd_term_ceiling, is_spd_native, pauli_vec_from_terms,
-    validate_and_lower,
+    PauliTerm, SPD_MAX_TERMS_CEILING, check_spd_term_ceiling, is_spd_native,
+    pauli_vec_hermitian_from_terms, validate_and_lower,
 };
 use crate::backend::Backend;
 #[cfg(test)]
 use crate::backend::mps::MitmContractKernel;
 use crate::backend::mps::{MpsBackend, PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
 use crate::circuit::{Circuit, Instruction};
-use crate::engines::compiled::{PauliVec, get_bit};
+use crate::engines::compiled::get_bit;
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
 use crate::observable::{PauliObservable, validate_observable};
@@ -163,8 +162,7 @@ fn partition_into_layers(circuit: &Circuit) -> Vec<Vec<Instruction>> {
     layers
 }
 
-/// Convert a `WeightedPauliSum` in `X^x Z^z` convention into site-indexed Hermitian Pauli terms
-/// (`Y = i X Z => X Z = -i Y`, so `coeff_herm = coeff * (-i)^{num_y}`).
+/// Convert a real Hermitian `WeightedPauliSum` into site-indexed Hermitian Pauli terms.
 fn to_site_pauli_terms<K: SpdKey>(
     sum: &WeightedPauliSum<K>,
     mps: &MpsBackend,
@@ -172,22 +170,13 @@ fn to_site_pauli_terms<K: SpdKey>(
 ) -> (Vec<SitePauliTerm>, f64) {
     let mut out = Vec::with_capacity(sum.terms.len());
     let mut non_id_l1 = 0.0;
-    for (key, coeff) in &sum.terms {
-        let x = key.x();
-        let z = key.z();
-        let mut num_y = 0u32;
-        for (&xw, &zw) in x.iter().zip(z.iter()) {
-            num_y += (xw & zw).count_ones();
-        }
-        let herm_re = match num_y & 3 {
-            0 => coeff.re,
-            1 => coeff.im,
-            2 => -coeff.re,
-            _ => -coeff.im,
-        };
+    for (key, herm_re) in &sum.terms {
+        let herm_re = *herm_re;
         if herm_re == 0.0 {
             continue;
         }
+        let x = key.x();
+        let z = key.z();
         let mut letters = vec![PAULI_I; num_qubits];
         let mut first = usize::MAX;
         let mut last = 0usize;
@@ -379,7 +368,7 @@ pub fn run_mitm_hamiltonian_parallel(
     })
 }
 
-type TermSpdOutput<K> = (Vec<(K, Complex64)>, SpdDiscardStats, usize);
+type TermSpdOutput<K> = (Vec<(K, f64)>, SpdDiscardStats, usize);
 
 #[allow(clippy::too_many_arguments)]
 fn run_hamiltonian_parallel_typed<K: SpdKey + Send>(
@@ -398,9 +387,9 @@ fn run_hamiltonian_parallel_typed<K: SpdKey + Send>(
         if *weight == 0.0 {
             return Ok((Vec::new(), SpdDiscardStats::default(), 0));
         }
-        let (pv, phase) = pauli_vec_from_terms(n, ops)?;
+        let pv = pauli_vec_hermitian_from_terms(n, ops)?;
         let mut sum = WeightedPauliSum::<K>::new();
-        sum.insert(K::from_words(&pv.x, &pv.z), phase * (*weight));
+        sum.insert(K::from_words(&pv.x, &pv.z), *weight);
         let mut support = support_mask(&sum, num_words);
         let mut discard = SpdDiscardStats::default();
         let mut peak = sum.terms.len();
@@ -450,7 +439,7 @@ fn run_hamiltonian_parallel_typed<K: SpdKey + Send>(
         for (k, c) in &merged.terms {
             let is_id = k.x().iter().all(|&w| w == 0) && k.z().iter().all(|&w| w == 0);
             if !is_id {
-                non_id += c.norm();
+                non_id += c.abs();
             }
         }
         (merged.diagonal_expectation(), non_id)
@@ -538,9 +527,9 @@ fn run_mitm_typed<K: SpdKey>(
             if *weight == 0.0 {
                 continue;
             }
-            let (pv, phase) = pauli_vec_from_terms(n, ops)?;
+            let pv = pauli_vec_hermitian_from_terms(n, ops)?;
             let key = K::from_words(&pv.x, &pv.z);
-            let coeff = phase * (*weight);
+            let coeff = *weight;
             if let Some(&pos) = idx.get(&key) {
                 sum.terms[pos].1 += coeff;
             } else {
@@ -700,7 +689,7 @@ fn run_mitm_typed<K: SpdKey>(
         for (k, c) in &sum.terms {
             let is_id = k.x().iter().all(|&w| w == 0) && k.z().iter().all(|&w| w == 0);
             if !is_id {
-                non_id += c.norm();
+                non_id += c.abs();
             }
         }
         (sum.diagonal_expectation(), non_id)

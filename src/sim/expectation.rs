@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// Rejection naming the two terminals the Pauli path engine serves.
+/// Rejection naming the terminals the Pauli path engine serves.
 pub(super) fn reject_pauli_path(terminal: &str) -> PrismError {
     PrismError::IncompatibleBackend {
         backend: "PauliPath".into(),
         reason: format!(
             "{terminal} is not served by Pauli path propagation, which answers \
-             `expectation_values` and `observable_expectation` only"
+             `marginals`, `expectation_values`, and `observable_expectation` only"
         ),
     }
 }
@@ -20,8 +20,8 @@ pub(super) fn reject_pauli_path_initial_state(state: Option<StartState<'_>>) -> 
     }
 }
 
-/// One Pauli path evaluation per observable, under `noise` when one is
-/// attached and on the bare circuit otherwise.
+/// One Pauli path evaluation per observable, sharing one hoisted circuit/noise
+/// preparation and running across observables in parallel.
 ///
 /// The route is exact only when nothing was truncated, so exactness is decided
 /// by the discarded mass the run reports rather than by the parameters it was
@@ -42,11 +42,12 @@ pub(super) fn pauli_path_expectations(
             &empty
         }
     };
-    let mut values = Vec::with_capacity(observables.len());
+    let truncation = SpdTruncation::Threshold { epsilon, max_terms };
+    let results =
+        unified_pauli::run_pauli_path_observables_with(circuit, noise, observables, &truncation)?;
+    let mut values = Vec::with_capacity(results.len());
     let mut discarded = 0.0f64;
-    for obs in observables {
-        let result =
-            unified_pauli::run_pauli_path_observable(circuit, noise, obs, epsilon, max_terms)?;
+    for result in results {
         discarded = discarded.max(result.total_discarded);
         values.push(result.mean);
     }
@@ -54,6 +55,52 @@ pub(super) fn pauli_path_expectations(
         values,
         pauli_path_metadata(discarded),
     ))
+}
+
+/// Per-qubit `(P(0), P(1))` marginals via hoisted parallel Pauli path `<Z_q>` evaluation.
+pub(super) fn pauli_path_marginals(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    epsilon: f64,
+    max_terms: usize,
+) -> Result<MarginalsResult> {
+    let empty;
+    let noise = match noise {
+        Some(model) => model,
+        None => {
+            empty = NoiseModel::noiseless_for(circuit);
+            &empty
+        }
+    };
+    let truncation = SpdTruncation::Threshold { epsilon, max_terms };
+    let res = unified_pauli::run_pauli_path_marginals(circuit, noise, &truncation)?;
+    Ok(MarginalsResult {
+        marginals: res.marginals,
+        metadata: pauli_path_metadata(res.total_discarded),
+    })
+}
+
+/// Joint `2^k` marginal probabilities over `qubits` via Pauli path expectation expansion.
+pub(super) fn pauli_path_probabilities_of(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    qubits: &[usize],
+    epsilon: f64,
+    max_terms: usize,
+) -> Result<Vec<f64>> {
+    let empty;
+    let noise = match noise {
+        Some(model) => model,
+        None => {
+            empty = NoiseModel::noiseless_for(circuit);
+            &empty
+        }
+    };
+    let truncation = SpdTruncation::Threshold { epsilon, max_terms };
+    Ok(
+        unified_pauli::run_pauli_path_subset_probabilities(circuit, noise, qubits, &truncation)?
+            .probabilities,
+    )
 }
 
 /// [`pauli_path_expectations`] for a weighted observable, propagated as one sum.
@@ -555,15 +602,11 @@ pub(super) fn execute_expectations(
     let mut result = match route {
         ExpectationRoute::Common(common) => match common {
             CommonObservableRoute::Stochastic(num_samples) => {
-                let mut values = Vec::with_capacity(observables.len());
-                let mut std_errors = Vec::with_capacity(observables.len());
-                for (i, obs) in observables.iter().enumerate() {
-                    let r = unified_pauli::run_spp_observable(
-                        circuit,
-                        obs,
-                        num_samples,
-                        mix_seed(seed, i),
-                    )?;
+                let results =
+                    unified_pauli::run_spp_observables(circuit, observables, num_samples, seed)?;
+                let mut values = Vec::with_capacity(results.len());
+                let mut std_errors = Vec::with_capacity(results.len());
+                for r in results {
                     values.push(r.mean);
                     std_errors.push(r.std_error);
                 }
@@ -575,11 +618,9 @@ pub(super) fn execute_expectations(
                 })
             }
             CommonObservableRoute::Deterministic(truncation) => {
-                let mut values = Vec::with_capacity(observables.len());
-                for obs in observables {
-                    let r = unified_pauli::run_spd_observable_with(circuit, obs, &truncation)?;
-                    values.push(r.mean);
-                }
+                let results =
+                    unified_pauli::run_spd_observables_with(circuit, observables, &truncation)?;
+                let values = results.into_iter().map(|r| r.mean).collect();
                 Ok(analytic_expectations(values, spd_metadata(&truncation)))
             }
             CommonObservableRoute::Register(plan) => Ok(analytic_expectations(
@@ -591,11 +632,9 @@ pub(super) fn execute_expectations(
                     epsilon: 0.0,
                     max_terms: 0,
                 };
-                let mut values = Vec::with_capacity(observables.len());
-                for obs in observables {
-                    let r = unified_pauli::run_spd_observable_with(&rewritten, obs, &exact)?;
-                    values.push(r.mean);
-                }
+                let results =
+                    unified_pauli::run_spd_observables_with(&rewritten, observables, &exact)?;
+                let values = results.into_iter().map(|r| r.mean).collect();
                 Ok(analytic_expectations(values, spd_metadata(&exact)))
             }
             CommonObservableRoute::TeleportedRegister(plan) => Ok(analytic_expectations(

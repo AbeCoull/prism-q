@@ -428,6 +428,9 @@ impl<'c> Simulate<'c, Seeded> {
         let decision = decide_marginals_request(req)?;
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
+            MarginalDecision::PauliPath { epsilon, max_terms } => {
+                pauli_path_marginals(self.circuit, self.noise_model, epsilon, max_terms)?
+            }
             MarginalDecision::NoisyMpo { max_bond_dim } => {
                 let noise_model = self.noise_model.expect("NoisyMpo requires noise");
                 let mpo = evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
@@ -919,6 +922,24 @@ impl<'c> Simulate<'c, Seeded> {
     pub fn probabilities_of(self, qubits: &[usize]) -> Result<Vec<f64>> {
         self.reject_saves("probabilities_of")?;
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
+        if let BackendKind::PauliPath { epsilon, max_terms } = self.kind {
+            if let Some(model) = self.noise_model {
+                model.validate_for(self.circuit)?;
+                reject_readout_at(self.circuit, model, "probabilities_of")?;
+            }
+            reject_pauli_path_initial_state(self.initial_state)?;
+            if self.require_exact && (SpdTruncation::Threshold { epsilon, max_terms }).can_discard()
+            {
+                reject_predicted_route(Some("PauliPath"))?;
+            }
+            return pauli_path_probabilities_of(
+                self.circuit,
+                self.noise_model,
+                qubits,
+                epsilon,
+                max_terms,
+            );
+        }
         if self.kind.is_auto()
             && self.noise_model.is_none()
             && self.initial_state.is_none()

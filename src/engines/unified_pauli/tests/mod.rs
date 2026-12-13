@@ -883,13 +883,7 @@ fn spd_engines_agree_across_key_widths() {
 
 #[test]
 fn threshold_truncation_drops_below_epsilon_and_reports_the_one_norm() {
-    let coeffs = [
-        Complex64::new(0.6, -0.2),
-        Complex64::new(3e-4, 4e-4),
-        Complex64::new(0.0, -7e-4),
-        Complex64::new(1e-3, 0.0),
-        Complex64::new(-2e-5, 1e-5),
-    ];
+    let coeffs = [0.64, 5e-4, -7e-4, 1e-3, -2.5e-5];
     let build = || {
         let mut sum = WeightedPauliSum::<InlinePauli<1>>::new();
         for (k, &c) in coeffs.iter().enumerate() {
@@ -900,12 +894,12 @@ fn threshold_truncation_drops_below_epsilon_and_reports_the_one_norm() {
     let epsilon = 1e-3;
     let expected: f64 = coeffs
         .iter()
-        .map(|c| c.norm())
+        .map(|c| c.abs())
         .filter(|&m| m < epsilon)
         .sum();
     let expected_l2: f64 = coeffs
         .iter()
-        .map(|c| c.norm_sqr())
+        .map(|c| c * c)
         .filter(|&m| m < epsilon * epsilon)
         .sum::<f64>()
         .sqrt();
@@ -993,6 +987,7 @@ fn pauli_path_rejects_invalid_noise_event_qubits_and_arity() {
     ));
 }
 
+mod parallel_and_coverage;
 mod rotations;
 mod spp_astar;
 

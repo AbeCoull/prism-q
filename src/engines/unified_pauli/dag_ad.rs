@@ -17,7 +17,7 @@ use crate::circuit::clifford_t::lower_to_pauli_forms;
 use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_of};
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
-use crate::engines::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
+use crate::engines::compiled::{flip_bit, get_bit, propagate_backward_words};
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, GeneratorKind};
 use crate::hash::{FxBuildHasher, FxHashMap};

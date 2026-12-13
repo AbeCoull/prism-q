@@ -404,12 +404,6 @@ fn unserved_terminals_are_rejected() {
             .run()
             .unwrap_err()
             .to_string(),
-        sim::simulate(&circuit)
-            .backend(kind.clone())
-            .seed(SEED)
-            .marginals()
-            .unwrap_err()
-            .to_string(),
         sim::simulate(&measured)
             .backend(kind.clone())
             .seed(SEED)

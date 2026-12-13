@@ -826,6 +826,23 @@ fn project_shots(decision: ShotDecision, query: Query<'_>, req: RouteRequest<'_>
 fn project_marginals(decision: MarginalDecision, req: RouteRequest<'_>) -> Result<Plan> {
     let n = req.circuit.num_qubits;
     match decision {
+        MarginalDecision::PauliPath { epsilon, max_terms } => {
+            let mut plan = Plan::new(ResolvedBackend::PauliPath, RouteRule::ExplicitBackend);
+            if (SpdTruncation::Threshold { epsilon, max_terms }).can_discard() {
+                plan.exactness = PlannedExactness::Approximate {
+                    bound_reported: false,
+                };
+            }
+            if let Err(err) = unified_pauli::validate_pauli_circuit(req.circuit, "PauliPath", true)
+            {
+                plan.would_fail = Some(err);
+            } else if let Some(model) = req.noise_model
+                && let Err(err) = unified_pauli::validate_pauli_path_noise(model, "PauliPath")
+            {
+                plan.would_fail = Some(err);
+            }
+            Ok(plan)
+        }
         MarginalDecision::NoisyMpo { max_bond_dim } => {
             Ok(mpo_noisy_plan(max_bond_dim, Query::Marginals, req))
         }

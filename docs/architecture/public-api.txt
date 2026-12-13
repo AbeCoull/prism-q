@@ -3362,6 +3362,15 @@ pub fn prism_q::PauliAxis::from_letter(char) -> core::option::Option<Self>
 pub fn prism_q::PauliAxis::letter(self) -> char
 impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
 pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+pub enum prism_q::sim::unified_pauli::PauliInitialState
+pub prism_q::sim::unified_pauli::PauliInitialState::ComputationalBasis(alloc::vec::Vec<u64>)
+pub prism_q::sim::unified_pauli::PauliInitialState::ProductBloch(alloc::vec::Vec<[f64; 3]>)
+pub prism_q::sim::unified_pauli::PauliInitialState::Zero
+impl prism_q::sim::unified_pauli::PauliInitialState
+pub fn prism_q::sim::unified_pauli::PauliInitialState::from_basis_bits(&[bool]) -> Self
+pub fn prism_q::sim::unified_pauli::PauliInitialState::from_basis_index(usize, u64) -> Self
+pub fn prism_q::sim::unified_pauli::PauliInitialState::from_bloch_vectors(alloc::vec::Vec<[f64; 3]>) -> Self
+pub fn prism_q::sim::unified_pauli::PauliInitialState::from_product_qubits(&[[num_complex::Complex64; 2]]) -> prism_q::error::Result<Self>
 #[non_exhaustive] pub enum prism_q::sim::unified_pauli::SpdTruncation
 pub prism_q::sim::unified_pauli::SpdTruncation::Budget
 pub prism_q::sim::unified_pauli::SpdTruncation::Budget::max_terms: usize
@@ -3419,10 +3428,18 @@ pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
 pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
 impl core::default::Default for prism_q::PauliDagOptions
 pub fn prism_q::PauliDagOptions::default() -> Self
+pub struct prism_q::sim::unified_pauli::PauliPathMarginalsResult
+pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::marginals: alloc::vec::Vec<(f64, f64)>
+pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::peak_terms: usize
+pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::total_discarded: f64
 pub struct prism_q::sim::unified_pauli::PauliPathResult
 pub prism_q::sim::unified_pauli::PauliPathResult::mean: f64
 pub prism_q::sim::unified_pauli::PauliPathResult::peak_terms: usize
 pub prism_q::sim::unified_pauli::PauliPathResult::total_discarded: f64
+pub struct prism_q::sim::unified_pauli::PauliPathSubsetResult
+pub prism_q::sim::unified_pauli::PauliPathSubsetResult::peak_terms: usize
+pub prism_q::sim::unified_pauli::PauliPathSubsetResult::probabilities: alloc::vec::Vec<f64>
+pub prism_q::sim::unified_pauli::PauliPathSubsetResult::total_discarded: f64
 pub struct prism_q::sim::unified_pauli::PauliTerm
 pub prism_q::sim::unified_pauli::PauliTerm::axis: prism_q::PauliAxis
 pub prism_q::sim::unified_pauli::PauliTerm::qubit: usize
@@ -3460,17 +3477,28 @@ pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circ
 pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_marginals(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathMarginalsResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_marginals_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathMarginalsResult>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_budgeted(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_from_state(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_with(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_with_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observables_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::unified_pauli::PauliPathResult>>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_observables_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], prism_q::SpdTruncation) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::unified_pauli::PauliPathResult>>
+pub fn prism_q::sim::unified_pauli::run_pauli_path_subset_probabilities(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[usize], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathSubsetResult>
 pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spd_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::sim::unified_pauli::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
 pub fn prism_q::sim::unified_pauli::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
 pub fn prism_q::sim::unified_pauli::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
+pub fn prism_q::sim::unified_pauli::run_spp_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 #[non_exhaustive] pub enum prism_q::sim::BackendKind
 pub prism_q::sim::BackendKind::Auto
 pub prism_q::sim::BackendKind::AutoGpu

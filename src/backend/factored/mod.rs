@@ -56,8 +56,9 @@ use crate::pauli::{PauliAxis, PauliTerm};
 #[cfg(feature = "parallel")]
 use crate::backend::statevector::kernels::apply_fused_2q;
 use crate::backend::statevector::kernels::{
-    apply_cu, apply_cu_phase, apply_cx, apply_cz, apply_diagonal, apply_mcu, apply_mcu_phase,
-    apply_parity2q, apply_swap, apply_unitary_seq, rzz_phases,
+    BatchTableScratch, apply_batch_phase_slice, apply_batch_rzz_slice, apply_cu, apply_cu_phase,
+    apply_cx, apply_cz, apply_diagonal, apply_diagonal_batch_slice, apply_mcu, apply_mcu_phase,
+    apply_multi_2q_slice, apply_parity2q, apply_swap, apply_unitary_seq, rzz_phases,
 };
 #[cfg(feature = "parallel")]
 use crate::backend::statevector::kernels::{
@@ -76,6 +77,10 @@ type GateList = SmallVec<[(usize, [[Complex64; 2]; 2]); 4]>;
 /// the merge that usually follows cost more than the halved sweeps return.
 const MIN_SPLIT_QUBITS: usize = 7;
 
+/// Narrowest sub-state that amortizes building a 256-entry phase lookup table
+/// over direct per-entry sweeps.
+const MIN_LUT_QUBITS: usize = 9;
+
 macro_rules! seq_or_par {
     ($cond:expr, $seq:expr, $par:expr) => {{
         #[cfg(feature = "parallel")]
@@ -93,18 +98,22 @@ struct SubState {
     state: Vec<Complex64>,
     /// Global qubit indices, sorted ascending. Position = local qubit index.
     qubits: SmallVec<[usize; 8]>,
+    /// Set when a narrow block collapsed or took a rank-1 jump in place so a
+    /// later merge crossing `MIN_SPLIT_QUBITS` disconnects product pieces first.
+    maybe_separable: bool,
 }
 
 /// Dynamic split-state backend that merges sub-states on demand.
 pub struct FactoredBackend {
     num_qubits: usize,
-    /// Maps global qubit index → sub-state index in `substates`.
+    /// Maps global qubit index -> sub-state index in `substates`.
     qubit_to_substate: Vec<usize>,
     /// Active sub-states. Slots become `None` after merge (consumed into another).
     substates: Vec<Option<SubState>>,
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     limits: ResolvedLimits,
+    batch_tables: BatchTableScratch,
 }
 
 /// Apply a fused 2q gate to one sub-state, keeping the general `PreparedGate2q` sweep below
@@ -140,6 +149,7 @@ impl FactoredBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             limits: *limits,
+            batch_tables: BatchTableScratch::default(),
         }
     }
 
@@ -159,6 +169,44 @@ impl FactoredBackend {
             let ss = self.qubit_to_substate[q];
             if ss != first_ss && !need_merge.contains(&ss) {
                 need_merge.push(ss);
+            }
+        }
+
+        if need_merge.is_empty() {
+            return Ok(first_ss);
+        }
+
+        let total_width: usize = self.substates[first_ss].as_ref().unwrap().qubits.len()
+            + need_merge
+                .iter()
+                .map(|&ss| self.substates[ss].as_ref().unwrap().qubits.len())
+                .sum::<usize>();
+
+        if total_width >= MIN_SPLIT_QUBITS {
+            let mut disconnected_any = false;
+            if self.substates[first_ss].as_ref().unwrap().maybe_separable {
+                self.disconnect_substate(first_ss);
+                disconnected_any = true;
+            }
+            for &ss in &need_merge {
+                if self.substates[ss].as_ref().unwrap().maybe_separable {
+                    self.disconnect_substate(ss);
+                    disconnected_any = true;
+                }
+            }
+            if disconnected_any {
+                let first_ss = self.qubit_to_substate[targets[0]];
+                let mut refined: SmallVec<[usize; 4]> = SmallVec::new();
+                for &q in &targets[1..] {
+                    let ss = self.qubit_to_substate[q];
+                    if ss != first_ss && !refined.contains(&ss) {
+                        refined.push(ss);
+                    }
+                }
+                for other_ss in refined {
+                    self.merge_substates(first_ss, other_ss)?;
+                }
+                return Ok(first_ss);
             }
         }
 
@@ -229,6 +277,7 @@ impl FactoredBackend {
             let pos = dst.qubits.partition_point(|&g| g < q);
             insert_qubit(&mut dst.state, pos, [src.state[0], src.state[1]]);
             dst.qubits.insert(pos, q);
+            dst.maybe_separable |= src.maybe_separable;
             for &g in &dst.qubits {
                 self.qubit_to_substate[g] = dst_idx;
             }
@@ -276,6 +325,7 @@ impl FactoredBackend {
         let dst = self.substates[dst_idx].as_mut().unwrap();
         dst.state = merged_state;
         dst.qubits = merged_qubits;
+        dst.maybe_separable |= src.maybe_separable;
 
         for &q in &src.qubits {
             self.qubit_to_substate[q] = dst_idx;
@@ -283,43 +333,64 @@ impl FactoredBackend {
         Ok(())
     }
 
+    /// Exchange two qubits across different sub-states without merging them,
+    /// keeping each sub-state's qubit list sorted ascending. Same-block swaps
+    /// run the statevector swap kernel in place.
+    fn apply_swap_gate(&mut self, q0: usize, q1: usize) {
+        if q0 == q1 {
+            return;
+        }
+        let ss0 = self.qubit_to_substate[q0];
+        let ss1 = self.qubit_to_substate[q1];
+        if ss0 == ss1 {
+            let sub = self.substates[ss0].as_mut().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            apply_swap(&mut sub.state, sub.qubits.len(), lq0, lq1);
+            return;
+        }
+
+        fn replace_and_sort_qubit(sub: &mut SubState, old_q: usize, new_q: usize) {
+            let old_pos = FactoredBackend::local_qubit(sub, old_q);
+            sub.qubits.remove(old_pos);
+            let new_pos = sub.qubits.partition_point(|&g| g < new_q);
+            sub.qubits.insert(new_pos, new_q);
+            let n = sub.qubits.len();
+            move_local_qubit(&mut sub.state, n, old_pos, new_pos);
+        }
+
+        replace_and_sort_qubit(self.substates[ss0].as_mut().unwrap(), q0, q1);
+        replace_and_sort_qubit(self.substates[ss1].as_mut().unwrap(), q1, q0);
+        self.qubit_to_substate[q0] = ss1;
+        self.qubit_to_substate[q1] = ss0;
+    }
+
     /// Central gate dispatch: translates global qubit indices to local and
     /// applies the sequential or Rayon kernel on the sub-state slice; the
     /// parallel path engages at `PARALLEL_THRESHOLD_QUBITS`.
     #[inline(always)]
     fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        if matches!(gate, Gate::Swap) {
+            self.apply_swap_gate(targets[0], targets[1]);
+            return Ok(());
+        }
         if let Gate::MultiFused(data) = gate {
             self.apply_multi_fused(&data.gates);
             return Ok(());
         }
         if let Gate::Multi2q(data) = gate {
-            for &(q0, q1, ref mat) in &data.gates {
-                let tgts = [q0, q1];
-                let ss_idx = self.ensure_same_substate(&tgts)?;
-                let sub = self.substates[ss_idx].as_mut().unwrap();
-                let n = sub.qubits.len();
-                let lq0 = Self::local_qubit(sub, q0);
-                let lq1 = Self::local_qubit(sub, q1);
-                apply_fused_2q_substate(&mut sub.state, n, lq0, lq1, mat);
-            }
-            return Ok(());
+            return self.apply_multi_2q(&data.gates);
         }
         if let Gate::BatchRzz(data) = gate {
-            for &(q0, q1, theta) in &data.edges {
-                self.apply_rzz_edge(q0, q1, theta)?;
-            }
-            return Ok(());
+            return self.apply_batch_rzz(&data.edges);
         }
         if let Gate::DiagonalBatch(data) = gate {
-            for entry in &data.entries {
-                self.apply_diag_entry(entry)?;
-            }
-            return Ok(());
+            return self.apply_diagonal_batch(&data.entries);
         }
-        // All other gates require targets in the same sub-state.
-        // BatchPhase carries phase target qubits inside its data, not in the
-        // instruction-level `targets` list, so the merge must include them.
-        let ss_idx = if let Gate::BatchPhase(data) = gate {
+        if let Gate::BatchPhase(data) = gate {
+            if data.phases.is_empty() {
+                return Ok(());
+            }
             let mut all_qubits: SmallVec<[usize; 16]> = SmallVec::new();
             all_qubits.extend_from_slice(targets);
             for &(q, _) in &data.phases {
@@ -327,10 +398,43 @@ impl FactoredBackend {
                     all_qubits.push(q);
                 }
             }
-            self.ensure_same_substate(&all_qubits)?
-        } else {
-            self.ensure_same_substate(targets)?
-        };
+            let ss_idx = self.ensure_same_substate(&all_qubits)?;
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            let local_ctrl = Self::local_qubit(sub, targets[0]);
+            if n < MIN_LUT_QUBITS {
+                for &(gq, ph) in &data.phases {
+                    let lq = Self::local_qubit(sub, gq);
+                    apply_cu_phase(&mut sub.state, n, local_ctrl, lq, ph);
+                }
+            } else {
+                let local_phases: SmallVec<[(usize, Complex64); 8]> = data
+                    .phases
+                    .iter()
+                    .map(|&(gq, ph)| (Self::local_qubit(sub, gq), ph))
+                    .collect();
+                apply_batch_phase_slice(
+                    &mut sub.state,
+                    n,
+                    &mut self.batch_tables,
+                    local_ctrl,
+                    &local_phases,
+                );
+            }
+            return Ok(());
+        }
+        if matches!(
+            gate,
+            Gate::QftBlock { .. } | Gate::PauliRot(_) | Gate::MultiPauliRot(_)
+        ) {
+            return Err(crate::error::PrismError::BackendUnsupported {
+                backend: "factored".to_string(),
+                operation: format!("unexpanded `{}` gate", gate.name()),
+            });
+        }
+
+        // All remaining gates require targets in the same sub-state.
+        let ss_idx = self.ensure_same_substate(targets)?;
 
         #[cfg(feature = "parallel")]
         let par = {
@@ -357,12 +461,6 @@ impl FactoredBackend {
                 let q0 = Self::local_qubit(sub, targets[0]);
                 let q1 = Self::local_qubit(sub, targets[1]);
                 apply_cz(&mut sub.state, sub.qubits.len(), q0, q1);
-            }
-            Gate::Swap => {
-                let sub = self.substates[ss_idx].as_mut().unwrap();
-                let q0 = Self::local_qubit(sub, targets[0]);
-                let q1 = Self::local_qubit(sub, targets[1]);
-                apply_swap(&mut sub.state, sub.qubits.len(), q0, q1);
             }
             Gate::Cu(mat) => {
                 let sub = self.substates[ss_idx].as_mut().unwrap();
@@ -410,35 +508,28 @@ impl FactoredBackend {
                     par_apply_unitary(&mut sub.state, &local, data.matrix())
                 );
             }
-            Gate::BatchPhase(data) => {
-                let sub = self.substates[ss_idx].as_mut().unwrap();
-                let local_ctrl = Self::local_qubit(sub, targets[0]);
-                let local_phases: SmallVec<[(usize, Complex64); 8]> = data
-                    .phases
-                    .iter()
-                    .map(|&(gq, ph)| (Self::local_qubit(sub, gq), ph))
-                    .collect();
-                seq_or_par!(
-                    par,
-                    apply_batch_phase_seq(
-                        &mut sub.state,
-                        sub.qubits.len(),
-                        local_ctrl,
-                        &local_phases,
-                    ),
-                    par_apply_batch_phase(&mut sub.state, local_ctrl, &local_phases)
-                );
-            }
             Gate::Fused2q(mat) => {
                 let sub = self.substates[ss_idx].as_mut().unwrap();
                 let q0 = Self::local_qubit(sub, targets[0]);
                 let q1 = Self::local_qubit(sub, targets[1]);
                 apply_fused_2q_substate(&mut sub.state, sub.qubits.len(), q0, q1, mat);
             }
-            Gate::MultiFused(_) | Gate::Multi2q(_) | Gate::BatchRzz(_) | Gate::DiagonalBatch(_) => {
-                unreachable!()
-            }
-            _ => {
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => {
                 let mat = gate.matrix_2x2();
                 let sub = self.substates[ss_idx].as_mut().unwrap();
                 let local = Self::local_qubit(sub, targets[0]);
@@ -459,51 +550,196 @@ impl FactoredBackend {
                     );
                 }
             }
+            Gate::Swap
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::BatchPhase(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_) => unreachable!(),
         }
         Ok(())
     }
 
-    /// Apply one batched `Rzz` edge, merging only the pair it acts on.
-    ///
-    /// A batch is built without regard to independence, so merging its whole
-    /// qubit union would collapse blocks the edges never connect.
-    fn apply_rzz_edge(&mut self, q0: usize, q1: usize, theta: f64) -> Result<()> {
-        let ss_idx = self.ensure_same_substate(&[q0, q1])?;
-        let sub = self.substates[ss_idx].as_mut().unwrap();
-        let lq0 = Self::local_qubit(sub, q0);
-        let lq1 = Self::local_qubit(sub, q1);
-        let (same, diff) = rzz_phases(theta);
-        apply_parity2q(&mut sub.state, sub.qubits.len(), lq0, lq1, same, diff);
+    /// Partition `Multi2q` gates by sub-state in circuit order, merging only when
+    /// a gate bridges two sub-states and flushing pending gates on each sub-state
+    /// through `apply_multi_2q_slice`.
+    fn apply_multi_2q(&mut self, gates: &[(usize, usize, [[Complex64; 4]; 4])]) -> Result<()> {
+        type Local2qList = SmallVec<[(usize, usize, [[Complex64; 4]; 4]); 8]>;
+        let mut pending: SmallVec<[(usize, Local2qList); 8]> = SmallVec::new();
+
+        let flush_one = |substates: &mut [Option<SubState>],
+                         pending: &mut SmallVec<[(usize, Local2qList); 8]>,
+                         ss_idx: usize| {
+            if let Some(pos) = pending.iter().position(|(idx, _)| *idx == ss_idx) {
+                let (_, local_gates) = pending.swap_remove(pos);
+                if !local_gates.is_empty() {
+                    let sub = substates[ss_idx].as_mut().unwrap();
+                    let n = sub.qubits.len();
+                    if local_gates.len() == 1 {
+                        let (lq0, lq1, ref mat) = local_gates[0];
+                        apply_fused_2q_substate(&mut sub.state, n, lq0, lq1, mat);
+                    } else {
+                        apply_multi_2q_slice(&mut sub.state, n, &local_gates);
+                    }
+                }
+            }
+        };
+
+        for &(q0, q1, mat) in gates {
+            let ss0 = self.qubit_to_substate[q0];
+            let ss1 = self.qubit_to_substate[q1];
+            let ss_idx = if ss0 == ss1 {
+                ss0
+            } else {
+                flush_one(&mut self.substates, &mut pending, ss0);
+                flush_one(&mut self.substates, &mut pending, ss1);
+                self.ensure_same_substate(&[q0, q1])?
+            };
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            if let Some(entry) = pending.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                entry.1.push((lq0, lq1, mat));
+            } else {
+                pending.push((ss_idx, smallvec![(lq0, lq1, mat)]));
+            }
+        }
+
+        for (ss_idx, local_gates) in pending {
+            if local_gates.is_empty() {
+                continue;
+            }
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_gates.len() == 1 {
+                let (lq0, lq1, ref mat) = local_gates[0];
+                apply_fused_2q_substate(&mut sub.state, n, lq0, lq1, mat);
+            } else {
+                apply_multi_2q_slice(&mut sub.state, n, &local_gates);
+            }
+        }
         Ok(())
     }
 
-    /// Apply one batched diagonal entry, merging only the qubits it acts on.
-    ///
-    /// Same independence contract as [`Self::apply_rzz_edge`].
-    fn apply_diag_entry(&mut self, entry: &DiagEntry) -> Result<()> {
-        let ss_idx = match entry {
-            DiagEntry::Phase1q { qubit, .. } => self.ensure_same_substate(&[*qubit])?,
-            DiagEntry::Phase2q { q0, q1, .. } | DiagEntry::Parity2q { q0, q1, .. } => {
-                self.ensure_same_substate(&[*q0, *q1])?
+    /// Apply batched `Rzz` edges, merging only pairs connected by an edge and
+    /// routing each component's subset through `apply_batch_rzz_slice`.
+    fn apply_batch_rzz(&mut self, edges: &[(usize, usize, f64)]) -> Result<()> {
+        for &(q0, q1, _) in edges {
+            self.ensure_same_substate(&[q0, q1])?;
+        }
+        type LocalRzzList = SmallVec<[(usize, usize, f64); 8]>;
+        let mut groups: SmallVec<[(usize, LocalRzzList); 8]> = SmallVec::new();
+        for &(q0, q1, theta) in edges {
+            let ss_idx = self.qubit_to_substate[q0];
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            if let Some(entry) = groups.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                entry.1.push((lq0, lq1, theta));
+            } else {
+                groups.push((ss_idx, smallvec![(lq0, lq1, theta)]));
             }
-        };
-        let sub = self.substates[ss_idx].as_mut().unwrap();
-        let n = sub.qubits.len();
+        }
+        for (ss_idx, local_edges) in groups {
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_edges.len() == 1 || n < MIN_LUT_QUBITS {
+                for &(lq0, lq1, theta) in &local_edges {
+                    let (same, diff) = rzz_phases(theta);
+                    apply_parity2q(&mut sub.state, n, lq0, lq1, same, diff);
+                }
+            } else {
+                apply_batch_rzz_slice(&mut sub.state, n, &mut self.batch_tables, &local_edges);
+            }
+        }
+        Ok(())
+    }
 
-        match entry {
-            DiagEntry::Phase1q { qubit, d0, d1 } => {
-                let lq = Self::local_qubit(sub, *qubit);
-                apply_diagonal(&mut sub.state, n, lq, *d0, *d1);
+    /// Apply batched diagonal entries, merging only pairs coupled by two-qubit
+    /// entries and routing each component's subset through
+    /// `apply_diagonal_batch_slice`.
+    fn apply_diagonal_batch(&mut self, entries: &[DiagEntry]) -> Result<()> {
+        for entry in entries {
+            match entry {
+                DiagEntry::Phase1q { .. } => {}
+                DiagEntry::Phase2q { q0, q1, .. } | DiagEntry::Parity2q { q0, q1, .. } => {
+                    self.ensure_same_substate(&[*q0, *q1])?;
+                }
             }
-            DiagEntry::Phase2q { q0, q1, phase } => {
-                let lq0 = Self::local_qubit(sub, *q0);
-                let lq1 = Self::local_qubit(sub, *q1);
-                apply_cu_phase(&mut sub.state, n, lq0, lq1, *phase);
+        }
+        type LocalDiagList = SmallVec<[DiagEntry; 8]>;
+        let mut groups: SmallVec<[(usize, LocalDiagList); 8]> = SmallVec::new();
+        for entry in entries {
+            let (ss_idx, local_entry) = match *entry {
+                DiagEntry::Phase1q { qubit, d0, d1 } => {
+                    let ss_idx = self.qubit_to_substate[qubit];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq = Self::local_qubit(sub, qubit);
+                    (ss_idx, DiagEntry::Phase1q { qubit: lq, d0, d1 })
+                }
+                DiagEntry::Phase2q { q0, q1, phase } => {
+                    let ss_idx = self.qubit_to_substate[q0];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq0 = Self::local_qubit(sub, q0);
+                    let lq1 = Self::local_qubit(sub, q1);
+                    (
+                        ss_idx,
+                        DiagEntry::Phase2q {
+                            q0: lq0,
+                            q1: lq1,
+                            phase,
+                        },
+                    )
+                }
+                DiagEntry::Parity2q { q0, q1, same, diff } => {
+                    let ss_idx = self.qubit_to_substate[q0];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq0 = Self::local_qubit(sub, q0);
+                    let lq1 = Self::local_qubit(sub, q1);
+                    (
+                        ss_idx,
+                        DiagEntry::Parity2q {
+                            q0: lq0,
+                            q1: lq1,
+                            same,
+                            diff,
+                        },
+                    )
+                }
+            };
+            if let Some(group) = groups.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                group.1.push(local_entry);
+            } else {
+                groups.push((ss_idx, smallvec![local_entry]));
             }
-            DiagEntry::Parity2q { q0, q1, same, diff } => {
-                let lq0 = Self::local_qubit(sub, *q0);
-                let lq1 = Self::local_qubit(sub, *q1);
-                apply_parity2q(&mut sub.state, n, lq0, lq1, *same, *diff);
+        }
+        for (ss_idx, local_entries) in groups {
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_entries.len() == 1 || n < MIN_LUT_QUBITS {
+                for entry in local_entries {
+                    match entry {
+                        DiagEntry::Phase1q { qubit, d0, d1 } => {
+                            apply_diagonal(&mut sub.state, n, qubit, d0, d1);
+                        }
+                        DiagEntry::Phase2q { q0, q1, phase } => {
+                            apply_cu_phase(&mut sub.state, n, q0, q1, phase);
+                        }
+                        DiagEntry::Parity2q { q0, q1, same, diff } => {
+                            apply_parity2q(&mut sub.state, n, q0, q1, same, diff);
+                        }
+                    }
+                }
+            } else {
+                apply_diagonal_batch_slice(
+                    &mut sub.state,
+                    n,
+                    &mut self.batch_tables,
+                    &local_entries,
+                );
             }
         }
         Ok(())
@@ -558,6 +794,16 @@ impl FactoredBackend {
     /// the sub-state collapses in place, which costs less than the split and
     /// the merge that usually follows.
     fn collapse(&mut self, qubit: usize, reset: bool) -> bool {
+        let (outcome, _) = self.collapse_inner(qubit, reset, true);
+        outcome
+    }
+
+    fn collapse_inner(
+        &mut self,
+        qubit: usize,
+        reset: bool,
+        disconnect_now: bool,
+    ) -> (bool, Option<usize>) {
         let ss_idx = self.qubit_to_substate[qubit];
         let sub = self.substates[ss_idx].as_mut().unwrap();
         let local = Self::local_qubit(sub, qubit);
@@ -569,7 +815,10 @@ impl FactoredBackend {
 
         if sub.qubits.len() < MIN_SPLIT_QUBITS {
             collapse_in_place(&mut sub.state, local, outcome, lands_on_one, inv_norm);
-            return outcome;
+            if sub.qubits.len() > 1 {
+                sub.maybe_separable = true;
+            }
+            return (outcome, None);
         }
 
         extract_branch(&mut sub.state, local, outcome, inv_norm);
@@ -584,9 +833,48 @@ impl FactoredBackend {
         self.substates[slot] = Some(SubState {
             state: basis,
             qubits: smallvec![qubit],
+            maybe_separable: false,
         });
         self.qubit_to_substate[qubit] = slot;
-        outcome
+        if disconnect_now {
+            self.disconnect_substate(ss_idx);
+            (outcome, None)
+        } else {
+            (outcome, Some(ss_idx))
+        }
+    }
+
+    /// Factor `substates[ss_idx]` into its product-disconnected components when
+    /// a collapse or rank-1 jump leaves multiple independent pieces behind.
+    fn disconnect_substate(&mut self, ss_idx: usize) {
+        let Some((pivot, components)) = ({
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            sub.maybe_separable = false;
+            find_product_components(&sub.state, sub.qubits.len())
+        }) else {
+            return;
+        };
+
+        let sub = self.substates[ss_idx].take().unwrap();
+        let states = extract_component_states(&sub.state, pivot, &components);
+
+        for (comp_idx, (local_qs, comp_state)) in components.into_iter().zip(states).enumerate() {
+            let global_qs: SmallVec<[usize; 8]> =
+                local_qs.iter().map(|&lq| sub.qubits[lq]).collect();
+            let slot = if comp_idx == 0 {
+                ss_idx
+            } else {
+                self.substates.iter().position(Option::is_none).unwrap()
+            };
+            for &g in &global_qs {
+                self.qubit_to_substate[g] = slot;
+            }
+            self.substates[slot] = Some(SubState {
+                state: comp_state,
+                qubits: global_qs,
+                maybe_separable: false,
+            });
+        }
     }
 
     /// Append observable `index`'s masks, in local qubit coordinates, to the
@@ -716,10 +1004,53 @@ impl Backend for FactoredBackend {
             self.substates.push(Some(SubState {
                 state: vec![one, zero],
                 qubits: smallvec![q],
+                maybe_separable: false,
             }));
         }
 
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+        Ok(())
+    }
+
+    fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
+        let mut pending_disconnects: SmallVec<[usize; 8]> = SmallVec::new();
+        for inst in instructions {
+            match inst {
+                Instruction::Measure {
+                    qubit,
+                    classical_bit,
+                } => {
+                    let (outcome, pending) = self.collapse_inner(*qubit, false, false);
+                    self.classical_bits[*classical_bit] = outcome;
+                    if let Some(ss) = pending
+                        && !pending_disconnects.contains(&ss)
+                    {
+                        pending_disconnects.push(ss);
+                    }
+                }
+                Instruction::Reset { qubit } => {
+                    let (_, pending) = self.collapse_inner(*qubit, true, false);
+                    if let Some(ss) = pending
+                        && !pending_disconnects.contains(&ss)
+                    {
+                        pending_disconnects.push(ss);
+                    }
+                }
+                _ => {
+                    for ss in pending_disconnects.drain(..) {
+                        if self.substates[ss].is_some() {
+                            self.disconnect_substate(ss);
+                        }
+                    }
+                    self.apply(inst)?;
+                }
+            }
+        }
+        for ss in pending_disconnects.drain(..) {
+            if self.substates[ss].is_some() {
+                self.disconnect_substate(ss);
+            }
+        }
         Ok(())
     }
 
@@ -852,10 +1183,35 @@ impl Backend for FactoredBackend {
     ///
     /// The default routes through `apply`, which allocates per call, and a
     /// non-Pauli channel on a factored run reaches here once per damping event.
-    /// A single target never merges sub-states, so kernel selection matches the
-    /// `Gate::Fused` arm of `dispatch_gate`.
+    /// A rank-1 branch (`M = |u><v|`) on a wide sub-state projects `qubit` out
+    /// into its own sub-state and disconnects any product components left in the
+    /// remainder, matching `collapse`.
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
         let ss_idx = self.qubit_to_substate[qubit];
+        let sub_width = self.substates[ss_idx].as_ref().unwrap().qubits.len();
+
+        if let Some((u, [v0, v1])) = factor_rank1_2x2(matrix)
+            && sub_width > 1
+        {
+            if sub_width >= MIN_SPLIT_QUBITS {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let local = Self::local_qubit(sub, qubit);
+                extract_rank1_branch(&mut sub.state, local, v0, v1);
+                sub.qubits.remove(local);
+
+                let slot = self.substates.iter().position(Option::is_none).unwrap();
+                self.substates[slot] = Some(SubState {
+                    state: vec![u[0], u[1]],
+                    qubits: smallvec![qubit],
+                    maybe_separable: false,
+                });
+                self.qubit_to_substate[qubit] = slot;
+                self.disconnect_substate(ss_idx);
+                return Ok(());
+            }
+            self.substates[ss_idx].as_mut().unwrap().maybe_separable = true;
+        }
+
         let sub = self.substates[ss_idx].as_mut().unwrap();
         let local = Self::local_qubit(sub, qubit);
 

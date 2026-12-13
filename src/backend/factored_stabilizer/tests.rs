@@ -1260,3 +1260,291 @@ fn block_probabilities_declined_at_64_qubits() {
     }
     assert!(fact.block_probabilities().is_none());
 }
+
+#[test]
+fn interleaved_wide_cluster_gates_buffer_per_cluster_and_match_stabilizer() {
+    use rand::{RngExt, SeedableRng};
+
+    // Two disjoint 200-qubit clusters (num_words = 4 >= MIN_WORDS_FOR_BATCH)
+    // with interleaved single-cluster gates, a barrier, a mid-stream cross-cluster
+    // merge on a subset, and terminal measurements.
+    let cluster_w = 200;
+    let n = 2 * cluster_w;
+    let mut c = Circuit::new(n, n);
+    // Entangle each cluster independently so both reach num_words == 4.
+    for block in 0..2 {
+        let base = block * cluster_w;
+        c.add_gate(Gate::H, &[base]);
+        for q in 0..cluster_w - 1 {
+            c.add_gate(Gate::Cx, &[base + q, base + q + 1]);
+        }
+    }
+
+    let one_q = [
+        Gate::H,
+        Gate::S,
+        Gate::Sdg,
+        Gate::SX,
+        Gate::SXdg,
+        Gate::X,
+        Gate::Y,
+        Gate::Z,
+    ];
+    let two_q = [Gate::Cx, Gate::Cz, Gate::Swap];
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(0xBEEF);
+
+    // Strictly alternate gates between cluster 0 and cluster 1 so the old
+    // single-run loop would flush on every instruction.
+    for step in 0..600 {
+        let base = (step % 2) * cluster_w;
+        let a = base + rng.random_range(0..cluster_w);
+        if rng.random_bool(0.5) {
+            c.add_gate(one_q[rng.random_range(0..one_q.len())].clone(), &[a]);
+        } else {
+            let mut b = base + rng.random_range(0..cluster_w);
+            while b == a {
+                b = base + rng.random_range(0..cluster_w);
+            }
+            c.add_gate(two_q[rng.random_range(0..two_q.len())].clone(), &[a, b]);
+        }
+        if step == 300 {
+            c.add_barrier(&(0..n).collect::<Vec<_>>());
+        }
+    }
+
+    // Compare measurement-free state before measurements via Pauli expectations.
+    let observables: Vec<Vec<PauliTerm>> = (0..40)
+        .map(|i| vec![PauliTerm::z(i * 9 % n), PauliTerm::x((i * 17 + 3) % n)])
+        .collect();
+
+    let mut mono = StabilizerBackend::new(42);
+    mono.init(n, n).unwrap();
+    mono.apply_instructions(&c.instructions).unwrap();
+
+    let mut fact = FactoredStabilizerBackend::new(42);
+    fact.init(n, n).unwrap();
+    fact.apply_instructions(&c.instructions).unwrap();
+
+    assert_eq!(fact.subs.iter().flatten().count(), 2);
+    assert_eq!(
+        fact.pauli_expectations(&observables).unwrap(),
+        mono.pauli_expectations(&observables).unwrap()
+    );
+
+    // Now add terminal measurements across all 400 qubits and compare outcomes.
+    for q in 0..n {
+        c.add_measure(q, q);
+    }
+    let mut mono_m = StabilizerBackend::new(42);
+    mono_m.init(n, n).unwrap();
+    mono_m.apply_instructions(&c.instructions).unwrap();
+
+    let mut fact_m = FactoredStabilizerBackend::new(42);
+    fact_m.init(n, n).unwrap();
+    fact_m.apply_instructions(&c.instructions).unwrap();
+
+    assert_eq!(mono_m.classical_results(), fact_m.classical_results());
+    assert_eq!(fact_m.subs.iter().flatten().count(), n);
+    for sub in fact_m.subs.iter().flatten() {
+        assert_reduced(sub);
+    }
+}
+
+#[test]
+fn lazy_destabilizers_apply_only_to_measurement_free_streams() {
+    let n = 12;
+    let gates_only = crate::circuits::clifford_heavy_circuit(n, 6, 42);
+
+    // 1. Measurement-free stream via apply_instructions skips destabilizer updates.
+    let mut fact_free = FactoredStabilizerBackend::new(42);
+    fact_free.init(n, 0).unwrap();
+    fact_free
+        .apply_instructions(&gates_only.instructions)
+        .unwrap();
+    assert!(
+        fact_free
+            .subs
+            .iter()
+            .flatten()
+            .any(|sub| sub.destabs == super::Destabs::Stale),
+        "measurement-free apply_instructions should run in lazy destabilizer mode"
+    );
+
+    let mut mono_free = StabilizerBackend::new(42);
+    mono_free.init(n, 0).unwrap();
+    mono_free
+        .apply_instructions(&gates_only.instructions)
+        .unwrap();
+    assert_probs_close(
+        &fact_free.probabilities().unwrap(),
+        &mono_free.probabilities().unwrap(),
+        1e-12,
+    );
+
+    // 2. Stream with measurements stays eager (never stale) on gates and matches Stabilizer.
+    let mut with_meas = gates_only.clone();
+    with_meas.num_classical_bits = 4;
+    with_meas.add_measure(0, 0);
+    with_meas.add_measure(1, 1);
+    with_meas.add_gate(Gate::H, &[2]);
+    with_meas.add_gate(Gate::Cx, &[2, 3]);
+    with_meas.add_measure(2, 2);
+    with_meas.add_gate(Gate::H, &[4]);
+    with_meas.add_gate(Gate::Cx, &[4, 5]);
+
+    let mut fact_meas = FactoredStabilizerBackend::new(42);
+    fact_meas.init(n, 4).unwrap();
+    fact_meas
+        .apply_instructions(&with_meas.instructions)
+        .unwrap();
+    for sub in fact_meas.subs.iter().flatten() {
+        assert_ne!(
+            sub.destabs,
+            super::Destabs::Stale,
+            "measuring stream must not leave clusters with stale destabilizers"
+        );
+    }
+
+    let mut mono_meas = StabilizerBackend::new(42);
+    mono_meas.init(n, 4).unwrap();
+    mono_meas
+        .apply_instructions(&with_meas.instructions)
+        .unwrap();
+    assert_eq!(fact_meas.classical_results(), mono_meas.classical_results());
+    assert_probs_close(
+        &fact_meas.probabilities().unwrap(),
+        &mono_meas.probabilities().unwrap(),
+        1e-12,
+    );
+
+    // 3. Explicit lazy mode via apply() stays stale on gates until first measurement.
+    let mut lazy_step = FactoredStabilizerBackend::new(42).with_lazy_destab();
+    lazy_step.init(4, 2).unwrap();
+    let mut c = Circuit::new(4, 2);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Cx, &[1, 2]);
+    for inst in &c.instructions {
+        lazy_step.apply(inst).unwrap();
+    }
+    let ss0 = lazy_step.qubit_to_sub[0];
+    assert_eq!(
+        lazy_step.subs[ss0].as_ref().unwrap().destabs,
+        super::Destabs::Stale
+    );
+
+    // Measuring clears lazy mode so subsequent gates stay Live.
+    let mut m_circ = Circuit::new(4, 2);
+    m_circ.add_measure(0, 0);
+    m_circ.add_gate(Gate::H, &[1]);
+    m_circ.add_gate(Gate::Cx, &[1, 3]);
+    for inst in &m_circ.instructions {
+        lazy_step.apply(inst).unwrap();
+    }
+    let ss1 = lazy_step.qubit_to_sub[1];
+    assert_eq!(
+        lazy_step.subs[ss1].as_ref().unwrap().destabs,
+        super::Destabs::Live
+    );
+}
+
+#[test]
+fn batched_consecutive_measurements_and_conditionals_split_accurately() {
+    use crate::circuit::{ClassicalCondition, Instruction, smallvec};
+
+    // Build two 12-qubit cluster chains, measure runs of consecutive qubits
+    // interrupted by a conditional gate and an intermediate gate, then finish
+    // with a terminal measurement run.
+    let n = 24;
+    let mut c = Circuit::new(n, n);
+    for base in [0usize, 12] {
+        for q in base..base + 12 {
+            c.add_gate(Gate::H, &[q]);
+        }
+        for q in base..base + 11 {
+            c.add_gate(Gate::Cz, &[q, q + 1]);
+        }
+    }
+
+    // Consecutive run of measurements cutting both chains in half.
+    c.add_measure(5, 0);
+    c.add_measure(6, 1);
+    c.add_measure(17, 2);
+    c.add_measure(18, 3);
+    c.add_reset(5);
+    c.add_reset(17);
+
+    // Classical conditional breaks the measurement batch and acts on the split pieces.
+    c.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::X,
+        targets: smallvec![4],
+    });
+    c.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(2),
+        gate: Gate::Cx,
+        targets: smallvec![16, 19],
+    });
+
+    // Another consecutive measurement batch, followed by a terminal run.
+    c.add_measure(4, 4);
+    c.add_measure(7, 5);
+    c.add_gate(Gate::S, &[0]);
+    c.add_gate(Gate::Cz, &[0, 2]);
+    c.add_measure(19, 6);
+    c.add_measure(20, 7);
+
+    for seed in 42..50u64 {
+        let mut mono = StabilizerBackend::new(seed);
+        mono.init(n, n).unwrap();
+        mono.apply_instructions(&c.instructions).unwrap();
+
+        let mut fact = FactoredStabilizerBackend::new(seed);
+        fact.init(n, n).unwrap();
+        fact.apply_instructions(&c.instructions).unwrap();
+
+        assert_eq!(
+            mono.classical_results(),
+            fact.classical_results(),
+            "seed {seed}"
+        );
+        for sub in fact.subs.iter().flatten() {
+            assert_eq!(
+                reference_components(sub),
+                1,
+                "seed {seed}: cluster {:?} still factors after batched measurement split",
+                sub.qubits
+            );
+        }
+        let observables: Vec<Vec<PauliTerm>> = (0..n)
+            .map(|q| vec![PauliTerm::z(q)])
+            .chain((0..n - 1).map(|q| vec![PauliTerm::x(q), PauliTerm::z(q + 1)]))
+            .collect();
+        assert_eq!(
+            mono.pauli_expectations(&observables).unwrap(),
+            fact.pauli_expectations(&observables).unwrap(),
+            "seed {seed}"
+        );
+    }
+
+    // Wide GHZ-256 terminal measure-all exercises measure_live + split_all_diagonal.
+    let ghz_n = 256;
+    let mut ghz = crate::circuits::ghz_circuit(ghz_n);
+    ghz.num_classical_bits = ghz_n;
+    for q in 0..ghz_n {
+        ghz.add_measure(q, q);
+    }
+    let mut mono_ghz = StabilizerBackend::new(42);
+    mono_ghz.init(ghz_n, ghz_n).unwrap();
+    mono_ghz.apply_instructions(&ghz.instructions).unwrap();
+
+    let mut fact_ghz = FactoredStabilizerBackend::new(42);
+    fact_ghz.init(ghz_n, ghz_n).unwrap();
+    fact_ghz.apply_instructions(&ghz.instructions).unwrap();
+
+    assert_eq!(mono_ghz.classical_results(), fact_ghz.classical_results());
+    assert_eq!(fact_ghz.subs.iter().flatten().count(), ghz_n);
+    for sub in fact_ghz.subs.iter().flatten() {
+        assert_reduced(sub);
+    }
+}

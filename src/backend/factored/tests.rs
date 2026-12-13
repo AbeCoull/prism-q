@@ -889,24 +889,30 @@ fn measure_split_fixture_leaves_the_survivors_alone() {
 
 #[test]
 fn measuring_a_wide_group_splits_the_qubit_out() {
-    for target in [0usize, 1, 2, 5, 9] {
+    for (target, expected) in [
+        (0usize, vec![9, 1]),
+        (1, vec![8, 1, 1]),
+        (2, vec![7, 2, 1]),
+        (5, vec![5, 4, 1]),
+        (9, vec![9, 1]),
+    ] {
         let mut c = entangled_chain(10, 1);
         c.add_measure(target, 0);
         for seed in 42..46 {
             let fac = assert_trajectory_matches(&c, seed);
-            assert_eq!(group_widths(&fac), vec![9, 1], "target {target}");
+            assert_eq!(group_widths(&fac), expected, "target {target}");
         }
     }
 }
 
 #[test]
 fn reset_splits_to_zero() {
-    for target in [0usize, 3, 9] {
+    for (target, expected) in [(0usize, vec![9, 1]), (3, vec![6, 3, 1]), (9, vec![9, 1])] {
         let mut c = entangled_chain(10, 0);
         c.add_reset(target);
         for seed in 42..46 {
             let fac = assert_trajectory_matches(&c, seed);
-            assert_eq!(group_widths(&fac), vec![9, 1]);
+            assert_eq!(group_widths(&fac), expected, "target {target}");
             let ss = fac.qubit_to_substate[target];
             let single = &fac.substates[ss].as_ref().unwrap().state;
             assert!((single[0].norm() - 1.0).abs() < 1e-12 && single[1].norm() < 1e-12);
@@ -928,7 +934,13 @@ fn narrow_groups_collapse_in_place() {
 
 #[test]
 fn split_qubits_merge_back_at_every_position() {
-    for target in [0usize, 1, 2, 4, 9] {
+    for (target, expected) in [
+        (0usize, vec![10]),
+        (1, vec![9, 1]),
+        (2, vec![8, 2]),
+        (4, vec![6, 4]),
+        (9, vec![10]),
+    ] {
         let partner = if target == 0 { 9 } else { 0 };
         let mut c = entangled_chain(10, 2);
         c.add_measure(target, 0);
@@ -942,7 +954,7 @@ fn split_qubits_merge_back_at_every_position() {
         c.add_gate(Gate::Cx, &[(target + 3) % 10, target]);
         for seed in 42..46 {
             let fac = assert_trajectory_matches(&c, seed);
-            assert_eq!(group_widths(&fac), vec![10], "target {target}");
+            assert_eq!(group_widths(&fac), expected, "target {target}");
         }
     }
 }
@@ -964,7 +976,7 @@ fn split_and_merge_back_on_parallel_groups() {
     }
     for seed in 42..45 {
         let fac = assert_trajectory_matches(&c, seed);
-        assert_eq!(group_widths(&fac), vec![15, 1, 1]);
+        assert_eq!(group_widths(&fac), vec![9, 6, 1, 1]);
     }
 }
 
@@ -1222,4 +1234,441 @@ fn pauli_expectations_match_a_per_observable_mask_table() {
     assert!(fac.pauli_expectations(&duplicate).is_err());
     let out_of_range = vec![vec![PauliTerm::z(n)]];
     assert!(fac.pauli_expectations(&out_of_range).is_err());
+}
+
+// ---- Cross-block SWAP without merging ----
+
+#[test]
+fn cross_block_swap_preserves_factorization_and_matches_statevector() {
+    // Two independent 3-qubit entangled blocks: {0, 2, 4} and {1, 3, 5}.
+    let mut c = Circuit::new(6, 2);
+    for q in 0..6 {
+        c.add_gate(Gate::Ry(0.35 + 0.21 * q as f64), &[q]);
+    }
+    c.add_gate(Gate::Cx, &[0, 2]);
+    c.add_gate(Gate::Cx, &[2, 4]);
+    c.add_gate(Gate::Cx, &[1, 3]);
+    c.add_gate(Gate::Cx, &[3, 5]);
+    for q in 0..6 {
+        c.add_gate(Gate::Rz(0.19 + 0.13 * q as f64), &[q]);
+    }
+
+    // Swaps crossing the two blocks at aligned and non-aligned sorted slots.
+    c.add_gate(Gate::Swap, &[0, 5]);
+    c.add_gate(Gate::Swap, &[2, 1]);
+    c.add_gate(Gate::Swap, &[4, 3]);
+    // Subsequent 1q gates and intra-block 2q gates after ownership transfer.
+    c.add_gate(Gate::H, &[5]);
+    c.add_gate(Gate::Rz(0.73), &[0]);
+    c.add_gate(Gate::Cx, &[5, 1]);
+    c.add_gate(Gate::Cz, &[0, 4]);
+    c.add_measure(5, 0);
+    c.add_measure(0, 1);
+
+    let fac = assert_trajectory_matches(&c, 42);
+    assert_eq!(group_widths(&fac), vec![3, 3]);
+
+    // Also verify reduced density matrices and block_probabilities match.
+    let mut sv = StatevectorBackend::new(42);
+    sim::run_on(&mut sv, &c).unwrap();
+    let mut fac_rdm = fac;
+    for sub in [&[0usize, 5][..], &[1, 2, 3], &[0, 3, 4]] {
+        let a = fac_rdm.reduced_density_matrix(sub).unwrap();
+        let e = sv.reduced_density_matrix(sub).unwrap();
+        for (x, y) in a.iter().zip(&e) {
+            assert!((x - y).norm() < 1e-10, "RDM mismatch on {sub:?}");
+        }
+    }
+    let bp = fac_rdm.block_probabilities().unwrap().to_vec();
+    assert_probs_close(&bp, &sv.probabilities().unwrap(), 1e-10);
+}
+
+#[test]
+fn cross_block_swap_large_parallel_move_local_qubit() {
+    // 14-qubit block {0..14} and 1-qubit block {14}: swapping (0, 14) moves
+    // local bit 0 -> 13 inside the 14-qubit block (exercising parallel
+    // move_local_qubit) without merging to 15 qubits.
+    let n = 15;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.2 + 0.11 * q as f64), &[q]);
+    }
+    for q in 0..13 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    c.add_gate(Gate::Swap, &[0, 14]);
+    c.add_gate(Gate::Swap, &[14, 1]);
+    c.add_gate(Gate::Rz(0.41), &[14]);
+    c.add_gate(Gate::Rz(0.63), &[0]);
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c.instructions).unwrap();
+
+    let mut fac = FactoredBackend::new(42);
+    fac.init(n, 0).unwrap();
+    fac.apply_instructions(&c.instructions).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![14, 1]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+}
+
+// ---- Routed Multi2q, BatchRzz, DiagonalBatch, BatchPhase ----
+
+#[test]
+fn routed_multi2q_batch_rzz_diagonal_batch_and_batch_phase_match_statevector() {
+    use crate::gates::{BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Multi2qData};
+    use num_complex::Complex64;
+
+    let n = 8;
+    let mut base = Circuit::new(n, 0);
+    for q in 0..n {
+        base.add_gate(Gate::Ry(0.3 + 0.19 * q as f64), &[q]);
+        base.add_gate(Gate::Rz(0.15 + 0.11 * q as f64), &[q]);
+    }
+
+    // 1. Multi2q across two disjoint 4-qubit groups {0..4} and {4..8}: must stay [4, 4].
+    let mut c_m2q = base.clone();
+    let m_cx = Gate::Cx.matrix_4x4();
+    let m_rzz = Gate::Rzz(0.47).matrix_4x4();
+    let m_cz = Gate::Cz.matrix_4x4();
+    let multi2q = Multi2qData::new(vec![
+        (0, 1, m_cx),
+        (4, 5, m_cx),
+        (1, 2, m_rzz),
+        (5, 6, m_rzz),
+        (2, 3, m_cx),
+        (6, 7, m_cx),
+        (0, 3, m_cz),
+        (4, 7, m_cz),
+    ]);
+    c_m2q.add_gate(Gate::Multi2q(Box::new(multi2q)), &[0, 1, 2, 3, 4, 5, 6, 7]);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c_m2q.instructions).unwrap();
+    let mut fac = FactoredBackend::new(42);
+    fac.init(n, 0).unwrap();
+    fac.apply_instructions(&c_m2q.instructions).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![4, 4]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+
+    // 2. Multi2q with mid-batch bridge gate (3, 4) joining the two halves in order.
+    let bridge = Multi2qData::new(vec![
+        (0, 1, m_rzz),
+        (6, 7, m_rzz),
+        (3, 4, m_cx),
+        (1, 6, m_rzz),
+    ]);
+    let bridge_inst = Instruction::Gate {
+        gate: Gate::Multi2q(Box::new(bridge)),
+        targets: smallvec![0, 1, 3, 4, 6, 7],
+    };
+    sv.apply(&bridge_inst).unwrap();
+    fac.apply(&bridge_inst).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![8]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+
+    // 3. BatchRzz across disjoint groups stays unmerged and matches statevector.
+    let mut c_rzz = base.clone();
+    let batch_rzz = BatchRzzData::new(vec![
+        (0, 1, 0.31),
+        (1, 2, 0.52),
+        (0, 2, 0.73),
+        (4, 5, 0.41),
+        (5, 6, 0.62),
+        (6, 7, 0.83),
+    ]);
+    c_rzz.add_gate(Gate::BatchRzz(Box::new(batch_rzz)), &[0, 1, 2, 4, 5, 6, 7]);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c_rzz.instructions).unwrap();
+    let mut fac = FactoredBackend::new(42);
+    fac.init(n, 0).unwrap();
+    fac.apply_instructions(&c_rzz.instructions).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![4, 3, 1]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+
+    // 4. DiagonalBatch across disjoint groups stays unmerged and matches statevector.
+    let mut c_diag = base.clone();
+    let diag = DiagonalBatchData::new(vec![
+        DiagEntry::Phase1q {
+            qubit: 0,
+            d0: Complex64::from_polar(1.0, 0.1),
+            d1: Complex64::from_polar(1.0, -0.3),
+        },
+        DiagEntry::Phase2q {
+            q0: 0,
+            q1: 2,
+            phase: Complex64::from_polar(1.0, 0.9),
+        },
+        DiagEntry::Parity2q {
+            q0: 1,
+            q1: 2,
+            same: Complex64::from_polar(1.0, -0.25),
+            diff: Complex64::from_polar(1.0, 0.25),
+        },
+        DiagEntry::Phase1q {
+            qubit: 5,
+            d0: Complex64::new(1.0, 0.0),
+            d1: Complex64::from_polar(1.0, 0.7),
+        },
+        DiagEntry::Phase2q {
+            q0: 5,
+            q1: 6,
+            phase: Complex64::from_polar(1.0, -1.1),
+        },
+        DiagEntry::Phase1q {
+            qubit: 7,
+            d0: Complex64::from_polar(1.0, 0.2),
+            d1: Complex64::from_polar(1.0, 0.4),
+        },
+    ]);
+    c_diag.add_gate(Gate::DiagonalBatch(Box::new(diag)), &[0, 1, 2, 5, 6, 7]);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c_diag.instructions).unwrap();
+    let mut fac = FactoredBackend::new(42);
+    fac.init(n, 0).unwrap();
+    fac.apply_instructions(&c_diag.instructions).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![3, 2, 1, 1, 1]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+
+    // 5. BatchPhase routed through statevector LUT/BMI2 kernel matches statevector.
+    let mut c_bp = base;
+    let bp = BatchPhaseData::new([
+        (1, Complex64::from_polar(1.0, 0.37)),
+        (3, Complex64::from_polar(1.0, -0.81)),
+        (5, Complex64::from_polar(1.0, 1.23)),
+        (7, Complex64::from_polar(1.0, 2.05)),
+    ]);
+    c_bp.instructions.push(Instruction::Gate {
+        gate: Gate::BatchPhase(Box::new(bp)),
+        targets: smallvec![0],
+    });
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c_bp.instructions).unwrap();
+    let mut fac = FactoredBackend::new(42);
+    fac.init(n, 0).unwrap();
+    fac.apply_instructions(&c_bp.instructions).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![5, 1, 1, 1]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+}
+
+// ---- Parallel kron_scatter ----
+
+#[test]
+fn parallel_kron_scatter_interleaved_15q_matches_statevector() {
+    // Even block {0, 2, 4, 6, 8, 10, 12, 14} (8q) and odd block {1, 3, 5, 7, 9, 11, 13} (7q)
+    // merge via kron_scatter to 15 qubits (>= PARALLEL_THRESHOLD_QUBITS).
+    let n = 15;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.25 + 0.09 * q as f64), &[q]);
+    }
+    for q in (0..n - 2).step_by(2) {
+        c.add_gate(Gate::Cx, &[q, q + 2]);
+    }
+    for q in (1..n - 2).step_by(2) {
+        c.add_gate(Gate::Cx, &[q, q + 2]);
+    }
+    // Bridge even and odd blocks to trigger interleaved kron_scatter at 2^15.
+    c.add_gate(Gate::Cx, &[6, 7]);
+
+    let fac = assert_trajectory_matches(&c, 42);
+    assert_eq!(group_widths(&fac), vec![15]);
+}
+
+// ---- Full component disconnection on collapse and rank-1 Kraus jumps ----
+
+#[test]
+fn collapse_on_ghz_and_cluster_chain_fully_disconnects_components() {
+    // 1. Measuring any qubit of a 10-qubit GHZ state leaves all 10 qubits product.
+    let mut ghz = Circuit::new(10, 1);
+    ghz.add_gate(Gate::H, &[0]);
+    for q in 0..9 {
+        ghz.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    ghz.add_measure(5, 0);
+    for seed in 42..46 {
+        let fac = assert_trajectory_matches(&ghz, seed);
+        assert_eq!(group_widths(&fac), vec![1; 10], "seed {seed}");
+    }
+
+    // 2. Measuring the middle qubit of a 9-qubit linear cluster state splits
+    //    into {0..4}, {4}, {5..9}.
+    let mut cluster = Circuit::new(9, 1);
+    for q in 0..9 {
+        cluster.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..8 {
+        cluster.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    cluster.add_measure(4, 0);
+    for seed in 42..46 {
+        let fac = assert_trajectory_matches(&cluster, seed);
+        assert_eq!(group_widths(&fac), vec![4, 4, 1], "seed {seed}");
+    }
+}
+
+#[test]
+fn rank1_kraus_jumps_disconnect_components_and_match_statevector() {
+    use num_complex::Complex64;
+
+    let zero = Complex64::new(0.0, 0.0);
+    let one = Complex64::new(1.0, 0.0);
+    let s = Complex64::new(2.0f64.sqrt(), 0.0);
+
+    // Amplitude damping jump |0><1|, phase damping jump |1><1|, and general
+    // rank-1 projector |+><+| applied to the middle qubit of a 9-qubit cluster chain.
+    let half = Complex64::new(0.5, 0.0);
+    let jumps: [(&str, [[Complex64; 2]; 2]); 3] = [
+        ("amplitude_damping", [[zero, s], [zero, zero]]),
+        ("phase_damping", [[zero, zero], [zero, s]]),
+        ("plus_projector", [[half, half], [half, half]]),
+    ];
+
+    for (label, mat) in jumps {
+        let mut c = Circuit::new(9, 0);
+        for q in 0..9 {
+            c.add_gate(Gate::H, &[q]);
+        }
+        for q in 0..8 {
+            c.add_gate(Gate::Cz, &[q, q + 1]);
+        }
+
+        let mut sv = StatevectorBackend::new(42);
+        sim::run_on(&mut sv, &c).unwrap();
+        sv.apply_1q_matrix(4, &mat).unwrap();
+
+        let mut fac = FactoredBackend::new(42);
+        sim::run_on(&mut fac, &c).unwrap();
+        fac.apply_1q_matrix(4, &mat).unwrap();
+        assert_layout_consistent(&fac);
+
+        // |0><1| and |1><1| project qubit 4 in Z, splitting the cluster chain
+        // into [4, 4, 1]; |+><+| projects qubit 4 in X, which still disconnects
+        // qubit 4 itself while leaving {0..3} coupled to {5..8} through the
+        // stabilizer parity across qubit 4.
+        let expected_widths = if label == "plus_projector" {
+            vec![8, 1]
+        } else {
+            vec![4, 4, 1]
+        };
+        assert_eq!(group_widths(&fac), expected_widths, "{label}");
+
+        for (i, (a, e)) in fac
+            .export_statevector()
+            .unwrap()
+            .iter()
+            .zip(sv.export_statevector().unwrap())
+            .enumerate()
+        {
+            assert!(
+                (a - e).norm() < 1e-10,
+                "{label}: amplitude {i} mismatch ({a} vs {e})"
+            );
+        }
+    }
+
+    // GHZ-8 plus an ancilla qubit 8 entangled via CX(0, 8): amplitude damping
+    // jump on qubit 8 projects GHZ-8 to |11111111> (fully product!), splitting
+    // all 9 qubits into singletons.
+    let mut ghz = Circuit::new(9, 0);
+    ghz.add_gate(Gate::H, &[0]);
+    for q in 0..8 {
+        ghz.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut sv = StatevectorBackend::new(42);
+    sim::run_on(&mut sv, &ghz).unwrap();
+    sv.apply_1q_matrix(4, &[[zero, s], [zero, zero]]).unwrap();
+    let mut fac = FactoredBackend::new(42);
+    sim::run_on(&mut fac, &ghz).unwrap();
+    fac.apply_1q_matrix(4, &[[zero, s], [zero, zero]]).unwrap();
+    assert_layout_consistent(&fac);
+    assert_eq!(group_widths(&fac), vec![1; 9]);
+    for (a, e) in fac
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .zip(sv.export_statevector().unwrap())
+    {
+        assert!((a - e).norm() < 1e-10);
+    }
+
+    // Guard against false splits: GHZ-8 has vanishing pairwise cross-ratios
+    // around |0...0>, so collapsing a 9th qubit coupled only by a weak Rzz(1e-5)
+    // must NOT falsely split GHZ-8.
+    let mut guarded = Circuit::new(9, 1);
+    guarded.add_gate(Gate::H, &[0]);
+    for q in 0..7 {
+        guarded.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    guarded.add_gate(Gate::H, &[8]);
+    guarded.add_gate(Gate::Rzz(1e-5), &[7, 8]);
+    // Measure qubit 8: leaves GHZ-8 intact (with a tiny relative phase on |1...1>).
+    guarded.add_measure(8, 0);
+    let fac = assert_trajectory_matches(&guarded, 42);
+    assert_eq!(group_widths(&fac), vec![8, 1]);
+
+    // Weakly entangled two-qubit state must not falsely split on an unrelated collapse.
+    let mut weak = Circuit::new(8, 1);
+    for q in 0..8 {
+        weak.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..6 {
+        weak.add_gate(Gate::Rzz(1e-5), &[q, q + 1]);
+    }
+    weak.add_gate(Gate::Cx, &[6, 7]);
+    weak.add_measure(7, 0);
+    let fac = assert_trajectory_matches(&weak, 42);
+    assert_eq!(group_widths(&fac), vec![7, 1]);
+    let _ = one;
 }

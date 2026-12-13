@@ -463,73 +463,305 @@ unsafe fn batch_phase_tile_bmi2(
     }
 }
 
+/// Apply batched `Rzz` edges to a dense `2^num_qubits` slice using lookup tables.
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
+#[inline(always)]
+pub(crate) fn apply_batch_rzz_slice(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    batch_tables: &mut BatchTableScratch,
+    edges: &[(usize, usize, f64)],
+) {
+    #[cfg(test)]
+    crate::backend::statevector::sweeps::tick();
+    #[cfg(feature = "parallel")]
+    if num_qubits >= kernel_parallel_qubits() {
+        apply_batch_rzz_slice_par(state, batch_tables, edges);
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() && simd::has_bmi2() {
+        let bmi2_groups = batch_tables.rzz_bmi2();
+        if let Some(num_groups) = build_batch_rzz_bmi2_tables(edges, bmi2_groups) {
+            // SAFETY: AVX2 detected, along with BMI2 and FMA.
+            unsafe { batch_rzz_tile_bmi2(state, 0, bmi2_groups, num_groups) };
+            return;
+        }
+    }
+
+    let groups = batch_tables.rzz();
+    let num_groups = build_batch_rzz_tables(edges, groups);
+
+    for (i, amp) in state.iter_mut().enumerate() {
+        *amp *= rzz_phase_at(i, groups, num_groups);
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn apply_batch_rzz_slice_par(
+    state: &mut [Complex64],
+    batch_tables: &mut BatchTableScratch,
+    edges: &[(usize, usize, f64)],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() && simd::has_bmi2() {
+        let bmi2_groups = batch_tables.rzz_bmi2();
+        if let Some(num_groups) = build_batch_rzz_bmi2_tables(edges, bmi2_groups) {
+            let bmi2_groups = &*bmi2_groups;
+            state
+                .par_chunks_mut(MIN_PAR_ELEMS)
+                .enumerate()
+                .for_each(|(chunk_idx, chunk)| {
+                    let base = chunk_idx * MIN_PAR_ELEMS;
+                    // SAFETY: AVX2 detected, along with BMI2 and FMA.
+                    unsafe {
+                        batch_rzz_tile_bmi2(chunk, base, bmi2_groups, num_groups);
+                    }
+                });
+            return;
+        }
+    }
+
+    let groups = batch_tables.rzz();
+    let num_groups = build_batch_rzz_tables(edges, groups);
+    let groups = &*groups;
+
+    state
+        .par_chunks_mut(MIN_PAR_ELEMS)
+        .enumerate()
+        .for_each(|(chunk_idx, chunk)| {
+            let base = chunk_idx * MIN_PAR_ELEMS;
+            for (j, amp) in chunk.iter_mut().enumerate() {
+                *amp *= rzz_phase_at(base + j, groups, num_groups);
+            }
+        });
+}
+
+/// Apply batched controlled-phase entries to a dense `2^num_qubits` slice.
+#[inline(always)]
+pub(crate) fn apply_batch_phase_slice(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    batch_tables: &mut BatchTableScratch,
+    control: usize,
+    phases: &[(usize, Complex64)],
+) {
+    #[cfg(test)]
+    crate::backend::statevector::sweeps::tick();
+    #[cfg(feature = "parallel")]
+    if num_qubits >= kernel_parallel_qubits() {
+        apply_batch_phase_slice_par(state, batch_tables, control, phases);
+        return;
+    }
+
+    let groups = batch_tables.phase();
+    let num_groups = build_batch_phase_tables(phases, groups);
+
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() && simd::has_bmi2() {
+        // SAFETY: AVX2 detected, along with BMI2 and FMA.
+        unsafe {
+            apply_batch_phase_bmi2(state, control, groups, num_groups);
+        }
+        return;
+    }
+
+    let ctrl_mask = 1usize << control;
+    let half = 1usize << (num_qubits - 1);
+    for k in 0..half {
+        let i = insert_zero_bit(k, control) | ctrl_mask;
+        state[i] *= batch_phase_at(i, groups, num_groups);
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn apply_batch_phase_slice_par(
+    state: &mut [Complex64],
+    batch_tables: &mut BatchTableScratch,
+    control: usize,
+    phases: &[(usize, Complex64)],
+) {
+    let groups = batch_tables.phase();
+    let num_groups = build_batch_phase_tables(phases, groups);
+    let groups = &*groups;
+
+    #[cfg(target_arch = "x86_64")]
+    let use_bmi2 = simd::has_avx2_fma() && simd::has_bmi2();
+
+    state
+        .par_chunks_mut(MIN_PAR_ELEMS)
+        .enumerate()
+        .for_each(|(tile_idx, tile)| {
+            let base = tile_idx * MIN_PAR_ELEMS;
+
+            #[cfg(target_arch = "x86_64")]
+            if use_bmi2 {
+                // SAFETY: AVX2 detected, along with BMI2 and FMA.
+                unsafe {
+                    batch_phase_tile_bmi2(tile, base, control, groups, num_groups);
+                }
+                return;
+            }
+
+            let ctrl_mask = 1usize << control;
+            let tile_bits = tile.len().trailing_zeros() as usize;
+            if control >= tile_bits {
+                if (base & ctrl_mask) == 0 {
+                    return;
+                }
+                for (j, amp) in tile.iter_mut().enumerate() {
+                    *amp *= batch_phase_at(base + j, groups, num_groups);
+                }
+            } else {
+                let half = tile.len() >> 1;
+                for k in 0..half {
+                    let j = insert_zero_bit(k, control) | ctrl_mask;
+                    tile[j] *= batch_phase_at(base + j, groups, num_groups);
+                }
+            }
+        });
+}
+
+/// Apply batched diagonal entries to a dense `2^num_qubits` slice.
+pub(crate) fn apply_diagonal_batch_slice(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    batch_tables: &mut BatchTableScratch,
+    entries: &[DiagEntry],
+) {
+    #[cfg(test)]
+    crate::backend::statevector::sweeps::tick();
+    #[cfg(feature = "parallel")]
+    if num_qubits >= kernel_parallel_qubits() {
+        apply_diagonal_batch_slice_par(state, num_qubits, batch_tables, entries);
+        return;
+    }
+
+    if !fill_diagonal_batch_tables(entries, batch_tables.diag()) {
+        apply_diagonal_batch_slice_fallback(state, num_qubits, entries);
+        return;
+    }
+    let built = &*batch_tables.diag();
+    if built.num_groups == 0 {
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() && simd::has_bmi2() {
+        // SAFETY: AVX2 detected, along with BMI2 and FMA.
+        unsafe {
+            diagonal_batch_tile_bmi2(
+                state,
+                0,
+                &built.tables,
+                &built.group_pext_masks,
+                built.num_groups,
+            );
+        }
+        return;
+    }
+
+    apply_diagonal_batch_scalar(
+        state,
+        &built.tables,
+        &built.unique_qubits,
+        &built.group_sizes,
+        built.num_groups,
+    );
+}
+
+#[cfg(feature = "parallel")]
+fn apply_diagonal_batch_slice_par(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    batch_tables: &mut BatchTableScratch,
+    entries: &[DiagEntry],
+) {
+    if !fill_diagonal_batch_tables(entries, batch_tables.diag()) {
+        apply_diagonal_batch_slice_fallback(state, num_qubits, entries);
+        return;
+    }
+    let built = &*batch_tables.diag();
+    if built.num_groups == 0 {
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() && simd::has_bmi2() {
+        state
+            .par_chunks_mut(MIN_PAR_ELEMS)
+            .enumerate()
+            .for_each(|(chunk_idx, chunk)| {
+                let base = chunk_idx * MIN_PAR_ELEMS;
+                // SAFETY: AVX2 detected, along with BMI2 and FMA.
+                unsafe {
+                    diagonal_batch_tile_bmi2(
+                        chunk,
+                        base,
+                        &built.tables,
+                        &built.group_pext_masks,
+                        built.num_groups,
+                    );
+                }
+            });
+        return;
+    }
+
+    let group_shifts = diag_batch_group_shifts(&built.unique_qubits, &built.group_sizes);
+    state
+        .par_chunks_mut(MIN_PAR_ELEMS)
+        .enumerate()
+        .for_each(|(chunk_idx, chunk)| {
+            diagonal_batch_tile_scalar(
+                chunk,
+                chunk_idx * MIN_PAR_ELEMS,
+                &built.tables,
+                &group_shifts,
+                &built.group_sizes,
+                built.num_groups,
+            );
+        });
+}
+
+#[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
+fn apply_diagonal_batch_slice_fallback(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    entries: &[DiagEntry],
+) {
+    #[cfg(feature = "parallel")]
+    if num_qubits >= kernel_parallel_qubits() {
+        state
+            .par_chunks_mut(MIN_PAR_ELEMS)
+            .enumerate()
+            .for_each(|(chunk_idx, chunk)| {
+                let base = chunk_idx * MIN_PAR_ELEMS;
+                for (j, amp) in chunk.iter_mut().enumerate() {
+                    *amp *= diag_entries_phase(base + j, entries);
+                }
+            });
+        return;
+    }
+    for (i, amp) in state.iter_mut().enumerate() {
+        *amp *= diag_entries_phase(i, entries);
+    }
+}
+
 impl StatevectorBackend {
     #[inline(always)]
     pub(in crate::backend::statevector) fn apply_batch_rzz(
         &mut self,
         edges: &[(usize, usize, f64)],
     ) {
-        #[cfg(test)]
-        crate::backend::statevector::sweeps::tick();
-        #[cfg(feature = "parallel")]
-        if self.num_qubits >= kernel_parallel_qubits() {
-            self.apply_batch_rzz_par(edges);
-            return;
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if simd::has_avx2_fma() && simd::has_bmi2() {
-            let bmi2_groups = self.batch_tables.rzz_bmi2();
-            if let Some(num_groups) = build_batch_rzz_bmi2_tables(edges, bmi2_groups) {
-                // SAFETY: AVX2 detected, along with BMI2 and FMA.
-                unsafe { batch_rzz_tile_bmi2(&mut self.state, 0, bmi2_groups, num_groups) };
-                return;
-            }
-        }
-
-        let groups = self.batch_tables.rzz();
-        let num_groups = build_batch_rzz_tables(edges, groups);
-
-        for (i, amp) in self.state.iter_mut().enumerate() {
-            *amp *= rzz_phase_at(i, groups, num_groups);
-        }
-    }
-
-    #[cfg(feature = "parallel")]
-    #[inline(always)]
-    fn apply_batch_rzz_par(&mut self, edges: &[(usize, usize, f64)]) {
-        #[cfg(target_arch = "x86_64")]
-        if simd::has_avx2_fma() && simd::has_bmi2() {
-            let bmi2_groups = self.batch_tables.rzz_bmi2();
-            if let Some(num_groups) = build_batch_rzz_bmi2_tables(edges, bmi2_groups) {
-                let bmi2_groups = &*bmi2_groups;
-                self.state
-                    .par_chunks_mut(MIN_PAR_ELEMS)
-                    .enumerate()
-                    .for_each(|(chunk_idx, chunk)| {
-                        let base = chunk_idx * MIN_PAR_ELEMS;
-                        // SAFETY: AVX2 detected, along with BMI2 and FMA.
-                        unsafe {
-                            batch_rzz_tile_bmi2(chunk, base, bmi2_groups, num_groups);
-                        }
-                    });
-                return;
-            }
-        }
-
-        let groups = self.batch_tables.rzz();
-        let num_groups = build_batch_rzz_tables(edges, groups);
-        let groups = &*groups;
-
-        self.state
-            .par_chunks_mut(MIN_PAR_ELEMS)
-            .enumerate()
-            .for_each(|(chunk_idx, chunk)| {
-                let base = chunk_idx * MIN_PAR_ELEMS;
-                for (j, amp) in chunk.iter_mut().enumerate() {
-                    *amp *= rzz_phase_at(base + j, groups, num_groups);
-                }
-            });
+        apply_batch_rzz_slice(
+            &mut self.state,
+            self.num_qubits,
+            &mut self.batch_tables,
+            edges,
+        );
     }
 
     #[inline(always)]
@@ -538,185 +770,22 @@ impl StatevectorBackend {
         control: usize,
         phases: &[(usize, Complex64)],
     ) {
-        #[cfg(test)]
-        crate::backend::statevector::sweeps::tick();
-        #[cfg(feature = "parallel")]
-        if self.num_qubits >= kernel_parallel_qubits() {
-            self.apply_batch_phase_par(control, phases);
-            return;
-        }
-
-        let groups = self.batch_tables.phase();
-        let num_groups = build_batch_phase_tables(phases, groups);
-
-        #[cfg(target_arch = "x86_64")]
-        if simd::has_avx2_fma() && simd::has_bmi2() {
-            // SAFETY: AVX2 detected, along with BMI2 and FMA.
-            unsafe {
-                apply_batch_phase_bmi2(&mut self.state, control, groups, num_groups);
-            }
-            return;
-        }
-
-        let ctrl_mask = 1usize << control;
-        let half = 1usize << (self.num_qubits - 1);
-        for k in 0..half {
-            let i = insert_zero_bit(k, control) | ctrl_mask;
-            self.state[i] *= batch_phase_at(i, groups, num_groups);
-        }
-    }
-
-    #[cfg(feature = "parallel")]
-    #[inline(always)]
-    fn apply_batch_phase_par(&mut self, control: usize, phases: &[(usize, Complex64)]) {
-        let groups = self.batch_tables.phase();
-        let num_groups = build_batch_phase_tables(phases, groups);
-        let groups = &*groups;
-
-        #[cfg(target_arch = "x86_64")]
-        let use_bmi2 = simd::has_avx2_fma() && simd::has_bmi2();
-
-        self.state
-            .par_chunks_mut(MIN_PAR_ELEMS)
-            .enumerate()
-            .for_each(|(tile_idx, tile)| {
-                let base = tile_idx * MIN_PAR_ELEMS;
-
-                #[cfg(target_arch = "x86_64")]
-                if use_bmi2 {
-                    // SAFETY: AVX2 detected, along with BMI2 and FMA.
-                    unsafe {
-                        batch_phase_tile_bmi2(tile, base, control, groups, num_groups);
-                    }
-                    return;
-                }
-
-                let ctrl_mask = 1usize << control;
-                let tile_bits = tile.len().trailing_zeros() as usize;
-                if control >= tile_bits {
-                    if (base & ctrl_mask) == 0 {
-                        return;
-                    }
-                    for (j, amp) in tile.iter_mut().enumerate() {
-                        *amp *= batch_phase_at(base + j, groups, num_groups);
-                    }
-                } else {
-                    let half = tile.len() >> 1;
-                    for k in 0..half {
-                        let j = insert_zero_bit(k, control) | ctrl_mask;
-                        tile[j] *= batch_phase_at(base + j, groups, num_groups);
-                    }
-                }
-            });
-    }
-
-    pub(in crate::backend::statevector) fn apply_diagonal_batch(&mut self, entries: &[DiagEntry]) {
-        #[cfg(test)]
-        crate::backend::statevector::sweeps::tick();
-        #[cfg(feature = "parallel")]
-        if self.num_qubits >= kernel_parallel_qubits() {
-            self.apply_diagonal_batch_par(entries);
-            return;
-        }
-
-        if !fill_diagonal_batch_tables(entries, self.batch_tables.diag()) {
-            self.apply_diagonal_batch_fallback(entries);
-            return;
-        }
-        let built = &*self.batch_tables.diag();
-        if built.num_groups == 0 {
-            return;
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if simd::has_avx2_fma() && simd::has_bmi2() {
-            // SAFETY: AVX2 detected, along with BMI2 and FMA.
-            unsafe {
-                diagonal_batch_tile_bmi2(
-                    &mut self.state,
-                    0,
-                    &built.tables,
-                    &built.group_pext_masks,
-                    built.num_groups,
-                );
-            }
-            return;
-        }
-
-        apply_diagonal_batch_scalar(
+        apply_batch_phase_slice(
             &mut self.state,
-            &built.tables,
-            &built.unique_qubits,
-            &built.group_sizes,
-            built.num_groups,
+            self.num_qubits,
+            &mut self.batch_tables,
+            control,
+            phases,
         );
     }
 
-    #[cfg(feature = "parallel")]
-    fn apply_diagonal_batch_par(&mut self, entries: &[DiagEntry]) {
-        if !fill_diagonal_batch_tables(entries, self.batch_tables.diag()) {
-            self.apply_diagonal_batch_fallback(entries);
-            return;
-        }
-        let built = &*self.batch_tables.diag();
-        if built.num_groups == 0 {
-            return;
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if simd::has_avx2_fma() && simd::has_bmi2() {
-            self.state
-                .par_chunks_mut(MIN_PAR_ELEMS)
-                .enumerate()
-                .for_each(|(chunk_idx, chunk)| {
-                    let base = chunk_idx * MIN_PAR_ELEMS;
-                    // SAFETY: AVX2 detected, along with BMI2 and FMA.
-                    unsafe {
-                        diagonal_batch_tile_bmi2(
-                            chunk,
-                            base,
-                            &built.tables,
-                            &built.group_pext_masks,
-                            built.num_groups,
-                        );
-                    }
-                });
-            return;
-        }
-
-        let group_shifts = diag_batch_group_shifts(&built.unique_qubits, &built.group_sizes);
-        self.state
-            .par_chunks_mut(MIN_PAR_ELEMS)
-            .enumerate()
-            .for_each(|(chunk_idx, chunk)| {
-                diagonal_batch_tile_scalar(
-                    chunk,
-                    chunk_idx * MIN_PAR_ELEMS,
-                    &built.tables,
-                    &group_shifts,
-                    &built.group_sizes,
-                    built.num_groups,
-                );
-            });
-    }
-
-    fn apply_diagonal_batch_fallback(&mut self, entries: &[DiagEntry]) {
-        #[cfg(feature = "parallel")]
-        if self.num_qubits >= kernel_parallel_qubits() {
-            self.state
-                .par_chunks_mut(MIN_PAR_ELEMS)
-                .enumerate()
-                .for_each(|(chunk_idx, chunk)| {
-                    let base = chunk_idx * MIN_PAR_ELEMS;
-                    for (j, amp) in chunk.iter_mut().enumerate() {
-                        *amp *= diag_entries_phase(base + j, entries);
-                    }
-                });
-            return;
-        }
-        for (i, amp) in self.state.iter_mut().enumerate() {
-            *amp *= diag_entries_phase(i, entries);
-        }
+    pub(in crate::backend::statevector) fn apply_diagonal_batch(&mut self, entries: &[DiagEntry]) {
+        apply_diagonal_batch_slice(
+            &mut self.state,
+            self.num_qubits,
+            &mut self.batch_tables,
+            entries,
+        );
     }
 }
 

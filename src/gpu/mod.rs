@@ -705,6 +705,16 @@ impl GpuState {
         Ok(state)
     }
 
+    /// Reset an existing device buffer of equal width to `|0...0>` in place without
+    /// freeing or reallocating device memory.
+    pub(crate) fn reset_to_zero(&mut self) -> Result<()> {
+        let ctx = self.context.clone();
+        self.buffer.zero(ctx.device())?;
+        self.pending_norm = 1.0;
+        self.norm_in_log = false;
+        kernels::dense::launch_set_initial_state(&ctx, self)
+    }
+
     /// Allocate a zero-initialized complex device buffer without setting amplitude 0 to 1.
     pub(crate) fn alloc_zeros(context: Arc<GpuContext>, num_qubits: usize) -> Result<Self> {
         if num_qubits >= usize::BITS as usize - 4 {

@@ -164,7 +164,7 @@ pub(crate) fn backend_metadata(backend: &dyn Backend) -> crate::metadata::RunMet
 pub(crate) mod sealed {
     use super::{
         factored, factored_stabilizer, mps, product, real_statevector, sparse, stabilizer,
-        statevector,
+        statevector, tensornetwork,
     };
 
     /// Capability flags declared by each backend through [`Sealed::capabilities`].
@@ -206,6 +206,7 @@ pub(crate) mod sealed {
         Product(&'a product::ProductStateBackend),
         Sparse(&'a sparse::SparseBackend),
         Stabilizer(&'a stabilizer::StabilizerBackend),
+        TensorNetwork(&'a tensornetwork::TensorNetworkBackend),
         Other,
     }
 

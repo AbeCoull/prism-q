@@ -134,8 +134,8 @@ use expectation::{
 use plan::{ContractionPlan, greedy_contract, plan_with_restarts};
 use slice::{
     CachedPlan, ContractionLimits, contract_cached, contract_cached_with_frontier,
-    contract_within_with_pool, doubled_metadata_fingerprint, last_discarded, preflight_peak,
-    try_contract_frontier,
+    contract_cached_with_pool, contract_within_with_pool, doubled_metadata_fingerprint,
+    last_discarded, preflight_peak, try_contract_frontier,
 };
 use tensor::{BufferPool, Tensor, contract, transpose};
 
@@ -735,6 +735,216 @@ impl TensorNetworkBackend {
         Ok(ordered.data)
     }
 
+    fn contract_norm_sq(&self, operation: &str) -> Result<f64> {
+        if self.is_unitary.iter().all(|&u| u) {
+            return Ok(1.0);
+        }
+        let mut network = self.double_cone(|_| false);
+        if network.is_empty() {
+            return Ok(1.0);
+        }
+        let result = greedy_contract(
+            &mut network,
+            self.contraction_limits(),
+            self.name(),
+            operation,
+        )?;
+        self.book_truncation();
+        debug_assert!(result.legs.is_empty(), "norm closes every leg");
+        Ok(result.data[0].re)
+    }
+
+    fn overlap_sq_native(&self, rhs: &Self) -> Result<f64> {
+        crate::backend::overlap::require_equal_width(self.num_qubits, rhs.num_qubits)?;
+        if self.num_qubits == 0 {
+            return Ok(1.0);
+        }
+
+        let shift = rhs.next_leg;
+        let mut bra_legs: Vec<LegId> = (0..self.next_leg).map(|leg| leg + shift).collect();
+        for q in 0..self.num_qubits {
+            bra_legs[self.output_legs[q]] = rhs.output_legs[q];
+        }
+
+        let mut network = Vec::with_capacity(self.tensors.len() + rhs.tensors.len());
+        network.extend(rhs.tensors.iter().cloned());
+        for tensor in &self.tensors {
+            network.push(Tensor {
+                data: tensor.data.iter().map(Complex64::conj).collect(),
+                shape: tensor.shape.clone(),
+                legs: tensor.legs.iter().map(|&leg| bra_legs[leg]).collect(),
+            });
+        }
+
+        let self_cap = self.limits.tn_peak_elements();
+        let rhs_cap = rhs.limits.tn_peak_elements();
+        let (peak_cap, peak_source) = if self_cap <= rhs_cap {
+            (self_cap, self.limits.tn_peak_qubits.source)
+        } else {
+            (rhs_cap, rhs.limits.tn_peak_qubits.source)
+        };
+        let tolerance = match (self.tolerance, rhs.tolerance) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(t), None) | (None, Some(t)) => Some(t),
+            (None, None) => None,
+        };
+        let limits = ContractionLimits {
+            peak_cap,
+            peak_source,
+            slice_budget: self.limits.tn_slices.value.min(rhs.limits.tn_slices.value),
+            tolerance,
+        };
+
+        let inner = greedy_contract(&mut network, limits, self.name(), "state overlap")?;
+        debug_assert!(inner.legs.is_empty(), "overlap pairs every output leg");
+        if self.tolerance.is_some() {
+            self.book_truncation();
+        }
+        if rhs.tolerance.is_some() {
+            rhs.book_truncation();
+        }
+
+        let left_norm_sq = self.contract_norm_sq("state overlap")?;
+        let right_norm_sq = rhs.contract_norm_sq("state overlap")?;
+        self.close_query();
+        rhs.close_query();
+
+        Ok(crate::backend::overlap::normalized(
+            inner.data[0].norm_sqr(),
+            left_norm_sq,
+            right_norm_sq,
+        ))
+    }
+
+    /// Joint computational-basis distribution over `qubits`, `2^k` entries with
+    /// `qubits[0]` as the lowest bit, contracted without expanding `2^n`.
+    pub(crate) fn subset_probabilities(&self, qubits: &[usize]) -> Result<Vec<f64>> {
+        crate::backend::schmidt::validate_qubit_set(qubits, self.num_qubits)?;
+        tensor_probability_len(self.name(), qubits.len(), &self.limits)?;
+
+        if qubits.len() == self.num_qubits
+            && dense_statevector_len(self.name(), "contraction", self.num_qubits, &self.limits)
+                .is_ok()
+        {
+            let full = self.probabilities()?;
+            return Ok(
+                crate::backend::probability::Probabilities::Dense(full).subset_marginal(qubits)
+            );
+        }
+
+        let mut network = self.double_for_partial_trace(qubits);
+        let base_out = self.next_leg * 2;
+        let mut out_legs = Vec::with_capacity(qubits.len());
+        let zero = Complex64::new(0.0, 0.0);
+        let one = Complex64::new(1.0, 0.0);
+        for (i, &q) in qubits.iter().enumerate() {
+            let ket_leg = self.output_legs[q];
+            let bra_leg = ket_leg + self.next_leg;
+            let out_leg = base_out + i;
+            out_legs.push(out_leg);
+            let mut data = vec![zero; 8];
+            data[0] = one;
+            data[7] = one;
+            network.push(Tensor {
+                data,
+                shape: smallvec::smallvec![2, 2, 2],
+                legs: smallvec::smallvec![out_leg, ket_leg, bra_leg],
+            });
+        }
+
+        let result = greedy_contract(
+            &mut network,
+            self.contraction_limits(),
+            self.name(),
+            "subset probabilities",
+        )?;
+        self.book_truncation();
+        self.close_query();
+        debug_assert_eq!(result.rank(), qubits.len());
+
+        // Row-major layout puts the last axis as LSB, so reverse `out_legs` to
+        // place `qubits[0]` in bit 0.
+        let perm: SmallVec<[usize; 6]> = out_legs
+            .iter()
+            .rev()
+            .map(|target| {
+                result
+                    .legs
+                    .iter()
+                    .position(|leg| leg == target)
+                    .expect("subset contraction preserves every output leg")
+            })
+            .collect();
+        let ordered = if perm.iter().enumerate().any(|(i, &p)| i != p) {
+            transpose(&result, &perm)
+        } else {
+            result
+        };
+
+        let mut probs: Vec<f64> = ordered.data.iter().map(|z| z.re.max(0.0)).collect();
+        let sum: f64 = probs.iter().sum();
+        if sum > NORM_CLAMP_MIN {
+            let inv = 1.0 / sum;
+            for p in &mut probs {
+                *p *= inv;
+            }
+        }
+        Ok(probs)
+    }
+
+    /// Contract `<b|psi>` for each requested computational-basis bitstring
+    /// (`bits[q]` is the bit for qubit `q`), sharing one cached plan and buffer
+    /// pool across all entries without expanding `2^n`.
+    pub(crate) fn amplitudes_of(&self, basis_states: &[Vec<bool>]) -> Result<Vec<Complex64>> {
+        if basis_states.is_empty() {
+            return Ok(Vec::new());
+        }
+        let one = Complex64::new(1.0, 0.0);
+        let zero = Complex64::new(0.0, 0.0);
+        if self.num_qubits == 0 {
+            return Ok(vec![one; basis_states.len()]);
+        }
+
+        let base = self.tensors.len();
+        let mut template = Vec::with_capacity(base + self.num_qubits);
+        template.extend(self.tensors.iter().cloned());
+        for &leg in &self.output_legs {
+            template.push(Tensor {
+                data: vec![one, zero],
+                shape: smallvec::smallvec![2],
+                legs: smallvec::smallvec![leg],
+            });
+        }
+
+        let limits = self.contraction_limits();
+        let mut plan_slot: Option<CachedPlan> = None;
+        let mut pool = BufferPool::default();
+        let mut out = Vec::with_capacity(basis_states.len());
+        for bits in basis_states {
+            debug_assert_eq!(bits.len(), self.num_qubits);
+            let mut network = template.clone();
+            for (q, &bit) in bits.iter().enumerate() {
+                if bit {
+                    network[base + q].data[0] = zero;
+                    network[base + q].data[1] = one;
+                }
+            }
+            let result = contract_cached_with_pool(
+                &mut network,
+                &mut plan_slot,
+                limits,
+                self.name(),
+                "amplitude",
+                &mut pool,
+            )?;
+            self.book_truncation();
+            self.close_query();
+            debug_assert!(result.legs.is_empty(), "amplitude closes every output leg");
+            out.push(result.data[0]);
+        }
+        Ok(out)
+    }
+
     fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
         let num_qubits = self.num_qubits;
         for_each_gate_tensor(gate, targets, num_qubits, |op| {
@@ -851,6 +1061,10 @@ impl crate::backend::sealed::Sealed for TensorNetworkBackend {
             pauli_expectation: true,
             ..crate::backend::BackendCapabilities::DEFAULT
         }
+    }
+
+    fn backend_ref(&self) -> crate::backend::BackendRef<'_> {
+        crate::backend::BackendRef::TensorNetwork(self)
     }
 
     fn uses_statevector_batching(&self) -> bool {
@@ -1258,6 +1472,21 @@ impl Backend for TensorNetworkBackend {
         self.contract_to_statevector()
     }
 
+    /// Contracts `<self|other>` directly when both sides are tensor networks,
+    /// avoiding the `2^n` export cap.
+    fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
+        if let crate::backend::BackendRef::TensorNetwork(rhs) = other.backend_ref() {
+            return self.overlap_sq_native(rhs);
+        }
+        crate::backend::overlap::export_overlap_sq(
+            self.name(),
+            self.num_qubits(),
+            || self.export_statevector(),
+            other,
+            &self.limits,
+        )
+    }
+
     fn schmidt_values(&mut self, subsystem: &[usize]) -> Result<Vec<f64>> {
         crate::backend::schmidt::validate_subsystem(subsystem, self.num_qubits)?;
         let side = crate::backend::schmidt::smaller_side(subsystem, self.num_qubits);
@@ -1277,5 +1506,9 @@ impl Backend for TensorNetworkBackend {
 
 #[cfg(test)]
 mod hypercut_tests;
+#[cfg(test)]
+mod query_tests;
+#[cfg(test)]
+mod slice_tests;
 #[cfg(test)]
 mod tests;

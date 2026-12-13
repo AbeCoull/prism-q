@@ -31,6 +31,15 @@
 //!   merge and split overhead.
 //! - Any circuit containing a non-Clifford gate.
 
+mod remap;
+
+#[cfg(test)]
+use self::remap::or_shifted_bits;
+use self::remap::{
+    consecutive_runs, copy_rows_uniform_shift, copy_rows_zero_shift, or_bit_run, position_runs,
+    remap_row,
+};
+
 use num_complex::Complex64;
 use rand::RngExt;
 use rand::SeedableRng;
@@ -104,7 +113,14 @@ impl SubTableau {
 
     /// Position of `global` in the cluster's qubit list, which every merge
     /// and split keeps sorted.
+    #[inline(always)]
     fn local_qubit(&self, global: usize) -> usize {
+        let first = self.qubits[0];
+        if global >= first && self.qubits[self.n - 1] - first == self.n - 1 {
+            let idx = global - first;
+            debug_assert_eq!(self.qubits[idx], global);
+            return idx;
+        }
         self.qubits.binary_search(&global).unwrap()
     }
 
@@ -124,46 +140,58 @@ impl SubTableau {
         }
     }
 
-    /// Stabilizer-half row window for gate kernels (rows n..2n+1), skipping
-    /// the destabilizers and marking them stale for the next measurement to
-    /// rebuild.
+    /// Row index where gate sweeps begin: `n` when destabilizers are deferred
+    /// or already stale, `0` when destabilizers stay live.
     #[inline(always)]
-    fn gate_rows(&mut self) -> (&mut [u64], &mut [bool]) {
-        self.destabs = Destabs::Stale;
-        let start = self.n * self.stride();
-        (&mut self.xz[start..], &mut self.phase[self.n..])
+    fn prepare_gate_rows(&mut self, lazy: bool) -> usize {
+        if lazy || self.destabs == Destabs::Stale {
+            self.destabs = Destabs::Stale;
+            self.n
+        } else {
+            self.destabs = Destabs::Live;
+            0
+        }
+    }
+
+    /// Row window for gate kernels: rows `n..2n+1` in lazy mode (marking
+    /// destabilizers stale), or all `2n+1` rows when destabilizers stay live.
+    #[inline(always)]
+    fn gate_rows(&mut self, lazy: bool) -> (&mut [u64], &mut [bool]) {
+        let row_start = self.prepare_gate_rows(lazy);
+        let start = row_start * self.stride();
+        (&mut self.xz[start..], &mut self.phase[row_start..])
     }
 
     /// Batched gate application over this cluster's rows, reusing the dense
     /// backend's word grouping. Worth the buffering only once a row spans
     /// enough words that one pass per gate is the cost; below that the cluster
     /// sits in cache and the per-gate path is already free.
-    fn apply_gate_run(&mut self, instructions: &[Instruction]) -> Result<()> {
-        if self.num_words < kernels::MIN_WORDS_FOR_BATCH {
+    fn apply_gate_run(&mut self, instructions: &[Instruction], lazy: bool) -> Result<()> {
+        if self.num_words < kernels::MIN_WORDS_FOR_BATCH || instructions.len() <= 2 {
             for instruction in instructions {
                 let Instruction::Gate { gate, targets } = instruction else {
                     unreachable!("a gate run holds gates only")
                 };
-                self.dispatch_gate(gate, targets)?;
+                self.dispatch_gate(gate, targets, lazy)?;
             }
             return Ok(());
         }
-        kernels::apply_gates_word_batch(self, instructions)
+        let mut target = BatchSub { sub: self, lazy };
+        kernels::apply_gates_word_batch(&mut target, instructions)
     }
 
-    fn dispatch_gate(&mut self, gate: &Gate, local_targets: &[usize]) -> Result<()> {
-        let par = kernels::par_rows(self.n);
+    fn dispatch_gate(&mut self, gate: &Gate, local_targets: &[usize], lazy: bool) -> Result<()> {
+        let row_count = if lazy || self.destabs == Destabs::Stale {
+            self.n
+        } else {
+            2 * self.n
+        };
+        let par = kernels::par_rows(self.n) && row_count >= 4096;
         let nw = self.num_words;
-        if rowops::apply_clifford_all(gate, local_targets, nw, par, || self.gate_rows()) {
+        if rowops::apply_clifford_all(gate, local_targets, nw, par, || self.gate_rows(lazy)) {
             return Ok(());
         }
-        Err(PrismError::BackendUnsupported {
-            backend: "factored-stabilizer".to_string(),
-            operation: format!(
-                "non-Clifford gate `{}` (factored stabilizer supports Clifford gates only)",
-                gate.name()
-            ),
-        })
+        Err(non_clifford_error(gate))
     }
 
     fn rowmul(&mut self, h: usize, i: usize) {
@@ -205,18 +233,62 @@ impl SubTableau {
         self.destabs = Destabs::Reduced;
     }
 
-    /// Measure Z on `local_q`, leaving the tableau reduced with stabilizer row
-    /// `n + local_q` equal to ±Z there and destabilizer `local_q` equal to X.
+    /// Measure Z on `local_q`.
     ///
-    /// A tableau that is not reduced is reduced once. On a reduced one a
-    /// random outcome first moves the qubit's pivot to its X bit, with at most
-    /// two pivot exchanges, so that row is the only stabilizer anticommuting
-    /// with Z; the collapse then rewrites it and clears one bit in the others.
-    /// That is O(k · words) against the O(k² · words) of a reduction.
+    /// A reduced tableau stays reduced in O(k * words). A live tableau runs
+    /// standard Aaronson-Gottesman measurement in O(k * words) without
+    /// rebuilding destabilizers. A stale tableau reduces once first.
     fn measure(&mut self, local_q: usize, rng: &mut ChaCha8Rng) -> bool {
-        if self.destabs != Destabs::Reduced {
-            self.reduce();
+        match self.destabs {
+            Destabs::Reduced => self.measure_reduced(local_q, rng),
+            Destabs::Live => self.measure_live(local_q, rng),
+            Destabs::Stale => {
+                self.reduce();
+                self.measure_reduced(local_q, rng)
+            }
         }
+    }
+
+    fn measure_live(&mut self, local_q: usize, rng: &mut ChaCha8Rng) -> bool {
+        let n = self.n;
+        let nw = self.num_words;
+        let stride = self.stride();
+        let word = local_q / 64;
+        let bit_mask = 1u64 << (local_q % 64);
+
+        let p = (n..2 * n).find(|&r| self.xz[r * stride + word] & bit_mask != 0);
+        let outcome = if let Some(p_row) = p {
+            for r in 0..2 * n {
+                if r != p_row && self.xz[r * stride + word] & bit_mask != 0 {
+                    self.rowmul(r, p_row);
+                }
+            }
+            rowops::copy_row(&mut self.xz, &mut self.phase, nw, p_row - n, p_row);
+            self.set_unit_row(p_row, nw, local_q);
+            let bit: bool = rng.random();
+            self.phase[p_row] = bit;
+            bit
+        } else {
+            let scratch = 2 * n;
+            self.zero_row(scratch);
+            for i in 0..n {
+                if self.xz[i * stride + word] & bit_mask != 0 {
+                    self.rowmul(scratch, n + i);
+                }
+            }
+            self.phase[scratch]
+        };
+
+        if n == 1 {
+            self.set_unit_row(0, 0, 0);
+            self.set_unit_row(1, nw, 0);
+            self.phase[1] = outcome;
+            self.destabs = Destabs::Reduced;
+        }
+        outcome
+    }
+
+    fn measure_reduced(&mut self, local_q: usize, rng: &mut ChaCha8Rng) -> bool {
         let n = self.n;
         let nw = self.num_words;
         let stride = self.stride();
@@ -224,9 +296,18 @@ impl SubTableau {
         let bit_mask = 1u64 << (local_q % 64);
         let row_q = n + local_q;
 
-        let Some(first) = (n..2 * n).find(|&r| self.xz[r * stride + word] & bit_mask != 0) else {
-            debug_assert!(self.is_unit_row(row_q, nw, local_q));
+        let first = if self.pivot_axis(local_q) == 0 {
+            debug_assert!(self.bit(row_q, 0, local_q));
+            row_q
+        } else if self.is_unit_row(row_q, nw, local_q) {
             return self.phase[row_q];
+        } else {
+            let Some(first) = (n..2 * n).find(|&r| self.xz[r * stride + word] & bit_mask != 0)
+            else {
+                debug_assert!(self.is_unit_row(row_q, nw, local_q));
+                return self.phase[row_q];
+            };
+            first
         };
 
         if self.pivot_axis(local_q) == 0 {
@@ -263,6 +344,17 @@ impl SubTableau {
         outcome
     }
 
+    fn is_all_diagonal(&self) -> bool {
+        let stride = self.stride();
+        for r in self.n..2 * self.n {
+            let base = r * stride;
+            if self.xz[base..base + self.num_words].iter().any(|&w| w != 0) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn is_unit_row(&self, row: usize, axis: usize, q: usize) -> bool {
         let base = row * self.stride();
         (0..self.stride()).all(|w| {
@@ -276,8 +368,21 @@ impl SubTableau {
     }
 
     fn reset_qubit(&mut self, local_q: usize, rng: &mut ChaCha8Rng) {
-        self.measure(local_q, rng);
-        self.phase[self.n + local_q] = false;
+        let outcome = self.measure(local_q, rng);
+        if outcome {
+            if self.destabs == Destabs::Reduced {
+                self.phase[self.n + local_q] = false;
+            } else {
+                let stride = self.stride();
+                let z_at = self.num_words + local_q / 64;
+                let mask = 1u64 << (local_q % 64);
+                for r in 0..2 * self.n {
+                    if self.xz[r * stride + z_at] & mask != 0 {
+                        self.phase[r] ^= true;
+                    }
+                }
+            }
+        }
     }
 
     /// Rows with current destabilizers for a read-only query: borrowed when
@@ -325,29 +430,35 @@ pub struct FactoredStabilizerBackend {
     subs: Vec<Option<SubTableau>>,
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
+    lazy_destab: bool,
     /// Merged-cluster qubit cap is `limits.stabilizer_cluster_qubits`, fixed at
     /// construction so the per-merge check is a field compare.
     limits: ResolvedLimits,
 }
 
-impl kernels::BatchTarget for SubTableau {
+struct BatchSub<'a> {
+    sub: &'a mut SubTableau,
+    lazy: bool,
+}
+
+impl kernels::BatchTarget for BatchSub<'_> {
     fn num_words(&self) -> usize {
-        self.num_words
+        self.sub.num_words
     }
 
     fn batch_rows(&mut self) -> kernels::GateRows<'_> {
-        self.destabs = Destabs::Stale;
+        let row_start = self.sub.prepare_gate_rows(self.lazy);
         kernels::GateRows {
-            n: self.n,
-            num_words: self.num_words,
-            row_start: self.n,
-            xz: &mut self.xz,
-            phase: &mut self.phase,
+            n: self.sub.n,
+            num_words: self.sub.num_words,
+            row_start,
+            xz: &mut self.sub.xz,
+            phase: &mut self.sub.phase,
         }
     }
 
     fn apply_one(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
-        self.dispatch_gate(gate, targets)
+        self.sub.dispatch_gate(gate, targets, self.lazy)
     }
 }
 
@@ -365,7 +476,14 @@ impl FactoredStabilizerBackend {
             subs: Vec::new(),
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
+            lazy_destab: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lazy_destab(mut self) -> Self {
+        self.lazy_destab = true;
+        self
     }
 
     /// Start from a tableau in the layout
@@ -626,7 +744,7 @@ impl FactoredStabilizerBackend {
         (xz, phase)
     }
 
-    fn ensure_same_sub(&mut self, targets: &[usize]) -> Result<usize> {
+    fn ensure_same_sub(&mut self, targets: &[usize], lazy: bool) -> Result<usize> {
         let first = self.qubit_to_sub[targets[0]];
         let mut need_merge: SmallVec<[usize; 4]> = SmallVec::new();
         for &q in &targets[1..] {
@@ -636,12 +754,12 @@ impl FactoredStabilizerBackend {
             }
         }
         for other in need_merge {
-            self.merge_subs(first, other)?;
+            self.merge_subs(first, other, lazy)?;
         }
         Ok(first)
     }
 
-    fn merge_subs(&mut self, dst_idx: usize, src_idx: usize) -> Result<()> {
+    fn merge_subs(&mut self, dst_idx: usize, src_idx: usize, lazy: bool) -> Result<()> {
         let total_n =
             self.subs[dst_idx].as_ref().unwrap().n + self.subs[src_idx].as_ref().unwrap().n;
         if total_n > self.limits.stabilizer_cluster_qubits.value {
@@ -656,69 +774,222 @@ impl FactoredStabilizerBackend {
 
         let a = d.n;
         let b = src.n;
+        let d_nw = d.num_words;
+        let d_stride = d.stride();
+        let src_nw = src.num_words;
+        let src_stride = src.stride();
         let new_nw = total_n.div_ceil(64);
         let new_stride = 2 * new_nw;
         let total_rows = 2 * total_n + 1;
 
-        let mut merged_qubits: SmallVec<[usize; 8]> = SmallVec::with_capacity(total_n);
-        let mut dst_positions: SmallVec<[usize; 8]> = SmallVec::new();
-        let mut src_positions: SmallVec<[usize; 8]> = SmallVec::new();
+        let keep_destabs = !lazy && d.destabs != Destabs::Stale && src.destabs != Destabs::Stale;
 
-        let (mut di, mut si) = (0, 0);
-        while di < a || si < b {
-            if di < a && (si >= b || d.qubits[di] < src.qubits[si]) {
-                dst_positions.push(merged_qubits.len());
-                merged_qubits.push(d.qubits[di]);
-                di += 1;
-            } else {
-                src_positions.push(merged_qubits.len());
-                merged_qubits.push(src.qubits[si]);
-                si += 1;
-            }
-        }
-        let dst_runs = position_runs(&dst_positions);
-        let src_runs = position_runs(&src_positions);
-
-        // Destabilizer rows are not copied: a merge only happens on the way
-        // into a cross-cluster gate, which stales them immediately, so the
-        // merged cluster starts lazy and the next measurement rebuilds them.
         let mut new_xz = vec![0u64; total_rows * new_stride];
         let mut new_phase = vec![false; total_rows];
-        for r in 0..a {
-            remap_row(
+
+        if d.qubits[a - 1] < src.qubits[0] {
+            if keep_destabs {
+                copy_rows_zero_shift(
+                    &d.xz,
+                    d_stride,
+                    d_nw,
+                    0,
+                    a,
+                    &mut new_xz,
+                    new_stride,
+                    new_nw,
+                    0,
+                );
+                new_phase[..a].copy_from_slice(&d.phase[..a]);
+                copy_rows_uniform_shift(
+                    &src.xz,
+                    src_stride,
+                    src_nw,
+                    0,
+                    b,
+                    a,
+                    &mut new_xz,
+                    new_stride,
+                    new_nw,
+                    a,
+                );
+                new_phase[a..a + b].copy_from_slice(&src.phase[..b]);
+            }
+            copy_rows_zero_shift(
                 &d.xz,
-                d.stride(),
-                a + r,
-                &dst_runs,
-                d.num_words,
+                d_stride,
+                d_nw,
+                a,
+                a,
                 &mut new_xz,
                 new_stride,
-                total_n + r,
                 new_nw,
+                total_n,
             );
-            new_phase[total_n + r] = d.phase[a + r];
-        }
-        d.xz = new_xz;
-        d.phase = new_phase;
-        for r in 0..b {
-            remap_row(
+            new_phase[total_n..total_n + a].copy_from_slice(&d.phase[a..2 * a]);
+            copy_rows_uniform_shift(
                 &src.xz,
-                src.stride(),
-                b + r,
-                &src_runs,
-                src.num_words,
-                &mut d.xz,
+                src_stride,
+                src_nw,
+                b,
+                b,
+                a,
+                &mut new_xz,
                 new_stride,
-                total_n + a + r,
                 new_nw,
+                total_n + a,
             );
-            d.phase[total_n + a + r] = src.phase[b + r];
+            new_phase[total_n + a..total_n + a + b].copy_from_slice(&src.phase[b..2 * b]);
+            d.qubits.extend_from_slice(&src.qubits);
+        } else if src.qubits[b - 1] < d.qubits[0] {
+            if keep_destabs {
+                copy_rows_uniform_shift(
+                    &d.xz,
+                    d_stride,
+                    d_nw,
+                    0,
+                    a,
+                    b,
+                    &mut new_xz,
+                    new_stride,
+                    new_nw,
+                    0,
+                );
+                new_phase[..a].copy_from_slice(&d.phase[..a]);
+                copy_rows_zero_shift(
+                    &src.xz,
+                    src_stride,
+                    src_nw,
+                    0,
+                    b,
+                    &mut new_xz,
+                    new_stride,
+                    new_nw,
+                    a,
+                );
+                new_phase[a..a + b].copy_from_slice(&src.phase[..b]);
+            }
+            copy_rows_uniform_shift(
+                &d.xz,
+                d_stride,
+                d_nw,
+                a,
+                a,
+                b,
+                &mut new_xz,
+                new_stride,
+                new_nw,
+                total_n,
+            );
+            new_phase[total_n..total_n + a].copy_from_slice(&d.phase[a..2 * a]);
+            copy_rows_zero_shift(
+                &src.xz,
+                src_stride,
+                src_nw,
+                b,
+                b,
+                &mut new_xz,
+                new_stride,
+                new_nw,
+                total_n + a,
+            );
+            new_phase[total_n + a..total_n + a + b].copy_from_slice(&src.phase[b..2 * b]);
+            let mut merged_qubits: SmallVec<[usize; 8]> = SmallVec::with_capacity(total_n);
+            merged_qubits.extend_from_slice(&src.qubits);
+            merged_qubits.extend_from_slice(&d.qubits);
+            d.qubits = merged_qubits;
+        } else {
+            let mut merged_qubits: SmallVec<[usize; 8]> = SmallVec::with_capacity(total_n);
+            let mut dst_positions: SmallVec<[usize; 8]> = SmallVec::with_capacity(a);
+            let mut src_positions: SmallVec<[usize; 8]> = SmallVec::with_capacity(b);
+
+            let (mut di, mut si) = (0, 0);
+            while di < a || si < b {
+                if di < a && (si >= b || d.qubits[di] < src.qubits[si]) {
+                    dst_positions.push(merged_qubits.len());
+                    merged_qubits.push(d.qubits[di]);
+                    di += 1;
+                } else {
+                    src_positions.push(merged_qubits.len());
+                    merged_qubits.push(src.qubits[si]);
+                    si += 1;
+                }
+            }
+            let dst_runs = position_runs(&dst_positions);
+            let src_runs = position_runs(&src_positions);
+
+            if keep_destabs {
+                for r in 0..a {
+                    remap_row(
+                        &d.xz,
+                        d_stride,
+                        r,
+                        &dst_runs,
+                        d_nw,
+                        &mut new_xz,
+                        new_stride,
+                        r,
+                        new_nw,
+                    );
+                }
+                new_phase[..a].copy_from_slice(&d.phase[..a]);
+            }
+            for r in 0..a {
+                remap_row(
+                    &d.xz,
+                    d_stride,
+                    a + r,
+                    &dst_runs,
+                    d_nw,
+                    &mut new_xz,
+                    new_stride,
+                    total_n + r,
+                    new_nw,
+                );
+            }
+            new_phase[total_n..total_n + a].copy_from_slice(&d.phase[a..2 * a]);
+            if keep_destabs {
+                for r in 0..b {
+                    remap_row(
+                        &src.xz,
+                        src_stride,
+                        r,
+                        &src_runs,
+                        src_nw,
+                        &mut new_xz,
+                        new_stride,
+                        a + r,
+                        new_nw,
+                    );
+                }
+                new_phase[a..a + b].copy_from_slice(&src.phase[..b]);
+            }
+            for r in 0..b {
+                remap_row(
+                    &src.xz,
+                    src_stride,
+                    b + r,
+                    &src_runs,
+                    src_nw,
+                    &mut new_xz,
+                    new_stride,
+                    total_n + a + r,
+                    new_nw,
+                );
+            }
+            new_phase[total_n + a..total_n + a + b].copy_from_slice(&src.phase[b..2 * b]);
+            d.qubits = merged_qubits;
         }
 
+        d.xz = new_xz;
+        d.phase = new_phase;
         d.n = total_n;
         d.num_words = new_nw;
-        d.qubits = merged_qubits;
-        d.destabs = Destabs::Stale;
+        d.destabs = if keep_destabs {
+            Destabs::Live
+        } else {
+            Destabs::Stale
+        };
 
         for &q in &src.qubits {
             self.qubit_to_sub[q] = dst_idx;
@@ -726,19 +997,62 @@ impl FactoredStabilizerBackend {
         Ok(())
     }
 
-    /// Factor a reduced cluster into its entanglement components.
-    ///
-    /// Reduced rows keep each generator inside one component, and commutation
-    /// makes the off-pivot pattern symmetric (row `c` is set on qubit `d`
-    /// exactly when row `d` is set on `c`). A search that ORs each reached
-    /// qubit's row support into a visited mask therefore finds every component
-    /// in O(k · words).
-    fn try_split(&mut self, sub_idx: usize) -> bool {
-        let sub = self.subs[sub_idx].as_ref().unwrap();
+    /// Split a live cluster whose stabilizers are all pure Z directly into `k`
+    /// single-qubit basis clusters in O(k * words) without Gaussian elimination.
+    fn split_all_diagonal(&mut self, sub_idx: usize) {
+        let sub = self.subs[sub_idx].take().unwrap();
         let k = sub.n;
+        let nw = sub.num_words;
+        let stride = sub.stride();
+        let mut outcomes = vec![false; k];
+        for i in 0..k {
+            if !sub.phase[k + i] {
+                continue;
+            }
+            let base = i * stride;
+            for w in 0..nw {
+                let mut bits = sub.xz[base + w];
+                while bits != 0 {
+                    let q = w * 64 + bits.trailing_zeros() as usize;
+                    if q < k {
+                        outcomes[q] ^= true;
+                    }
+                    bits &= bits - 1;
+                }
+            }
+        }
+        for (q, &gq) in sub.qubits.iter().enumerate() {
+            let mut single = SubTableau::new_single(gq);
+            single.phase[1] = outcomes[q];
+            let slot = self.find_free_slot();
+            self.qubit_to_sub[gq] = slot;
+            self.subs[slot] = Some(single);
+        }
+    }
+
+    /// Factor a cluster into its entanglement components.
+    ///
+    /// A live cluster whose stabilizers have collapsed to pure Z splits into
+    /// singletons in O(k * words) without reducing. Otherwise a non-reduced
+    /// cluster reduces once, then a bitset search over reduced row supports
+    /// finds every component in O(k * words).
+    fn try_split(&mut self, sub_idx: usize) -> bool {
+        let (k, destabs, all_diag) = {
+            let sub = self.subs[sub_idx].as_ref().unwrap();
+            let diag = sub.n > 1 && sub.destabs == Destabs::Live && sub.is_all_diagonal();
+            (sub.n, sub.destabs, diag)
+        };
         if k <= 1 {
             return false;
         }
+        if all_diag {
+            self.split_all_diagonal(sub_idx);
+            return true;
+        }
+        if destabs != Destabs::Reduced {
+            self.subs[sub_idx].as_mut().unwrap().reduce();
+        }
+        let sub = self.subs[sub_idx].as_ref().unwrap();
         debug_assert_eq!(sub.destabs, Destabs::Reduced);
         let nw = sub.num_words;
         let stride = sub.stride();
@@ -855,6 +1169,65 @@ impl FactoredStabilizerBackend {
         self.subs.push(None);
         self.subs.len() - 1
     }
+
+    fn buffer_or_apply_gate(
+        &mut self,
+        gate: &Gate,
+        targets: &[usize],
+        lazy: bool,
+        buffers: &mut Vec<Vec<Instruction>>,
+        dirty_gates: &mut Vec<usize>,
+        in_dirty: &mut Vec<bool>,
+    ) -> Result<()> {
+        if !is_clifford_gate(gate) {
+            return Err(non_clifford_error(gate));
+        }
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let first = self.qubit_to_sub[targets[0]];
+        let single_cluster = targets[1..].iter().all(|&q| self.qubit_to_sub[q] == first);
+        let cluster = if single_cluster {
+            first
+        } else {
+            if !dirty_gates.is_empty() {
+                for &q in targets {
+                    let c = self.qubit_to_sub[q];
+                    if c < buffers.len() && !buffers[c].is_empty() {
+                        self.subs[c]
+                            .as_mut()
+                            .unwrap()
+                            .apply_gate_run(&buffers[c], lazy)?;
+                        buffers[c].clear();
+                    }
+                }
+            }
+            self.ensure_same_sub(targets, lazy)?
+        };
+
+        let sub = self.subs[cluster].as_ref().unwrap();
+        let local: SmallVec<[usize; 4]> = targets.iter().map(|&t| sub.local_qubit(t)).collect();
+        if sub.num_words < kernels::MIN_WORDS_FOR_BATCH {
+            self.subs[cluster]
+                .as_mut()
+                .unwrap()
+                .dispatch_gate(gate, &local, lazy)?;
+        } else {
+            if cluster >= buffers.len() {
+                buffers.resize_with(cluster + 1, Vec::new);
+                in_dirty.resize(cluster + 1, false);
+            }
+            if !in_dirty[cluster] {
+                in_dirty[cluster] = true;
+                dirty_gates.push(cluster);
+            }
+            buffers[cluster].push(Instruction::Gate {
+                gate: gate.clone(),
+                targets: local,
+            });
+        }
+        Ok(())
+    }
 }
 
 impl crate::backend::sealed::Sealed for FactoredStabilizerBackend {
@@ -900,43 +1273,151 @@ impl Backend for FactoredStabilizerBackend {
         Ok(())
     }
 
-    /// Batch each run of gates that stays inside one cluster.
-    ///
-    /// A run ends at the first instruction that is not a gate or whose targets
-    /// reach outside the cluster the run is on, so a merge still happens where
-    /// the per-instruction path would have done it. Targets are rewritten to
-    /// cluster-local indices once per run into a reused buffer, which also
-    /// retires the per-gate `SmallVec` the default loop built.
+    /// Buffer commuting single-cluster gates per cluster, run lazy
+    /// destabilizers on measurement-free and terminal-measurement streams, and
+    /// batch consecutive measurements and resets before splitting.
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
-        let mut run: Vec<Instruction> = Vec::new();
-        let mut at = 0;
-        while at < instructions.len() {
-            let Instruction::Gate { targets, .. } = &instructions[at] else {
-                self.apply(&instructions[at])?;
-                at += 1;
-                continue;
-            };
-            let cluster = self.ensure_same_sub(targets)?;
+        let has_meas_or_reset = instructions.iter().any(instruction_has_measure_or_reset);
+        if has_meas_or_reset {
+            self.lazy_destab = false;
+        }
+        let lazy = !has_mid_circuit_meas_or_reset(instructions);
 
-            run.clear();
-            while at < instructions.len() {
-                let Instruction::Gate { gate, targets } = &instructions[at] else {
-                    break;
-                };
-                if targets.iter().any(|&q| self.qubit_to_sub[q] != cluster) {
-                    break;
-                }
-                let sub = self.subs[cluster].as_ref().unwrap();
-                let local: SmallVec<[usize; 4]> =
-                    targets.iter().map(|&t| sub.local_qubit(t)).collect();
-                run.push(Instruction::Gate {
-                    gate: gate.clone(),
-                    targets: local,
-                });
-                at += 1;
+        let mut buffers: Vec<Vec<Instruction>> = Vec::new();
+        let mut dirty_gates: Vec<usize> = Vec::new();
+        let mut in_dirty: Vec<bool> = Vec::new();
+        let mut pending_splits: Vec<usize> = Vec::new();
+
+        let flush_cluster = |subs: &mut [Option<SubTableau>],
+                             buffers: &mut [Vec<Instruction>],
+                             cluster: usize|
+         -> Result<()> {
+            if cluster < buffers.len() && !buffers[cluster].is_empty() {
+                subs[cluster]
+                    .as_mut()
+                    .unwrap()
+                    .apply_gate_run(&buffers[cluster], lazy)?;
+                buffers[cluster].clear();
             }
+            Ok(())
+        };
 
-            self.subs[cluster].as_mut().unwrap().apply_gate_run(&run)?;
+        let flush_all_gates = |subs: &mut [Option<SubTableau>],
+                               buffers: &mut [Vec<Instruction>],
+                               dirty_gates: &mut Vec<usize>,
+                               in_dirty: &mut [bool]|
+         -> Result<()> {
+            for cluster in dirty_gates.drain(..) {
+                in_dirty[cluster] = false;
+                if !buffers[cluster].is_empty() {
+                    subs[cluster]
+                        .as_mut()
+                        .unwrap()
+                        .apply_gate_run(&buffers[cluster], lazy)?;
+                    buffers[cluster].clear();
+                }
+            }
+            Ok(())
+        };
+
+        for inst in instructions {
+            match inst {
+                Instruction::Measure {
+                    qubit,
+                    classical_bit,
+                } => {
+                    let ss = self.qubit_to_sub[*qubit];
+                    flush_cluster(&mut self.subs, &mut buffers, ss)?;
+                    let sub = self.subs[ss].as_mut().unwrap();
+                    let local_q = sub.local_qubit(*qubit);
+                    let outcome = sub.measure(local_q, &mut self.rng);
+                    self.classical_bits[*classical_bit] = outcome;
+                    if !pending_splits.contains(&ss) {
+                        pending_splits.push(ss);
+                    }
+                }
+                Instruction::Reset { qubit } => {
+                    let ss = self.qubit_to_sub[*qubit];
+                    flush_cluster(&mut self.subs, &mut buffers, ss)?;
+                    let sub = self.subs[ss].as_mut().unwrap();
+                    let local_q = sub.local_qubit(*qubit);
+                    sub.reset_qubit(local_q, &mut self.rng);
+                    if !pending_splits.contains(&ss) {
+                        pending_splits.push(ss);
+                    }
+                }
+                Instruction::Gate { gate, targets } => {
+                    for ss in pending_splits.drain(..) {
+                        self.try_split(ss);
+                    }
+                    self.buffer_or_apply_gate(
+                        gate,
+                        targets,
+                        lazy,
+                        &mut buffers,
+                        &mut dirty_gates,
+                        &mut in_dirty,
+                    )?;
+                }
+                Instruction::Conditional {
+                    condition,
+                    gate,
+                    targets,
+                } => {
+                    for ss in pending_splits.drain(..) {
+                        self.try_split(ss);
+                    }
+                    if condition.evaluate(&self.classical_bits) {
+                        self.buffer_or_apply_gate(
+                            gate,
+                            targets,
+                            lazy,
+                            &mut buffers,
+                            &mut dirty_gates,
+                            &mut in_dirty,
+                        )?;
+                    }
+                }
+                Instruction::Barrier { .. } => {
+                    for ss in pending_splits.drain(..) {
+                        self.try_split(ss);
+                    }
+                    flush_all_gates(
+                        &mut self.subs,
+                        &mut buffers,
+                        &mut dirty_gates,
+                        &mut in_dirty,
+                    )?;
+                }
+                Instruction::Save { label, .. } => {
+                    return Err(crate::backend::save_not_applied(
+                        "FactoredStabilizer",
+                        label,
+                    ));
+                }
+                Instruction::Region(region) => {
+                    for ss in pending_splits.drain(..) {
+                        self.try_split(ss);
+                    }
+                    flush_all_gates(
+                        &mut self.subs,
+                        &mut buffers,
+                        &mut dirty_gates,
+                        &mut in_dirty,
+                    )?;
+                    self.apply_region(region)?;
+                }
+            }
+        }
+
+        flush_all_gates(
+            &mut self.subs,
+            &mut buffers,
+            &mut dirty_gates,
+            &mut in_dirty,
+        )?;
+        for ss in pending_splits.drain(..) {
+            self.try_split(ss);
         }
         Ok(())
     }
@@ -944,18 +1425,20 @@ impl Backend for FactoredStabilizerBackend {
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
         match instruction {
             Instruction::Gate { gate, targets } => {
-                let ss = self.ensure_same_sub(targets)?;
+                let lazy = self.lazy_destab;
+                let ss = self.ensure_same_sub(targets, lazy)?;
                 let sub = self.subs[ss].as_mut().unwrap();
                 let mut local = SmallVec::<[usize; 4]>::new();
                 for &t in targets.iter() {
                     local.push(sub.local_qubit(t));
                 }
-                sub.dispatch_gate(gate, &local)?;
+                sub.dispatch_gate(gate, &local, lazy)?;
             }
             Instruction::Measure {
                 qubit,
                 classical_bit,
             } => {
+                self.lazy_destab = false;
                 let ss = self.qubit_to_sub[*qubit];
                 let sub = self.subs[ss].as_mut().unwrap();
                 let local_q = sub.local_qubit(*qubit);
@@ -964,6 +1447,7 @@ impl Backend for FactoredStabilizerBackend {
                 self.try_split(ss);
             }
             Instruction::Reset { qubit } => {
+                self.lazy_destab = false;
                 let ss = self.qubit_to_sub[*qubit];
                 let sub = self.subs[ss].as_mut().unwrap();
                 let local_q = sub.local_qubit(*qubit);
@@ -983,13 +1467,14 @@ impl Backend for FactoredStabilizerBackend {
                 targets,
             } => {
                 if condition.evaluate(&self.classical_bits) {
-                    let ss = self.ensure_same_sub(targets)?;
+                    let lazy = self.lazy_destab;
+                    let ss = self.ensure_same_sub(targets, lazy)?;
                     let sub = self.subs[ss].as_mut().unwrap();
                     let mut local = SmallVec::<[usize; 4]>::new();
                     for &t in targets.iter() {
                         local.push(sub.local_qubit(t));
                     }
-                    sub.dispatch_gate(gate, &local)?;
+                    sub.dispatch_gate(gate, &local, lazy)?;
                 }
             }
             Instruction::Region(region) => self.apply_region(region)?,
@@ -1225,6 +1710,7 @@ impl Backend for FactoredStabilizerBackend {
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
+        self.lazy_destab = false;
         let ss = self.qubit_to_sub[qubit];
         let sub = self.subs[ss].as_mut().unwrap();
         let local_q = sub.local_qubit(qubit);
@@ -1276,103 +1762,84 @@ impl Backend for FactoredStabilizerBackend {
     }
 }
 
-/// Stretches of local qubits that keep their spacing in the merged order, as
-/// `(start, len, shift)`: local bits `start..start + len` land at `start + shift`.
-/// Merged qubit lists are sorted, so a run only breaks where the other
-/// cluster's qubits interleave, and a run count near the smaller cluster's
-/// width is the norm.
-fn position_runs(positions: &[usize]) -> SmallVec<[(usize, usize, usize); 8]> {
-    let mut runs = SmallVec::new();
-    let mut start = 0;
-    while start < positions.len() {
-        let shift = positions[start] - start;
-        let mut end = start + 1;
-        while end < positions.len() && positions[end] - end == shift {
-            end += 1;
-        }
-        runs.push((start, end - start, shift));
-        start = end;
+fn non_clifford_error(gate: &Gate) -> PrismError {
+    PrismError::BackendUnsupported {
+        backend: "factored-stabilizer".to_string(),
+        operation: format!(
+            "non-Clifford gate `{}` (factored stabilizer supports Clifford gates only)",
+            gate.name()
+        ),
     }
-    runs
 }
 
-/// OR bits `start..start + len` of `src` into `dst` at `start + shift`, a word
-/// at a time. Every moved bit must fit in `dst`.
-fn or_shifted_bits(src: &[u64], start: usize, len: usize, shift: usize, dst: &mut [u64]) {
-    let end = start + len;
-    let (dw_off, sh) = (shift / 64, shift % 64);
-    let mut bit = start;
-    while bit < end {
-        let w = bit / 64;
-        let lo = bit % 64;
-        let hi = (end - w * 64).min(64);
-        let chunk = src[w] & ((u64::MAX >> (64 - (hi - lo))) << lo);
-        let dw = w + dw_off;
-        dst[dw] |= chunk << sh;
-        if sh != 0 {
-            let spill = chunk >> (64 - sh);
-            if spill != 0 {
-                dst[dw + 1] |= spill;
+fn is_clifford_gate(gate: &Gate) -> bool {
+    match gate {
+        Gate::Id
+        | Gate::X
+        | Gate::Y
+        | Gate::Z
+        | Gate::H
+        | Gate::S
+        | Gate::Sdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Cx
+        | Gate::Cz
+        | Gate::Swap => true,
+        Gate::T
+        | Gate::Tdg
+        | Gate::Rx(_)
+        | Gate::Ry(_)
+        | Gate::Rz(_)
+        | Gate::P(_)
+        | Gate::Rzz(_)
+        | Gate::Cu(_)
+        | Gate::Mcu(_)
+        | Gate::Fused(_)
+        | Gate::BatchPhase(_)
+        | Gate::BatchRzz(_)
+        | Gate::DiagonalBatch(_)
+        | Gate::MultiFused(_)
+        | Gate::Fused2q(_)
+        | Gate::Multi2q(_)
+        | Gate::QftBlock { .. }
+        | Gate::PauliRot(_)
+        | Gate::MultiPauliRot(_)
+        | Gate::Unitary(_) => false,
+    }
+}
+
+fn instruction_has_measure_or_reset(inst: &Instruction) -> bool {
+    match inst {
+        Instruction::Measure { .. } | Instruction::Reset { .. } => true,
+        Instruction::Region(region) => region.body().iter().any(instruction_has_measure_or_reset),
+        Instruction::Gate { .. }
+        | Instruction::Barrier { .. }
+        | Instruction::Save { .. }
+        | Instruction::Conditional { .. } => false,
+    }
+}
+
+fn has_mid_circuit_meas_or_reset(instructions: &[Instruction]) -> bool {
+    let mut seen_meas_or_reset = false;
+    for inst in instructions {
+        match inst {
+            Instruction::Measure { .. } | Instruction::Reset { .. } => {
+                seen_meas_or_reset = true;
             }
+            Instruction::Gate { .. } | Instruction::Conditional { .. } => {
+                if seen_meas_or_reset {
+                    return true;
+                }
+            }
+            Instruction::Region(region) => {
+                if seen_meas_or_reset || region.body().iter().any(instruction_has_measure_or_reset)
+                {
+                    return true;
+                }
+            }
+            Instruction::Barrier { .. } | Instruction::Save { .. } => {}
         }
-        bit = w * 64 + hi;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn remap_row(
-    src_xz: &[u64],
-    src_stride: usize,
-    src_row: usize,
-    runs: &[(usize, usize, usize)],
-    src_nw: usize,
-    dst_xz: &mut [u64],
-    dst_stride: usize,
-    dst_row: usize,
-    dst_nw: usize,
-) {
-    let src_base = src_row * src_stride;
-    let dst_base = dst_row * dst_stride;
-    let (src_x, src_z) = src_xz[src_base..src_base + 2 * src_nw].split_at(src_nw);
-    let (dst_x, dst_z) = dst_xz[dst_base..dst_base + 2 * dst_nw].split_at_mut(dst_nw);
-    for &(start, len, shift) in runs {
-        or_shifted_bits(src_x, start, len, shift, dst_x);
-        or_shifted_bits(src_z, start, len, shift, dst_z);
-    }
-}
-
-/// Maximal stretches of consecutive values in sorted `positions`, as
-/// `(start, len, to)`: values `start..start + len` sit at indices `to..to + len`.
-fn consecutive_runs(positions: &[usize]) -> SmallVec<[(usize, usize, usize); 8]> {
-    let mut runs = SmallVec::new();
-    let mut to = 0;
-    while to < positions.len() {
-        let start = positions[to];
-        let mut len = 1;
-        while to + len < positions.len() && positions[to + len] == start + len {
-            len += 1;
-        }
-        runs.push((start, len, to));
-        to += len;
-    }
-    runs
-}
-
-/// OR bits `start..start + len` of `src` into `dst` at `to..to + len`, one
-/// destination word at a time.
-fn or_bit_run(src: &[u64], start: usize, len: usize, dst: &mut [u64], to: usize) {
-    let mut done = 0;
-    while done < len {
-        let at = to + done;
-        let take = (64 - at % 64).min(len - done);
-        let from = start + done;
-        let (w, off) = (from / 64, from % 64);
-        let mut chunk = src[w] >> off;
-        if off + take > 64 {
-            chunk |= src[w + 1] << (64 - off);
-        }
-        chunk &= u64::MAX >> (64 - take);
-        dst[at / 64] |= chunk << (at % 64);
-        done += take;
-    }
+    false
 }

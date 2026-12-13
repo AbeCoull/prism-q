@@ -18,12 +18,29 @@ const NEG_I: Complex64 = Complex64::new(0.0, -1.0);
 const NEG_ONE: Complex64 = Complex64::new(-1.0, 0.0);
 
 /// Single-qubit Pauli matrices `[I, X, Y, Z]`.
-pub(super) const PAULI_1Q: [[[Complex64; 2]; 2]; 4] = [
+const PAULI_1Q: [[[Complex64; 2]; 2]; 4] = [
     [[ONE, ZERO], [ZERO, ONE]],
     [[ZERO, ONE], [ONE, ZERO]],
     [[ZERO, NEG_I], [I, ZERO]],
     [[ONE, ZERO], [ZERO, NEG_ONE]],
 ];
+
+/// Exact 4x4 identity PTM.
+pub(super) const IDENTITY_PTM_1Q: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// Exact 16x16 identity PTM.
+pub(super) fn identity_ptm_2q() -> [[f64; 16]; 16] {
+    let mut r = [[0.0; 16]; 16];
+    for (i, row) in r.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+    r
+}
 
 /// Exact 4x4 PTM of the reset-to-|0> channel: `rho -> |0><0| Tr(rho)`.
 pub(super) const RESET_PTM_1Q: [[f64; 4]; 4] = [
@@ -114,48 +131,182 @@ pub(super) fn ptm_2q_from_kraus(kraus: &[[[Complex64; 4]; 4]]) -> [[f64; 16]; 16
     r
 }
 
-/// Exact PTM for any memoryless 1-qubit or 2-qubit [`NoiseChannel`].
-pub(super) enum ChannelPtm {
-    OneQ([[f64; 4]; 4]),
-    TwoQ(Box<[[f64; 16]; 16]>),
+fn compose_1q_ptm(after: &[[f64; 4]; 4], before: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+    let mut out = [[0.0; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            let mut acc = 0.0;
+            for k in 0..4 {
+                acc += after[i][k] * before[k][j];
+            }
+            out[i][j] = acc;
+        }
+    }
+    out
 }
 
-pub(super) fn channel_ptm(channel: &NoiseChannel) -> Result<ChannelPtm> {
-    if let Some(form) = analytical_pauli_channel(channel) {
-        return Ok(match form {
-            AnalyticalPauliChannel::Local1q { lambda, z_shift } => {
-                let mut r = [[0.0; 4]; 4];
-                r[0][0] = 1.0;
-                r[1][1] = lambda[0];
-                r[2][2] = lambda[1];
-                r[3][3] = lambda[2];
-                r[3][0] = z_shift;
-                ChannelPtm::OneQ(r)
+fn compose_2q_ptm(after: &[[f64; 16]; 16], before: &[[f64; 16]; 16]) -> [[f64; 16]; 16] {
+    let mut out = [[0.0; 16]; 16];
+    for i in 0..16 {
+        for k in 0..16 {
+            let a = after[i][k];
+            if a == 0.0 {
+                continue;
             }
-            AnalyticalPauliChannel::Depolarizing2q { lambda } => {
-                let mut r = Box::new([[0.0; 16]; 16]);
-                r[0][0] = 1.0;
-                for i in 1..16 {
-                    r[i][i] = lambda;
-                }
-                ChannelPtm::TwoQ(r)
+            for j in 0..16 {
+                out[i][j] += a * before[k][j];
             }
-        });
+        }
+    }
+    out
+}
+
+fn unsupported_channel_error() -> PrismError {
+    PrismError::IncompatibleBackend {
+        backend: "Mpo".into(),
+        reason: "MPO mixed-state evolution requires memoryless channels without leakage or quasi-static drift".into(),
+    }
+}
+
+/// Left-multiply a 4x4 PTM `dst` by a 1-qubit [`NoiseChannel`] (`dst <- R_ch * dst`).
+#[allow(clippy::needless_range_loop)]
+pub(super) fn fold_1q_channel_into_1q_ptm(
+    dst: &mut [[f64; 4]; 4],
+    channel: &NoiseChannel,
+) -> Result<()> {
+    if let Some(AnalyticalPauliChannel::Local1q { lambda, z_shift }) =
+        analytical_pauli_channel(channel)
+    {
+        for c in 0..4 {
+            dst[1][c] *= lambda[0];
+            dst[2][c] *= lambda[1];
+            dst[3][c] = z_shift * dst[0][c] + lambda[2] * dst[3][c];
+        }
+        return Ok(());
     }
     match channel {
-        NoiseChannel::Custom { kraus } => Ok(ChannelPtm::OneQ(ptm_1q_from_kraus(kraus))),
-        NoiseChannel::Kraus2q { kraus } => {
-            Ok(ChannelPtm::TwoQ(Box::new(ptm_2q_from_kraus(kraus))))
+        NoiseChannel::Custom { kraus } => {
+            let r = ptm_1q_from_kraus(kraus);
+            *dst = compose_1q_ptm(&r, dst);
+            Ok(())
         }
-        NoiseChannel::QuasiStatic { weights, .. } if weights.is_empty() => Ok(ChannelPtm::OneQ([
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ])),
-        _ => Err(PrismError::IncompatibleBackend {
-            backend: "Mpo".into(),
-            reason: "MPO mixed-state evolution requires memoryless channels without leakage or quasi-static drift".into(),
-        }),
+        NoiseChannel::QuasiStatic { weights, .. } if weights.is_empty() => Ok(()),
+        _ => Err(unsupported_channel_error()),
     }
+}
+
+/// Left-multiply a 16x16 PTM `dst` by a 1-qubit [`NoiseChannel`] acting on the first
+/// (`!on_second`, MSB) or second (`on_second`, LSB) qubit.
+#[allow(clippy::needless_range_loop)]
+pub(super) fn fold_1q_channel_into_2q_ptm(
+    dst: &mut [[f64; 16]; 16],
+    channel: &NoiseChannel,
+    on_second: bool,
+) -> Result<()> {
+    if let Some(AnalyticalPauliChannel::Local1q { lambda, z_shift }) =
+        analytical_pauli_channel(channel)
+    {
+        if !on_second {
+            for p1 in 0..4 {
+                for c in 0..16 {
+                    dst[4 + p1][c] *= lambda[0];
+                    dst[8 + p1][c] *= lambda[1];
+                    dst[12 + p1][c] = z_shift * dst[p1][c] + lambda[2] * dst[12 + p1][c];
+                }
+            }
+        } else {
+            for p0 in 0..4 {
+                let base = p0 * 4;
+                for c in 0..16 {
+                    dst[base + 1][c] *= lambda[0];
+                    dst[base + 2][c] *= lambda[1];
+                    dst[base + 3][c] = z_shift * dst[base][c] + lambda[2] * dst[base + 3][c];
+                }
+            }
+        }
+        return Ok(());
+    }
+    match channel {
+        NoiseChannel::Custom { kraus } => {
+            let r = ptm_1q_from_kraus(kraus);
+            if !on_second {
+                for p1 in 0..4 {
+                    for c in 0..16 {
+                        let v = [dst[p1][c], dst[4 + p1][c], dst[8 + p1][c], dst[12 + p1][c]];
+                        for p0p in 0..4 {
+                            dst[p0p * 4 + p1][c] = r[p0p][0] * v[0]
+                                + r[p0p][1] * v[1]
+                                + r[p0p][2] * v[2]
+                                + r[p0p][3] * v[3];
+                        }
+                    }
+                }
+            } else {
+                for p0 in 0..4 {
+                    let base = p0 * 4;
+                    for c in 0..16 {
+                        let v = [
+                            dst[base][c],
+                            dst[base + 1][c],
+                            dst[base + 2][c],
+                            dst[base + 3][c],
+                        ];
+                        for p1p in 0..4 {
+                            dst[base + p1p][c] = r[p1p][0] * v[0]
+                                + r[p1p][1] * v[1]
+                                + r[p1p][2] * v[2]
+                                + r[p1p][3] * v[3];
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        NoiseChannel::QuasiStatic { weights, .. } if weights.is_empty() => Ok(()),
+        _ => Err(unsupported_channel_error()),
+    }
+}
+
+/// Left-multiply a 16x16 PTM `dst` by a 2-qubit [`NoiseChannel`], permuting the channel's
+/// qubits when `swapped` is true.
+pub(super) fn fold_2q_channel_into_2q_ptm(
+    dst: &mut [[f64; 16]; 16],
+    channel: &NoiseChannel,
+    swapped: bool,
+) -> Result<()> {
+    if let Some(AnalyticalPauliChannel::Depolarizing2q { lambda }) =
+        analytical_pauli_channel(channel)
+    {
+        for row in &mut dst[1..16] {
+            for val in row.iter_mut() {
+                *val *= lambda;
+            }
+        }
+        return Ok(());
+    }
+    match channel {
+        NoiseChannel::Kraus2q { kraus } => {
+            let mut r = ptm_2q_from_kraus(kraus);
+            if swapped {
+                r = permute_ptm_2q_qubits(&r);
+            }
+            *dst = compose_2q_ptm(&r, dst);
+            Ok(())
+        }
+        _ => Err(unsupported_channel_error()),
+    }
+}
+
+/// Build the 4x4 PTM for a 1-qubit [`NoiseChannel`] without heap allocation.
+pub(super) fn channel_ptm_1q(channel: &NoiseChannel) -> Result<[[f64; 4]; 4]> {
+    let mut r = IDENTITY_PTM_1Q;
+    fold_1q_channel_into_1q_ptm(&mut r, channel)?;
+    Ok(r)
+}
+
+/// Build the 16x16 PTM for a 2-qubit [`NoiseChannel`] without heap allocation.
+pub(super) fn channel_ptm_2q(channel: &NoiseChannel) -> Result<[[f64; 16]; 16]> {
+    let mut r = identity_ptm_2q();
+    fold_2q_channel_into_2q_ptm(&mut r, channel, false)?;
+    Ok(r)
 }

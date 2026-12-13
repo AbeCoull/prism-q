@@ -75,8 +75,9 @@ mod ptm;
 pub use daoe::{DaoeAutocorrelatorReport, DaoeOptions};
 
 use ptm::{
-    ChannelPtm, PAULI_1Q, RESET_PTM_1Q, channel_ptm, permute_ptm_2q_qubits, ptm_1q_from_unitary,
-    ptm_2q_from_unitary, swap_ptm_2q_gate,
+    IDENTITY_PTM_1Q, RESET_PTM_1Q, channel_ptm_1q, channel_ptm_2q, fold_1q_channel_into_1q_ptm,
+    fold_1q_channel_into_2q_ptm, fold_2q_channel_into_2q_ptm, identity_ptm_2q,
+    permute_ptm_2q_qubits, ptm_1q_from_unitary, ptm_2q_from_unitary, swap_ptm_2q_gate,
 };
 
 type RealThinQr = ThinQr<f64>;
@@ -122,7 +123,7 @@ pub struct MpoBackend {
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     truncation_discarded: f64,
-    center: Option<usize>,
+    center_range: Option<(usize, usize)>,
     bond_high_water: usize,
     workspace_cap: u128,
     limits: ResolvedLimits,
@@ -131,6 +132,10 @@ pub struct MpoBackend {
     scratch_absorb: Vec<f64>,
     qr: RealThinQr,
     svd: RealSvdWorkspace,
+    #[cfg(test)]
+    svd_count: usize,
+    #[cfg(test)]
+    center_steps: usize,
 }
 
 impl Clone for MpoBackend {
@@ -145,7 +150,7 @@ impl Clone for MpoBackend {
             classical_bits: self.classical_bits.clone(),
             rng: self.rng.clone(),
             truncation_discarded: self.truncation_discarded,
-            center: self.center,
+            center_range: self.center_range,
             bond_high_water: self.bond_high_water,
             workspace_cap: self.workspace_cap,
             limits: self.limits,
@@ -154,6 +159,10 @@ impl Clone for MpoBackend {
             scratch_absorb: Vec::new(),
             qr: RealThinQr::default(),
             svd: RealSvdWorkspace::default(),
+            #[cfg(test)]
+            svd_count: self.svd_count,
+            #[cfg(test)]
+            center_steps: self.center_steps,
         }
     }
 }
@@ -175,7 +184,7 @@ impl MpoBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             truncation_discarded: 0.0,
-            center: None,
+            center_range: None,
             bond_high_water: 1,
             workspace_cap: limits.mps_workspace_elements(),
             limits: *limits,
@@ -184,6 +193,10 @@ impl MpoBackend {
             scratch_absorb: Vec::new(),
             qr: RealThinQr::default(),
             svd: RealSvdWorkspace::default(),
+            #[cfg(test)]
+            svd_count: 0,
+            #[cfg(test)]
+            center_steps: 0,
         }
     }
 
@@ -245,37 +258,43 @@ impl MpoBackend {
             return 1.0;
         }
         let tr = self.trace();
-        let raw = if let Some(c) = self.center {
-            self.sites[c].data.iter().map(|x| x * x).sum::<f64>()
-        } else {
-            // Contract E[b1, b2] = sum_{a1, a2, p} E[a1, a2] W[a1, p, b1] W[a2, p, b2].
-            let mut env = vec![1.0f64];
-            let mut half = Vec::new();
-            let mut next = Vec::new();
-            for site in &self.sites {
-                let bl = site.bond_left;
-                let br = site.bond_right;
-                half.resize(bl * 4 * br, 0.0);
-                gemm_nn_f64(&mut half, &env, &site.data, bl, bl, 4 * br);
-                next.resize(br * br, 0.0);
-                next.fill(0.0);
-                for a2 in 0..bl {
-                    for p in 0..4 {
-                        let h_row = &half[a2 * (4 * br) + p * br..a2 * (4 * br) + (p + 1) * br];
-                        let w_row =
-                            &site.data[a2 * (4 * br) + p * br..a2 * (4 * br) + (p + 1) * br];
-                        for b1 in 0..br {
-                            let h = h_row[b1];
-                            let out_row = &mut next[b1 * br..(b1 + 1) * br];
-                            for (dst, &w) in out_row.iter_mut().zip(w_row) {
-                                *dst += h * w;
+        let raw = match self.center_range {
+            Some((c, hi)) if c == hi => self.sites[c].data.iter().map(|x| x * x).sum::<f64>(),
+            range => {
+                let (lo, hi) = range.unwrap_or((0, self.num_qubits - 1));
+                let bl0 = self.sites[lo].bond_left;
+                let mut env = vec![0.0f64; bl0 * bl0];
+                for a in 0..bl0 {
+                    env[a * bl0 + a] = 1.0;
+                }
+                let mut half = Vec::new();
+                let mut next = Vec::new();
+                for site in &self.sites[lo..=hi] {
+                    let bl = site.bond_left;
+                    let br = site.bond_right;
+                    half.resize(bl * 4 * br, 0.0);
+                    gemm_nn_f64(&mut half, &env, &site.data, bl, bl, 4 * br);
+                    next.resize(br * br, 0.0);
+                    next.fill(0.0);
+                    for a2 in 0..bl {
+                        for p in 0..4 {
+                            let h_row = &half[a2 * (4 * br) + p * br..a2 * (4 * br) + (p + 1) * br];
+                            let w_row =
+                                &site.data[a2 * (4 * br) + p * br..a2 * (4 * br) + (p + 1) * br];
+                            for b1 in 0..br {
+                                let h = h_row[b1];
+                                let out_row = &mut next[b1 * br..(b1 + 1) * br];
+                                for (dst, &w) in out_row.iter_mut().zip(w_row) {
+                                    *dst += h * w;
+                                }
                             }
                         }
                     }
+                    std::mem::swap(&mut env, &mut next);
                 }
-                std::mem::swap(&mut env, &mut next);
+                let br_last = self.sites[hi].bond_right;
+                (0..br_last).map(|b| env[b * br_last + b]).sum::<f64>()
             }
-            env[0]
         };
         if tr.abs() > NORM_CLAMP_MIN {
             raw / (tr * tr)
@@ -286,14 +305,23 @@ impl MpoBackend {
 
     /// Apply a memoryless 1-qubit or 2-qubit [`NoiseChannel`] to `qubits`.
     pub fn apply_noise_channel(&mut self, channel: &NoiseChannel, qubits: &[usize]) -> Result<()> {
-        match channel_ptm(channel)? {
-            ChannelPtm::OneQ(ptm) => {
+        match channel.num_qubits() {
+            1 => {
+                let ptm = channel_ptm_1q(channel)?;
                 let site = self.site_for_logical(qubits[0]);
-                self.invalidate_center_unless(site);
+                self.mark_site_dirty(site);
                 self.apply_1q_ptm(site, &ptm);
                 Ok(())
             }
-            ChannelPtm::TwoQ(ptm) => self.apply_2q_ptm(&ptm, qubits[0], qubits[1]),
+            2 => {
+                let ptm = channel_ptm_2q(channel)?;
+                self.apply_2q_ptm(&ptm, qubits[0], qubits[1])
+            }
+            _ => Err(PrismError::IncompatibleBackend {
+                backend: "Mpo".into(),
+                reason: "MPO mixed-state evolution supports 1-qubit and 2-qubit channels only"
+                    .into(),
+            }),
         }
     }
 
@@ -324,10 +352,7 @@ impl MpoBackend {
         with_narrow_pool(|| {
             if let Some(model) = noise {
                 for (inst, events) in circuit.instructions.iter().zip(&model.after_gate) {
-                    self.apply_circuit_instruction(inst)?;
-                    for event in events {
-                        self.apply_noise_event(event)?;
-                    }
+                    self.apply_circuit_instruction_with_noise(inst, events)?;
                 }
             } else {
                 for inst in &circuit.instructions {
@@ -356,7 +381,7 @@ impl MpoBackend {
         proj[0][3] = sign * inv;
         proj[3][0] = sign * inv;
         proj[3][3] = inv;
-        self.invalidate_center_unless(site);
+        self.mark_site_dirty(site);
         self.apply_1q_ptm(site, &proj);
         Ok(())
     }
@@ -366,6 +391,271 @@ impl MpoBackend {
             Instruction::Measure { .. } | Instruction::Barrier { .. } => Ok(()),
             other => self.apply(other),
         }
+    }
+
+    fn apply_circuit_instruction_with_noise(
+        &mut self,
+        inst: &Instruction,
+        events: &[NoiseEvent],
+    ) -> Result<()> {
+        if events.is_empty() {
+            return self.apply_circuit_instruction(inst);
+        }
+        match inst {
+            Instruction::Measure { .. } | Instruction::Barrier { .. } => {
+                self.apply_noise_events(events)
+            }
+            Instruction::Reset { qubit } => {
+                let mut ptm = RESET_PTM_1Q;
+                let mut consumed_mask = 0u64;
+                Self::fold_trailing_into_1q_ptm(&mut ptm, *qubit, events, 0, &mut consumed_mask)?;
+                let site = self.site_for_logical(*qubit);
+                self.mark_site_dirty(site);
+                self.apply_1q_ptm(site, &ptm);
+                self.apply_noise_events_skipping(events, consumed_mask)
+            }
+            Instruction::Gate { gate, targets } => {
+                self.apply_gate_with_noise(gate, targets, events)
+            }
+            other => {
+                self.apply(other)?;
+                self.apply_noise_events(events)
+            }
+        }
+    }
+
+    fn apply_gate_with_noise(
+        &mut self,
+        gate: &Gate,
+        targets: &[usize],
+        events: &[NoiseEvent],
+    ) -> Result<()> {
+        match gate {
+            Gate::Id => self.apply_noise_events(events),
+            Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => {
+                self.apply_1q_unitary_with_noise(targets[0], &gate.matrix_2x2(), events)
+            }
+            Gate::Swap => {
+                let ptm = swap_ptm_2q_gate();
+                self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
+            }
+            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
+                let ptm = ptm_2q_from_unitary(&gate.matrix_4x4());
+                self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
+            }
+            Gate::Mcu(data) => match targets.len() {
+                1 => self.apply_1q_unitary_with_noise(targets[0], &data.mat, events),
+                2 => {
+                    let ptm = ptm_2q_from_unitary(&cu_matrix_4x4(&data.mat));
+                    self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
+                }
+                3 => {
+                    self.apply_ccu(targets[0], targets[1], targets[2], &data.mat)?;
+                    self.apply_noise_events(events)
+                }
+                n => Err(PrismError::BackendUnsupported {
+                    backend: "mpo".into(),
+                    operation: format!("{n}-qubit multi-controlled gate"),
+                }),
+            },
+            Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::BatchRzz(_)
+            | Gate::BatchPhase(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => {
+                self.dispatch_gate(gate, targets)?;
+                self.apply_noise_events(events)
+            }
+        }
+    }
+
+    fn apply_1q_unitary_with_noise(
+        &mut self,
+        q0: usize,
+        u: &[[Complex64; 2]; 2],
+        events: &[NoiseEvent],
+    ) -> Result<()> {
+        let mut ptm = ptm_1q_from_unitary(u);
+        let mut consumed_mask = 0u64;
+        let folded = Self::fold_trailing_into_1q_ptm(&mut ptm, q0, events, 0, &mut consumed_mask)?;
+        let site = self.site_for_logical(q0);
+        if folded {
+            self.mark_site_dirty(site);
+        }
+        self.apply_1q_ptm(site, &ptm);
+        self.apply_noise_events_skipping(events, consumed_mask)
+    }
+
+    fn apply_2q_ptm_with_noise(
+        &mut self,
+        mut ptm: [[f64; 16]; 16],
+        q0: usize,
+        q1: usize,
+        events: &[NoiseEvent],
+    ) -> Result<()> {
+        let mut consumed_mask = 0u64;
+        Self::fold_trailing_into_2q_ptm(&mut ptm, q0, q1, events, 0, &mut consumed_mask)?;
+        self.apply_2q_ptm(&ptm, q0, q1)?;
+        self.apply_noise_events_skipping(events, consumed_mask)
+    }
+
+    fn apply_noise_events(&mut self, events: &[NoiseEvent]) -> Result<()> {
+        self.apply_noise_events_skipping(events, 0)
+    }
+
+    fn apply_noise_events_skipping(
+        &mut self,
+        events: &[NoiseEvent],
+        mut consumed_mask: u64,
+    ) -> Result<()> {
+        for (idx, event) in events.iter().enumerate() {
+            if idx < 64 && (consumed_mask & (1u64 << idx)) != 0 {
+                continue;
+            }
+            match *event.qubits.as_slice() {
+                [q0] => {
+                    let mut ptm = IDENTITY_PTM_1Q;
+                    fold_1q_channel_into_1q_ptm(&mut ptm, &event.channel)?;
+                    if idx < 64 {
+                        consumed_mask |= 1u64 << idx;
+                        Self::fold_trailing_into_1q_ptm(
+                            &mut ptm,
+                            q0,
+                            events,
+                            idx + 1,
+                            &mut consumed_mask,
+                        )?;
+                    }
+                    let site = self.site_for_logical(q0);
+                    self.mark_site_dirty(site);
+                    self.apply_1q_ptm(site, &ptm);
+                }
+                [q0, q1] => {
+                    let mut ptm = identity_ptm_2q();
+                    fold_2q_channel_into_2q_ptm(&mut ptm, &event.channel, false)?;
+                    if idx < 64 {
+                        consumed_mask |= 1u64 << idx;
+                        Self::fold_trailing_into_2q_ptm(
+                            &mut ptm,
+                            q0,
+                            q1,
+                            events,
+                            idx + 1,
+                            &mut consumed_mask,
+                        )?;
+                    }
+                    self.apply_2q_ptm(&ptm, q0, q1)?;
+                }
+                _ => self.apply_noise_event(event)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn fold_trailing_into_1q_ptm(
+        ptm: &mut [[f64; 4]; 4],
+        q0: usize,
+        events: &[NoiseEvent],
+        start: usize,
+        consumed_mask: &mut u64,
+    ) -> Result<bool> {
+        let mut folded = false;
+        let mut blocked = false;
+        for (j, next) in events.iter().enumerate().skip(start) {
+            if j >= 64 {
+                break;
+            }
+            if (*consumed_mask & (1u64 << j)) != 0 {
+                continue;
+            }
+            if !blocked && next.qubits.len() == 1 && next.qubits[0] == q0 {
+                fold_1q_channel_into_1q_ptm(ptm, &next.channel)?;
+                *consumed_mask |= 1u64 << j;
+                folded = true;
+            } else if next.qubits.contains(&q0) {
+                blocked = true;
+            }
+        }
+        Ok(folded)
+    }
+
+    fn fold_trailing_into_2q_ptm(
+        ptm: &mut [[f64; 16]; 16],
+        q0: usize,
+        q1: usize,
+        events: &[NoiseEvent],
+        start: usize,
+        consumed_mask: &mut u64,
+    ) -> Result<()> {
+        let mut blocked_q0 = false;
+        let mut blocked_q1 = false;
+        for (j, next) in events.iter().enumerate().skip(start) {
+            if j >= 64 {
+                break;
+            }
+            if (*consumed_mask & (1u64 << j)) != 0 {
+                continue;
+            }
+            match next.qubits.as_slice() {
+                &[q] if q == q0 => {
+                    if !blocked_q0 {
+                        fold_1q_channel_into_2q_ptm(ptm, &next.channel, false)?;
+                        *consumed_mask |= 1u64 << j;
+                    }
+                }
+                &[q] if q == q1 => {
+                    if !blocked_q1 {
+                        fold_1q_channel_into_2q_ptm(ptm, &next.channel, true)?;
+                        *consumed_mask |= 1u64 << j;
+                    }
+                }
+                &[a, b] if a == q0 && b == q1 => {
+                    if !blocked_q0 && !blocked_q1 {
+                        fold_2q_channel_into_2q_ptm(ptm, &next.channel, false)?;
+                        *consumed_mask |= 1u64 << j;
+                    } else {
+                        blocked_q0 = true;
+                        blocked_q1 = true;
+                    }
+                }
+                &[a, b] if a == q1 && b == q0 => {
+                    if !blocked_q0 && !blocked_q1 {
+                        fold_2q_channel_into_2q_ptm(ptm, &next.channel, true)?;
+                        *consumed_mask |= 1u64 << j;
+                    } else {
+                        blocked_q0 = true;
+                        blocked_q1 = true;
+                    }
+                }
+                qs => {
+                    if qs.contains(&q0) {
+                        blocked_q0 = true;
+                    }
+                    if qs.contains(&q1) {
+                        blocked_q1 = true;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn apply_noise_event(&mut self, event: &NoiseEvent) -> Result<()> {
@@ -391,8 +681,12 @@ impl MpoBackend {
         self.logical_to_site[q_right] = left_site;
     }
 
-    fn invalidate_center_unless(&mut self, site: usize) {
-        tensor_linalg::invalidate_center_unless(&mut self.center, site);
+    #[inline(always)]
+    fn mark_site_dirty(&mut self, site: usize) {
+        self.center_range = Some(match self.center_range {
+            Some((lo, hi)) => (lo.min(site), hi.max(site)),
+            None => (site, site),
+        });
     }
 
     fn apply_1q_ptm(&mut self, site: usize, r: &[[f64; 4]; 4]) {
@@ -417,7 +711,11 @@ impl MpoBackend {
         }
     }
 
-    fn move_center(&mut self, to: usize) {
+    fn canonicalize_at(&mut self, to: usize) {
+        if self.sites.is_empty() {
+            return;
+        }
+        let (lo, hi) = self.center_range.unwrap_or((0, self.sites.len() - 1));
         let mut scratch = CanonicalScratch {
             qr: &mut self.qr,
             mat: &mut self.scratch_mat,
@@ -425,12 +723,27 @@ impl MpoBackend {
             #[cfg(test)]
             qr_discarded: None,
             #[cfg(test)]
-            center_steps: None,
+            center_steps: Some(&mut self.center_steps),
         };
-        tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut self.center, &mut scratch, to);
+        if lo < to {
+            let mut c = Some(lo);
+            tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut c, &mut scratch, to);
+        }
+        if hi > to {
+            let mut c = Some(hi);
+            tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut c, &mut scratch, to);
+        }
+        self.center_range = Some((to, to));
     }
 
-    fn establish_center(&mut self, to: usize) {
+    fn prepare_pair_center(
+        &mut self,
+        left_site: usize,
+        preferred_weight: Option<WeightSide>,
+    ) -> WeightSide {
+        let right_site = left_site + 1;
+        let n = self.sites.len();
+        let (lo, hi) = self.center_range.unwrap_or((0, n - 1));
         let mut scratch = CanonicalScratch {
             qr: &mut self.qr,
             mat: &mut self.scratch_mat,
@@ -438,32 +751,29 @@ impl MpoBackend {
             #[cfg(test)]
             qr_discarded: None,
             #[cfg(test)]
-            center_steps: None,
+            center_steps: Some(&mut self.center_steps),
         };
-        tensor_linalg::establish_center::<f64, 4>(
-            &mut self.sites,
-            &mut self.center,
-            &mut scratch,
-            to,
-        );
-    }
-
-    fn prepare_center(&mut self, left_site: usize) -> WeightSide {
-        let mut scratch = CanonicalScratch {
-            qr: &mut self.qr,
-            mat: &mut self.scratch_mat,
-            absorb: &mut self.scratch_absorb,
-            #[cfg(test)]
-            qr_discarded: None,
-            #[cfg(test)]
-            center_steps: None,
-        };
-        tensor_linalg::prepare_center::<f64, 4>(
-            &mut self.sites,
-            &mut self.center,
-            &mut scratch,
-            left_site,
-        )
+        if lo < left_site {
+            let mut c = Some(lo);
+            tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut c, &mut scratch, left_site);
+        }
+        if hi > right_site {
+            let mut c = Some(hi);
+            tensor_linalg::move_center::<f64, 4>(&mut self.sites, &mut c, &mut scratch, right_site);
+        }
+        self.center_range = Some((left_site, right_site));
+        if let Some(weight) = preferred_weight {
+            return weight;
+        }
+        if hi <= left_site {
+            WeightSide::Right
+        } else if lo >= right_site {
+            WeightSide::Left
+        } else if 2 * left_site < n - 1 {
+            WeightSide::Right
+        } else {
+            WeightSide::Left
+        }
     }
 
     fn apply_adjacent_2q_ptm(
@@ -471,6 +781,7 @@ impl MpoBackend {
         ptm: &[[f64; 16]; 16],
         left_site: usize,
         left_is_first: bool,
+        preferred_weight: Option<WeightSide>,
     ) -> Result<()> {
         let right_site = left_site + 1;
         let bl = self.sites[left_site].bond_left;
@@ -489,7 +800,11 @@ impl MpoBackend {
             ));
         }
 
-        let weight = self.prepare_center(left_site);
+        let weight = self.prepare_pair_center(left_site, preferred_weight);
+        #[cfg(test)]
+        {
+            self.svd_count += 1;
+        }
         let bl = self.sites[left_site].bond_left;
         let bond_mid = self.sites[left_site].bond_right;
         let br = self.sites[right_site].bond_right;
@@ -638,10 +953,11 @@ impl MpoBackend {
             data: right_data,
         };
         self.bond_high_water = self.bond_high_water.max(chi_new);
-        self.center = Some(match weight {
+        let new_center = match weight {
             WeightSide::Right => right_site,
             WeightSide::Left => left_site,
-        });
+        };
+        self.center_range = Some((new_center, new_center));
     }
 
     fn record_truncation(&mut self, chi_new: usize) {
@@ -664,14 +980,14 @@ impl MpoBackend {
         let m = p0.max(p1);
         let left_is_first = p0 < p1;
         if m - k == 1 {
-            self.apply_adjacent_2q_ptm(ptm, k, left_is_first)
+            self.apply_adjacent_2q_ptm(ptm, k, left_is_first, None)
         } else {
             let swap_ptm = swap_ptm_2q_gate();
             for s in (k + 1..m).rev() {
-                self.apply_adjacent_2q_ptm(&swap_ptm, s, true)?;
+                self.apply_adjacent_2q_ptm(&swap_ptm, s, true, Some(WeightSide::Left))?;
                 self.swap_layout_labels(s);
             }
-            self.apply_adjacent_2q_ptm(ptm, k, left_is_first)
+            self.apply_adjacent_2q_ptm(ptm, k, left_is_first, None)
         }
     }
 
@@ -872,24 +1188,29 @@ impl MpoBackend {
     }
 
     /// Precompute left trace vectors `left[k]` (length `sites[k].bond_left`) and right
-    /// trace vectors `right[k]` (length `sites[k].bond_right`) so single-site Pauli
-    /// expectations and Born sampling cost `O(n * chi^2)` once.
+    /// trace vectors `right[k]` (length `sites[k].bond_right`) so Pauli expectations,
+    /// reduced density matrices, marginals, and Born sampling cost `O(n * chi^2)` once.
     fn trace_environments(&self) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
         let n = self.sites.len();
         let mut left = Vec::with_capacity(n);
         let mut v = vec![1.0f64];
-        for site in &self.sites {
+        for (k, site) in self.sites.iter().enumerate() {
             let bl = site.bond_left;
             let br = site.bond_right;
-            left.push(v.clone());
-            let mut next = vec![0.0f64; br];
-            for (alpha, &va) in v.iter().enumerate().take(bl) {
-                let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
-                let scaled = va * SQRT_2;
-                for (dst, &w) in next.iter_mut().zip(row) {
-                    *dst += scaled * w;
+            let next = if k + 1 < n {
+                let mut next = vec![0.0f64; br];
+                for (alpha, &va) in v.iter().enumerate().take(bl) {
+                    let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
+                    let scaled = va * SQRT_2;
+                    for (dst, &w) in next.iter_mut().zip(row) {
+                        *dst += scaled * w;
+                    }
                 }
-            }
+                next
+            } else {
+                Vec::new()
+            };
+            left.push(v);
             v = next;
         }
 
@@ -899,20 +1220,30 @@ impl MpoBackend {
             let site = &self.sites[k];
             let bl = site.bond_left;
             let br = site.bond_right;
-            right[k] = rv.clone();
-            let mut prev = vec![0.0f64; bl];
-            for (alpha, dst) in prev.iter_mut().enumerate().take(bl) {
-                let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
-                let sum: f64 = row.iter().zip(&rv).map(|(&w, &r)| w * r).sum();
-                *dst = sum * SQRT_2;
-            }
+            let prev = if k > 0 {
+                let mut prev = vec![0.0f64; bl];
+                for (alpha, dst) in prev.iter_mut().enumerate().take(bl) {
+                    let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
+                    let sum: f64 = row.iter().zip(&rv).map(|(&w, &r)| w * r).sum();
+                    *dst = sum * SQRT_2;
+                }
+                prev
+            } else {
+                Vec::new()
+            };
+            right[k] = rv;
             rv = prev;
         }
         (left, right)
     }
 
-    fn pauli_string_raw(&self, paulis_by_site: &[usize]) -> f64 {
-        self.contract_pauli_chain(|k| paulis_by_site[k])
+    #[inline]
+    fn trace_from_right(&self, right: &[Vec<f64>]) -> f64 {
+        let site = &self.sites[0];
+        let br = site.bond_right;
+        let row = &site.data[..br];
+        let sum: f64 = row.iter().zip(&right[0]).map(|(&w, &r)| w * r).sum();
+        sum * SQRT_2
     }
 
     /// Per-qubit `(P(0), P(1))` marginals in `O(n * chi^2)` without forming a dense vector.
@@ -921,13 +1252,7 @@ impl MpoBackend {
             return Vec::new();
         }
         let (left, right) = self.trace_environments();
-        let tr = {
-            let site = &self.sites[0];
-            let br = site.bond_right;
-            let row = &site.data[..br];
-            let sum: f64 = row.iter().zip(&right[0]).map(|(&w, &r)| w * r).sum();
-            sum * SQRT_2
-        };
+        let tr = self.trace_from_right(&right);
         let inv_tr = if tr.abs() > NORM_CLAMP_MIN {
             1.0 / tr
         } else {
@@ -982,6 +1307,15 @@ impl MpoBackend {
         }
         self.expand_probabilities_rec(site_idx + 1, &v0, bitmask, out);
         self.expand_probabilities_rec(site_idx + 1, &v1, bitmask | (1usize << qubit), out);
+    }
+}
+
+#[inline(always)]
+fn pauli_axis_index(axis: PauliAxis) -> usize {
+    match axis {
+        PauliAxis::X => 1,
+        PauliAxis::Y => 2,
+        PauliAxis::Z => 3,
     }
 }
 
@@ -1059,8 +1393,13 @@ impl Backend for MpoBackend {
         self.limits.validate()?;
         self.num_qubits = num_qubits;
         self.truncation_discarded = 0.0;
-        self.center = None;
+        self.center_range = (num_qubits > 0).then_some((0, 0));
         self.bond_high_water = 1;
+        #[cfg(test)]
+        {
+            self.svd_count = 0;
+            self.center_steps = 0;
+        }
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
         self.sites = (0..num_qubits).map(|_| MpoSite::new_zero_state()).collect();
         self.logical_to_site = (0..num_qubits).collect();
@@ -1106,7 +1445,7 @@ impl Backend for MpoBackend {
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
         let site = self.site_for_logical(qubit);
-        self.invalidate_center_unless(site);
+        self.mark_site_dirty(site);
         self.apply_1q_ptm(site, &RESET_PTM_1Q);
         Ok(())
     }
@@ -1148,28 +1487,94 @@ impl Backend for MpoBackend {
         for obs in observables {
             crate::observable::validate_observable(obs, self.num_qubits)?;
         }
+        if observables.is_empty() {
+            return Ok(Vec::new());
+        }
         if self.num_qubits == 0 {
             return Ok(vec![1.0; observables.len()]);
         }
-        let tr = self.trace();
+        let (left, right) = self.trace_environments();
+        let tr = self.trace_from_right(&right);
         let inv_tr = if tr.abs() > NORM_CLAMP_MIN {
             1.0 / tr
         } else {
             0.0
         };
+
         let mut site_paulis = vec![0usize; self.num_qubits];
+        let mut cur = Vec::new();
+        let mut next = Vec::new();
         let mut out = Vec::with_capacity(observables.len());
+
         for obs in observables {
-            site_paulis.fill(0);
-            for term in obs {
-                let axis = match term.axis {
-                    PauliAxis::X => 1,
-                    PauliAxis::Y => 2,
-                    PauliAxis::Z => 3,
-                };
-                site_paulis[self.site_for_logical(term.qubit)] = axis;
+            if obs.is_empty() {
+                out.push(tr * inv_tr);
+                continue;
             }
-            out.push(self.pauli_string_raw(&site_paulis) * inv_tr);
+            if obs.len() == 1 {
+                let site_idx = self.site_for_logical(obs[0].qubit);
+                let p = pauli_axis_index(obs[0].axis);
+                let site = &self.sites[site_idx];
+                let bl = site.bond_left;
+                let br = site.bond_right;
+                let l = &left[site_idx];
+                let r = &right[site_idx];
+                let mut val = 0.0;
+                for (alpha, &lv) in l.iter().enumerate().take(bl) {
+                    let row =
+                        &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                    let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                    val += lv * dot;
+                }
+                out.push(val * SQRT_2 * inv_tr);
+                continue;
+            }
+
+            let mut lo = usize::MAX;
+            let mut hi = 0usize;
+            for term in obs {
+                let site_idx = self.site_for_logical(term.qubit);
+                site_paulis[site_idx] = pauli_axis_index(term.axis);
+                lo = lo.min(site_idx);
+                hi = hi.max(site_idx);
+            }
+
+            cur.clear();
+            cur.extend_from_slice(&left[lo]);
+            for (k, &p) in site_paulis.iter().enumerate().take(hi).skip(lo) {
+                let site = &self.sites[k];
+                let bl = site.bond_left;
+                let br = site.bond_right;
+                next.clear();
+                next.resize(br, 0.0);
+                for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                    let row =
+                        &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                    let scaled = va * SQRT_2;
+                    for (dst, &w) in next.iter_mut().zip(row) {
+                        *dst += scaled * w;
+                    }
+                }
+                std::mem::swap(&mut cur, &mut next);
+            }
+
+            let hi_site = &self.sites[hi];
+            let bl = hi_site.bond_left;
+            let br = hi_site.bond_right;
+            let p_hi = site_paulis[hi];
+            let r = &right[hi];
+            let mut val = 0.0;
+            for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                let row =
+                    &hi_site.data[alpha * (4 * br) + p_hi * br..alpha * (4 * br) + (p_hi + 1) * br];
+                let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                val += va * dot;
+            }
+            out.push(val * SQRT_2 * inv_tr);
+
+            for term in obs {
+                site_paulis[self.site_for_logical(term.qubit)] = 0;
+            }
         }
         Ok(out)
     }
@@ -1178,49 +1583,139 @@ impl Backend for MpoBackend {
         schmidt::validate_qubit_set(subsystem, self.num_qubits)?;
         let k = subsystem.len();
         let dim = reduced_density::reduced_density_side(self.name(), k, &self.limits)?;
-        let tr = self.trace();
+        let (left, right) = self.trace_environments();
+        let tr = self.trace_from_right(&right);
         let inv_tr = if tr.abs() > NORM_CLAMP_MIN {
             1.0 / tr
         } else {
             0.0
         };
-        let scale = 1.0 / (dim as f64);
+        let scale = inv_tr / (dim as f64);
 
-        let sub_sites: Vec<usize> = subsystem
+        let mut ordered: Vec<(usize, usize)> = subsystem
             .iter()
-            .map(|&q| self.site_for_logical(q))
+            .enumerate()
+            .map(|(sub_pos, &q)| (self.site_for_logical(q), sub_pos))
             .collect();
-        let mut rho = vec![Complex64::new(0.0, 0.0); dim * dim];
-        let mut site_paulis = vec![0usize; self.num_qubits];
-        let mut local = vec![0usize; k];
+        ordered.sort_unstable_by_key(|&(site, _)| site);
+
+        let lo = ordered[0].0;
+        let hi = ordered[k - 1].0;
         let total_strings = 1usize << (2 * k);
 
-        for code in 0..total_strings {
-            site_paulis.fill(0);
-            for j in 0..k {
-                let p = (code >> (2 * j)) & 3;
-                local[j] = p;
-                site_paulis[sub_sites[j]] = p;
-            }
-            let coeff = self.pauli_string_raw(&site_paulis) * inv_tr * scale;
-            if coeff.abs() <= 1e-18 {
-                continue;
-            }
-            for r in 0..dim {
-                for c in 0..dim {
-                    let mut entry = Complex64::new(coeff, 0.0);
-                    for (j, &p) in local.iter().enumerate().take(k) {
-                        let rb = (r >> j) & 1;
-                        let cb = (c >> j) & 1;
-                        entry *= PAULI_1Q[p][rb][cb];
-                        if entry == Complex64::new(0.0, 0.0) {
-                            break;
+        let mut cur = left[lo].clone();
+        let mut next = Vec::new();
+        let mut num_vecs = 1usize;
+        let mut sub_idx = 0usize;
+
+        for s in lo..hi {
+            let site = &self.sites[s];
+            let bl = site.bond_left;
+            let br = site.bond_right;
+            if ordered[sub_idx].0 == s {
+                let next_vecs = num_vecs * 4;
+                next.clear();
+                next.resize(next_vecs * br, 0.0);
+                for v_idx in 0..num_vecs {
+                    let src = &cur[v_idx * bl..(v_idx + 1) * bl];
+                    for p in 0..4 {
+                        let dst = &mut next[(v_idx * 4 + p) * br..(v_idx * 4 + p + 1) * br];
+                        for (alpha, &va) in src.iter().enumerate() {
+                            let scaled = va * SQRT_2;
+                            let row = &site.data
+                                [alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                            for (d, &w) in dst.iter_mut().zip(row) {
+                                *d += scaled * w;
+                            }
                         }
                     }
-                    rho[r * dim + c] += entry;
+                }
+                num_vecs = next_vecs;
+                sub_idx += 1;
+            } else {
+                next.clear();
+                next.resize(num_vecs * br, 0.0);
+                for v_idx in 0..num_vecs {
+                    let src = &cur[v_idx * bl..(v_idx + 1) * bl];
+                    let dst = &mut next[v_idx * br..(v_idx + 1) * br];
+                    for (alpha, &va) in src.iter().enumerate() {
+                        let scaled = va * SQRT_2;
+                        let row = &site.data[alpha * (4 * br)..alpha * (4 * br) + br];
+                        for (d, &w) in dst.iter_mut().zip(row) {
+                            *d += scaled * w;
+                        }
+                    }
                 }
             }
+            std::mem::swap(&mut cur, &mut next);
         }
+
+        let hi_site = &self.sites[hi];
+        let bl = hi_site.bond_left;
+        let br = hi_site.bond_right;
+        let r_env = &right[hi];
+        let mut tail = vec![0.0f64; 4 * bl];
+        for alpha in 0..bl {
+            let base = alpha * (4 * br);
+            for p in 0..4 {
+                let row = &hi_site.data[base + p * br..base + (p + 1) * br];
+                let dot: f64 = row.iter().zip(r_env).map(|(&w, &r)| w * r).sum();
+                tail[p * bl + alpha] = dot * SQRT_2 * scale;
+            }
+        }
+
+        // Fast Pauli-to-computational transform in O(4^k * k):
+        // first axis (stride 1) reads real coefficients directly into complex entries.
+        let mut buf = vec![Complex64::new(0.0, 0.0); total_strings];
+        for v_idx in 0..num_vecs {
+            let src = &cur[v_idx * bl..(v_idx + 1) * bl];
+            let mut c = [0.0f64; 4];
+            for (p, cp) in c.iter_mut().enumerate() {
+                let t = &tail[p * bl..(p + 1) * bl];
+                *cp = src.iter().zip(t).map(|(&a, &b)| a * b).sum();
+            }
+            let out = &mut buf[v_idx * 4..(v_idx + 1) * 4];
+            out[0] = Complex64::new(c[0] + c[3], 0.0);
+            out[1] = Complex64::new(c[1], -c[2]);
+            out[2] = Complex64::new(c[1], c[2]);
+            out[3] = Complex64::new(c[0] - c[3], 0.0);
+        }
+
+        let mut stride = 4usize;
+        for _ in 1..k {
+            let step = stride * 4;
+            for block in buf.chunks_exact_mut(step) {
+                for offset in 0..stride {
+                    let a0 = block[offset];
+                    let a1 = block[stride + offset];
+                    let a2 = block[2 * stride + offset];
+                    let a3 = block[3 * stride + offset];
+                    block[offset] = a0 + a3;
+                    block[stride + offset] = Complex64::new(a1.re + a2.im, a1.im - a2.re);
+                    block[2 * stride + offset] = Complex64::new(a1.re - a2.im, a1.im + a2.re);
+                    block[3 * stride + offset] = a0 - a3;
+                }
+            }
+            stride = step;
+        }
+
+        let mut rho = vec![Complex64::new(0.0, 0.0); dim * dim];
+        for (idx, &val) in buf.iter().enumerate() {
+            let mut r = 0usize;
+            let mut c = 0usize;
+            for (m, &(_, sub_pos)) in ordered.iter().enumerate() {
+                let digit = (idx >> (2 * (k - 1 - m))) & 3;
+                let bit = 1usize << sub_pos;
+                if (digit & 2) != 0 {
+                    r |= bit;
+                }
+                if (digit & 1) != 0 {
+                    c |= bit;
+                }
+            }
+            rho[r * dim + c] = val;
+        }
+
         reduced_density::normalize_trace(&mut rho, dim);
         Ok(rho)
     }

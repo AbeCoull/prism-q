@@ -314,8 +314,12 @@ pub(super) fn observable_value(state: &[Complex64], observable: &PauliObservable
 fn grouped_observable_routes_match_the_unfused_statevector() {
     let n = 6;
     let observable = many_term_observable(n);
+    // Under --cfg prism_lowered_thresholds, TENSOR_ROUTE_MIN_QUBITS drops to 4, so
+    // Auto routes the shallow 2-layer 6-qubit brickwork to TensorNetwork instead of
+    // GroupedStatevector (still matching the unfused statevector mean).
+    let auto_grouped = !cfg!(prism_lowered_thresholds);
     for (circuit, kind, grouped) in [
-        (dense(n), BackendKind::Auto, true),
+        (dense(n), BackendKind::Auto, auto_grouped),
         (dense(n), BackendKind::Statevector, true),
         (clifford(n), BackendKind::Auto, false),
         (dense(n), BackendKind::Mps { max_bond_dim: 64 }, false),
@@ -522,6 +526,349 @@ fn gradients_match_finite_differences() {
         .expectation_gradient_shift(&hamiltonian, &params)
         .unwrap();
     assert_close("shift", &shift.gradient, &want, 1e-6);
+}
+
+#[test]
+fn below_cap_specialized_observable_expectation_and_variance_match_statevector() {
+    let limits = ResolvedLimits::process_default();
+
+    let assert_observable_route =
+        |label: &str, circuit: &Circuit, obs: &PauliObservable, expected: ResolvedBackend| {
+            let plan = simulate(circuit)
+                .plan(crate::sim::Query::Observable(obs))
+                .unwrap();
+            assert_eq!(plan.backend, expected, "{label}: plan backend");
+
+            let exp = simulate(circuit)
+                .seed(SEED)
+                .observable_expectation(obs)
+                .unwrap();
+            assert_eq!(exp.metadata.backend, expected, "{label}: exp backend");
+
+            let var = simulate(circuit)
+                .seed(SEED)
+                .observable_variance(obs)
+                .unwrap();
+            assert_eq!(var.metadata.backend, expected, "{label}: var backend");
+
+            let sv_exp = simulate(circuit)
+                .backend(BackendKind::Statevector)
+                .seed(SEED)
+                .observable_expectation(obs)
+                .unwrap();
+            let sv_var = simulate(circuit)
+                .backend(BackendKind::Statevector)
+                .seed(SEED)
+                .observable_variance(obs)
+                .unwrap();
+            assert!(
+                (exp.mean - sv_exp.mean).abs() < 1e-9,
+                "{label}: mean {} vs {}",
+                exp.mean,
+                sv_exp.mean
+            );
+            assert!(
+                (var.mean - sv_var.mean).abs() < 1e-9,
+                "{label}: var.mean {} vs {}",
+                var.mean,
+                sv_var.mean
+            );
+            assert!(
+                (var.variance - sv_var.variance).abs() < 1e-9,
+                "{label}: variance {} vs {}",
+                var.variance,
+                sv_var.variance
+            );
+        };
+
+    // 1. ProductState (below cap, non-Clifford single-qubit rotations).
+    let prod = single_qubit_rotations(10);
+    let prod_obs = PauliObservable::from_terms([
+        (0.6, vec![PauliTerm::z(0)]),
+        (-0.4, vec![PauliTerm::x(3), PauliTerm::z(7)]),
+    ])
+    .unwrap();
+    assert_observable_route("product", &prod, &prod_obs, ResolvedBackend::ProductState);
+
+    // 2. CliffordRegister (12q Clifford+T with 4 T gates).
+    let ct = clifford_t(12, 4);
+    let ct_obs = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0)]),
+        (0.3, vec![PauliTerm::x(1), PauliTerm::z(5)]),
+    ])
+    .unwrap();
+    assert_observable_route(
+        "clifford_register",
+        &ct,
+        &ct_obs,
+        ResolvedBackend::StabilizerRank,
+    );
+
+    // 3. ZxPhaseTeleport (3q Clifford+T: below MIN_AUTO_REGISTER_EXPECTATION_QUBITS
+    // even under lowered thresholds, and the T/Tdg pair teleports away to Clifford).
+    let mut zx = Circuit::new(3, 0);
+    for q in 0..3 {
+        zx.add_gate(Gate::H, &[q]);
+    }
+    zx.add_gate(Gate::T, &[0]);
+    zx.add_gate(Gate::Cx, &[0, 1]);
+    zx.add_gate(Gate::H, &[1]);
+    zx.add_gate(Gate::Cx, &[1, 2]);
+    zx.add_gate(Gate::Cx, &[1, 2]);
+    zx.add_gate(Gate::H, &[1]);
+    zx.add_gate(Gate::Cx, &[0, 1]);
+    zx.add_gate(Gate::Tdg, &[0]);
+    zx.add_gate(Gate::Cx, &[0, 1]);
+    zx.add_gate(Gate::Cx, &[1, 2]);
+    let zx_obs = PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0)]),
+        (-0.3, vec![PauliTerm::x(1), PauliTerm::z(2)]),
+    ])
+    .unwrap();
+    assert_observable_route(
+        "zx_teleport",
+        &zx,
+        &zx_obs,
+        ResolvedBackend::DeterministicPauli,
+    );
+
+    // 4. HypergraphC3 (14q H + CCZ).
+    let mut hg = Circuit::new(14, 0);
+    for q in 0..14 {
+        hg.add_gate(Gate::H, &[q]);
+    }
+    let ccz = Gate::mcu(Gate::Z.matrix_2x2(), 2);
+    for i in 0..12 {
+        hg.add_gate(ccz.clone(), &[i, i + 1, i + 2]);
+    }
+    let hg_obs = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::x(0), PauliTerm::z(1)]),
+        (-0.4, vec![PauliTerm::x(4)]),
+    ])
+    .unwrap();
+    assert_observable_route("hypergraph_c3", &hg, &hg_obs, ResolvedBackend::CubicPhase);
+
+    // 5. OrbitQuotient (18q symmetric K_{6,6,6} QAOA, dim 7^3 = 343).
+    let mut orb = Circuit::new(18, 0);
+    for q in 0..18 {
+        orb.add_gate(Gate::H, &[q]);
+    }
+    for b0 in 0..3 {
+        for b1 in (b0 + 1)..3 {
+            for i in 0..6 {
+                for j in 0..6 {
+                    orb.add_gate(Gate::Rzz(0.31), &[b0 * 6 + i, b1 * 6 + j]);
+                }
+            }
+        }
+    }
+    for q in 0..18 {
+        orb.add_gate(Gate::Rx(0.43), &[q]);
+    }
+    let orb_obs = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0)]),
+        (0.8, vec![PauliTerm::z(0), PauliTerm::z(6)]),
+    ])
+    .unwrap();
+    assert_observable_route(
+        "orbit_quotient",
+        &orb,
+        &orb_obs,
+        ResolvedBackend::OrbitQuotient,
+    );
+
+    // 6. Sparse (16q W-state below cap).
+    let w16 = crate::circuits::w_state_circuit(16);
+    let w_obs = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0)]),
+        (-0.6, vec![PauliTerm::z(3), PauliTerm::z(11)]),
+    ])
+    .unwrap();
+    assert_observable_route("sparse", &w16, &w_obs, ResolvedBackend::Sparse);
+
+    // 7. TensorNetwork (18q shallow local 1D brickwork with local Z terms).
+    let mut tn = Circuit::new(18, 0);
+    for layer in 0..2 {
+        for q in 0..18 {
+            tn.add_gate(Gate::Ry(0.3 + 0.02 * q as f64), &[q]);
+            tn.add_gate(Gate::Rz(0.2 + 0.03 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..17).step_by(2) {
+            tn.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let tn_obs =
+        PauliObservable::from_terms([(0.6, vec![PauliTerm::z(2)]), (-0.5, vec![PauliTerm::z(12)])])
+            .unwrap();
+    assert_observable_route(
+        "tensor_network",
+        &tn,
+        &tn_obs,
+        ResolvedBackend::TensorNetwork,
+    );
+
+    // 8. Factored (14q two disjoint 7-qubit complex blocks with a 7-qubit Mcu in each
+    // block so tensor size 4^7 exceeds AUTO_EXPECTATION_PEAK_BOUND even under lowered
+    // thresholds).
+    let mut fact = Circuit::new(14, 0);
+    let mcu_rx = Gate::mcu(Gate::Rx(0.41).matrix_2x2(), 6);
+    for base in [0usize, 7] {
+        for q in base..base + 7 {
+            fact.add_gate(Gate::Ry(0.4 + 0.07 * q as f64), &[q]);
+            fact.add_gate(Gate::Rz(0.3 + 0.05 * q as f64), &[q]);
+        }
+        for q in base..base + 6 {
+            fact.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        let targets: Vec<usize> = (base..base + 7).collect();
+        fact.add_gate(mcu_rx.clone(), &targets);
+    }
+    let fact_obs = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0), PauliTerm::z(7)]),
+        (-0.3, vec![PauliTerm::x(2), PauliTerm::y(9)]),
+    ])
+    .unwrap();
+    assert_observable_route("factored", &fact, &fact_obs, ResolvedBackend::Factored);
+
+    // 9. Exact 1D MPS (20q depth-8 1D complex chain: bond dim <= 16 fits exact 1D MPS,
+    // while depth-8 full-chain light cones exceed AUTO_EXPECTATION_PEAK_BOUND so scalar TN
+    // declines).
+    if limits.statevector_qubits.value >= 20 {
+        let mut mps_c = Circuit::new(20, 0);
+        for layer in 0..8 {
+            for q in 0..20 {
+                mps_c.add_gate(Gate::Ry(0.25 + 0.01 * q as f64), &[q]);
+                mps_c.add_gate(Gate::Rz(0.19 + 0.02 * layer as f64), &[q]);
+            }
+            for q in (layer % 2..19).step_by(2) {
+                mps_c.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+        let mps_obs = PauliObservable::from_terms([(
+            0.7,
+            (0..20)
+                .map(|q| {
+                    if q % 2 == 0 {
+                        PauliTerm::z(q)
+                    } else {
+                        PauliTerm::x(q)
+                    }
+                })
+                .collect(),
+        )])
+        .unwrap();
+        assert_observable_route("exact_1d_mps", &mps_c, &mps_obs, ResolvedBackend::Mps);
+    }
+}
+
+#[test]
+fn product_state_shots_use_native_sampling_past_decomposition_floor() {
+    let limits = ResolvedLimits::process_default();
+    for n in [8usize, 16, 80] {
+        let mut circuit = Circuit::new(n, n);
+        for q in 0..n {
+            circuit.add_gate(Gate::Ry(0.35 + 0.01 * (q % 11) as f64), &[q]);
+        }
+        circuit.measure_all();
+
+        let (route, _) = decide_shots_with_probe(&BackendKind::Auto, &circuit, 512, &limits)
+            .expect("decide_shots_with_probe");
+        assert!(
+            matches!(route, ShotRoute::Native(BackendPlan::ProductState, _)),
+            "n={n} product circuit must take ShotRoute::Native(ProductState)"
+        );
+
+        let plan = simulate(&circuit)
+            .plan(crate::sim::Query::Shots(512))
+            .unwrap();
+        assert_eq!(plan.backend, ResolvedBackend::ProductState);
+        assert_eq!(plan.rule, RouteRule::NativeSampling);
+
+        let shots = simulate(&circuit).seed(SEED).shots(2_000).unwrap();
+        assert_eq!(shots.metadata.backend, ResolvedBackend::ProductState);
+        assert_eq!(shots.metadata.reason, RouteRule::NativeSampling);
+        assert_eq!(shots.shots.len(), 2_000);
+
+        // Verify empirical p1 on qubit 0 matches closed-form sin^2(0.35 / 2).
+        let ones = shots.shots.iter().filter(|row| row[0]).count();
+        let emp_p1 = ones as f64 / shots.shots.len() as f64;
+        let exact_p1 = (0.35_f64 / 2.0).sin().powi(2);
+        assert!(
+            (emp_p1 - exact_p1).abs() < 0.03,
+            "n={n}: empirical p1={emp_p1:.4} vs exact {exact_p1:.4}"
+        );
+
+        let counts = simulate(&circuit).seed(SEED).sample_counts(512).unwrap();
+        assert_eq!(counts.metadata.backend, ResolvedBackend::ProductState);
+        assert_eq!(counts.metadata.reason, RouteRule::NativeSampling);
+        assert_eq!(counts.counts.values().sum::<u64>(), 512);
+    }
+}
+
+#[test]
+fn factored_stabilizer_marginals_use_native_pauli_expectations() {
+    let limits = ResolvedLimits::process_default();
+
+    // Multi-block Clifford circuit (36 independent Bell pairs = 72 qubits) that triggers
+    // ProbabilityRoute::FactoredStabilizer under both Auto and explicit FactoredStabilizer
+    // and crosses the 64-qubit dense probability limit.
+    let mut wide = Circuit::new(72, 0);
+    for pair in 0..36 {
+        let a = 2 * pair;
+        let b = a + 1;
+        if pair % 3 == 0 {
+            wide.add_gate(Gate::H, &[a]);
+            wide.add_gate(Gate::Cx, &[a, b]);
+        } else if pair % 3 == 1 {
+            wide.add_gate(Gate::X, &[a]);
+            wide.add_gate(Gate::Cx, &[a, b]);
+        } else {
+            wide.add_gate(Gate::X, &[b]);
+        }
+    }
+
+    for kind in [BackendKind::Auto, BackendKind::FactoredStabilizer] {
+        let route = decide_marginals(&kind, &wide, &limits).unwrap();
+        assert!(
+            matches!(
+                route,
+                MarginalRoute::Common(CommonObservableRoute::Native(
+                    BackendPlan::FactoredStabilizer
+                ))
+            ),
+            "{kind:?}: expected native FactoredStabilizer marginal route"
+        );
+
+        let plan = simulate(&wide)
+            .backend(kind.clone())
+            .plan(crate::sim::Query::Marginals)
+            .unwrap();
+        assert_eq!(plan.backend, ResolvedBackend::FactoredStabilizer);
+        assert!(plan.would_fail.is_none());
+
+        let result = simulate(&wide)
+            .backend(kind.clone())
+            .seed(SEED)
+            .marginals()
+            .unwrap();
+        assert_eq!(result.metadata.backend, ResolvedBackend::FactoredStabilizer);
+        assert_eq!(result.marginals.len(), 72);
+        for pair in 0..36 {
+            let (a, b) = (2 * pair, 2 * pair + 1);
+            let (want_a, want_b) = match pair % 3 {
+                0 => ((0.5, 0.5), (0.5, 0.5)),
+                1 => ((0.0, 1.0), (0.0, 1.0)),
+                _ => ((1.0, 0.0), (0.0, 1.0)),
+            };
+            assert!(
+                (result.marginals[a].0 - want_a.0).abs() < EPS
+                    && (result.marginals[b].0 - want_b.0).abs() < EPS,
+                "{kind:?} pair {pair}: got ({:?}, {:?})",
+                result.marginals[a],
+                result.marginals[b]
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

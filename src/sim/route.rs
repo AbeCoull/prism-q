@@ -570,6 +570,9 @@ pub(super) fn decide_native_with_probe(
             has_partial_independence,
         } => (false, has_partial_independence),
         ProbabilityRoute::Decomposed(_) => (true, false),
+        ProbabilityRoute::FactoredStabilizer if !sampling => {
+            return Ok((Some(BackendPlan::FactoredStabilizer), None));
+        }
         _ => return Ok((None, None)),
     };
     let (ExecutionPlan::Backend(plan), probe) =
@@ -757,7 +760,28 @@ pub(super) fn select_auto_waterfall(
         return Ok(AutoWaterfallOutcome::DecomposedFallback);
     }
     if opts.has_partial_independence {
-        return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Factored, None));
+        #[cfg(feature = "gpu")]
+        let gpu_dominant = matches!(kind, BackendKind::AutoGpu { .. }) && {
+            let subsystems = circuit.subsystems_and_clifford();
+            let max_block = subsystems
+                .interaction
+                .iter()
+                .map(|c| c.len())
+                .max()
+                .unwrap_or(0);
+            !should_decompose(&subsystems.interaction, n)
+                && max_block >= crate::gpu::min_qubits()
+                && (dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits).is_some()
+                    || !matches!(
+                        dispatch::accel_for(kind, Family::Statevector, n),
+                        dispatch::Accel::Cpu
+                    ))
+        };
+        #[cfg(not(feature = "gpu"))]
+        let gpu_dominant = false;
+        if !gpu_dominant {
+            return Ok(AutoWaterfallOutcome::Plan(BackendPlan::Factored, None));
+        }
     }
     if let Some(real_plan) = dispatch::try_auto_gpu_real_plan(kind, circuit, false, limits) {
         return Ok(AutoWaterfallOutcome::Plan(real_plan, None));
@@ -876,6 +900,11 @@ pub(super) fn decide_shots_with_probe(
     if kind.is_auto()
         && let Some(terminal) = terminal
     {
+        if !terminal.circuit.has_entangling_gates()
+            && terminal.circuit.save_points().next().is_none()
+        {
+            return Ok((ShotRoute::Native(BackendPlan::ProductState, terminal), None));
+        }
         match plan_probability_route(kind, &terminal.circuit, limits) {
             ProbabilityRoute::Direct {
                 has_partial_independence,
@@ -992,6 +1021,11 @@ pub(super) fn decide_expectations(
             ))
         }
         _ if kind.is_auto() => {
+            if !circuit.has_entangling_gates() {
+                return Ok(ExpectationRoute::Common(CommonObservableRoute::Native(
+                    BackendPlan::ProductState,
+                )));
+            }
             let prefer_sparse = auto_sparse_beats_clifford_register(circuit, limits);
             if !prefer_sparse
                 && let Some(plan) = decide_register_expectations(circuit, observables, limits)
@@ -1032,12 +1066,14 @@ pub(super) fn decide_expectations(
                     Box::new(plan),
                 )));
             }
+            let (decompose, partial) = analyze_independence(circuit);
+            let has_partial_independence = partial || decompose.is_some();
             match select_auto_waterfall(
                 kind,
                 circuit,
                 limits,
                 AutoWaterfallOptions {
-                    has_partial_independence: false,
+                    has_partial_independence,
                     decomposed: false,
                     allow_below_cap_exact_mps: true,
                     tensor_observables: Some(observables),
@@ -1089,24 +1125,6 @@ pub(super) fn decide_native_expectations(
         });
     };
     Ok(plan)
-}
-
-pub(super) fn grouped_statevector(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> bool {
-    match kind {
-        BackendKind::Statevector => true,
-        #[cfg(feature = "gpu")]
-        BackendKind::StatevectorGpu { .. } => true,
-        _ => {
-            kind.is_auto()
-                && !circuit.is_clifford_only()
-                && circuit.num_qubits <= limits.statevector_qubits.value
-                && specialized::probe_auto_subspace(circuit, limits).is_none()
-        }
-    }
 }
 
 pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> RouteRule {
@@ -1245,8 +1263,12 @@ pub(super) fn decide_marginals_after_spd(
                     has_partial_independence,
                 } => (false, has_partial_independence),
                 ProbabilityRoute::Decomposed(_) => (true, false),
-                ProbabilityRoute::FactoredStabilizer
-                | ProbabilityRoute::TemporalClifford { .. } => {
+                ProbabilityRoute::FactoredStabilizer => {
+                    return Ok(MarginalRoute::Common(CommonObservableRoute::Native(
+                        BackendPlan::FactoredStabilizer,
+                    )));
+                }
+                ProbabilityRoute::TemporalClifford { .. } => {
                     return Ok(MarginalRoute::Probabilities);
                 }
             };

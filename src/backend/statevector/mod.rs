@@ -915,6 +915,8 @@ impl StatevectorBackend {
 
         #[cfg(feature = "gpu")]
         if let Some(ctx) = self.gpu_context.clone() {
+            self.measure_defer = None;
+            self.gpu_state = None;
             if !self.gpu_soft {
                 check_device_budget(&ctx, self.num_qubits)?;
             }
@@ -1170,9 +1172,6 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
     }
 
     fn reseed_for_shot(&mut self, seed: u64) -> bool {
-        if self.is_gpu_configured() {
-            return false;
-        }
         self.rng = ChaCha8Rng::seed_from_u64(seed);
         true
     }
@@ -1256,19 +1255,38 @@ impl Backend for StatevectorBackend {
         // vector is never allocated while the state lives on the device.
         #[cfg(feature = "gpu")]
         if let Some(ctx) = self.gpu_context.clone() {
-            if !self.gpu_soft {
-                check_device_budget(&ctx, num_qubits)?;
-            }
-            match GpuState::new(ctx, num_qubits) {
-                Ok(state) => {
-                    self.state.clear();
-                    self.gpu_state = Some(state);
-                    return Ok(());
+            if let Some(existing) = self.gpu_state.as_mut()
+                && existing.num_qubits() == num_qubits
+            {
+                match existing.reset_to_zero() {
+                    Ok(()) => {
+                        self.state.clear();
+                        return Ok(());
+                    }
+                    Err(e) if !self.gpu_soft => return Err(e),
+                    Err(_) => {
+                        self.gpu_context = None;
+                        self.gpu_state = None;
+                    }
                 }
-                Err(e) if !self.gpu_soft => return Err(e),
-                Err(_) => {
-                    self.gpu_context = None;
-                    self.gpu_state = None;
+            } else {
+                // Drop any mismatched buffer before budgeting or allocating so re-init
+                // at a different width never transiently requires 2x VRAM.
+                self.gpu_state = None;
+                if !self.gpu_soft {
+                    check_device_budget(&ctx, num_qubits)?;
+                }
+                match GpuState::new(ctx, num_qubits) {
+                    Ok(state) => {
+                        self.state.clear();
+                        self.gpu_state = Some(state);
+                        return Ok(());
+                    }
+                    Err(e) if !self.gpu_soft => return Err(e),
+                    Err(_) => {
+                        self.gpu_context = None;
+                        self.gpu_state = None;
+                    }
                 }
             }
         }

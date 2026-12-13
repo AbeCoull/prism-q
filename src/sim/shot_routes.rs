@@ -58,7 +58,7 @@ pub(super) fn compile_measurements_for_kind(
     let sampler = compiled::compile_measurements(circuit, seed)?;
 
     #[cfg(feature = "gpu")]
-    if let BackendKind::StabilizerGpu { context } = kind {
+    if let BackendKind::StabilizerGpu { context } | BackendKind::AutoGpu { context } = kind {
         return Ok(sampler.with_gpu(context.clone()));
     }
 
@@ -1203,7 +1203,8 @@ pub(super) fn execute_noisy_shots(
                 None => (circuit, noise_model),
             };
             #[cfg(feature = "gpu")]
-            if let BackendKind::StabilizerGpu { context } = &kind {
+            if let BackendKind::StabilizerGpu { context } | BackendKind::AutoGpu { context } = &kind
+            {
                 return noise::run_shots_noisy_with_gpu(
                     circuit,
                     noise_model,

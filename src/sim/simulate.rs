@@ -757,6 +757,17 @@ impl<'c> Simulate<'c, Seeded> {
             "observable expectation",
         )?;
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        self.execute_observable_decision(decision, observable, materialized, seed, limits)
+    }
+
+    fn execute_observable_decision(
+        &self,
+        decision: ExpectationDecision,
+        observable: &PauliObservable,
+        materialized: Option<Vec<Vec<PauliTerm>>>,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ObservableExpectation> {
         let result = match decision {
             ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_observable(
                 self.circuit,
@@ -856,23 +867,34 @@ impl<'c> Simulate<'c, Seeded> {
     pub fn observable_variance(self, observable: &PauliObservable) -> Result<ObservableVariance> {
         self.reject_saves("observable_variance")?;
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
+        let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        if self.noise_model.is_none()
-            && self.initial_state.is_none()
-            && !matches!(self.kind, BackendKind::PauliPath { .. })
-            && !evolves_resets_as_channels(&self.kind, self.circuit)
-            && grouped_statevector(&self.kind, self.circuit, limits)
-        {
+        let req = self.route_request(limits);
+        let mut materialized: Option<Vec<Vec<PauliTerm>>> = None;
+        let decision = decide_expectation_request(
+            req,
+            || {
+                let vecs = observable_vecs(observable);
+                materialized = Some(vecs.clone());
+                std::borrow::Cow::Owned(vecs)
+            },
+            observable.terms().len(),
+            true,
+            "observable expectation",
+        )?;
+        if matches!(decision, ExpectationDecision::GroupedStatevector) {
             return operator_variance_statevector(
                 &self.kind,
                 self.circuit,
                 observable,
-                self.seed_value(),
+                seed,
                 limits,
             );
         }
+        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let (offset, traceless) = observable.split_identity();
-        let mean = self.observable_expectation_ref(observable)?;
+        let mean =
+            self.execute_observable_decision(decision, observable, materialized, seed, limits)?;
         let second = self.observable_expectation_ref(&traceless.square())?;
         let centered = mean.mean - offset;
         Ok(ObservableVariance {

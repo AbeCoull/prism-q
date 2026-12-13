@@ -82,8 +82,11 @@ mod linalg;
 mod measure;
 mod mitm_contract;
 mod nsite;
+mod routing;
 mod sample;
 mod svd;
+#[cfg(any(feature = "parallel", test))]
+mod tebd;
 mod u1;
 
 pub(crate) use env::MpsPauliAxis;
@@ -919,7 +922,7 @@ impl Backend for MpsBackend {
         }
         self.fresh_zero = false;
         #[cfg(feature = "parallel")]
-        return crate::backend::hybrid::on_narrow_pool(true, || self.apply_by_center(remaining));
+        return self.apply_instructions_dense(remaining);
         #[cfg(not(feature = "parallel"))]
         self.apply_by_center(remaining)
     }

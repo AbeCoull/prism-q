@@ -392,13 +392,13 @@ fn a_run_of_adjacent_gates_carries_the_center_along() {
     }
     assert_eq!(b.center_steps - mark, 0, "leftward run of {} gates", n - 1);
 
-    // A routed hop is monotone as well: the swaps march the pair together from
-    // the far end inward, so the center pays the jump to the first swap and
-    // nothing after it.
+    // A routed hop is monotone as well: with uniform bonds and the center at 0,
+    // the router bubbles site 1 rightward to meet site 7, paying one step to
+    // reach bond (1, 2) and nothing after it.
     assert_eq!(b.center, Some(0));
     let mark = b.center_steps;
     b.dispatch_gate(&Gate::Cx, &[1, 7]).unwrap();
-    assert_eq!(b.center_steps - mark, 7, "hop from site 1 to site 7");
+    assert_eq!(b.center_steps - mark, 1, "hop from site 1 to site 7");
 }
 
 // A block gate decomposes left to right and leaves the weight on the last site

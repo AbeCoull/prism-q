@@ -369,7 +369,7 @@ def test_observable_variance_is_the_operator_spread():
     operator = prism_q.simulate(circuit).seed(42).observable_variance(terms)
     grouped = (
         prism_q.simulate(circuit)
-        .backend(BackendKind.statevector())
+        .backend(prism_q.BackendKind.statevector())
         .seed(42)
         .expectation(PauliObservable(terms))
     )

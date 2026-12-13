@@ -151,7 +151,18 @@ exclude = [
 "sim::run_expectation_values" = "Simulation.expectation"
 "sim::run_observable_expectation" = "Simulation.expectation"
 "sim::stabilizer_rank::run_stabilizer_rank_shots" = { rust_only = "shot sampling of the stabilizer-rank expansion; Simulation.shots reaches it under BackendKind.auto()" }
+"sim::unified_pauli::run_pauli_path_marginals" = { rust_only = "same engine through Simulation.marginals with BackendKind.pauli_path()" }
+"sim::unified_pauli::run_pauli_path_marginals_gpu" = { rust_only = "GPU Pauli path marginals entry point" }
 "sim::unified_pauli::run_pauli_path_observable" = "BackendKind.pauli_path"
+"sim::unified_pauli::run_pauli_path_observable_budgeted" = { rust_only = "budgeted CPU Pauli path expectation engine" }
+"sim::unified_pauli::run_pauli_path_observable_from_state" = { rust_only = "Pauli path expectation from an explicit PauliInitialState" }
+"sim::unified_pauli::run_pauli_path_observable_with" = { rust_only = "Pauli path expectation with explicit SpdTruncation policy" }
+"sim::unified_pauli::run_pauli_path_observable_with_gpu" = { rust_only = "GPU Pauli path expectation with explicit SpdTruncation policy" }
+"sim::unified_pauli::run_pauli_path_observables_budgeted_gpu" = { rust_only = "hoisted multi-observable GPU budgeted Pauli path expectation engine" }
+"sim::unified_pauli::run_pauli_path_observables_gpu" = { rust_only = "hoisted multi-observable GPU Pauli path expectation engine" }
+"sim::unified_pauli::run_pauli_path_subset_probabilities" = { rust_only = "same engine through Simulation.probabilities_of with BackendKind.pauli_path()" }
+"sim::unified_pauli::run_spd_observable_from_state" = { rust_only = "SPD expectation from an explicit PauliInitialState" }
+"sim::unified_pauli::run_spp_observable_from_state" = { rust_only = "SPP expectation from an explicit PauliInitialState" }
 "simulate" = "simulate"
 "simulate_orbit" = { rust_only = "automatic symmetry-quotienting simulator for Rust symmetric circuits" }
 "simulate_program" = "simulate_program"

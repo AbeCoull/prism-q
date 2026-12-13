@@ -500,7 +500,7 @@ fn error_paths_and_upfront_validation() {
         .unwrap_err();
     assert!(matches!(err, PrismError::InvalidQubit { .. }));
 
-    // Mid-circuit measurement and reset are rejected.
+    // Mid-circuit measurement is rejected; reset is supported as a non-unital channel.
     let mut c_meas = Circuit::new(2, 1);
     c_meas.add_measure(0, 0);
     let nm_meas = noiseless(&c_meas);
@@ -509,11 +509,17 @@ fn error_paths_and_upfront_validation() {
     assert!(matches!(err, PrismError::IncompatibleBackend { .. }));
 
     let mut c_reset = Circuit::new(2, 0);
+    c_reset.add_gate(Gate::X, &[0]);
     c_reset.add_reset(0);
     let nm_reset = noiseless(&c_reset);
-    let err = run_pauli_path_observable_gpu(&ctx, &c_reset, &nm_reset, &[PauliTerm::z(0)], 0.0, 0)
-        .unwrap_err();
-    assert!(matches!(err, PrismError::IncompatibleBackend { .. }));
+    let reset_gpu =
+        run_pauli_path_observable_gpu(&ctx, &c_reset, &nm_reset, &[PauliTerm::z(0)], 0.0, 0)
+            .unwrap();
+    assert!(
+        (reset_gpu.mean - 1.0).abs() < 1e-12,
+        "GPU PauliPath reset should restore |0> (<Z_0> = 1.0), got {}",
+        reset_gpu.mean
+    );
 
     // Readout error is rejected.
     let mut c_ro = Circuit::new(2, 1);

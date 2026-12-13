@@ -7,9 +7,12 @@ use rand::SeedableRng;
 use rand::{Rng, RngExt};
 use rand_chacha::ChaCha8Rng;
 
+use std::borrow::Cow;
+
+use super::spd::inverse_light_cone;
 use super::{
-    PauliAxis, PauliTerm, count_branching_gates, pauli_vec_from_terms, snapped_sin_cos,
-    validate_and_lower, z_rotation_angle, zz_rotation_angle,
+    PauliAxis, PauliInitialState, PauliTerm, count_branching_gates, pauli_vec_from_terms,
+    snapped_sin_cos, validate_and_lower, z_rotation_angle, zz_rotation_angle,
 };
 use crate::circuit::clifford_t::is_pauli_native;
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
@@ -83,6 +86,13 @@ pub(super) struct SppProgram {
     cliffs: CliffStore,
 }
 
+#[cfg(test)]
+impl SppProgram {
+    pub(super) fn ops_len_for_test(&self) -> usize {
+        self.ops.len()
+    }
+}
+
 /// The ops slice streams through the SPP per-sample loop, so the layout is
 /// deliberate on two counts, both measured on op-heavy rows: the qubits pack
 /// as `u32` to hold the enum at 40 bytes (48 cost +2.6% to +5.8%), and `Rzz`
@@ -109,6 +119,10 @@ fn is_spp_native(gate: &Gate) -> bool {
 }
 
 pub(super) fn coalesce_cliffords(circuit: &Circuit) -> SppProgram {
+    coalesce_cliffords_filtered(circuit, None)
+}
+
+pub(super) fn coalesce_cliffords_filtered(circuit: &Circuit, keep: Option<&[bool]>) -> SppProgram {
     let one_word = circuit.num_qubits <= 64;
     let mut ops = Vec::new();
     let mut cliffs_1w: Vec<CliffOp1w> = Vec::new();
@@ -128,7 +142,10 @@ pub(super) fn coalesce_cliffords(circuit: &Circuit) -> SppProgram {
 
     // Walk in reverse circuit order so both `ops` and each Clifford run sit in
     // backward execution order for linear forward traversal per sample.
-    for inst in circuit.instructions.iter().rev() {
+    for (idx, inst) in circuit.instructions.iter().enumerate().rev() {
+        if keep.is_some_and(|k| !k[idx]) {
+            continue;
+        }
         let cur_len = if one_word {
             cliffs_1w.len()
         } else {
@@ -749,6 +766,175 @@ fn sample_value(mag: f64, phase: u8, diagonal: bool, nonzero: &mut usize) -> f64
     }
 }
 
+#[inline(always)]
+fn sample_value_from_state(
+    x: &[u64],
+    z: &[u64],
+    mag: f64,
+    phase: u8,
+    state: &PauliInitialState,
+    nonzero: &mut usize,
+) -> f64 {
+    if mag.is_nan() {
+        return f64::NAN;
+    }
+    match state {
+        PauliInitialState::Zero => sample_value(mag, phase, x.iter().all(|&w| w == 0), nonzero),
+        PauliInitialState::ComputationalBasis(bits) => {
+            if !x.iter().all(|&w| w == 0) {
+                return 0.0;
+            }
+            *nonzero += 1;
+            let mut parity = 0u32;
+            for (&zw, &bw) in z.iter().zip(bits) {
+                parity ^= (zw & bw).count_ones();
+            }
+            let effective_phase = phase.wrapping_add(((parity & 1) as u8) << 1);
+            match effective_phase & 3 {
+                0 => mag,
+                2 => -mag,
+                _ => 0.0,
+            }
+        }
+        PauliInitialState::ProductBloch(_) => {
+            let val = state.eval_hermitian(x, z);
+            if val == 0.0 {
+                return 0.0;
+            }
+            *nonzero += 1;
+            let mut num_y = 0u32;
+            for (&xw, &zw) in x.iter().zip(z) {
+                num_y += (xw & zw).count_ones();
+            }
+            let herm_phase = phase.wrapping_sub((num_y & 3) as u8);
+            match herm_phase & 3 {
+                0 => mag * val,
+                2 => -mag * val,
+                _ => 0.0,
+            }
+        }
+    }
+}
+
+/// Circuit validated and lowered once for repeated SPP observable queries.
+struct PreparedSpp<'c> {
+    circuit: Cow<'c, Circuit>,
+    t_count: usize,
+}
+
+impl<'c> PreparedSpp<'c> {
+    fn new(circuit: &'c Circuit, backend: &'static str) -> Result<Self> {
+        let lowered = validate_and_lower(circuit, backend, is_spp_native)?;
+        let t_count = count_branching_gates(lowered.as_ref());
+        Ok(Self {
+            circuit: lowered,
+            t_count,
+        })
+    }
+
+    fn eval_observable_from_state(
+        &self,
+        observable: &[PauliTerm],
+        initial_state: &PauliInitialState,
+        num_samples: usize,
+        seed: u64,
+    ) -> Result<SppObservableResult> {
+        let circuit = self.circuit.as_ref();
+        let n = circuit.num_qubits;
+        initial_state.validate(n)?;
+        let (obs, obs_coeff) = pauli_vec_from_terms(n, observable)?;
+        let keep = inverse_light_cone(circuit, observable);
+        let program = coalesce_cliffords_filtered(circuit, Some(&keep));
+        let obs_phase: u8 = if obs_coeff.re == 1.0 {
+            0
+        } else if obs_coeff.im == 1.0 {
+            1
+        } else if obs_coeff.re == -1.0 {
+            2
+        } else {
+            3
+        };
+
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut stats = Welford::default();
+        let mut nonzero = 0usize;
+
+        match &program.cliffs {
+            CliffStore::OneWord(cliffs) => {
+                let x0 = obs.x.first().copied().unwrap_or(0);
+                let z0 = obs.z.first().copied().unwrap_or(0);
+                if matches!(initial_state, PauliInitialState::Zero) {
+                    for _ in 0..num_samples {
+                        let (x, _, mag, phase) =
+                            backward_propagate_1w(&program.ops, cliffs, x0, z0, &mut rng);
+                        stats.push(sample_value(
+                            mag,
+                            phase.wrapping_add(obs_phase),
+                            x == 0,
+                            &mut nonzero,
+                        ));
+                    }
+                } else {
+                    for _ in 0..num_samples {
+                        let (x, z, mag, phase) =
+                            backward_propagate_1w(&program.ops, cliffs, x0, z0, &mut rng);
+                        stats.push(sample_value_from_state(
+                            &[x],
+                            &[z],
+                            mag,
+                            phase.wrapping_add(obs_phase),
+                            initial_state,
+                            &mut nonzero,
+                        ));
+                    }
+                }
+            }
+            CliffStore::Wide(cliffs) => {
+                let mut pauli = PauliVec::new(obs.x.len());
+                if matches!(initial_state, PauliInitialState::Zero) {
+                    for _ in 0..num_samples {
+                        pauli.x.copy_from_slice(&obs.x);
+                        pauli.z.copy_from_slice(&obs.z);
+                        let (mag, phase) =
+                            backward_propagate_wide(&program.ops, cliffs, &mut pauli, &mut rng);
+                        stats.push(sample_value(
+                            mag,
+                            phase.wrapping_add(obs_phase),
+                            pauli.is_diagonal(),
+                            &mut nonzero,
+                        ));
+                    }
+                } else {
+                    for _ in 0..num_samples {
+                        pauli.x.copy_from_slice(&obs.x);
+                        pauli.z.copy_from_slice(&obs.z);
+                        let (mag, phase) =
+                            backward_propagate_wide(&program.ops, cliffs, &mut pauli, &mut rng);
+                        stats.push(sample_value_from_state(
+                            &pauli.x,
+                            &pauli.z,
+                            mag,
+                            phase.wrapping_add(obs_phase),
+                            initial_state,
+                            &mut nonzero,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let nonzero_fraction = nonzero as f64 / num_samples.max(1) as f64;
+        Ok(SppObservableResult {
+            mean: stats.mean(),
+            std_error: stats.std_error(),
+            variance: stats.variance(),
+            num_samples,
+            nonzero_fraction,
+            t_count: self.t_count,
+        })
+    }
+}
+
 fn estimate_qubit_expectation(
     program: &SppProgram,
     qubit: usize,
@@ -800,9 +986,9 @@ pub struct SppObservableResult {
 
 /// Estimate `⟨0^n| U† P U |0^n⟩` for joint Pauli observable `P` on a circuit
 /// `U` of Clifford gates and Pauli rotations, via stochastic Pauli
-/// propagation.
+/// propagation restricted to the observable's inverse light cone.
 ///
-/// Each sample backward-propagates the observable through the circuit
+/// Each sample backward-propagates the observable through the in-cone circuit
 /// (Clifford segments as coalesced gate runs, `Rz(theta)`, the two-qubit
 /// `Rzz(theta)` and multi-qubit `PauliRot` strings via a stochastic Pauli branch
 /// that records a complex weight; `Rx` and `Ry` lower to Clifford conjugation
@@ -819,68 +1005,68 @@ pub fn run_spp_observable(
     num_samples: usize,
     seed: u64,
 ) -> Result<SppObservableResult> {
-    let lowered = validate_and_lower(circuit, "SPP observable", is_spp_native)?;
-    let circuit = lowered.as_ref();
-    let n = circuit.num_qubits;
-    let t_count = count_branching_gates(circuit);
-    let program = coalesce_cliffords(circuit);
-    let (obs, obs_coeff) = pauli_vec_from_terms(n, observable)?;
-    let obs_phase: u8 = if obs_coeff.re == 1.0 {
-        0
-    } else if obs_coeff.im == 1.0 {
-        1
-    } else if obs_coeff.re == -1.0 {
-        2
-    } else {
-        3
-    };
-
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut stats = Welford::default();
-    let mut nonzero = 0usize;
-
-    match &program.cliffs {
-        CliffStore::OneWord(cliffs) => {
-            let x0 = obs.x.first().copied().unwrap_or(0);
-            let z0 = obs.z.first().copied().unwrap_or(0);
-            for _ in 0..num_samples {
-                let (x, _, mag, phase) =
-                    backward_propagate_1w(&program.ops, cliffs, x0, z0, &mut rng);
-                stats.push(sample_value(
-                    mag,
-                    phase.wrapping_add(obs_phase),
-                    x == 0,
-                    &mut nonzero,
-                ));
-            }
-        }
-        CliffStore::Wide(cliffs) => {
-            let mut pauli = PauliVec::new(obs.x.len());
-            for _ in 0..num_samples {
-                pauli.x.copy_from_slice(&obs.x);
-                pauli.z.copy_from_slice(&obs.z);
-                let (mag, phase) =
-                    backward_propagate_wide(&program.ops, cliffs, &mut pauli, &mut rng);
-                stats.push(sample_value(
-                    mag,
-                    phase.wrapping_add(obs_phase),
-                    pauli.is_diagonal(),
-                    &mut nonzero,
-                ));
-            }
-        }
-    }
-
-    let nonzero_fraction = nonzero as f64 / num_samples.max(1) as f64;
-
-    Ok(SppObservableResult {
-        mean: stats.mean(),
-        std_error: stats.std_error(),
-        variance: stats.variance(),
+    PreparedSpp::new(circuit, "SPP observable")?.eval_observable_from_state(
+        observable,
+        &PauliInitialState::Zero,
         num_samples,
-        nonzero_fraction,
-        t_count,
-    })
+        seed,
+    )
+}
+
+/// Estimate `Tr(rho_0 U† P U)` via stochastic Pauli propagation from an arbitrary
+/// product initial state.
+pub fn run_spp_observable_from_state(
+    circuit: &Circuit,
+    observable: &[PauliTerm],
+    initial_state: &PauliInitialState,
+    num_samples: usize,
+    seed: u64,
+) -> Result<SppObservableResult> {
+    PreparedSpp::new(circuit, "SPP observable")?.eval_observable_from_state(
+        observable,
+        initial_state,
+        num_samples,
+        seed,
+    )
+}
+
+/// Evaluate multiple observables via SPP, hoisting circuit validation and lowering once
+/// and parallelizing across observables with deterministic per-observable seeds.
+pub(crate) fn run_spp_observables(
+    circuit: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    num_samples: usize,
+    seed: u64,
+) -> Result<Vec<SppObservableResult>> {
+    let prepared = PreparedSpp::new(circuit, "SPP observable")?;
+    #[cfg(feature = "parallel")]
+    if observables.len() > 1 {
+        use rayon::prelude::*;
+        return observables
+            .par_iter()
+            .enumerate()
+            .map(|(i, obs)| {
+                prepared.eval_observable_from_state(
+                    obs,
+                    &PauliInitialState::Zero,
+                    num_samples,
+                    crate::rng::mix_seed(seed, i),
+                )
+            })
+            .collect();
+    }
+    observables
+        .iter()
+        .enumerate()
+        .map(|(i, obs)| {
+            prepared.eval_observable_from_state(
+                obs,
+                &PauliInitialState::Zero,
+                num_samples,
+                crate::rng::mix_seed(seed, i),
+            )
+        })
+        .collect()
 }
 
 /// Estimate `⟨Z_q⟩` for every qubit of a unitary circuit of Clifford gates and
@@ -913,42 +1099,32 @@ pub fn run_spp(circuit: &Circuit, num_samples: usize, seed: u64) -> Result<SppRe
     let n = circuit.num_qubits;
     let num_words = n.div_ceil(64);
     let t_count = count_branching_gates(circuit);
-    let ops = coalesce_cliffords(circuit);
+    let use_per_qubit_cone = n > 1 && num_samples >= 64;
+    let shared_ops = (!use_per_qubit_cone).then(|| coalesce_cliffords(circuit));
+
+    let eval_qubit = |q: usize, pauli: &mut PauliVec| -> (f64, f64, usize) {
+        if let Some(ref ops) = shared_ops {
+            estimate_qubit_expectation(ops, q, num_samples, crate::rng::mix_seed(seed, q), pauli)
+        } else {
+            let keep = inverse_light_cone(circuit, &[PauliTerm::z(q)]);
+            let ops = coalesce_cliffords_filtered(circuit, Some(&keep));
+            estimate_qubit_expectation(&ops, q, num_samples, crate::rng::mix_seed(seed, q), pauli)
+        }
+    };
 
     #[cfg(feature = "parallel")]
     let results: Vec<(f64, f64, usize)> = {
         use rayon::prelude::*;
         (0..n)
             .into_par_iter()
-            .map_init(
-                || PauliVec::new(num_words),
-                |pauli, q| {
-                    estimate_qubit_expectation(
-                        &ops,
-                        q,
-                        num_samples,
-                        crate::rng::mix_seed(seed, q),
-                        pauli,
-                    )
-                },
-            )
+            .map_init(|| PauliVec::new(num_words), |pauli, q| eval_qubit(q, pauli))
             .collect()
     };
 
     #[cfg(not(feature = "parallel"))]
     let results: Vec<(f64, f64, usize)> = {
         let mut pauli = PauliVec::new(num_words);
-        (0..n)
-            .map(|q| {
-                estimate_qubit_expectation(
-                    &ops,
-                    q,
-                    num_samples,
-                    crate::rng::mix_seed(seed, q),
-                    &mut pauli,
-                )
-            })
-            .collect()
+        (0..n).map(|q| eval_qubit(q, &mut pauli)).collect()
     };
 
     let mut expectations = Vec::with_capacity(n);

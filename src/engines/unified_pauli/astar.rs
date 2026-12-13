@@ -4,11 +4,9 @@
 //! the initial stabilizer basis the remaining prefix can clear, pruning branches whose
 //! terminal expectation on `|0^n>` is provably zero.
 
-use num_complex::Complex64;
-
 use super::pauli_path::{ChannelAction, PathOp};
 use super::spd::SpdKey;
-use super::{PauliAxis, snapped_sin_cos, z_rotation_angle, zz_rotation_angle};
+use super::{PauliAxis, PauliInitialState, snapped_sin_cos, z_rotation_angle, zz_rotation_angle};
 use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
 use crate::gates::Gate;
 
@@ -146,10 +144,7 @@ impl StepFilter<'_> {
                 }
             }
         }
-        if self.check_budget && basis.bad_count(x, z) > self.bad_budget {
-            return false;
-        }
-        true
+        !(self.check_budget && basis.bad_count(x, z) > self.bad_budget)
     }
 
     #[cfg(feature = "gpu")]
@@ -200,14 +195,52 @@ pub(super) struct ForwardReachability {
     pub(super) basis: BasisMasks,
 }
 
+fn initial_allowed_for_state(num_qubits: usize, state: &PauliInitialState) -> (Vec<u8>, bool) {
+    match state {
+        PauliInitialState::Zero | PauliInitialState::ComputationalBasis(_) => {
+            (vec![ALLOW_IZ; num_qubits], true)
+        }
+        PauliInitialState::ProductBloch(bloch) => {
+            let mut allowed = Vec::with_capacity(num_qubits);
+            let mut stabilizer_product = true;
+            for &[bx, by, bz] in bloch {
+                let mut m = ALLOW_I;
+                if bx != 0.0 {
+                    m |= ALLOW_X;
+                }
+                if by != 0.0 {
+                    m |= ALLOW_Y;
+                }
+                if bz != 0.0 {
+                    m |= ALLOW_Z;
+                }
+                if !matches!(m, ALLOW_IZ | ALLOW_IX | ALLOW_IY) {
+                    stabilizer_product = false;
+                }
+                allowed.push(m);
+            }
+            (allowed, stabilizer_product)
+        }
+    }
+}
+
 impl ForwardReachability {
     pub(super) fn from_circuit(circuit: &Circuit, limit: usize) -> Self {
+        Self::from_circuit_with_state(circuit, limit, &PauliInitialState::Zero)
+    }
+
+    pub(super) fn from_circuit_with_state(
+        circuit: &Circuit,
+        limit: usize,
+        state: &PauliInitialState,
+    ) -> Self {
         let n = circuit.num_qubits;
         let num_words = n.div_ceil(64).max(1);
         let mut fwd_states = vec![0u8; (limit + 1) * n];
-        fwd_states[..n].fill(ALLOW_IZ);
-        let mut t_cliff = 0usize;
-        let mut in_prefix = true;
+        let (init_allowed, stabilizer_product) = initial_allowed_for_state(n, state);
+        fwd_states[..n].copy_from_slice(&init_allowed);
+        let mut t_cliff = if stabilizer_product { 0 } else { limit + 1 };
+        let mut in_prefix = stabilizer_product;
         let mut saturated_from = limit + 1;
 
         for idx in 0..limit {
@@ -232,8 +265,9 @@ impl ForwardReachability {
                 t_cliff = idx + 1;
             }
         }
+        let basis_row = if t_cliff <= limit { t_cliff } else { 0 };
         let basis =
-            BasisMasks::from_allowed(&fwd_states[t_cliff * n..(t_cliff + 1) * n], num_words);
+            BasisMasks::from_allowed(&fwd_states[basis_row * n..(basis_row + 1) * n], num_words);
         Self {
             num_qubits: n,
             num_words,
@@ -245,12 +279,22 @@ impl ForwardReachability {
     }
 
     pub(super) fn from_path_ops(num_qubits: usize, ops: &[PathOp], limit: usize) -> Self {
+        Self::from_path_ops_with_state(num_qubits, ops, limit, &PauliInitialState::Zero)
+    }
+
+    pub(super) fn from_path_ops_with_state(
+        num_qubits: usize,
+        ops: &[PathOp],
+        limit: usize,
+        state: &PauliInitialState,
+    ) -> Self {
         let n = num_qubits;
         let num_words = n.div_ceil(64).max(1);
         let mut fwd_states = vec![0u8; (limit + 1) * n];
-        fwd_states[..n].fill(ALLOW_IZ);
-        let mut t_cliff = 0usize;
-        let mut in_prefix = true;
+        let (init_allowed, stabilizer_product) = initial_allowed_for_state(n, state);
+        fwd_states[..n].copy_from_slice(&init_allowed);
+        let mut t_cliff = if stabilizer_product { 0 } else { limit + 1 };
+        let mut in_prefix = stabilizer_product;
         // Channels with zero eigenvalues can shrink allowed letters, so do not skip updates.
         let mut saturated_from = limit + 1;
 
@@ -279,8 +323,9 @@ impl ForwardReachability {
                 saturated_from = limit + 1;
             }
         }
+        let basis_row = if t_cliff <= limit { t_cliff } else { 0 };
         let basis =
-            BasisMasks::from_allowed(&fwd_states[t_cliff * n..(t_cliff + 1) * n], num_words);
+            BasisMasks::from_allowed(&fwd_states[basis_row * n..(basis_row + 1) * n], num_words);
         Self {
             num_qubits: n,
             num_words,
@@ -298,7 +343,7 @@ impl ForwardReachability {
         circuit: &Circuit,
         limit: usize,
         keep: Option<&[bool]>,
-        terms: &[(K, Complex64)],
+        terms: &[(K, f64)],
     ) -> AstarPlan {
         let n = self.num_qubits;
         let mut bwd_states = vec![0u8; (limit + 1) * n];
@@ -353,7 +398,7 @@ impl ForwardReachability {
         &self,
         ops: &[PathOp],
         limit: usize,
-        terms: &[(K, Complex64)],
+        terms: &[(K, f64)],
     ) -> AstarPlan {
         let n = self.num_qubits;
         let mut bwd_states = vec![0u8; (limit + 1) * n];
@@ -378,14 +423,12 @@ impl ForwardReachability {
                         ChannelAction::Ptm1q { rows, .. } => {
                             rows[0].len() == 1
                                 && rows[0][0].0 == 0
-                                && (rows[0][0].1 - Complex64::new(1.0, 0.0)).norm_sqr()
-                                    < PTM_IDENTITY_EPS_SQ
+                                && (rows[0][0].1 - 1.0).powi(2) < PTM_IDENTITY_EPS_SQ
                         }
                         ChannelAction::Ptm2q { rows, .. } => {
                             rows[0].len() == 1
                                 && rows[0][0].0 == 0
-                                && (rows[0][0].1 - Complex64::new(1.0, 0.0)).norm_sqr()
-                                    < PTM_IDENTITY_EPS_SQ
+                                && (rows[0][0].1 - 1.0).powi(2) < PTM_IDENTITY_EPS_SQ
                         }
                     };
                     if fixes_identity && qubits.iter().all(|&q| cur[q] == ALLOW_I) {
@@ -1346,7 +1389,7 @@ fn build_step_filter(
 fn initial_bwd_allowed<K: SpdKey>(
     num_qubits: usize,
     num_words: usize,
-    terms: &[(K, Complex64)],
+    terms: &[(K, f64)],
 ) -> Vec<u8> {
     let mut has_i: SmallVec<[u64; 2]> = smallvec![0; num_words];
     let mut has_z: SmallVec<[u64; 2]> = smallvec![0; num_words];

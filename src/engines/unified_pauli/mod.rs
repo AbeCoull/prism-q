@@ -15,7 +15,7 @@ use num_complex::Complex64;
 
 use std::borrow::Cow;
 
-use crate::circuit::clifford_t::{is_pauli_native, lower_to_pauli_forms};
+use crate::circuit::clifford_t::is_pauli_native;
 use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::engines::compiled::PauliVec;
 use crate::error::{PrismError, Result};
@@ -25,36 +25,49 @@ mod astar;
 mod dag_ad;
 #[cfg(feature = "gpu")]
 mod gpu;
+mod lower;
 mod mitm;
 mod pauli_path;
 mod spd;
 mod spp;
+mod sum;
 
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_observable_budgeted_gpu,
-    run_pauli_path_observable_gpu, run_spd_observable_budgeted_gpu,
+    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_marginals_gpu,
+    run_pauli_path_observable_budgeted_gpu, run_pauli_path_observable_gpu,
+    run_pauli_path_observable_with_gpu, run_pauli_path_observables_budgeted_gpu,
+    run_pauli_path_observables_gpu, run_spd_observable_budgeted_gpu,
 };
 pub use mitm::{
     MitmOptions, MitmResult, MitmScheduleMode, run_mitm_hamiltonian_parallel, run_mitm_observable,
     run_mitm_weighted_observable,
 };
-pub use pauli_path::{PauliPathResult, run_pauli_path_observable};
-pub(crate) use pauli_path::{
-    run_pauli_path_observables_certified, run_pauli_path_weighted_certified,
-    run_pauli_path_weighted_observable, validate_pauli_path_noise,
+pub use pauli_path::{
+    PauliPathMarginalsResult, PauliPathResult, PauliPathSubsetResult, run_pauli_path_marginals,
+    run_pauli_path_observable, run_pauli_path_observable_budgeted,
+    run_pauli_path_observable_from_state, run_pauli_path_observable_with,
+    run_pauli_path_subset_probabilities,
 };
-pub(super) use spd::propagate_register_rotations;
+pub(crate) use pauli_path::{
+    run_pauli_path_observables_certified, run_pauli_path_observables_with,
+    run_pauli_path_weighted_certified, run_pauli_path_weighted_observable,
+    validate_pauli_path_noise,
+};
 pub(crate) use spd::{
-    PreparedSpd, run_spd_exact_within, run_spd_observable_with, run_spd_weighted_observable_with,
+    PreparedSpd, run_spd_exact_within, run_spd_observables_with, run_spd_weighted_observable_with,
 };
 pub use spd::{
     SpdObservableResult, SpdResult, SpdTruncation, inverse_light_cone, run_spd, run_spd_observable,
-    run_spd_observable_budgeted, run_spd_observable_light_cone, run_spd_with,
+    run_spd_observable_budgeted, run_spd_observable_from_state, run_spd_observable_light_cone,
+    run_spd_with,
 };
-pub(crate) use spp::Welford;
-pub use spp::{SppObservableResult, SppResult, run_spp, run_spp_observable};
+pub use spp::{
+    SppObservableResult, SppResult, run_spp, run_spp_observable, run_spp_observable_from_state,
+};
+pub(crate) use spp::{Welford, run_spp_observables};
+pub(super) use sum::propagate_register_rotations;
 
 /// Absolute ceiling on the weighted-Pauli term count, enforced even in exact
 /// mode (`max_terms == 0`). Without a per-step truncation budget the term set
@@ -127,11 +140,11 @@ pub(super) fn snapped_sin_cos(theta: f64) -> (f64, f64) {
 ///
 /// Multi-qubit `PauliRot` strings, `Rx` and `Ry`, unless `native` keeps them,
 /// expand through the shared CNOT-ladder lowering into Clifford conjugation
-/// around one `Rz`, and `Fused` matrices and `Cu` gates take the forms
-/// `lower_to_pauli_forms` documents; `Rzz` stays native and branches directly on
-/// the `Z⊗Z` anticommutation test. The lowering tests sit on the walk's
-/// rejection path, so a circuit needing none pays no second scan and borrows
-/// through unchanged.
+/// around one `Rz`, and `Fused` matrices, `Cu`, and `Mcu` gates lower into
+/// Clifford and Pauli-rotation primitives; `Rzz` stays native and branches
+/// directly on the `Z⊗Z` anticommutation test. The lowering tests sit on the
+/// walk's rejection path, so a circuit needing none pays no second scan and
+/// borrows through unchanged.
 fn validate_and_lower<'c>(
     circuit: &'c Circuit,
     backend: &'static str,
@@ -148,7 +161,8 @@ fn validate_and_lower<'c>(
                 if native(gate) {
                     continue;
                 }
-                lower_to_pauli_forms(gate, targets, &mut |_, _| {}).map_err(reject)?;
+                lower::lower_gate_for_pauli(gate, targets, native, &mut |_, _| {})
+                    .map_err(reject)?;
                 needs_lowering = true;
             }
             Instruction::Barrier { .. } => {}
@@ -180,7 +194,7 @@ fn validate_and_lower<'c>(
             out.push(inst.clone());
             continue;
         }
-        lower_to_pauli_forms(gate, targets, &mut |gate, tgts| {
+        lower::lower_gate_for_pauli(gate, targets, native, &mut |gate, tgts| {
             out.push(Instruction::Gate {
                 gate,
                 targets: SmallVec::from_slice(tgts),
@@ -202,6 +216,7 @@ pub(crate) fn validate_pauli_circuit(
     } else {
         is_pauli_native
     };
+    let allow_resets = backend == "PauliPath";
     let reject = |operation: String| PrismError::BackendUnsupported {
         backend: backend.to_string(),
         operation,
@@ -210,10 +225,19 @@ pub(crate) fn validate_pauli_circuit(
         match inst {
             Instruction::Gate { gate, targets } => {
                 if !native(gate) {
-                    lower_to_pauli_forms(gate, targets, &mut |_, _| {}).map_err(reject)?;
+                    lower::lower_gate_for_pauli(gate, targets, native, &mut |_, _| {})
+                        .map_err(reject)?;
                 }
             }
             Instruction::Barrier { .. } => {}
+            Instruction::Reset { qubit } if allow_resets => {
+                if *qubit >= circuit.num_qubits {
+                    return Err(PrismError::InvalidQubit {
+                        index: *qubit,
+                        register_size: circuit.num_qubits,
+                    });
+                }
+            }
             Instruction::Save { .. }
             | Instruction::Measure { .. }
             | Instruction::Reset { .. }
@@ -221,14 +245,170 @@ pub(crate) fn validate_pauli_circuit(
             | Instruction::Region(_) => {
                 return Err(PrismError::IncompatibleBackend {
                     backend: backend.to_string(),
-                    reason: "Pauli propagation requires a unitary circuit without measurements, \
+                    reason: if allow_resets {
+                        "Pauli path propagation requires a circuit without measurements or \
+                         conditionals"
+                            .to_string()
+                    } else {
+                        "Pauli propagation requires a unitary circuit without measurements, \
                          resets, or conditionals"
-                        .to_string(),
+                            .to_string()
+                    },
                 });
             }
         }
     }
     Ok(())
+}
+
+/// Product initial state for Heisenberg Pauli propagation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PauliInitialState {
+    /// Computational `|0...0⟩` state (`⟨Z_q⟩ = +1`, `⟨X_q⟩ = ⟨Y_q⟩ = 0`).
+    Zero,
+    /// Computational basis state `|b⟩`, with qubit `q` in word `q / 64`, bit `q % 64`.
+    ComputationalBasis(Vec<u64>),
+    /// Arbitrary single-qubit product state `⊗_q ρ_q`, specified by per-qubit Bloch vectors
+    /// `[⟨X_q⟩, ⟨Y_q⟩, ⟨Z_q⟩]`.
+    ProductBloch(Vec<[f64; 3]>),
+}
+
+impl PauliInitialState {
+    /// Computational basis state `|index⟩` for up to 64 qubits (qubit 0 in bit 0).
+    pub fn from_basis_index(num_qubits: usize, index: u64) -> Self {
+        let mut words = vec![0u64; num_qubits.div_ceil(64)];
+        if let Some(first) = words.first_mut() {
+            let mask = if num_qubits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << num_qubits) - 1
+            };
+            *first = index & mask;
+        }
+        Self::ComputationalBasis(words)
+    }
+
+    /// Computational basis state from one boolean per qubit (`false` = `|0⟩`, `true` = `|1⟩`).
+    pub fn from_basis_bits(bits: &[bool]) -> Self {
+        let mut words = vec![0u64; bits.len().div_ceil(64)];
+        for (q, &bit) in bits.iter().enumerate() {
+            if bit {
+                words[q / 64] |= 1u64 << (q % 64);
+            }
+        }
+        Self::ComputationalBasis(words)
+    }
+
+    /// Product state from per-qubit Bloch vectors `[⟨X_q⟩, ⟨Y_q⟩, ⟨Z_q⟩]`.
+    pub fn from_bloch_vectors(bloch: Vec<[f64; 3]>) -> Self {
+        Self::ProductBloch(bloch)
+    }
+
+    /// Pure product state `⊗_q (a_q |0⟩ + b_q |1⟩)` from normalized 1-qubit state pairs.
+    pub fn from_product_qubits(states: &[[Complex64; 2]]) -> Result<Self> {
+        let mut bloch = Vec::with_capacity(states.len());
+        for (q, &[a, b]) in states.iter().enumerate() {
+            let norm_sq = a.norm_sqr() + b.norm_sqr();
+            if !norm_sq.is_finite() || (norm_sq - 1.0).abs() > 1e-6 {
+                return Err(PrismError::InvalidParameter {
+                    message: format!(
+                        "initial product qubit {q} is not normalized (|a|^2 + |b|^2 = {norm_sq})"
+                    ),
+                });
+            }
+            let ab = a.conj() * b;
+            bloch.push([2.0 * ab.re, 2.0 * ab.im, a.norm_sqr() - b.norm_sqr()]);
+        }
+        Ok(Self::ProductBloch(bloch))
+    }
+
+    /// Validate that the state dimensions and Bloch vectors match `num_qubits`.
+    pub(crate) fn validate(&self, num_qubits: usize) -> Result<()> {
+        match self {
+            Self::Zero => Ok(()),
+            Self::ComputationalBasis(words) => {
+                let needed = num_qubits.div_ceil(64);
+                if words.len() < needed {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!(
+                            "computational basis state has {} word(s), expected at least {needed} \
+                             for {num_qubits} qubits",
+                            words.len()
+                        ),
+                    });
+                }
+                Ok(())
+            }
+            Self::ProductBloch(bloch) => {
+                if bloch.len() != num_qubits {
+                    return Err(PrismError::InvalidParameter {
+                        message: format!(
+                            "product Bloch state has {} qubit(s), expected {num_qubits}",
+                            bloch.len()
+                        ),
+                    });
+                }
+                for (q, &[bx, by, bz]) in bloch.iter().enumerate() {
+                    let r2 = bx * bx + by * by + bz * bz;
+                    if !r2.is_finite() || r2 > 1.0 + 1e-6 {
+                        return Err(PrismError::InvalidParameter {
+                            message: format!("Bloch vector on qubit {q} has squared norm {r2} > 1"),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Evaluate `Tr(rho_0 P(x, z))` for a Hermitian Pauli string `P(x, z)`.
+    #[inline(always)]
+    pub(super) fn eval_hermitian(&self, x: &[u64], z: &[u64]) -> f64 {
+        match self {
+            Self::Zero => {
+                if x.iter().all(|&w| w == 0) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::ComputationalBasis(bits) => {
+                if !x.iter().all(|&w| w == 0) {
+                    return 0.0;
+                }
+                let mut parity = 0u32;
+                for (&zw, &bw) in z.iter().zip(bits) {
+                    parity ^= (zw & bw).count_ones();
+                }
+                if parity & 1 == 0 { 1.0 } else { -1.0 }
+            }
+            Self::ProductBloch(bloch) => {
+                let mut val = 1.0;
+                for (w, (&xw, &zw)) in x.iter().zip(z).enumerate() {
+                    let mut active = xw | zw;
+                    let base = w * 64;
+                    while active != 0 {
+                        let bit = active.trailing_zeros() as usize;
+                        active &= active - 1;
+                        let q = base + bit;
+                        let xb = (xw >> bit) & 1;
+                        let zb = (zw >> bit) & 1;
+                        let axis = match (xb, zb) {
+                            (1, 0) => 0,
+                            (1, 1) => 1,
+                            _ => 2,
+                        };
+                        let factor = bloch[q][axis];
+                        if factor == 0.0 {
+                            return 0.0;
+                        }
+                        val *= factor;
+                    }
+                }
+                val
+            }
+        }
+    }
 }
 
 /// Gates the deterministic engines take without lowering: the shared native set
@@ -293,6 +473,11 @@ fn pauli_vec_from_terms(
         }
     }
     Ok((pv, coeff))
+}
+
+fn pauli_vec_hermitian_from_terms(num_qubits: usize, terms: &[PauliTerm]) -> Result<PauliVec> {
+    let (pv, _) = pauli_vec_from_terms(num_qubits, terms)?;
+    Ok(pv)
 }
 
 #[inline(always)]

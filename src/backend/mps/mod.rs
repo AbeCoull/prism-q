@@ -107,7 +107,6 @@ pub(crate) use svd::svd_singular_values;
 #[doc(hidden)]
 pub use svd::{SvdResult, svd, svd_jacobi};
 
-#[cfg(all(test, feature = "parallel"))]
 use svd::WeightSide;
 pub(crate) use svd::{SvdWorkspace, ThinQr, svd_with_workspace};
 pub(in crate::backend) use svd::{scratch_slice, truncated_svd_rank};
@@ -595,14 +594,166 @@ impl MpsBackend {
         (&self.scratch_theta[..len], bl, br)
     }
 
-    /// Apply an adjacent two-qubit unitary on `(left_site, left_site + 1)` with site
-    /// `left_site` as the first qubit.
-    pub(crate) fn apply_adjacent_two_qubit_unitary(
+    /// Apply an optional 4x4 unitary (with `left_site` as the first qubit, or `None` for
+    /// identity) directly to the two-site tensor already contracted into `scratch_theta`
+    /// by [`Self::contract_two_site_for_disentangle`], then SVD-split and update both sites.
+    pub(crate) fn apply_adjacent_two_qubit_from_contracted_theta(
         &mut self,
-        gate: &[[Complex64; 4]; 4],
+        gate: Option<&[[Complex64; 4]; 4]>,
         left_site: usize,
     ) -> Result<()> {
-        self.apply_adjacent_two_qubit(gate, left_site, true)
+        self.fresh_zero = false;
+        let right_site = left_site + 1;
+        debug_assert!(
+            self.center == Some(left_site) || self.center == Some(right_site),
+            "contract_two_site_for_disentangle must place the center on the pair"
+        );
+        let bl = self.sites[left_site].bond_left;
+        let bond_mid = self.sites[left_site].bond_right;
+        let br = self.sites[right_site].bond_right;
+        let workspace = 20u128 * bl as u128 * br as u128 + 2u128 * bond_mid as u128 * br as u128;
+        if workspace > self.workspace_cap {
+            return Err(crate::backend::workspace_allocation_error(
+                "mps",
+                "two-qubit gate application",
+                workspace,
+                &self.limits,
+            ));
+        }
+        let weight = if self.center == Some(left_site) {
+            WeightSide::Right
+        } else {
+            WeightSide::Left
+        };
+        let ok = self.split_contracted_two_site(gate, left_site, weight, true)?;
+        debug_assert!(ok);
+        Ok(())
+    }
+
+    /// Compress an uncompressed MPO span `[first..=last]` left-to-right via exact
+    /// one-site SVDs (dropping only numerical-zero singular values, never clamping to
+    /// `max_bond_dim`), moving the orthogonality center from `first` to `last`.
+    pub(crate) fn compress_span_exact(&mut self, first: usize, last: usize) -> Result<()> {
+        self.fresh_zero = false;
+        debug_assert_eq!(self.center, Some(first));
+        debug_assert!(first < last);
+        let eps = self.svd_epsilon.clamp(SVD_RESOLUTION, DEFAULT_SVD_EPSILON);
+
+        for s in first..last {
+            let bl = self.sites[s].bond_left;
+            let bond_mid = self.sites[s].bond_right;
+            let br = self.sites[s + 1].bond_right;
+
+            if bond_mid == 1 {
+                let norm_sq: f64 = self.sites[s].data.iter().map(Complex64::norm_sqr).sum();
+                if norm_sq > 0.0 {
+                    let norm = norm_sq.sqrt();
+                    let inv = 1.0 / norm;
+                    for v in &mut self.sites[s].data {
+                        *v *= inv;
+                    }
+                    for v in &mut self.sites[s + 1].data {
+                        *v *= norm;
+                    }
+                }
+                continue;
+            }
+
+            let rows = bl * 2;
+            let cols = bond_mid;
+            let workspace = 5u128 * rows as u128 * cols as u128 + 2u128 * cols as u128 * br as u128;
+            if workspace > self.workspace_cap {
+                return Err(crate::backend::workspace_allocation_error(
+                    "camps",
+                    "MPO span compression",
+                    workspace,
+                    &self.limits,
+                ));
+            }
+
+            let mat = scratch_slice(&mut self.scratch_mat, rows * cols);
+            let src = &self.sites[s].data;
+            for r in 0..rows {
+                let row_base = r * cols;
+                for c in 0..cols {
+                    mat[c * rows + r] = src[row_base + c];
+                }
+            }
+            svd_with_workspace(&mut self.svd, &self.scratch_mat[..rows * cols], rows, cols);
+            let chi_new = truncated_svd_rank(&self.svd.result.s, eps, usize::MAX);
+            self.record_svd_truncation(chi_new);
+            self.check_min_fidelity()?;
+
+            let mut left_data = std::mem::take(&mut self.sites[s].data);
+            svd::fill_isometry_site_data(
+                &mut left_data,
+                &self.svd.result.u,
+                self.svd.result.u_rows,
+                bl,
+                chi_new,
+            );
+            self.sites[s] = SiteTensor {
+                bond_left: bl,
+                bond_right: chi_new,
+                data: left_data,
+            };
+
+            let svt = scratch_slice(&mut self.scratch_theta, chi_new * cols);
+            let svd_result = &self.svd.result;
+            for r in 0..chi_new {
+                let sr = svd_result.s[r];
+                let src_base = r * svd_result.vt_cols;
+                let dst_base = r * cols;
+                for c in 0..cols {
+                    svt[dst_base + c] = svd_result.vt[src_base + c] * sr;
+                }
+            }
+
+            let right_len = chi_new * 2 * br;
+            let absorb = scratch_slice(&mut self.scratch_absorb, right_len);
+            crate::backend::gemm::gemm_nn(
+                absorb,
+                &self.scratch_theta[..chi_new * cols],
+                &self.sites[s + 1].data,
+                chi_new,
+                cols,
+                2 * br,
+            );
+            self.sites[s + 1].bond_left = chi_new;
+            self.sites[s + 1].data.resize(right_len, ZERO);
+            self.sites[s + 1]
+                .data
+                .copy_from_slice(&self.scratch_absorb[..right_len]);
+            self.bond_high_water = self.bond_high_water.max(chi_new.min(self.max_bond_dim));
+        }
+
+        self.center = Some(last);
+        Ok(())
+    }
+
+    /// Overwrite this MPS state's site tensors and layout from `src`, reusing allocated
+    /// site and scratch buffers across repeated shots.
+    pub(crate) fn copy_state_from(&mut self, src: &Self) {
+        self.num_qubits = src.num_qubits;
+        self.max_bond_dim = src.max_bond_dim;
+        self.svd_epsilon = src.svd_epsilon;
+        if self.sites.len() != src.sites.len() {
+            self.sites.clone_from(&src.sites);
+        } else {
+            for (dst, s) in self.sites.iter_mut().zip(&src.sites) {
+                dst.bond_left = s.bond_left;
+                dst.bond_right = s.bond_right;
+                dst.data.clone_from(&s.data);
+            }
+        }
+        self.logical_to_site.clone_from(&src.logical_to_site);
+        self.site_to_logical.clone_from(&src.site_to_logical);
+        self.truncation_discarded = src.truncation_discarded;
+        self.truncation_angle = src.truncation_angle;
+        self.min_fidelity_estimate = src.min_fidelity_estimate;
+        self.center = src.center;
+        self.bond_high_water = src.bond_high_water;
+        self.fresh_zero = src.fresh_zero;
     }
 
     /// Apply the exact bond-2 MPO `cos_half * I + neg_i_sin_half * prod P_s` across

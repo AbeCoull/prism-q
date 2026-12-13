@@ -237,6 +237,101 @@ pub(crate) fn coset_table() -> &'static [CosetRep; NUM_COSETS] {
     TABLE.get_or_init(build_all_cosets)
 }
 
+/// Number of distinct Klein four-group symmetry orbits of `T[p, q, r, s]`: `(256 + 3*16) / 4`.
+const NUM_PURITY_ORBITS: usize = 76;
+
+#[derive(Clone, Copy)]
+struct PurityOrbit {
+    p: u8,
+    q: u8,
+    r: u8,
+    s: u8,
+    i0: u8,
+    i1: u8,
+    i2: u8,
+    i3: u8,
+}
+
+const fn build_purity_orbits() -> [PurityOrbit; NUM_PURITY_ORBITS] {
+    let mut orbits = [PurityOrbit {
+        p: 0,
+        q: 0,
+        r: 0,
+        s: 0,
+        i0: 0,
+        i1: 0,
+        i2: 0,
+        i3: 0,
+    }; NUM_PURITY_ORBITS];
+    let mut count = 0usize;
+    let mut p = 0u8;
+    while p < 4 {
+        let mut q = 0u8;
+        while q < 4 {
+            let mut r = 0u8;
+            while r < 4 {
+                let mut s = 0u8;
+                while s < 4 {
+                    let i0 = ((p * 4 + q) * 4 + r) * 4 + s;
+                    let i1 = ((r * 4 + s) * 4 + p) * 4 + q;
+                    let i2 = ((q * 4 + p) * 4 + s) * 4 + r;
+                    let i3 = ((s * 4 + r) * 4 + q) * 4 + p;
+                    if i0 <= i1 && i0 <= i2 && i0 <= i3 {
+                        orbits[count] = PurityOrbit {
+                            p,
+                            q,
+                            r,
+                            s,
+                            i0,
+                            i1,
+                            i2,
+                            i3,
+                        };
+                        count += 1;
+                    }
+                    s += 1;
+                }
+                r += 1;
+            }
+            q += 1;
+        }
+        p += 1;
+    }
+    assert!(count == NUM_PURITY_ORBITS);
+    orbits
+}
+
+const PURITY_ORBITS: [PurityOrbit; NUM_PURITY_ORBITS] = build_purity_orbits();
+
+#[inline(always)]
+fn norm_sqr_slice(a: &[Complex64]) -> f64 {
+    let mut re = 0.0f64;
+    for &x in a {
+        re += x.re * x.re + x.im * x.im;
+    }
+    re
+}
+
+#[inline(always)]
+fn real_dot_conj_slice(a: &[Complex64], b: &[Complex64]) -> f64 {
+    let mut re = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        re += x.re * y.re + x.im * y.im;
+    }
+    re
+}
+
+#[inline(always)]
+fn dot_conj_slice(a: &[Complex64], b: &[Complex64]) -> Complex64 {
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        re += x.re * y.re + x.im * y.im;
+        im += x.im * y.re - x.re * y.im;
+    }
+    Complex64::new(re, im)
+}
+
 /// Compute `T[p, q, r, s] = Tr(Theta_p Theta_q^dag Theta_r Theta_s^dag)` and
 /// `norm_sq = ||Theta||_F^2` for a canonical two-site tensor `theta` of shape `(bl, 4, br)`.
 pub(crate) fn compute_purity_tensor(
@@ -297,21 +392,24 @@ pub(crate) fn compute_purity_tensor(
             }
         }
 
-        // T[p, q, r, s] = Tr(G[p, q] * G[r, s]) = sum_{a, b} G[p, q][a, b] * conj(G[s, r][a, b]).
-        for p in 0..4 {
-            for q in 0..4 {
-                let g_pq = &scratch.grams[p * 4 + q][..gram_len];
-                for r in 0..4 {
-                    for s in 0..4 {
-                        let g_sr = &scratch.grams[s * 4 + r][..gram_len];
-                        let mut acc = ZERO;
-                        for (&x, &y) in g_pq.iter().zip(g_sr.iter()) {
-                            acc += x * y.conj();
-                        }
-                        t[((p * 4 + q) * 4 + r) * 4 + s] = acc;
-                    }
-                }
-            }
+        // T[p, q, r, s] = Tr(G[p, q] G[r, s]) = sum_{a, b} G[p, q][a, b] * conj(G[s, r][a, b]),
+        // with symmetries T[r, s, p, q] = T[p, q, r, s] and T[q, p, s, r] = T[s, r, q, p] = conj(T).
+        for o in &PURITY_ORBITS {
+            let g_pq = &scratch.grams[o.p as usize * 4 + o.q as usize][..gram_len];
+            let v = if o.i0 == o.i3 {
+                Complex64::new(norm_sqr_slice(g_pq), 0.0)
+            } else if o.i0 == o.i2 {
+                let g_sr = &scratch.grams[o.s as usize * 4 + o.r as usize][..gram_len];
+                Complex64::new(real_dot_conj_slice(g_pq, g_sr), 0.0)
+            } else {
+                let g_sr = &scratch.grams[o.s as usize * 4 + o.r as usize][..gram_len];
+                dot_conj_slice(g_pq, g_sr)
+            };
+            let vc = v.conj();
+            t[o.i0 as usize] = v;
+            t[o.i1 as usize] = v;
+            t[o.i2 as usize] = vc;
+            t[o.i3 as usize] = vc;
         }
         (t, norm_sq)
     } else {
@@ -350,21 +448,23 @@ pub(crate) fn compute_purity_tensor(
         }
 
         // T[p, q, r, s] = Tr((Theta_q^dag Theta_r)(Theta_s^dag Theta_p))
-        //               = sum_{a, b} conj(K[q, r][a, b]) * K[p, s][a, b].
-        for p in 0..4 {
-            for q in 0..4 {
-                for r in 0..4 {
-                    let k_qr = &scratch.grams[q * 4 + r][..gram_len];
-                    for s in 0..4 {
-                        let k_ps = &scratch.grams[p * 4 + s][..gram_len];
-                        let mut acc = ZERO;
-                        for (&x, &y) in k_qr.iter().zip(k_ps.iter()) {
-                            acc += x.conj() * y;
-                        }
-                        t[((p * 4 + q) * 4 + r) * 4 + s] = acc;
-                    }
-                }
-            }
+        //               = sum_{a, b} K[p, s][a, b] * conj(K[q, r][a, b]).
+        for o in &PURITY_ORBITS {
+            let k_ps = &scratch.grams[o.p as usize * 4 + o.s as usize][..gram_len];
+            let v = if o.i0 == o.i2 {
+                Complex64::new(norm_sqr_slice(k_ps), 0.0)
+            } else if o.i0 == o.i3 {
+                let k_qr = &scratch.grams[o.q as usize * 4 + o.r as usize][..gram_len];
+                Complex64::new(real_dot_conj_slice(k_ps, k_qr), 0.0)
+            } else {
+                let k_qr = &scratch.grams[o.q as usize * 4 + o.r as usize][..gram_len];
+                dot_conj_slice(k_ps, k_qr)
+            };
+            let vc = v.conj();
+            t[o.i0 as usize] = v;
+            t[o.i1 as usize] = v;
+            t[o.i2 as usize] = vc;
+            t[o.i3 as usize] = vc;
         }
         (t, norm_sq)
     }

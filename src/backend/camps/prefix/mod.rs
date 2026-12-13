@@ -37,6 +37,13 @@ impl SignedPauli {
         }
     }
 
+    /// Overwrite bit words and phase from `src`, reusing existing word buffers.
+    pub(crate) fn copy_from(&mut self, src: &Self) {
+        self.x.clone_from(&src.x);
+        self.z.clone_from(&src.z);
+        self.phase4 = src.phase4;
+    }
+
     #[inline(always)]
     fn get_x(&self, q: usize) -> bool {
         (self.x[q >> 6] >> (q & 63)) & 1 == 1

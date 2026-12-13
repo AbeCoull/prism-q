@@ -46,6 +46,46 @@ pub(super) fn apply_leg_matrix(
     }
 }
 
+/// Contract rectangular `mat` (`dim_in x dim_out`, row-major) onto the middle axis of `src`
+/// (`outer x dim_in x inner`), writing `dst` of shape `outer x dim_out x inner`:
+/// `dst[o, j, i] = sum_k src[o, k, i] * mat[k * dim_out + j]`.
+pub(super) fn apply_rect_leg_matrix(
+    dst: &mut [Complex64],
+    src: &[Complex64],
+    outer: usize,
+    dim_in: usize,
+    dim_out: usize,
+    inner: usize,
+    mat: &[Complex64],
+) {
+    debug_assert_eq!(src.len(), outer * dim_in * inner);
+    debug_assert_eq!(dst.len(), outer * dim_out * inner);
+    debug_assert_eq!(mat.len(), dim_in * dim_out);
+    if dim_in == 1 && dim_out == 1 {
+        let scale = mat[0];
+        if (scale - ONE).norm_sqr() < 1e-30 {
+            dst.copy_from_slice(src);
+        } else {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = s * scale;
+            }
+        }
+        return;
+    }
+    if inner == 1 {
+        gemm_nn(dst, src, mat, outer, dim_in, dim_out);
+        return;
+    }
+    let src_block = dim_in * inner;
+    let dst_block = dim_out * inner;
+    for (dst_blk, src_blk) in dst
+        .chunks_exact_mut(dst_block)
+        .zip(src.chunks_exact(src_block))
+    {
+        gemm_tn::<false>(dst_blk, mat, src_blk, dim_in, dim_out, inner);
+    }
+}
+
 /// Permute bond axis `leg` of a site tensor `[2, dims[0], ..., dims[deg-1]]` to the
 /// trailing position `[2, D_ext, dims[leg]]`.
 pub(super) fn move_leg_to_last(
@@ -204,28 +244,24 @@ pub(super) fn frobenius_diff(a: &[Complex64], b: &[Complex64]) -> f64 {
         .sqrt()
 }
 
-/// Compute regularized Hermitian PSD square root `R` and its exact inverse `R_inv`
-/// (`R * R_inv = I`) for a `dim x dim` Hermitian PSD message matrix.
-///
-/// Eigenvalues below `reg * lambda_max` are clamped before taking the square root so
-/// `R * R_inv = I` holds to machine precision while nullspace directions are damped by
-/// `sqrt(reg)` during two-site SVD truncation.
-pub(super) fn hermitian_psd_sqrt_and_inv(
-    mat: &[Complex64],
-    dim: usize,
-    reg: f64,
-) -> (Vec<Complex64>, Vec<Complex64>) {
-    debug_assert_eq!(mat.len(), dim * dim);
-    if dim == 1 {
-        let val = mat[0].re.max(NORM_CLAMP_MIN).sqrt();
-        return (
-            vec![Complex64::new(val, 0.0)],
-            vec![Complex64::new(1.0 / val, 0.0)],
-        );
-    }
+/// Reusable buffers for Hermitian Jacobi eigendecomposition.
+#[derive(Default)]
+pub(super) struct JacobiWorkspace {
+    a: Vec<Complex64>,
+    q: Vec<Complex64>,
+    sqrt_d: Vec<f64>,
+    inv_sqrt_d: Vec<f64>,
+}
 
-    // Symmetrized copy for Jacobi diagonalization: A = Q diag(d) Q^H.
-    let mut a = vec![ZERO; dim * dim];
+/// Diagonalize Hermitian `mat` (`dim x dim`, row-major) into `ws.a` (eigenvalues on diagonal)
+/// and `ws.q` (`A = Q diag(d) Q^H`), returning the largest eigenvalue.
+fn jacobi_hermitian_evd(mat: &[Complex64], dim: usize, ws: &mut JacobiWorkspace) -> f64 {
+    let n2 = dim * dim;
+    ws.a.resize(n2, ZERO);
+    ws.q.resize(n2, ZERO);
+    let a = &mut ws.a[..n2];
+    let q = &mut ws.q[..n2];
+
     for i in 0..dim {
         a[i * dim + i] = Complex64::new(mat[i * dim + i].re, 0.0);
         for j in (i + 1)..dim {
@@ -234,7 +270,7 @@ pub(super) fn hermitian_psd_sqrt_and_inv(
             a[j * dim + i] = avg.conj();
         }
     }
-    let mut q = vec![ZERO; dim * dim];
+    q.fill(ZERO);
     for i in 0..dim {
         q[i * dim + i] = ONE;
     }
@@ -272,7 +308,6 @@ pub(super) fn hermitian_psd_sqrt_and_inv(
                 let s_pos = phase_conj * s;
                 let s_neg = phase * s;
 
-                // Update A <- J^H A J on rows and columns p, r.
                 for k in 0..dim {
                     if k != p && k != r {
                         let akp = a[k * dim + p];
@@ -292,7 +327,6 @@ pub(super) fn hermitian_psd_sqrt_and_inv(
                 a[p * dim + r] = ZERO;
                 a[r * dim + p] = ZERO;
 
-                // Accumulate eigenvectors Q <- Q J.
                 for k in 0..dim {
                     let qkp = q[k * dim + p];
                     let qkr = q[k * dim + r];
@@ -306,28 +340,69 @@ pub(super) fn hermitian_psd_sqrt_and_inv(
         }
     }
 
-    let d_max = (0..dim).map(|i| a[i * dim + i].re).fold(0.0f64, f64::max);
+    (0..dim).map(|i| a[i * dim + i].re).fold(0.0f64, f64::max)
+}
+
+/// Compute regularized Hermitian PSD square root `r_mat` and its exact inverse `r_inv`
+/// (`r_mat * r_inv = I`) into pre-allocated slices using `ws`.
+///
+/// Eigenvalues below `reg * lambda_max` are clamped before taking the square root so
+/// `r_mat * r_inv = I` holds to machine precision while nullspace directions are damped by
+/// `sqrt(reg)` during two-site SVD truncation.
+pub(super) fn hermitian_psd_sqrt_and_inv_into(
+    mat: &[Complex64],
+    dim: usize,
+    reg: f64,
+    ws: &mut JacobiWorkspace,
+    r_mat: &mut [Complex64],
+    r_inv: &mut [Complex64],
+) {
+    let n2 = dim * dim;
+    debug_assert_eq!(mat.len(), n2);
+    debug_assert_eq!(r_mat.len(), n2);
+    debug_assert_eq!(r_inv.len(), n2);
+    if dim == 1 {
+        let val = mat[0].re.max(NORM_CLAMP_MIN).sqrt();
+        r_mat[0] = Complex64::new(val, 0.0);
+        r_inv[0] = Complex64::new(1.0 / val, 0.0);
+        return;
+    }
+
+    let d_max = jacobi_hermitian_evd(mat, dim, ws);
     if d_max <= NORM_CLAMP_MIN || !d_max.is_finite() {
-        let mut id = vec![ZERO; dim * dim];
+        r_mat.fill(ZERO);
+        r_inv.fill(ZERO);
         for i in 0..dim {
-            id[i * dim + i] = ONE;
+            r_mat[i * dim + i] = ONE;
+            r_inv[i * dim + i] = ONE;
         }
-        return (id.clone(), id);
+        return;
     }
 
     let floor = (reg * d_max).max(NORM_CLAMP_MIN);
-    let mut sqrt_d = Vec::with_capacity(dim);
-    let mut inv_sqrt_d = Vec::with_capacity(dim);
+    ws.sqrt_d.resize(dim, 0.0);
+    ws.inv_sqrt_d.resize(dim, 0.0);
     for i in 0..dim {
-        let w = a[i * dim + i].re.max(floor).sqrt();
-        sqrt_d.push(w);
-        inv_sqrt_d.push(1.0 / w);
+        let w = ws.a[i * dim + i].re.max(floor).sqrt();
+        ws.sqrt_d[i] = w;
+        ws.inv_sqrt_d[i] = 1.0 / w;
     }
 
-    let mut r_mat = vec![ZERO; dim * dim];
-    let mut r_inv = vec![ZERO; dim * dim];
+    let q = &ws.q[..n2];
+    let sqrt_d = &ws.sqrt_d[..dim];
+    let inv_sqrt_d = &ws.inv_sqrt_d[..dim];
     for i in 0..dim {
-        for j in 0..dim {
+        let mut diag_r = 0.0f64;
+        let mut diag_inv = 0.0f64;
+        for k in 0..dim {
+            let p = q[i * dim + k].norm_sqr();
+            diag_r += p * sqrt_d[k];
+            diag_inv += p * inv_sqrt_d[k];
+        }
+        r_mat[i * dim + i] = Complex64::new(diag_r, 0.0);
+        r_inv[i * dim + i] = Complex64::new(diag_inv, 0.0);
+
+        for j in (i + 1)..dim {
             let mut sum_r = ZERO;
             let mut sum_inv = ZERO;
             for k in 0..dim {
@@ -336,10 +411,58 @@ pub(super) fn hermitian_psd_sqrt_and_inv(
                 sum_inv += prod * inv_sqrt_d[k];
             }
             r_mat[i * dim + j] = sum_r;
+            r_mat[j * dim + i] = sum_r.conj();
             r_inv[i * dim + j] = sum_inv;
+            r_inv[j * dim + i] = sum_inv.conj();
         }
     }
-    (r_mat, r_inv)
+}
+
+/// Compute the unregularized Hermitian PSD square root `r_mat = mat^{1/2}` (`r_mat^2 = mat`),
+/// clamping negative rounding noise to zero.
+pub(super) fn hermitian_psd_sqrt_into(
+    mat: &[Complex64],
+    dim: usize,
+    ws: &mut JacobiWorkspace,
+    r_mat: &mut [Complex64],
+) {
+    let n2 = dim * dim;
+    debug_assert_eq!(mat.len(), n2);
+    debug_assert_eq!(r_mat.len(), n2);
+    if dim == 1 {
+        r_mat[0] = Complex64::new(mat[0].re.max(0.0).sqrt(), 0.0);
+        return;
+    }
+
+    let d_max = jacobi_hermitian_evd(mat, dim, ws);
+    if d_max <= 0.0 || !d_max.is_finite() {
+        r_mat.fill(ZERO);
+        return;
+    }
+
+    ws.sqrt_d.resize(dim, 0.0);
+    for i in 0..dim {
+        ws.sqrt_d[i] = ws.a[i * dim + i].re.max(0.0).sqrt();
+    }
+
+    let q = &ws.q[..n2];
+    let sqrt_d = &ws.sqrt_d[..dim];
+    for i in 0..dim {
+        let mut diag_r = 0.0f64;
+        for k in 0..dim {
+            diag_r += q[i * dim + k].norm_sqr() * sqrt_d[k];
+        }
+        r_mat[i * dim + i] = Complex64::new(diag_r, 0.0);
+
+        for j in (i + 1)..dim {
+            let mut sum_r = ZERO;
+            for k in 0..dim {
+                sum_r += q[i * dim + k] * q[j * dim + k].conj() * sqrt_d[k];
+            }
+            r_mat[i * dim + j] = sum_r;
+            r_mat[j * dim + i] = sum_r.conj();
+        }
+    }
 }
 
 /// Principal square root of a 2x2 unitary matrix `u` (`v * v == u`, `v^H v == I`).

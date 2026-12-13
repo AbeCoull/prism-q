@@ -45,7 +45,7 @@ use smallvec::SmallVec;
 
 use crate::backend::mps::{SvdWorkspace, ThinQr};
 use crate::backend::{
-    Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, reduced_density,
+    Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, overlap, reduced_density,
     reserve_dense_output, schmidt,
 };
 use crate::circuit::Instruction;
@@ -56,13 +56,14 @@ use crate::metadata::{BondReport, Exactness, ResolvedBackend};
 use crate::pauli::PauliTerm;
 
 mod bp;
+mod diagnostics;
 mod evolve;
 mod linalg;
 mod readout;
 
 use bp::{BpScratch, BpState, has_entangled_cycles, run_bp_pass};
-use linalg::{ONE, ZERO};
-use readout::{MAX_DENSE_CONTRACTION_QUBITS, find_plaquettes};
+use linalg::{JacobiWorkspace, ONE, ZERO};
+use readout::{MAX_DENSE_CONTRACTION_QUBITS, MAX_PAULI_RDM_QUBITS};
 
 const DEFAULT_SVD_EPSILON: f64 = 1e-12;
 const EXACT_DISCARD_BOUND: f64 = DEFAULT_SVD_EPSILON * DEFAULT_SVD_EPSILON;
@@ -104,6 +105,13 @@ pub(super) struct BondEdge {
     pub(super) dim: usize,
 }
 
+#[derive(Default)]
+pub(super) struct EnvLegScratch {
+    pub(super) slot: usize,
+    pub(super) r_mat: Vec<Complex64>,
+    pub(super) r_inv: Vec<Complex64>,
+}
+
 /// Graph-native tensor-network belief propagation backend with bounded bond dimension.
 pub struct TensorNetworkBpBackend {
     num_qubits: usize,
@@ -124,7 +132,10 @@ pub struct TensorNetworkBpBackend {
     limits: ResolvedLimits,
     layer_touched: Vec<bool>,
     layer_2q_count: usize,
+    gates_since_global_bp: usize,
+    global_bp_sweeps: usize,
     bp_swept_for_truncation: bool,
+    state_epoch: u64,
     scratch_u: Vec<Complex64>,
     scratch_v: Vec<Complex64>,
     scratch_tmp: Vec<Complex64>,
@@ -138,6 +149,9 @@ pub struct TensorNetworkBpBackend {
     qr_u: ThinQr,
     qr_v: ThinQr,
     svd: SvdWorkspace,
+    jacobi: JacobiWorkspace,
+    env_u: SmallVec<[EnvLegScratch; 6]>,
+    env_v: SmallVec<[EnvLegScratch; 6]>,
     bp_scratch: BpScratch,
 }
 
@@ -162,7 +176,10 @@ impl Clone for TensorNetworkBpBackend {
             limits: self.limits,
             layer_touched: self.layer_touched.clone(),
             layer_2q_count: self.layer_2q_count,
+            gates_since_global_bp: self.gates_since_global_bp,
+            global_bp_sweeps: self.global_bp_sweeps,
             bp_swept_for_truncation: self.bp_swept_for_truncation,
+            state_epoch: self.state_epoch,
             scratch_u: Vec::new(),
             scratch_v: Vec::new(),
             scratch_tmp: Vec::new(),
@@ -176,6 +193,9 @@ impl Clone for TensorNetworkBpBackend {
             qr_u: ThinQr::default(),
             qr_v: ThinQr::default(),
             svd: SvdWorkspace::default(),
+            jacobi: JacobiWorkspace::default(),
+            env_u: SmallVec::new(),
+            env_v: SmallVec::new(),
             bp_scratch: BpScratch::default(),
         }
     }
@@ -215,7 +235,10 @@ impl TensorNetworkBpBackend {
             limits: *limits,
             layer_touched: Vec::new(),
             layer_2q_count: 0,
+            gates_since_global_bp: 0,
+            global_bp_sweeps: 0,
             bp_swept_for_truncation: false,
+            state_epoch: 0,
             scratch_u: Vec::new(),
             scratch_v: Vec::new(),
             scratch_tmp: Vec::new(),
@@ -229,6 +252,9 @@ impl TensorNetworkBpBackend {
             qr_u: ThinQr::default(),
             qr_v: ThinQr::default(),
             svd: SvdWorkspace::default(),
+            jacobi: JacobiWorkspace::default(),
+            env_u: SmallVec::new(),
+            env_v: SmallVec::new(),
             bp_scratch: BpScratch::default(),
         }
     }
@@ -271,7 +297,10 @@ impl TensorNetworkBpBackend {
 
     /// Enable or disable 2x2 plaquette 1-loop readout correction on girth-4 cycles.
     pub fn set_plaquette_readout(&mut self, enabled: bool) {
-        self.plaquette_readout = enabled;
+        if self.plaquette_readout != enabled {
+            self.plaquette_readout = enabled;
+            self.bp.borrow_mut().plaquette_cache.invalidate();
+        }
     }
 
     /// Converge belief-propagation messages if stale and return the final Frobenius residual.
@@ -321,6 +350,8 @@ impl TensorNetworkBpBackend {
             self.bp_max_iters,
             &mut self.bp_scratch,
         );
+        self.gates_since_global_bp = 0;
+        self.global_bp_sweeps += 1;
     }
 
     pub(super) fn ensure_bp_const(&self) {
@@ -356,6 +387,15 @@ impl crate::backend::sealed::Sealed for TensorNetworkBpBackend {
             pauli_expectation: true,
             ..crate::backend::BackendCapabilities::DEFAULT
         }
+    }
+
+    fn uses_statevector_batching(&self) -> bool {
+        false
+    }
+
+    fn reseed_for_shot(&mut self, seed: u64) -> bool {
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        true
     }
 }
 
@@ -399,13 +439,16 @@ impl Backend for TensorNetworkBpBackend {
         self.total_discarded = 0.0;
         self.bond_high_water = 1;
         self.layer_2q_count = 0;
+        self.gates_since_global_bp = 0;
+        self.global_bp_sweeps = 0;
         self.bp_swept_for_truncation = false;
+        self.state_epoch = self.state_epoch.wrapping_add(1);
         self.layer_touched.clear();
         self.layer_touched.resize(num_qubits, false);
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
-        self.sites = (0..num_qubits)
-            .map(|_| SiteTensor::new_zero_state())
-            .collect();
+        self.sites.clear();
+        self.sites
+            .resize_with(num_qubits, SiteTensor::new_zero_state);
         self.edges.clear();
         self.edge_map.clear();
         {
@@ -414,6 +457,9 @@ impl Backend for TensorNetworkBpBackend {
             bp.dirty = false;
             bp.residual = 0.0;
             bp.iterations = 0;
+            bp.color_edge_count = 0;
+            bp.color_classes.clear();
+            bp.plaquette_cache.clear_all();
         }
         Ok(())
     }
@@ -445,13 +491,7 @@ impl Backend for TensorNetworkBpBackend {
     }
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
-        for inst in instructions {
-            self.apply(inst)?;
-        }
-        if self.bp.borrow().dirty && !self.edges.is_empty() {
-            self.run_bp_inner();
-        }
-        Ok(())
+        self.apply_instructions_batched(instructions)
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
@@ -477,36 +517,7 @@ impl Backend for TensorNetworkBpBackend {
     }
 
     fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
-        self.ensure_bp_const();
-        let rho = self.site_rdm_1q_converged(qubit);
-        if self.plaquette_readout && self.sites[qubit].neighbors.len() >= 2 {
-            let plaquettes = find_plaquettes(&self.sites, &self.edges);
-            if !plaquettes.is_empty() {
-                let ex = self.pauli_expectation_1q_with_plaquettes(
-                    qubit,
-                    crate::pauli::PauliAxis::X,
-                    &plaquettes,
-                );
-                let ey = self.pauli_expectation_1q_with_plaquettes(
-                    qubit,
-                    crate::pauli::PauliAxis::Y,
-                    &plaquettes,
-                );
-                let ez = self.pauli_expectation_1q_with_plaquettes(
-                    qubit,
-                    crate::pauli::PauliAxis::Z,
-                    &plaquettes,
-                );
-                let p0 = ((1.0 + ez) * 0.5).clamp(0.0, 1.0);
-                let p1 = (1.0 - p0).clamp(0.0, 1.0);
-                let off = Complex64::new(ex * 0.5, -ey * 0.5);
-                return Ok([
-                    [Complex64::new(p0, 0.0), off],
-                    [off.conj(), Complex64::new(p1, 0.0)],
-                ]);
-            }
-        }
-        Ok(rho)
+        Ok(self.reduced_density_matrix_1q_cached(qubit))
     }
 
     fn reduced_density_matrix(&mut self, subsystem: &[usize]) -> Result<Vec<Complex64>> {
@@ -530,10 +541,14 @@ impl Backend for TensorNetworkBpBackend {
             reduced_density::normalize_trace(&mut rho, 1usize << k);
             return Ok(rho);
         }
+        if k <= MAX_PAULI_RDM_QUBITS {
+            return Ok(self.rdm_from_paulis(subsystem));
+        }
         Err(PrismError::BackendUnsupported {
             backend: self.name().into(),
             operation: format!(
-                "reduced density matrix on {k} qubits for {}-qubit TN-BP state",
+                "reduced density matrix on {k} qubits for {}-qubit TN-BP state \
+                 (supported up to {MAX_PAULI_RDM_QUBITS} qubits past {MAX_DENSE_CONTRACTION_QUBITS})",
                 self.num_qubits
             ),
         })
@@ -543,20 +558,7 @@ impl Backend for TensorNetworkBpBackend {
         for obs in observables {
             crate::observable::validate_observable(obs, self.num_qubits)?;
         }
-        if self.num_qubits == 0 {
-            return Ok(vec![1.0; observables.len()]);
-        }
-        self.ensure_bp_const();
-        let plaquettes = if self.plaquette_readout {
-            find_plaquettes(&self.sites, &self.edges)
-        } else {
-            Vec::new()
-        };
-        let mut out = Vec::with_capacity(observables.len());
-        for obs in observables {
-            out.push(self.pauli_expectation_terms_with_plaquettes(obs, &plaquettes));
-        }
-        Ok(out)
+        Ok(self.pauli_expectations_batched(observables))
     }
 
     fn probabilities(&self) -> Result<Vec<f64>> {
@@ -596,24 +598,21 @@ impl Backend for TensorNetworkBpBackend {
     }
 
     fn schmidt_values(&mut self, subsystem: &[usize]) -> Result<Vec<f64>> {
-        schmidt::validate_subsystem(subsystem, self.num_qubits)?;
-        if self.num_qubits <= MAX_DENSE_CONTRACTION_QUBITS {
-            let state = self.contract_dense_statevector()?;
-            return schmidt::dense_schmidt_values(
-                self.name(),
-                &state,
-                self.num_qubits,
-                subsystem,
-                &self.limits,
-            );
+        self.schmidt_values_bp(subsystem)
+    }
+
+    fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {
+        overlap::require_equal_width(self.num_qubits, other.num_qubits())?;
+        if let Some(rhs) = other.as_any().and_then(|a| a.downcast_ref::<Self>()) {
+            return self.overlap_sq_tn_bp(rhs);
         }
-        Err(PrismError::BackendUnsupported {
-            backend: self.name().into(),
-            operation: format!(
-                "Schmidt values for {}-qubit TN-BP state (supported up to {MAX_DENSE_CONTRACTION_QUBITS} qubits)",
-                self.num_qubits
-            ),
-        })
+        overlap::export_overlap_sq(
+            self.name(),
+            self.num_qubits,
+            || self.export_statevector(),
+            other,
+            &self.limits,
+        )
     }
 }
 

@@ -2076,6 +2076,74 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
     group.finish();
 }
 
+fn pauli_rot_trotter_circuit(n: usize, layers: usize) -> Circuit {
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.21 + 0.03 * q as f64), &[q]);
+    }
+    for layer in 0..layers {
+        for q in 0..n.saturating_sub(3) {
+            let theta = 0.13 + 0.017 * ((layer * n + q) as f64);
+            circuit.add_pauli_rotation(
+                theta,
+                &[
+                    PauliTerm::x(q),
+                    PauliTerm::y(q + 1),
+                    PauliTerm::z(q + 2),
+                    PauliTerm::x(q + 3),
+                ],
+            );
+        }
+    }
+    circuit
+}
+
+fn bench_gpu_pauli_rot_and_rdm(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let sizes: &[usize] = if is_fast() { &[20] } else { &[20, 24] };
+
+    let mut group = c.benchmark_group("gpu/pauli_rot");
+    for &n in sizes {
+        let Some(mut backend) = resident_backend(&ctx, n) else {
+            continue;
+        };
+        let circuit = pauli_rot_trotter_circuit(n, 2);
+        let fused = fuse_for(&backend, &circuit);
+        configure_width(&mut group, n);
+        group.bench_function(BenchmarkId::new("trotter4_l2", n), |b| {
+            b.iter(|| {
+                backend.apply_instructions(&fused.instructions).unwrap();
+                ctx.synchronize().unwrap();
+            });
+        });
+    }
+    group.finish();
+
+    let mut group = c.benchmark_group("gpu/rdm");
+    for &n in sizes {
+        let Some(mut backend) = resident_backend(&ctx, n) else {
+            continue;
+        };
+        let prep = fuse_for(&backend, &circuits::hardware_efficient_ansatz(n, 2, SEED));
+        backend.apply_instructions(&prep.instructions).unwrap();
+        ctx.synchronize().unwrap();
+
+        let sub3 = [0, n / 3, (2 * n) / 3];
+        let sub4 = [0, n / 4, n / 2, (3 * n) / 4];
+        configure_width(&mut group, n);
+        group.bench_function(BenchmarkId::new("sv_rdm_3q", n), |b| {
+            b.iter(|| black_box(backend.reduced_density_matrix(black_box(&sub3)).unwrap()));
+        });
+        group.bench_function(BenchmarkId::new("sv_rdm_4q", n), |b| {
+            b.iter(|| black_box(backend.reduced_density_matrix(black_box(&sub4)).unwrap()));
+        });
+        group.bench_function(BenchmarkId::new("sv_schmidt_3q", n), |b| {
+            b.iter(|| black_box(backend.schmidt_values(black_box(&sub3)).unwrap()));
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -2096,6 +2164,7 @@ criterion_group! {
         bench_gpu_spectral_dm,
         bench_gpu_cyclotomic,
         bench_gpu_pauli_path,
-        bench_gpu_adjoint
+        bench_gpu_adjoint,
+        bench_gpu_pauli_rot_and_rdm
 }
 criterion_main!(benches);

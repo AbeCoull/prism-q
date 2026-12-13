@@ -91,6 +91,12 @@ pub(crate) enum TileOp<'a> {
         lo: usize,
         m: &'a [[Complex64; 4]; 4],
     },
+    /// Multi-qubit Pauli rotation `exp(-i theta / 2 * P)` on global bit masks.
+    PauliRot {
+        xmask: u64,
+        zmask: u64,
+        theta: f64,
+    },
     /// A gate no tile carries, dispatched as the per-gate path would.
     Gate {
         gate: &'a Gate,
@@ -280,6 +286,7 @@ impl TileOp<'_> {
             TileOp::Swap { a, b } => (bit(a) | bit(b), bit(a) | bit(b)),
             TileOp::Diag2 { a, b, .. } => (bit(a) | bit(b), 0),
             TileOp::Dense2q { hi, lo, .. } => (bit(hi) | bit(lo), bit(hi) | bit(lo)),
+            TileOp::PauliRot { xmask, zmask, .. } => (xmask | zmask, xmask),
             TileOp::Gate { targets, .. } => {
                 let all = targets.iter().fold(0, |m, &q| m | bit(q));
                 (all, all)
@@ -301,6 +308,14 @@ impl TileOp<'_> {
             | TileOp::Swap { a, b }
             | TileOp::Diag2 { a, b, .. }
             | TileOp::Dense2q { hi: a, lo: b, .. } => check_pair(n, a, b),
+            TileOp::PauliRot { xmask, zmask, .. } => {
+                let support = xmask | zmask;
+                if n < 64 && (support >> n) != 0 {
+                    check_qubit(n, 63 - support.leading_zeros() as usize)
+                } else {
+                    Ok(())
+                }
+            }
             TileOp::Gate { .. } => Ok(()),
         }
     }
@@ -315,6 +330,7 @@ impl TileOp<'_> {
             }
             TileOp::Cx { .. } | TileOp::Swap { .. } => Some(0),
             TileOp::Dense2q { .. } => Some(48),
+            TileOp::PauliRot { .. } => Some(3),
             TileOp::Gate { .. } => None,
         }
     }
@@ -473,11 +489,57 @@ pub(crate) fn lower<'a>(ops: &mut Vec<TileOp<'a>>, gate: &'a Gate, targets: &'a 
                 }
             }
         }
-        Gate::Mcu(_)
-        | Gate::QftBlock { .. }
-        | Gate::PauliRot(_)
-        | Gate::MultiPauliRot(_)
-        | Gate::Unitary(_) => ops.push(TileOp::Gate { gate, targets }),
+        Gate::PauliRot(data) => {
+            if targets.iter().all(|&q| q < 64) {
+                let (xmask, zmask, _) = crate::gates::pauli_rot_masks(targets, data.axes());
+                push_pauli_rot(ops, xmask as u64, zmask as u64, data.theta());
+            } else {
+                ops.push(TileOp::Gate { gate, targets });
+            }
+        }
+        Gate::MultiPauliRot(data) => {
+            for &(xmask, zmask, theta) in data.rotations() {
+                push_pauli_rot(ops, xmask as u64, zmask as u64, theta);
+            }
+        }
+        Gate::Mcu(_) | Gate::QftBlock { .. } | Gate::Unitary(_) => {
+            ops.push(TileOp::Gate { gate, targets });
+        }
+    }
+}
+
+fn push_pauli_rot<'a>(ops: &mut Vec<TileOp<'a>>, xmask: u64, zmask: u64, theta: f64) {
+    let support = xmask | zmask;
+    match support.count_ones() {
+        0 => {
+            let (sn, cs) = (theta * 0.5).sin_cos();
+            let p = Complex64::new(cs, -sn);
+            push_diag1(ops, 0, [p, p]);
+        }
+        1 => {
+            let q = support.trailing_zeros() as usize;
+            let gate = match (xmask != 0, zmask != 0) {
+                (true, true) => Gate::Ry(theta),
+                (true, false) => Gate::Rx(theta),
+                _ => Gate::Rz(theta),
+            };
+            push_1q(ops, q, gate.matrix_2x2());
+        }
+        2 if xmask == 0 => {
+            let q0 = zmask.trailing_zeros() as usize;
+            let q1 = (zmask & (zmask - 1)).trailing_zeros() as usize;
+            let m = Gate::Rzz(theta).matrix_4x4();
+            ops.push(TileOp::Diag2 {
+                a: q0,
+                b: q1,
+                d: [m[0][0], m[1][1], m[2][2], m[3][3]],
+            });
+        }
+        _ => ops.push(TileOp::PauliRot {
+            xmask,
+            zmask,
+            theta,
+        }),
     }
 }
 
@@ -615,6 +677,13 @@ fn op_ozaki_work(op: &TileOp<'_>) -> usize {
         }
         TileOp::Diag1 { d, .. } => usize::from(unit_axis_pair(*d).is_none()),
         TileOp::Diag2 { .. } => 2,
+        TileOp::PauliRot { xmask, .. } => {
+            if *xmask == 0 {
+                2
+            } else {
+                4
+            }
+        }
         TileOp::Anti1 { .. } | TileOp::Cx { .. } | TileOp::Swap { .. } | TileOp::Gate { .. } => 0,
     }
 }
@@ -953,6 +1022,11 @@ fn launch_single(
             k::launch_apply_matrix_2q(ctx, state, a, b, &m)
         }
         TileOp::Dense2q { hi, lo, m } => k::launch_apply_matrix_2q(ctx, state, hi, lo, m),
+        TileOp::PauliRot {
+            xmask,
+            zmask,
+            theta,
+        } => k::launch_apply_pauli_rot_masks(ctx, state, xmask, zmask, theta),
         TileOp::Gate { .. } => unreachable!("gates dispatch through the backend"),
     }
 }

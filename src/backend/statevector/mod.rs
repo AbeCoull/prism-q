@@ -14,8 +14,8 @@
 //!
 //! The full gate set, including MCU, every fused or batched variant, a native
 //! `Gate::QftBlock` kernel (on the CPU path for blocks starting at qubit 0, on the
-//! device for any range), a native `Gate::Unitary` kernel on both host and device,
-//! and native `Gate::PauliRot` on the CPU path.
+//! device for any range), and native `Gate::Unitary` and `Gate::PauliRot` kernels
+//! on both host and device.
 //!
 //! # When to prefer this backend
 //!
@@ -135,37 +135,6 @@ pub(super) fn rdm_sum_add(
 /// free memory (stub device) falls through to the allocation attempt, whose
 /// own error stays authoritative; so does a lost race against another process
 /// allocating between this check and the allocation.
-/// Apply `exp(-i θ P / 2)` on the device through its CNOT-ladder lowering.
-#[cfg(feature = "gpu")]
-fn launch_pauli_rotation_gpu(
-    ctx: &GpuContext,
-    gpu: &mut GpuState,
-    theta: f64,
-    targets: &[usize],
-    axes: &[crate::pauli::PauliAxis],
-) -> Result<()> {
-    use crate::gpu::kernels::dense as k;
-
-    let mut result = Ok(());
-    crate::circuit::pauli_rotation_lowering(theta, targets, axes, |step, tgts| {
-        if result.is_err() {
-            return;
-        }
-        result = match &step {
-            Gate::Cx => k::launch_apply_cx(ctx, gpu, tgts[0], tgts[1]),
-            _ => {
-                let mat = step.matrix_2x2();
-                if step.is_diagonal_1q() {
-                    k::launch_apply_diagonal_1q(ctx, gpu, tgts[0], mat[0][0], mat[1][1])
-                } else {
-                    k::launch_apply_gate_1q(ctx, gpu, tgts[0], mat)
-                }
-            }
-        };
-    });
-    result
-}
-
 #[cfg(feature = "gpu")]
 fn check_device_budget(context: &GpuContext, num_qubits: usize) -> crate::error::Result<()> {
     let needed = (num_qubits < usize::BITS as usize - 4)
@@ -498,16 +467,13 @@ impl StatevectorBackend {
                 *big_endian,
             ),
             Gate::PauliRot(data) => {
-                launch_pauli_rotation_gpu(&ctx, gpu, data.theta, targets, &data.axes)
+                k::launch_apply_pauli_rot(&ctx, gpu, data.theta, targets, &data.axes)
             }
             Gate::MultiPauliRot(data) => {
-                let mut result = Ok(());
-                data.for_each_rotation(|theta, targets, axes| {
-                    if result.is_ok() {
-                        result = launch_pauli_rotation_gpu(&ctx, gpu, theta, targets, axes);
-                    }
-                });
-                result
+                for &(xmask, zmask, theta) in data.rotations() {
+                    k::launch_apply_pauli_rot_masks(&ctx, gpu, xmask as u64, zmask as u64, theta)?;
+                }
+                Ok(())
             }
             Gate::Unitary(data) => k::launch_apply_unitary_nq(&ctx, gpu, targets, data.matrix()),
             Gate::MultiFused(data) => {
@@ -1038,6 +1004,29 @@ impl StatevectorBackend {
             }
         }
     }
+    #[cfg(feature = "gpu")]
+    fn reduced_density_matrix_gpu(&mut self, subsystem: &[usize]) -> Result<Vec<Complex64>> {
+        self.sync_measure_log()?;
+        let gpu = self
+            .gpu_state
+            .as_ref()
+            .expect("gpu_state checked by caller");
+        let ctx = gpu.context();
+        let dim = 1usize << subsystem.len();
+        let mut rho = match *subsystem {
+            [q] => {
+                let m = crate::gpu::kernels::dense::reduced_density_matrix_1q(ctx, gpu, q)?;
+                vec![m[0][0], m[0][1], m[1][0], m[1][1]]
+            }
+            [q0, q1] => {
+                let m = crate::gpu::kernels::dense::reduced_density_matrix_2q(ctx, gpu, q1, q0)?;
+                m.into_iter().flatten().collect()
+            }
+            _ => crate::gpu::kernels::dense::reduced_density_matrix_nq(ctx, gpu, subsystem)?,
+        };
+        reduced_density::normalize_trace(&mut rho, dim);
+        Ok(rho)
+    }
 }
 
 impl crate::backend::sealed::Sealed for StatevectorBackend {
@@ -1049,16 +1038,7 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         crate::backend::BackendCapabilities {
             initial_state: true,
             qft_block: qft_block_enabled(),
-            pauli_rotation: {
-                #[cfg(feature = "gpu")]
-                {
-                    self.gpu_context.is_none()
-                }
-                #[cfg(not(feature = "gpu"))]
-                {
-                    true
-                }
-            },
+            pauli_rotation: true,
             two_qubit_kraus: true,
             pauli_expectation: true,
             ..crate::backend::BackendCapabilities::DEFAULT
@@ -1495,23 +1475,16 @@ impl Backend for StatevectorBackend {
     fn schmidt_values(&mut self, subsystem: &[usize]) -> Result<Vec<f64>> {
         schmidt::validate_subsystem(subsystem, self.num_qubits)?;
         #[cfg(feature = "gpu")]
-        if let Some(gpu) = self.gpu_state.as_ref() {
-            if self.num_qubits + 1 > self.limits.export_cap() {
-                return Err(schmidt::export_cap_exceeded(
-                    self.name(),
-                    "Schmidt values across a cut, as a gathered copy and thin factor".to_string(),
-                    self.num_qubits + 1,
-                    &self.limits,
-                ));
-            }
-            let state = gpu.export_statevector()?;
-            return schmidt::dense_schmidt_values(
+        if self.gpu_state.is_some() {
+            let side = schmidt::smaller_side(subsystem, self.num_qubits);
+            schmidt::check_schmidt_side(
                 self.name(),
-                &state,
-                self.num_qubits,
-                subsystem,
+                "Schmidt values across a cut",
+                side.len(),
                 &self.limits,
-            );
+            )?;
+            let rho = self.reduced_density_matrix_gpu(&side)?;
+            return Ok(schmidt::schmidt_values_from_density(&rho, 1 << side.len()));
         }
         schmidt::dense_schmidt_values(
             self.name(),
@@ -1523,29 +1496,18 @@ impl Backend for StatevectorBackend {
     }
 
     /// Partial trace over the complement at `2^(n + k)` multiply-adds, scaled
-    /// to trace one afterwards, which covers the `pending_norm` too. A
-    /// device-resident state is read back first.
+    /// to trace one afterwards, which covers `pending_norm`. A device-resident
+    /// state reduces on the device without exporting the full statevector.
     fn reduced_density_matrix(&mut self, subsystem: &[usize]) -> Result<Vec<Complex64>> {
         schmidt::validate_qubit_set(subsystem, self.num_qubits)?;
         let dim =
             reduced_density::reduced_density_side(self.name(), subsystem.len(), &self.limits)?;
         #[cfg(feature = "gpu")]
-        let readback = if let Some(gpu) = self.gpu_state.as_ref() {
-            dense_statevector_len(
-                self.name(),
-                "reduced density matrix GPU readback",
-                self.num_qubits,
-                &self.limits,
-            )?;
-            Some(gpu.export_statevector()?)
-        } else {
-            None
-        };
-        #[cfg(feature = "gpu")]
-        let state = readback.as_deref().unwrap_or(self.state.as_slice());
-        #[cfg(not(feature = "gpu"))]
-        let state = self.state.as_slice();
-        let mut rho = reduced_density::dense_reduced_density(state, self.num_qubits, subsystem);
+        if self.gpu_state.is_some() {
+            return self.reduced_density_matrix_gpu(subsystem);
+        }
+        let mut rho =
+            reduced_density::dense_reduced_density(&self.state, self.num_qubits, subsystem);
         reduced_density::normalize_trace(&mut rho, dim);
         Ok(rho)
     }

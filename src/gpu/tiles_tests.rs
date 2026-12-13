@@ -42,6 +42,55 @@ fn apply_op(state: &mut [Complex64], op: &TileOp<'_>) {
                 }
             }
         }
+        TileOp::PauliRot {
+            xmask,
+            zmask,
+            theta,
+        } => {
+            let (sn, cs) = (theta * 0.5).sin_cos();
+            let xm = xmask as usize;
+            let zm = zmask as usize;
+            if xm == 0 {
+                let even = Complex64::new(cs, -sn);
+                let odd = Complex64::new(cs, sn);
+                for (i, amp) in state.iter_mut().enumerate() {
+                    *amp *= if (i & zm).count_ones() & 1 == 0 {
+                        even
+                    } else {
+                        odd
+                    };
+                }
+            } else {
+                let num_y = (xm & zm).count_ones();
+                let factor = match (num_y + 3) & 3 {
+                    0 => Complex64::new(sn, 0.0),
+                    1 => Complex64::new(0.0, sn),
+                    2 => Complex64::new(-sn, 0.0),
+                    _ => Complex64::new(0.0, -sn),
+                };
+                let pivot_bit = 1usize << xm.trailing_zeros();
+                for i in 0..state.len() {
+                    if i & pivot_bit != 0 {
+                        continue;
+                    }
+                    let j = i ^ xm;
+                    let fi = if (j & zm).count_ones() & 1 == 0 {
+                        factor
+                    } else {
+                        -factor
+                    };
+                    let fj = if (i & zm).count_ones() & 1 == 0 {
+                        factor
+                    } else {
+                        -factor
+                    };
+                    let a = state[i];
+                    let b = state[j];
+                    state[i] = a * cs + fi * b;
+                    state[j] = b * cs + fj * a;
+                }
+            }
+        }
         TileOp::Gate { gate, targets } => {
             let mut host = StatevectorBackend::new(42);
             host.init_from_amplitudes(state.to_vec(), 0).unwrap();

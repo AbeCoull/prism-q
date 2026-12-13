@@ -29,6 +29,7 @@ struct DiagList { double d[4 * PARAM_QUBITS]; int t[PARAM_QUBITS]; };
 struct TileGates { double v[8 * TILE_Q]; unsigned long long qubits; unsigned long long targets; };
 struct MixedOps { double c[MIX_MAX_COEFS]; unsigned int op[MIX_MAX_OPS]; unsigned char q[16]; int num_ops; };
 struct UnitaryMeta { unsigned long long offsets[16]; int sorted[4]; int k; int _pad; };
+struct RdmSubMeta { unsigned char sub[32]; unsigned char sorted[32]; int k; };
 
 // ============================================================================
 // Shared device helpers
@@ -57,6 +58,34 @@ __device__ __forceinline__ void apply_phase(double2 *state, unsigned long long i
 __device__ __forceinline__ double2 cmul(double2 a, double2 b)
 {
     return make_double2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+__device__ __forceinline__ double2 mul_unit_axis(double2 v, int code)
+{
+    if (code == 0) return v;
+    if (code == 1) return make_double2(-v.x, -v.y);
+    if (code == 2) return make_double2(-v.y, v.x);
+    return make_double2(v.y, -v.x);
+}
+
+__device__ __forceinline__ unsigned long long insert_zero_bit_u64(
+    unsigned long long k, int bit)
+{
+    unsigned long long low = (1ULL << bit) - 1ULL;
+    return ((k & ~low) << 1) | (k & low);
+}
+
+__device__ __forceinline__ unsigned long long insert_zero_bits_u8(
+    unsigned long long idx, const unsigned char *sorted, int count)
+{
+    for (int i = 0; i < count; ++i) {
+        int bit = (int)sorted[i];
+        unsigned long long mask_lo = (1ULL << bit) - 1ULL;
+        unsigned long long lo = idx & mask_lo;
+        unsigned long long hi = idx >> bit;
+        idx = (hi << (bit + 1)) | lo;
+    }
+    return idx;
 }
 
 // ============================================================================
@@ -165,6 +194,40 @@ extern "C" __global__ void apply_swap(
     double2 tmp = state[i01];
     state[i01] = state[i10];
     state[i10] = tmp;
+}
+
+// Multi-qubit Pauli rotation exp(-i * theta/2 * P).
+// When pivot < 0 (Z-only, xmask == 0), count == 2^n and each thread applies
+// the parity phase. Otherwise count == 2^(n-1), pivot is the lowest set bit
+// of xmask, and axis_code encodes i^{(num_y + 3) % 4} for mul_unit_axis.
+extern "C" __global__ void apply_pauli_rot(
+    double2 * __restrict__ state,
+    unsigned long long count,
+    int pivot,
+    unsigned long long xmask,
+    unsigned long long zmask,
+    int axis_code,
+    double cs,
+    double sn)
+{
+    unsigned long long m = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (m >= count) return;
+    if (pivot < 0) {
+        double si = (__popcll(m & zmask) & 1) ? sn : -sn;
+        double2 a = state[m];
+        state[m] = make_double2(fma(cs, a.x, -si * a.y), fma(cs, a.y, si * a.x));
+        return;
+    }
+    unsigned long long i = insert_zero_bit_u64(m, pivot);
+    unsigned long long j = i ^ xmask;
+    double2 ai = state[i];
+    double2 aj = state[j];
+    double si = (__popcll(j & zmask) & 1) ? -sn : sn;
+    double sj = (__popcll(i & zmask) & 1) ? -sn : sn;
+    double2 tj = mul_unit_axis(aj, axis_code);
+    double2 ti = mul_unit_axis(ai, axis_code);
+    state[i] = make_double2(fma(cs, ai.x, si * tj.x), fma(cs, ai.y, si * tj.y));
+    state[j] = make_double2(fma(cs, aj.x, sj * ti.x), fma(cs, aj.y, sj * ti.y));
 }
 
 // Parity-dependent phase (Rzz and DiagEntry::Parity2q).
@@ -792,6 +855,170 @@ extern "C" __global__ void rdm_2q_finalize(
     }
 }
 
+// General k-qubit (k >= 3) reduced density matrix over `meta.sub[0..meta.k]`,
+// where bit i of row/col index t maps to qubit meta.sub[i] (LSB = sub[0]).
+// Each block computes an 8x8 lower-triangle tile (r_tile >= c_tile) over a
+// strided slice of the 2^(n-k) environment indices. When num_splits == 1, the
+// block writes the Hermitian result directly to `out`; otherwise it writes
+// split partials for `rdm_nq_finalize`.
+__device__ __forceinline__ void rdm_tile_coords(
+    unsigned int tile_idx, unsigned int *r_tile_out, unsigned int *c_tile_out)
+{
+    unsigned int r = (unsigned int)((sqrt(8.0 * (double)tile_idx + 1.0) - 1.0) * 0.5);
+    while ((unsigned long long)(r + 1u) * (r + 2u) / 2ULL <= (unsigned long long)tile_idx) ++r;
+    while ((unsigned long long)r * (r + 1u) / 2ULL > (unsigned long long)tile_idx) --r;
+    *r_tile_out = r;
+    *c_tile_out = tile_idx - (r * (r + 1u)) / 2u;
+}
+
+extern "C" __global__ void rdm_nq_tile(
+    const double2 * __restrict__ state,
+    unsigned long long groups,
+    RdmSubMeta meta,
+    unsigned int tiles_per_side,
+    unsigned int num_tiles,
+    unsigned int num_splits,
+    double2 * __restrict__ out)
+{
+    __shared__ unsigned long long off_r[8];
+    __shared__ unsigned long long off_c[8];
+    __shared__ unsigned long long base_s[32];
+    __shared__ double2 sa[8][33];
+    __shared__ double2 sb[8][33];
+
+    const unsigned int tid = threadIdx.x;
+    const unsigned int tile_idx = blockIdx.x;
+    const unsigned int split_idx = blockIdx.y;
+    unsigned int r_tile = 0u, c_tile = 0u;
+    rdm_tile_coords(tile_idx, &r_tile, &c_tile);
+    const unsigned int r_base = r_tile * 8u;
+    const unsigned int c_base = c_tile * 8u;
+
+    if (tid < 8u) {
+        unsigned int r_idx = r_base + tid;
+        unsigned int c_idx = c_base + tid;
+        unsigned long long or_v = 0ULL;
+        unsigned long long oc_v = 0ULL;
+        for (int i = 0; i < meta.k; ++i) {
+            unsigned long long bit = 1ULL << meta.sub[i];
+            if ((r_idx >> i) & 1u) or_v |= bit;
+            if ((c_idx >> i) & 1u) oc_v |= bit;
+        }
+        off_r[tid] = or_v;
+        off_c[tid] = oc_v;
+    }
+    __syncthreads();
+
+    const unsigned int pair = tid >> 2;
+    const unsigned int dr = pair >> 3;
+    const unsigned int dc = pair & 7u;
+    const unsigned int lane = tid & 3u;
+    const unsigned int ldr = tid >> 5;
+    const unsigned int lde = tid & 31u;
+
+    double2 acc = make_double2(0.0, 0.0);
+    const unsigned long long e_start = (unsigned long long)split_idx * 32ULL;
+    const unsigned long long e_stride = (unsigned long long)num_splits * 32ULL;
+
+    for (unsigned long long e_base = e_start; e_base < groups; e_base += e_stride) {
+        if (tid < 32u) {
+            unsigned long long e = e_base + tid;
+            base_s[tid] = (e < groups) ? insert_zero_bits_u8(e, meta.sorted, meta.k) : 0ULL;
+        }
+        __syncthreads();
+
+        unsigned long long e = e_base + lde;
+        if (e < groups) {
+            unsigned long long b = base_s[lde];
+            sa[ldr][lde] = state[b | off_r[ldr]];
+            if (r_tile != c_tile) {
+                sb[ldr][lde] = state[b | off_c[ldr]];
+            }
+        } else {
+            sa[ldr][lde] = make_double2(0.0, 0.0);
+            if (r_tile != c_tile) {
+                sb[ldr][lde] = make_double2(0.0, 0.0);
+            }
+        }
+        __syncthreads();
+
+        if (r_tile == c_tile) {
+            #pragma unroll
+            for (int s = 0; s < 8; ++s) {
+                int de = (s << 2) | (int)lane;
+                double2 x = sa[dr][de];
+                double2 y = sa[dc][de];
+                acc.x = fma(x.x, y.x, fma(x.y, y.y, acc.x));
+                acc.y = fma(x.y, y.x, fma(-x.x, y.y, acc.y));
+            }
+        } else {
+            #pragma unroll
+            for (int s = 0; s < 8; ++s) {
+                int de = (s << 2) | (int)lane;
+                double2 x = sa[dr][de];
+                double2 y = sb[dc][de];
+                acc.x = fma(x.x, y.x, fma(x.y, y.y, acc.x));
+                acc.y = fma(x.y, y.x, fma(-x.x, y.y, acc.y));
+            }
+        }
+        __syncthreads();
+    }
+
+    acc.x += __shfl_down_sync(0xffffffffu, acc.x, 2);
+    acc.y += __shfl_down_sync(0xffffffffu, acc.y, 2);
+    acc.x += __shfl_down_sync(0xffffffffu, acc.x, 1);
+    acc.y += __shfl_down_sync(0xffffffffu, acc.y, 1);
+
+    if (lane == 0u) {
+        if (num_splits == 1u) {
+            unsigned long long dim = (unsigned long long)tiles_per_side * 8ULL;
+            unsigned long long r = (unsigned long long)r_base + dr;
+            unsigned long long c = (unsigned long long)c_base + dc;
+            if (r == c) {
+                out[r * dim + c] = make_double2(acc.x, 0.0);
+            } else if (r > c) {
+                out[r * dim + c] = acc;
+                out[c * dim + r] = make_double2(acc.x, -acc.y);
+            }
+        } else {
+            out[((unsigned long long)split_idx * num_tiles + tile_idx) * 64ULL + pair] = acc;
+        }
+    }
+}
+
+extern "C" __global__ void rdm_nq_finalize(
+    const double2 * __restrict__ partials,
+    unsigned int tiles_per_side,
+    unsigned int num_tiles,
+    unsigned int num_splits,
+    double2 * __restrict__ out)
+{
+    const unsigned int tile_idx = blockIdx.x;
+    const unsigned int pair = threadIdx.x;
+    if (tile_idx >= num_tiles || pair >= 64u) return;
+    unsigned int r_tile = 0u, c_tile = 0u;
+    rdm_tile_coords(tile_idx, &r_tile, &c_tile);
+    const unsigned int dr = pair >> 3;
+    const unsigned int dc = pair & 7u;
+    const unsigned long long r = (unsigned long long)r_tile * 8ULL + dr;
+    const unsigned long long c = (unsigned long long)c_tile * 8ULL + dc;
+    if (r < c) return;
+
+    double2 acc = make_double2(0.0, 0.0);
+    for (unsigned int s = 0u; s < num_splits; ++s) {
+        double2 p = partials[((unsigned long long)s * num_tiles + tile_idx) * 64ULL + pair];
+        acc.x += p.x;
+        acc.y += p.y;
+    }
+    const unsigned long long dim = (unsigned long long)tiles_per_side * 8ULL;
+    if (r == c) {
+        out[r * dim + c] = make_double2(acc.x, 0.0);
+    } else {
+        out[r * dim + c] = acc;
+        out[c * dim + r] = make_double2(acc.x, -acc.y);
+    }
+}
+
 // ============================================================================
 // Trajectory noise decisions
 // ============================================================================
@@ -1070,13 +1297,6 @@ extern "C" __global__ void apply_gate_1q_from_buffer(
 // slot_0 .. slot_{M-1}], a group's members contiguous. Partials go to the
 // member's slot as [slot][block][re, im] for dm_pauli_expect_finalize.
 #define PAULI_GROUP_MASKS {{PAULI_GROUP_MASKS}}
-
-__device__ __forceinline__ unsigned long long insert_zero_bit_u64(
-    unsigned long long k, int bit)
-{
-    unsigned long long low = (1ULL << bit) - 1ULL;
-    return ((k & ~low) << 1) | (k & low);
-}
 
 extern "C" __global__ void sv_pauli_expect(
     const double2 *state, unsigned long long dim,
@@ -1793,14 +2013,6 @@ extern "C" __global__ void apply_multi_fused_diagonal(
 #define MIX_FORM_IMAG      7
 #define MIX_FORM_ANTI_RX   8
 
-__device__ __forceinline__ double2 mul_unit_axis(double2 v, int code)
-{
-    if (code == 0) return v;
-    if (code == 1) return make_double2(-v.x, -v.y);
-    if (code == 2) return make_double2(-v.y, v.x);
-    return make_double2(v.y, -v.x);
-}
-
 __device__ __forceinline__ int insert_zero_bit(int k, int bit)
 {
     return ((k >> bit) << (bit + 1)) | (k & ((1 << bit) - 1));
@@ -1867,9 +2079,11 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
         const bool flag = (w >> 11) & 1;
         const double *c = ops.c + (w >> 12);
         const bool is_diag = kind == MIX_DIAG1 || kind == MIX_DIAG2;
+        const bool is_pauli_rot = (kind == MIX_DIAG_TABLE) && flag;
         const bool diag_run = is_diag && i + 1 < num_ops
             && ((ops.op[i + 1] & 7) == MIX_DIAG1 || (ops.op[i + 1] & 7) == MIX_DIAG2);
-        const bool elem_op = diag_run || kind == MIX_DIAG_TABLE || (is_diag && !flag);
+        const bool elem_op = diag_run || (kind == MIX_DIAG_TABLE && !flag)
+            || (is_pauli_rot && a == 15) || (is_diag && !flag);
         if (!(elem_op && elementwise)) __syncthreads();
         elementwise = elem_op;
 
@@ -2070,11 +2284,42 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
                 }
             }
         } else if (kind == MIX_DIAG_TABLE) {
-            const double2 *tbl = diag_tables + ((size_t)(w >> 12) << MIX_TILE_Q);
-            #pragma unroll
-            for (int m = 0; m < MIX_PER_THREAD; ++m) {
-                int e = tid + m * MIX_BLOCK;
-                tile[e] = cmul(tile[e], __ldg(&tbl[e]));
+            if (flag) {
+                const double cs = c[0];
+                const double sn = c[1];
+                const unsigned long long packed = __double_as_longlong(c[2]);
+                const int xmask = (int)(packed & 0x7FFULL);
+                const int zmask = (int)((packed >> 11) & 0x7FFULL);
+                if (a == 15) {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD; ++m) {
+                        int e = tid + m * MIX_BLOCK;
+                        double si = (__popc(e & zmask) & 1) ? sn : -sn;
+                        double2 v = tile[e];
+                        tile[e] = make_double2(fma(cs, v.x, -si * v.y), fma(cs, v.y, si * v.x));
+                    }
+                } else {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 2; ++m) {
+                        int i0 = insert_zero_bit(tid + m * MIX_BLOCK, a);
+                        int j0 = i0 ^ xmask;
+                        double2 ai = tile[i0];
+                        double2 aj = tile[j0];
+                        double si = (__popc(j0 & zmask) & 1) ? -sn : sn;
+                        double sj = (__popc(i0 & zmask) & 1) ? -sn : sn;
+                        double2 tj = mul_unit_axis(aj, b);
+                        double2 ti = mul_unit_axis(ai, b);
+                        tile[i0] = make_double2(fma(cs, ai.x, si * tj.x), fma(cs, ai.y, si * tj.y));
+                        tile[j0] = make_double2(fma(cs, aj.x, sj * ti.x), fma(cs, aj.y, sj * ti.y));
+                    }
+                }
+            } else {
+                const double2 *tbl = diag_tables + ((size_t)(w >> 12) << MIX_TILE_Q);
+                #pragma unroll
+                for (int m = 0; m < MIX_PER_THREAD; ++m) {
+                    int e = tid + m * MIX_BLOCK;
+                    tile[e] = cmul(tile[e], __ldg(&tbl[e]));
+                }
             }
         } else {
             const int lo = a < b ? a : b;

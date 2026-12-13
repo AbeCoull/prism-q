@@ -1084,22 +1084,17 @@ fn check_diagnostic_plan_caps(
                 crate::backend::reduced_density::reduced_density_side("plan", q.len(), limits)
             {
                 p.would_fail = Some(error);
-            } else if p.would_fail.is_none() && p.placement == Placement::Device {
-                let readback_width = match p.backend {
-                    ResolvedBackend::Statevector => Some(("statevector", n)),
-                    ResolvedBackend::DensityMatrix => Some(("density_matrix", 2 * n)),
-                    _ => None,
-                };
-                if let Some((name, width)) = readback_width
-                    && let Err(error) = crate::backend::dense_statevector_len(
-                        name,
-                        "reduced density matrix GPU readback",
-                        width,
-                        limits,
-                    )
-                {
-                    p.would_fail = Some(error);
-                }
+            } else if p.would_fail.is_none()
+                && p.placement == Placement::Device
+                && p.backend == ResolvedBackend::DensityMatrix
+                && let Err(error) = crate::backend::dense_statevector_len(
+                    "density_matrix",
+                    "reduced density matrix GPU readback",
+                    2 * n,
+                    limits,
+                )
+            {
+                p.would_fail = Some(error);
             }
         }
         Query::Entropy(q) if p.would_fail.is_none() => {
@@ -1138,7 +1133,17 @@ fn check_diagnostic_plan_caps(
             };
             if !handled_distributed {
                 if p.backend == ResolvedBackend::Statevector {
-                    if let Err(error) =
+                    if p.placement == Placement::Device {
+                        let side = q.len().min(n.saturating_sub(q.len()));
+                        if let Err(error) = crate::backend::schmidt::check_schmidt_side(
+                            "statevector",
+                            "Schmidt values across a cut",
+                            side,
+                            limits,
+                        ) {
+                            p.would_fail = Some(error);
+                        }
+                    } else if let Err(error) =
                         crate::backend::schmidt::check_dense_schmidt_width("statevector", n, limits)
                     {
                         p.would_fail = Some(error);

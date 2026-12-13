@@ -1,730 +1,40 @@
 //! Deterministic sparse Pauli dynamics (SPD): the full weighted Pauli sum carried
-//! backward, with optional truncation and a light-cone variant.
+//! backward in the real Hermitian Pauli basis, with optional truncation and a light-cone
+//! variant.
 
-use num_complex::Complex64;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 use std::borrow::Cow;
-use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
 use super::astar::{ASTAR_TRIGGER_TERMS, BasisMasks, ForwardReachability, StepFilter};
-use super::{
-    PauliAxis, PauliTerm, SPD_MAX_TERMS_CEILING, check_spd_term_ceiling,
-    clifford_conjugation_phase, count_branching_gates, is_spd_native, pauli_vec_from_terms,
-    snap_trig_pair, snapped_sin_cos, spd_term_ceiling_error, validate_and_lower, z_rotation_angle,
-    zz_rotation_angle,
+#[cfg(feature = "parallel")]
+pub(super) use super::sum::PAR_TERMS_THRESHOLD;
+pub(super) use super::sum::{
+    ActiveFilter, BranchFilter, InlinePauli, NoFilter, SpdDiscardStats, SpdKey, WeightedPauliSum,
+    pauli_rotation_words, with_spd_key,
 };
-use crate::circuit::{Circuit, Instruction, SmallVec, smallvec};
-use crate::engines::compiled::{PauliVec, flip_bit, get_bit, propagate_backward_words};
+use super::{
+    PauliInitialState, PauliTerm, SPD_MAX_TERMS_CEILING, check_spd_term_ceiling, is_spd_native,
+    pauli_vec_hermitian_from_terms, snapped_sin_cos, spd_term_ceiling_error, validate_and_lower,
+    z_rotation_angle, zz_rotation_angle,
+};
+use crate::circuit::{Circuit, Instruction, SmallVec};
+use crate::engines::compiled::flip_bit;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::hash::{FxBuildHasher, FxHashMap};
 
 /// Result of running SPD on a joint Pauli observable.
 #[derive(Debug, Clone)]
 pub struct SpdObservableResult {
-    /// `⟨P⟩`; exact when nothing was truncated.
+    /// `?P?`; exact when nothing was truncated.
     pub mean: f64,
     pub t_count: usize,
     /// Peak size of the weighted Pauli sum during propagation.
     pub peak_terms: usize,
     /// Total coefficient magnitude discarded by truncation (0 for exact runs).
     pub total_discarded: f64,
-}
-
-/// Pauli string as `x` and `z` words in the [`PauliVec`] letter convention: the term key
-/// of a [`WeightedPauliSum`].
-pub(super) trait SpdKey: Clone + Eq + Hash {
-    fn from_words(x: &[u64], z: &[u64]) -> Self;
-    fn x(&self) -> &[u64];
-    fn z(&self) -> &[u64];
-    fn words_mut(&mut self) -> (&mut [u64], &mut [u64]);
-}
-
-/// Pauli string on at most `64 * W` qubits, held inline so a term owns no heap block.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct InlinePauli<const W: usize> {
-    x: [u64; W],
-    z: [u64; W],
-}
-
-impl<const W: usize> Hash for InlinePauli<W> {
-    #[inline(always)]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        for w in 0..W {
-            state.write_u64(self.x[w]);
-            state.write_u64(self.z[w]);
-        }
-    }
-}
-
-impl<const W: usize> SpdKey for InlinePauli<W> {
-    #[inline(always)]
-    fn from_words(x: &[u64], z: &[u64]) -> Self {
-        let mut key = Self {
-            x: [0; W],
-            z: [0; W],
-        };
-        key.x[..x.len()].copy_from_slice(x);
-        key.z[..z.len()].copy_from_slice(z);
-        key
-    }
-
-    #[inline(always)]
-    fn x(&self) -> &[u64] {
-        &self.x
-    }
-
-    #[inline(always)]
-    fn z(&self) -> &[u64] {
-        &self.z
-    }
-
-    #[inline(always)]
-    fn words_mut(&mut self) -> (&mut [u64], &mut [u64]) {
-        (&mut self.x, &mut self.z)
-    }
-}
-
-impl SpdKey for PauliVec {
-    fn from_words(x: &[u64], z: &[u64]) -> Self {
-        Self {
-            x: x.to_vec(),
-            z: z.to_vec(),
-        }
-    }
-
-    #[inline(always)]
-    fn x(&self) -> &[u64] {
-        &self.x
-    }
-
-    #[inline(always)]
-    fn z(&self) -> &[u64] {
-        &self.z
-    }
-
-    #[inline(always)]
-    fn words_mut(&mut self) -> (&mut [u64], &mut [u64]) {
-        (&mut self.x, &mut self.z)
-    }
-}
-
-/// Bind `$key` to the narrowest [`SpdKey`] for `$num_qubits` and evaluate `$body`, so the
-/// key width is chosen once per run. Past 128 qubits a term falls back to heap words.
-macro_rules! with_spd_key {
-    ($num_qubits:expr, $key:ident => $body:expr) => {
-        match usize::div_ceil($num_qubits, 64) {
-            0 | 1 => {
-                type $key = InlinePauli<1>;
-                $body
-            }
-            2 => {
-                type $key = InlinePauli<2>;
-                $body
-            }
-            _ => {
-                type $key = PauliVec;
-                $body
-            }
-        }
-    };
-}
-pub(super) use with_spd_key;
-
-trait BranchFilter: Copy {
-    const ACTIVE: bool;
-    fn is_alive<K: SpdKey>(&self, p: &K) -> bool;
-}
-
-#[derive(Clone, Copy)]
-struct NoFilter;
-
-impl BranchFilter for NoFilter {
-    const ACTIVE: bool = false;
-
-    #[inline(always)]
-    fn is_alive<K: SpdKey>(&self, _p: &K) -> bool {
-        true
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ActiveFilter<'a> {
-    filter: StepFilter<'a>,
-    basis: &'a BasisMasks,
-}
-
-impl BranchFilter for ActiveFilter<'_> {
-    const ACTIVE: bool = true;
-
-    #[inline(always)]
-    fn is_alive<K: SpdKey>(&self, p: &K) -> bool {
-        self.filter.is_alive(p, self.basis)
-    }
-}
-
-/// Weighted Pauli sum held as a list of distinct Pauli strings.
-///
-/// Clifford conjugation is a bijection on Pauli strings, so a Clifford step
-/// rewrites each term in place and never merges two. A rotation's flip
-/// multiplies by its axis, which preserves anticommutation with that axis, so
-/// the flip of an anticommuting term can land only on another anticommuting
-/// term; those are the only terms a rotation hashes.
-pub(super) struct WeightedPauliSum<K> {
-    pub(super) terms: Vec<(K, Complex64)>,
-    pub(super) in_support: Vec<usize>,
-    pub(super) partner: Vec<usize>,
-    pub(super) probe: K,
-    /// Pauli string to term position, cleared per rotation but kept across them so the
-    /// table is allocated once per run.
-    pub(super) index: FxHashMap<K, usize>,
-}
-
-impl<K: SpdKey> WeightedPauliSum<K> {
-    pub(super) fn new() -> Self {
-        Self {
-            terms: Vec::new(),
-            in_support: Vec::new(),
-            partner: Vec::new(),
-            probe: K::from_words(&[], &[]),
-            index: FxHashMap::default(),
-        }
-    }
-
-    /// Append a term whose Pauli string is not already in the sum.
-    pub(super) fn insert(&mut self, pauli: K, coeff: Complex64) {
-        self.terms.push((pauli, coeff));
-    }
-
-    #[inline(always)]
-    fn conjugate_all_backward_phased(&mut self, gate: &Gate, targets: &[usize]) {
-        for (pauli, coeff) in self.terms.iter_mut() {
-            let phase = clifford_conjugation_phase(gate, targets, pauli.x(), pauli.z());
-            let (x, z) = pauli.words_mut();
-            propagate_backward_words(x, z, gate, targets);
-            *coeff *= phase;
-        }
-    }
-
-    /// Split every anticommuting term `P` into `cos P` and `-i sin` times its
-    /// flip. A term whose flip is already present pairs with it and both update
-    /// in place; an unpaired term appends its flip, or becomes it when `cos` is
-    /// zero.
-    #[inline(always)]
-    fn branch<F: BranchFilter>(
-        &mut self,
-        sin: f64,
-        cos: f64,
-        anticommutes: impl Fn(&K) -> bool,
-        flip: impl Fn(&mut K),
-        filter: F,
-    ) {
-        self.branch_with(
-            sin,
-            cos,
-            anticommutes,
-            flip,
-            |_, c| Complex64::new(c.im * sin, -c.re * sin),
-            filter,
-        );
-    }
-
-    /// [`branch`](Self::branch) with the flipped coefficient taken from
-    /// `flipped_coeff(source, c)`, for an axis whose phase depends on the
-    /// source term's letter. `sin == 0` still means no flip.
-    #[inline(always)]
-    fn branch_with<F: BranchFilter>(
-        &mut self,
-        sin: f64,
-        cos: f64,
-        anticommutes: impl Fn(&K) -> bool,
-        flip: impl Fn(&mut K),
-        flipped_coeff: impl Fn(&K, Complex64) -> Complex64,
-        filter: F,
-    ) {
-        let (sin, cos) = snap_trig_pair(sin, cos);
-        if sin == 0.0 {
-            if cos != 1.0 {
-                for (pauli, coeff) in &mut self.terms {
-                    if anticommutes(pauli) {
-                        *coeff *= cos;
-                    }
-                }
-            }
-            if F::ACTIVE {
-                self.terms.retain(|(p, _)| filter.is_alive(p));
-            }
-            return;
-        }
-        if F::ACTIVE {
-            // Drop dead commuting terms and anticommuting terms whose keep and flip are both dead
-            // before hashing in_support.
-            let mut i = 0;
-            while i < self.terms.len() {
-                if anticommutes(&self.terms[i].0) {
-                    if !filter.is_alive(&self.terms[i].0) {
-                        self.probe.clone_from(&self.terms[i].0);
-                        flip(&mut self.probe);
-                        if !filter.is_alive(&self.probe) {
-                            self.terms.swap_remove(i);
-                            continue;
-                        }
-                    }
-                } else if !filter.is_alive(&self.terms[i].0) {
-                    self.terms.swap_remove(i);
-                    continue;
-                }
-                i += 1;
-            }
-        }
-
-        self.in_support.clear();
-        self.in_support.extend(
-            self.terms
-                .iter()
-                .enumerate()
-                .filter(|(_, (pauli, _))| anticommutes(pauli))
-                .map(|(i, _)| i),
-        );
-
-        self.partner.clear();
-        if self.in_support.len() > 1 {
-            self.index.clear();
-            self.index.reserve(self.in_support.len());
-            for &i in &self.in_support {
-                self.index.insert(self.terms[i].0.clone(), i);
-            }
-            for &i in &self.in_support {
-                self.probe.clone_from(&self.terms[i].0);
-                flip(&mut self.probe);
-                self.partner
-                    .push(self.index.get(&self.probe).copied().unwrap_or(usize::MAX));
-            }
-        } else {
-            self.partner.resize(self.in_support.len(), usize::MAX);
-        }
-
-        if !F::ACTIVE {
-            for k in 0..self.in_support.len() {
-                let i = self.in_support[k];
-                let j = self.partner[k];
-                if j != usize::MAX {
-                    if i < j {
-                        let (ci, cj) = (self.terms[i].1, self.terms[j].1);
-                        let from_j = flipped_coeff(&self.terms[j].0, cj);
-                        let from_i = flipped_coeff(&self.terms[i].0, ci);
-                        self.terms[i].1 = ci * cos + from_j;
-                        self.terms[j].1 = cj * cos + from_i;
-                    }
-                } else if cos == 0.0 {
-                    let (pauli, coeff) = &mut self.terms[i];
-                    *coeff = flipped_coeff(pauli, *coeff);
-                    flip(pauli);
-                } else {
-                    let mut pauli = self.terms[i].0.clone();
-                    flip(&mut pauli);
-                    let coeff = self.terms[i].1;
-                    let flipped = flipped_coeff(&self.terms[i].0, coeff);
-                    self.terms[i].1 = coeff * cos;
-                    self.terms.push((pauli, flipped));
-                }
-            }
-        } else {
-            let mut any_dead = false;
-            for k in 0..self.in_support.len() {
-                let idx = self.in_support[k];
-                let j = self.partner[k];
-                if j != usize::MAX {
-                    if idx < j {
-                        let (ci, cj) = (self.terms[idx].1, self.terms[j].1);
-                        let i_alive = filter.is_alive(&self.terms[idx].0);
-                        let j_alive = filter.is_alive(&self.terms[j].0);
-                        if i_alive {
-                            let from_j = flipped_coeff(&self.terms[j].0, cj);
-                            self.terms[idx].1 = ci * cos + from_j;
-                        } else {
-                            self.terms[idx].1 = Complex64::new(0.0, 0.0);
-                            any_dead = true;
-                        }
-                        if j_alive {
-                            let from_i = flipped_coeff(&self.terms[idx].0, ci);
-                            self.terms[j].1 = cj * cos + from_i;
-                        } else {
-                            self.terms[j].1 = Complex64::new(0.0, 0.0);
-                            any_dead = true;
-                        }
-                    }
-                } else {
-                    let keep_alive = (cos != 0.0) && filter.is_alive(&self.terms[idx].0);
-                    self.probe.clone_from(&self.terms[idx].0);
-                    flip(&mut self.probe);
-                    let flip_alive = filter.is_alive(&self.probe);
-                    match (keep_alive, flip_alive) {
-                        (true, true) => {
-                            let coeff = self.terms[idx].1;
-                            let flipped = flipped_coeff(&self.terms[idx].0, coeff);
-                            self.terms[idx].1 = coeff * cos;
-                            self.terms.push((self.probe.clone(), flipped));
-                        }
-                        (true, false) => {
-                            self.terms[idx].1 *= cos;
-                        }
-                        (false, true) => {
-                            let (pauli, coeff) = &mut self.terms[idx];
-                            *coeff = flipped_coeff(pauli, *coeff);
-                            std::mem::swap(pauli, &mut self.probe);
-                        }
-                        (false, false) => {
-                            self.terms[idx].1 = Complex64::new(0.0, 0.0);
-                            any_dead = true;
-                        }
-                    }
-                }
-            }
-            if any_dead {
-                // Retain exact nonzeros and NaN so neither subnormal magnitudes nor non-finite
-                // angles are silently dropped.
-                self.terms.retain(|(_, c)| c.re != 0.0 || c.im != 0.0);
-            }
-        }
-    }
-
-    /// Merge terms that share a Pauli string.
-    fn coalesce(&mut self) {
-        let mut merged: FxHashMap<K, Complex64> =
-            FxHashMap::with_capacity_and_hasher(self.terms.len(), FxBuildHasher);
-        for (pauli, coeff) in self.terms.drain(..) {
-            *merged.entry(pauli).or_insert(Complex64::new(0.0, 0.0)) += coeff;
-        }
-        self.terms.extend(merged);
-    }
-
-    /// Split every in-support term under backward conjugation by a Z rotation,
-    /// which sends `P` to `cos(theta) P + (-i sin(theta)) P Z_q`.
-    #[inline(always)]
-    fn branch_z_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
-        self.branch(
-            sin,
-            cos,
-            |pauli| get_bit(pauli.x(), qubit),
-            |pauli| flip_bit(pauli.words_mut().1, qubit),
-            filter,
-        );
-    }
-
-    /// Two-qubit analogue of [`branch_z_rotation`](Self::branch_z_rotation) for `Rzz`.
-    #[inline(always)]
-    fn branch_zz_rotation<F: BranchFilter>(
-        &mut self,
-        a: usize,
-        b: usize,
-        sin: f64,
-        cos: f64,
-        filter: F,
-    ) {
-        self.branch(
-            sin,
-            cos,
-            |pauli| get_bit(pauli.x(), a) != get_bit(pauli.x(), b),
-            |pauli| {
-                let z = pauli.words_mut().1;
-                flip_bit(z, a);
-                flip_bit(z, b);
-            },
-            filter,
-        );
-    }
-
-    /// X-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation).
-    #[inline(always)]
-    fn branch_x_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
-        self.branch(
-            -sin,
-            cos,
-            |pauli| get_bit(pauli.z(), qubit),
-            |pauli| flip_bit(pauli.words_mut().0, qubit),
-            filter,
-        );
-    }
-
-    /// Y-axis analogue of [`branch_z_rotation`](Self::branch_z_rotation).
-    #[inline(always)]
-    fn branch_y_rotation<F: BranchFilter>(&mut self, qubit: usize, sin: f64, cos: f64, filter: F) {
-        self.branch_with(
-            sin,
-            cos,
-            |pauli| get_bit(pauli.x(), qubit) != get_bit(pauli.z(), qubit),
-            |pauli| {
-                let (x, z) = pauli.words_mut();
-                flip_bit(x, qubit);
-                flip_bit(z, qubit);
-            },
-            // With Y = iXZ: X·Y = iZ and Z·Y = -iX, so -i sin times the phase is
-            // real, +sin from an X source and -sin from a Z source.
-            |source, c| {
-                c * if get_bit(source.z(), qubit) {
-                    -sin
-                } else {
-                    sin
-                }
-            },
-            filter,
-        );
-    }
-
-    /// Pauli-string analogue of [`branch_z_rotation`](Self::branch_z_rotation) for
-    /// `exp(-i θ P / 2)` with `(px, pz)` the words of `P` and `num_y` its Y count.
-    #[inline(always)]
-    fn branch_pauli_rotation<F: BranchFilter>(
-        &mut self,
-        px: &[u64],
-        pz: &[u64],
-        num_y: u32,
-        sin: f64,
-        cos: f64,
-        filter: F,
-    ) {
-        let flip_weight = match num_y & 3 {
-            0 => Complex64::new(0.0, -sin),
-            1 => Complex64::new(sin, 0.0),
-            2 => Complex64::new(0.0, sin),
-            _ => Complex64::new(-sin, 0.0),
-        };
-        self.branch_with(
-            sin,
-            cos,
-            |pauli| {
-                let overlap = (pauli.x().iter().zip(pauli.z()))
-                    .zip(px.iter().zip(pz))
-                    .fold(0, |acc, ((qx, qz), (px, pz))| acc ^ (qx & pz) ^ (qz & px));
-                overlap.count_ones() & 1 == 1
-            },
-            |pauli| {
-                let (x, z) = pauli.words_mut();
-                for (w, p) in x.iter_mut().zip(px) {
-                    *w ^= p;
-                }
-                for (w, p) in z.iter_mut().zip(pz) {
-                    *w ^= p;
-                }
-            },
-            |source, c| {
-                let passed = (source.z().iter().zip(px)).fold(0, |acc, (qz, px)| acc ^ (qz & px));
-                if passed.count_ones() & 1 == 1 {
-                    -c * flip_weight
-                } else {
-                    c * flip_weight
-                }
-            },
-            filter,
-        );
-    }
-
-    #[inline(always)]
-    fn apply_backward_with<F: BranchFilter>(&mut self, gate: &Gate, targets: &[usize], filter: F) {
-        match gate {
-            Gate::T => {
-                let (sin, cos) = snapped_sin_cos(std::f64::consts::FRAC_PI_4);
-                self.branch_z_rotation(targets[0], sin, cos, filter);
-            }
-            Gate::Tdg => {
-                let (sin, cos) = snapped_sin_cos(-std::f64::consts::FRAC_PI_4);
-                self.branch_z_rotation(targets[0], sin, cos, filter);
-            }
-            Gate::Rz(theta) | Gate::P(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_z_rotation(targets[0], sin, cos, filter);
-            }
-            Gate::Rzz(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_zz_rotation(targets[0], targets[1], sin, cos, filter);
-            }
-            Gate::Rx(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_x_rotation(targets[0], sin, cos, filter);
-            }
-            Gate::Ry(theta) => {
-                let (sin, cos) = snapped_sin_cos(*theta);
-                self.branch_y_rotation(targets[0], sin, cos, filter);
-            }
-            Gate::PauliRot(data) => {
-                let Some((first, _)) = self.terms.first() else {
-                    return;
-                };
-                let (px, pz, num_y) = pauli_rotation_words(first.x().len(), targets, data.axes());
-                let (sin, cos) = snapped_sin_cos(data.theta());
-                self.branch_pauli_rotation(&px, &pz, num_y, sin, cos, filter);
-            }
-            Gate::Id
-            | Gate::X
-            | Gate::Y
-            | Gate::Z
-            | Gate::H
-            | Gate::S
-            | Gate::Sdg
-            | Gate::SX
-            | Gate::SXdg
-            | Gate::Cx
-            | Gate::Cz
-            | Gate::Swap
-            | Gate::Cu(_)
-            | Gate::Mcu(_)
-            | Gate::Fused(_)
-            | Gate::Fused2q(_)
-            | Gate::BatchPhase(_)
-            | Gate::BatchRzz(_)
-            | Gate::DiagonalBatch(_)
-            | Gate::MultiFused(_)
-            | Gate::Multi2q(_)
-            | Gate::QftBlock { .. }
-            | Gate::MultiPauliRot(_)
-            | Gate::Unitary(_) => {
-                self.conjugate_all_backward_phased(gate, targets);
-                if F::ACTIVE {
-                    self.terms.retain(|(p, _)| filter.is_alive(p));
-                }
-            }
-        }
-    }
-
-    /// Backward-apply one gate: a single discriminant match, so the Clifford
-    /// path pays no rotation-probe chain per instruction. Angle cases mirror
-    /// [`z_rotation_angle`] and [`zz_rotation_angle`].
-    #[inline(always)]
-    pub(super) fn apply_backward(&mut self, gate: &Gate, targets: &[usize]) {
-        self.apply_backward_with(gate, targets, NoFilter);
-    }
-
-    pub(super) fn apply_backward_filtered(
-        &mut self,
-        gate: &Gate,
-        targets: &[usize],
-        filter: StepFilter<'_>,
-        basis: &BasisMasks,
-    ) {
-        if !filter.is_active() {
-            self.apply_backward_with(gate, targets, NoFilter);
-        } else {
-            self.apply_backward_with(gate, targets, ActiveFilter { filter, basis });
-        }
-    }
-
-    #[inline(never)]
-    pub(super) fn truncate(&mut self, epsilon: f64, discard: &mut SpdDiscardStats) {
-        let threshold = epsilon.max(0.0);
-        let threshold_sqr = threshold * threshold;
-        self.terms.retain(|(_, coeff)| {
-            let norm_sqr = coeff.norm_sqr();
-            if norm_sqr < threshold_sqr {
-                discard.record_norm_sqr(norm_sqr);
-                false
-            } else {
-                true
-            }
-        });
-    }
-
-    /// Drop exactly the smallest-magnitude surplus terms until at most
-    /// `max_terms` remain, accumulating their L1 and L2 magnitudes into
-    /// `discard`. Ties at the cut fall to term order, so which of two
-    /// equal-magnitude terms survives is not stable across runs; the returned
-    /// bound holds either way.
-    #[inline(never)]
-    pub(super) fn truncate_to_budget(&mut self, max_terms: usize, discard: &mut SpdDiscardStats) {
-        let surplus = self.terms.len().saturating_sub(max_terms);
-        if surplus == 0 {
-            return;
-        }
-        self.terms.select_nth_unstable_by(surplus - 1, |a, b| {
-            a.1.norm_sqr().total_cmp(&b.1.norm_sqr())
-        });
-        for (_, coeff) in self.terms.drain(..surplus) {
-            discard.record_norm_sqr(coeff.norm_sqr());
-        }
-    }
-
-    pub(super) fn diagonal_expectation(&self) -> f64 {
-        let mut sum = Complex64::new(0.0, 0.0);
-        for (pauli, coeff) in &self.terms {
-            if pauli.x().iter().all(|&w| w == 0) {
-                sum += coeff;
-            }
-        }
-        sum.re
-    }
-}
-
-/// Words of the Pauli string `axes[i]` on `targets[i]` over `num_words` words, and its Y
-/// count.
-pub(super) fn pauli_rotation_words(
-    num_words: usize,
-    targets: &[usize],
-    axes: &[PauliAxis],
-) -> (SmallVec<[u64; 2]>, SmallVec<[u64; 2]>, u32) {
-    let mut x: SmallVec<[u64; 2]> = smallvec![0; num_words];
-    let mut z: SmallVec<[u64; 2]> = smallvec![0; num_words];
-    let mut num_y = 0;
-    for (&q, axis) in targets.iter().zip(axes) {
-        match axis {
-            PauliAxis::X => flip_bit(&mut x, q),
-            PauliAxis::Z => flip_bit(&mut z, q),
-            PauliAxis::Y => {
-                flip_bit(&mut x, q);
-                flip_bit(&mut z, q);
-                num_y += 1;
-            }
-        }
-    }
-    (x, z, num_y)
-}
-
-/// `U† P U` as weighted one-word Pauli strings in the letter convention of the Clifford
-/// register, where `X`, `Y` and `Z` letters are Hermitian: `P` is the string `(x, z)` and `U`
-/// the product of `exp(-i θ i^phase4 R)` over `rotations` given as `(R.x, R.z, phase4, θ)`,
-/// the first applied first.
-pub(crate) fn propagate_register_rotations(
-    x: u64,
-    z: u64,
-    rotations: impl DoubleEndedIterator<Item = (u64, u64, u8, f64)>,
-) -> Vec<(u64, u64, Complex64)> {
-    const I_POW: [Complex64; 4] = [
-        Complex64::new(1.0, 0.0),
-        Complex64::new(0.0, 1.0),
-        Complex64::new(-1.0, 0.0),
-        Complex64::new(0.0, -1.0),
-    ];
-    let mut sum = WeightedPauliSum::<InlinePauli<1>>::new();
-    sum.insert(InlinePauli { x: [x], z: [z] }, Complex64::new(1.0, 0.0));
-    for (rx, rz, phase4, theta) in rotations.rev() {
-        // One rotation `E` sends `P` anticommuting with `R` to `cos 2θ P + i sin 2θ R P`.
-        let (sin, cos) = snapped_sin_cos(2.0 * theta);
-        sum.branch_with(
-            sin,
-            cos,
-            |p| ((p.x[0] & rz) ^ (p.z[0] & rx)).count_ones() & 1 == 1,
-            |p| {
-                p.x[0] ^= rx;
-                p.z[0] ^= rz;
-            },
-            |source, c| {
-                let quarter = 1
-                    + u32::from(phase4)
-                    + crate::engines::clifford_register::letter_phase(
-                        rx,
-                        rz,
-                        source.x[0],
-                        source.z[0],
-                    );
-                c * sin * I_POW[(quarter & 3) as usize]
-            },
-            NoFilter,
-        );
-    }
-    sum.terms
-        .into_iter()
-        .map(|(p, coeff)| (p.x[0], p.z[0], coeff))
-        .collect()
 }
 
 /// Per-qubit `⟨Z_q⟩` values from a deterministic sparse Pauli dynamics run.
@@ -739,32 +49,6 @@ pub struct SpdResult {
     pub max_terms: usize,
     /// Total coefficient magnitude discarded by truncation (0 for exact runs).
     pub total_discarded: f64,
-}
-
-/// Accumulated L1 and L2 Frobenius weight dropped during Pauli pruning.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct SpdDiscardStats {
-    pub(super) total_discarded: f64,
-    pub(super) l2_discarded_sq: f64,
-}
-
-impl SpdDiscardStats {
-    #[inline(always)]
-    pub(super) fn record_norm_sqr(&mut self, norm_sqr: f64) {
-        self.total_discarded += norm_sqr.sqrt();
-        self.l2_discarded_sq += norm_sqr;
-    }
-
-    #[inline(always)]
-    pub(super) fn record_real(&mut self, coeff: f64) {
-        self.total_discarded += coeff.abs();
-        self.l2_discarded_sq += coeff * coeff;
-    }
-
-    #[inline(always)]
-    pub(super) fn l2_discarded(&self) -> f64 {
-        self.l2_discarded_sq.sqrt()
-    }
 }
 
 /// Truncation policy for deterministic sparse Pauli dynamics.
@@ -919,13 +203,40 @@ pub(super) fn weighted_sum<K: SpdKey>(
 ) -> Result<WeightedPauliSum<K>> {
     let mut sum = WeightedPauliSum::new();
     for &(weight, observable) in terms {
-        let (pauli, phase) = pauli_vec_from_terms(num_qubits, observable)?;
-        sum.insert(K::from_words(&pauli.x, &pauli.z), phase * weight);
+        let pauli = pauli_vec_hermitian_from_terms(num_qubits, observable)?;
+        sum.insert(K::from_words(&pauli.x, &pauli.z), weight);
     }
     if sum.terms.len() > 1 {
         sum.coalesce();
     }
     Ok(sum)
+}
+
+/// Deterministic SPD on a joint Pauli observable starting from an arbitrary product state.
+pub fn run_spd_observable_from_state(
+    circuit: &Circuit,
+    observable: &[PauliTerm],
+    initial_state: &PauliInitialState,
+    truncation: &SpdTruncation,
+) -> Result<SpdObservableResult> {
+    truncation.validate()?;
+    initial_state.validate(circuit.num_qubits)?;
+    PreparedSpd::new(circuit, "SPD observable")?.eval_observable_from_state(
+        observable,
+        initial_state,
+        truncation,
+    )
+}
+
+/// Deterministic SPD on multiple joint Pauli observables, hoisting circuit lowering,
+/// rotation trig precomputation, and forward reachability once across the batch.
+pub(crate) fn run_spd_observables_with(
+    circuit: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    truncation: &SpdTruncation,
+) -> Result<Vec<SpdObservableResult>> {
+    truncation.validate()?;
+    PreparedSpd::new(circuit, "SPD observable")?.eval_observables(observables, truncation)
 }
 
 /// `⟨Σ weight · P⟩` by one backward propagation of the whole weighted sum.
@@ -941,28 +252,47 @@ pub(crate) fn run_spd_weighted_observable_with(
     truncation: &SpdTruncation,
 ) -> Result<SpdObservableResult> {
     truncation.validate()?;
-    let lowered = validate_and_lower(circuit, "SPD observable", is_spd_native)?;
-    let circuit = lowered.as_ref();
-    let n = circuit.num_qubits;
-    let t_count = count_branching_gates(circuit);
+    let prepared = PreparedSpd::new(circuit, "SPD observable")?;
+    let lowered = prepared.circuit.as_ref();
+    let n = lowered.num_qubits;
+    let t_count = prepared.t_count;
 
-    let merged = |terms: &[(f64, &[PauliTerm])]| -> Result<Option<SpdObservableResult>> {
-        with_spd_key!(n, K => Ok(propagate_spd(circuit, weighted_sum::<K>(n, terms)?, truncation)))
-    };
-    if let Some(result) = merged(terms)? {
+    let merged_res = with_spd_key!(n, K => {
+        let sum = weighted_sum::<K>(n, terms)?;
+        Ok::<_, PrismError>(propagate_spd(
+            lowered,
+            &prepared.rotations,
+            &prepared.fwd,
+            sum,
+            truncation,
+        ))
+    })?;
+    if let Some(result) = merged_res {
         return Ok(SpdObservableResult { t_count, ..result });
     }
     if terms.len() < 2 {
         return Err(spd_term_ceiling_error("SPD"));
     }
+
+    #[cfg(feature = "parallel")]
+    let per_term: Result<Vec<SpdObservableResult>> = terms
+        .par_iter()
+        .map(|&(_, observable)| prepared.eval_observable(observable, truncation))
+        .collect();
+    #[cfg(not(feature = "parallel"))]
+    let per_term: Result<Vec<SpdObservableResult>> = terms
+        .iter()
+        .map(|&(_, observable)| prepared.eval_observable(observable, truncation))
+        .collect();
+    let per_term = per_term?;
+
     let mut folded = SpdObservableResult {
         mean: 0.0,
         t_count,
         peak_terms: 0,
         total_discarded: 0.0,
     };
-    for &(weight, observable) in terms {
-        let result = merged(&[(1.0, observable)])?.ok_or_else(|| spd_term_ceiling_error("SPD"))?;
+    for (&(weight, _), result) in terms.iter().zip(per_term) {
         folded.mean += weight * result.mean;
         folded.peak_terms = folded.peak_terms.max(result.peak_terms);
         folded.total_discarded += weight.abs() * result.total_discarded;
@@ -974,15 +304,17 @@ pub(crate) fn run_spd_weighted_observable_with(
 /// outgrows the term ceiling. The caller fills `t_count`.
 fn propagate_spd<K: SpdKey>(
     circuit: &Circuit,
+    rotations: &[Option<PrecomputedRot>],
+    fwd_cell: &OnceLock<ForwardReachability>,
     mut sum: WeightedPauliSum<K>,
     truncation: &SpdTruncation,
 ) -> Option<SpdObservableResult> {
     let mut peak_terms = sum.terms.len();
     let mut discard = SpdDiscardStats::default();
 
-    for (t, inst) in circuit.instructions.iter().enumerate().rev() {
+    for (t, (inst, rot)) in circuit.instructions.iter().zip(rotations).enumerate().rev() {
         if let Instruction::Gate { gate, targets } = inst {
-            sum.apply_backward(gate, targets);
+            apply_precomputed_backward(&mut sum, rot.as_ref(), gate, targets);
         }
         truncation.enforce(&mut sum, &mut discard);
         if sum.terms.len() > SPD_MAX_TERMS_CEILING {
@@ -993,6 +325,8 @@ fn propagate_spd<K: SpdKey>(
             if peak_terms >= ASTAR_TRIGGER_TERMS && t > 0 {
                 if !finish_propagate_spd_with_astar(
                     circuit,
+                    rotations,
+                    fwd_cell,
                     &mut sum,
                     t,
                     truncation,
@@ -1018,15 +352,19 @@ fn propagate_spd<K: SpdKey>(
 
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn finish_propagate_spd_with_astar<K: SpdKey>(
     circuit: &Circuit,
+    rotations: &[Option<PrecomputedRot>],
+    fwd_cell: &OnceLock<ForwardReachability>,
     sum: &mut WeightedPauliSum<K>,
     limit: usize,
     truncation: &SpdTruncation,
     discard: &mut SpdDiscardStats,
     peak_terms: &mut usize,
 ) -> bool {
-    let reach = ForwardReachability::from_circuit(circuit, limit);
+    let reach = fwd_cell
+        .get_or_init(|| ForwardReachability::from_circuit(circuit, circuit.instructions.len()));
     let plan = reach.plan_for_circuit(circuit, limit, None, &sum.terms);
     let init_filter = plan.filter(limit);
     if init_filter.is_active() {
@@ -1041,7 +379,14 @@ fn finish_propagate_spd_with_astar<K: SpdKey>(
             continue;
         }
         if let Instruction::Gate { gate, targets } = inst {
-            sum.apply_backward_filtered(gate, targets, plan.filter(t), &reach.basis);
+            apply_precomputed_backward_filtered(
+                sum,
+                rotations[t].as_ref(),
+                gate,
+                targets,
+                plan.filter(t),
+                &reach.basis,
+            );
         }
         truncation.enforce(sum, discard);
         if sum.terms.len() > SPD_MAX_TERMS_CEILING {
@@ -1109,30 +454,85 @@ pub(super) fn run_spd_bounded(
     with_spd_key!(circuit.num_qubits, K => run_spd_lowered::<K>(circuit, truncation, work_budget))
 }
 
-enum PrecomputedRot {
-    Single {
-        sin: f64,
-        cos: f64,
-    },
-    Pair {
-        sin: f64,
-        cos: f64,
-    },
-    X {
-        sin: f64,
-        cos: f64,
-    },
-    Y {
-        sin: f64,
-        cos: f64,
-    },
-    String {
-        x: SmallVec<[u64; 2]>,
-        z: SmallVec<[u64; 2]>,
-        num_y: u32,
-        sin: f64,
-        cos: f64,
-    },
+pub(super) struct PrecomputedStringRot {
+    x: SmallVec<[u64; 2]>,
+    z: SmallVec<[u64; 2]>,
+    num_y: u32,
+    sin: f64,
+    cos: f64,
+}
+
+pub(super) enum PrecomputedRot {
+    Single { sin: f64, cos: f64 },
+    Pair { sin: f64, cos: f64 },
+    X { sin: f64, cos: f64 },
+    Y { sin: f64, cos: f64 },
+    String(Box<PrecomputedStringRot>),
+}
+
+pub(super) fn precompute_gate_rotation(
+    gate: &Gate,
+    targets: &[usize],
+    num_words: usize,
+) -> Option<PrecomputedRot> {
+    if let Some(theta) = z_rotation_angle(gate) {
+        let (sin, cos) = snapped_sin_cos(theta);
+        Some(PrecomputedRot::Single { sin, cos })
+    } else if let Some(theta) = zz_rotation_angle(gate) {
+        let (sin, cos) = snapped_sin_cos(theta);
+        Some(PrecomputedRot::Pair { sin, cos })
+    } else {
+        match gate {
+            Gate::Rx(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                Some(PrecomputedRot::X { sin, cos })
+            }
+            Gate::Ry(theta) => {
+                let (sin, cos) = snapped_sin_cos(*theta);
+                Some(PrecomputedRot::Y { sin, cos })
+            }
+            Gate::PauliRot(data) => {
+                let (x, z, num_y) = pauli_rotation_words(num_words, targets, data.axes());
+                let (sin, cos) = snapped_sin_cos(data.theta());
+                Some(PrecomputedRot::String(Box::new(PrecomputedStringRot {
+                    x,
+                    z,
+                    num_y,
+                    sin,
+                    cos,
+                })))
+            }
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::Fused2q(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => None,
+        }
+    }
 }
 
 fn precompute_rotations(circuit: &Circuit) -> (Vec<Option<PrecomputedRot>>, usize) {
@@ -1145,36 +545,7 @@ fn precompute_rotations(circuit: &Circuit) -> (Vec<Option<PrecomputedRot>>, usiz
             let Instruction::Gate { gate, targets } = inst else {
                 return None;
             };
-            let rot = if let Some(theta) = z_rotation_angle(gate) {
-                let (sin, cos) = snapped_sin_cos(theta);
-                Some(PrecomputedRot::Single { sin, cos })
-            } else if let Some(theta) = zz_rotation_angle(gate) {
-                let (sin, cos) = snapped_sin_cos(theta);
-                Some(PrecomputedRot::Pair { sin, cos })
-            } else {
-                match gate {
-                    Gate::Rx(theta) => {
-                        let (sin, cos) = snapped_sin_cos(*theta);
-                        Some(PrecomputedRot::X { sin, cos })
-                    }
-                    Gate::Ry(theta) => {
-                        let (sin, cos) = snapped_sin_cos(*theta);
-                        Some(PrecomputedRot::Y { sin, cos })
-                    }
-                    Gate::PauliRot(data) => {
-                        let (x, z, num_y) = pauli_rotation_words(num_words, targets, data.axes());
-                        let (sin, cos) = snapped_sin_cos(data.theta());
-                        Some(PrecomputedRot::String {
-                            x,
-                            z,
-                            num_y,
-                            sin,
-                            cos,
-                        })
-                    }
-                    _ => None,
-                }
-            };
+            let rot = precompute_gate_rotation(gate, targets, num_words);
             if rot.is_some() {
                 t_count += 1;
             }
@@ -1205,14 +576,8 @@ fn apply_precomputed_backward_with<K: SpdKey, F: BranchFilter>(
         Some(PrecomputedRot::Y { sin, cos }) => {
             sum.branch_y_rotation(targets[0], *sin, *cos, filter);
         }
-        Some(PrecomputedRot::String {
-            x,
-            z,
-            num_y,
-            sin,
-            cos,
-        }) => {
-            sum.branch_pauli_rotation(x, z, *num_y, *sin, *cos, filter);
+        Some(PrecomputedRot::String(rot)) => {
+            sum.branch_pauli_rotation(&rot.x, &rot.z, rot.num_y, rot.sin, rot.cos, filter);
         }
         None => {
             sum.conjugate_all_backward_phased(gate, targets);
@@ -1224,7 +589,7 @@ fn apply_precomputed_backward_with<K: SpdKey, F: BranchFilter>(
 }
 
 #[inline(always)]
-fn apply_precomputed_backward<K: SpdKey>(
+pub(super) fn apply_precomputed_backward<K: SpdKey>(
     sum: &mut WeightedPauliSum<K>,
     rot: Option<&PrecomputedRot>,
     gate: &Gate,
@@ -1233,7 +598,7 @@ fn apply_precomputed_backward<K: SpdKey>(
     apply_precomputed_backward_with(sum, rot, gate, targets, NoFilter);
 }
 
-fn apply_precomputed_backward_filtered<K: SpdKey>(
+pub(super) fn apply_precomputed_backward_filtered<K: SpdKey>(
     sum: &mut WeightedPauliSum<K>,
     rot: Option<&PrecomputedRot>,
     gate: &Gate,
@@ -1248,7 +613,8 @@ fn apply_precomputed_backward_filtered<K: SpdKey>(
     }
 }
 
-/// Circuit lowered once with precomputed rotation trig for repeated light-cone SPD queries.
+/// Circuit lowered once with precomputed rotation trig and shared forward reachability for
+/// repeated SPD observable queries.
 pub(crate) struct PreparedSpd<'c> {
     circuit: Cow<'c, Circuit>,
     t_count: usize,
@@ -1274,23 +640,64 @@ impl<'c> PreparedSpd<'c> {
         epsilon: f64,
         max_terms: usize,
     ) -> Result<SpdObservableResult> {
+        self.eval_observable(observable, &SpdTruncation::Threshold { epsilon, max_terms })
+    }
+
+    pub(crate) fn eval_observable(
+        &self,
+        observable: &[PauliTerm],
+        truncation: &SpdTruncation,
+    ) -> Result<SpdObservableResult> {
+        self.eval_observable_from_state(observable, &PauliInitialState::Zero, truncation)
+    }
+
+    pub(crate) fn eval_observable_from_state(
+        &self,
+        observable: &[PauliTerm],
+        initial_state: &PauliInitialState,
+        truncation: &SpdTruncation,
+    ) -> Result<SpdObservableResult> {
+        truncation.validate()?;
         let circuit = self.circuit.as_ref();
         let n = circuit.num_qubits;
-        let (obs, obs_coeff) = pauli_vec_from_terms(n, observable)?;
+        initial_state.validate(n)?;
+        let obs = pauli_vec_hermitian_from_terms(n, observable)?;
         let keep = inverse_light_cone(circuit, observable);
+        let fwd_cell = match initial_state {
+            PauliInitialState::Zero | PauliInitialState::ComputationalBasis(_) => Some(&self.fwd),
+            PauliInitialState::ProductBloch(_) => None,
+        };
         with_spd_key!(n, K => propagate_light_cone(
             &LightConeCtx {
                 circuit,
                 rotations: &self.rotations,
-                fwd_cell: &self.fwd,
+                fwd_cell,
                 keep: &keep,
-                epsilon,
-                max_terms,
+                truncation,
+                initial_state,
                 t_count: self.t_count,
             },
             K::from_words(&obs.x, &obs.z),
-            obs_coeff,
         ))
+    }
+
+    pub(crate) fn eval_observables(
+        &self,
+        observables: &[Vec<PauliTerm>],
+        truncation: &SpdTruncation,
+    ) -> Result<Vec<SpdObservableResult>> {
+        truncation.validate()?;
+        #[cfg(feature = "parallel")]
+        if observables.len() > 1 {
+            return observables
+                .par_iter()
+                .map(|obs| self.eval_observable(obs, truncation))
+                .collect();
+        }
+        observables
+            .iter()
+            .map(|obs| self.eval_observable(obs, truncation))
+            .collect()
     }
 }
 
@@ -1302,6 +709,50 @@ fn run_spd_lowered<K: SpdKey>(
     let n = circuit.num_qubits;
     let num_words = n.div_ceil(64);
     let (rotations, t_count) = precompute_rotations(circuit);
+
+    #[cfg(feature = "parallel")]
+    if work_budget.is_none() && n > 1 {
+        let fwd_cell: OnceLock<ForwardReachability> = OnceLock::new();
+        let per_qubit: Result<Vec<(f64, usize, f64)>> = (0..n)
+            .into_par_iter()
+            .map(|q| {
+                let keep = inverse_light_cone(circuit, &[PauliTerm::z(q)]);
+                let mut z_q = K::from_words(&vec![0u64; num_words], &vec![0u64; num_words]);
+                flip_bit(z_q.words_mut().1, q);
+                let res = propagate_light_cone(
+                    &LightConeCtx {
+                        circuit,
+                        rotations: &rotations,
+                        fwd_cell: Some(&fwd_cell),
+                        keep: &keep,
+                        truncation,
+                        initial_state: &PauliInitialState::Zero,
+                        t_count,
+                    },
+                    z_q,
+                )?;
+                Ok((res.mean, res.peak_terms, res.total_discarded))
+            })
+            .collect();
+        let per_qubit = per_qubit?;
+        let mut expectations = Vec::with_capacity(n);
+        let mut peak_terms = 0usize;
+        let mut total_discarded = 0.0;
+        for (mean, peak, disc) in per_qubit {
+            expectations.push(mean);
+            peak_terms = peak_terms.max(peak);
+            total_discarded += disc;
+        }
+        return Ok((
+            Some(SpdResult {
+                expectations,
+                t_count,
+                max_terms: peak_terms,
+                total_discarded,
+            }),
+            0,
+        ));
+    }
 
     let zeros = vec![0u64; num_words];
     let identity = K::from_words(&zeros, &zeros);
@@ -1316,7 +767,7 @@ fn run_spd_lowered<K: SpdKey>(
         sum.terms.clear();
         let mut z_q = identity.clone();
         flip_bit(z_q.words_mut().1, q);
-        sum.insert(z_q, Complex64::new(1.0, 0.0));
+        sum.insert(z_q, 1.0);
         let mut pass_peak = 0usize;
 
         for (idx, (inst, rot)) in circuit
@@ -1403,10 +854,10 @@ struct SpdAstarState<'a> {
 struct LightConeCtx<'a> {
     circuit: &'a Circuit,
     rotations: &'a [Option<PrecomputedRot>],
-    fwd_cell: &'a OnceLock<ForwardReachability>,
+    fwd_cell: Option<&'a OnceLock<ForwardReachability>>,
     keep: &'a [bool],
-    epsilon: f64,
-    max_terms: usize,
+    truncation: &'a SpdTruncation,
+    initial_state: &'a PauliInitialState,
     t_count: usize,
 }
 
@@ -1537,19 +988,18 @@ pub fn run_spd_observable_light_cone(
 fn propagate_light_cone<K: SpdKey>(
     ctx: &LightConeCtx<'_>,
     observable: K,
-    coeff: Complex64,
 ) -> Result<SpdObservableResult> {
     let LightConeCtx {
         circuit,
         rotations,
         keep,
-        epsilon,
-        max_terms,
+        truncation,
+        initial_state,
         t_count,
         ..
     } = *ctx;
     let mut sum = WeightedPauliSum::new();
-    sum.insert(observable, coeff);
+    sum.insert(observable, 1.0);
     let mut peak_terms = sum.terms.len();
     let mut discard = SpdDiscardStats::default();
 
@@ -1560,9 +1010,7 @@ fn propagate_light_cone<K: SpdKey>(
         if let Instruction::Gate { gate, targets } = inst {
             apply_precomputed_backward(&mut sum, rotations[idx].as_ref(), gate, targets);
         }
-        if max_terms > 0 && sum.terms.len() > max_terms {
-            sum.truncate(epsilon, &mut discard);
-        }
+        truncation.enforce(&mut sum, &mut discard);
         check_spd_term_ceiling(sum.terms.len(), "SPD")?;
         if sum.terms.len() > peak_terms {
             peak_terms = sum.terms.len();
@@ -1573,12 +1021,10 @@ fn propagate_light_cone<K: SpdKey>(
         }
     }
 
-    if epsilon > 0.0 {
-        sum.truncate(epsilon, &mut discard);
-    }
+    truncation.final_sweep(&mut sum, &mut discard);
 
     Ok(SpdObservableResult {
-        mean: sum.diagonal_expectation(),
+        mean: sum.eval_initial_state(initial_state),
         t_count,
         peak_terms,
         total_discarded: discard.total_discarded,
@@ -1599,12 +1045,20 @@ fn finish_light_cone_with_astar<K: SpdKey>(
         rotations,
         fwd_cell,
         keep,
-        epsilon,
-        max_terms,
+        truncation,
+        initial_state,
         ..
     } = *ctx;
-    let reach = fwd_cell
-        .get_or_init(|| ForwardReachability::from_circuit(circuit, circuit.instructions.len()));
+    let owned_reach;
+    let reach = match fwd_cell {
+        Some(cell) => cell
+            .get_or_init(|| ForwardReachability::from_circuit(circuit, circuit.instructions.len())),
+        None => {
+            owned_reach =
+                ForwardReachability::from_circuit_with_state(circuit, limit, initial_state);
+            &owned_reach
+        }
+    };
     let plan = reach.plan_for_circuit(circuit, limit, Some(keep), &sum.terms);
     let init_filter = plan.filter(limit);
     if init_filter.is_active() {
@@ -1628,9 +1082,7 @@ fn finish_light_cone_with_astar<K: SpdKey>(
                 &reach.basis,
             );
         }
-        if max_terms > 0 && sum.terms.len() > max_terms {
-            sum.truncate(epsilon, discard);
-        }
+        truncation.enforce(sum, discard);
         check_spd_term_ceiling(sum.terms.len(), "SPD")?;
         if sum.terms.len() > *peak_terms {
             *peak_terms = sum.terms.len();

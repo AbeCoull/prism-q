@@ -708,7 +708,16 @@ fn test_pauli_backends_return_marginals_through_builder() {
 #[test]
 fn test_pauli_marginals_reject_gates_outside_the_rotation_family() {
     let mut c = Circuit::new(2, 0);
-    c.add_gate(Gate::cu(Gate::H.matrix_2x2()), &[0, 1]);
+    c.add_gate(
+        Gate::QftBlock {
+            start: 0,
+            num: 2,
+            inverse: false,
+            swaps: true,
+            big_endian: false,
+        },
+        &[0, 1],
+    );
 
     for err in pauli_marginal_errors(&c) {
         assert!(

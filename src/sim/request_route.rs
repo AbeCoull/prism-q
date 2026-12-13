@@ -524,6 +524,7 @@ pub(super) fn decide_shots_request(
 }
 
 pub(super) enum MarginalDecision {
+    PauliPath { epsilon: f64, max_terms: usize },
     NoisyMpo { max_bond_dim: usize },
     ExactMixture,
     InitialState(BackendPlan),
@@ -533,6 +534,13 @@ pub(super) enum MarginalDecision {
 impl MarginalDecision {
     pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
         match self {
+            MarginalDecision::PauliPath { epsilon, max_terms } => (
+                ResolvedBackend::PauliPath,
+                spd_truncation_exactness(SpdTruncation::Threshold {
+                    epsilon: *epsilon,
+                    max_terms: *max_terms,
+                }),
+            ),
             MarginalDecision::NoisyMpo { max_bond_dim } => {
                 mpo_planned_exactness(*max_bond_dim, req)
             }
@@ -551,6 +559,14 @@ impl MarginalDecision {
 }
 
 pub(super) fn decide_marginals_request(req: RouteRequest<'_>) -> Result<MarginalDecision> {
+    if let BackendKind::PauliPath { epsilon, max_terms } = *req.kind {
+        if let Some(model) = req.noise_model {
+            model.validate_for(req.circuit)?;
+            reject_readout_at(req.circuit, model, "marginals")?;
+        }
+        reject_pauli_path_initial_state(req.initial_state)?;
+        return Ok(MarginalDecision::PauliPath { epsilon, max_terms });
+    }
     if let Some(model) = req.noise_model {
         model.validate_for(req.circuit)?;
         if let BackendKind::Mpo { max_bond_dim } = *req.kind {

@@ -166,6 +166,12 @@ pub(crate) struct LauncherScratch {
     pub(crate) ozaki_a: Option<GpuBuffer<u32>>,
     /// Per-row biased exponents for `ozaki_apply_5q_3m`.
     pub(crate) ozaki_exp: Option<GpuBuffer<i32>>,
+    /// Packed Clifford op stream or wave op buffer for stabilizer kernels.
+    pub(crate) stab_packed: Option<GpuBuffer<u32>>,
+    /// Column-major X/Z scratch for GPU stabilizer waves.
+    pub(crate) stab_cols: Option<GpuBuffer<u64>>,
+    /// Bit-packed column-major phase scratch for GPU stabilizer waves.
+    pub(crate) stab_col_phase: Option<GpuBuffer<u64>>,
 }
 
 const BLOB_ALIGN: usize = 16;
@@ -416,6 +422,9 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     // Stabilizer tableau kernels.
     "stab_set_initial_tableau",
     "stab_apply_word_grouped",
+    "stab_transpose_to_cols",
+    "stab_apply_colmajor_wave",
+    "stab_transpose_from_cols",
     "stab_apply_cx_chain",
     "stab_rowmul_words",
     "stab_measure_find_pivot",
@@ -426,6 +435,7 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "stab_run_find_pivot",
     "stab_run_cascade",
     "stab_run_fixup",
+    "stab_run_deterministic_batch",
     "stab_run_deterministic",
     "stab_run_det_accumulate",
     "stab_run_det_outcomes",

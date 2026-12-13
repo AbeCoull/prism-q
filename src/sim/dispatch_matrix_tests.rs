@@ -314,11 +314,11 @@ fn explicit_gpu_kind_matrix() {
     assert_cpu_family(&stab_kind, &clifford(8), false, Family::Stabilizer);
 }
 
-// Measurements reach the device tableau in runs of at least eight; a shorter group, a
-// reset or a guarded region sends the plan back to the host at any width.
+// StabilizerGpu stays on the device for resets, guarded regions, and short measurement runs.
 #[cfg(feature = "gpu")]
 #[test]
-fn stabilizer_gpu_plans_on_the_host_when_measurements_leave_runs() {
+fn stabilizer_gpu_stays_on_device_for_resets_regions_and_short_measure_runs() {
+    use crate::circuit::{ClassicalCondition, GuardedRegion, Instruction};
     let kind = BackendKind::StabilizerGpu {
         context: GpuContext::stub_for_tests(),
     };
@@ -335,21 +335,26 @@ fn stabilizer_gpu_plans_on_the_host_when_measurements_leave_runs() {
 
     assert!(on_device(with(&|c| c.measure_all())));
     assert!(on_device(with(&|c| {
-        for q in 0..8 {
-            c.add_measure(q, q);
-        }
-        c.add_gate(Gate::H, &[0]);
-    })));
-    assert!(!on_device(with(&|c| {
-        for q in 0..7 {
+        for q in 0..4 {
             c.add_measure(q, q);
         }
         c.add_gate(Gate::H, &[0]);
         c.measure_all();
     })));
-    assert!(!on_device(with(&|c| {
+    assert!(on_device(with(&|c| {
         c.add_reset(0);
+        c.add_reset(1);
         c.measure_all();
+    })));
+    assert!(on_device(with(&|c| {
+        c.add_measure(0, 0);
+        let mut body = Circuit::new(n, n);
+        body.add_gate(Gate::X, &[1]);
+        c.instructions
+            .push(Instruction::Region(Box::new(GuardedRegion::new(
+                ClassicalCondition::BitIsOne(0),
+                body.instructions,
+            ))));
     })));
 }
 

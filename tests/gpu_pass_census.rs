@@ -124,7 +124,7 @@ fn stabilizer_ghz_measure_all_runs_one_collapse_on_the_device() {
     };
     let mut circuit = prism_q::circuits::ghz_circuit(1000);
     circuit.measure_all();
-    // Init, one Clifford batch for H(0) that uploads 4 tables, and one launch of the CX
+    // Init, one Clifford batch for H(0) that uploads 1 packed table, and one launch of the CX
     // chain kernel with no upload. The measure run uploads its state once. The first random mask has every bit set, so qubit 0
     // collapses (pivot, cascade, fixup); the second mask is clear, so every stabilizer
     // is diagonal and the other 999 outcomes come from the sign accumulation and its
@@ -135,7 +135,7 @@ fn stabilizer_ghz_measure_all_runs_one_collapse_on_the_device() {
             launches: 1 + 1 + 1 + 2 + 3 + 2,
             passes: 1 + 1 + 1 + 2 + 1 + 1,
             drains: 2 + 1,
-            uploads: 4 + 1,
+            uploads: 1 + 1,
             dense_2q: 0,
             tiles: 0,
         }
@@ -153,7 +153,7 @@ fn stabilizer_h_wall_measure_all_collapses_in_doubling_chunks() {
         circuit.add_gate(Gate::H, &[q]);
     }
     circuit.measure_all();
-    // Init and one Clifford batch (4 table uploads), then the run upload. Every outcome
+    // Init and one Clifford batch (1 packed table upload), then the run upload. Every outcome
     // is random: chunks of 1, 2, 4, ..., 256 and a last one of 1 make 10 chunks behind
     // 11 random masks, each mask a launch and a readback. Every qubit collapses
     // (pivot, cascade, fixup). The last mask is clear, so the diagonal finish runs
@@ -164,7 +164,7 @@ fn stabilizer_h_wall_measure_all_collapses_in_doubling_chunks() {
             launches: 1 + 1 + 11 + n as u64 * 3 + 2,
             passes: 1 + 1 + 11 + n as u64 + 1,
             drains: 11 + 1,
-            uploads: 4 + 1,
+            uploads: 1 + 1,
             dense_2q: 0,
             tiles: 0,
         }
@@ -470,5 +470,37 @@ fn statevector_gpu_pauli_rot_tiling_and_device_rdm_census() {
     assert_eq!(
         schmidt_census.drains, 1,
         "device Schmidt should read back only the smaller-side RDM: {schmidt_census:?}"
+    );
+}
+
+#[test]
+fn stabilizer_gpu_colmajor_single_upload_and_multiblock_det_census() {
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+    // 512q depth-10 cross-word heavy Clifford circuit takes GPU column-major with 1 upload.
+    let cliff = prism_q::circuits::clifford_heavy_circuit(512, 10, 0xDEAD_BEEF);
+    let census = stabilizer_census_of(&ctx, &cliff);
+    assert_eq!(
+        census.uploads, 1,
+        "GPU colmajor batch must upload ops once: {census:?}"
+    );
+
+    // Partial deterministic measurement run (qubits 0..64 deterministic while 64..512 stay in X)
+    // resolves all 64 outcomes in one multi-block launch and one run readback.
+    let mut partial = Circuit::new(512, 64);
+    for q in 64..512 {
+        partial.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..64 {
+        partial.add_gate(Gate::X, &[q]);
+    }
+    for q in 0..64 {
+        partial.add_measure(q, q);
+    }
+    let part_census = stabilizer_census_of(&ctx, &partial);
+    assert_eq!(
+        part_census.drains, 2,
+        "partial deterministic run should read only 1 random mask + 1 run buffer: {part_census:?}"
     );
 }

@@ -103,22 +103,28 @@ __device__ __forceinline__ unsigned int stab_reduce_phase_xor(
 extern "C" __global__ void stab_apply_word_grouped(
     unsigned long long *xz,
     unsigned char *phase,
+    int row_start,
     int num_rows,
     int num_words,
-    const unsigned int *group_words,
-    const unsigned int *group_offsets,
-    const unsigned int *ops_flat,
+    const unsigned int *packed,
+    int off_offsets,
+    int off_ops,
+    int off_cross,
     int num_groups,
-    const unsigned int *cross_word_flat,
     int num_cross_word
 ) {
-    int row = blockIdx.x;
-    if (row >= num_rows) return;
+    int local_row = blockIdx.x;
+    if (local_row >= num_rows) return;
+    int row = row_start + local_row;
     unsigned int tid = threadIdx.x;
     unsigned int bsz = blockDim.x;
     int stride = 2 * num_words;
     unsigned long long *rx = xz + stab_row(row, stride);
     unsigned long long *rz = rx + num_words;
+    const unsigned int *group_words = packed;
+    const unsigned int *group_offsets = packed + off_offsets;
+    const unsigned int *ops_flat = packed + off_ops;
+    const unsigned int *cross_word_flat = packed + off_cross;
     unsigned int local_phase_xor = 0u;
 
     for (int g = (int)tid; g < num_groups; g += (int)bsz) {
@@ -240,55 +246,246 @@ extern "C" __global__ void stab_apply_word_grouped(
         local_phase_xor ^= p;
     }
 
+    if (num_cross_word > 0) {
+        __syncthreads();
+        for (int base = 0; base < num_cross_word; base += (int)bsz) {
+            int c = base + (int)tid;
+            unsigned long long dx_a = 0ULL, dz_a = 0ULL, dx_b = 0ULL, dz_b = 0ULL;
+            int aw = 0, bw = 0;
+            if (c < num_cross_word) {
+                unsigned int opcode = cross_word_flat[c * 4];
+                unsigned int a = cross_word_flat[c * 4 + 1];
+                unsigned int b = cross_word_flat[c * 4 + 2];
+                aw = (int)(a >> 6);
+                int abit = (int)(a & 63u);
+                unsigned long long mask_a = 1ULL << abit;
+                bw = (int)(b >> 6);
+                int bbit = (int)(b & 63u);
+                unsigned long long mask_b = 1ULL << bbit;
+                unsigned long long rx_a = rx[aw];
+                unsigned long long rz_a = rz[aw];
+                unsigned long long rx_b = rx[bw];
+                unsigned long long rz_b = rz[bw];
+                if ((rx_a | rz_a | rx_b | rz_b) != 0ULL) {
+                    unsigned long long xa = (rx_a >> abit) & 1ULL;
+                    unsigned long long za = (rz_a >> abit) & 1ULL;
+                    unsigned long long xb = (rx_b >> bbit) & 1ULL;
+                    unsigned long long zb = (rz_b >> bbit) & 1ULL;
+                    switch (opcode) {
+                        case 8: {
+                            if ((xa & zb & (xb ^ za ^ 1ULL)) == 1ULL) local_phase_xor ^= 1u;
+                            if (xa == 1ULL) dx_b = mask_b;
+                            if (zb == 1ULL) dz_a = mask_a;
+                            break;
+                        }
+                        case 9: {
+                            if ((xa & xb & (za ^ zb)) == 1ULL) local_phase_xor ^= 1u;
+                            if (xb == 1ULL) dz_a = mask_a;
+                            if (xa == 1ULL) dz_b = mask_b;
+                            break;
+                        }
+                        case 10: {
+                            if (xa != xb) { dx_a = mask_a; dx_b = mask_b; }
+                            if (za != zb) { dz_a = mask_a; dz_b = mask_b; }
+                            break;
+                        }
+                        default: break;
+                    }
+                }
+            }
+            __syncthreads();
+            if (dx_a != 0ULL) atomicXor(&rx[aw], dx_a);
+            if (dz_a != 0ULL) atomicXor(&rz[aw], dz_a);
+            if (dx_b != 0ULL) atomicXor(&rx[bw], dx_b);
+            if (dz_b != 0ULL) atomicXor(&rz[bw], dz_b);
+            __syncthreads();
+        }
+    }
+
     __shared__ unsigned int warp_xors[32];
     unsigned int phase_xor = stab_reduce_phase_xor(local_phase_xor, tid, bsz, warp_xors);
-    if (tid != 0u) {
-        return;
+    if (tid == 0u && (phase_xor & 1u) != 0u) {
+        phase[row] ^= 1;
+    }
+}
+
+// ============================================================================
+// Column-major Clifford wave kernels
+// ============================================================================
+//
+// Transpose gate rows [row_start .. row_start + gate_rows) into per-qubit
+// 64-row columns `cols[(2*q + half) * cw + rb]` and bit-packed `col_phase[rb]`,
+// apply qubit-disjoint waves of Clifford gates with 1 warp per gate across
+// `cw` column words, then transpose back.
+
+extern "C" __global__ void stab_transpose_to_cols(
+    const unsigned long long * __restrict__ xz,
+    const unsigned char * __restrict__ phase,
+    unsigned long long * __restrict__ cols,
+    unsigned long long * __restrict__ col_phase,
+    int num_qubits,
+    int num_words,
+    int row_start,
+    int gate_rows,
+    int cw
+) {
+    int rb = blockIdx.x;
+    int w = blockIdx.y;
+    int half = blockIdx.z;
+    int tid = threadIdx.x;
+    int r = rb * 64 + tid;
+    int stride = 2 * num_words;
+    unsigned long long val = (r < gate_rows)
+        ? xz[stab_row(row_start + r, stride) + half * num_words + w]
+        : 0ULL;
+
+    __shared__ unsigned int out_lo[64];
+    __shared__ unsigned int out_hi[64];
+    __shared__ unsigned int p_lo;
+    __shared__ unsigned int p_hi;
+    int warp = tid >> 5;
+    int lane = tid & 31;
+    int q_end = num_qubits - w * 64;
+    if (q_end > 64) q_end = 64;
+
+    for (int bit = 0; bit < q_end; ++bit) {
+        unsigned int m = __ballot_sync(0xffffffffu, (int)((val >> bit) & 1ULL));
+        if (lane == 0) {
+            if (warp == 0) out_lo[bit] = m;
+            else out_hi[bit] = m;
+        }
+    }
+    if (w == 0 && half == 0) {
+        int pbit = (r < gate_rows) ? (int)(phase[row_start + r] & 1u) : 0;
+        unsigned int pm = __ballot_sync(0xffffffffu, pbit);
+        if (lane == 0) {
+            if (warp == 0) p_lo = pm;
+            else p_hi = pm;
+        }
+    }
+    __syncthreads();
+    if (tid < q_end) {
+        int q = w * 64 + tid;
+        cols[(unsigned long long)(2 * q + half) * (unsigned long long)cw + (unsigned long long)rb] =
+            ((unsigned long long)out_hi[tid] << 32) | (unsigned long long)out_lo[tid];
+    }
+    if (w == 0 && half == 0 && tid == 0) {
+        col_phase[rb] = ((unsigned long long)p_hi << 32) | (unsigned long long)p_lo;
+    }
+}
+
+extern "C" __global__ void stab_apply_colmajor_wave(
+    unsigned long long * __restrict__ cols,
+    unsigned long long * __restrict__ col_phase,
+    int cw,
+    const unsigned int * __restrict__ ops,
+    int op_start,
+    int op_end
+) {
+    int gate_idx = op_start + blockIdx.x * 4 + (threadIdx.x >> 5);
+    if (gate_idx >= op_end) return;
+    int lane = threadIdx.x & 31;
+    unsigned int opcode = ops[gate_idx * 4];
+    unsigned int a = ops[gate_idx * 4 + 1];
+    unsigned int b = ops[gate_idx * 4 + 2];
+
+    unsigned long long *xa_col = cols + (unsigned long long)(2u * a) * (unsigned long long)cw;
+    unsigned long long *za_col = xa_col + cw;
+
+    if (opcode >= 8u) {
+        unsigned long long *xb_col = cols + (unsigned long long)(2u * b) * (unsigned long long)cw;
+        unsigned long long *zb_col = xb_col + cw;
+        for (int rb = lane; rb < cw; rb += 32) {
+            unsigned long long xa = xa_col[rb];
+            unsigned long long za = za_col[rb];
+            unsigned long long xb = xb_col[rb];
+            unsigned long long zb = zb_col[rb];
+            unsigned long long dp = 0ULL;
+            if (opcode == 8u) {
+                dp = xa & zb & ~(xb ^ za);
+                xb_col[rb] = xb ^ xa;
+                za_col[rb] = za ^ zb;
+            } else if (opcode == 9u) {
+                dp = xa & xb & (za ^ zb);
+                za_col[rb] = za ^ xb;
+                zb_col[rb] = zb ^ xa;
+            } else if (opcode == 10u) {
+                xa_col[rb] = xb;
+                xb_col[rb] = xa;
+                za_col[rb] = zb;
+                zb_col[rb] = za;
+            }
+            if (dp != 0ULL) atomicXor(&col_phase[rb], dp);
+        }
+    } else {
+        for (int rb = lane; rb < cw; rb += 32) {
+            unsigned long long x = xa_col[rb];
+            unsigned long long z = za_col[rb];
+            unsigned long long dp = 0ULL;
+            switch (opcode) {
+                case 0u: dp = x & z; xa_col[rb] = z; za_col[rb] = x; break;
+                case 1u: dp = x & z; za_col[rb] = z ^ x; break;
+                case 2u: z ^= x; dp = x & z; za_col[rb] = z; break;
+                case 3u: dp = z; break;
+                case 4u: dp = x ^ z; break;
+                case 5u: dp = x; break;
+                case 6u: dp = z & ~x; xa_col[rb] = x ^ z; break;
+                case 7u: dp = x & z; xa_col[rb] = x ^ z; break;
+                default: break;
+            }
+            if (dp != 0ULL) atomicXor(&col_phase[rb], dp);
+        }
+    }
+}
+
+extern "C" __global__ void stab_transpose_from_cols(
+    const unsigned long long * __restrict__ cols,
+    const unsigned long long * __restrict__ col_phase,
+    unsigned long long * __restrict__ xz,
+    unsigned char * __restrict__ phase,
+    int num_qubits,
+    int num_words,
+    int row_start,
+    int gate_rows,
+    int cw
+) {
+    int rb = blockIdx.x;
+    int w = blockIdx.y;
+    int half = blockIdx.z;
+    int tid = threadIdx.x;
+    int q_end = num_qubits - w * 64;
+    if (q_end > 64) q_end = 64;
+    int live = gate_rows - rb * 64;
+    if (live > 64) live = 64;
+    int stride = 2 * num_words;
+
+    unsigned long long val = 0ULL;
+    if (tid < q_end) {
+        int q = w * 64 + tid;
+        val = cols[(unsigned long long)(2 * q + half) * (unsigned long long)cw + (unsigned long long)rb];
     }
 
-    unsigned char p = phase[row] ^ (unsigned char)(phase_xor & 1u);
-    for (int c = 0; c < num_cross_word; ++c) {
-        unsigned int opcode = cross_word_flat[c * 4];
-        unsigned int a = cross_word_flat[c * 4 + 1];
-        unsigned int b = cross_word_flat[c * 4 + 2];
-        int aw = (int)(a >> 6);
-        int abit = (int)(a & 63u);
-        unsigned long long mask_a = 1ULL << abit;
-        int bw = (int)(b >> 6);
-        int bbit = (int)(b & 63u);
-        unsigned long long mask_b = 1ULL << bbit;
-        // Poor-man's SGI for cross-word 2q. When all four target words are
-        // zero, neither qubit is active in this row and the op is a no-op.
-        if ((rx[aw] | rz[aw] | rx[bw] | rz[bw]) == 0ULL) {
-            continue;
-        }
-        unsigned long long xa = (rx[aw] >> abit) & 1ULL;
-        unsigned long long za = (rz[aw] >> abit) & 1ULL;
-        unsigned long long xb = (rx[bw] >> bbit) & 1ULL;
-        unsigned long long zb = (rz[bw] >> bbit) & 1ULL;
-        switch (opcode) {
-            case 8: {
-                if ((xa & zb & (xb ^ za ^ 1ULL)) == 1ULL) p ^= 1;
-                if (xa == 1ULL) rx[bw] ^= mask_b;
-                if (zb == 1ULL) rz[aw] ^= mask_a;
-                break;
-            }
-            case 9: {
-                if ((xa & xb & (za ^ zb)) == 1ULL) p ^= 1;
-                if (xb == 1ULL) rz[aw] ^= mask_a;
-                if (xa == 1ULL) rz[bw] ^= mask_b;
-                break;
-            }
-            case 10: {
-                if (xa != xb) { rx[aw] ^= mask_a; rx[bw] ^= mask_b; }
-                if (za != zb) { rz[aw] ^= mask_a; rz[bw] ^= mask_b; }
-                break;
-            }
-            default: break;
+    __shared__ unsigned int out_lo[64];
+    __shared__ unsigned int out_hi[64];
+    int warp = tid >> 5;
+    int lane = tid & 31;
+
+    for (int bit = 0; bit < live; ++bit) {
+        unsigned int m = __ballot_sync(0xffffffffu, (int)((val >> bit) & 1ULL));
+        if (lane == 0) {
+            if (warp == 0) out_lo[bit] = m;
+            else out_hi[bit] = m;
         }
     }
-
-    phase[row] = p;
+    __syncthreads();
+    if (tid < live) {
+        int r = row_start + rb * 64 + tid;
+        xz[stab_row(r, stride) + half * num_words + w] =
+            ((unsigned long long)out_hi[tid] << 32) | (unsigned long long)out_lo[tid];
+        if (w == 0 && half == 0) {
+            phase[r] = (unsigned char)((col_phase[rb] >> tid) & 1ULL);
+        }
+    }
 }
 
 // ============================================================================
@@ -736,6 +933,92 @@ extern "C" __global__ void stab_run_fixup(
     stab_fixup_body(xz, phase, num_qubits, num_words, target, (int)pivot, outcome);
 }
 
+// Multi-block deterministic outcome for every uncollapsed measurement in a run,
+// holding each block's 2*num_words scratch row in dynamic shared memory.
+extern "C" __global__ void stab_run_deterministic_batch(
+    const unsigned long long * __restrict__ xz,
+    const unsigned char * __restrict__ phase,
+    int num_qubits,
+    int num_words,
+    unsigned int * __restrict__ run,
+    int num_meas
+) {
+    extern __shared__ unsigned long long smem[];
+    int m = blockIdx.x;
+    if (m >= num_meas) return;
+    if (stab_run_pivots(run, num_meas)[m] < (unsigned int)(2 * num_qubits)) return;
+
+    int tid = threadIdx.x;
+    int bsz = blockDim.x;
+    int target = (int)stab_run_targets(run)[m];
+    int word_idx = target / 64;
+    unsigned long long bit = 1ULL << (target % 64);
+    int stride = 2 * num_words;
+
+    unsigned long long *sx = smem;
+    unsigned long long *sz = smem + num_words;
+    for (int w = tid; w < num_words; w += bsz) {
+        sx[w] = 0ULL;
+        sz[w] = 0ULL;
+    }
+    __syncthreads();
+
+    __shared__ unsigned long long warp_sums[32];
+    unsigned char acc_phase = 0;
+
+    for (int i = 0; i < num_qubits; ++i) {
+        if ((xz[stab_row(i, stride) + word_idx] & bit) == 0ULL) continue;
+        int src_row = num_qubits + i;
+        const unsigned long long *src_x = xz + stab_row(src_row, stride);
+        const unsigned long long *src_z = src_x + num_words;
+
+        unsigned long long local_sum = 0ULL;
+        for (int w = tid; w < num_words; w += bsz) {
+            unsigned long long x1 = src_x[w];
+            unsigned long long z1 = src_z[w];
+            unsigned long long x2 = sx[w];
+            unsigned long long z2 = sz[w];
+            unsigned long long nx = x1 ^ x2;
+            unsigned long long nz = z1 ^ z2;
+            sx[w] = nx;
+            sz[w] = nz;
+            if ((x1 | z1 | x2 | z2) != 0ULL) {
+                unsigned long long nonzero = (nx | nz) & (x1 | z1) & (x2 | z2);
+                unsigned long long pos = (x1 & z1 & ~x2 & z2)
+                                       | (x1 & ~z1 & x2 & z2)
+                                       | (~x1 & z1 & x2 & ~z2);
+                local_sum += 2ULL * (unsigned long long)__popcll((long long)pos);
+                local_sum -= (unsigned long long)__popcll((long long)nonzero);
+            }
+        }
+        for (int off = 16; off > 0; off /= 2) {
+            local_sum += __shfl_down_sync(0xffffffffu, local_sum, off);
+        }
+        int lane = tid & 31;
+        int warp = tid >> 5;
+        if (lane == 0) warp_sums[warp] = local_sum;
+        __syncthreads();
+        if (warp == 0) {
+            int nwarps = (bsz + 31) >> 5;
+            unsigned long long s = (lane < nwarps) ? warp_sums[lane] : 0ULL;
+            for (int off = 16; off > 0; off /= 2) {
+                s += __shfl_down_sync(0xffffffffu, s, off);
+            }
+            if (lane == 0) {
+                unsigned long long initial =
+                    2ULL * (unsigned long long)phase[src_row]
+                    + 2ULL * (unsigned long long)acc_phase;
+                unsigned long long total = (s + initial) & 3ULL;
+                acc_phase = (total >= 2ULL) ? 1 : 0;
+            }
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        stab_run_outcomes(run, num_meas)[m] = (unsigned int)acc_phase;
+    }
+}
+
 // Serial deterministic outcome of measurement `m`, for a state that keeps X support.
 extern "C" __global__ void stab_run_deterministic(
     unsigned long long *xz,
@@ -835,13 +1118,15 @@ __device__ __forceinline__ void stab_cx_chain_word(
 extern "C" __global__ void stab_apply_cx_chain(
     unsigned long long *xz,
     unsigned char *phase,
+    int row_start,
     int num_rows,
     int num_words,
     int start,
     int end
 ) {
-    int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= num_rows) return;
+    int local_row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (local_row >= num_rows) return;
+    int row = row_start + local_row;
     unsigned long long *rx = xz + stab_row(row, 2 * num_words);
     unsigned long long *rz = rx + num_words;
     int ws = start / 64;

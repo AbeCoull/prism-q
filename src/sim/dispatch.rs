@@ -764,14 +764,8 @@ pub(super) fn finalize_stabilizer_plan(
     limits: &ResolvedLimits,
 ) -> BackendPlan {
     let mut plan = plan_for_family(kind, Family::Stabilizer, circuit.num_qubits, limits);
-    if let BackendPlan::Stabilizer { lazy, accel } = &mut plan {
+    if let BackendPlan::Stabilizer { lazy, .. } = &mut plan {
         *lazy = stabilizer_can_run_lazy(circuit);
-        #[cfg(feature = "gpu")]
-        if matches!(accel, Accel::Gpu { .. }) && !stabilizer_measurements_stay_on_device(circuit) {
-            *accel = Accel::Cpu;
-        }
-        #[cfg(not(feature = "gpu"))]
-        let _ = accel;
     }
     plan
 }
@@ -1087,43 +1081,15 @@ fn stabilizer_can_run_lazy(circuit: &Circuit) -> bool {
     })
 }
 
-/// Whether every measurement and reset of `circuit` reaches the device tableau inside a
-/// run it keeps on the device: consecutive measurements at least
-/// `MIN_MEASURES_FOR_BATCH` long. A shorter group or a reset takes a host round trip
-/// each, about ten times the host's own cost, and a guarded region reads classical bits
-/// between its instructions.
-#[cfg(feature = "gpu")]
-fn stabilizer_measurements_stay_on_device(circuit: &Circuit) -> bool {
-    use crate::backend::stabilizer::kernels::batch::MIN_MEASURES_FOR_BATCH;
-    let mut run = 0usize;
-    for inst in &circuit.instructions {
-        match inst {
-            Instruction::Measure { .. } => run += 1,
-            Instruction::Reset { .. } | Instruction::Region(_) => return false,
-            _ => {
-                if run > 0 && run < MIN_MEASURES_FOR_BATCH {
-                    return false;
-                }
-                run = 0;
-            }
-        }
-    }
-    run == 0 || run >= MIN_MEASURES_FOR_BATCH
-}
-
 fn build_stabilizer(
     accel: &Accel,
     lazy: bool,
     seed: u64,
     limits: &ResolvedLimits,
 ) -> StabilizerBackend {
-    // Lazy destabilizers: gates touch half the tableau. The plan sets `lazy`
-    // only for circuits that never measure or reset, so the Gaussian
-    // elimination that materialization costs is never paid; on a measuring
-    // circuit the reconstruction can exceed the gate savings (the GHZ
-    // measure-all shape loses outright, since its SGI gate cost is already
-    // near zero). GPU init overrides the flag; the soft-fallback host path
-    // keeps it.
+    // Lazy destabilizers: gates touch half the tableau on both host and device.
+    // The plan sets `lazy` only for circuits that never measure, reset, or enter
+    // a guarded region, so materialization is never paid.
     let stab = StabilizerBackend::with_limits(seed, limits);
     let stab = if lazy { stab.with_lazy_destab() } else { stab };
     match accel {

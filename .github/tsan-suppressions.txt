@@ -1,6 +1,11 @@
 # ThreadSanitizer does not model standalone atomic fences, and Rayon's work-stealing
 # deque (crossbeam-deque over crossbeam-epoch) synchronizes epoch reclamation with
-# them, so the handoff is reported as a race. Scoped to those crates: a real race in
-# this repository's kernels symbolizes under prism_q and stays visible.
+# them, so the handoff is reported as a race. Match both Rust module paths
+# (underscores) and crate source paths (hyphens), because inlined DWARF frames
+# under -Zbuild-std can omit the crate prefix from the symbolized function name.
+# Scoped to those crates: a real race in this repository's kernels symbolizes under
+# prism_q and stays visible.
 race:crossbeam_epoch
 race:crossbeam_deque
+race:crossbeam-epoch
+race:crossbeam-deque

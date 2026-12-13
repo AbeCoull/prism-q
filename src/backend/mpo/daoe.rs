@@ -226,7 +226,7 @@ impl MpoBackend {
     pub(super) fn init_pauli_operator(&mut self, n: usize, terms: &[PauliTerm]) {
         self.num_qubits = n;
         self.truncation_discarded = 0.0;
-        self.center = Some(0);
+        self.center_range = (n > 0).then_some((0, 0));
         self.bond_high_water = 1;
         self.classical_bits.clear();
         let mut paulis = vec![0usize; n];
@@ -287,11 +287,7 @@ impl MpoBackend {
             }
             return;
         }
-        if self.center.is_some() {
-            self.move_center(0);
-        } else {
-            self.establish_center(0);
-        }
+        self.canonicalize_at(0);
 
         let dw = l_star + 1;
         let mut chi_l_new = 1usize;
@@ -391,7 +387,7 @@ impl MpoBackend {
             bond_right: 1,
             data: last_data,
         };
-        self.center = Some(n - 1);
+        self.center_range = Some((n - 1, n - 1));
     }
 }
 

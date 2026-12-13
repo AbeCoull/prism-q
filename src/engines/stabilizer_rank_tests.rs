@@ -867,41 +867,6 @@ fn test_approx_handles_many_t_gates() {
 
 // Term (i, j) of the branch Gram is the conjugate of (j, i); the triangle
 // evaluation must match the full B x B sum.
-#[test]
-fn triangle_gram_matches_the_full_sum() {
-    let mut c = Circuit::new(3, 0);
-    c.add_gate(Gate::H, &[0]);
-    c.add_gate(Gate::T, &[0]);
-    c.add_gate(Gate::Cx, &[0, 1]);
-    c.add_gate(Gate::T, &[1]);
-    c.add_gate(Gate::H, &[2]);
-    c.add_gate(Gate::T, &[2]);
-
-    let mut branches = initial_mps_branches(&c, 42).unwrap();
-    for inst in &c.instructions {
-        let Instruction::Gate { gate, targets } = inst else {
-            unreachable!("the circuit holds gates only");
-        };
-        apply_mps_gate(&mut branches, gate, targets).unwrap();
-    }
-    assert!(branches.len() >= 8, "expected a T-branched state");
-
-    let mut full = Complex64::new(0.0, 0.0);
-    for left in &branches {
-        for right in &branches {
-            let overlap = left.state.inner_product(&right.state).unwrap();
-            full += left.weight.conj() * right.weight * overlap;
-        }
-    }
-
-    let triangle = weighted_mps_norm_sq(&branches).unwrap();
-    assert!(
-        (triangle - full.re).abs() < 1e-12,
-        "triangle {triangle} against full Gram {}",
-        full.re
-    );
-}
-
 fn phased(gate: Gate, angle: f64) -> Gate {
     let phase = Complex64::from_polar(1.0, angle);
     let m = gate.matrix_2x2();
@@ -1870,192 +1835,24 @@ fn accumulate_probabilities_parallel_matches_sequential_across_term_counts() {
 }
 
 #[test]
-fn weighted_mps_norm_sq_handles_unit_and_non_unit_branches() {
-    assert_eq!(weighted_mps_norm_sq(&[]).unwrap(), 0.0);
+fn online_binomial_branching_handles_edge_cases_and_mid_circuit_conditional_t() {
+    // Zero shots returns an empty result.
+    let mut c0 = Circuit::new(2, 2);
+    c0.add_gate(Gate::H, &[0]);
+    c0.add_gate(Gate::T, &[0]);
+    c0.measure_all();
+    let empty = sample_mps_branches_online(&c0, 0, 42).unwrap();
+    assert!(empty.shots.is_empty());
 
-    // Truncated MPS state has inner_product < 1.0 and sets unit_norm = false.
-    let mut trunc = MpsBackend::new(42, 1);
-    trunc.init(2, 0).unwrap();
-    let mut branches = vec![WeightedMpsBranch {
-        weight: Complex64::new(1.5, -0.5),
-        state: trunc,
-        unit_norm: true,
-    }];
-    apply_mps_gate(&mut branches, &Gate::H, &[0]).unwrap();
-    apply_mps_gate(&mut branches, &Gate::Cx, &[0, 1]).unwrap();
-    assert!(branches[0].state.truncation_discarded() > 0.0);
-    assert!(!branches[0].unit_norm);
-
-    let full_diag = branches[0]
-        .state
-        .inner_product(&branches[0].state)
-        .unwrap()
-        .re;
-    assert!(full_diag < 0.9);
-    let expected = branches[0].weight.norm_sqr() * full_diag;
-    let got = weighted_mps_norm_sq(&branches).unwrap();
-    assert!(
-        (got - expected).abs() < 1e-12,
-        "got={got}, expected={expected}"
-    );
-
-    // Cancelling identical branches yield zero norm.
-    let mut base = MpsBackend::new_exact(42);
-    base.init(1, 0).unwrap();
-    let cancel = vec![
-        WeightedMpsBranch {
-            weight: Complex64::new(1.0, 0.0),
-            state: base.clone(),
-            unit_norm: true,
-        },
-        WeightedMpsBranch {
-            weight: Complex64::new(-1.0, 0.0),
-            state: base.clone(),
-            unit_norm: true,
-        },
-    ];
-    assert!(weighted_mps_norm_sq(&cancel).unwrap() < 1e-15);
-
-    // Non-finite weight is rejected.
-    let bad = vec![WeightedMpsBranch {
-        weight: Complex64::new(f64::NAN, 0.0),
-        state: base,
-        unit_norm: true,
-    }];
-    assert!(matches!(
-        weighted_mps_norm_sq(&bad),
-        Err(PrismError::InvalidParameter { .. })
-    ));
-}
-
-#[test]
-fn sample_mps_measurement_with_total_handles_deterministic_drift_and_unnormalized_cases() {
-    let mut zero_mps = MpsBackend::new_exact(42);
-    zero_mps.init(1, 0).unwrap();
-    let mut one_mps = zero_mps.clone();
-    one_mps
-        .apply(&Instruction::Gate {
-            gate: Gate::X,
-            targets: SmallVec::from_slice(&[0]),
-        })
-        .unwrap();
-
-    // Certain |0> consumes 0 RNG draws.
-    let mut rng = ChaCha8Rng::seed_from_u64(42);
-    let mut branches = vec![WeightedMpsBranch {
-        weight: Complex64::new(1.0, 0.0),
-        state: zero_mps.clone(),
-        unit_norm: true,
-    }];
-    assert!(!sample_mps_measurement_with_total(&mut branches, 0, &mut rng, Some(1.0)).unwrap());
-    assert_eq!(rng.get_word_pos(), 0);
-
-    // Certain |1> consumes 0 RNG draws.
-    let mut branches = vec![WeightedMpsBranch {
-        weight: Complex64::new(1.0, 0.0),
-        state: one_mps,
-        unit_norm: true,
-    }];
-    assert!(sample_mps_measurement_with_total(&mut branches, 0, &mut rng, Some(1.0)).unwrap());
-    assert_eq!(rng.get_word_pos(), 0);
-
-    // Over-unit norm_zero > total skips RNG and renormalizes back to 1.0.
-    let mut branches = vec![WeightedMpsBranch {
-        weight: Complex64::new((1.0 + 1e-12_f64).sqrt(), 0.0),
-        state: zero_mps.clone(),
-        unit_norm: true,
-    }];
-    assert!(!sample_mps_measurement_with_total(&mut branches, 0, &mut rng, Some(1.0)).unwrap());
-    assert_eq!(rng.get_word_pos(), 0);
-    assert!((weighted_mps_norm_sq(&branches).unwrap() - 1.0).abs() < 1e-12);
-
-    // Float-drift guard: true P(1) == 0 with norm_zero < total falls back to |0> even when u >= norm_zero.
-    let mut drift_rng = ChaCha8Rng::seed_from_u64(7);
-    let mut branches = vec![WeightedMpsBranch {
-        weight: Complex64::new(0.1_f64.sqrt(), 0.0),
-        state: zero_mps.clone(),
-        unit_norm: true,
-    }];
-    assert!(
-        !sample_mps_measurement_with_total(&mut branches, 0, &mut drift_rng, Some(1.0)).unwrap()
-    );
-    assert!((weighted_mps_norm_sq(&branches).unwrap() - 1.0).abs() < 1e-12);
-
-    // Invalid known_total and zero-norm branches return InvalidParameter.
-    for bad_total in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        let mut b = vec![WeightedMpsBranch {
-            weight: Complex64::new(1.0, 0.0),
-            state: zero_mps.clone(),
-            unit_norm: true,
-        }];
-        assert!(matches!(
-            sample_mps_measurement_with_total(&mut b, 0, &mut rng, Some(bad_total)),
-            Err(PrismError::InvalidParameter { .. })
-        ));
-    }
-    let mut empty: Vec<WeightedMpsBranch> = Vec::new();
-    assert!(matches!(
-        sample_mps_measurement_with_total(&mut empty, 0, &mut rng, Some(1.0)),
-        Err(PrismError::InvalidParameter { .. })
-    ));
-
-    // Unnormalized branches (weight = 2.0, weight = 0.5, and truncated unit_norm = false) with known_total = None.
-    let mut plus_mps = zero_mps.clone();
-    plus_mps
-        .apply(&Instruction::Gate {
-            gate: Gate::H,
-            targets: SmallVec::from_slice(&[0]),
-        })
-        .unwrap();
-    for scale in [2.0_f64, 0.5_f64] {
-        let mut ones = 0usize;
-        let mut s_rng = ChaCha8Rng::seed_from_u64(99);
-        for _ in 0..400 {
-            let mut b = vec![WeightedMpsBranch {
-                weight: Complex64::new(scale, 0.0),
-                state: plus_mps.clone(),
-                unit_norm: true,
-            }];
-            if sample_mps_measurement(&mut b, 0, &mut s_rng).unwrap() {
-                ones += 1;
-            }
-            assert!((weighted_mps_norm_sq(&b).unwrap() - 1.0).abs() < 1e-12);
-        }
-        let p1 = ones as f64 / 400.0;
-        assert!((p1 - 0.5).abs() < 0.1, "scale={scale}, p1={p1}");
-    }
-
-    // Truncated non-unit input branch compensates project_z_outcome share accurately.
-    let mut trunc = MpsBackend::new(42, 1);
-    trunc.init(2, 0).unwrap();
-    trunc
-        .apply(&Instruction::Gate {
-            gate: Gate::H,
-            targets: SmallVec::from_slice(&[0]),
-        })
-        .unwrap();
-    trunc
-        .apply(&Instruction::Gate {
-            gate: Gate::Cx,
-            targets: SmallVec::from_slice(&[0, 1]),
-        })
-        .unwrap();
-    trunc
-        .apply(&Instruction::Gate {
-            gate: Gate::H,
-            targets: SmallVec::from_slice(&[0]),
-        })
-        .unwrap();
-    let trunc_norm = trunc.inner_product(&trunc).unwrap().re;
-    let trunc_branch = vec![WeightedMpsBranch {
-        weight: Complex64::new(1.0, 0.0),
-        state: trunc,
-        unit_norm: false,
-    }];
-    let proj_zero = project_mps_branches(&trunc_branch, 0, false).unwrap();
-    let p_zero_norm = weighted_mps_norm_sq(&proj_zero).unwrap();
-    assert!((p_zero_norm - 0.5 * trunc_norm).abs() < 1e-12);
-    assert!(proj_zero[0].unit_norm);
+    // Deterministic |0> and |1> outcomes with resets.
+    let mut det = Circuit::new(2, 2);
+    det.add_gate(Gate::X, &[1]);
+    det.add_measure(0, 0);
+    det.add_measure(1, 1);
+    det.add_reset(1);
+    det.add_measure(1, 0);
+    let det_res = sample_mps_branches_online(&det, 64, 7).unwrap();
+    assert!(det_res.shots.iter().all(|s| s == &[false, true]));
 
     // Non-deferrable mid-circuit conditional-T circuit matches dilated distribution.
     let mut c = Circuit::new(2, 2);
@@ -2080,6 +1877,115 @@ fn sample_mps_measurement_with_total_handles_deterministic_drift_and_unnormalize
         assert!(
             (p_got - p_want).abs() <= bound,
             "idx={idx}: got={p_got}, want={p_want}"
+        );
+    }
+
+    // Terminal Clifford+T circuit matches exact StatevectorBackend distribution.
+    let mut term = Circuit::new(4, 4);
+    for q in 0..4 {
+        term.add_gate(Gate::H, &[q]);
+    }
+    term.add_gate(Gate::T, &[0]);
+    term.add_gate(Gate::Cx, &[0, 1]);
+    term.add_gate(Gate::Tdg, &[1]);
+    term.add_gate(Gate::H, &[1]);
+    term.add_gate(Gate::Cx, &[1, 2]);
+    term.add_gate(Gate::T, &[2]);
+    term.add_gate(Gate::Cz, &[2, 3]);
+    term.add_gate(Gate::T, &[3]);
+    for q in 0..4 {
+        term.add_gate(Gate::H, &[q]);
+    }
+    let sv_probs = crate::test_support::gate_only_statevector_probabilities(&term);
+    term.measure_all();
+
+    let term_shots = 4000;
+    let term_sampled = sample_mps_branches_online(&term, term_shots, 123).unwrap();
+    let term_counts = term_sampled.counts();
+    for (idx, &p_want) in sv_probs.iter().enumerate() {
+        let key = vec![idx as u64];
+        let p_got = term_counts.get(&key).copied().unwrap_or(0) as f64 / term_shots as f64;
+        let bound =
+            5.0 * (p_want * (1.0 - p_want) / term_shots as f64).sqrt() + 1.0 / term_shots as f64;
+        assert!(
+            (p_got - p_want).abs() <= bound,
+            "terminal idx={idx}: got={p_got}, want={p_want}"
+        );
+    }
+}
+
+#[test]
+fn online_binomial_branching_is_deterministic_and_scales_past_20_t_gates() {
+    // Mid-circuit guarded-T + guarded-Region + Reset circuit: repeatable across runs.
+    let mut c = Circuit::new(3, 3);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::T, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::H, &[0]);
+    c.add_measure(0, 0);
+    conditional(&mut c, ClassicalCondition::BitIsOne(0), Gate::T, 1);
+    c.add_reset(0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[1, 2]);
+    c.add_gate(Gate::Tdg, &[2]);
+    c.add_gate(Gate::H, &[2]);
+    c.instructions
+        .push(Instruction::Region(Box::new(GuardedRegion::new(
+            ClassicalCondition::BitIsOne(0),
+            vec![
+                Instruction::Gate {
+                    gate: Gate::S,
+                    targets: SmallVec::from_slice(&[2]),
+                },
+                Instruction::Measure {
+                    qubit: 2,
+                    classical_bit: 2,
+                },
+            ],
+        ))));
+    c.add_measure(1, 1);
+
+    let r1 = sample_mps_branches_online(&c, 512, 99).unwrap();
+    let r2 = sample_mps_branches_online(&c, 512, 99).unwrap();
+    assert_eq!(r1.shots, r2.shots);
+
+    #[cfg(feature = "parallel")]
+    {
+        let single = crate::ThreadPool::with_threads(1)
+            .unwrap()
+            .install(|| sample_mps_branches_online(&c, 512, 99).unwrap());
+        let multi = crate::ThreadPool::with_threads(4)
+            .unwrap()
+            .install(|| sample_mps_branches_online(&c, 512, 99).unwrap());
+        assert_eq!(single.shots, multi.shots);
+        assert_eq!(single.shots, r1.shots);
+    }
+
+    // 24 T gates on 24 qubits with mid-circuit conditional S: would require 2^24 MPS
+    // branches under the old 2^T expansion, runs with bond dim 1 under CAMPS branching.
+    let n = 24usize;
+    let mut high_t = Circuit::new(n, 3);
+    for q in 0..n {
+        high_t.add_gate(Gate::H, &[q]);
+        high_t.add_gate(Gate::T, &[q]);
+        high_t.add_gate(Gate::H, &[q]);
+    }
+    high_t.add_measure(0, 0);
+    conditional(&mut high_t, ClassicalCondition::BitIsOne(0), Gate::S, 1);
+    high_t.add_measure(1, 1);
+    high_t.add_measure(n - 1, 2);
+
+    let shots = 2000;
+    let res = sample_mps_branches_online(&high_t, shots, 42).unwrap();
+    assert_eq!(res.shots.len(), shots);
+    // Qubits 0 and n-1 are independent H·T·H|0>, so P(1) = sin^2(pi/8) ≈ 0.14645.
+    let expected_p1 = std::f64::consts::FRAC_PI_8.sin().powi(2);
+    for bit in [0usize, 2] {
+        let p1 = res.shots.iter().filter(|s| s[bit]).count() as f64 / shots as f64;
+        let bound = 5.0 * (expected_p1 * (1.0 - expected_p1) / shots as f64).sqrt();
+        assert!(
+            (p1 - expected_p1).abs() <= bound,
+            "high-T bit {bit}: got {p1}, expected {expected_p1}"
         );
     }
 }

@@ -857,3 +857,451 @@ fn daoe_non_adjacent_gates_and_validation_work_cleanly() {
         .is_err()
     );
 }
+
+fn assert_canonical_invariants(mpo: &MpoBackend, tol: f64) {
+    let (lo, hi) = mpo
+        .center_range
+        .expect("non-empty MPO should track canonical range");
+    assert!(lo <= hi && hi < mpo.sites.len());
+
+    // Left-isometry for every site k < lo: sum_{a, p} W[a, p, b1] * W[a, p, b2] = delta_{b1, b2}.
+    for k in 0..lo {
+        let site = &mpo.sites[k];
+        let rows = site.bond_left * 4;
+        let br = site.bond_right;
+        for b1 in 0..br {
+            for b2 in 0..br {
+                let mut dot = 0.0;
+                for r in 0..rows {
+                    dot += site.data[r * br + b1] * site.data[r * br + b2];
+                }
+                let want = if b1 == b2 { 1.0 } else { 0.0 };
+                assert!(
+                    (dot - want).abs() < tol,
+                    "site {k} left-isometry ({b1},{b2}): got {dot}, want {want}"
+                );
+            }
+        }
+    }
+
+    // Right-isometry for every site k > hi: sum_{p, b} W[a1, p, b] * W[a2, p, b] = delta_{a1, a2}.
+    for k in (hi + 1)..mpo.sites.len() {
+        let site = &mpo.sites[k];
+        let bl = site.bond_left;
+        let cols = 4 * site.bond_right;
+        for a1 in 0..bl {
+            for a2 in 0..bl {
+                let mut dot = 0.0;
+                for c in 0..cols {
+                    dot += site.data[a1 * cols + c] * site.data[a2 * cols + c];
+                }
+                let want = if a1 == a2 { 1.0 } else { 0.0 };
+                assert!(
+                    (dot - want).abs() < tol,
+                    "site {k} right-isometry ({a1},{a2}): got {dot}, want {want}"
+                );
+            }
+        }
+    }
+}
+
+fn asymmetric_2q_kraus(gamma: f64, p_deph: f64) -> NoiseChannel {
+    // Amplitude damping on first qubit composed with phase damping on second qubit
+    // so qubit order (q0, q1) vs (q1, q0) produces distinct channels.
+    let s1 = (1.0 - gamma).sqrt();
+    let sg = gamma.sqrt();
+    let c0 = (1.0 - p_deph).sqrt();
+    let c1 = p_deph.sqrt();
+    let ad = [
+        [
+            [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
+            [Complex64::new(0.0, 0.0), Complex64::new(s1, 0.0)],
+        ],
+        [
+            [Complex64::new(0.0, 0.0), Complex64::new(sg, 0.0)],
+            [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+        ],
+    ];
+    let pd = [
+        [
+            [Complex64::new(c0, 0.0), Complex64::new(0.0, 0.0)],
+            [Complex64::new(0.0, 0.0), Complex64::new(c0, 0.0)],
+        ],
+        [
+            [Complex64::new(c1, 0.0), Complex64::new(0.0, 0.0)],
+            [Complex64::new(0.0, 0.0), Complex64::new(-c1, 0.0)],
+        ],
+    ];
+    let mut kraus = Vec::with_capacity(4);
+    for a in &ad {
+        for b in &pd {
+            kraus.push(crate::gates::kron_2x2(a, b));
+        }
+    }
+    NoiseChannel::Kraus2q { kraus }
+}
+
+#[test]
+fn mpo_ptm_folding_matches_density_matrix_and_cuts_svds_and_sweeps() {
+    use crate::circuit::noise::{NoiseEvent, NoiseModel};
+    use smallvec::smallvec;
+
+    let n = 6;
+    let mut c = Circuit::new(n, 0);
+    // Mix of 1q gates, adjacent 2q gates, non-adjacent 2q gates, Swap, and Reset.
+    for q in 0..n {
+        c.add_gate(Gate::Rx(0.41 + 0.07 * q as f64), &[q]);
+        c.add_gate(Gate::Rz(0.23 + 0.05 * q as f64), &[q]);
+    }
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Rzz(0.65), &[2, 3]);
+    c.add_gate(Gate::Cx, &[4, 5]);
+    c.add_gate(Gate::Cx, &[1, 2]);
+    c.add_gate(Gate::Rzz(0.55), &[3, 4]);
+    // Non-adjacent 2q gate and explicit Swap.
+    c.add_gate(Gate::Cx, &[0, 4]);
+    c.add_gate(Gate::Swap, &[2, 5]);
+    c.add_reset(1);
+    c.add_gate(Gate::Ry(0.73), &[1]);
+    c.add_gate(Gate::Cx, &[1, 3]);
+
+    let asym = asymmetric_2q_kraus(0.11, 0.07);
+    let mut after_gate: Vec<Vec<NoiseEvent>> = Vec::with_capacity(c.instructions.len());
+    let mut num_2q_gates = 0usize;
+    let mut num_2q_noise_events_on_same_pair = 0usize;
+
+    for (idx, inst) in c.instructions.iter().enumerate() {
+        let mut events = Vec::new();
+        match inst {
+            Instruction::Gate { gate, targets } if targets.len() == 1 => {
+                let q = targets[0];
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::Depolarizing { p: 0.03 },
+                    qubits: smallvec![q],
+                });
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::AmplitudeDamping { gamma: 0.05 },
+                    qubits: smallvec![q],
+                });
+                let _ = gate;
+            }
+            Instruction::Gate { targets, .. } if targets.len() == 2 => {
+                num_2q_gates += 1;
+                let (q0, q1) = (targets[0], targets[1]);
+                // Mixed 1q + 2q + reversed-order asymmetric 2q + trailing 1q on same pair.
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::Depolarizing { p: 0.02 },
+                    qubits: smallvec![q0],
+                });
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+                    qubits: smallvec![q0, q1],
+                });
+                num_2q_noise_events_on_same_pair += 1;
+                if idx % 2 == 0 {
+                    // Reversed qubit order (q1, q0) on an asymmetric 2q channel.
+                    events.push(NoiseEvent {
+                        channel: asym.clone(),
+                        qubits: smallvec![q1, q0],
+                    });
+                    num_2q_noise_events_on_same_pair += 1;
+                }
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::AmplitudeDamping { gamma: 0.04 },
+                    qubits: smallvec![q1],
+                });
+                // Non-commuting crosstalk on one gate to test blocking preservation.
+                if idx == c.instructions.len() - 1 {
+                    events.push(NoiseEvent {
+                        channel: asym.clone(),
+                        qubits: smallvec![q0, 0],
+                    });
+                    events.push(NoiseEvent {
+                        channel: NoiseChannel::PhaseDamping { gamma: 0.09 },
+                        qubits: smallvec![q0],
+                    });
+                    events.push(NoiseEvent {
+                        channel: NoiseChannel::AmplitudeDamping { gamma: 0.06 },
+                        qubits: smallvec![q1],
+                    });
+                }
+            }
+            Instruction::Reset { qubit } => {
+                events.push(NoiseEvent {
+                    channel: NoiseChannel::Depolarizing { p: 0.05 },
+                    qubits: smallvec![*qubit],
+                });
+            }
+            _ => {}
+        }
+        after_gate.push(events);
+    }
+
+    let noise = NoiseModel {
+        after_gate,
+        readout: Vec::new(),
+    };
+
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+
+    let mut mpo = MpoBackend::new(42, 256);
+    mpo.evolve_with_noise(&c, Some(&noise)).unwrap();
+    assert_canonical_invariants(&mpo, 1e-11);
+
+    // Exact probabilities and purity agreement with DensityMatrix.
+    let dm_probs = dm.probabilities().unwrap();
+    let mpo_probs = mpo.probabilities().unwrap();
+    for (i, (&d, &m)) in dm_probs.iter().zip(&mpo_probs).enumerate() {
+        assert!((d - m).abs() < 1e-10, "folded prob[{i}]: dm={d} mpo={m}");
+    }
+    assert!(
+        (dm.purity() - mpo.purity()).abs() < 1e-10,
+        "purity: dm={} mpo={}",
+        dm.purity(),
+        mpo.purity()
+    );
+
+    // Compare full 2q SVD count: folding eliminates every same-pair 2q noise SVD.
+    // The 8 2q gates (plus routing SWAPs and 1 crosstalk 2q noise event) should take
+    // strictly fewer SVDs than adding `num_2q_noise_events_on_same_pair` extra SVDs.
+    assert!(num_2q_noise_events_on_same_pair > num_2q_gates);
+    let mut mpo_unfolded = MpoBackend::new(42, 256);
+    mpo_unfolded.init(n, 0).unwrap();
+    for (inst, events) in c.instructions.iter().zip(&noise.after_gate) {
+        mpo_unfolded.apply_circuit_instruction(inst).unwrap();
+        for ev in events {
+            mpo_unfolded.apply_noise_event(ev).unwrap();
+        }
+    }
+    assert_eq!(
+        mpo.svd_count + num_2q_noise_events_on_same_pair,
+        mpo_unfolded.svd_count,
+        "folding should save one SVD per folded 2q noise event: folded={} unfolded={} saved_expected={}",
+        mpo.svd_count,
+        mpo_unfolded.svd_count,
+        num_2q_noise_events_on_same_pair
+    );
+}
+
+#[test]
+fn mpo_orthogonality_center_preserves_invariants_and_avoids_full_sweeps() {
+    let n = 12;
+    let c = crate::circuits::brickwork_circuit(n, 4, 0xDEAD_BEEF);
+    let noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.02 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.015 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.02 },
+        )
+        .build(&c)
+        .unwrap();
+
+    // Step through the circuit checking canonical invariants after every instruction.
+    let mut mpo = MpoBackend::new(42, 32);
+    mpo.init(n, 0).unwrap();
+    assert_eq!(mpo.center_range, Some((0, 0)));
+    assert_canonical_invariants(&mpo, 1e-11);
+
+    let mut two_qubit_gates = 0usize;
+    for (inst, events) in c.instructions.iter().zip(&noise.after_gate) {
+        if let Instruction::Gate { targets, .. } = inst
+            && targets.len() == 2
+        {
+            two_qubit_gates += 1;
+        }
+        mpo.apply_circuit_instruction_with_noise(inst, events)
+            .unwrap();
+        assert_canonical_invariants(&mpo, 1e-11);
+        if let Instruction::Gate { targets, .. } = inst
+            && targets.len() == 2
+        {
+            // Every noisy 2q gate folds its local 1q/2q noise and leaves a single center.
+            let (lo, hi) = mpo.center_range.unwrap();
+            assert_eq!(
+                lo, hi,
+                "noisy 2q gate should end with a single orthogonality center"
+            );
+        }
+    }
+
+    // Every noisy 2q gate runs a single SVD (no second SVD for TwoQubitDepolarizing).
+    assert_eq!(mpo.svd_count, two_qubit_gates);
+
+    // Without canonical preservation, invalidating center after every noisy 2q gate
+    // would trigger ~1.25 * n QR steps per 2q gate (> 15 * two_qubit_gates steps).
+    // Local range tracking keeps average QR steps per 2q gate small (< 4).
+    assert!(
+        mpo.center_steps < 4 * two_qubit_gates,
+        "expected local center moves, got {} QR steps across {} 2q gates",
+        mpo.center_steps,
+        two_qubit_gates
+    );
+}
+
+#[test]
+fn mpo_reduced_density_matrix_matches_density_matrix_across_sizes_and_orderings() {
+    let n = 6;
+    let mut c = tfim_brickwork(n, 3);
+    c.instructions.truncate(c.instructions.len() - n);
+    // Add non-adjacent gates so `logical_to_site` is a non-trivial permutation.
+    c.add_gate(Gate::Cx, &[0, 5]);
+    c.add_gate(Gate::Rzz(0.6), &[1, 4]);
+    c.add_gate(Gate::Ry(0.45), &[2]);
+
+    let noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::AmplitudeDamping { gamma: 0.04 },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.03 },
+        )
+        .build(&c)
+        .unwrap();
+
+    let mut dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let mut mpo = MpoBackend::new(42, 256);
+    mpo.evolve_with_noise(&c, Some(&noise)).unwrap();
+
+    let subsystems: &[&[usize]] = &[
+        // k = 1: endpoints and middle
+        &[0],
+        &[3],
+        &[5],
+        // k = 2: contiguous, reversed, non-contiguous, wide gap
+        &[1, 2],
+        &[2, 1],
+        &[0, 5],
+        &[5, 0],
+        &[4, 1],
+        // k = 3: contiguous, non-contiguous, ascending, reversed, scrambled
+        &[0, 1, 2],
+        &[2, 1, 0],
+        &[0, 2, 5],
+        &[5, 2, 0],
+        &[4, 0, 2],
+    ];
+
+    for &sub in subsystems {
+        let dm_rdm = dm.reduced_density_matrix(sub).unwrap();
+        let mpo_rdm = mpo.reduced_density_matrix(sub).unwrap();
+        assert_eq!(dm_rdm.len(), mpo_rdm.len());
+        for (i, (&d, &m)) in dm_rdm.iter().zip(&mpo_rdm).enumerate() {
+            assert!((d - m).norm() < 1e-10, "rdm({sub:?})[{i}]: dm={d} mpo={m}");
+        }
+    }
+
+    // Invalid subsystems rejected.
+    assert!(mpo.reduced_density_matrix(&[]).is_err());
+    assert!(mpo.reduced_density_matrix(&[2, 2]).is_err());
+    assert!(mpo.reduced_density_matrix(&[n]).is_err());
+}
+
+#[test]
+fn mpo_pauli_expectations_batch_matches_density_matrix() {
+    let n = 6;
+    let mut c = tfim_brickwork(n, 3);
+    c.instructions.truncate(c.instructions.len() - n);
+    // Include non-adjacent gates so physical and logical indices differ.
+    c.add_gate(Gate::Cx, &[0, 5]);
+    c.add_gate(Gate::Cx, &[4, 1]);
+
+    let noise = NoiseBuilder::new()
+        .after_gates(
+            GateFilter::all().arity(1),
+            NoiseChannel::ThermalRelaxation {
+                t1: 40.0,
+                t2: 30.0,
+                gate_time: 1.0,
+                excited_population: 0.1,
+            },
+        )
+        .after_gates_joint(
+            GateFilter::all().arity(2),
+            NoiseChannel::TwoQubitDepolarizing { p: 0.03 },
+        )
+        .build(&c)
+        .unwrap();
+
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let mut mpo = MpoBackend::new(42, 256);
+    mpo.evolve_with_noise(&c, Some(&noise)).unwrap();
+
+    // Empty observable batch.
+    assert!(mpo.pauli_expectations(&[]).unwrap().is_empty());
+
+    let obs = vec![
+        // Identity (empty term list)
+        vec![],
+        // 1q X, Y, Z across chain
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::z(5)],
+        // 2q adjacent and long-range, ascending and reversed
+        vec![PauliTerm::z(1), PauliTerm::z(2)],
+        vec![PauliTerm::x(5), PauliTerm::y(0)],
+        vec![PauliTerm::y(4), PauliTerm::z(1)],
+        // 3q mixed X/Y/Z
+        vec![PauliTerm::x(0), PauliTerm::y(3), PauliTerm::z(5)],
+        vec![PauliTerm::z(4), PauliTerm::x(2), PauliTerm::y(1)],
+        // 4q spanning full chain
+        vec![
+            PauliTerm::x(5),
+            PauliTerm::y(3),
+            PauliTerm::z(1),
+            PauliTerm::x(0),
+        ],
+    ];
+
+    let dm_vals = dm.pauli_expectations(&obs).unwrap();
+    let mpo_vals = mpo.pauli_expectations(&obs).unwrap();
+    assert_eq!(dm_vals.len(), mpo_vals.len());
+    assert!((mpo_vals[0] - 1.0).abs() < 1e-12);
+    for (i, (&d, &m)) in dm_vals.iter().zip(&mpo_vals).enumerate() {
+        assert!((d - m).abs() < 1e-10, "batch obs[{i}]: dm={d} mpo={m}");
+    }
+
+    // Single-observable call matches batch.
+    for (i, single) in obs.iter().enumerate() {
+        let got = mpo
+            .pauli_expectations(std::slice::from_ref(single))
+            .unwrap();
+        assert!((got[0] - mpo_vals[i]).abs() < 1e-12);
+    }
+
+    // Invalid observables rejected.
+    assert!(
+        mpo.pauli_expectations(&[vec![PauliTerm::x(1), PauliTerm::z(1)]])
+            .is_err()
+    );
+    assert!(mpo.pauli_expectations(&[vec![PauliTerm::z(n)]]).is_err());
+}

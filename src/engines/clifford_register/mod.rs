@@ -2,10 +2,8 @@
 //! tableau over a dense register that holds only the qubits the T rotations reach.
 
 use num_complex::Complex64;
-use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
-use crate::backend::simd::norm_sqr_to_slice;
 use crate::circuit::Circuit;
 #[cfg(feature = "bench-internal")]
 use crate::circuit::Instruction;
@@ -195,38 +193,6 @@ impl CliffordRegister {
     }
 }
 
-/// `φ ← cos θ φ - i sin θ P φ`, with `P|b> = i^(phase4 + #Y) (-1)^|b & z| |b ^ x>`.
-fn apply_rotation(amps: &mut [Complex64], p: RegisterPauli, theta: f64) {
-    let quarter = (u32::from(p.phase4) + (p.x & p.z).count_ones()) & 3;
-    let (sin, cos) = theta.sin_cos();
-    // -i sin θ · i^quarter
-    let coeff = Complex64::new(0.0, -sin) * Complex64::i().powu(quarter);
-    let sign = |b: usize| {
-        if (b as u64 & p.z).count_ones() & 1 == 1 {
-            -coeff
-        } else {
-            coeff
-        }
-    };
-    if p.x == 0 {
-        for (b, amp) in amps.iter_mut().enumerate() {
-            *amp *= cos + sign(b);
-        }
-        return;
-    }
-    let x = p.x as usize;
-    let low = x & x.wrapping_neg();
-    for b in 0..amps.len() {
-        if b & low != 0 {
-            continue;
-        }
-        let b2 = b ^ x;
-        let (a, a2) = (amps[b], amps[b2]);
-        amps[b] = a * cos + sign(b2) * a2;
-        amps[b2] = a2 * cos + sign(b) * a;
-    }
-}
-
 pub(crate) enum RegisterGate {
     H(usize),
     Sdg(usize),
@@ -277,39 +243,6 @@ fn conjugate(p: &mut RegisterPauli, gate: &RegisterGate) {
                     p.z ^= 1 << c;
                 }
             }
-        }
-    }
-}
-
-fn apply_to_amps(amps: &mut [Complex64], gate: &RegisterGate) {
-    match *gate {
-        RegisterGate::H(m) => for_each_pair(amps, m, |_, a0, a1| {
-            let (x, y) = (*a0, *a1);
-            *a0 = (x + y) * FRAC_1_SQRT_2;
-            *a1 = (x - y) * FRAC_1_SQRT_2;
-        }),
-        RegisterGate::Sdg(m) => for_each_pair(amps, m, |_, _, a1| {
-            *a1 = Complex64::new(a1.im, -a1.re);
-        }),
-        RegisterGate::CxFan { controls, target } => for_each_pair(amps, target, |b, a0, a1| {
-            if (b & controls).count_ones() & 1 == 1 {
-                std::mem::swap(a0, a1);
-            }
-        }),
-    }
-}
-
-/// Call `f(b, amps[b], amps[b | 1 << bit])` for every index `b` with `bit` clear.
-#[inline(always)]
-fn for_each_pair<F>(amps: &mut [Complex64], bit: usize, f: F)
-where
-    F: Fn(usize, &mut Complex64, &mut Complex64),
-{
-    let half = 1usize << bit;
-    for (j, block) in amps.chunks_exact_mut(2 * half).enumerate() {
-        let (lo, hi) = block.split_at_mut(half);
-        for (k, (a0, a1)) in lo.iter_mut().zip(hi).enumerate() {
-            f(2 * j * half + k, a0, a1);
         }
     }
 }
@@ -388,52 +321,6 @@ fn diagonalize(
     (pivots, flips, gates.len())
 }
 
-/// Sum `|amps[b]|^2` into `table[i]` over every `b` whose bit `pivots[j]` is bit `j` of
-/// `i`, adding in increasing `b`.
-///
-/// When the low `lead` pivots are the identity, a block of `2^lead` amplitudes lands on
-/// one contiguous run of the table; otherwise a lookup over the low byte of `b` gives
-/// each amplitude's offset from its block's base.
-fn fold_table(amps: &[Complex64], pivots: &[usize], width: usize) -> Vec<f64> {
-    let gather = |b: usize| {
-        pivots
-            .iter()
-            .enumerate()
-            .fold(0, |acc, (i, &c)| acc | (((b >> c) & 1) << i))
-    };
-    let lead = pivots
-        .iter()
-        .enumerate()
-        .take_while(|&(i, &c)| i == c)
-        .count();
-    let mut table = vec![0.0f64; 1 << pivots.len()];
-    if lead >= width.min(8) {
-        for (h, block) in amps.chunks(1 << lead).enumerate() {
-            let start = gather(h << lead);
-            let run = &mut table[start..start + block.len()];
-            if pivots.len() == width {
-                norm_sqr_to_slice(block, run);
-            } else {
-                for (t, amp) in run.iter_mut().zip(block) {
-                    *t += amp.norm_sqr();
-                }
-            }
-        }
-    } else {
-        let mut low = [0usize; 256];
-        for (j, offset) in low.iter_mut().enumerate() {
-            *offset = gather(j);
-        }
-        for (h, block) in amps.chunks(256).enumerate() {
-            let base = gather(h << 8);
-            for (amp, &offset) in block.iter().zip(&low) {
-                table[base | offset] += amp.norm_sqr();
-            }
-        }
-    }
-    table
-}
-
 /// Where a measured row's outcome comes from.
 enum RowOutcome {
     /// Uniform: the row flips a qubit held in `|0>`.
@@ -508,7 +395,7 @@ fn build_register(
     mut prune: Option<&mut Pruning>,
     measures: &mut Vec<(usize, usize)>,
 ) -> Result<Option<CliffordRegister>> {
-    let mut folded = FoldedCliffordFrame::fold_clifford_t(circuit)?;
+    let mut folded = FoldedCliffordFrame::fold(circuit)?;
     measures.extend(folded.measures);
     let mut state = CliffordRegister::from_prefix(folded.prefix);
     for m in 0..folded.gadgets.len() {
@@ -1110,8 +997,12 @@ impl TerminalSampler {
     }
 }
 
+use kernels::{
+    apply_rotation, apply_to_amps, dense_value, fold_table, kron_anchors, xor_permute_f64,
+};
 pub(crate) use parts::{ProductGauge, RegisterExpectations};
 pub(crate) use split::{SplitPlan, SplitSampler};
+mod kernels;
 mod parts;
 mod split;
 

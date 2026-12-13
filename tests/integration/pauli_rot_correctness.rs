@@ -179,29 +179,25 @@ fn expansion_borrows_without_native_gates() {
     ));
 }
 
-// Declining backends receive the ladder through the sim-layer expansion: sparse
-// dispatch panics on raw PauliRot arity, and the density matrix would pay two
-// extra conjugation passes per gate. MPS accepts PauliRot natively so symmetry
-// analysis can inspect two-qubit rotations before lowering.
+// Declining backends receive the ladder through the sim-layer expansion: the
+// density matrix would pay two extra conjugation passes per gate. Sparse and
+// MPS accept PauliRot natively.
 #[test]
 fn declining_backends_match_statevector_through_expansion() {
     let circuit = trotter_like_circuit(6);
     let reference = common::sv_reference_probs(&circuit);
 
-    let declining: [(&str, Box<dyn Backend>, f64); 2] = [
-        ("sparse", Box::new(SparseBackend::new(SEED)), SV_EPS),
-        (
-            "density_matrix",
-            Box::new(DensityMatrixBackend::new(SEED)),
-            SV_EPS,
-        ),
-    ];
-    for (label, mut backend, eps) in declining {
-        assert!(!backend.supports_pauli_rotation(), "{label}");
-        sim::run_on(&mut *backend, &circuit).unwrap();
-        let probs = backend.probabilities().unwrap();
-        assert_probs_close(&probs, &reference, eps, label);
-    }
+    let mut dm = DensityMatrixBackend::new(SEED);
+    assert!(!dm.supports_pauli_rotation(), "density_matrix");
+    sim::run_on(&mut dm, &circuit).unwrap();
+    let dm_probs = dm.probabilities().unwrap();
+    assert_probs_close(&dm_probs, &reference, SV_EPS, "density_matrix");
+
+    let mut sparse = SparseBackend::new(SEED);
+    assert!(sparse.supports_pauli_rotation(), "sparse");
+    sim::run_on(&mut sparse, &circuit).unwrap();
+    let sparse_probs = sparse.probabilities().unwrap();
+    assert_probs_close(&sparse_probs, &reference, SV_EPS, "sparse");
 
     let mut mps = MpsBackend::new(SEED, 64);
     assert!(mps.supports_pauli_rotation(), "mps");

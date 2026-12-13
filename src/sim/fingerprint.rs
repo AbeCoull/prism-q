@@ -2,7 +2,7 @@
 
 use num_complex::Complex64;
 
-use crate::backend::sparse::{MAX_SPARSE_INDEX_QUBITS, SparseBackend};
+use crate::backend::sparse::SparseBackend;
 use crate::circuit::{Circuit, Instruction};
 use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
 use crate::limits::ResolvedLimits;
@@ -49,6 +49,9 @@ const TABLE_SLOTS: usize = 512;
 const TABLE_MASK: usize = TABLE_SLOTS - 1;
 const EMPTY_SLOT: u16 = u16::MAX;
 const PRUNE_EPS_SQ: f64 = 1e-28;
+/// Widest circuit handled by the fixed-capacity inline `u64`/`u128` probe table.
+/// Wider circuits fall through to [`super::dispatch::sparse_support_probe`] on `SparseBackend`.
+const MAX_SMALL_PROBE_QUBITS: usize = u128::BITS as usize;
 
 /// Single-pass structural summary of a circuit, computed in O(|G|) with O(n) scratch.
 #[derive(Debug, Clone, Copy)]
@@ -812,7 +815,7 @@ pub(super) fn probe_small_sparse(
     limits: &ResolvedLimits,
 ) -> SmallSparseProbe {
     let n = circuit.num_qubits;
-    if n > MAX_SPARSE_INDEX_QUBITS || !circuit.has_terminal_measurements_only() {
+    if n > MAX_SMALL_PROBE_QUBITS || !circuit.has_terminal_measurements_only() {
         return SmallSparseProbe::Unsupported;
     }
     let effective_cap = cap

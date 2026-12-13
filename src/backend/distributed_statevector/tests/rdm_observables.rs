@@ -1096,3 +1096,196 @@ fn grouped_observable_expectation_matches_statevector_across_group_sizes() {
         }
     }
 }
+
+#[test]
+fn adjoint_gradient_matches_shift_and_statevector_across_rank_counts() {
+    relax_min_local_qubits();
+    let n = 6;
+    let mut b = CircuitBuilder::new(n);
+    // Trainable Rx, Ry, Rz, Rzz, P, and multi-qubit PauliRot spanning local and global qubits.
+    b.rx(0.31, 0)
+        .ry(0.47, 1)
+        .rz(0.23, 2)
+        .rx(0.61, 4)
+        .ry(-0.53, 5)
+        .p(0.19, 5);
+    b.cx(0, 5).cz(1, 4).rzz(0.37, 2, 5).swap(1, 4);
+    b.pauli_rotation(0.29, &[PauliTerm::x(0), PauliTerm::y(4), PauliTerm::z(5)]);
+    b.ry(0.41, 0).rx(-0.27, 4).rz(0.59, 5).cx(4, 3);
+    let circuit = b.build();
+
+    // Shared slot (instruction 0 and the last rotation share slot 0 with scale 1.0 and -0.5)
+    // plus every other rotation on its own slot.
+    let mut links = Vec::new();
+    let mut next_slot = 0usize;
+    let shared_slot = next_slot;
+    next_slot += 1;
+    links.push(crate::circuit::ParamLink::new(0, shared_slot));
+    let mut shared_second = false;
+    for (idx, inst) in circuit.instructions.iter().enumerate().skip(1) {
+        if let crate::circuit::Instruction::Gate { gate, .. } = inst
+            && gate.pauli_generator().is_some()
+        {
+            if !shared_second && idx >= 10 {
+                links.push(crate::circuit::ParamLink {
+                    instruction: idx,
+                    slot: shared_slot,
+                    scale: -0.5,
+                    offset: 0.0,
+                });
+                shared_second = true;
+            } else {
+                let slot = next_slot;
+                next_slot += 1;
+                links.push(crate::circuit::ParamLink::new(idx, slot));
+            }
+        }
+    }
+    let params = crate::circuit::Parameters::from_links(links, next_slot);
+
+    let ham = crate::PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(5)]),
+        (-0.5, vec![PauliTerm::x(5)]),
+        (0.4, vec![PauliTerm::y(4), PauliTerm::x(5)]),
+        (-0.6, vec![PauliTerm::x(1), PauliTerm::y(4)]),
+        (0.3, vec![PauliTerm::z(2)]),
+        (1.25, Vec::new()),
+    ])
+    .unwrap();
+
+    let ref_sv = simulate(&circuit)
+        .backend(crate::BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_gradient(&ham, &params)
+        .unwrap();
+    let ref_shift = simulate(&circuit)
+        .backend(crate::BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_gradient_shift(&ham, &params)
+        .unwrap();
+
+    for size in [1usize, 2, 4] {
+        let per_rank = run_ranks(size, |ctx| {
+            let adj = simulate(&circuit)
+                .distributed(ctx.clone())
+                .seed(SEED)
+                .expectation_gradient(&ham, &params)
+                .unwrap();
+            let shift = simulate(&circuit)
+                .distributed(ctx)
+                .seed(SEED)
+                .expectation_gradient_shift(&ham, &params)
+                .unwrap();
+            (adj, shift)
+        });
+        for (adj, shift) in per_rank {
+            assert!(
+                (adj.value - ref_sv.value).abs() < 1e-10,
+                "size {size}: value {} vs {}",
+                adj.value,
+                ref_sv.value
+            );
+            assert!((adj.value - shift.value).abs() < 1e-10);
+            assert_eq!(adj.gradient.len(), ref_sv.gradient.len());
+            for (k, ((&a, &s), (&rs, &rsh))) in adj
+                .gradient
+                .iter()
+                .zip(shift.gradient.iter())
+                .zip(ref_sv.gradient.iter().zip(ref_shift.gradient.iter()))
+                .enumerate()
+            {
+                assert!(
+                    (a - s).abs() < 1e-9,
+                    "size {size} param {k}: dist adjoint {a} vs dist shift {s}"
+                );
+                assert!(
+                    (a - rs).abs() < 1e-10,
+                    "size {size} param {k}: dist adjoint {a} vs sv adjoint {rs}"
+                );
+                assert!(
+                    (a - rsh).abs() < 1e-9,
+                    "size {size} param {k}: dist adjoint {a} vs sv shift {rsh}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adjoint_gradient_edge_cases_and_tiled_sandwiches() {
+    relax_min_local_qubits();
+    let n = 5;
+    let mut b = CircuitBuilder::new(n);
+    b.rx(0.4, 0).ry(0.7, 4).cx(0, 4);
+    let circuit = b.build();
+    let params = crate::circuit::Parameters::all_rotations(&circuit);
+
+    // Identity-only and empty Hamiltonians produce zero gradient across all ranks.
+    let empty = crate::PauliObservable::new();
+    let identity = crate::PauliObservable::from_terms([(2.5, Vec::new())]).unwrap();
+    for (name, obs, exp_val) in [("empty", &empty, 0.0), ("identity", &identity, 2.5)] {
+        for res in run_ranks(4, |ctx| {
+            simulate(&circuit)
+                .distributed(ctx)
+                .seed(SEED)
+                .expectation_gradient(obs, &params)
+                .unwrap()
+        }) {
+            assert!((res.value - exp_val).abs() < 1e-12, "{name}");
+            assert!(res.gradient.iter().all(|&g| g.abs() < 1e-12), "{name}");
+        }
+    }
+
+    // Verify pauli_sandwiches_im matches dense complex sandwiches across chunk sizes.
+    let phi_amps = random_state(n, SEED + 17);
+    let lam_amps = random_state(n, SEED + 19);
+    let masks = vec![
+        (0usize, 1usize << 0, 0u32),
+        (1usize << 4, 0, 0),
+        (1usize << 4, 1usize << 4, 1),
+        (
+            (1usize << 0) | (1usize << 4),
+            (1usize << 3) | (1usize << 4),
+            1,
+        ),
+        (
+            (1usize << 3) | (1usize << 4),
+            (1usize << 2) | (1usize << 3),
+            1,
+        ),
+        (
+            (1usize << 1) | (1usize << 2) | (1usize << 4),
+            (1usize << 1) | (1usize << 4),
+            2,
+        ),
+    ];
+    let expected: Vec<f64> =
+        crate::backend::pauli_eval::pauli_sandwiches_from_masks(&lam_amps, &phi_amps, &masks)
+            .into_iter()
+            .map(|c| c.im)
+            .collect();
+
+    for size in [1usize, 2, 4] {
+        for chunk in [usize::MAX, 4, 1] {
+            let per_rank = run_ranks(size, |ctx| {
+                let mut phi = DistributedStatevectorBackend::new(ctx.clone(), SEED);
+                phi.set_relabel(false);
+                phi.set_exchange_chunk(chunk);
+                phi.init_from_amplitudes(phi_amps.clone(), 0).unwrap();
+                let mut lam = DistributedStatevectorBackend::new(ctx, SEED);
+                lam.set_relabel(false);
+                lam.set_exchange_chunk(chunk);
+                lam.init_from_amplitudes(lam_amps.clone(), 0).unwrap();
+                DistributedStatevectorBackend::pauli_sandwiches_im(&lam, &phi, &masks)
+            });
+            for actual in per_rank {
+                for (i, (&e, &a)) in expected.iter().zip(actual.iter()).enumerate() {
+                    assert!(
+                        (e - a).abs() < 1e-12,
+                        "size {size} chunk {chunk} mask {i}: expected {e}, got {a}"
+                    );
+                }
+            }
+        }
+    }
+}

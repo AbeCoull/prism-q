@@ -899,6 +899,213 @@ impl DistributedStatevectorBackend {
         }
     }
 
+    /// Build a sibling backend holding `shard` with the exact same physical
+    /// qubit map, relabeling state, and exchange settings as `self`, so forward
+    /// and adjoint states stay in lockstep across inverse instruction batches.
+    pub(crate) fn clone_with_shard(&self, shard: Vec<Complex64>) -> Result<Self> {
+        let mut inner = StatevectorBackend::with_limits(self.seed, &self.inner.limits);
+        let ready = inner.init_from_state(shard, self.inner.classical_results().len());
+        self.fail_together_local(ready)?;
+        Ok(Self {
+            context: self.context.clone(),
+            inner,
+            num_qubits: self.num_qubits,
+            global_qubits: self.global_qubits,
+            recv: Vec::new(),
+            seed: self.seed,
+            exchange_chunk: self.exchange_chunk,
+            exchange_messages: 0,
+            exchange_amplitudes: 0,
+            meas_rng: self.meas_rng.clone(),
+            qubit_map: self.qubit_map.clone(),
+            phys_map: self.phys_map.clone(),
+            map_identity: self.map_identity,
+            relabel: self.relabel,
+            last_used: self.last_used.clone(),
+            tick: self.tick,
+            pack: Vec::new(),
+            circuit_check_pending: std::cell::Cell::new(false),
+        })
+    }
+
+    /// Compute `<H>` and this rank's shard of `|lambda> = H |phi>` for adjoint
+    /// backpropagation, exchanging each distinct partner slice at most once.
+    ///
+    /// Collective: every rank must call it with identical `terms`.
+    pub(crate) fn expectation_value_and_lambda_shard(
+        &self,
+        terms: &[(f64, (usize, usize, u32))],
+    ) -> (f64, Vec<Complex64>) {
+        let lambda_shard = self.apply_pauli_sum(terms);
+        let (local_norm, local_val, _) = crate::backend::pauli_eval::moment_partials_with_applied(
+            self.inner.state.as_slice(),
+            &lambda_shard,
+        );
+        let gathered = self.context.comm().allgather_f64(&[local_norm, local_val]);
+        let mut total_norm = 0.0;
+        let mut total_val = 0.0;
+        for pair in gathered.as_chunks::<2>().0 {
+            total_norm += pair[0];
+            total_val += pair[1];
+        }
+        let value = if total_norm == 0.0 {
+            0.0
+        } else {
+            total_val / total_norm
+        };
+        (value, lambda_shard)
+    }
+
+    /// Imaginary parts `Im <lambda | P_m | phi>` for every generator mask in
+    /// `masks`, grouping by partner rank in ascending order so `lambda`'s slice
+    /// is exchanged at most once per distinct partner rank.
+    ///
+    /// `lambda` and `phi` must share the same physical qubit map and rank split.
+    /// Collective: every rank must call it with identical `masks`.
+    pub(crate) fn pauli_sandwiches_im(
+        lambda: &Self,
+        phi: &Self,
+        masks: &[(usize, usize, u32)],
+    ) -> Vec<f64> {
+        debug_assert_eq!(lambda.qubit_map, phi.qubit_map);
+        debug_assert_eq!(lambda.local_qubits(), phi.local_qubits());
+        if masks.is_empty() {
+            return Vec::new();
+        }
+        let comm = phi.context.comm();
+        let rank = phi.context.rank();
+        let local_qubits = phi.local_qubits();
+        let local_mask = (1usize << local_qubits) - 1;
+        let phi_state = phi.inner.state.as_slice();
+        let lam_state = lambda.inner.state.as_slice();
+        let tile = 1usize << phi.exchange_chunk.min(phi_state.len()).ilog2();
+        let tile_mask = tile - 1;
+
+        type RemoteTerm = (usize, usize, usize, u32, bool);
+        let mut local_indices = Vec::new();
+        let mut local_masks = Vec::new();
+        let mut local_flips = Vec::new();
+        let mut remote_groups: std::collections::BTreeMap<usize, Vec<RemoteTerm>> =
+            std::collections::BTreeMap::new();
+
+        for (idx, &(xmask, zmask, num_y)) in masks.iter().enumerate() {
+            let xphys = phi.to_physical_mask(xmask);
+            let zphys = phi.to_physical_mask(zmask);
+            let (xlocal, zlocal) = (xphys & local_mask, zphys & local_mask);
+            let partner_bits = xphys >> local_qubits;
+            let flip = ((rank & (zphys >> local_qubits)).count_ones() & 1) == 1;
+            if partner_bits == 0 {
+                local_indices.push(idx);
+                local_masks.push((xlocal, zlocal, num_y));
+                local_flips.push(flip);
+            } else {
+                remote_groups
+                    .entry(partner_bits)
+                    .or_default()
+                    .push((idx, xlocal, zlocal, num_y, flip));
+            }
+        }
+
+        let mut partials = vec![0.0f64; masks.len()];
+        if !local_masks.is_empty() {
+            let local_vals = crate::backend::pauli_eval::pauli_sandwiches_from_masks(
+                lam_state,
+                phi_state,
+                &local_masks,
+            );
+            for ((&orig_idx, val), &flip) in
+                local_indices.iter().zip(local_vals).zip(local_flips.iter())
+            {
+                partials[orig_idx] = if flip { -val.im } else { val.im };
+            }
+        }
+
+        let mut recv: Vec<Complex64> = Vec::new();
+        for (partner_bits, group) in remote_groups {
+            let partner = rank ^ partner_bits;
+            let first_xhigh = group[0].1 & !tile_mask;
+            let uniform_xhigh = group
+                .iter()
+                .all(|&(_, xl, _, _, _)| (xl & !tile_mask) == first_xhigh);
+
+            if tile == phi_state.len() {
+                recv.resize(lam_state.len(), Complex64::new(0.0, 0.0));
+                comm.sendrecv_c64(partner, lam_state, &mut recv[..lam_state.len()]);
+                let group_masks: Vec<(usize, usize, u32)> = group
+                    .iter()
+                    .map(|&(_, xl, zl, ny, _)| (xl, zl, ny))
+                    .collect();
+                let sandwiches = crate::backend::pauli_eval::pauli_sandwiches_from_masks(
+                    &recv[..lam_state.len()],
+                    phi_state,
+                    &group_masks,
+                );
+                for (&(orig_idx, _, _, _, flip), sandwich) in group.iter().zip(sandwiches) {
+                    partials[orig_idx] = if flip { -sandwich.im } else { sandwich.im };
+                }
+            } else if uniform_xhigh {
+                recv.resize(tile, Complex64::new(0.0, 0.0));
+                let tile_masks: Vec<(usize, usize, u32)> = group
+                    .iter()
+                    .map(|&(_, xl, zl, ny, _)| (xl & tile_mask, zl & tile_mask, ny))
+                    .collect();
+                let mut sums = vec![Complex64::new(0.0, 0.0); group.len()];
+                for base in (0..phi_state.len()).step_by(tile) {
+                    let src = base ^ first_xhigh;
+                    comm.sendrecv_c64(partner, &lam_state[src..src + tile], &mut recv[..tile]);
+                    let parts = crate::backend::pauli_eval::pauli_sandwiches_from_masks(
+                        &recv[..tile],
+                        &phi_state[base..base + tile],
+                        &tile_masks,
+                    );
+                    for ((sum, part), &(_, _, zl, _, _)) in
+                        sums.iter_mut().zip(parts).zip(group.iter())
+                    {
+                        if (base & zl).count_ones() & 1 == 1 {
+                            *sum -= part;
+                        } else {
+                            *sum += part;
+                        }
+                    }
+                }
+                for (&(orig_idx, _, _, _, flip), sum) in group.iter().zip(sums) {
+                    partials[orig_idx] = if flip { -sum.im } else { sum.im };
+                }
+            } else {
+                recv.resize(lam_state.len(), Complex64::new(0.0, 0.0));
+                for base in (0..lam_state.len()).step_by(tile) {
+                    comm.sendrecv_c64(
+                        partner,
+                        &lam_state[base..base + tile],
+                        &mut recv[base..base + tile],
+                    );
+                }
+                let group_masks: Vec<(usize, usize, u32)> = group
+                    .iter()
+                    .map(|&(_, xl, zl, ny, _)| (xl, zl, ny))
+                    .collect();
+                let sandwiches = crate::backend::pauli_eval::pauli_sandwiches_from_masks(
+                    &recv[..lam_state.len()],
+                    phi_state,
+                    &group_masks,
+                );
+                for (&(orig_idx, _, _, _, flip), sandwich) in group.iter().zip(sandwiches) {
+                    partials[orig_idx] = if flip { -sandwich.im } else { sandwich.im };
+                }
+            }
+        }
+
+        let stride = masks.len();
+        let gathered = comm.allgather_f64(&partials);
+        let mut totals = vec![0.0f64; stride];
+        for chunk in gathered.chunks_exact(stride) {
+            for (total, &part) in totals.iter_mut().zip(chunk) {
+                *total += part;
+            }
+        }
+        totals
+    }
+
     /// Apply a one qubit gate whose target is stored in the rank id.
     ///
     /// Exchange with the partner rank, then write this rank's half of the 2x2

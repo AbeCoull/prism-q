@@ -18,7 +18,9 @@ use prism_q::circuit::{Circuit, Instruction, fusion::fuse_circuit};
 use prism_q::circuits;
 use prism_q::distributed::loopback::run_ranks;
 use prism_q::gates::{Gate, Multi2qData};
-use prism_q::{NoiseChannel, NoiseEvent, NoiseModel, PauliObservable, PauliTerm, simulate};
+use prism_q::{
+    NoiseChannel, NoiseEvent, NoiseModel, Parameters, PauliObservable, PauliTerm, simulate,
+};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -453,6 +455,46 @@ fn bench_observable_variance(c: &mut Criterion) {
     group.finish();
 }
 
+/// Distributed adjoint backpropagation on a 2-layer cyclic ansatz across four
+/// ranks against a 16-term non-commuting Hamiltonian.
+fn bench_adjoint_gradient(c: &mut Criterion) {
+    let mut group = c.benchmark_group("distributed/adjoint_gradient");
+    configure_group(&mut group);
+
+    for &n in sizes(&[12], &[14, 16]) {
+        let circuit = cyclic_wall(n, 2, SEED);
+        let params = Parameters::all_rotations(&circuit);
+        let top = n - 1;
+        let hi = n - 2;
+        let mut terms = Vec::with_capacity(16);
+        for q in 0..4 {
+            let l = q % (n - 2);
+            let w = 0.25 + 0.1 * q as f64;
+            terms.push((w, vec![PauliTerm::z(l), PauliTerm::z(top)]));
+            terms.push((-w, vec![PauliTerm::x(l), PauliTerm::x(hi)]));
+            terms.push((0.5 * w, vec![PauliTerm::y(l), PauliTerm::x(top)]));
+            terms.push((0.3 * w, vec![PauliTerm::x(hi), PauliTerm::y(top)]));
+        }
+        let obs = PauliObservable::from_terms(terms).unwrap();
+        let id = BenchmarkId::new("cyclic2_4ranks", n);
+        group.bench_with_input(id, &circuit, |b, circ| {
+            b.iter(|| {
+                let grads = run_ranks(4, |ctx| {
+                    simulate(circ)
+                        .distributed(ctx)
+                        .seed(SEED)
+                        .expectation_gradient(&obs, &params)
+                        .unwrap()
+                        .gradient
+                });
+                std::hint::black_box(grads);
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -466,6 +508,7 @@ criterion_group! {
         bench_cyclic_wall,
         bench_noisy_shots,
         bench_pauli_expectations,
-        bench_observable_variance
+        bench_observable_variance,
+        bench_adjoint_gradient
 }
 criterion_main!(benches);

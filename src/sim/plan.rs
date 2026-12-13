@@ -513,6 +513,16 @@ pub(super) fn inspect<S>(
             parameters,
         } => {
             validate_adjoint_gradient_request(req)?;
+            #[cfg(feature = "distributed")]
+            if let BackendKind::StatevectorDistributed { context } = req.kind {
+                return Ok(backend_plan(
+                    &BackendPlan::Distributed(context.clone()),
+                    req.kind,
+                    req.circuit,
+                    limits,
+                    RouteRule::ExplicitBackend,
+                ));
+            }
             let n = req.circuit.num_qubits;
             let subspace = crate::engines::subspace::can_run_subspace_adjoint(
                 req.circuit,

@@ -126,6 +126,7 @@ fn the_operator_variance_is_not_the_grouped_variance() {
     assert!(operator.variance.abs() < SV_EPS, "{}", operator.variance);
 
     let grouped = simulate(&circuit)
+        .backend(BackendKind::Statevector)
         .seed(SEED)
         .observable_expectation(&sum)
         .unwrap();

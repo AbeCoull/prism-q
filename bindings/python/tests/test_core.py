@@ -367,7 +367,12 @@ def test_observable_variance_is_the_operator_spread():
     )
     terms = [(1.0, [(0, "X")]), (1.0, [(0, "Z")])]
     operator = prism_q.simulate(circuit).seed(42).observable_variance(terms)
-    grouped = prism_q.simulate(circuit).seed(42).expectation(PauliObservable(terms))
+    grouped = (
+        prism_q.simulate(circuit)
+        .backend(prism_q.BackendKind.statevector())
+        .seed(42)
+        .expectation(PauliObservable(terms))
+    )
     assert np.isclose(operator.variance, 0.0, atol=1e-9)
     assert np.isclose(grouped.variance, 1.0)
     assert np.isclose(operator.mean, grouped.mean)

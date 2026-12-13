@@ -689,13 +689,11 @@ pub(super) fn run_observable_expectation_reported(
 ) -> Result<ObservableExpectation> {
     require_unitary_expectation_circuit(&kind, circuit)?;
 
-    let grouped_statevector = grouped_statevector(&kind, circuit, limits);
-    if grouped_statevector {
-        return grouped_expectation_statevector(&kind, circuit, observable, seed, limits);
-    }
-
     let observables = observable_vecs(observable);
     let route = decide_expectations(&kind, circuit, &observables, limits)?;
+    if matches!(route, ExpectationRoute::Statevector) {
+        return grouped_expectation_statevector(&kind, circuit, observable, seed, limits);
+    }
     execute_observable(
         route,
         &kind,

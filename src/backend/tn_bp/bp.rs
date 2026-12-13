@@ -8,7 +8,7 @@ use crate::backend::gemm::gemm_nh;
 
 /// Mutable belief-propagation message state held behind a `RefCell` so `&self` readout
 /// methods can converge stale messages lazily while keeping the backend `Send`.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct BpState {
     /// Directed Hermitian PSD messages per edge: `[u -> v, v -> u]`, each `dim x dim`
     /// row-major and normalized to unit trace.
@@ -16,13 +16,26 @@ pub(super) struct BpState {
     pub(super) dirty: bool,
     pub(super) residual: f64,
     pub(super) iterations: usize,
+    pub(super) scratch: BpScratch,
 }
 
-/// Reusable scratch buffers for BP message updates.
+impl Clone for BpState {
+    fn clone(&self) -> Self {
+        Self {
+            msgs: self.msgs.clone(),
+            dirty: self.dirty,
+            residual: self.residual,
+            iterations: self.iterations,
+            scratch: BpScratch::default(),
+        }
+    }
+}
+
+/// Reusable scratch buffers for BP message updates and single-site RDM contraction.
 #[derive(Default)]
 pub(super) struct BpScratch {
-    buf_a: Vec<Complex64>,
-    buf_b: Vec<Complex64>,
+    pub(super) buf_a: Vec<Complex64>,
+    pub(super) buf_b: Vec<Complex64>,
     w_perm: Vec<Complex64>,
     t_perm: Vec<Complex64>,
 }

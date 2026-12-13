@@ -10,7 +10,9 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
-use super::bp::{BpScratch, compute_outgoing_message, move_leg_to_outermost};
+use super::bp::{
+    BpScratch, BpState, compute_outgoing_message, is_acyclic, move_leg_to_outermost, run_bp_pass,
+};
 use super::linalg::{ONE, ZERO, apply_leg_matrix, move_two_legs_to_last, pauli_matrix};
 use super::{BondEdge, SiteTensor, TensorNetworkBpBackend};
 use crate::backend::gemm::{gemm_nh, gemm_nn};
@@ -32,14 +34,16 @@ pub(super) fn site_rdm_1q_with(
     sites: &[SiteTensor],
     msgs: &[[Vec<Complex64>; 2]],
     qubit: usize,
+    scratch: &mut BpScratch,
 ) -> [[Complex64; 2]; 2] {
     let site = &sites[qubit];
     let deg = site.neighbors.len();
     let bond_prod = site.bond_prod();
     let len = site.data.len();
 
-    let mut cur = site.data.clone();
-    let mut next = vec![ZERO; len];
+    let mut applied = 0usize;
+    let mut use_a_as_src = true;
+
     for j in 0..deg {
         if site.dims[j] == 1 {
             continue;
@@ -48,9 +52,55 @@ pub(super) fn site_rdm_1q_with(
         let msg = &msgs[leg.edge][1 - leg.side];
         let outer_bonds: usize = site.dims[..j].iter().product();
         let inner: usize = site.dims[j + 1..].iter().product();
-        apply_leg_matrix(&mut next, &cur, 2 * outer_bonds, site.dims[j], inner, msg);
-        std::mem::swap(&mut cur, &mut next);
+        let outer = 2 * outer_bonds;
+
+        if applied == 0 {
+            if scratch.buf_a.len() < len {
+                scratch.buf_a.resize(len, ZERO);
+            }
+            apply_leg_matrix(
+                &mut scratch.buf_a[..len],
+                &site.data,
+                outer,
+                site.dims[j],
+                inner,
+                msg,
+            );
+            use_a_as_src = true;
+        } else if use_a_as_src {
+            if scratch.buf_b.len() < len {
+                scratch.buf_b.resize(len, ZERO);
+            }
+            apply_leg_matrix(
+                &mut scratch.buf_b[..len],
+                &scratch.buf_a[..len],
+                outer,
+                site.dims[j],
+                inner,
+                msg,
+            );
+            use_a_as_src = false;
+        } else {
+            apply_leg_matrix(
+                &mut scratch.buf_a[..len],
+                &scratch.buf_b[..len],
+                outer,
+                site.dims[j],
+                inner,
+                msg,
+            );
+            use_a_as_src = true;
+        }
+        applied += 1;
     }
+
+    let cur: &[Complex64] = if applied == 0 {
+        &site.data
+    } else if use_a_as_src {
+        &scratch.buf_a[..len]
+    } else {
+        &scratch.buf_b[..len]
+    };
 
     let w0 = &cur[..bond_prod];
     let w1 = &cur[bond_prod..];
@@ -373,8 +423,9 @@ struct PlaquetteEval {
 
 impl TensorNetworkBpBackend {
     pub(super) fn site_rdm_1q_converged(&self, qubit: usize) -> [[Complex64; 2]; 2] {
-        let bp = self.bp.borrow();
-        site_rdm_1q_with(&self.sites, &bp.msgs, qubit)
+        let mut bp = self.bp.borrow_mut();
+        let BpState { msgs, scratch, .. } = &mut *bp;
+        site_rdm_1q_with(&self.sites, msgs, qubit, scratch)
     }
 
     fn find_edge_id(&self, u: usize, v: usize) -> Option<usize> {
@@ -1053,25 +1104,88 @@ impl TensorNetworkBpBackend {
         let base_msgs = self.bp.borrow().msgs.clone();
         let sites_ref = self.sites.as_slice();
         let edges_ref = self.edges.as_slice();
+        let acyclic = is_acyclic(sites_ref, edges_ref);
+        let bp_tol = self.bp_tolerance;
+        let bp_max_iters = self.bp_max_iters;
         let words_per_shot = samples.words_per_shot();
 
         let sample_one_shot = |shot: usize, shot_words: &mut [u64]| {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
             rng.set_stream(shot as u64 + 2);
             let mut shot_sites = sites_ref.to_vec();
-            let mut shot_msgs = base_msgs.clone();
-            let mut measured = vec![false; n];
+            let mut shot_bp = BpState {
+                msgs: base_msgs.clone(),
+                dirty: false,
+                residual: 0.0,
+                iterations: 0,
+                scratch: BpScratch::default(),
+            };
             let mut scratch = BpScratch::default();
             let mut cand = Vec::new();
+            let mut stale = if acyclic {
+                vec![[false; 2]; edges_ref.len()]
+            } else {
+                Vec::new()
+            };
+            let mut mark_stack: Vec<(usize, usize)> = Vec::new();
+            let mut refresh_stack: Vec<(usize, usize, bool)> = Vec::new();
 
-            for &q in &bfs_order {
-                let rho = site_rdm_1q_with(&shot_sites, &shot_msgs, q);
+            for (step, &q) in bfs_order.iter().enumerate() {
+                if acyclic {
+                    // Refresh only the stale incoming messages needed at q, propagating
+                    // through already-measured vertices in post-order.
+                    for leg in &shot_sites[q].neighbors {
+                        let in_edge = leg.edge;
+                        let in_side = 1 - leg.side;
+                        if !stale[in_edge][in_side] {
+                            continue;
+                        }
+                        refresh_stack.push((in_edge, in_side, false));
+                        while let Some((e, side, ready)) = refresh_stack.pop() {
+                            if !stale[e][side] {
+                                continue;
+                            }
+                            let u = edges_ref[e].endpoints[side];
+                            let target_slot = edges_ref[e].slots[side];
+                            if ready {
+                                let chi = shot_sites[u].dims[target_slot];
+                                cand.resize(chi * chi, ZERO);
+                                compute_outgoing_message(
+                                    &shot_sites[u],
+                                    target_slot,
+                                    &shot_bp.msgs,
+                                    &mut scratch,
+                                    &mut cand[..chi * chi],
+                                );
+                                shot_bp.msgs[e][side].copy_from_slice(&cand[..chi * chi]);
+                                stale[e][side] = false;
+                            } else {
+                                refresh_stack.push((e, side, true));
+                                for (j, in_leg) in shot_sites[u].neighbors.iter().enumerate() {
+                                    if j == target_slot {
+                                        continue;
+                                    }
+                                    let pe = in_leg.edge;
+                                    let ps = 1 - in_leg.side;
+                                    if stale[pe][ps] {
+                                        refresh_stack.push((pe, ps, false));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let rho = site_rdm_1q_with(&shot_sites, &shot_bp.msgs, q, &mut scratch);
                 let p1 = rho[1][1].re.clamp(0.0, 1.0);
                 let outcome = rng.random::<f64>() < p1;
                 if outcome {
                     shot_words[q / 64] |= 1u64 << (q % 64);
                 }
-                measured[q] = true;
+
+                if step + 1 == n {
+                    break;
+                }
 
                 // Collapse site q onto the drawn basis state.
                 let inv_norm = measurement_inv_norm(outcome, p1);
@@ -1089,22 +1203,50 @@ impl TensorNetworkBpBackend {
                     }
                 }
 
-                // Propagate updated messages from q to unmeasured neighbors.
-                for (slot, leg) in shot_sites[q].neighbors.iter().enumerate() {
-                    let nbr = edges_ref[leg.edge].endpoints[1 - leg.side];
-                    if measured[nbr] {
-                        continue;
+                if acyclic {
+                    // Mark all directed edges oriented away from q as stale; downstream
+                    // edges of an already-stale edge are already stale by invariant.
+                    for leg in &shot_sites[q].neighbors {
+                        if !stale[leg.edge][leg.side] {
+                            stale[leg.edge][leg.side] = true;
+                            mark_stack.push((leg.edge, leg.side));
+                        }
                     }
-                    let chi = shot_sites[q].dims[slot];
-                    cand.resize(chi * chi, ZERO);
-                    compute_outgoing_message(
-                        &shot_sites[q],
-                        slot,
-                        &shot_msgs,
+                    while let Some((e_in, side_in)) = mark_stack.pop() {
+                        let v = edges_ref[e_in].endpoints[1 - side_in];
+                        for out_leg in &shot_sites[v].neighbors {
+                            if out_leg.edge == e_in {
+                                continue;
+                            }
+                            if !stale[out_leg.edge][out_leg.side] {
+                                stale[out_leg.edge][out_leg.side] = true;
+                                mark_stack.push((out_leg.edge, out_leg.side));
+                            }
+                        }
+                    }
+                } else {
+                    // Update outgoing messages from q (including to measured neighbors)
+                    // and re-converge BP on the cyclic graph.
+                    for (slot, leg) in shot_sites[q].neighbors.iter().enumerate() {
+                        let chi = shot_sites[q].dims[slot];
+                        cand.resize(chi * chi, ZERO);
+                        compute_outgoing_message(
+                            &shot_sites[q],
+                            slot,
+                            &shot_bp.msgs,
+                            &mut scratch,
+                            &mut cand[..chi * chi],
+                        );
+                        shot_bp.msgs[leg.edge][leg.side].copy_from_slice(&cand[..chi * chi]);
+                    }
+                    run_bp_pass(
+                        &shot_sites,
+                        edges_ref,
+                        &mut shot_bp,
+                        bp_tol,
+                        bp_max_iters,
                         &mut scratch,
-                        &mut cand[..chi * chi],
                     );
-                    shot_msgs[leg.edge][leg.side].copy_from_slice(&cand[..chi * chi]);
                 }
             }
         };

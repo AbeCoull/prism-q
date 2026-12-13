@@ -33,12 +33,15 @@ use std::borrow::Cow;
 use std::f64::consts::FRAC_PI_4;
 
 use crate::backend::Backend;
-use crate::backend::mps::MpsBackend;
+use crate::backend::camps::prefix::{PauliKind, SignedCliffordPrefix, apply_t_via_camps};
+use crate::backend::mps::{MpsBackend, MpsPauliAxis};
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::circuit::clifford_t::lower_to_clifford_t;
 use crate::circuit::{Circuit, GuardedRegion, Instruction, SmallVec, any_gate};
+use crate::engines::pauli_folding::lower_mcu_to_pauli_forms;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
+use crate::rng::{Xoshiro256PlusPlus, binomial_sample, splitmix64};
 
 use crate::engines::shots::ShotsResult;
 use crate::metadata::{ResolvedBackend, RunMetadata};
@@ -383,6 +386,28 @@ pub(crate) fn lower_clifford_t_circuit(circuit: &Circuit) -> Result<Cow<'_, Circ
     Ok(Cow::Owned(circuit.with_instructions(out)))
 }
 
+fn lower_gate_to_clifford_t(
+    gate: &Gate,
+    targets: &[usize],
+    emit: &mut impl FnMut(Gate, &[usize]),
+) -> std::result::Result<(), String> {
+    if let Gate::Mcu(data) = gate {
+        let mut pauli_gates = Vec::new();
+        lower_mcu_to_pauli_forms(data, targets, &mut |g, tgts| {
+            pauli_gates.push((g, SmallVec::<[usize; 4]>::from_slice(tgts)));
+        })?;
+        for (g, tgts) in &pauli_gates {
+            if is_clifford_t_literal(g) {
+                emit(g.clone(), tgts);
+            } else {
+                lower_to_clifford_t(g, tgts, emit)?;
+            }
+        }
+        return Ok(());
+    }
+    lower_to_clifford_t(gate, targets, emit).map(|_| ())
+}
+
 fn lower_instructions(instructions: &[Instruction], out: &mut Vec<Instruction>) -> Result<()> {
     let reject = |operation: String| PrismError::BackendUnsupported {
         backend: "stabilizer_rank".into(),
@@ -391,7 +416,7 @@ fn lower_instructions(instructions: &[Instruction], out: &mut Vec<Instruction>) 
     for inst in instructions {
         match inst {
             Instruction::Gate { gate, targets } if !is_clifford_t_literal(gate) => {
-                lower_to_clifford_t(gate, targets, &mut |gate, tgts| {
+                lower_gate_to_clifford_t(gate, targets, &mut |gate, tgts| {
                     out.push(Instruction::Gate {
                         gate,
                         targets: SmallVec::from_slice(tgts),
@@ -404,7 +429,7 @@ fn lower_instructions(instructions: &[Instruction], out: &mut Vec<Instruction>) 
                 gate,
                 targets,
             } if !is_clifford_t_literal(gate) => {
-                lower_to_clifford_t(gate, targets, &mut |gate, tgts| {
+                lower_gate_to_clifford_t(gate, targets, &mut |gate, tgts| {
                     out.push(Instruction::Conditional {
                         condition: condition.clone(),
                         gate,
@@ -443,15 +468,6 @@ fn tdg_coefficients() -> (Complex64, Complex64) {
 struct WeightedBranch {
     weight: Complex64,
     offset: SignedPauli,
-}
-
-/// A coherent branch for shot sampling. MPS storage keeps branch phases
-/// explicit and avoids dense statevector materialization.
-#[derive(Clone)]
-struct WeightedMpsBranch {
-    weight: Complex64,
-    state: MpsBackend,
-    unit_norm: bool,
 }
 
 /// Result of stabilizer rank probability computation.
@@ -840,36 +856,80 @@ fn validate_shot_instructions(instructions: &[Instruction]) -> Result<()> {
     Ok(())
 }
 
-fn initial_mps_branches(circuit: &Circuit, seed: u64) -> Result<Vec<WeightedMpsBranch>> {
-    validate_stabilizer_rank_shot_circuit(circuit)?;
-    let mut state = MpsBackend::new_exact(seed);
-    state.init(circuit.num_qubits, circuit.num_classical_bits)?;
-    Ok(vec![WeightedMpsBranch {
-        weight: Complex64::new(1.0, 0.0),
-        state,
-        unit_norm: true,
-    }])
+/// Stream of the run seed used to shuffle expanded binomial outcome leaves.
+const ONLINE_SHUFFLE_STREAM: u64 = u64::MAX - 1;
+
+/// Maximum binomial split depth handed to `rayon::join` in [`sample_mps_branches_online`].
+#[cfg(feature = "parallel")]
+const MAX_ONLINE_PARALLEL_SPLIT_DEPTH: usize = 10;
+
+/// Zero-state tolerance passed to CAMPS OFD disentangling during online branching.
+const ONLINE_CAMPS_ZERO_TOL: f64 = 1e-12;
+
+/// Position in the instruction stream, including any entered guarded region bodies.
+#[derive(Clone)]
+struct BranchCursor<'a> {
+    frames: SmallVec<[(&'a [Instruction], usize); 2]>,
 }
 
-fn apply_mps_gate(
-    branches: &mut Vec<WeightedMpsBranch>,
+impl<'a> BranchCursor<'a> {
+    fn new(body: &'a [Instruction]) -> Self {
+        let mut frames = SmallVec::new();
+        frames.push((body, 0));
+        Self { frames }
+    }
+
+    fn enter(&mut self, body: &'a [Instruction]) {
+        self.frames.push((body, 0));
+    }
+
+    fn next(&mut self) -> Option<&'a Instruction> {
+        while let Some((body, idx)) = self.frames.last_mut() {
+            let body: &'a [Instruction] = body;
+            if let Some(inst) = body.get(*idx) {
+                *idx += 1;
+                return Some(inst);
+            }
+            self.frames.pop();
+        }
+        None
+    }
+}
+
+/// Outcome of concentrating `C† Z_q C` onto the MPS core of a CAMPS state.
+enum ConcentratedZ {
+    /// `C† Z_q C = ±I`; the measurement outcome is deterministic (`true` for `-I`).
+    Fixed(bool),
+    /// `C† Z_q C = ±Z_anchor`; `invert_sign` is `true` for `-Z_anchor`.
+    Site { anchor: usize, invert_sign: bool },
+}
+
+/// Exact CAMPS state (`|psi> = prefix |mps>`) shared by `shots` shots on one outcome branch.
+#[derive(Clone)]
+struct OnlineBranch<'a> {
+    prefix: SignedCliffordPrefix,
+    mps: MpsBackend,
+    classical_bits: Vec<bool>,
+    cursor: BranchCursor<'a>,
+    shots: usize,
+    branch_seed: u64,
+}
+
+fn apply_camps_online_gate(
+    prefix: &mut SignedCliffordPrefix,
+    mps: &mut MpsBackend,
     gate: &Gate,
     targets: &[usize],
 ) -> Result<()> {
     match gate {
-        Gate::T => expand_t_mps(branches, targets[0], false),
-        Gate::Tdg => expand_t_mps(branches, targets[0], true),
-        _ if gate.is_clifford() => {
-            let inst = Instruction::Gate {
-                gate: gate.clone(),
-                targets: SmallVec::from_slice(targets),
-            };
-            for branch in branches {
-                branch.state.apply(&inst)?;
-                branch.unit_norm = branch.unit_norm && branch.state.truncation_discarded() == 0.0;
+        Gate::T => apply_t_via_camps(prefix, mps, targets[0], false, ONLINE_CAMPS_ZERO_TOL),
+        Gate::Tdg => apply_t_via_camps(prefix, mps, targets[0], true, ONLINE_CAMPS_ZERO_TOL),
+        _ if gate.is_clifford() => prefix.apply_state_gate(gate, targets).map_err(|operation| {
+            PrismError::BackendUnsupported {
+                backend: "stabilizer_rank".into(),
+                operation: operation.to_string(),
             }
-            Ok(())
-        }
+        }),
         _ => Err(PrismError::BackendUnsupported {
             backend: "stabilizer_rank".into(),
             operation: format!("non-Clifford+T gate `{}`", gate.name()),
@@ -877,290 +937,426 @@ fn apply_mps_gate(
     }
 }
 
-fn expand_t_mps(
-    branches: &mut Vec<WeightedMpsBranch>,
+/// Concentrate `C† Z_qubit C` onto a single MPS qubit using a site-ordered local-Clifford
+/// and nearest-neighbor CNOT ladder, folding the inverse cascade right into `prefix`.
+fn concentrate_z_on_mps(
+    prefix: &mut SignedCliffordPrefix,
+    mps: &mut MpsBackend,
     qubit: usize,
-    is_dagger: bool,
-) -> Result<()> {
-    let new_count =
-        branches
-            .len()
-            .checked_mul(2)
-            .ok_or_else(|| PrismError::BackendUnsupported {
-                backend: "stabilizer_rank".into(),
-                operation: "term count overflow".into(),
-            })?;
-    if new_count > MAX_TERMS {
-        return Err(PrismError::BackendUnsupported {
-            backend: "stabilizer_rank".into(),
-            operation: format!("too many terms ({} > {})", new_count, MAX_TERMS),
-        });
-    }
-
-    let (alpha, beta) = if is_dagger {
-        tdg_coefficients()
-    } else {
-        t_coefficients()
-    };
-    let z_inst = Instruction::Gate {
-        gate: Gate::Z,
-        targets: SmallVec::from_slice(&[qubit]),
-    };
-
-    let orig_len = branches.len();
-    let mut new_branches = Vec::with_capacity(orig_len);
-    for branch in branches.iter_mut() {
-        let mut z_branch = branch.clone();
-        z_branch.weight *= beta;
-        z_branch.state.apply(&z_inst)?;
-        z_branch.unit_norm = z_branch.unit_norm && z_branch.state.truncation_discarded() == 0.0;
-        new_branches.push(z_branch);
-        branch.weight *= alpha;
-    }
-    branches.extend(new_branches);
-    Ok(())
-}
-
-fn weighted_mps_norm_sq(branches: &[WeightedMpsBranch]) -> Result<f64> {
-    if branches.is_empty() {
-        return Ok(0.0);
-    }
-
-    // Gram term (i, j) is the conjugate of (j, i), so the upper triangle plus
-    // the diagonal carries the whole sum; the scratch pair is reused across
-    // every overlap in the sweep.
-    let mut total = Complex64::new(0.0, 0.0);
-    let mut tmp = Vec::new();
-    let mut next_env = Vec::new();
-    for (i, left) in branches.iter().enumerate() {
-        let left_weight = left.weight.conj();
-        let diag = if left.unit_norm {
-            Complex64::new(1.0, 0.0)
-        } else {
-            left.state
-                .inner_product_with_scratch(&left.state, &mut tmp, &mut next_env)?
-        };
-        total += left_weight * left.weight * diag;
-        for right in &branches[i + 1..] {
-            let overlap =
-                left.state
-                    .inner_product_with_scratch(&right.state, &mut tmp, &mut next_env)?;
-            let term = left_weight * right.weight * overlap;
-            total += term + term.conj();
-        }
-    }
-
-    if !total.re.is_finite() || !total.im.is_finite() {
-        return Err(PrismError::InvalidParameter {
-            message: "stabilizer-rank MPS branch norm is not finite".to_string(),
-        });
-    }
-    if total.re < -1e-8 || total.im.abs() > 1e-7 {
-        return Err(PrismError::InvalidParameter {
-            message: format!("invalid stabilizer-rank MPS branch norm {total:?}"),
-        });
-    }
-    Ok(total.re.max(0.0))
-}
-
-fn project_mps_branches(
-    branches: &[WeightedMpsBranch],
-    qubit: usize,
-    outcome: bool,
-) -> Result<Vec<WeightedMpsBranch>> {
-    let mut projected = Vec::with_capacity(branches.len());
-    for branch in branches {
-        let mut next = branch.clone();
-        let norm_sq = if branch.unit_norm {
-            1.0
-        } else {
-            branch.state.inner_product(&branch.state)?.re
-        };
-        let prob = next.state.project_z_outcome(qubit, outcome)?;
-        if prob <= crate::backend::NORM_CLAMP_MIN {
-            continue;
-        }
-        next.weight *= (prob * norm_sq).sqrt();
-        next.unit_norm = true;
-        projected.push(next);
-    }
-    Ok(projected)
-}
-
-fn normalize_mps_branches(branches: &mut [WeightedMpsBranch], norm_sq: f64) -> Result<()> {
-    if norm_sq <= crate::backend::NORM_CLAMP_MIN {
-        return Err(PrismError::InvalidParameter {
-            message: "stabilizer-rank projection eliminated every branch".to_string(),
-        });
-    }
-    let scale = 1.0 / norm_sq.sqrt();
-    for branch in branches {
-        branch.weight *= scale;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn sample_mps_measurement(
-    branches: &mut Vec<WeightedMpsBranch>,
-    qubit: usize,
-    rng: &mut ChaCha8Rng,
-) -> Result<bool> {
-    sample_mps_measurement_with_total(branches, qubit, rng, None)
-}
-
-fn sample_mps_measurement_with_total(
-    branches: &mut Vec<WeightedMpsBranch>,
-    qubit: usize,
-    rng: &mut ChaCha8Rng,
-    known_total: Option<f64>,
-) -> Result<bool> {
-    if let Some(total) = known_total {
-        if !total.is_finite() || total <= crate::backend::NORM_CLAMP_MIN {
+) -> Result<ConcentratedZ> {
+    let n = prefix.num_qubits();
+    let twisted = prefix.conjugate_z(qubit);
+    let mut support: Vec<usize> = (0..n)
+        .filter(|&q| !matches!(twisted.pauli_at(q), PauliKind::I))
+        .collect();
+    if support.is_empty() {
+        let phase = twisted.phase4 & 3;
+        if phase != 0 && phase != 2 {
             return Err(PrismError::InvalidParameter {
-                message: format!("invalid stabilizer-rank measurement total norm {total}"),
+                message: format!("expected real ±1 twisted Z sign, got i^{phase}"),
             });
         }
-        let mut zero = project_mps_branches(branches, qubit, false)?;
-        let norm_zero = weighted_mps_norm_sq(&zero)?;
-        if norm_zero <= crate::backend::NORM_CLAMP_MIN {
-            let mut one = project_mps_branches(branches, qubit, true)?;
-            let norm_one = weighted_mps_norm_sq(&one)?;
-            if norm_one <= crate::backend::NORM_CLAMP_MIN {
+        return Ok(ConcentratedZ::Fixed(phase == 2));
+    }
+
+    support.sort_unstable_by_key(|&q| mps.site_for_qubit(q));
+    let anchor_pos = support.len() / 2;
+    let anchor = support[anchor_pos];
+
+    let mut cascade: Vec<(Gate, SmallVec<[usize; 4]>)> = Vec::with_capacity(support.len() * 2);
+    for &q in &support {
+        match twisted.pauli_at(q) {
+            PauliKind::X => cascade.push((Gate::H, SmallVec::from_slice(&[q]))),
+            PauliKind::Y => {
+                cascade.push((Gate::Sdg, SmallVec::from_slice(&[q])));
+                cascade.push((Gate::H, SmallVec::from_slice(&[q])));
+            }
+            PauliKind::Z | PauliKind::I => {}
+        }
+    }
+    for i in 0..anchor_pos {
+        cascade.push((
+            Gate::Cx,
+            SmallVec::from_slice(&[support[i], support[i + 1]]),
+        ));
+    }
+    for i in (anchor_pos + 1..support.len()).rev() {
+        cascade.push((
+            Gate::Cx,
+            SmallVec::from_slice(&[support[i], support[i - 1]]),
+        ));
+    }
+
+    for (gate, targets) in &cascade {
+        mps.apply(&Instruction::Gate {
+            gate: gate.clone(),
+            targets: targets.clone(),
+        })?;
+    }
+    for (gate, targets) in &cascade {
+        let inv = match gate {
+            Gate::H => Gate::H,
+            Gate::Sdg => Gate::S,
+            Gate::Cx => Gate::Cx,
+            other => {
                 return Err(PrismError::InvalidParameter {
-                    message: "stabilizer-rank measurement has zero total probability".to_string(),
+                    message: format!("unexpected cascade gate {other:?}"),
                 });
             }
-            normalize_mps_branches(&mut one, norm_one)?;
-            *branches = one;
-            return Ok(true);
-        }
-        if norm_zero >= total {
-            normalize_mps_branches(&mut zero, norm_zero)?;
-            *branches = zero;
-            return Ok(false);
-        }
-        let prob_zero = (norm_zero / total).clamp(0.0, 1.0);
-        if rng.random::<f64>() < prob_zero {
-            normalize_mps_branches(&mut zero, norm_zero)?;
-            *branches = zero;
-            return Ok(false);
-        }
-        let mut one = project_mps_branches(branches, qubit, true)?;
-        let norm_one = weighted_mps_norm_sq(&one)?;
-        if norm_one <= crate::backend::NORM_CLAMP_MIN {
-            normalize_mps_branches(&mut zero, norm_zero)?;
-            *branches = zero;
-            return Ok(false);
-        }
-        normalize_mps_branches(&mut one, norm_one)?;
-        *branches = one;
-        return Ok(true);
+        };
+        prefix.fold_right_state_gate(&inv, targets).map_err(|msg| {
+            PrismError::InvalidParameter {
+                message: msg.to_string(),
+            }
+        })?;
     }
 
-    let mut zero = project_mps_branches(branches, qubit, false)?;
-    let mut one = project_mps_branches(branches, qubit, true)?;
-    let norm_zero = weighted_mps_norm_sq(&zero)?;
-    let norm_one = weighted_mps_norm_sq(&one)?;
-    let denom = norm_zero + norm_one;
-    if denom <= crate::backend::NORM_CLAMP_MIN {
+    let reduced = prefix.conjugate_z(qubit);
+    debug_assert_eq!(reduced.pauli_at(anchor), PauliKind::Z);
+    let phase = reduced.phase4 & 3;
+    if phase != 0 && phase != 2 {
         return Err(PrismError::InvalidParameter {
-            message: "stabilizer-rank measurement has zero total probability".to_string(),
+            message: format!("expected real ±1 reduced Z sign, got i^{phase}"),
         });
     }
-
-    let outcome = if norm_zero <= crate::backend::NORM_CLAMP_MIN {
-        true
-    } else if norm_one <= crate::backend::NORM_CLAMP_MIN {
-        false
-    } else {
-        rng.random::<f64>() < (norm_one / denom).clamp(0.0, 1.0)
-    };
-
-    if outcome {
-        normalize_mps_branches(&mut one, norm_one)?;
-        *branches = one;
-    } else {
-        normalize_mps_branches(&mut zero, norm_zero)?;
-        *branches = zero;
-    }
-    Ok(outcome)
+    Ok(ConcentratedZ::Site {
+        anchor,
+        invert_sign: phase == 2,
+    })
 }
 
-fn apply_reset_mps(
-    branches: &mut Vec<WeightedMpsBranch>,
-    qubit: usize,
-    rng: &mut ChaCha8Rng,
-) -> Result<()> {
-    let measured_one = sample_mps_measurement_with_total(branches, qubit, rng, Some(1.0))?;
-    if measured_one {
-        apply_mps_gate(branches, &Gate::X, &[qubit])?;
-    }
-    Ok(())
-}
-
-fn process_mps_instruction(
-    branches: &mut Vec<WeightedMpsBranch>,
-    inst: &Instruction,
+/// Apply the post-measurement classical write or qubit reset for `logical_outcome`.
+fn finish_measurement_action(
+    prefix: &mut SignedCliffordPrefix,
     classical_bits: &mut [bool],
-    rng: &mut ChaCha8Rng,
+    qubit: usize,
+    classical_bit: Option<usize>,
+    logical_outcome: bool,
 ) -> Result<()> {
-    match inst {
-        Instruction::Gate { gate, targets } => apply_mps_gate(branches, gate, targets),
-        Instruction::Measure {
-            qubit,
-            classical_bit,
-        } => {
-            let outcome = sample_mps_measurement_with_total(branches, *qubit, rng, Some(1.0))?;
-            classical_bits[*classical_bit] = outcome;
+    match classical_bit {
+        Some(cb) => {
+            classical_bits[cb] = logical_outcome;
             Ok(())
         }
-        Instruction::Reset { qubit } => apply_reset_mps(branches, *qubit, rng),
-        Instruction::Barrier { .. } => Ok(()),
-        Instruction::Save { label, .. } => Err(PrismError::IncompatibleBackend {
-            backend: "stabilizer_rank".into(),
-            reason: format!(
-                "save point `{label}` has no single state to read: the route carries a \
-                 weighted sum of stabilizer branches"
-            ),
-        }),
-        Instruction::Conditional {
-            condition,
-            gate,
-            targets,
-        } => {
-            if condition.evaluate(classical_bits) {
-                apply_mps_gate(branches, gate, targets)?;
+        None => {
+            if logical_outcome {
+                prefix.apply_state_gate(&Gate::X, &[qubit]).map_err(|msg| {
+                    PrismError::InvalidParameter {
+                        message: msg.to_string(),
+                    }
+                })?;
             }
             Ok(())
         }
-        Instruction::Region(region) => {
-            if region.condition().evaluate(classical_bits) {
-                for inner in region.body() {
-                    process_mps_instruction(branches, inner, classical_bits, rng)?;
+    }
+}
+
+/// Project `anchor` onto the MPS outcome corresponding to `logical_outcome`, returning the
+/// site back to `|0>` by folding `X` into `prefix` when projected onto `|1>`. Returns
+/// `false` if numerical drift left the requested outcome with zero probability.
+#[allow(clippy::too_many_arguments)]
+fn project_and_finish_outcome(
+    prefix: &mut SignedCliffordPrefix,
+    mps: &mut MpsBackend,
+    classical_bits: &mut [bool],
+    anchor: usize,
+    invert_sign: bool,
+    qubit: usize,
+    classical_bit: Option<usize>,
+    logical_outcome: bool,
+) -> Result<bool> {
+    let mps_outcome = logical_outcome ^ invert_sign;
+    let prob = mps.project_z_outcome(anchor, mps_outcome)?;
+    if prob <= crate::backend::NORM_CLAMP_MIN {
+        return Ok(false);
+    }
+    if mps_outcome {
+        mps.apply(&Instruction::Gate {
+            gate: Gate::X,
+            targets: SmallVec::from_slice(&[anchor]),
+        })?;
+        prefix
+            .fold_right_state_gate(&Gate::X, &[anchor])
+            .expect("X folds into the prefix");
+    }
+    finish_measurement_action(
+        prefix,
+        classical_bits,
+        qubit,
+        classical_bit,
+        logical_outcome,
+    )?;
+    Ok(true)
+}
+
+#[cfg_attr(not(feature = "parallel"), allow(clippy::only_used_in_recursion))]
+fn run_online_branch(
+    mut branch: OnlineBranch<'_>,
+    depth: usize,
+) -> Result<Vec<(Vec<bool>, usize)>> {
+    while let Some(inst) = branch.cursor.next() {
+        match inst {
+            Instruction::Gate { gate, targets } => {
+                apply_camps_online_gate(&mut branch.prefix, &mut branch.mps, gate, targets)?;
+            }
+            Instruction::Barrier { .. } => {}
+            Instruction::Save { label, .. } => {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: "stabilizer_rank".into(),
+                    reason: format!(
+                        "save point `{label}` has no single state to read: the route carries a \
+                         weighted sum of stabilizer branches"
+                    ),
+                });
+            }
+            Instruction::Conditional {
+                condition,
+                gate,
+                targets,
+            } => {
+                if condition.evaluate(&branch.classical_bits) {
+                    apply_camps_online_gate(&mut branch.prefix, &mut branch.mps, gate, targets)?;
                 }
             }
-            Ok(())
+            Instruction::Region(region) => {
+                if region.condition().evaluate(&branch.classical_bits) {
+                    branch.cursor.enter(region.body());
+                }
+            }
+            Instruction::Measure { qubit, .. } | Instruction::Reset { qubit } => {
+                let qubit = *qubit;
+                let classical_bit = match inst {
+                    Instruction::Measure { classical_bit, .. } => Some(*classical_bit),
+                    Instruction::Reset { .. } => None,
+                    _ => unreachable!(),
+                };
+                match concentrate_z_on_mps(&mut branch.prefix, &mut branch.mps, qubit)? {
+                    ConcentratedZ::Fixed(outcome) => {
+                        finish_measurement_action(
+                            &mut branch.prefix,
+                            &mut branch.classical_bits,
+                            qubit,
+                            classical_bit,
+                            outcome,
+                        )?;
+                    }
+                    ConcentratedZ::Site {
+                        anchor,
+                        invert_sign,
+                    } => {
+                        if branch.shots == 1 {
+                            let mut rng = ChaCha8Rng::seed_from_u64(branch.branch_seed);
+                            branch.branch_seed =
+                                splitmix64(branch.branch_seed.wrapping_add(0x9E37_79B9_7F4A_7C15));
+                            let (outcome, mps_was_one) = branch.mps.sample_and_collapse_to_zero(
+                                anchor,
+                                &mut rng,
+                                invert_sign,
+                            )?;
+                            if mps_was_one {
+                                branch
+                                    .prefix
+                                    .fold_right_state_gate(&Gate::X, &[anchor])
+                                    .expect("X folds into the prefix");
+                            }
+                            finish_measurement_action(
+                                &mut branch.prefix,
+                                &mut branch.classical_bits,
+                                qubit,
+                                classical_bit,
+                                outcome,
+                            )?;
+                            continue;
+                        }
+
+                        let p_anchor_one = if branch.mps.is_site_strictly_zero(anchor, 1e-24) {
+                            0.0
+                        } else {
+                            let z_exp = branch
+                                .mps
+                                .pauli_expectation(&[(anchor, MpsPauliAxis::Z)])?
+                                .re;
+                            (0.5 * (1.0 - z_exp)).clamp(0.0, 1.0)
+                        };
+                        let prob_one = if invert_sign {
+                            1.0 - p_anchor_one
+                        } else {
+                            p_anchor_one
+                        };
+                        let ones = if prob_one <= crate::backend::NORM_CLAMP_MIN {
+                            0
+                        } else if 1.0 - prob_one <= crate::backend::NORM_CLAMP_MIN {
+                            branch.shots
+                        } else {
+                            let mut rng = ChaCha8Rng::seed_from_u64(branch.branch_seed);
+                            let mut fast = Xoshiro256PlusPlus::from_chacha(&mut rng);
+                            binomial_sample(&mut fast, branch.shots, prob_one)
+                        };
+                        let zeros = branch.shots - ones;
+
+                        if zeros == 0 || ones == 0 {
+                            let outcome = ones > 0;
+                            if !project_and_finish_outcome(
+                                &mut branch.prefix,
+                                &mut branch.mps,
+                                &mut branch.classical_bits,
+                                anchor,
+                                invert_sign,
+                                qubit,
+                                classical_bit,
+                                outcome,
+                            )? && !project_and_finish_outcome(
+                                &mut branch.prefix,
+                                &mut branch.mps,
+                                &mut branch.classical_bits,
+                                anchor,
+                                invert_sign,
+                                qubit,
+                                classical_bit,
+                                !outcome,
+                            )? {
+                                return Err(PrismError::InvalidParameter {
+                                    message:
+                                        "stabilizer-rank measurement has zero total probability"
+                                            .to_string(),
+                                });
+                            }
+                            branch.branch_seed =
+                                splitmix64(branch.branch_seed.wrapping_add(0x9E37_79B9_7F4A_7C15));
+                            continue;
+                        }
+
+                        let seed_0 = splitmix64(branch.branch_seed ^ 0x9E37_79B9_7F4A_7C15);
+                        let seed_1 = splitmix64(branch.branch_seed ^ 0xBF58_476D_1CE4_E5B9);
+                        let mut one_branch = branch.clone();
+                        branch.shots = zeros;
+                        branch.branch_seed = seed_0;
+                        one_branch.shots = ones;
+                        one_branch.branch_seed = seed_1;
+
+                        let ok_zero = project_and_finish_outcome(
+                            &mut branch.prefix,
+                            &mut branch.mps,
+                            &mut branch.classical_bits,
+                            anchor,
+                            invert_sign,
+                            qubit,
+                            classical_bit,
+                            false,
+                        )?;
+                        let ok_one = project_and_finish_outcome(
+                            &mut one_branch.prefix,
+                            &mut one_branch.mps,
+                            &mut one_branch.classical_bits,
+                            anchor,
+                            invert_sign,
+                            qubit,
+                            classical_bit,
+                            true,
+                        )?;
+
+                        match (ok_zero, ok_one) {
+                            (false, false) => {
+                                return Err(PrismError::InvalidParameter {
+                                    message:
+                                        "stabilizer-rank measurement has zero total probability"
+                                            .to_string(),
+                                });
+                            }
+                            (true, false) => {
+                                branch.shots = zeros + ones;
+                                continue;
+                            }
+                            (false, true) => {
+                                one_branch.shots = zeros + ones;
+                                branch = one_branch;
+                                continue;
+                            }
+                            (true, true) => {}
+                        }
+
+                        #[cfg(feature = "parallel")]
+                        if depth < MAX_ONLINE_PARALLEL_SPLIT_DEPTH {
+                            let (res_zero, res_one) = rayon::join(
+                                || {
+                                    crate::backend::with_serial_kernels(|| {
+                                        run_online_branch(branch, depth + 1)
+                                    })
+                                },
+                                || {
+                                    crate::backend::with_serial_kernels(|| {
+                                        run_online_branch(one_branch, depth + 1)
+                                    })
+                                },
+                            );
+                            let mut leaves = res_zero?;
+                            leaves.extend(res_one?);
+                            return Ok(leaves);
+                        }
+
+                        // Recurse into the smaller branch first so stack depth stays
+                        // O(log2(shots)), while preserving 0-before-1 leaf order.
+                        let (mut leaves_zero, leaves_one) = if branch.shots <= one_branch.shots {
+                            let lz = run_online_branch(branch, depth + 1)?;
+                            let lo = run_online_branch(one_branch, depth + 1)?;
+                            (lz, lo)
+                        } else {
+                            let lo = run_online_branch(one_branch, depth + 1)?;
+                            let lz = run_online_branch(branch, depth + 1)?;
+                            (lz, lo)
+                        };
+                        leaves_zero.extend(leaves_one);
+                        return Ok(leaves_zero);
+                    }
+                }
+            }
         }
     }
+    Ok(vec![(branch.classical_bits, branch.shots)])
 }
 
+/// Sample shots of a lowered Clifford+T circuit (terminal or mid-circuit measurements,
+/// resets, conditionals, and guarded regions) by binomial outcome branching over a single
+/// exact CAMPS state (`SignedCliffordPrefix` + untruncated `MpsBackend`), split in
+/// parallel across Rayon workers with thread-count-independent deterministic seeds.
 pub(crate) fn sample_mps_branches_online(
     circuit: &Circuit,
     num_shots: usize,
     seed: u64,
 ) -> Result<ShotsResult> {
     validate_stabilizer_rank_shot_circuit(circuit)?;
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut shots = Vec::with_capacity(num_shots);
-    for _ in 0..num_shots {
-        let mut branches = initial_mps_branches(circuit, seed)?;
-        let mut classical_bits = vec![false; circuit.num_classical_bits];
-        for inst in &circuit.instructions {
-            process_mps_instruction(&mut branches, inst, &mut classical_bits, &mut rng)?;
-        }
-        shots.push(classical_bits);
+    if num_shots == 0 {
+        return Ok(
+            ShotsResult::from_shots(Vec::new(), circuit.num_classical_bits)
+                .with_metadata(RunMetadata::exact(ResolvedBackend::StabilizerRank)),
+        );
     }
+    let mut mps = MpsBackend::new_exact(seed);
+    mps.set_svd_epsilon(1e-12);
+    mps.init(circuit.num_qubits, 0)?;
+    let root = OnlineBranch {
+        prefix: SignedCliffordPrefix::identity(circuit.num_qubits),
+        mps,
+        classical_bits: vec![false; circuit.num_classical_bits],
+        cursor: BranchCursor::new(&circuit.instructions),
+        shots: num_shots,
+        branch_seed: splitmix64(seed ^ 0xA076_1D64_78BD_642F),
+    };
+    let leaves = run_online_branch(root, 0)?;
+
+    let mut shots = Vec::with_capacity(num_shots);
+    for (record, count) in leaves {
+        for _ in 0..count {
+            shots.push(record.clone());
+        }
+    }
+    let mut shuffle_rng = ChaCha8Rng::seed_from_u64(seed);
+    shuffle_rng.set_stream(ONLINE_SHUFFLE_STREAM);
+    for i in (1..shots.len()).rev() {
+        let j = shuffle_rng.random_range(0..=i);
+        shots.swap(i, j);
+    }
+
     Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits)
         .with_metadata(RunMetadata::exact(ResolvedBackend::StabilizerRank)))
 }
@@ -1289,13 +1485,21 @@ pub(crate) fn split_work(circuit: &Circuit) -> Option<f64> {
 }
 
 /// The product-gauge register plan of `observables` on the unitary `circuit`; `None` when
-/// the circuit does not lower to Clifford+T or [`RegisterExpectations::plan`] declines.
+/// the circuit holds non-unitary operations or unsupported gates, or when
+/// [`RegisterExpectations::plan`] declines. Accepts arbitrary-angle Pauli rotations and
+/// decomposable two-control `Mcu` gates (CCX, CCZ, CCY, CCPhase).
 pub(crate) fn register_expectations(
     circuit: &Circuit,
     observables: &[Vec<super::unified_pauli::PauliTerm>],
 ) -> Option<RegisterExpectations> {
-    let lowered = lower_clifford_t_circuit(circuit).ok()?;
-    RegisterExpectations::plan(&lowered, observables)
+    if circuit
+        .instructions
+        .iter()
+        .any(|inst| !matches!(inst, Instruction::Gate { .. } | Instruction::Barrier { .. }))
+    {
+        return None;
+    }
+    RegisterExpectations::plan(circuit, observables)
 }
 
 #[cfg(feature = "bench-internal")]

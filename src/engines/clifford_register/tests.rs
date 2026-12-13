@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::{assert_close, gate_only_statevector_probabilities};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use std::f64::consts::FRAC_1_SQRT_2;
 
 const CLIFFORDS_1Q: [Gate; 8] = [
     Gate::H,
@@ -353,4 +354,298 @@ fn pruned_register_stays_within_the_summed_cut_norms() {
         }
     }
     assert!(multi_cut_runs > 0);
+}
+
+fn reference_apply_rotation(amps: &mut [Complex64], p: RegisterPauli, theta: f64) {
+    let quarter = (u32::from(p.phase4) + (p.x & p.z).count_ones()) & 3;
+    let (sin, cos) = theta.sin_cos();
+    let coeff = Complex64::new(0.0, -sin) * Complex64::i().powu(quarter);
+    let sign = |b: usize| {
+        if (b as u64 & p.z).count_ones() & 1 == 1 {
+            -coeff
+        } else {
+            coeff
+        }
+    };
+    if p.x == 0 {
+        for (b, amp) in amps.iter_mut().enumerate() {
+            *amp *= cos + sign(b);
+        }
+        return;
+    }
+    let x = p.x as usize;
+    let low = x & x.wrapping_neg();
+    for b in 0..amps.len() {
+        if b & low != 0 {
+            continue;
+        }
+        let b2 = b ^ x;
+        let (a, a2) = (amps[b], amps[b2]);
+        amps[b] = a * cos + sign(b2) * a2;
+        amps[b2] = a2 * cos + sign(b) * a;
+    }
+}
+
+fn reference_apply_gate(amps: &[Complex64], gate: &RegisterGate) -> Vec<Complex64> {
+    let mut want = amps.to_vec();
+    match *gate {
+        RegisterGate::H(m) => {
+            for b in (0..want.len()).filter(|b| (b >> m) & 1 == 0) {
+                let (a0, a1) = (amps[b], amps[b | (1 << m)]);
+                want[b] = (a0 + a1) * FRAC_1_SQRT_2;
+                want[b | (1 << m)] = (a0 - a1) * FRAC_1_SQRT_2;
+            }
+        }
+        RegisterGate::Sdg(m) => {
+            for b in (0..want.len()).filter(|b| (b >> m) & 1 == 1) {
+                want[b] = Complex64::new(amps[b].im, -amps[b].re);
+            }
+        }
+        RegisterGate::CxFan { controls, target } => {
+            for b in (0..want.len()).filter(|b| (b & controls).count_ones() & 1 == 1) {
+                want[b] = amps[b ^ (1 << target)];
+            }
+        }
+    }
+    want
+}
+
+fn assert_complex_close(label: &str, got: &[Complex64], want: &[Complex64], tol: f64) {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (*g - *w).norm() <= tol,
+            "{label}[{i}]: got {g:?}, want {w:?}, diff {}",
+            (*g - *w).norm()
+        );
+    }
+}
+
+#[test]
+fn simd_and_parallel_apply_rotation_matches_reference() {
+    let mut rng = ChaCha8Rng::seed_from_u64(1337);
+    for width in [4usize, 6, 18] {
+        let len = 1usize << width;
+        let mask = (1u64 << width) - 1;
+        let base: Vec<Complex64> = (0..len)
+            .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+            .collect();
+        let high = 1u64 << (width - 1);
+        let second_high = 1u64 << (width - 2);
+        let cases = [
+            // Diagonal Z-only: zero, high run, run=2, run=1.
+            (0u64, 0u64, 0u8, 0.37),
+            (0, high, 0, -0.41),
+            (0, 0b10 | high, 2, 0.73),
+            (0, 0b101 | high, 0, -0.29),
+            // pivot == 0 (X on bit 0): even #Y (IMAG) and odd #Y (REAL).
+            (1, 0b1010 & mask, 0, 0.53),
+            (1, 0b1011 & mask, 2, -0.61),
+            // pivot >= 1 with contiguous run >= 4: IMAG and REAL.
+            (high, high ^ second_high, 0, 0.44),
+            (high, high, 2, -0.82),
+            // pivot >= 1 with X0 = false, run < 4: IMAG and REAL.
+            (high | 0b10, second_high | 0b1, 0, 0.19),
+            (high | 0b10, second_high | 0b11, 2, -0.33),
+            // pivot >= 1 with X0 = true (bit 0 set): IMAG and REAL, with and without Z0.
+            (high | second_high | 0b1, 0b10, 0, 0.67),
+            (high | second_high | 0b1, 0b11, 2, -0.58),
+            (high | second_high | 0b101, mask, 0, 0.91),
+        ];
+        for (idx, &(x, z, phase4, theta)) in cases.iter().enumerate() {
+            let p = RegisterPauli {
+                x: x & mask,
+                z: z & mask,
+                phase4,
+            };
+            let mut got = base.clone();
+            let mut want = base.clone();
+            apply_rotation(&mut got, p, theta);
+            reference_apply_rotation(&mut want, p, theta);
+            assert_complex_close(&format!("w={width} case={idx}"), &got, &want, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn simd_and_parallel_register_gates_match_reference() {
+    let mut rng = ChaCha8Rng::seed_from_u64(2026);
+    for width in [5usize, 18] {
+        let len = 1usize << width;
+        let base: Vec<Complex64> = (0..len)
+            .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+            .collect();
+        let top = width - 1;
+        let gates = [
+            RegisterGate::H(0),
+            RegisterGate::H(2),
+            RegisterGate::H(top),
+            RegisterGate::Sdg(0),
+            RegisterGate::Sdg(2),
+            RegisterGate::Sdg(top),
+            RegisterGate::CxFan {
+                controls: 1 << top,
+                target: 0,
+            },
+            RegisterGate::CxFan {
+                controls: (1 << 1) | (1 << top),
+                target: 0,
+            },
+            RegisterGate::CxFan {
+                controls: 1 << top,
+                target: 2,
+            },
+            RegisterGate::CxFan {
+                controls: 1 << 3,
+                target: top,
+            },
+            RegisterGate::CxFan {
+                controls: (1 << 1) | (1 << 3),
+                target: top,
+            },
+            RegisterGate::CxFan {
+                controls: 0b101,
+                target: top,
+            },
+        ];
+        for (idx, gate) in gates.iter().enumerate() {
+            let mut got = base.clone();
+            apply_to_amps(&mut got, gate);
+            let want = reference_apply_gate(&base, gate);
+            assert_complex_close(&format!("w={width} gate={idx}"), &got, &want, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn simd_and_parallel_fold_table_and_xor_permute_match_reference() {
+    let mut rng = ChaCha8Rng::seed_from_u64(777);
+    let width = 18usize;
+    let amps: Vec<Complex64> = (0..1usize << width)
+        .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+        .collect();
+    let mut swapped = (0..width).collect::<Vec<_>>();
+    swapped.swap(10, 15);
+    let mut scrambled = (0..width).collect::<Vec<_>>();
+    scrambled.swap(0, 15);
+    scrambled.swap(1, 9);
+    scrambled.swap(2, 13);
+
+    let shapes: Vec<Vec<usize>> = vec![
+        (0..width).collect(),
+        swapped,
+        scrambled.clone(),
+        (0..12).collect(),
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 14],
+        vec![15, 2, 9, 4, 11],
+        vec![14, 1, 7],
+    ];
+    for pivots in shapes {
+        let mut want = vec![0.0f64; 1 << pivots.len()];
+        for (b, amp) in amps.iter().enumerate() {
+            let idx = pivots
+                .iter()
+                .enumerate()
+                .fold(0, |acc, (i, &c)| acc | (((b >> c) & 1) << i));
+            want[idx] += amp.norm_sqr();
+        }
+        let got = fold_table(&amps, &pivots, width);
+        assert_close(&format!("fold pivots={pivots:?}"), &got, &want, 1e-12);
+    }
+
+    let base_table: Vec<f64> = (0..1usize << width)
+        .map(|i| i as f64 * 0.25 + 1.0)
+        .collect();
+    for mask in [
+        0usize,
+        1,
+        1 << (width - 1),
+        (1 << (width - 1)) | (1 << 4),
+        (1 << (width - 1)) | (1 << 1),
+        (1 << (width - 1)) | (1 << (width - 2)) | 0b101,
+    ] {
+        let mut got = base_table.clone();
+        xor_permute_f64(&mut got, mask);
+        let want: Vec<f64> = (0..base_table.len())
+            .map(|t| base_table[t ^ mask])
+            .collect();
+        assert_eq!(got, want, "xor_permute_f64 mask={mask:#x}");
+    }
+}
+
+#[test]
+fn simd_and_parallel_part_state_and_dense_table_match_reference() {
+    let mut rng = ChaCha8Rng::seed_from_u64(9001);
+    for width in [5usize, 13, 18] {
+        let anchors: Vec<[Complex64; 2]> = (0..width)
+            .map(|_| {
+                let theta: f64 = rng.random_range(-1.2..1.2);
+                let (s, c) = theta.sin_cos();
+                if rng.random_bool(0.5) {
+                    [Complex64::new(c, 0.0), Complex64::new(0.0, -s)]
+                } else {
+                    [Complex64::new(c, 0.0), Complex64::new(s, 0.0)]
+                }
+            })
+            .collect();
+        let mask = (1u64 << width) - 1;
+        let gauge = ProductGauge {
+            register: CliffordRegister::new(width),
+            anchors: anchors.clone(),
+            excess: vec![
+                (
+                    RegisterPauli {
+                        x: mask & 0b1010_0101_0001_0011,
+                        z: mask & 0b0110_1001_1010_0101,
+                        phase4: 0,
+                    },
+                    0.31,
+                ),
+                (
+                    RegisterPauli {
+                        x: 1u64 << (width - 1),
+                        z: mask & 0b11,
+                        phase4: 2,
+                    },
+                    -0.47,
+                ),
+            ],
+        };
+        let got = gauge.part_state(mask, &[0, 1]);
+
+        let mut want = vec![Complex64::new(1.0, 0.0)];
+        for &[a0, a1] in &anchors {
+            let len = want.len();
+            want.extend_from_within(..);
+            for (i, amp) in want.iter_mut().enumerate() {
+                *amp *= if i < len { a0 } else { a1 };
+            }
+        }
+        for &(p, theta) in &gauge.excess {
+            reference_apply_rotation(&mut want, p, theta);
+        }
+        assert_complex_close(&format!("part_state w={width}"), &got, &want, 1e-12);
+    }
+
+    // 16-qubit dense_table via SplitSampler::compile_general with non-pi/4 angles
+    // (forces dense_table rather than WalshReadout on a width-16 parallel register).
+    let mut circuit = Circuit::new(16, 16);
+    for q in 0..16 {
+        circuit.add_gate(Gate::H, &[q]);
+        circuit.add_gate(Gate::Rz(0.23 + 0.03 * q as f64), &[q]);
+    }
+    for q in 0..15 {
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    circuit.add_gate(Gate::Rz(0.41), &[15]);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::H, &[15]);
+    circuit.measure_all();
+
+    let sampler = SplitSampler::compile_general(&circuit)
+        .unwrap()
+        .expect("16-qubit angle-general circuit fits SplitSampler");
+    let got = sampler.distribution();
+    let want = gate_only_statevector_probabilities(&circuit);
+    assert_close("dense_table 16q parallel", &got, &want, 1e-11);
 }

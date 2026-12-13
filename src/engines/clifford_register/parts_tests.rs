@@ -352,3 +352,143 @@ fn past_the_cap_the_register_takes_every_exact_plan() {
         REGISTER
     );
 }
+
+#[test]
+fn angle_general_rotations_match_statevector_across_register_paths() {
+    use crate::engines::clifford_register::{SplitSampler, TerminalSampler};
+    use crate::engines::stabilizer_rank::register_expectations;
+    use crate::gates::PauliRotData;
+
+    let mut circuit = Circuit::new(5, 5);
+    for q in 0..5 {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    circuit.add_gate(Gate::Rz(0.37), &[0]);
+    circuit.add_gate(Gate::Rx(0.5), &[1]);
+    circuit.add_gate(Gate::Ry(-0.91), &[2]);
+    circuit.add_gate(Gate::P(1.13), &[3]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.add_gate(Gate::Rzz(0.42), &[1, 2]);
+    circuit.add_gate(Gate::Cz, &[2, 3]);
+    circuit.add_gate(
+        Gate::PauliRot(Box::new(PauliRotData {
+            theta: 0.63,
+            axes: vec![PauliAxis::X, PauliAxis::Y, PauliAxis::Z],
+        })),
+        &[0, 3, 4],
+    );
+    circuit.add_gate(Gate::Cx, &[3, 4]);
+    circuit.add_gate(Gate::Rx(-0.29), &[4]);
+    circuit.add_gate(Gate::Rz(0.83), &[2]);
+    circuit.add_gate(Gate::H, &[0]);
+
+    let observables = random_observables(5, 16, 42);
+    let want_exp = statevector_values(&circuit, &observables);
+
+    for (label, max_dense, max_excess) in [
+        ("cheapest", MAX_REGISTER_QUBITS, MAX_PROPAGATED_EXCESS),
+        ("propagate", 0, 64),
+        ("dense", 64, 0),
+    ] {
+        let plan =
+            RegisterExpectations::plan_with(&circuit, &observables, max_dense, max_excess).unwrap();
+        assert_close(
+            &format!("angle_general {label}"),
+            &plan.values(),
+            &want_exp,
+            EPS,
+        );
+    }
+
+    let via_sr = register_expectations(&circuit, &observables)
+        .expect("register_expectations accepts arbitrary-angle rotations");
+    assert_close("register_expectations", &via_sr.values(), &want_exp, EPS);
+
+    let want_probs = crate::test_support::gate_only_statevector_probabilities(&circuit);
+    let term = TerminalSampler::compile_every_qubit(&circuit, MAX_REGISTER_QUBITS)
+        .unwrap()
+        .expect("TerminalSampler accepts arbitrary-angle rotations");
+    assert_close("terminal_sampler", &term.distribution(), &want_probs, EPS);
+
+    let mut measured = circuit.clone();
+    measured.measure_all();
+    let split = SplitSampler::compile_general(&measured)
+        .unwrap()
+        .expect("SplitSampler::compile_general accepts arbitrary-angle rotations");
+    assert_close(
+        "split_sampler_general",
+        &split.distribution(),
+        &want_probs,
+        EPS,
+    );
+}
+
+#[test]
+fn mcu_ccx_ccz_and_ccphase_match_statevector_across_register_paths() {
+    use crate::engines::clifford_register::{SplitSampler, TerminalSampler};
+    use crate::engines::stabilizer_rank::{register_expectations, run_stabilizer_rank};
+    use crate::sim::stabilizer_rank::run_stabilizer_rank_shots;
+
+    // Clifford+T-decomposable Mcu: CCX (Toffoli) and CCZ.
+    let mut clifford_t_mcu = Circuit::new(4, 4);
+    for q in 0..4 {
+        clifford_t_mcu.add_gate(Gate::H, &[q]);
+    }
+    clifford_t_mcu.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[0, 1, 2]);
+    clifford_t_mcu.add_gate(Gate::T, &[2]);
+    clifford_t_mcu.add_gate(Gate::mcu(Gate::Z.matrix_2x2(), 2), &[1, 2, 3]);
+    clifford_t_mcu.add_gate(Gate::H, &[0]);
+    clifford_t_mcu.add_gate(Gate::H, &[3]);
+
+    let observables = random_observables(4, 14, 99);
+    let want_exp = statevector_values(&clifford_t_mcu, &observables);
+    let got_exp = register_expectations(&clifford_t_mcu, &observables)
+        .expect("CCX/CCZ accepted by register_expectations")
+        .values();
+    assert_close("mcu ccx/ccz expectations", &got_exp, &want_exp, EPS);
+
+    let want_probs = crate::test_support::gate_only_statevector_probabilities(&clifford_t_mcu);
+    let sr = run_stabilizer_rank(&clifford_t_mcu, 42).unwrap();
+    assert_close(
+        "mcu ccx/ccz run_stabilizer_rank",
+        &sr.probabilities,
+        &want_probs,
+        EPS,
+    );
+
+    let mut measured = clifford_t_mcu.clone();
+    measured.measure_all();
+    let split = SplitSampler::compile_general(&measured)
+        .unwrap()
+        .expect("CCX/CCZ accepted by SplitSampler::compile_general");
+    assert_close("mcu ccx/ccz split", &split.distribution(), &want_probs, EPS);
+    let shots = run_stabilizer_rank_shots(&measured, 200, 42).unwrap();
+    assert_eq!(shots.shots.len(), 200);
+
+    // Non-pi/4 CCPhase + CCX + arbitrary Rz on the angle-general register path.
+    let mut general_mcu = Circuit::new(4, 4);
+    for q in 0..4 {
+        general_mcu.add_gate(Gate::H, &[q]);
+    }
+    general_mcu.add_gate(Gate::Rz(0.37), &[0]);
+    general_mcu.add_gate(Gate::mcu(Gate::P(0.7).matrix_2x2(), 2), &[0, 1, 2]);
+    general_mcu.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[1, 2, 3]);
+    general_mcu.add_gate(Gate::Rx(0.45), &[3]);
+
+    let want_gen_exp = statevector_values(&general_mcu, &observables);
+    let got_gen_exp = register_expectations(&general_mcu, &observables)
+        .expect("CCPhase + CCX + Rz accepted by register_expectations")
+        .values();
+    assert_close("general mcu expectations", &got_gen_exp, &want_gen_exp, EPS);
+
+    let want_gen_probs = crate::test_support::gate_only_statevector_probabilities(&general_mcu);
+    let term = TerminalSampler::compile_every_qubit(&general_mcu, MAX_REGISTER_QUBITS)
+        .unwrap()
+        .unwrap();
+    assert_close(
+        "general mcu terminal",
+        &term.distribution(),
+        &want_gen_probs,
+        EPS,
+    );
+}

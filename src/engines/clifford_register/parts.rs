@@ -4,8 +4,8 @@
 use num_complex::Complex64;
 
 use super::{
-    CliffordRegister, MAX_REGISTER_QUBITS, RegisterPauli, apply_rotation, bit, find,
-    fold_anchor_rest, groups, join, mul_rows,
+    CliffordRegister, MAX_REGISTER_QUBITS, RegisterPauli, apply_rotation, bit, dense_value, find,
+    fold_anchor_rest, groups, join, kron_anchors, mul_rows,
 };
 use crate::backend::camps::prefix::SignedPauli;
 use crate::circuit::Circuit;
@@ -39,24 +39,49 @@ pub(crate) struct ProductGauge {
 
 impl ProductGauge {
     /// `None` past 64 register qubits or on a gate the prefix does not hold. Measurements
-    /// and barriers are skipped.
+    /// and barriers are skipped. Accepts arbitrary-angle Pauli rotations and decomposable
+    /// two-control `Mcu` gates (CCX, CCZ, CCY, CCPhase).
     pub(super) fn build(circuit: &Circuit) -> Option<Self> {
-        Self::walk(circuit, MAX_GAUGE_QUBITS, MAX_GAUGE_QUBITS, &mut Vec::new())
+        Self::walk_general(circuit, MAX_GAUGE_QUBITS, MAX_GAUGE_QUBITS, &mut Vec::new())
             .ok()
             .flatten()
     }
 
-    /// Walk `circuit` into the gauge, pushing its measurements onto `measures`. `None` at
-    /// the anchor past `max_anchors`, at most 64, or at the T gate whose excess rotation
-    /// links a unit of register qubits wider than `max_unit`; units only grow.
+    /// Walk a lowered Clifford+T `circuit` into the gauge, pushing its measurements onto
+    /// `measures`. `None` at the anchor past `max_anchors`, at most 64, or at the T gate
+    /// whose excess rotation links a unit of register qubits wider than `max_unit`; units
+    /// only grow.
     pub(crate) fn walk(
         circuit: &Circuit,
         max_anchors: usize,
         max_unit: usize,
         measures: &mut Vec<(usize, usize)>,
     ) -> Result<Option<Self>> {
+        let folded = FoldedCliffordFrame::fold_clifford_t(circuit)?;
+        Ok(Self::from_folded(folded, max_anchors, max_unit, measures))
+    }
+
+    /// Like [`Self::walk`], accepting arbitrary-angle Pauli rotations and decomposable
+    /// two-control `Mcu` gates (CCX, CCZ, CCY, CCPhase) where `WalshReadout` is not
+    /// required.
+    pub(crate) fn walk_general(
+        circuit: &Circuit,
+        max_anchors: usize,
+        max_unit: usize,
+        measures: &mut Vec<(usize, usize)>,
+    ) -> Result<Option<Self>> {
+        let folded = FoldedCliffordFrame::fold(circuit)?;
+        Ok(Self::from_folded(folded, max_anchors, max_unit, measures))
+    }
+
+    fn from_folded(
+        mut folded: FoldedCliffordFrame,
+        max_anchors: usize,
+        max_unit: usize,
+        measures: &mut Vec<(usize, usize)>,
+    ) -> Option<Self> {
         debug_assert!(max_anchors <= MAX_GAUGE_QUBITS);
-        let mut folded = FoldedCliffordFrame::fold_clifford_t(circuit)?;
+        let num_qubits = folded.prefix.num_qubits();
         measures.extend(folded.measures);
         let mut register = CliffordRegister::from_prefix(folded.prefix);
         let mut anchors = Vec::new();
@@ -66,9 +91,7 @@ impl ProductGauge {
         for m in 0..folded.gadgets.len() {
             let slice = &mut folded.gadgets[m..];
             let theta = slice[0].half_angle();
-            let Some(admitted) = register.admit_gadget(slice, max_anchors) else {
-                return Ok(None);
-            };
+            let admitted = register.admit_gadget(slice, max_anchors)?;
             let Some(anchor) = admitted else {
                 let axis = register.restrict(&slice[0].pauli);
                 let mask = axis.x | axis.z;
@@ -86,7 +109,7 @@ impl ProductGauge {
                     }
                 }
                 if unit_width[first] > max_unit {
-                    return Ok(None);
+                    return None;
                 }
                 excess.push((axis, theta));
                 continue;
@@ -96,7 +119,7 @@ impl ProductGauge {
             unit_width.push(1);
             fold_anchor_rest(&mut register.prefix, slice, &register.slot, anchor);
             let axis = &slice[0].pauli;
-            debug_assert!((0..circuit.num_qubits).all(|j| {
+            debug_assert!((0..num_qubits).all(|j| {
                 j == anchor || !bit(&axis.x, j) && (register.slot[j].is_none() || !bit(&axis.z, j))
             }));
             let angle = if axis.phase4 == 2 { -theta } else { theta };
@@ -108,11 +131,11 @@ impl ProductGauge {
             };
             anchors.push([Complex64::new(cos, 0.0), one]);
         }
-        Ok(Some(Self {
+        Some(Self {
             register,
             anchors,
             excess,
-        }))
+        })
     }
 
     /// `C† P C` restricted to the register, or `None` when it flips a qubit held in `|0>`,
@@ -146,18 +169,13 @@ impl ProductGauge {
 
     /// Amplitudes of the part on the register bits of `mask`, lowest bit first.
     pub(super) fn part_state(&self, mask: u64, excess: &[usize]) -> Vec<Complex64> {
-        let mut amps = Vec::with_capacity(1 << mask.count_ones());
-        amps.push(Complex64::new(1.0, 0.0));
+        let mut selected = Vec::with_capacity(mask.count_ones() as usize);
         let mut rest = mask;
         while rest != 0 {
-            let [a0, a1] = self.anchors[rest.trailing_zeros() as usize];
+            selected.push(self.anchors[rest.trailing_zeros() as usize]);
             rest &= rest - 1;
-            let len = amps.len();
-            amps.extend_from_within(..);
-            for (i, amp) in amps.iter_mut().enumerate() {
-                *amp *= if i < len { a0 } else { a1 };
-            }
         }
+        let mut amps = kron_anchors(&selected);
         for &i in excess {
             let (p, theta) = self.excess[i];
             let local = RegisterPauli {
@@ -368,21 +386,6 @@ fn bloch_value(bloch: &[[f64; 3]], x: u64, z: u64) -> f64 {
         value *= bloch[b][letter];
     }
     value
-}
-
-/// `<φ| P |φ>` for the letter string `(x, z)` with no phase, using
-/// `P|b> = i^#Y (-1)^|b & z| |b ^ x>`.
-fn dense_value(amps: &[Complex64], x: usize, z: usize) -> f64 {
-    let mut sum = Complex64::new(0.0, 0.0);
-    for (b, &amp) in amps.iter().enumerate() {
-        let term = amps[b ^ x].conj() * amp;
-        if (b & z).count_ones() & 1 == 1 {
-            sum -= term;
-        } else {
-            sum += term;
-        }
-    }
-    (sum * Complex64::i().powu((x & z).count_ones())).re
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use super::parts::{ProductGauge, compress};
 use super::{
     MeasuredRows, RegisterPauli, bit, diagonalize, find, fold_table, groups, join, measured_rows,
+    xor_permute_f64,
 };
 use crate::backend::sampling::{draws_split_across_workers, sample_in_shot_blocks};
 use crate::backend::simd::walsh_hadamard;
@@ -329,15 +330,38 @@ impl SplitPlan {
         Self::with_limits(circuit, SPLIT_LIMITS)
     }
 
+    /// Like [`Self::new`], accepting arbitrary-angle Pauli rotations and decomposable
+    /// two-control `Mcu` gates; parts with non-`pi/4` anchors bypass `WalshReadout`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn new_general(circuit: &Circuit) -> Result<Option<Self>> {
+        Self::with_limits_mode(circuit, SPLIT_LIMITS, true)
+    }
+
     fn with_limits(circuit: &Circuit, limits: SplitLimits) -> Result<Option<Self>> {
+        Self::with_limits_mode(circuit, limits, false)
+    }
+
+    fn with_limits_mode(
+        circuit: &Circuit,
+        limits: SplitLimits,
+        allow_general_rotations: bool,
+    ) -> Result<Option<Self>> {
         let mut measures = Vec::new();
-        let Some(gauge) = ProductGauge::walk(
-            circuit,
-            limits.max_anchors,
-            limits.table_width,
-            &mut measures,
-        )?
-        else {
+        let Some(gauge) = (if allow_general_rotations {
+            ProductGauge::walk_general(
+                circuit,
+                limits.max_anchors,
+                limits.table_width,
+                &mut measures,
+            )?
+        } else {
+            ProductGauge::walk(
+                circuit,
+                limits.max_anchors,
+                limits.table_width,
+                &mut measures,
+            )?
+        }) else {
             return Ok(None);
         };
         let register = &gauge.register;
@@ -360,6 +384,7 @@ impl SplitPlan {
                     (p.x | p.z) & mask != 0
                 })
                 .collect();
+            let walsh_eligible = !allow_general_rotations || anchors_are_pi_4(&gauge, mask);
             let walsh_work = walsh_readout_work(
                 width,
                 rank,
@@ -369,6 +394,11 @@ impl SplitPlan {
                 }),
             );
             let dense_work = dense_readout_work(width, rank, excess.len());
+            let whole_work = if walsh_eligible {
+                walsh_work.min(dense_work)
+            } else {
+                dense_work
+            };
             let cut = if width <= limits.whole_width {
                 None
             } else {
@@ -385,8 +415,7 @@ impl SplitPlan {
                     _ if width <= limits.whole_first_width => None,
                     Some(c)
                         if c.pairs <= limits.max_pairs
-                            && (width > limits.table_width
-                                || (c.work as f64) < walsh_work.min(dense_work)) =>
+                            && (width > limits.table_width || (c.work as f64) < whole_work) =>
                     {
                         Some(c)
                     }
@@ -398,7 +427,7 @@ impl SplitPlan {
                 None => 1u128 << width,
                 Some(c) => (1u128 << c.left_width) + (1u128 << c.right_width),
             };
-            let walsh = cut.is_none() && rank > 0 && walsh_work < dense_work;
+            let walsh = walsh_eligible && cut.is_none() && rank > 0 && walsh_work < dense_work;
             parts.push(Part {
                 mask,
                 excess,
@@ -670,11 +699,7 @@ impl SplitPlan {
             .enumerate()
             .fold(0usize, |m, (j, &f)| m | usize::from(f) << j);
         if flipped != 0 {
-            for t in 0..table.len() {
-                if t < t ^ flipped {
-                    table.swap(t, t ^ flipped);
-                }
-            }
+            xor_permute_f64(&mut table, flipped);
         }
         table
     }
@@ -811,6 +836,27 @@ impl SplitPlan {
         }
         (psi, cumulative)
     }
+}
+
+/// Whether every anchor on `mask` has the `±pi/4` Bloch structure (`0` or `±1/sqrt(2)`)
+/// assumed by [`WalshReadout`].
+fn anchors_are_pi_4(gauge: &ProductGauge, mask: u64) -> bool {
+    let mut rest = mask;
+    while rest != 0 {
+        let [a, b] = gauge.anchors[rest.trailing_zeros() as usize];
+        rest &= rest - 1;
+        let ab = a.conj() * b;
+        let bloch = [2.0 * ab.re, 2.0 * ab.im, a.norm_sqr() - b.norm_sqr()];
+        if bloch[2].abs() < 1e-12 {
+            return false;
+        }
+        for &v in &bloch {
+            if v != 0.0 && (v.abs() - FRAC_1_SQRT_2).abs() >= 1e-12 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Register amplitude updates one entry of a Walsh readout costs per term the fill
@@ -1380,6 +1426,13 @@ impl SplitSampler {
     /// Compile `circuit`, lowered to Clifford+T, or return `None` when the split declines.
     pub(crate) fn compile(circuit: &Circuit) -> Result<Option<Self>> {
         Ok(SplitPlan::new(circuit)?.map(SplitPlan::sampler))
+    }
+
+    /// Like [`Self::compile`], accepting arbitrary-angle Pauli rotations and decomposable
+    /// two-control `Mcu` gates without requiring `WalshReadout`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn compile_general(circuit: &Circuit) -> Result<Option<Self>> {
+        Ok(SplitPlan::new_general(circuit)?.map(SplitPlan::sampler))
     }
 
     fn words_per_shot(&self) -> usize {

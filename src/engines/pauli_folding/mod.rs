@@ -4,9 +4,10 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
+use crate::circuit::clifford_t::{eighth_turns, lower_to_pauli_forms};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
-use crate::gates::Gate;
+use crate::gates::{Gate, IDENTITY_EPS, McuData, is_diagonal_2x2};
 use crate::pauli::PauliAxis;
 
 /// Tolerance in radians for snapping a merged rotation angle to a Clifford multiple of pi/2.
@@ -199,7 +200,6 @@ impl FoldedCliffordFrame {
     /// Compile a Clifford+Pauli-rotation `circuit` into a Clifford frame and apply
     /// commutation-aware Pauli-gadget merging, Clifford quarter-turn absorption, and
     /// right-boundary `|0>` Z-only elimination.
-    #[cfg(test)]
     pub(crate) fn fold(circuit: &Circuit) -> Result<Self> {
         Self::fold_inner(circuit, true)
     }
@@ -226,91 +226,16 @@ impl FoldedCliffordFrame {
         for inst in &circuit.instructions {
             match inst {
                 Instruction::Gate { gate, targets } => {
-                    let rot_angle = match gate {
-                        Gate::T => {
-                            copy_row(&mut scratch, &prefix.inv_z[targets[0]]);
-                            Some(FRAC_PI_4)
-                        }
-                        Gate::Tdg => {
-                            copy_row(&mut scratch, &prefix.inv_z[targets[0]]);
-                            Some(-FRAC_PI_4)
-                        }
-                        Gate::Rz(theta) | Gate::P(theta) if allow_general_rotations => {
-                            copy_row(&mut scratch, &prefix.inv_z[targets[0]]);
-                            Some(*theta)
-                        }
-                        Gate::Rx(theta) if allow_general_rotations => {
-                            copy_row(&mut scratch, &prefix.inv_x[targets[0]]);
-                            Some(*theta)
-                        }
-                        Gate::Ry(theta) if allow_general_rotations => {
-                            scratch = prefix.conjugate_y(targets[0]);
-                            Some(*theta)
-                        }
-                        Gate::Rzz(theta) if allow_general_rotations => {
-                            scratch =
-                                prefix.conjugate_pauli_axes(targets, &[PauliAxis::Z, PauliAxis::Z]);
-                            Some(*theta)
-                        }
-                        Gate::PauliRot(data) if allow_general_rotations => {
-                            scratch = prefix.conjugate_pauli_axes(targets, data.axes());
-                            Some(data.theta())
-                        }
-                        Gate::Id
-                        | Gate::X
-                        | Gate::Y
-                        | Gate::Z
-                        | Gate::H
-                        | Gate::S
-                        | Gate::Sdg
-                        | Gate::SX
-                        | Gate::SXdg
-                        | Gate::Rx(_)
-                        | Gate::Ry(_)
-                        | Gate::Rz(_)
-                        | Gate::P(_)
-                        | Gate::Rzz(_)
-                        | Gate::Cx
-                        | Gate::Cz
-                        | Gate::Swap
-                        | Gate::Cu(_)
-                        | Gate::Mcu(_)
-                        | Gate::Fused(_)
-                        | Gate::BatchPhase(_)
-                        | Gate::BatchRzz(_)
-                        | Gate::DiagonalBatch(_)
-                        | Gate::MultiFused(_)
-                        | Gate::Fused2q(_)
-                        | Gate::Multi2q(_)
-                        | Gate::QftBlock { .. }
-                        | Gate::PauliRot(_)
-                        | Gate::MultiPauliRot(_)
-                        | Gate::Unitary(_) => None,
-                    };
-                    if let Some(angle) = rot_angle {
+                    fold_gate(
+                        gate,
+                        targets,
+                        allow_general_rotations,
+                        &mut prefix,
+                        &mut table,
+                        &mut scratch,
                         #[cfg(test)]
-                        {
-                            stats.original_rotations += 1;
-                        }
-                        insert_rotation(
-                            &mut prefix,
-                            &mut table,
-                            &mut scratch,
-                            angle,
-                            #[cfg(test)]
-                            &mut stats,
-                        );
-                    } else {
-                        prefix.apply_state_gate(gate, targets).map_err(|_| {
-                            PrismError::BackendUnsupported {
-                                backend: "stabilizer_rank".into(),
-                                operation: format!(
-                                    "gate `{}` in the Clifford register",
-                                    gate.name()
-                                ),
-                            }
-                        })?;
-                    }
+                        &mut stats,
+                    )?;
                 }
                 Instruction::Measure {
                     qubit,
@@ -342,6 +267,282 @@ impl FoldedCliffordFrame {
             zero_eliminated_count: stats.zero_eliminated_count,
         })
     }
+}
+
+/// Lower a two-control `Mcu` (CCX, CCZ, CCY, or two-control diagonal phase) into Cliffords
+/// and Z-axis phase rotations. Returns `Err` for other multi-controlled forms.
+pub(crate) fn lower_mcu_to_pauli_forms(
+    data: &McuData,
+    targets: &[usize],
+    emit: &mut impl FnMut(Gate, &[usize]),
+) -> std::result::Result<(), String> {
+    if data.num_controls != 2 || targets.len() != 3 {
+        return Err(format!(
+            "gate `mcu` with {} controls is not supported by the Clifford register",
+            data.num_controls
+        ));
+    }
+    let (a, b, c) = (targets[0], targets[1], targets[2]);
+    let emit_p = |angle: f64, q: usize, emit: &mut dyn FnMut(Gate, &[usize])| {
+        if let Some(k) = eighth_turns(angle) {
+            match k {
+                0 => {}
+                1 => emit(Gate::T, &[q]),
+                2 => emit(Gate::S, &[q]),
+                3 => {
+                    emit(Gate::S, &[q]);
+                    emit(Gate::T, &[q]);
+                }
+                4 => emit(Gate::Z, &[q]),
+                5 => {
+                    emit(Gate::Z, &[q]);
+                    emit(Gate::T, &[q]);
+                }
+                6 => emit(Gate::Sdg, &[q]),
+                _ => emit(Gate::Tdg, &[q]),
+            }
+        } else {
+            emit(Gate::P(angle), &[q]);
+        }
+    };
+    let emit_cphase = |phi: f64, q0: usize, q1: usize, emit: &mut dyn FnMut(Gate, &[usize])| {
+        let half = 0.5 * phi;
+        if half.abs() <= IDENTITY_EPS {
+            return;
+        }
+        emit_p(half, q0, emit);
+        emit_p(half, q1, emit);
+        emit(Gate::Cx, &[q0, q1]);
+        emit_p(-half, q1, emit);
+        emit(Gate::Cx, &[q0, q1]);
+    };
+    let emit_ccphase =
+        |theta: f64, q0: usize, q1: usize, q2: usize, emit: &mut dyn FnMut(Gate, &[usize])| {
+            let q = 0.25 * theta;
+            if q.abs() <= IDENTITY_EPS {
+                return;
+            }
+            emit(Gate::Cx, &[q1, q2]);
+            emit_p(-q, q2, emit);
+            emit(Gate::Cx, &[q0, q2]);
+            emit_p(q, q2, emit);
+            emit(Gate::Cx, &[q1, q2]);
+            emit_p(-q, q2, emit);
+            emit(Gate::Cx, &[q0, q2]);
+            emit_p(q, q1, emit);
+            emit_p(q, q2, emit);
+            emit(Gate::Cx, &[q0, q1]);
+            emit_p(q, q0, emit);
+            emit_p(-q, q1, emit);
+            emit(Gate::Cx, &[q0, q1]);
+        };
+
+    if let Some((named, phase)) = Gate::recognize_matrix_up_to_phase(&data.mat) {
+        match named {
+            Gate::Id => {
+                emit_cphase(phase.arg(), a, b, emit);
+                return Ok(());
+            }
+            Gate::Z => {
+                emit_ccphase(PI, a, b, c, emit);
+                emit_cphase(phase.arg(), a, b, emit);
+                return Ok(());
+            }
+            Gate::X => {
+                emit(Gate::H, &[c]);
+                emit_ccphase(PI, a, b, c, emit);
+                emit(Gate::H, &[c]);
+                emit_cphase(phase.arg(), a, b, emit);
+                return Ok(());
+            }
+            Gate::Y => {
+                emit(Gate::Sdg, &[c]);
+                emit(Gate::H, &[c]);
+                emit_ccphase(PI, a, b, c, emit);
+                emit(Gate::H, &[c]);
+                emit(Gate::S, &[c]);
+                emit_cphase(phase.arg(), a, b, emit);
+                return Ok(());
+            }
+            Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::H
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rzz(_)
+            | Gate::Cx
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Cu(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Fused2q(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => {}
+        }
+    }
+
+    if is_diagonal_2x2(&data.mat) {
+        let phi_a = data.mat[0][0].arg();
+        let phi_b = data.mat[1][1].arg();
+        emit_cphase(phi_a, a, b, emit);
+        emit_ccphase(phi_b - phi_a, a, b, c, emit);
+        return Ok(());
+    }
+
+    Err("gate `mcu` has a target that is neither diagonal nor a Pauli up to phase".to_string())
+}
+
+fn fold_gate(
+    gate: &Gate,
+    targets: &[usize],
+    allow_general_rotations: bool,
+    prefix: &mut SignedCliffordPrefix,
+    table: &mut GadgetTable,
+    scratch: &mut SignedPauli,
+    #[cfg(test)] stats: &mut FoldStats,
+) -> Result<()> {
+    if let Gate::Mcu(data) = gate {
+        let mut lowered = Vec::new();
+        lower_mcu_to_pauli_forms(data, targets, &mut |g, tgts| {
+            lowered.push((g, tgts.to_vec()));
+        })
+        .map_err(|operation| PrismError::BackendUnsupported {
+            backend: "stabilizer_rank".into(),
+            operation,
+        })?;
+        for (g, tgts) in &lowered {
+            fold_gate(
+                g,
+                tgts,
+                allow_general_rotations,
+                prefix,
+                table,
+                scratch,
+                #[cfg(test)]
+                stats,
+            )?;
+        }
+        return Ok(());
+    }
+    if allow_general_rotations && matches!(gate, Gate::Fused(_) | Gate::Cu(_)) {
+        let mut lowered = Vec::new();
+        lower_to_pauli_forms(gate, targets, &mut |g, tgts| {
+            lowered.push((g, tgts.to_vec()));
+        })
+        .map_err(|operation| PrismError::BackendUnsupported {
+            backend: "stabilizer_rank".into(),
+            operation,
+        })?;
+        for (g, tgts) in &lowered {
+            fold_gate(
+                g,
+                tgts,
+                allow_general_rotations,
+                prefix,
+                table,
+                scratch,
+                #[cfg(test)]
+                stats,
+            )?;
+        }
+        return Ok(());
+    }
+
+    let rot_angle = match gate {
+        Gate::T => {
+            copy_row(scratch, &prefix.inv_z[targets[0]]);
+            Some(FRAC_PI_4)
+        }
+        Gate::Tdg => {
+            copy_row(scratch, &prefix.inv_z[targets[0]]);
+            Some(-FRAC_PI_4)
+        }
+        Gate::Rz(theta) | Gate::P(theta) if allow_general_rotations => {
+            copy_row(scratch, &prefix.inv_z[targets[0]]);
+            Some(*theta)
+        }
+        Gate::Rx(theta) if allow_general_rotations => {
+            copy_row(scratch, &prefix.inv_x[targets[0]]);
+            Some(*theta)
+        }
+        Gate::Ry(theta) if allow_general_rotations => {
+            *scratch = prefix.conjugate_y(targets[0]);
+            Some(*theta)
+        }
+        Gate::Rzz(theta) if allow_general_rotations => {
+            *scratch = prefix.conjugate_pauli_axes(targets, &[PauliAxis::Z, PauliAxis::Z]);
+            Some(*theta)
+        }
+        Gate::PauliRot(data) if allow_general_rotations => {
+            *scratch = prefix.conjugate_pauli_axes(targets, data.axes());
+            Some(data.theta())
+        }
+        Gate::Id
+        | Gate::X
+        | Gate::Y
+        | Gate::Z
+        | Gate::H
+        | Gate::S
+        | Gate::Sdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Rx(_)
+        | Gate::Ry(_)
+        | Gate::Rz(_)
+        | Gate::P(_)
+        | Gate::Rzz(_)
+        | Gate::Cx
+        | Gate::Cz
+        | Gate::Swap
+        | Gate::Cu(_)
+        | Gate::Mcu(_)
+        | Gate::Fused(_)
+        | Gate::BatchPhase(_)
+        | Gate::BatchRzz(_)
+        | Gate::DiagonalBatch(_)
+        | Gate::MultiFused(_)
+        | Gate::Fused2q(_)
+        | Gate::Multi2q(_)
+        | Gate::QftBlock { .. }
+        | Gate::PauliRot(_)
+        | Gate::MultiPauliRot(_)
+        | Gate::Unitary(_) => None,
+    };
+    if let Some(angle) = rot_angle {
+        #[cfg(test)]
+        {
+            stats.original_rotations += 1;
+        }
+        insert_rotation(
+            prefix,
+            table,
+            scratch,
+            angle,
+            #[cfg(test)]
+            stats,
+        );
+        return Ok(());
+    }
+    prefix
+        .apply_state_gate(gate, targets)
+        .map_err(|_| PrismError::BackendUnsupported {
+            backend: "stabilizer_rank".into(),
+            operation: format!("gate `{}` in the Clifford register", gate.name()),
+        })
 }
 
 #[cfg(test)]

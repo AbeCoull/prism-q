@@ -837,6 +837,16 @@ impl<'c> Simulate<'c, Seeded> {
                 grouped_expectation_statevector(&self.kind, self.circuit, observable, seed, limits)?
             }
             ExpectationDecision::Standard(route) => {
+                #[cfg(feature = "distributed")]
+                if let BackendKind::StatevectorDistributed { context } = &self.kind {
+                    return grouped_expectation_distributed(
+                        context,
+                        self.circuit,
+                        observable,
+                        seed,
+                        limits,
+                    );
+                }
                 let observables = materialized.unwrap_or_else(|| observable_vecs(observable));
                 execute_observable(
                     route,
@@ -889,6 +899,19 @@ impl<'c> Simulate<'c, Seeded> {
             return operator_variance_statevector(
                 &self.kind,
                 self.circuit,
+                observable,
+                seed,
+                limits,
+            );
+        }
+        #[cfg(feature = "distributed")]
+        if let BackendKind::StatevectorDistributed { context } = &self.kind
+            && self.noise_model.is_none()
+        {
+            return operator_variance_distributed(
+                context,
+                self.circuit,
+                self.initial_state,
                 observable,
                 seed,
                 limits,

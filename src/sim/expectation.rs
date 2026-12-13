@@ -919,6 +919,165 @@ pub(super) fn operator_variance_statevector(
     })
 }
 
+/// `observable_variance` on the distributed statevector route: the circuit runs
+/// once across ranks and `<T>` and `<T^2>` come from grouped partner exchanges
+/// without expanding `T^2`.
+#[cfg(feature = "distributed")]
+pub(super) fn operator_variance_distributed(
+    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    circuit: &Circuit,
+    initial_state: Option<StartState<'_>>,
+    observable: &PauliObservable,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ObservableVariance> {
+    let (offset, traceless) = observable.split_identity();
+    let terms = traceless
+        .terms()
+        .iter()
+        .map(|(c, factors)| Ok((*c, pauli_masks(factors, circuit.num_qubits)?)))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut backend =
+        crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
+            context.clone(),
+            seed,
+            limits,
+        );
+    let reason = match initial_state {
+        Some(StartState::Amplitudes(amps)) => {
+            backend.init_from_amplitudes(amps.to_vec(), circuit.num_classical_bits)?;
+            apply_fused_without_saves(&mut backend, circuit, "observable_variance")?;
+            RouteRule::StartState
+        }
+        Some(StartState::DensityMatrix(_)) => {
+            unreachable!(
+                "decide_expectation_request rejects initial density matrix for distributed"
+            )
+        }
+        None => {
+            execute(&mut backend, circuit, &SimOptions::classical_only())?;
+            RouteRule::ExplicitBackend
+        }
+    };
+    let (first, second) = backend.operator_moments(&terms);
+    let metadata = backend_metadata(&backend).with_reason(reason);
+    Ok(ObservableVariance {
+        variance: second - first * first,
+        mean: first + offset,
+        metadata,
+    })
+}
+
+/// Grouped `observable_expectation` on the distributed statevector route: runs
+/// the circuit once, batches small commuting groups' terms and pairwise products
+/// through one partner-grouped evaluation, and evaluates large groups via
+/// distributed operator moments.
+#[cfg(feature = "distributed")]
+pub(super) fn grouped_expectation_distributed(
+    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    circuit: &Circuit,
+    observable: &PauliObservable,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ObservableExpectation> {
+    let terms = observable.terms();
+    let masks = terms
+        .iter()
+        .map(|(_, factors)| pauli_masks(factors, circuit.num_qubits))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut backend =
+        crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
+            context.clone(),
+            seed,
+            limits,
+        );
+    execute(&mut backend, circuit, &SimOptions::classical_only())?;
+    let metadata = backend_metadata(&backend).with_reason(RouteRule::ExplicitBackend);
+    let grouping = observable.grouping();
+
+    let mut combined = Vec::with_capacity(masks.len());
+    let mut pair_blocks: Vec<(usize, usize, usize, Vec<f64>)> = Vec::new();
+    let mut deferred: Vec<usize> = Vec::new();
+    for (gi, group) in grouping.groups.iter().enumerate() {
+        let members = &group.term_indices;
+        if members.len() * (members.len() - 1) / 2 > MAX_PAIR_MASKS_PER_GROUP {
+            deferred.push(gi);
+            continue;
+        }
+        let first_term = combined.len();
+        combined.extend(members.iter().map(|&i| masks[i]));
+        let first_pair = combined.len();
+        let mut pair_coefficients = Vec::with_capacity(members.len() * (members.len() - 1) / 2);
+        for (pos, &i) in members.iter().enumerate() {
+            for &j in &members[pos + 1..] {
+                let product_x = masks[i].0 ^ masks[j].0;
+                let product_z = masks[i].1 ^ masks[j].1;
+                combined.push((product_x, product_z, (product_x & product_z).count_ones()));
+                pair_coefficients.push(2.0 * terms[i].0 * terms[j].0);
+            }
+        }
+        pair_blocks.push((gi, first_term, first_pair, pair_coefficients));
+    }
+
+    let values = if combined.is_empty() {
+        Vec::new()
+    } else {
+        backend.pauli_expectations_from_masks(&combined)
+    };
+
+    let mut mean: f64 = terms
+        .iter()
+        .filter(|(_, factors)| factors.is_empty())
+        .map(|(c, _)| c)
+        .sum();
+    let mut group_variances = vec![0.0; grouping.groups.len()];
+
+    for (gi, first_term, first_pair, pair_coefficients) in &pair_blocks {
+        let group = &grouping.groups[*gi];
+        let m1: f64 = group
+            .term_indices
+            .iter()
+            .zip(&values[*first_term..])
+            .map(|(&i, v)| terms[i].0 * v)
+            .sum();
+        let square_diag: f64 = group
+            .term_indices
+            .iter()
+            .map(|&i| terms[i].0 * terms[i].0)
+            .sum();
+        let square_cross: f64 = pair_coefficients
+            .iter()
+            .zip(&values[*first_pair..])
+            .map(|(c, v)| c * v)
+            .sum();
+        mean += m1;
+        group_variances[*gi] = (square_diag + square_cross - m1 * m1).max(0.0);
+    }
+
+    for &gi in &deferred {
+        let group = &grouping.groups[gi];
+        let group_terms: Vec<(f64, (usize, usize, u32))> = group
+            .term_indices
+            .iter()
+            .map(|&i| (terms[i].0, masks[i]))
+            .collect();
+        let (m1, m2) = backend.operator_moments(&group_terms);
+        mean += m1;
+        group_variances[gi] = (m2 - m1 * m1).max(0.0);
+    }
+
+    let variance = group_variances.iter().sum();
+    Ok(ObservableExpectation {
+        mean,
+        variance: Some(variance),
+        group_variances: Some(group_variances),
+        std_error: None,
+        metadata,
+    })
+}
+
 /// The reduction half of [`grouped_expectation_statevector`], on a backend
 /// that has already run the circuit.
 pub(super) fn grouped_expectation_on_state(

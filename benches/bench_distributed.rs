@@ -18,7 +18,7 @@ use prism_q::circuit::{Circuit, Instruction, fusion::fuse_circuit};
 use prism_q::circuits;
 use prism_q::distributed::loopback::run_ranks;
 use prism_q::gates::{Gate, Multi2qData};
-use prism_q::{NoiseChannel, NoiseEvent, NoiseModel, simulate};
+use prism_q::{NoiseChannel, NoiseEvent, NoiseModel, PauliObservable, PauliTerm, simulate};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -377,6 +377,82 @@ fn bench_noisy_shots(c: &mut Criterion) {
     group.finish();
 }
 
+/// Multi-term Hamiltonian Pauli expectation evaluation across four ranks:
+/// 32 terms spanning local Z/X/Y and all three non-zero partner ranks.
+fn bench_pauli_expectations(c: &mut Criterion) {
+    let mut group = c.benchmark_group("distributed/pauli_expectations");
+    configure_group(&mut group);
+
+    for &n in sizes(&[14], &[18, 20]) {
+        let circuit = cyclic_wall(n, 2, SEED);
+        let top = n - 1;
+        let hi = n - 2;
+        let mut observables = Vec::with_capacity(32);
+        for q in 0..8 {
+            let l = q % (n - 2);
+            observables.push(vec![PauliTerm::z(l), PauliTerm::z(top)]);
+            observables.push(vec![PauliTerm::x(l), PauliTerm::x(hi)]);
+            observables.push(vec![PauliTerm::y(l), PauliTerm::x(top)]);
+            observables.push(vec![PauliTerm::x(l), PauliTerm::y(hi), PauliTerm::x(top)]);
+        }
+        let id = BenchmarkId::new("32terms_4ranks", n);
+        group.bench_with_input(id, &circuit, |b, circ| {
+            b.iter(|| {
+                let vals = run_ranks(4, |ctx| {
+                    let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
+                    backend
+                        .init(circ.num_qubits, circ.num_classical_bits)
+                        .unwrap();
+                    backend.apply_instructions(&circ.instructions).unwrap();
+                    backend.pauli_expectations(&observables).unwrap()
+                });
+                std::hint::black_box(vals);
+            });
+        });
+    }
+
+    group.finish();
+}
+
+/// Operator variance of a 16-term non-commuting Hamiltonian across four ranks,
+/// measuring single-pass distributed operator moments against re-running `H^2`.
+fn bench_observable_variance(c: &mut Criterion) {
+    let mut group = c.benchmark_group("distributed/observable_variance");
+    configure_group(&mut group);
+
+    for &n in sizes(&[14], &[16, 18]) {
+        let circuit = cyclic_wall(n, 2, SEED);
+        let top = n - 1;
+        let hi = n - 2;
+        let mut terms = Vec::with_capacity(16);
+        for q in 0..4 {
+            let l = q % (n - 2);
+            let w = 0.25 + 0.1 * q as f64;
+            terms.push((w, vec![PauliTerm::z(l), PauliTerm::z(top)]));
+            terms.push((-w, vec![PauliTerm::x(l), PauliTerm::x(hi)]));
+            terms.push((0.5 * w, vec![PauliTerm::y(l), PauliTerm::x(top)]));
+            terms.push((0.3 * w, vec![PauliTerm::x(hi), PauliTerm::y(top)]));
+        }
+        let obs = PauliObservable::from_terms(terms).unwrap();
+        let id = BenchmarkId::new("16terms_4ranks", n);
+        group.bench_with_input(id, &circuit, |b, circ| {
+            b.iter(|| {
+                let vars = run_ranks(4, |ctx| {
+                    simulate(circ)
+                        .distributed(ctx)
+                        .seed(SEED)
+                        .observable_variance(&obs)
+                        .unwrap()
+                        .variance
+                });
+                std::hint::black_box(vars);
+            });
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -388,6 +464,8 @@ criterion_group! {
         bench_fused_2q_two_global,
         bench_sample_indices,
         bench_cyclic_wall,
-        bench_noisy_shots
+        bench_noisy_shots,
+        bench_pauli_expectations,
+        bench_observable_variance
 }
 criterion_main!(benches);

@@ -28,6 +28,10 @@ struct LoopbackShared {
     count_limit: usize,
     /// Largest amplitude count one rank passed to a single `sendrecv_c64`.
     max_exchange: AtomicUsize,
+    /// Total `sendrecv_c64` calls across all ranks.
+    exchange_calls: AtomicUsize,
+    /// Total amplitudes passed to `sendrecv_c64` across all ranks.
+    exchange_amplitudes: AtomicUsize,
 }
 
 /// Collective state: every rank's contribution plus the barrier counter.
@@ -108,6 +112,8 @@ impl LoopbackShared {
             mailboxes: (0..size * size).map(|_| Mailbox::new()).collect(),
             count_limit,
             max_exchange: AtomicUsize::new(0),
+            exchange_calls: AtomicUsize::new(0),
+            exchange_amplitudes: AtomicUsize::new(0),
         })
     }
 
@@ -235,6 +241,10 @@ impl RankComm for LoopbackComm {
         self.shared
             .max_exchange
             .fetch_max(send.len(), Ordering::Relaxed);
+        self.shared.exchange_calls.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .exchange_amplitudes
+            .fetch_add(send.len(), Ordering::Relaxed);
         let size = self.shared.size;
         sendrecv_pieces(send, recv, self.shared.count_limit / 2, |s, r| {
             self.check_count(2 * s.len());
@@ -288,6 +298,22 @@ where
     let shared = LoopbackShared::new(size, count_limit);
     let results = run_shared(&shared, f);
     (results, shared.max_exchange.load(Ordering::Relaxed))
+}
+
+/// [`run_ranks`] plus `(total_sendrecv_calls, total_sendrecv_amplitudes)` across all ranks.
+#[cfg(test)]
+pub(crate) fn run_ranks_exchange_totals<T, F>(size: usize, f: F) -> (Vec<T>, usize, usize)
+where
+    F: Fn(Arc<DistributedContext>) -> T + Sync,
+    T: Send,
+{
+    let shared = LoopbackShared::new(size, MPI_MAX_COUNT);
+    let results = run_shared(&shared, f);
+    (
+        results,
+        shared.exchange_calls.load(Ordering::Relaxed),
+        shared.exchange_amplitudes.load(Ordering::Relaxed),
+    )
 }
 
 fn run_shared<T, F>(shared: &Arc<LoopbackShared>, f: F) -> Vec<T>

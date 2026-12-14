@@ -207,6 +207,64 @@ pub(super) fn reject_mpo_initial_state(state: Option<StartState<'_>>) -> Result<
     }
 }
 
+pub(super) fn reject_tn_bp_initial_state(state: Option<StartState<'_>>) -> Result<()> {
+    match state {
+        Some(_) => Err(PrismError::IncompatibleBackend {
+            backend: "TensorNetworkBp".into(),
+            reason: "mixed-state TensorNetworkBp evolution starts from |0...0><0...0| and does \
+                     not accept a start state"
+                .into(),
+        }),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn evolve_tn_bp_noisy(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    max_bond_dim: usize,
+    limits: &ResolvedLimits,
+) -> Result<crate::backend::tn_bp::PepoBp> {
+    let mut pepo = crate::backend::tn_bp::PepoBp::with_limits(max_bond_dim, limits);
+    pepo.evolve_with_noise(circuit, noise)?;
+    Ok(pepo)
+}
+
+pub(super) fn tn_bp_noisy_expectations(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observables: &[Vec<PauliTerm>],
+    max_bond_dim: usize,
+    limits: &ResolvedLimits,
+) -> Result<ExpectationResult> {
+    validate_observables(observables, circuit.num_qubits)?;
+    let mut pepo = evolve_tn_bp_noisy(circuit, noise, max_bond_dim, limits)?;
+    let values = pepo.pauli_expectations(observables)?;
+    Ok(analytic_expectations(values, pepo.metadata()))
+}
+
+pub(super) fn tn_bp_noisy_observable(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    observable: &PauliObservable,
+    max_bond_dim: usize,
+    limits: &ResolvedLimits,
+) -> Result<ObservableExpectation> {
+    let result = tn_bp_noisy_expectations(
+        circuit,
+        noise,
+        &observable_vecs(observable),
+        max_bond_dim,
+        limits,
+    )?;
+    Ok(weighted_observable_result(
+        observable,
+        &result.values,
+        None,
+        result.metadata,
+    ))
+}
+
 pub(super) fn evolve_mpo(
     circuit: &Circuit,
     noise: Option<&NoiseModel>,

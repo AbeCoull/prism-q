@@ -440,6 +440,17 @@ impl<'c> Simulate<'c, Seeded> {
                     metadata,
                 }
             }
+            MarginalDecision::NoisyTensorNetworkBp { max_bond_dim } => {
+                let noise_model = self
+                    .noise_model
+                    .expect("NoisyTensorNetworkBp requires noise");
+                let mut pepo = evolve_tn_bp_noisy(self.circuit, noise_model, max_bond_dim, limits)?;
+                let metadata = pepo.metadata();
+                MarginalsResult {
+                    marginals: pepo.marginals(),
+                    metadata,
+                }
+            }
             MarginalDecision::ExactMixture => {
                 let noise_model = self.noise_model.expect("ExactMixture requires noise");
                 let probs = exact_noisy_probabilities(
@@ -574,6 +585,14 @@ impl<'c> Simulate<'c, Seeded> {
                 observables,
                 max_bond_dim,
                 seed,
+                limits,
+            )?,
+            ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => tn_bp_noisy_expectations(
+                self.circuit,
+                self.noise_model
+                    .expect("NoisyTensorNetworkBp requires noise"),
+                observables,
+                max_bond_dim,
                 limits,
             )?,
             ExpectationDecision::ResetChannelMixture => reset_channel_expectations(
@@ -785,6 +804,14 @@ impl<'c> Simulate<'c, Seeded> {
                 observable,
                 max_bond_dim,
                 seed,
+                limits,
+            )?,
+            ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => tn_bp_noisy_observable(
+                self.circuit,
+                self.noise_model
+                    .expect("NoisyTensorNetworkBp requires noise"),
+                observable,
+                max_bond_dim,
                 limits,
             )?,
             ExpectationDecision::ResetChannelMixture => {

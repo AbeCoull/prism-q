@@ -677,12 +677,34 @@ pub(super) fn validate_mpo_circuit(circuit: &Circuit) -> Result<()> {
 
 /// Reject instructions that `TensorNetworkBpBackend` cannot execute so `plan()` and
 /// execution agree before evolving tensors.
-fn validate_tn_bp_circuit(circuit: &Circuit) -> Result<()> {
+pub(super) fn validate_tn_bp_circuit(circuit: &Circuit) -> Result<()> {
     for inst in &circuit.instructions {
         if let Instruction::Gate { gate, targets }
         | Instruction::Conditional { gate, targets, .. } = inst
         {
             check_local_gate_arity(gate, targets, "tn_bp")?;
+        }
+    }
+    Ok(())
+}
+
+/// Reject instructions unsupported by mixed-state `TensorNetworkBp` evolution.
+pub(super) fn validate_tn_bp_noisy_circuit(circuit: &Circuit) -> Result<()> {
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Region(_) => {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: "TensorNetworkBp".into(),
+                    reason: "guarded dynamic regions are not supported on mixed-state \
+                             TensorNetworkBp"
+                        .into(),
+                });
+            }
+            Instruction::Gate { gate, targets }
+            | Instruction::Conditional { gate, targets, .. } => {
+                check_local_gate_arity(gate, targets, "tn_bp")?;
+            }
+            _ => {}
         }
     }
     Ok(())

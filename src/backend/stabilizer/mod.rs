@@ -104,6 +104,7 @@ pub struct StabilizerBackend {
     pub(super) sgi_stale: bool,
     pub(super) lazy_destab: bool,
     pub(super) gate_row_start: usize,
+    pub(super) col_scratch: kernels::colmajor::ColumnScratch,
     pub(super) limits: ResolvedLimits,
     #[cfg(feature = "gpu")]
     pub(super) gpu_context: Option<Arc<GpuContext>>,
@@ -152,6 +153,7 @@ impl Clone for StabilizerBackend {
             sgi_stale: self.sgi_stale,
             lazy_destab: self.lazy_destab,
             gate_row_start: self.gate_row_start,
+            col_scratch: kernels::colmajor::ColumnScratch::default(),
             limits: self.limits,
             #[cfg(feature = "gpu")]
             gpu_context: self.gpu_context.clone(),
@@ -204,6 +206,7 @@ impl StabilizerBackend {
             sgi_stale: false,
             lazy_destab: false,
             gate_row_start: 0,
+            col_scratch: kernels::colmajor::ColumnScratch::default(),
             limits: *limits,
             #[cfg(feature = "gpu")]
             gpu_context: None,
@@ -358,6 +361,7 @@ impl StabilizerBackend {
     pub fn rowmul_rows_for_testing(&mut self, src_row: usize, dst_row: usize) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.gpu_tableau.is_some() {
+            self.ensure_device_destabilizers()?;
             self.flush_gpu_ops()?;
             let ctx = self
                 .gpu_context
@@ -516,7 +520,15 @@ impl StabilizerBackend {
     fn rows_with_destabilizers(&self) -> Result<kernels::rowops::TableauRows<'_>> {
         #[cfg(feature = "gpu")]
         if self.gpu_tableau.is_some() {
-            let (xz, phase) = self.copy_device_tableau_with_pending()?;
+            let (mut xz, mut phase) = self.copy_device_tableau_with_pending()?;
+            if self.lazy_destab {
+                kernels::rowops::materialize_destabilizers(
+                    &mut xz,
+                    &mut phase,
+                    self.n,
+                    self.num_words,
+                );
+            }
             return Ok((Cow::Owned(xz), Cow::Owned(phase)));
         }
         if self.lazy_destab {

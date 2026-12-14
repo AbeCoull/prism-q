@@ -1059,7 +1059,6 @@ impl StabilizerBackend {
         let mut word_groups: Vec<Vec<BatchGate>> = vec![Vec::new(); nw];
         let mut cross_word: Vec<CrossWordGate> = Vec::new();
         let mut cross_word_qubits: Vec<u64> = vec![0u64; nw];
-        let mut scratch = ColumnScratch::default();
         let mut rows_until = if columns { 0 } else { instructions.len() };
 
         let mut idx = 0;
@@ -1079,7 +1078,7 @@ impl StabilizerBackend {
                         phase: &mut self.phase,
                     };
                     let run = &instructions[idx..idx + len];
-                    colmajor::apply_run(rows, &mut scratch, run, &self.classical_bits);
+                    colmajor::apply_run(rows, &mut self.col_scratch, run, &self.classical_bits);
                     idx += len;
                     continue;
                 }

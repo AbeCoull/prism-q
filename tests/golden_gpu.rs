@@ -6057,3 +6057,138 @@ fn statevector_gpu_reduced_density_matrix_and_schmidt_match_cpu() {
         }
     }
 }
+
+#[test]
+fn stabilizer_gpu_colmajor_and_lazy_destab_match_cpu() {
+    use prism_q::{BackendKind, StabilizerBackend, simulate};
+
+    let Some(f) = Fixture::try_new() else { return };
+
+    for n in [256usize, 320] {
+        let mut circuit = prism_q::circuits::clifford_heavy_circuit(n, 10, 0xCAFE + n as u64);
+        // Add extra cross-word Cz, Swap, SX, SXdg, Sdg, Y, X, Z gates to cover every opcode.
+        for q in 0..n / 2 {
+            let other = (q + 73) % n;
+            if q != other {
+                circuit.add_gate(Gate::Cz, &[q, other]);
+                circuit.add_gate(Gate::Swap, &[q, other]);
+            }
+            circuit.add_gate(Gate::SX, &[q]);
+            circuit.add_gate(Gate::SXdg, &[other]);
+            circuit.add_gate(Gate::Sdg, &[q]);
+            circuit.add_gate(Gate::Y, &[other]);
+        }
+
+        let mut cpu = StabilizerBackend::new(common::SEED);
+        cpu.init(n, 0).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+
+        let mut gpu_eager = StabilizerBackend::new(common::SEED).with_gpu(f.ctx.clone());
+        gpu_eager.init(n, 0).unwrap();
+        gpu_eager.apply_instructions(&circuit.instructions).unwrap();
+
+        assert_eq!(
+            cpu.export_tableau().unwrap(),
+            gpu_eager.export_tableau().unwrap(),
+            "n={n}: eager GPU colmajor tableau diverged from CPU"
+        );
+
+        // Also check through public simulate with StabilizerGpu at n >= 1000 (runs lazy_destab on device).
+        if n == 256 {
+            let wide = prism_q::circuits::clifford_heavy_circuit(1000, 6, 0x1234);
+            let obs = vec![
+                vec![prism_q::PauliTerm::z(0)],
+                vec![prism_q::PauliTerm::x(17), prism_q::PauliTerm::z(513)],
+                vec![prism_q::PauliTerm::y(999)],
+            ];
+            let cpu_exp = simulate(&wide)
+                .backend(BackendKind::Stabilizer)
+                .seed(common::SEED)
+                .expectation_values(&obs)
+                .unwrap();
+            let gpu_exp = simulate(&wide)
+                .backend(BackendKind::StabilizerGpu {
+                    context: f.ctx.clone(),
+                })
+                .seed(common::SEED)
+                .expectation_values(&obs)
+                .unwrap();
+            assert_eq!(cpu_exp, gpu_exp);
+        }
+    }
+}
+
+#[test]
+fn stabilizer_gpu_batched_resets_regions_and_multiblock_det_match_cpu() {
+    use prism_q::circuit::{ClassicalCondition, GuardedRegion, Instruction};
+    use prism_q::{Circuit, Gate, StabilizerBackend};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let n = 160usize;
+    let mut circuit = Circuit::new(n, n);
+    // Entangle pairs and GHZ blocks, leaving upper qubits in X superposition so
+    // partial measurements exercise multi-block `stab_run_deterministic_batch`.
+    for q in (0..n).step_by(2) {
+        circuit.add_gate(Gate::H, &[q]);
+        circuit.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    for q in 0..40 {
+        circuit.add_gate(Gate::S, &[q]);
+        circuit.add_gate(Gate::Cx, &[q, q + 40]);
+    }
+    // Partial measurement run (both random and deterministic outcomes while qubits 80..160 keep X).
+    for q in 0..64 {
+        circuit.add_measure(q, q);
+    }
+    // Short measurement run (< 8).
+    for q in 64..68 {
+        circuit.add_measure(q, q);
+    }
+    // Batched reset run on entangled qubits.
+    for q in 0..32 {
+        circuit.add_reset(q);
+    }
+    // Guarded region conditioned on measured bit 0.
+    let mut body = Circuit::new(n, n);
+    for q in 0..16 {
+        body.add_gate(Gate::X, &[q]);
+        body.add_gate(Gate::Cx, &[q, q + 16]);
+    }
+    body.add_reset(1);
+    body.add_reset(3);
+    body.add_measure(0, 70);
+    body.add_measure(16, 71);
+    circuit
+        .instructions
+        .push(Instruction::Region(Box::new(GuardedRegion::new(
+            ClassicalCondition::BitIsOne(0),
+            body.instructions,
+        ))));
+    // Re-measure reset qubits to verify they returned to |0> (or X-flipped inside region).
+    for q in 0..32 {
+        circuit.add_measure(q, 80 + q);
+    }
+
+    let mut cpu = StabilizerBackend::new(common::SEED);
+    cpu.init(n, n).unwrap();
+    cpu.apply_instructions(&circuit.instructions).unwrap();
+
+    let mut gpu = StabilizerBackend::new(common::SEED).with_gpu(f.ctx.clone());
+    gpu.init(n, n).unwrap();
+    gpu.apply_instructions(&circuit.instructions).unwrap();
+
+    assert_eq!(cpu.classical_results(), gpu.classical_results());
+    let (cpu_xz, cpu_ph) = cpu.export_tableau().unwrap();
+    let (gpu_xz, gpu_ph) = gpu.export_tableau().unwrap();
+    let stride = 2 * n.div_ceil(64);
+    assert_eq!(
+        &cpu_xz[..2 * n * stride],
+        &gpu_xz[..2 * n * stride],
+        "destabilizer and stabilizer rows diverged"
+    );
+    assert_eq!(
+        &cpu_ph[..2 * n],
+        &gpu_ph[..2 * n],
+        "destabilizer and stabilizer phases diverged"
+    );
+}

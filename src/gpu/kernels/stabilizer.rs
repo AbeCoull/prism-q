@@ -18,15 +18,14 @@
 //! collapses chain through stream order and the host reads back only a random mask
 //! between chunks of collapses.
 
-use std::sync::Arc;
-
-use cudarc::driver::{CudaSlice, CudaStream, CudaView, PushKernelArg};
+use cudarc::driver::{LaunchConfig, PushKernelArg};
 
 use crate::error::Result;
 
-use super::super::{GpuContext, GpuTableau, alloc_driver_err};
+use super::super::{GpuContext, GpuTableau};
 use super::{
-    div_ceil_grid, driver_err, launch_counted, linear_cfg, require_i32, require_u32, stream_and_fn,
+    div_ceil_grid, driver_err, ensure_capacity, launch_counted, linear_cfg, require_i32,
+    require_u32, stream_and_fn,
 };
 
 const BLOCK_SIZE: u32 = 128;
@@ -86,22 +85,19 @@ pub(crate) mod op {
 /// Number of u32 slots per queued op: `[opcode, a, b, pad]`.
 pub(crate) const CLIFOP_STRIDE: usize = 4;
 
-const ZERO_U32: [u32; 1] = [0];
-
-/// Apply queued Clifford ops to the device tableau.
+/// Apply queued Clifford ops to rows `row_start..total_rows` of the device tableau.
 ///
 /// `ops` is a flat `u32` buffer of `[opcode, a, b, pad]` quads, opcodes from [`op`].
-/// Ops are grouped by target word plus a cross-word 2q list. An op on a qubit a pending
-/// cross-word op already touched forces a launch first, as the CPU
-/// `flush_all_with_cross_word` does. The kernel runs one block per tableau row, so
-/// traffic stays inside that row instead of striding one word across many rows; its
-/// threads stripe over the word groups, read and write each word once per group, and
-/// leave the cross-word tail serial on thread 0 because those ops can touch different
-/// bits of one packed word.
+/// Wide cross-word runs (`n >= 256` and at least `num_words` cross-word 2q gates,
+/// with parallel waves) transpose the active rows into column-major layout, upload
+/// `ops` once, run qubit-disjoint waves with one warp per gate, and transpose back.
+/// Shorter or word-local runs pack every dependency window into a single flat upload
+/// and run block-parallel `stab_apply_word_grouped` across `row_start..total_rows`.
 pub(crate) fn launch_clifford_batch(
     ctx: &GpuContext,
     tableau: &mut GpuTableau,
     ops: &[u32],
+    row_start: usize,
     scratch: &mut CliffordBatchScratch,
 ) -> Result<()> {
     if ops.is_empty() {
@@ -114,28 +110,31 @@ pub(crate) fn launch_clifford_batch(
     if tableau.num_words() == 0 {
         return Ok(());
     }
-    scratch.launch_ops(ctx, tableau, ops)
+    scratch.launch_ops(ctx, tableau, ops, row_start)
 }
 
-/// Reusable host and device scratch for GPU Clifford batch launches.
+#[derive(Clone, Copy)]
+struct WordGroupWindow {
+    base: usize,
+    off_offsets: i32,
+    off_ops: i32,
+    off_cross: i32,
+    num_groups: usize,
+    num_cross_word: usize,
+}
+
+/// Reusable host staging for GPU Clifford batch launches; device buffers live on
+/// [`LauncherScratch`](super::LauncherScratch) so one-shot `simulate` runs reuse them.
 #[derive(Default)]
 pub(crate) struct CliffordBatchScratch {
     num_words: usize,
-    /// Per-word queued ops, flat `[opcode, a, b, pad]` quads.
     per_word_ops: Vec<Vec<u32>>,
-    /// Cross-word 2q ops, flat quads in insertion order.
     cross_word: Vec<u32>,
-    /// Bitmask per word of qubits already touched by a cross-word op in the
-    /// current launch window. A new 1q or same-word 2q gate on a qubit in
-    /// this mask forces a flush to preserve ingestion order.
     cross_word_qubits: Vec<u64>,
-    group_words: Vec<u32>,
-    group_offsets: Vec<u32>,
-    ops_flat: Vec<u32>,
-    group_words_dev: Option<CudaSlice<u32>>,
-    group_offsets_dev: Option<CudaSlice<u32>>,
-    ops_dev: Option<CudaSlice<u32>>,
-    cross_dev: Option<CudaSlice<u32>>,
+    packed_host: Vec<u32>,
+    windows: Vec<WordGroupWindow>,
+    wave_bounds: Vec<(usize, usize)>,
+    used_qubits: Vec<u64>,
 }
 
 impl CliffordBatchScratch {
@@ -147,15 +146,16 @@ impl CliffordBatchScratch {
         self.cross_word.clear();
         let cross_used = self.cross_word_qubits.len().min(self.num_words);
         self.cross_word_qubits[..cross_used].fill(0);
-        self.group_words.clear();
-        self.group_offsets.clear();
-        self.ops_flat.clear();
     }
 
     fn prepare(&mut self, num_words: usize) {
         self.num_words = num_words;
         self.per_word_ops.resize_with(num_words, Vec::new);
         self.cross_word_qubits.resize(num_words, 0);
+        self.used_qubits.resize(num_words, 0);
+        self.packed_host.clear();
+        self.windows.clear();
+        self.wave_bounds.clear();
         self.clear();
     }
 
@@ -202,36 +202,101 @@ impl CliffordBatchScratch {
         }
     }
 
-    fn launch_pending(&mut self, ctx: &GpuContext, tableau: &mut GpuTableau) -> Result<()> {
+    fn pack_pending_window(&mut self) -> Result<()> {
         if self.is_empty() {
             return Ok(());
         }
-
-        self.group_words.clear();
-        self.group_offsets.clear();
-        self.ops_flat.clear();
-        self.group_offsets.push(0);
+        let base = self.packed_host.len();
+        let mut num_groups = 0usize;
         for (w, v) in self.per_word_ops[..self.num_words].iter().enumerate() {
             if v.is_empty() {
                 continue;
             }
-            debug_assert!(v.len().is_multiple_of(CLIFOP_STRIDE));
-            self.group_words
+            self.packed_host
                 .push(require_u32("stab_apply_word_grouped", "group_word", w)?);
-            self.ops_flat.extend_from_slice(v);
-            let offset = self.ops_flat.len() / CLIFOP_STRIDE;
-            self.group_offsets.push(require_u32(
+            num_groups += 1;
+        }
+        let off_offsets = require_i32(
+            "stab_apply_word_grouped",
+            "off_offsets",
+            self.packed_host.len() - base,
+        )?;
+        self.packed_host.push(0);
+        let mut running_ops = 0usize;
+        for v in &self.per_word_ops[..self.num_words] {
+            if v.is_empty() {
+                continue;
+            }
+            debug_assert!(v.len().is_multiple_of(CLIFOP_STRIDE));
+            running_ops += v.len() / CLIFOP_STRIDE;
+            self.packed_host.push(require_u32(
                 "stab_apply_word_grouped",
                 "group_offset",
-                offset,
+                running_ops,
             )?);
         }
-
-        let num_groups = self.group_words.len();
+        let off_ops = require_i32(
+            "stab_apply_word_grouped",
+            "off_ops",
+            self.packed_host.len() - base,
+        )?;
+        for v in &self.per_word_ops[..self.num_words] {
+            if !v.is_empty() {
+                self.packed_host.extend_from_slice(v);
+            }
+        }
+        let off_cross = require_i32(
+            "stab_apply_word_grouped",
+            "off_cross",
+            self.packed_host.len() - base,
+        )?;
         let num_cross_word = self.cross_word.len() / CLIFOP_STRIDE;
-        launch_word_grouped_kernel(ctx, tableau, self, num_groups, num_cross_word)?;
+        self.packed_host.extend_from_slice(&self.cross_word);
+        self.windows.push(WordGroupWindow {
+            base,
+            off_offsets,
+            off_ops,
+            off_cross,
+            num_groups,
+            num_cross_word,
+        });
         self.clear();
         Ok(())
+    }
+
+    fn partition_waves(&mut self, ops: &[u32]) {
+        self.wave_bounds.clear();
+        let nw = self.num_words;
+        self.used_qubits[..nw].fill(0);
+        let mut wave_start = 0usize;
+        let total_ops = ops.len() / CLIFOP_STRIDE;
+        for (i, chunk) in ops.as_chunks::<CLIFOP_STRIDE>().0.iter().enumerate() {
+            let opcode = chunk[0];
+            let a = chunk[1] as usize;
+            let aw = a >> 6;
+            let abit = 1u64 << (a & 63);
+            let conflict = if opcode <= op::SXDG {
+                self.used_qubits[aw] & abit != 0
+            } else {
+                let b = chunk[2] as usize;
+                let bw = b >> 6;
+                let bbit = 1u64 << (b & 63);
+                self.used_qubits[aw] & abit != 0 || self.used_qubits[bw] & bbit != 0
+            };
+            if conflict {
+                self.wave_bounds.push((wave_start, i));
+                wave_start = i;
+                self.used_qubits[..nw].fill(0);
+            }
+            self.used_qubits[aw] |= abit;
+            if opcode > op::SXDG {
+                let b = chunk[2] as usize;
+                self.used_qubits[b >> 6] |= 1u64 << (b & 63);
+            }
+        }
+        if wave_start < total_ops {
+            self.wave_bounds.push((wave_start, total_ops));
+        }
     }
 
     fn launch_ops(
@@ -239,123 +304,191 @@ impl CliffordBatchScratch {
         ctx: &GpuContext,
         tableau: &mut GpuTableau,
         ops: &[u32],
+        row_start: usize,
     ) -> Result<()> {
-        self.prepare(tableau.num_words());
+        let nw = tableau.num_words();
+        self.prepare(nw);
+
+        let total_ops = ops.len() / CLIFOP_STRIDE;
+        if tableau.num_qubits() >= 256 {
+            let cross_count = ops
+                .as_chunks::<CLIFOP_STRIDE>()
+                .0
+                .iter()
+                .filter(|c| c[0] > op::SXDG && (c[1] >> 6) != (c[2] >> 6))
+                .count();
+            if cross_count >= nw {
+                self.partition_waves(ops);
+                if total_ops >= self.wave_bounds.len().saturating_mul(4) {
+                    return self.launch_colmajor_waves(ctx, tableau, ops, row_start);
+                }
+            }
+        }
+
         for chunk in ops.as_chunks::<CLIFOP_STRIDE>().0 {
             let opcode = chunk[0];
             let a = chunk[1];
             let b = chunk[2];
             if self.would_conflict(opcode, a, b) {
-                self.launch_pending(ctx, tableau)?;
+                self.pack_pending_window()?;
             }
             self.push(opcode, a, b);
         }
-        self.launch_pending(ctx, tableau)
+        self.pack_pending_window()?;
+        if self.windows.is_empty() {
+            return Ok(());
+        }
+
+        let num_rows_usize = tableau.total_rows() - row_start;
+        let row_start_i = require_i32("stab_apply_word_grouped", "row_start", row_start)?;
+        let num_rows = require_i32("stab_apply_word_grouped", "num_rows", num_rows_usize)?;
+        let num_words_i = require_i32("stab_apply_word_grouped", "num_words", nw)?;
+        let num_rows_grid = require_u32("stab_apply_word_grouped", "num_rows", num_rows_usize)?;
+        let device = ctx.device();
+        let (stream, func) = stream_and_fn(ctx, "stab_apply_word_grouped")?;
+        let mut dev_scratch = ctx.launcher_scratch();
+        let packed_buf =
+            ensure_capacity(&mut dev_scratch.stab_packed, device, self.packed_host.len())?;
+        packed_buf.copy_prefix_from_host(device, &self.packed_host)?;
+        let packed_raw = packed_buf.raw();
+
+        let (xz_buf, phase_buf) = tableau.xz_phase_mut();
+        for win in &self.windows {
+            let num_groups_i =
+                require_i32("stab_apply_word_grouped", "num_groups", win.num_groups)?;
+            let num_cross_word_i = require_i32(
+                "stab_apply_word_grouped",
+                "num_cross_word",
+                win.num_cross_word,
+            )?;
+            let work = win.num_groups.max(win.num_cross_word);
+            let block_threads = work.next_power_of_two().clamp(32, BLOCK_SIZE as usize) as u32;
+            let cfg = linear_cfg(block_threads, num_rows_grid);
+            let slice = packed_raw.slice(win.base..);
+            let mut builder = stream.launch_builder(&func);
+            builder
+                .arg(xz_buf.raw_mut())
+                .arg(phase_buf.raw_mut())
+                .arg(&row_start_i)
+                .arg(&num_rows)
+                .arg(&num_words_i)
+                .arg(&slice)
+                .arg(&win.off_offsets)
+                .arg(&win.off_ops)
+                .arg(&win.off_cross)
+                .arg(&num_groups_i)
+                .arg(&num_cross_word_i);
+            // SAFETY: signature matches `stab_apply_word_grouped`. Each block owns one
+            // row in `row_start..row_start+num_rows`; word groups are word-disjoint and
+            // cross-word ops are qubit-disjoint with a read-before-atomicXor barrier.
+            unsafe { launch_counted(builder, cfg, "stab_apply_word_grouped", device, 1) }?;
+        }
+        Ok(())
     }
-}
 
-/// Upload `host`, or one zero word when it is empty, into the start of the grow-only
-/// `slot` and return a view of the uploaded words.
-fn stage_u32<'a>(
-    ctx: &GpuContext,
-    stream: &Arc<CudaStream>,
-    slot: &'a mut Option<CudaSlice<u32>>,
-    host: &[u32],
-    name: &str,
-) -> Result<CudaView<'a, u32>> {
-    let src: &[u32] = if host.is_empty() { &ZERO_U32 } else { host };
-    if slot.as_ref().is_none_or(|buf| buf.len() < src.len()) {
-        *slot = Some(stream.alloc_zeros::<u32>(src.len()).map_err(|e| {
-            alloc_driver_err(
-                Some(ctx.device()),
-                &format!("alloc {name}"),
-                src.len().saturating_mul(std::mem::size_of::<u32>()),
-                e,
-            )
-        })?);
+    fn launch_colmajor_waves(
+        &mut self,
+        ctx: &GpuContext,
+        tableau: &mut GpuTableau,
+        ops: &[u32],
+        row_start: usize,
+    ) -> Result<()> {
+        let n = tableau.num_qubits();
+        let nw = tableau.num_words();
+        let gate_rows = tableau.total_rows() - row_start;
+        let cw = gate_rows.div_ceil(64);
+        let cols_len = 2 * n * cw;
+
+        let n_i = require_i32("stab_transpose_to_cols", "num_qubits", n)?;
+        let nw_i = require_i32("stab_transpose_to_cols", "num_words", nw)?;
+        let row_start_i = require_i32("stab_transpose_to_cols", "row_start", row_start)?;
+        let gate_rows_i = require_i32("stab_transpose_to_cols", "gate_rows", gate_rows)?;
+        let cw_i = require_i32("stab_transpose_to_cols", "cw", cw)?;
+        let cw_u = require_u32("stab_transpose_to_cols", "cw", cw)?;
+        let nw_u = require_u32("stab_transpose_to_cols", "num_words", nw)?;
+
+        let device = ctx.device();
+        let (stream, to_cols_fn) = stream_and_fn(ctx, "stab_transpose_to_cols")?;
+        let (_, wave_fn) = stream_and_fn(ctx, "stab_apply_colmajor_wave")?;
+        let (_, from_cols_fn) = stream_and_fn(ctx, "stab_transpose_from_cols")?;
+
+        let mut dev_scratch = ctx.launcher_scratch();
+        let scratch = &mut *dev_scratch;
+        let cols_buf = ensure_capacity(&mut scratch.stab_cols, device, cols_len)?;
+        let col_phase_buf = ensure_capacity(&mut scratch.stab_col_phase, device, cw)?;
+        let ops_buf = ensure_capacity(&mut scratch.stab_packed, device, ops.len())?;
+        ops_buf.copy_prefix_from_host(device, ops)?;
+        let ops_dev = ops_buf.raw().slice(0..ops.len());
+        let (xz_buf, phase_buf) = tableau.xz_phase_mut();
+
+        let transpose_cfg = LaunchConfig {
+            grid_dim: (cw_u, nw_u, 2),
+            block_dim: (64, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        {
+            let mut builder = stream.launch_builder(&to_cols_fn);
+            builder
+                .arg(xz_buf.raw())
+                .arg(phase_buf.raw())
+                .arg(cols_buf.raw_mut())
+                .arg(col_phase_buf.raw_mut())
+                .arg(&n_i)
+                .arg(&nw_i)
+                .arg(&row_start_i)
+                .arg(&gate_rows_i)
+                .arg(&cw_i);
+            // SAFETY: signature matches `stab_transpose_to_cols`; `cols_buf` holds
+            // `2*n*cw` u64s and `col_phase_buf` holds `cw` u64s.
+            unsafe { launch_counted(builder, transpose_cfg, "stab_transpose_to_cols", device, 1) }?;
+        }
+
+        for &(start, end) in &self.wave_bounds {
+            let count = end - start;
+            let op_start_i = require_i32("stab_apply_colmajor_wave", "op_start", start)?;
+            let op_end_i = require_i32("stab_apply_colmajor_wave", "op_end", end)?;
+            let blocks = div_ceil_grid("stab_apply_colmajor_wave", "wave_ops", count, 4)?;
+            let cfg = linear_cfg(128, blocks);
+            let mut builder = stream.launch_builder(&wave_fn);
+            builder
+                .arg(cols_buf.raw_mut())
+                .arg(col_phase_buf.raw_mut())
+                .arg(&cw_i)
+                .arg(&ops_dev)
+                .arg(&op_start_i)
+                .arg(&op_end_i);
+            // SAFETY: signature matches `stab_apply_colmajor_wave`; gates in `start..end`
+            // act on pairwise disjoint qubits so column writes never alias, and phase
+            // updates use atomicXor.
+            unsafe { launch_counted(builder, cfg, "stab_apply_colmajor_wave", device, 0) }?;
+        }
+
+        {
+            let mut builder = stream.launch_builder(&from_cols_fn);
+            builder
+                .arg(cols_buf.raw())
+                .arg(col_phase_buf.raw())
+                .arg(xz_buf.raw_mut())
+                .arg(phase_buf.raw_mut())
+                .arg(&n_i)
+                .arg(&nw_i)
+                .arg(&row_start_i)
+                .arg(&gate_rows_i)
+                .arg(&cw_i);
+            // SAFETY: signature matches `stab_transpose_from_cols`; writes only
+            // `row_start..row_start+gate_rows`.
+            unsafe {
+                launch_counted(
+                    builder,
+                    transpose_cfg,
+                    "stab_transpose_from_cols",
+                    device,
+                    1,
+                )
+            }?;
+        }
+        Ok(())
     }
-    let dev = slot.as_mut().expect("slot allocated above");
-    stream
-        .memcpy_htod(src, &mut dev.slice_mut(0..src.len()))
-        .map_err(|e| driver_err(&format!("upload {name}"), e))?;
-    ctx.device().count_upload();
-    let dev: &'a CudaSlice<u32> = dev;
-    Ok(dev.slice(0..src.len()))
-}
-
-fn launch_word_grouped_kernel(
-    ctx: &GpuContext,
-    tableau: &mut GpuTableau,
-    scratch: &mut CliffordBatchScratch,
-    num_groups: usize,
-    num_cross_word: usize,
-) -> Result<()> {
-    if num_groups == 0 && num_cross_word == 0 {
-        return Ok(());
-    }
-    let num_rows_usize = tableau.total_rows();
-    let num_rows = require_i32("stab_apply_word_grouped", "num_rows", num_rows_usize)?;
-    let num_words_i = require_i32("stab_apply_word_grouped", "num_words", tableau.num_words())?;
-
-    let (stream, func) = stream_and_fn(ctx, "stab_apply_word_grouped")?;
-
-    let group_words_dev = stage_u32(
-        ctx,
-        stream,
-        &mut scratch.group_words_dev,
-        &scratch.group_words,
-        "group_words",
-    )?;
-    let group_offsets_dev = stage_u32(
-        ctx,
-        stream,
-        &mut scratch.group_offsets_dev,
-        &scratch.group_offsets,
-        "group_offsets",
-    )?;
-    let ops_dev = stage_u32(
-        ctx,
-        stream,
-        &mut scratch.ops_dev,
-        &scratch.ops_flat,
-        "ops_flat",
-    )?;
-    let cross_dev = stage_u32(
-        ctx,
-        stream,
-        &mut scratch.cross_dev,
-        &scratch.cross_word,
-        "cross_word",
-    )?;
-
-    let num_groups_i = require_i32("stab_apply_word_grouped", "num_groups", num_groups)?;
-    let num_cross_word_i =
-        require_i32("stab_apply_word_grouped", "num_cross_word", num_cross_word)?;
-    let block_threads = num_groups
-        .next_power_of_two()
-        .clamp(32, BLOCK_SIZE as usize) as u32;
-    let num_rows_grid = require_u32("stab_apply_word_grouped", "num_rows", num_rows_usize)?;
-    let cfg = linear_cfg(block_threads, num_rows_grid);
-
-    let mut builder = stream.launch_builder(&func);
-    let (xz_buf, phase_buf) = tableau.xz_phase_mut();
-    let xz = xz_buf.raw_mut();
-    let phase = phase_buf.raw_mut();
-    builder
-        .arg(xz)
-        .arg(phase)
-        .arg(&num_rows)
-        .arg(&num_words_i)
-        .arg(&group_words_dev)
-        .arg(&group_offsets_dev)
-        .arg(&ops_dev)
-        .arg(&num_groups_i)
-        .arg(&cross_dev)
-        .arg(&num_cross_word_i);
-    // SAFETY: signature matches the kernel declaration. Each block owns one
-    // row. Threads stripe over word-disjoint groups within that row, and
-    // thread 0 alone handles the cross-word tail plus final phase write.
-    unsafe { launch_counted(builder, cfg, "stab_apply_word_grouped", ctx.device(), 1) }
 }
 
 /// Block size for `stab_rowmul_words`. Chosen so a single warp-shuffle round
@@ -840,6 +973,61 @@ pub(crate) fn launch_run_collapse(
     }
 }
 
+/// Resolve every uncollapsed measurement in the run in parallel across `num_meas`
+/// blocks using per-block dynamic shared memory for the `2 * num_words` scratch row.
+/// Returns `Ok(false)` when `num_words` exceeds the shared-memory budget so the caller
+/// can fall back to the serial global-scratch kernel.
+pub(crate) fn launch_run_deterministic_batch(
+    ctx: &GpuContext,
+    tableau: &mut GpuTableau,
+    layout: MeasureRunLayout,
+) -> Result<bool> {
+    const MAX_SMEM_WORDS: usize = 1024;
+    let nw_usize = tableau.num_words();
+    if nw_usize > MAX_SMEM_WORDS || layout.num_meas == 0 {
+        return Ok(false);
+    }
+    debug_assert_run_buffer_holds(tableau, layout);
+    let (stream, func) = stream_and_fn(ctx, "stab_run_deterministic_batch")?;
+    let n = require_i32(
+        "stab_run_deterministic_batch",
+        "num_qubits",
+        tableau.num_qubits(),
+    )?;
+    let nw = require_i32("stab_run_deterministic_batch", "num_words", nw_usize)?;
+    let num_meas = require_i32("stab_run_deterministic_batch", "num_meas", layout.num_meas)?;
+    let blocks = require_u32("stab_run_deterministic_batch", "num_meas", layout.num_meas)?;
+    let row_block = run_row_block(nw_usize);
+    let shared_mem_bytes = (2 * nw_usize * std::mem::size_of::<u64>()) as u32;
+    let cfg = LaunchConfig {
+        grid_dim: (blocks, 1, 1),
+        block_dim: (row_block, 1, 1),
+        shared_mem_bytes,
+    };
+    let (xz_buf, phase_buf, bufs) = tableau.xz_phase_run_mut();
+    let mut builder = stream.launch_builder(&func);
+    builder
+        .arg(xz_buf.raw())
+        .arg(phase_buf.raw())
+        .arg(&n)
+        .arg(&nw)
+        .arg(bufs.run.raw_mut())
+        .arg(&num_meas);
+    // SAFETY: signature matches `stab_run_deterministic_batch`; `xz` and `phase` are
+    // read-only, each block `m < num_meas` owns its own shared-memory scratch row of
+    // `2 * num_words` u64s and writes only `outcomes[m]`.
+    unsafe {
+        launch_counted(
+            builder,
+            cfg,
+            "stab_run_deterministic_batch",
+            ctx.device(),
+            1,
+        )
+    }?;
+    Ok(true)
+}
+
 /// Resolve measurement `m` of the run into `outcomes[m]` by the serial deterministic
 /// product, for a state that keeps X support.
 pub(crate) fn launch_run_deterministic(
@@ -949,6 +1137,7 @@ pub(crate) fn launch_cx_chain(
     tableau: &mut GpuTableau,
     start: usize,
     end: usize,
+    row_start: usize,
 ) -> Result<()> {
     debug_assert!(
         start < end && end < tableau.num_qubits(),
@@ -956,7 +1145,8 @@ pub(crate) fn launch_cx_chain(
         tableau.num_qubits()
     );
     let (stream, func) = stream_and_fn(ctx, "stab_apply_cx_chain")?;
-    let rows_usize = tableau.total_rows();
+    let rows_usize = tableau.total_rows() - row_start;
+    let row_start_i = require_i32("stab_apply_cx_chain", "row_start", row_start)?;
     let num_rows = require_i32("stab_apply_cx_chain", "num_rows", rows_usize)?;
     let nw = require_i32("stab_apply_cx_chain", "num_words", tableau.num_words())?;
     let start_i = require_i32("stab_apply_cx_chain", "start", start)?;
@@ -968,13 +1158,14 @@ pub(crate) fn launch_cx_chain(
     builder
         .arg(xz_buf.raw_mut())
         .arg(phase_buf.raw_mut())
+        .arg(&row_start_i)
         .arg(&num_rows)
         .arg(&nw)
         .arg(&start_i)
         .arg(&end_i);
-    // SAFETY: signature (u64*, u8*, i32, i32, i32, i32). Thread `r` alone reads and
-    // writes row `r` and phase[r], and `end` is below num_qubits, so every word index
-    // stays inside the row.
+    // SAFETY: signature (u64*, u8*, i32, i32, i32, i32, i32). Thread `r` alone reads and
+    // writes row `row_start + r` and phase[row_start + r], and `end` is below num_qubits,
+    // so every word index stays inside the row.
     unsafe {
         launch_counted(
             builder,

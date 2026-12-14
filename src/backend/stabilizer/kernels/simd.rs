@@ -15,9 +15,9 @@ pub(crate) fn rowmul_words(
     src_z: &[u64],
     initial_sum: u64,
 ) -> u64 {
-    debug_assert_eq!(dst_x.len(), dst_z.len());
-    debug_assert_eq!(dst_x.len(), src_x.len());
-    debug_assert_eq!(dst_x.len(), src_z.len());
+    assert_eq!(dst_x.len(), dst_z.len());
+    assert_eq!(dst_x.len(), src_x.len());
+    assert_eq!(dst_x.len(), src_z.len());
 
     let nw = dst_x.len();
 
@@ -26,24 +26,24 @@ pub(crate) fn rowmul_words(
         let tier = word_tier();
         if nw >= 16 && tier == WordTier::Avx512 {
             // SAFETY: AVX-512F and VPOPCNTDQ detected at runtime; slices have equal
-            // lengths (debug_assert above). The NT helper checks alignment itself.
+            // lengths (asserted above). The NT helper checks alignment itself.
             return unsafe { rowmul_words_avx512_nt(dst_x, dst_z, src_x, src_z, initial_sum) };
         }
         if nw >= 8 && tier == WordTier::Avx512 {
             // SAFETY: AVX-512F and VPOPCNTDQ detected at runtime; slices have equal
-            // lengths (debug_assert above).
+            // lengths (asserted above).
             return unsafe {
                 rowmul_words_avx512::<false>(dst_x, dst_z, src_x, src_z, initial_sum)
             };
         }
         if nw >= 16 && tier != WordTier::Scalar {
-            // SAFETY: AVX2 detected at runtime; slices have equal lengths (debug_assert above).
+            // SAFETY: AVX2 detected at runtime; slices have equal lengths (asserted above).
             // The NT helper performs its own alignment check and falls back to
             // non-NT stores if alignment is insufficient.
             return unsafe { rowmul_words_avx2_nt(dst_x, dst_z, src_x, src_z, initial_sum) };
         }
         if nw >= 4 && tier != WordTier::Scalar {
-            // SAFETY: AVX2 detected at runtime; slices have equal lengths (debug_assert above).
+            // SAFETY: AVX2 detected at runtime; slices have equal lengths (asserted above).
             return unsafe { rowmul_words_avx2(dst_x, dst_z, src_x, src_z, initial_sum) };
         }
     }
@@ -67,9 +67,9 @@ pub(crate) fn rowmul_words_cached(
     src_z: &[u64],
     initial_sum: u64,
 ) -> u64 {
-    debug_assert_eq!(dst_x.len(), dst_z.len());
-    debug_assert_eq!(dst_x.len(), src_x.len());
-    debug_assert_eq!(dst_x.len(), src_z.len());
+    assert_eq!(dst_x.len(), dst_z.len());
+    assert_eq!(dst_x.len(), src_x.len());
+    assert_eq!(dst_x.len(), src_z.len());
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -77,13 +77,13 @@ pub(crate) fn rowmul_words_cached(
         let tier = word_tier();
         if nw >= 8 && tier == WordTier::Avx512 {
             // SAFETY: AVX-512F and VPOPCNTDQ detected at runtime; slices have equal
-            // lengths (debug_assert above).
+            // lengths (asserted above).
             return unsafe {
                 rowmul_words_avx512::<false>(dst_x, dst_z, src_x, src_z, initial_sum)
             };
         }
         if nw >= 4 && tier != WordTier::Scalar {
-            // SAFETY: AVX2 detected at runtime; slices have equal lengths (debug_assert above).
+            // SAFETY: AVX2 detected at runtime; slices have equal lengths (asserted above).
             return unsafe { rowmul_words_avx2(dst_x, dst_z, src_x, src_z, initial_sum) };
         }
     }

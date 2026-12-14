@@ -713,6 +713,14 @@ impl PreparedGate2q {
         q0: usize,
         q1: usize,
     ) {
+        assert!(
+            num_qubits >= 2
+                && num_qubits < usize::BITS as usize
+                && q0 < num_qubits
+                && q1 < num_qubits
+                && q0 != q1
+                && state.len() >= (1usize << num_qubits)
+        );
         let mask0 = 1usize << q0;
         let mask1 = 1usize << q1;
         let (lo, hi) = if q0 < q1 { (q0, q1) } else { (q1, q0) };
@@ -781,6 +789,14 @@ impl PreparedGate2q {
         q0: usize,
         q1: usize,
     ) {
+        assert!(
+            num_qubits >= 2
+                && num_qubits < usize::BITS as usize
+                && q0 < num_qubits
+                && q1 < num_qubits
+                && q0 != q1
+                && state.len() >= (1usize << num_qubits)
+        );
         #[cfg(target_arch = "x86_64")]
         {
             let mask0 = 1usize << q0;

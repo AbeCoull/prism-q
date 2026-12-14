@@ -355,7 +355,7 @@ pub(super) fn kraus_host_decided(
     rng: &mut ChaCha8Rng,
 ) -> Result<()> {
     backend.sync_deferred_measurements()?;
-    backend.prepare_kraus_1q(qubit);
+    backend.prepare_kraus_1q(qubit)?;
     let rho = backend.reduced_density_matrix_1q(qubit)?;
 
     let probs = kraus.iter().map(|k| effect_probability(&k.effect, &rho));

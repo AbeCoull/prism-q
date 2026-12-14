@@ -7,7 +7,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Arc, OnceLock};
 
-use cudarc::driver::{CudaContext, DevicePtrMut};
+use cudarc::driver::{CudaContext, CudaStream, DevicePtrMut};
 use num_complex::Complex64;
 
 use crate::error::Result;
@@ -104,6 +104,7 @@ pub(crate) fn present() -> bool {
 struct OwnedHandle {
     api: &'static Api,
     raw: HandleRaw,
+    stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
 }
 
@@ -116,8 +117,10 @@ impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.raw.is_null() {
             let _ = self.ctx.bind_to_thread();
+            let _ = self.stream.synchronize();
             // SAFETY: `self.raw` came from `cusolverDnCreate` on `self.ctx`, which is
-            // bound above and stays live until after `destroy` returns.
+            // bound above, `self.stream` has drained any queued cuSOLVER work, and `ctx`
+            // stays live until after `destroy` returns.
             let _ = unsafe { (self.api.destroy)(self.raw) };
         }
     }
@@ -140,7 +143,7 @@ pub(crate) struct CuSolverSession {
 impl CuSolverSession {
     pub(crate) fn try_new(device: &GpuDevice) -> Option<Self> {
         let api = api()?;
-        let stream = device.stream().ok()?;
+        let stream = Arc::clone(device.stream().ok()?);
         let ctx = Arc::clone(stream.context());
         ctx.bind_to_thread().ok()?;
         let mut raw: HandleRaw = std::ptr::null_mut();
@@ -149,7 +152,12 @@ impl CuSolverSession {
         if unsafe { (api.create)(&mut raw) } != SUCCESS || raw.is_null() {
             return None;
         }
-        let handle = OwnedHandle { api, raw, ctx };
+        let handle = OwnedHandle {
+            api,
+            raw,
+            stream: Arc::clone(&stream),
+            ctx,
+        };
         // SAFETY: `handle.raw` is live and `stream.cu_stream()` is a valid `CUstream` on the
         // same CUDA context.
         if unsafe { (api.set_stream)(handle.raw, stream.cu_stream() as *mut c_void) } != SUCCESS {

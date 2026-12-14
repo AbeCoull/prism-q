@@ -7,6 +7,7 @@ use super::DistributedStatevectorBackend;
 use super::shard::{for_each_gate_qubit, gather_indexed, scatter_indexed};
 use crate::backend::Backend;
 use crate::circuit::{Instruction, SmallVec, smallvec};
+use crate::error::Result;
 use crate::gates::{DiagEntry, Gate};
 
 impl DistributedStatevectorBackend {
@@ -83,17 +84,18 @@ impl DistributedStatevectorBackend {
     /// exchange paths. Each relabel costs one half-slice exchange. Inside a
     /// planned window every requested qubit is already local and this returns
     /// without work.
-    pub(super) fn make_local(&mut self, req: &[usize]) {
+    pub(super) fn make_local(&mut self, req: &[usize]) -> Result<()> {
         for &q in req {
             let pos = self.qubit_map[q];
             if pos < self.local_qubits() {
                 continue;
             }
             let Some(victim) = self.pick_victim() else {
-                return;
+                return Ok(());
             };
-            self.relabel_swap(victim, pos);
+            self.relabel_swap(victim, pos)?;
         }
+        Ok(())
     }
 
     /// Exchange the moving half of a local/global SWAP with the partner rank.
@@ -104,12 +106,10 @@ impl DistributedStatevectorBackend {
     /// received amplitude lands at the k-th moving index. Tiled by
     /// `exchange_chunk` like the direct global exchange. Pure data movement:
     /// the qubit map is untouched.
-    pub(super) fn half_slice_swap(&mut self, local_pos: usize, global_pos: usize) {
+    pub(super) fn half_slice_swap(&mut self, local_pos: usize, global_pos: usize) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.gpu_half_slice_swap(local_pos, global_pos)
-                .expect("gpu half_slice_swap failed");
-            return;
+            return self.gpu_half_slice_swap(local_pos, global_pos);
         }
         let partner = self.context.rank() ^ (1usize << self.global_bit(global_pos));
         let gbit = self.rank_bit_set(global_pos);
@@ -139,12 +139,13 @@ impl DistributedStatevectorBackend {
             );
             off += count;
         }
+        Ok(())
     }
 
     /// Physically swap the qubits at a local and a global position, then update
     /// the map.
-    pub(super) fn relabel_swap(&mut self, local_pos: usize, global_pos: usize) {
-        self.half_slice_swap(local_pos, global_pos);
+    pub(super) fn relabel_swap(&mut self, local_pos: usize, global_pos: usize) -> Result<()> {
+        self.half_slice_swap(local_pos, global_pos)?;
 
         let local_q = self.phys_map[local_pos];
         let global_q = self.phys_map[global_pos];
@@ -152,6 +153,7 @@ impl DistributedStatevectorBackend {
         self.qubit_map[global_q] = local_pos;
         self.phys_map.swap(local_pos, global_pos);
         self.refresh_map_identity();
+        Ok(())
     }
 
     /// Physically swap the qubits at positions `a < b` and update the map.
@@ -159,24 +161,21 @@ impl DistributedStatevectorBackend {
     /// position is local and one is global, this reuses the half-slice relabel
     /// exchange. When both positions are global, this exchanges full slices
     /// between rank pairs whose two bits differ.
-    pub(super) fn swap_physical_positions(&mut self, a: usize, b: usize) {
+    pub(super) fn swap_physical_positions(&mut self, a: usize, b: usize) -> Result<()> {
         debug_assert!(
             a < b,
             "positions must be ordered: branch selection assumes a < b"
         );
         let local = self.local_qubits();
         if b < local {
-            self.inner
-                .apply(&Instruction::Gate {
-                    gate: Gate::Swap,
-                    targets: smallvec![a, b],
-                })
-                .expect("local SWAP cannot fail");
+            self.inner.apply(&Instruction::Gate {
+                gate: Gate::Swap,
+                targets: smallvec![a, b],
+            })?;
         } else if a < local {
-            self.relabel_swap(a, b);
-            return;
+            return self.relabel_swap(a, b);
         } else {
-            self.swap_global_slices(a, b);
+            self.swap_global_slices(a, b)?;
         }
         let qa = self.phys_map[a];
         let qb = self.phys_map[b];
@@ -184,20 +183,22 @@ impl DistributedStatevectorBackend {
         self.qubit_map[qb] = a;
         self.phys_map.swap(a, b);
         self.refresh_map_identity();
+        Ok(())
     }
 
     /// Physically reorder the state until every circuit qubit occupies its own
     /// position. Runs in lockstep on every rank because the maps are identical.
     /// Each misplaced qubit costs at most one exchange. The identity map
     /// returns without work.
-    pub(super) fn restore_identity_map(&mut self) {
+    pub(super) fn restore_identity_map(&mut self) -> Result<()> {
         while !self.map_identity {
             let Some(pos) = (0..self.num_qubits).find(|&p| self.phys_map[p] != p) else {
                 break;
             };
             let src = self.qubit_map[pos];
-            self.swap_physical_positions(pos, src);
+            self.swap_physical_positions(pos, src)?;
         }
+        Ok(())
     }
 
     /// Translate an instruction into physical positions: map the targets and

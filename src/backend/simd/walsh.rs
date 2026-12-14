@@ -26,31 +26,46 @@ const WALSH_PAR_LOG: usize = 16;
 /// blocking, vector width and thread count, so the result equals one radix-2 sweep per
 /// level bit for bit.
 pub(crate) fn walsh_hadamard(a: &mut [f64]) {
-    debug_assert!(a.len().is_power_of_two());
+    assert!(a.len().is_power_of_two());
     #[cfg(target_arch = "x86_64")]
     if a.len() >= 4 && matches!(simd_tier(), SimdTier::Avx512 | SimdTier::Avx2Fma) {
-        walsh_blocked::<true>(a);
+        // SAFETY: AVX2 detected, `a.len()` is a power of two (asserted above) and `>= 4`.
+        unsafe { walsh_blocked::<true>(a) };
         return;
     }
-    walsh_blocked::<false>(a);
+    // SAFETY: `AVX` is false and `a.len()` is a power of two (asserted above).
+    unsafe { walsh_blocked::<false>(a) };
 }
 
 /// Every level below [`WALSH_L2_LOG`] one block at a time, then the rest in sweeps of up
-/// to three levels. `AVX` needs AVX2 and at least four entries.
-pub(super) fn walsh_blocked<const AVX: bool>(a: &mut [f64]) {
+/// to three levels.
+///
+/// # Safety
+///
+/// `a.len()` must be a power of two. When `AVX` is true, AVX2 must be available on the
+/// current CPU and `a.len() >= 4`.
+pub(super) unsafe fn walsh_blocked<const AVX: bool>(a: &mut [f64]) {
     let r = a.len().trailing_zeros() as usize;
     #[cfg(feature = "parallel")]
     let parallel = r >= WALSH_PAR_LOG;
     #[cfg(feature = "parallel")]
     if parallel {
         use rayon::prelude::*;
-        a.par_chunks_mut(1 << WALSH_L2_LOG)
-            .for_each(walsh_block::<AVX>);
+        a.par_chunks_mut(1 << WALSH_L2_LOG).for_each(|block| {
+            // SAFETY: same contract as the enclosing unsafe fn.
+            unsafe { walsh_block::<AVX>(block) };
+        });
     } else {
-        a.chunks_mut(1 << WALSH_L2_LOG).for_each(walsh_block::<AVX>);
+        a.chunks_mut(1 << WALSH_L2_LOG).for_each(|block| {
+            // SAFETY: same contract as the enclosing unsafe fn.
+            unsafe { walsh_block::<AVX>(block) };
+        });
     }
     #[cfg(not(feature = "parallel"))]
-    a.chunks_mut(1 << WALSH_L2_LOG).for_each(walsh_block::<AVX>);
+    a.chunks_mut(1 << WALSH_L2_LOG).for_each(|block| {
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe { walsh_block::<AVX>(block) };
+    });
     let mut level = WALSH_L2_LOG;
     while level < r {
         let step = (r - level).min(3);
@@ -92,22 +107,24 @@ pub(super) fn walsh_blocked<const AVX: bool>(a: &mut [f64]) {
 }
 
 /// Every level of one block of at most `2^14` entries.
-fn walsh_block<const AVX: bool>(block: &mut [f64]) {
+unsafe fn walsh_block<const AVX: bool>(block: &mut [f64]) {
     let r = block.len().trailing_zeros() as usize;
     for l1 in block.chunks_mut(1 << WALSH_L1_LOG) {
-        walsh_levels::<AVX>(l1, 0, r.min(WALSH_L1_LOG));
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe { walsh_levels::<AVX>(l1, 0, r.min(WALSH_L1_LOG)) };
     }
     if r > WALSH_L1_LOG {
-        walsh_levels::<AVX>(block, WALSH_L1_LOG, r);
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe { walsh_levels::<AVX>(block, WALSH_L1_LOG, r) };
     }
 }
 
 /// Levels `lo..hi` over a slice of a multiple of `2^hi` entries, up to three per pass.
-fn walsh_levels<const AVX: bool>(a: &mut [f64], lo: usize, hi: usize) {
+unsafe fn walsh_levels<const AVX: bool>(a: &mut [f64], lo: usize, hi: usize) {
     let mut level = lo;
     #[cfg(target_arch = "x86_64")]
     if AVX && level == 0 {
-        // SAFETY: AVX2 detected; the slice holds a power of two of at least 4 entries.
+        // SAFETY: same contract as the enclosing unsafe fn.
         unsafe { walsh_levels01_avx2(a) };
         level = 2;
     }

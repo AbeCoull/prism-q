@@ -50,7 +50,7 @@ pub(super) struct OpenEvolution {
     pub(super) propagator: Vec<Complex64>,
     pub(super) choi: Vec<Complex64>,
     pub(super) leakage: Vec<[f64; 2]>,
-    pub(super) comp_leakage: Vec<f64>,
+    pub(super) basis_leakage: Vec<f64>,
 }
 
 /// Exact half segment exponential of amplitude damping (`L_1 = sqrt(1/T1) a`) and pure
@@ -284,6 +284,10 @@ impl<'a> Plan<'a> {
         let width = 1usize << sites;
         let comp_indices = &self.comp_indices;
 
+        let is_computational = |row: usize| -> bool {
+            (0..sites).all(|site| (row / self.strides[site]) % self.levels[site] < 2)
+        };
+
         let mut pairs = Vec::with_capacity(width * (width + 1) / 2);
         let mut diag_slot = vec![0usize; width];
         let mut basis_ops = Vec::with_capacity(width * (width + 1) / 2);
@@ -296,6 +300,16 @@ impl<'a> Plan<'a> {
                 let mut op = vec![ZERO; dim * dim];
                 op[comp_indices[j] * dim + comp_indices[i]] = ONE;
                 basis_ops.push(op);
+            }
+        }
+        let mut leaked_states = Vec::with_capacity(dim.saturating_sub(width));
+        let mut leaked_ops = Vec::with_capacity(dim.saturating_sub(width));
+        for state_idx in 0..dim {
+            if !is_computational(state_idx) {
+                leaked_states.push(state_idx);
+                let mut op = vec![ZERO; dim * dim];
+                op[state_idx * dim + state_idx] = ONE;
+                leaked_ops.push(op);
             }
         }
 
@@ -323,6 +337,9 @@ impl<'a> Plan<'a> {
                 for rho in &mut basis_ops {
                     self.strang_step(&u_seg, rho, &mut tmp);
                 }
+                for rho in &mut leaked_ops {
+                    self.strang_step(&u_seg, rho, &mut tmp);
+                }
             }
         });
 
@@ -336,14 +353,11 @@ impl<'a> Plan<'a> {
 
         let n = width * width;
         let mut choi = vec![ZERO; n * n];
-        let mut comp_leakage = vec![0.0; width];
-        let is_computational = |row: usize| -> bool {
-            (0..sites).all(|site| (row / self.strides[site]) % self.levels[site] < 2)
-        };
+        let mut basis_leakage = vec![0.0; dim];
 
         for (&(i, j), rho) in pairs.iter().zip(&basis_ops) {
             if i == j {
-                comp_leakage[i] = (0..dim)
+                basis_leakage[comp_indices[i]] = (0..dim)
                     .filter(|&row| !is_computational(row))
                     .map(|row| rho[row * dim + row].re.max(0.0))
                     .sum();
@@ -368,6 +382,12 @@ impl<'a> Plan<'a> {
                 }
             }
         }
+        for (&state_idx, rho) in leaked_states.iter().zip(&leaked_ops) {
+            basis_leakage[state_idx] = (0..dim)
+                .filter(|&row| !is_computational(row))
+                .map(|row| rho[row * dim + row].re.max(0.0))
+                .sum();
+        }
 
         let leakage = (0..sites)
             .map(|site| {
@@ -390,7 +410,7 @@ impl<'a> Plan<'a> {
             propagator: total,
             choi,
             leakage,
-            comp_leakage,
+            basis_leakage,
         }
     }
 

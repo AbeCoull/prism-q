@@ -25,12 +25,14 @@ use crate::error::Result;
 use crate::gates::{Gate, is_diagonal_2x2};
 
 impl DistributedStatevectorBackend {
-    pub(super) fn apply_global_1q(&mut self, target: usize, mat: [[Complex64; 2]; 2]) {
+    pub(super) fn apply_global_1q(
+        &mut self,
+        target: usize,
+        mat: [[Complex64; 2]; 2],
+    ) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.gpu_apply_global_1q(target, mat)
-                .expect("gpu global 1q gate failed");
-            return;
+            return self.gpu_apply_global_1q(target, mat);
         }
         let partner = self.context.rank() ^ (1usize << self.global_bit(target));
         let (c_self, c_remote) = if self.rank_bit_set(target) {
@@ -52,20 +54,24 @@ impl DistributedStatevectorBackend {
             combine_shard(&mut self.inner.state[off..end], recv, c_self, c_remote);
             off = end;
         }
+        Ok(())
     }
 
     /// Apply a diagonal one qubit gate whose target is stored in the rank id,
     /// which scales the whole slice by `d0` or `d1`.
-    pub(super) fn apply_global_diagonal_1q(&mut self, target: usize, d0: Complex64, d1: Complex64) {
+    pub(super) fn apply_global_diagonal_1q(
+        &mut self,
+        target: usize,
+        d0: Complex64,
+        d1: Complex64,
+    ) -> Result<()> {
         let factor = if self.rank_bit_set(target) { d1 } else { d0 };
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.inner
-                .gpu_scale_global(factor)
-                .expect("gpu global diagonal scale failed");
-            return;
+            return self.inner.gpu_scale_global(factor);
         }
         scale_shard(&mut self.inner.state, factor);
+        Ok(())
     }
 
     /// Apply a 2x2 matrix to a local target under local controls, through the
@@ -75,22 +81,15 @@ impl DistributedStatevectorBackend {
         local_controls: &[usize],
         target: usize,
         mat: [[Complex64; 2]; 2],
-    ) {
+    ) -> Result<()> {
         let gate = match local_controls.len() {
-            0 => {
-                self.inner
-                    .apply_1q_matrix(target, &mat)
-                    .expect("local 1q matrix");
-                return;
-            }
+            0 => return self.inner.apply_1q_matrix(target, &mat),
             1 => Gate::cu(mat),
             n => Gate::mcu(mat, n as u8),
         };
         let mut targets: SmallVec<[usize; 4]> = local_controls.iter().copied().collect();
         targets.push(target);
-        self.inner
-            .apply(&Instruction::Gate { gate, targets })
-            .expect("local controlled 1q");
+        self.inner.apply(&Instruction::Gate { gate, targets })
     }
 
     /// Apply a 2x2 matrix to a global target qubit, gated by local control
@@ -104,19 +103,15 @@ impl DistributedStatevectorBackend {
         local_controls: &[usize],
         target: usize,
         mat: [[Complex64; 2]; 2],
-    ) {
+    ) -> Result<()> {
         if local_controls.is_empty() {
-            self.apply_global_1q(target, mat);
-            return;
+            return self.apply_global_1q(target, mat);
         }
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.with_gpu_shard_on_host(|this| {
-                this.apply_global_controlled_1q(local_controls, target, mat);
-                Ok(())
-            })
-            .expect("gpu global controlled 1q fallback failed");
-            return;
+            return self.with_gpu_shard_on_host(|this| {
+                this.apply_global_controlled_1q(local_controls, target, mat)
+            });
         }
         let partner = self.context.rank() ^ (1usize << self.global_bit(target));
         let (c_self, c_remote) = if self.rank_bit_set(target) {
@@ -157,6 +152,7 @@ impl DistributedStatevectorBackend {
             );
             off += count;
         }
+        Ok(())
     }
 
     /// Apply a controlled gate (one target, zero or more controls) whose qubit
@@ -167,7 +163,7 @@ impl DistributedStatevectorBackend {
         controls: &[usize],
         target: usize,
         mat: [[Complex64; 2]; 2],
-    ) {
+    ) -> Result<()> {
         let local = self.local_qubits();
         let mut local_controls: SmallVec<[usize; 4]> = SmallVec::new();
         for &c in controls {
@@ -175,12 +171,12 @@ impl DistributedStatevectorBackend {
                 local_controls.push(c);
             } else if !self.rank_bit_set(c) {
                 // A zero global control disables the gate on this rank.
-                return;
+                return Ok(());
             }
         }
 
         if target < local {
-            self.apply_local_controlled_1q(&local_controls, target, mat);
+            self.apply_local_controlled_1q(&local_controls, target, mat)
         } else if is_diagonal_2x2(&mat) {
             // A global diagonal target contributes its rank bit: scale the
             // control-selected sublattice by the selected diagonal entry.
@@ -191,17 +187,17 @@ impl DistributedStatevectorBackend {
             };
             #[cfg(feature = "gpu")]
             if self.is_on_gpu() {
-                self.apply_local_corner_phase(&local_controls, d);
-                return;
+                return self.apply_local_corner_phase(&local_controls, d);
             }
             if local_controls.is_empty() {
                 scale_shard(&mut self.inner.state, d);
-                return;
+                return Ok(());
             }
             let ctrl_mask: usize = local_controls.iter().map(|&c| 1usize << c).sum();
             scale_shard_masked(&mut self.inner.state, ctrl_mask, d);
+            Ok(())
         } else {
-            self.apply_global_controlled_1q(&local_controls, target, mat);
+            self.apply_global_controlled_1q(&local_controls, target, mat)
         }
     }
 
@@ -212,7 +208,11 @@ impl DistributedStatevectorBackend {
     ///
     /// The residual on local qubits is another controlled phase gate, so it uses
     /// the inner backend kernels.
-    pub(super) fn apply_controlled_phase_dist(&mut self, qubits: &[usize], phase: Complex64) {
+    pub(super) fn apply_controlled_phase_dist(
+        &mut self,
+        qubits: &[usize],
+        phase: Complex64,
+    ) -> Result<()> {
         let local = self.local_qubits();
         let mut local_qubits: SmallVec<[usize; 8]> = SmallVec::new();
         for &q in qubits {
@@ -220,31 +220,32 @@ impl DistributedStatevectorBackend {
                 local_qubits.push(q);
             } else if !self.rank_bit_set(q) {
                 // A zero global corner bit makes the gate inactive on this rank.
-                return;
+                return Ok(());
             }
         }
-        self.apply_local_corner_phase(&local_qubits, phase);
+        self.apply_local_corner_phase(&local_qubits, phase)
     }
 
     /// Apply `phase` on the all ones corner through the inner backend.
-    pub(super) fn apply_local_corner_phase(&mut self, local_qubits: &[usize], phase: Complex64) {
+    pub(super) fn apply_local_corner_phase(
+        &mut self,
+        local_qubits: &[usize],
+        phase: Complex64,
+    ) -> Result<()> {
         let z = Complex64::new(0.0, 0.0);
         let one = Complex64::new(1.0, 0.0);
         match local_qubits.len() {
             0 => {
                 #[cfg(feature = "gpu")]
                 if self.is_on_gpu() {
-                    self.inner
-                        .gpu_scale_global(phase)
-                        .expect("gpu corner phase scale failed");
-                    return;
+                    return self.inner.gpu_scale_global(phase);
                 }
                 scale_shard(&mut self.inner.state, phase);
+                Ok(())
             }
             1 => self
                 .inner
-                .apply_1q_matrix(local_qubits[0], &[[one, z], [z, phase]])
-                .expect("local diagonal phase"),
+                .apply_1q_matrix(local_qubits[0], &[[one, z], [z, phase]]),
             n => {
                 let mat = [[one, z], [z, phase]];
                 let gate = if n == 2 {
@@ -252,12 +253,10 @@ impl DistributedStatevectorBackend {
                 } else {
                     Gate::mcu(mat, (n - 1) as u8)
                 };
-                self.inner
-                    .apply(&Instruction::Gate {
-                        gate,
-                        targets: local_qubits.iter().copied().collect(),
-                    })
-                    .expect("local controlled phase");
+                self.inner.apply(&Instruction::Gate {
+                    gate,
+                    targets: local_qubits.iter().copied().collect(),
+                })
             }
         }
     }
@@ -266,10 +265,10 @@ impl DistributedStatevectorBackend {
     /// `phase = exp(-i theta/2)` when the two qubit bits agree and
     /// `exp(i theta/2)` when they differ, so no communication is needed: a
     /// global qubit contributes a constant rank bit to the parity.
-    pub(super) fn apply_rzz_dist(&mut self, q0: usize, q1: usize, theta: f64) {
+    pub(super) fn apply_rzz_dist(&mut self, q0: usize, q1: usize, theta: f64) -> Result<()> {
         let phase_same = Complex64::from_polar(1.0, -theta / 2.0);
         let phase_diff = Complex64::from_polar(1.0, theta / 2.0);
-        self.apply_rzz_phases_dist(q0, q1, phase_same, phase_diff);
+        self.apply_rzz_phases_dist(q0, q1, phase_same, phase_diff)
     }
 
     /// Apply a parity diagonal two qubit phase. Shared by `Rzz` and
@@ -280,7 +279,7 @@ impl DistributedStatevectorBackend {
         q1: usize,
         phase_same: Complex64,
         phase_diff: Complex64,
-    ) {
+    ) -> Result<()> {
         let local = self.local_qubits();
 
         match (q0 < local, q1 < local) {
@@ -295,10 +294,9 @@ impl DistributedStatevectorBackend {
                             diff: phase_diff,
                         },
                     ]);
-                    self.inner
-                        .apply_gate_ref(&Gate::DiagonalBatch(Box::new(data)), &[])
-                        .expect("gpu local parity2q failed");
-                    return;
+                    return self
+                        .inner
+                        .apply_gate_ref(&Gate::DiagonalBatch(Box::new(data)), &[]);
                 }
                 apply_parity2q(
                     &mut self.inner.state,
@@ -308,6 +306,7 @@ impl DistributedStatevectorBackend {
                     phase_same,
                     phase_diff,
                 );
+                Ok(())
             }
             (false, false) => {
                 let parity =
@@ -315,12 +314,10 @@ impl DistributedStatevectorBackend {
                 let factor = [phase_same, phase_diff][parity];
                 #[cfg(feature = "gpu")]
                 if self.is_on_gpu() {
-                    self.inner
-                        .gpu_scale_global(factor)
-                        .expect("gpu global parity2q scale failed");
-                    return;
+                    return self.inner.gpu_scale_global(factor);
                 }
                 scale_shard(&mut self.inner.state, factor);
+                Ok(())
             }
             (true, false) | (false, true) => {
                 // One global qubit is fixed on this rank. The residual is a
@@ -331,9 +328,7 @@ impl DistributedStatevectorBackend {
                 let d0 = [phase_same, phase_diff][gbit];
                 let d1 = [phase_same, phase_diff][gbit ^ 1];
                 let z = Complex64::new(0.0, 0.0);
-                self.inner
-                    .apply_1q_matrix(local_q, &[[d0, z], [z, d1]])
-                    .expect("local parity residual");
+                self.inner.apply_1q_matrix(local_q, &[[d0, z], [z, d1]])
             }
         }
     }
@@ -342,21 +337,17 @@ impl DistributedStatevectorBackend {
     ///
     /// Local pairs delegate to the inner kernel. With a global qubit, only the
     /// `|01>` and `|10>` amplitudes move.
-    pub(super) fn apply_swap_dist(&mut self, a: usize, b: usize) {
+    pub(super) fn apply_swap_dist(&mut self, a: usize, b: usize) -> Result<()> {
         let local = self.local_qubits();
         match (a < local, b < local) {
-            (true, true) => {
-                self.inner
-                    .apply(&Instruction::Gate {
-                        gate: Gate::Swap,
-                        targets: smallvec![a, b],
-                    })
-                    .expect("local swap");
-            }
+            (true, true) => self.inner.apply(&Instruction::Gate {
+                gate: Gate::Swap,
+                targets: smallvec![a, b],
+            }),
             (false, false) => self.swap_global_slices(a, b),
             (true, false) | (false, true) => {
                 let (local_q, global_q) = if a < local { (a, b) } else { (b, a) };
-                self.half_slice_swap(local_q, global_q);
+                self.half_slice_swap(local_q, global_q)
             }
         }
     }
@@ -365,15 +356,13 @@ impl DistributedStatevectorBackend {
     /// positions `a` and `b` differ; a rank with equal bits holds fixed points
     /// of the SWAP and skips. The copy is elementwise, so the exchange streams
     /// in `exchange_chunk` tiles.
-    pub(super) fn swap_global_slices(&mut self, a: usize, b: usize) {
+    pub(super) fn swap_global_slices(&mut self, a: usize, b: usize) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.gpu_swap_global_slices(a, b)
-                .expect("gpu global swap failed");
-            return;
+            return self.gpu_swap_global_slices(a, b);
         }
         if self.rank_bit_set(a) == self.rank_bit_set(b) {
-            return;
+            return Ok(());
         }
         let partner =
             self.context.rank() ^ (1usize << self.global_bit(a)) ^ (1usize << self.global_bit(b));
@@ -391,6 +380,7 @@ impl DistributedStatevectorBackend {
             self.inner.state[off..end].copy_from_slice(recv);
             off = end;
         }
+        Ok(())
     }
 
     /// Apply a general 4x4 two qubit unitary across any local or global split.
@@ -398,7 +388,12 @@ impl DistributedStatevectorBackend {
     /// `mat` uses basis index `2*b0 + b1`, with `q0` as the high bit. Local
     /// pairs delegate to the inner kernel. One global qubit needs one exchange;
     /// two global qubits gather the rank group that shares both rank bits.
-    pub(super) fn apply_2q_dist(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) {
+    pub(super) fn apply_2q_dist(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Result<()> {
         let local = self.local_qubits();
         match (q0 < local, q1 < local) {
             (true, true) => self.apply_local_fused_2q(q0, q1, mat),
@@ -408,30 +403,35 @@ impl DistributedStatevectorBackend {
     }
 
     /// Apply a fully local 4x4 gate through the inner backend's tiled kernel.
-    pub(super) fn apply_local_fused_2q(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) {
+    pub(super) fn apply_local_fused_2q(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.inner
-                .apply_gate_ref(&Gate::Fused2q(Box::new(*mat)), &[q0, q1])
-                .expect("gpu local fused 2q failed");
-            return;
+            return self
+                .inner
+                .apply_gate_ref(&Gate::Fused2q(Box::new(*mat)), &[q0, q1]);
         }
         self.inner.apply_fused_2q(q0, q1, mat);
+        Ok(())
     }
 
     /// One qubit is local and one is global. Exchange with the partner rank,
     /// then recompute each amplitude from the four inputs of the 2x2 block.
     /// Each pair block of `2^(local_q + 1)` amplitudes is self-contained, so the
     /// exchange streams in tiles of whole blocks.
-    pub(super) fn apply_2q_one_global(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) {
+    pub(super) fn apply_2q_one_global(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.with_gpu_shard_on_host(|this| {
-                this.apply_2q_one_global(q0, q1, mat);
-                Ok(())
-            })
-            .expect("gpu 2q one-global fallback failed");
-            return;
+            return self.with_gpu_shard_on_host(|this| this.apply_2q_one_global(q0, q1, mat));
         }
         let local = self.local_qubits();
         let (local_q, global_q, global_is_q0) = if q0 < local {
@@ -483,6 +483,7 @@ impl DistributedStatevectorBackend {
             );
             off = end;
         }
+        Ok(())
     }
 
     /// Apply a run of two qubit gates that all pair a local qubit with the same
@@ -498,15 +499,11 @@ impl DistributedStatevectorBackend {
         &mut self,
         global_q: usize,
         entries: &[(usize, usize, [[Complex64; 4]; 4])],
-    ) {
+    ) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.with_gpu_shard_on_host(|this| {
-                this.apply_2q_run_one_global(global_q, entries);
-                Ok(())
-            })
-            .expect("gpu 2q run one-global fallback failed");
-            return;
+            return self
+                .with_gpu_shard_on_host(|this| this.apply_2q_run_one_global(global_q, entries));
         }
         let partner = self.context.rank() ^ (1usize << self.global_bit(global_q));
         let local_of = |q0: usize, q1: usize| if q0 == global_q { q1 } else { q0 };
@@ -567,6 +564,7 @@ impl DistributedStatevectorBackend {
             }
             off = end;
         }
+        Ok(())
     }
 
     /// Both qubits global. The four `(q0, q1)` slices live on four ranks that
@@ -590,15 +588,15 @@ impl DistributedStatevectorBackend {
     /// against `3 len` for the gather. The association `(own + q0 partner) +
     /// (q1 partner + diagonal partner)` differs from the gather's left to right
     /// sum by rounding only.
-    pub(super) fn apply_2q_two_global(&mut self, q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]) {
+    pub(super) fn apply_2q_two_global(
+        &mut self,
+        q0: usize,
+        q1: usize,
+        mat: &[[Complex64; 4]; 4],
+    ) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.with_gpu_shard_on_host(|this| {
-                this.apply_2q_two_global(q0, q1, mat);
-                Ok(())
-            })
-            .expect("gpu 2q two-global fallback failed");
-            return;
+            return self.with_gpu_shard_on_host(|this| this.apply_2q_two_global(q0, q1, mat));
         }
         let rank = self.context.rank();
         let bit0 = 1usize << self.global_bit(q0);
@@ -641,6 +639,7 @@ impl DistributedStatevectorBackend {
             add_shard(&mut self.inner.state[off..end], &self.recv[..count]);
             off = end;
         }
+        Ok(())
     }
 
     /// Dispatch a gate that spans at least one global qubit.
@@ -650,32 +649,17 @@ impl DistributedStatevectorBackend {
         targets: &[usize],
     ) -> Result<()> {
         match gate {
-            Gate::Cx => {
-                self.apply_controlled_dist(&targets[..1], targets[1], Gate::X.matrix_2x2());
-                Ok(())
-            }
-            Gate::Cz => {
-                self.apply_controlled_phase_dist(
-                    &[targets[0], targets[1]],
-                    -Complex64::new(1.0, 0.0),
-                );
-                Ok(())
-            }
-            Gate::Swap => {
-                self.apply_swap_dist(targets[0], targets[1]);
-                Ok(())
-            }
-            Gate::Rzz(theta) => {
-                self.apply_rzz_dist(targets[0], targets[1], *theta);
-                Ok(())
-            }
+            Gate::Cx => self.apply_controlled_dist(&targets[..1], targets[1], Gate::X.matrix_2x2()),
+            Gate::Cz => self
+                .apply_controlled_phase_dist(&[targets[0], targets[1]], -Complex64::new(1.0, 0.0)),
+            Gate::Swap => self.apply_swap_dist(targets[0], targets[1]),
+            Gate::Rzz(theta) => self.apply_rzz_dist(targets[0], targets[1], *theta),
             Gate::Cu(mat) => {
                 if let Some(phase) = gate.controlled_phase() {
-                    self.apply_controlled_phase_dist(&[targets[0], targets[1]], phase);
+                    self.apply_controlled_phase_dist(&[targets[0], targets[1]], phase)
                 } else {
-                    self.apply_controlled_dist(&targets[..1], targets[1], **mat);
+                    self.apply_controlled_dist(&targets[..1], targets[1], **mat)
                 }
-                Ok(())
             }
             Gate::Mcu(data) => {
                 let num_ctrl = data.num_controls as usize;
@@ -684,16 +668,12 @@ impl DistributedStatevectorBackend {
                 if let Some(phase) = gate.controlled_phase() {
                     let mut corner: Vec<usize> = controls.to_vec();
                     corner.push(target);
-                    self.apply_controlled_phase_dist(&corner, phase);
+                    self.apply_controlled_phase_dist(&corner, phase)
                 } else {
-                    self.apply_controlled_dist(controls, target, data.mat);
+                    self.apply_controlled_dist(controls, target, data.mat)
                 }
-                Ok(())
             }
-            Gate::Fused2q(mat) => {
-                self.apply_2q_dist(targets[0], targets[1], mat);
-                Ok(())
-            }
+            Gate::Fused2q(mat) => self.apply_2q_dist(targets[0], targets[1], mat),
             Gate::Multi2q(data) => {
                 // Consecutive entries sharing one global qubit have the same
                 // partner (a CNOT star onto one qubit); one exchange serves
@@ -711,7 +691,7 @@ impl DistributedStatevectorBackend {
                 while i < data.gates.len() {
                     let Some(g) = one_global_on(&data.gates[i]) else {
                         let (q0, q1, ref mat) = data.gates[i];
-                        self.apply_2q_dist(q0, q1, mat);
+                        self.apply_2q_dist(q0, q1, mat)?;
                         i += 1;
                         continue;
                     };
@@ -721,9 +701,9 @@ impl DistributedStatevectorBackend {
                     }
                     if end - i == 1 {
                         let (q0, q1, ref mat) = data.gates[i];
-                        self.apply_2q_one_global(q0, q1, mat);
+                        self.apply_2q_one_global(q0, q1, mat)?;
                     } else {
-                        self.apply_2q_run_one_global(g, &data.gates[i..end]);
+                        self.apply_2q_run_one_global(g, &data.gates[i..end])?;
                     }
                     i = end;
                 }
@@ -732,29 +712,26 @@ impl DistributedStatevectorBackend {
             Gate::MultiFused(data) => {
                 let local = self.local_qubits();
                 let rank = self.context.rank();
-                let global_nondiag = apply_multi_fused_local(&mut self.inner, data, local, rank);
+                let global_nondiag = apply_multi_fused_local(&mut self.inner, data, local, rank)?;
                 for (q, mat) in global_nondiag {
-                    self.apply_global_1q(q, mat);
+                    self.apply_global_1q(q, mat)?;
                 }
                 Ok(())
             }
             Gate::BatchPhase(data) => {
                 let local = self.local_qubits();
                 let rank = self.context.rank();
-                apply_batch_phase_local(&mut self.inner, targets[0], &data.phases, local, rank);
-                Ok(())
+                apply_batch_phase_local(&mut self.inner, targets[0], &data.phases, local, rank)
             }
             Gate::BatchRzz(data) => {
                 let local = self.local_qubits();
                 let rank = self.context.rank();
-                apply_batch_rzz_local(&mut self.inner, &data.edges, local, rank);
-                Ok(())
+                apply_batch_rzz_local(&mut self.inner, &data.edges, local, rank)
             }
             Gate::DiagonalBatch(data) => {
                 let local = self.local_qubits();
                 let rank = self.context.rank();
-                apply_diagonal_batch_local(&mut self.inner, &data.entries, local, rank);
-                Ok(())
+                apply_diagonal_batch_local(&mut self.inner, &data.entries, local, rank)
             }
             Gate::Unitary(_) => Err(self.unsupported(&format!(
                 "dense multi-qubit gate `{}` on more qubits than one rank holds locally",
@@ -767,20 +744,18 @@ impl DistributedStatevectorBackend {
     /// Total scaled weight of the `qubit == outcome` subspace across ranks, summed in
     /// rank order so every rank compares its draws against the same bits; an MPI
     /// reduction need not return identical bits on every rank.
-    pub(super) fn prob_outcome_global(&self, qubit: usize, outcome: bool) -> f64 {
+    pub(super) fn prob_outcome_global(&self, qubit: usize, outcome: bool) -> Result<f64> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
             let local_prob = if qubit < self.local_qubits() {
-                self.inner
-                    .gpu_prob_outcome(qubit, outcome)
-                    .expect("gpu prob outcome failed")
+                self.inner.gpu_prob_outcome(qubit, outcome)?
             } else if self.rank_bit_set(qubit) == outcome {
-                self.inner.gpu_norm_sqr().expect("gpu norm sqr failed")
+                self.inner.gpu_norm_sqr()?
             } else {
                 0.0
             };
             let parts = self.context.comm().allgather_f64(&[local_prob]);
-            return parts.iter().sum::<f64>();
+            return Ok(parts.iter().sum::<f64>());
         }
         let norm_sq = self.inner.pending_norm * self.inner.pending_norm;
         let local_prob = if qubit < self.local_qubits() {
@@ -791,36 +766,34 @@ impl DistributedStatevectorBackend {
             0.0
         };
         let parts = self.context.comm().allgather_f64(&[local_prob]);
-        parts.iter().sum::<f64>() * norm_sq
+        Ok(parts.iter().sum::<f64>() * norm_sq)
     }
 
-    fn scale_pending_norm(&mut self, factor: f64) {
+    fn scale_pending_norm(&mut self, factor: f64) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            self.inner
-                .gpu_scale_pending_norm(factor)
-                .expect("gpu scale pending_norm failed");
-            return;
+            return self.inner.gpu_scale_pending_norm(factor);
         }
         self.inner.pending_norm *= factor;
+        Ok(())
     }
 
     /// Total weight of the `qubit == 1` subspace across all ranks. Used by
     /// measurement and as `P(qubit = 1)`.
-    pub(super) fn prob_one_global(&self, qubit: usize) -> f64 {
+    pub(super) fn prob_one_global(&self, qubit: usize) -> Result<f64> {
         self.prob_outcome_global(qubit, true)
     }
 
     /// Measure `qubit`, collapse the state, and record the bit. Deterministic
     /// across ranks: the outcome is drawn from the lockstep `meas_rng` against a
     /// probability summed in rank order, so every rank collapses to the same branch.
-    pub(super) fn measure_dist(&mut self, qubit: usize, classical_bit: usize) {
+    pub(super) fn measure_dist(&mut self, qubit: usize, classical_bit: usize) -> Result<()> {
         let qubit = self.physical_qubit(qubit);
-        let prob_one = self.prob_one_global(qubit);
+        let prob_one = self.prob_one_global(qubit)?;
         let outcome = self.meas_rng.random::<f64>() < prob_one;
         self.inner.classical_bits[classical_bit] = outcome;
-        self.collapse(qubit, outcome);
-        self.scale_pending_norm(measurement_inv_norm(outcome, prob_one));
+        self.collapse(qubit, outcome)?;
+        self.scale_pending_norm(measurement_inv_norm(outcome, prob_one))
     }
 
     /// Sample `num_shots` computational basis indices in circuit qubit order
@@ -850,7 +823,7 @@ impl DistributedStatevectorBackend {
         if num_shots == 0 {
             return Ok(Vec::new());
         }
-        self.restore_identity_map();
+        self.restore_identity_map()?;
         debug_assert!(self.map_identity);
 
         // The rank-local CDF is a working buffer half the size of the slice
@@ -924,17 +897,15 @@ impl DistributedStatevectorBackend {
     }
 
     /// Zero the amplitudes inconsistent with `qubit == outcome`.
-    pub(super) fn collapse(&mut self, qubit: usize, outcome: bool) {
+    pub(super) fn collapse(&mut self, qubit: usize, outcome: bool) -> Result<()> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
             if qubit < self.local_qubits() {
-                self.inner
-                    .gpu_collapse_local(qubit, outcome)
-                    .expect("gpu collapse failed");
+                self.inner.gpu_collapse_local(qubit, outcome)?;
             } else if self.rank_bit_set(qubit) != outcome {
-                self.inner.gpu_zero_state().expect("gpu zero state failed");
+                self.inner.gpu_zero_state()?;
             }
-            return;
+            return Ok(());
         }
         if qubit < self.local_qubits() {
             fn dropped(block: &mut [Complex64], half: usize, outcome: bool) -> &mut [Complex64] {
@@ -958,7 +929,7 @@ impl DistributedStatevectorBackend {
                             .for_each(simd::zero_slice);
                     }
                 }
-                return;
+                return Ok(());
             }
             for block in self.inner.state.chunks_mut(block_size) {
                 simd::zero_slice(dropped(block, half, outcome));
@@ -967,6 +938,7 @@ impl DistributedStatevectorBackend {
             // This rank holds the eliminated branch entirely.
             zero_shard(&mut self.inner.state);
         }
+        Ok(())
     }
 
     /// Reset `qubit` to `|0>` as one trajectory of the reset channel: sample
@@ -975,10 +947,10 @@ impl DistributedStatevectorBackend {
     /// selects the same branch.
     pub(super) fn reset_dist(&mut self, qubit: usize) -> Result<()> {
         let physical = self.physical_qubit(qubit);
-        let prob_one = self.prob_one_global(physical);
+        let prob_one = self.prob_one_global(physical)?;
         let outcome = self.meas_rng.random::<f64>() < prob_one;
-        self.collapse(physical, outcome);
-        self.scale_pending_norm(measurement_inv_norm(outcome, prob_one));
+        self.collapse(physical, outcome)?;
+        self.scale_pending_norm(measurement_inv_norm(outcome, prob_one))?;
         if outcome {
             self.apply_gate(&Gate::X, &[qubit])?;
         }
@@ -1006,7 +978,7 @@ impl DistributedStatevectorBackend {
             }
             let req = required_local_qubits(gate, targets);
             if !req.is_empty() {
-                self.make_local(&req);
+                self.make_local(&req)?;
             }
         }
         if matches!(gate, Gate::QftBlock { .. }) && !self.map_identity {
@@ -1048,12 +1020,12 @@ impl DistributedStatevectorBackend {
             let target = ptargets[0];
             let mat = pgate.matrix_2x2();
             if pgate.is_diagonal_1q() {
-                self.apply_global_diagonal_1q(target, mat[0][0], mat[1][1]);
+                self.apply_global_diagonal_1q(target, mat[0][0], mat[1][1])
             } else {
-                self.apply_global_1q(target, mat);
+                self.apply_global_1q(target, mat)
             }
-            return Ok(());
+        } else {
+            self.apply_global_multi_qubit(pgate, ptargets)
         }
-        self.apply_global_multi_qubit(pgate, ptargets)
     }
 }

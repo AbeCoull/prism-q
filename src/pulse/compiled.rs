@@ -43,7 +43,7 @@ pub struct CompiledGate {
     leakage: Vec<[f64; 2]>,
     choi: Option<Vec<Complex64>>,
     kraus: Option<Vec<Vec<Complex64>>>,
-    comp_leakage: Option<Vec<f64>>,
+    basis_leakage: Option<Vec<f64>>,
 }
 
 impl CompiledGate {
@@ -77,7 +77,7 @@ impl CompiledGate {
             leakage,
             choi: None,
             kraus: None,
-            comp_leakage: None,
+            basis_leakage: None,
         })
     }
 
@@ -103,7 +103,7 @@ impl CompiledGate {
             leakage: open.leakage,
             choi: Some(open.choi),
             kraus,
-            comp_leakage: Some(open.comp_leakage),
+            basis_leakage: Some(open.basis_leakage),
         })
     }
 
@@ -156,11 +156,8 @@ impl CompiledGate {
             stride *= truncation;
         }
         let dim = stride;
-        if let Some(comp_leakage) = &self.comp_leakage
-            && levels.iter().all(|&level| level < 2)
-        {
-            let packed = levels.iter().fold(0usize, |acc, &level| (acc << 1) | level);
-            return comp_leakage[packed];
+        if let Some(basis_leakage) = &self.basis_leakage {
+            return basis_leakage[column];
         }
         (0..dim)
             .filter(|&row| {

@@ -546,8 +546,8 @@ fn invalid_devices_are_rejected() {
         PulseError::TooFewLevels { site: 0, levels: 1 }
     );
     assert_eq!(
-        compile_err(&Device::new([transmon(5e9, 9); 3]), &schedule),
-        PulseError::DimensionTooLarge(729)
+        compile_err(&Device::new([transmon(5e9, 17); 3]), &schedule),
+        PulseError::DimensionTooLarge(4913)
     );
     assert!(matches!(
         compile_err(&Device::new([transmon(f64::NAN, 2)]), &schedule),
@@ -1103,4 +1103,108 @@ fn leakage_from_excited_level_reflects_relaxation() {
         (got - expected).abs() < 1e-12,
         "expected {expected}, got {got}"
     );
+}
+
+#[test]
+fn sparse_dim64_closed_and_open_preserve_unitarity_choi_and_lazy_propagator() {
+    let device_closed = Device::new([transmon(5.0e9, 8), transmon(4.9e9, 8)]).couple(0, 1, 3e6);
+    let mut schedule = Schedule::new(NS);
+    schedule.set_frequency(0, 0.0, 4.9e9).play(
+        0,
+        0.0,
+        30.0 * NS,
+        Envelope::GaussianSquare {
+            amp: 20e6,
+            sigma: 5.0 * NS,
+            width: 16.0 * NS,
+        },
+    );
+
+    let compiled = compile(&device_closed, &schedule, 2).unwrap();
+    let cloned = compiled.clone();
+    assert_eq!(compiled, cloned);
+
+    // Computational leakage works before full propagator materialization.
+    let comp_leak_00 = compiled.leakage_from(&[0, 0]);
+    let comp_leak_11 = compiled.leakage_from(&[1, 1]);
+    assert!((0.0..=1.0).contains(&comp_leak_00));
+    assert!((0.0..=1.0).contains(&comp_leak_11));
+
+    // Lazy propagator matches subspace, unitarity, and non-computational leakage queries.
+    let prop = compiled.propagator();
+    assert_eq!(prop.len(), 64 * 64);
+    let non_comp_leak = compiled.leakage_from(&[2, 0]);
+    assert!((0.0..=1.0).contains(&non_comp_leak));
+
+    // Column norm of full propagator stays unitary to machine precision.
+    for col in [0usize, 1, 8, 9, 17, 63] {
+        let norm_sq: f64 = (0..64).map(|r| prop[r * 64 + col].norm_sqr()).sum();
+        assert!(
+            (norm_sq - 1.0).abs() < 1e-12,
+            "col {col}: norm_sq={norm_sq}"
+        );
+    }
+
+    // Closed evolve matches propagator column 0 populations at final sample.
+    let pops = evolve(&device_closed, &schedule, &basis(64, 0), 2).unwrap();
+    assert_eq!(pops.len(), 30);
+    let final_row = pops.last().unwrap();
+    let total_pop: f64 = final_row.iter().sum();
+    assert!((total_pop - 1.0).abs() < 1e-12);
+    for (r, &p) in final_row.iter().enumerate() {
+        let expected = prop[r * 64].norm_sqr();
+        assert!((p - expected).abs() < 1e-12, "row {r}: {p} vs {expected}");
+    }
+
+    // Open Lindblad evolution preserves trace and produces valid Pauli rates.
+    let device_open = device_closed
+        .relaxation(0, 40e-6, 30e-6)
+        .relaxation(1, 50e-6, 35e-6);
+    let open = compile(&device_open, &schedule, 2).unwrap();
+    let open_pops = evolve(&device_open, &schedule, &basis(64, 0), 2).unwrap();
+    let open_trace: f64 = open_pops.last().unwrap().iter().sum();
+    assert!((open_trace - 1.0).abs() < 1e-11, "open trace {open_trace}");
+    let fid = open.average_fidelity(&Gate::Cx);
+    assert!((0.0..=1.0 + 1e-12).contains(&fid), "open fid {fid}");
+
+    // Lazy open excited-state leakage reflects amplitude damping at dim > 16.
+    let t1 = 100.0 * NS;
+    let idle_dur = 50.0 * NS;
+    let idle_dev =
+        Device::new([transmon(5.0e9, 8), transmon(4.9e9, 8)]).relaxation(0, t1, 2.0 * t1);
+    let mut idle_sched = Schedule::new(NS);
+    idle_sched.play(0, 0.0, idle_dur, Envelope::Constant { amp: 0.0 });
+    let idle_open = compile(&idle_dev, &idle_sched, 2).unwrap();
+    let expected_excited = (-2.0 * idle_dur / t1).exp();
+    let got_excited = idle_open.leakage_from(&[2, 0]);
+    assert!(
+        (got_excited - expected_excited).abs() < 1e-12,
+        "dim=64 open excited leakage: expected {expected_excited}, got {got_excited}"
+    );
+}
+
+#[test]
+fn sparse_three_transmon_dim1024_compiles_above_previous_limit() {
+    let device = Device::new([transmon(5.0e9, 16), transmon(4.9e9, 8), transmon(5.1e9, 8)])
+        .couple(0, 1, 3e6)
+        .couple(1, 2, 2.5e6);
+    assert_eq!(device.dimension(), 1024);
+
+    let mut schedule = Schedule::new(NS);
+    schedule.play(
+        0,
+        0.0,
+        10.0 * NS,
+        Envelope::Gaussian {
+            amp: 15e6,
+            sigma: 2.5 * NS,
+        },
+    );
+    let compiled = compile(&device, &schedule, 2).unwrap();
+    assert_eq!(compiled.subspace().len(), 64);
+    assert_eq!(compiled.unitary().len(), 64);
+    let pops = evolve(&device, &schedule, &basis(1024, 0), 2).unwrap();
+    assert_eq!(pops.len(), 10);
+    let norm: f64 = pops.last().unwrap().iter().sum();
+    assert!((norm - 1.0).abs() < 1e-12, "dim=1024 norm={norm}");
 }

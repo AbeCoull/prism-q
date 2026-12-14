@@ -669,7 +669,7 @@ pub fn register_pulse(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "unstable-pulse")]
     m.add("MAX_DIMENSION", prism_q::pulse::MAX_DIMENSION)?;
     #[cfg(not(feature = "unstable-pulse"))]
-    m.add("MAX_DIMENSION", 512usize)?;
+    m.add("MAX_DIMENSION", 4096usize)?;
     m.add_class::<PyTransmon>()?;
     m.add_class::<PyDevice>()?;
     m.add_class::<PyEnvelope>()?;

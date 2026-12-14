@@ -1,10 +1,12 @@
 //! A compiled propagator or Lindblad channel, its computational block and what the gate
 //! level takes from it.
 
+use std::sync::OnceLock;
+
 use num_complex::Complex64;
 
-use super::integrate::{OpenEvolution, multiply};
-use super::{Device, PulseError};
+use super::integrate::{ClosedSubspace, OpenEvolution, Plan, multiply};
+use super::{Device, PulseError, Schedule};
 use crate::gates::spectral::{hermitian_eigen, spectral_map};
 use crate::{Gate, NoiseChannel};
 
@@ -34,16 +36,68 @@ const KRAUS_EIGENVALUE_TOL: f64 = 1e-13;
 /// three-site device. [`CompiledGate::leakage_from`] panics unless `levels` names one
 /// level per site, each below that site's truncation.
 #[derive(Debug, Clone, PartialEq)]
+struct LazyPropagator {
+    device: Device,
+    schedule: Schedule,
+    substeps: usize,
+}
+
+#[derive(Debug)]
 pub struct CompiledGate {
     sites: usize,
     levels: Vec<usize>,
-    propagator: Vec<Complex64>,
+    propagator: OnceLock<Vec<Complex64>>,
+    lazy_propagator: Option<Box<LazyPropagator>>,
     subspace: Vec<Complex64>,
     unitary: Vec<Complex64>,
     leakage: Vec<[f64; 2]>,
     choi: Option<Vec<Complex64>>,
     kraus: Option<Vec<Vec<Complex64>>>,
     basis_leakage: Option<Vec<f64>>,
+    comp_leakage: Option<Vec<f64>>,
+}
+
+impl Clone for CompiledGate {
+    fn clone(&self) -> Self {
+        let propagator = OnceLock::new();
+        if let Some(p) = self.propagator.get() {
+            let _ = propagator.set(p.clone());
+        }
+        Self {
+            sites: self.sites,
+            levels: self.levels.clone(),
+            propagator,
+            lazy_propagator: self.lazy_propagator.clone(),
+            subspace: self.subspace.clone(),
+            unitary: self.unitary.clone(),
+            leakage: self.leakage.clone(),
+            choi: self.choi.clone(),
+            kraus: self.kraus.clone(),
+            basis_leakage: self.basis_leakage.clone(),
+            comp_leakage: self.comp_leakage.clone(),
+        }
+    }
+}
+
+impl PartialEq for CompiledGate {
+    fn eq(&self, other: &Self) -> bool {
+        if self.sites != other.sites
+            || self.levels != other.levels
+            || self.subspace != other.subspace
+            || self.unitary != other.unitary
+            || self.leakage != other.leakage
+            || self.choi != other.choi
+            || self.kraus != other.kraus
+            || self.basis_leakage != other.basis_leakage
+            || self.comp_leakage != other.comp_leakage
+        {
+            return false;
+        }
+        if self.lazy_propagator.is_some() && self.lazy_propagator == other.lazy_propagator {
+            return true;
+        }
+        self.propagator() == other.propagator()
+    }
 }
 
 impl CompiledGate {
@@ -68,20 +122,60 @@ impl CompiledGate {
             })
             .collect();
 
+        let cell = OnceLock::new();
+        let _ = cell.set(to_row_major(&propagator, dim));
+
         Ok(CompiledGate {
             sites,
             levels,
-            propagator: to_row_major(&propagator, dim),
+            propagator: cell,
+            lazy_propagator: None,
             subspace: to_row_major(&block, width),
             unitary: to_row_major(&unitary, width),
             leakage,
             choi: None,
             kraus: None,
             basis_leakage: None,
+            comp_leakage: None,
         })
     }
 
-    pub(super) fn with_channel(device: &Device, open: OpenEvolution) -> Result<Self, PulseError> {
+    pub(super) fn from_closed_subspace(
+        device: &Device,
+        schedule: &Schedule,
+        substeps: usize,
+        closed: ClosedSubspace,
+    ) -> Result<Self, PulseError> {
+        let levels: Vec<usize> = device.sites().iter().map(|site| site.levels).collect();
+        let sites = levels.len();
+        let width = 1usize << sites;
+        let unitary = nearest_unitary(&closed.subspace, width)?;
+
+        Ok(CompiledGate {
+            sites,
+            levels,
+            propagator: OnceLock::new(),
+            lazy_propagator: Some(Box::new(LazyPropagator {
+                device: device.clone(),
+                schedule: schedule.clone(),
+                substeps,
+            })),
+            subspace: to_row_major(&closed.subspace, width),
+            unitary: to_row_major(&unitary, width),
+            leakage: closed.leakage,
+            choi: None,
+            kraus: None,
+            basis_leakage: None,
+            comp_leakage: Some(closed.comp_leakage),
+        })
+    }
+
+    pub(super) fn with_channel(
+        device: &Device,
+        schedule: &Schedule,
+        substeps: usize,
+        open: OpenEvolution,
+    ) -> Result<Self, PulseError> {
         let levels: Vec<usize> = device.sites().iter().map(|site| site.levels).collect();
         let sites = levels.len();
         let dim = open.propagator.len().isqrt();
@@ -94,22 +188,45 @@ impl CompiledGate {
             None
         };
 
+        let cell = OnceLock::new();
+        let _ = cell.set(to_row_major(&open.propagator, dim));
+        let lazy_propagator = if open.basis_leakage.is_none() {
+            Some(Box::new(LazyPropagator {
+                device: device.clone(),
+                schedule: schedule.clone(),
+                substeps,
+            }))
+        } else {
+            None
+        };
+
         Ok(CompiledGate {
             sites,
             levels,
-            propagator: to_row_major(&open.propagator, dim),
+            propagator: cell,
+            lazy_propagator,
             subspace: to_row_major(&block, width),
             unitary: to_row_major(&unitary, width),
             leakage: open.leakage,
             choi: Some(open.choi),
             kraus,
-            basis_leakage: Some(open.basis_leakage),
+            basis_leakage: open.basis_leakage,
+            comp_leakage: Some(open.comp_leakage),
         })
     }
 
     /// The full propagator over the device basis.
     pub fn propagator(&self) -> &[Complex64] {
-        &self.propagator
+        self.propagator.get_or_init(|| {
+            let lazy = self
+                .lazy_propagator
+                .as_ref()
+                .expect("eager propagator is already populated when no lazy plan is stored");
+            let plan = Plan::new(&lazy.device, &lazy.schedule, lazy.substeps)
+                .expect("device and schedule were validated during compile");
+            let col_major = plan.propagator();
+            to_row_major(&col_major, plan.dimension())
+        })
     }
 
     /// The propagator restricted to states with every site in `|0>` or `|1>`; not unitary
@@ -159,6 +276,20 @@ impl CompiledGate {
         if let Some(basis_leakage) = &self.basis_leakage {
             return basis_leakage[column];
         }
+        if let Some(comp_leakage) = &self.comp_leakage
+            && levels.iter().all(|&level| level < 2)
+        {
+            let packed = levels.iter().fold(0usize, |acc, &level| (acc << 1) | level);
+            return comp_leakage[packed];
+        }
+        if self.choi.is_some()
+            && let Some(lazy) = &self.lazy_propagator
+        {
+            let plan = Plan::new(&lazy.device, &lazy.schedule, lazy.substeps)
+                .expect("device and schedule were validated during compile");
+            return plan.open_state_leakage(column);
+        }
+        let propagator = self.propagator();
         (0..dim)
             .filter(|&row| {
                 let mut rest = row;
@@ -168,7 +299,7 @@ impl CompiledGate {
                     level >= 2
                 })
             })
-            .map(|row| self.propagator[row * dim + column].norm_sqr())
+            .map(|row| propagator[row * dim + column].norm_sqr())
             .sum()
     }
 

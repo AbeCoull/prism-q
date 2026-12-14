@@ -70,7 +70,7 @@ def test_pulse_submodule_importable_and_feature_flagged():
     from prism_q import pulse as imported_pulse
 
     assert imported_pulse is pulse
-    assert pulse.MAX_DIMENSION == 512
+    assert pulse.MAX_DIMENSION == 4096
     if not pulse.is_supported():
         with pytest.raises(PrismError) as err:
             pulse.Transmon(5e9, ALPHA, 3)

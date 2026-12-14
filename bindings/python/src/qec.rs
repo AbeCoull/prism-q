@@ -1161,6 +1161,7 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         osd_method = "cs",
         osd_order = 7,
         localized_statistics = false,
+        relay_legs = 0,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1171,6 +1172,7 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         osd_method: &str,
         osd_order: usize,
         localized_statistics: bool,
+        relay_legs: usize,
     ) -> PyPrismResult<Self> {
         let options = parse_bp_osd_options(
             max_iterations,
@@ -1181,7 +1183,8 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         )?;
         Ok(Self {
             inner: BpOsdDecoder::with_options(&model.inner, options)?
-                .with_localized_statistics(localized_statistics),
+                .with_localized_statistics(localized_statistics)
+                .with_relay_legs(relay_legs),
         })
     }
 
@@ -1196,6 +1199,7 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         osd_method = "cs",
         osd_order = 7,
         localized_statistics = false,
+        relay_legs = 0,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn from_heralded_model(
@@ -1206,6 +1210,7 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         osd_method: &str,
         osd_order: usize,
         localized_statistics: bool,
+        relay_legs: usize,
     ) -> PyPrismResult<Self> {
         let options = parse_bp_osd_options(
             max_iterations,
@@ -1216,13 +1221,19 @@ impl_py_heralded_decoder_methods!(PyBpOsdDecoder, "BpOsdDecoder", {
         )?;
         Ok(Self {
             inner: BpOsdDecoder::with_heralded_options(&dem.inner, options)?
-                .with_localized_statistics(localized_statistics),
+                .with_localized_statistics(localized_statistics)
+                .with_relay_legs(relay_legs),
         })
     }
 
     #[getter]
     fn localized_statistics(&self) -> bool {
         self.inner.localized_statistics()
+    }
+
+    #[getter]
+    fn relay_legs(&self) -> usize {
+        self.inner.relay_legs()
     }
 });
 

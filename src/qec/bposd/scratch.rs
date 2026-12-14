@@ -14,6 +14,8 @@ pub(crate) struct BpOsdScratch {
     pub(super) posterior_f32: Vec<f32>,
     pub(super) c2v_f32: Vec<f32>,
     pub(super) q_buf_f32: Vec<f32>,
+    pub(super) relay_mem_f32: Vec<f32>,
+    pub(super) relay_mem: Vec<f64>,
     pub(super) posterior: Vec<f64>,
     pub(super) solution: Vec<u8>,
     pub(super) order: Vec<u32>,
@@ -115,6 +117,16 @@ impl BpOsdScratch {
             } else {
                 Vec::new()
             },
+            relay_mem_f32: if layered_f32 && decoder.relay_legs > 0 {
+                vec![0.0; columns]
+            } else {
+                Vec::new()
+            },
+            relay_mem: if !layered_f32 && decoder.relay_legs > 0 {
+                vec![0.0; columns]
+            } else {
+                Vec::new()
+            },
             posterior: vec![0.0; columns],
             solution: vec![0; columns],
             order: vec![0; columns],
@@ -158,6 +170,10 @@ pub(super) struct BpOsdSimdScratch {
     #[cfg(target_arch = "x86_64")]
     pub(super) q_buf: Vec<[f32; 8]>,
     #[cfg(target_arch = "x86_64")]
+    pub(super) relay_mem: Vec<[f32; 8]>,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) relay_base_prior: Vec<[f32; 8]>,
+    #[cfg(target_arch = "x86_64")]
     pub(super) syndrome_mask: Vec<u8>,
     #[cfg(target_arch = "x86_64")]
     pub(super) saved_posterior: Vec<f32>,
@@ -168,10 +184,21 @@ impl BpOsdSimdScratch {
     pub(super) fn new(decoder: &BpOsdDecoder) -> Self {
         let columns = decoder.num_columns;
         let nnz = decoder.slot_column.len();
+        let relay = decoder.relay_legs > 0;
         Self {
             posterior: vec![[0.0; 8]; columns],
             c2v: vec![[0.0; 8]; nnz],
             q_buf: vec![[0.0; 8]; decoder.max_check_degree],
+            relay_mem: if relay {
+                vec![[0.0; 8]; columns]
+            } else {
+                Vec::new()
+            },
+            relay_base_prior: if relay {
+                vec![[0.0; 8]; columns]
+            } else {
+                Vec::new()
+            },
             syndrome_mask: vec![0; decoder.num_detectors],
             saved_posterior: vec![0.0; 8 * columns],
         }

@@ -362,8 +362,10 @@ fails no more often than union-find on hard noise, at a higher per-shot cost.
 matrix and accepts hypergraph models directly, which color codes and qLDPC codes need.
 `BpOsdOptions` picks the BP rule (`MinSum { scaling }` or `ProductSum`), the iteration
 cap, the OSD search (`Zero`, `CombinationSweep { order }`, or `Exhaustive { order }`),
-and localized statistics decoding via `with_localized_statistics(true)` (BP+LSD), which
-grows clusters around unsatisfied checks and solves local linear systems per cluster.
+localized statistics decoding via `with_localized_statistics(true)` (BP+LSD), which
+grows clusters around unsatisfied checks and solves local linear systems per cluster, and
+disordered memory Relay-BP legs via `with_relay_legs(legs)` to break trapping sets on
+degenerate qLDPC codes before falling back to OSD or LSD.
 
 `TesseractDecoder` runs A* shortest-path search over the error hypergraph directly, with
 no graphlike decomposition. It achieves lower logical error rates than BP+OSD on color

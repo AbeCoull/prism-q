@@ -191,12 +191,17 @@ decoder therefore reruns the OSD search restricted to the decision's support and
 checks it touches, and keeps the lighter of the two, at `O(k * r)` for a decision of
 `k` columns touching `r` checks.
 
-When belief propagation does not converge, ordered-statistics decoding (Panteleev and
-Kalachev, arXiv:1904.02703; Roffe et al., arXiv:2005.07016) sorts columns by posterior
-log-likelihood and reduces the check matrix in that order over GF(2). Setting
-`with_localized_statistics(true)` (Python `localized_statistics=True`) replaces global
-OSD with localized statistics decoding (BP+LSD, Hillmann et al., arXiv:2406.18655), which
-grows clusters around unsatisfied checks and runs local Gaussian elimination per cluster.
+When belief propagation does not converge, `with_relay_legs(legs)` (Python
+`relay_legs=legs`, default 0) runs up to `legs` disordered memory Relay-BP passes
+(Muller et al., arXiv:2507.11449) with deterministic column memory weights in
+`[-0.24, 0.66]` to break symmetric trapping sets on degenerate qLDPC codes before
+post-processing. Shots that remain unconverged fall back to ordered-statistics decoding
+(Panteleev and Kalachev, arXiv:1904.02703; Roffe et al., arXiv:2005.07016), which sorts
+columns by posterior log-likelihood and reduces the check matrix in that order over
+GF(2). Setting `with_localized_statistics(true)` (Python `localized_statistics=True`)
+replaces global OSD with localized statistics decoding (BP+LSD, Hillmann et al.,
+arXiv:2406.18655), which grows clusters around unsatisfied checks and runs local Gaussian
+elimination per cluster.
 A nonzero right-hand side below the rank rejects the batch. Each candidate fixes the free
 (non-pivot) bits and reads the pivot bits from the reduced rows, and the candidate of
 least prior weight wins:

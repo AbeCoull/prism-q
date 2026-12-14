@@ -376,6 +376,7 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "set_initial_state",
     "apply_gate_1q",
     "apply_diagonal_1q",
+    "combine_shard_c64",
     "apply_cx",
     "apply_cz",
     "apply_swap",

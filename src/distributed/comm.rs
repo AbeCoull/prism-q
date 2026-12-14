@@ -178,6 +178,44 @@ pub trait RankComm: std::fmt::Debug + Send + Sync {
     /// have the same length.
     fn sendrecv_c64(&self, partner: usize, send: &[Complex64], recv: &mut [Complex64]);
 
+    /// [`sendrecv_c64`](RankComm::sendrecv_c64) with `work` run while the
+    /// exchange is in flight; the exchange is complete on return.
+    ///
+    /// `work` must not exchange with `partner`. The default runs the blocking
+    /// exchange and then `work`.
+    fn sendrecv_c64_overlap(
+        &self,
+        partner: usize,
+        send: &[Complex64],
+        recv: &mut [Complex64],
+        work: &mut dyn FnMut(),
+    ) {
+        self.sendrecv_c64(partner, send, recv);
+        work();
+    }
+
+    /// Whether this transport accepts raw CUDA device pointers in
+    /// [`sendrecv_device_c64`](RankComm::sendrecv_device_c64).
+    fn supports_cuda_aware(&self) -> bool {
+        false
+    }
+
+    /// Exchange `count` complex amplitudes directly between device buffers with `partner`.
+    ///
+    /// # Safety
+    /// `send_dev` and `recv_dev` must be valid, non-overlapping device pointers covering
+    /// at least `count` `Complex64` elements (`2 * count` `f64` values) whose prior GPU
+    /// work has completed before the call.
+    unsafe fn sendrecv_device_c64(
+        &self,
+        _partner: usize,
+        _send_dev: *const Complex64,
+        _recv_dev: *mut Complex64,
+        _count: usize,
+    ) {
+        unimplemented!("CUDA-aware device exchange is not supported by this transport")
+    }
+
     /// Block until all ranks reach this point.
     fn barrier(&self);
 }
@@ -460,6 +498,76 @@ impl RankComm for MpiComm {
         sendrecv_pieces(send, recv, MPI_MAX_COUNT / 2, |s, r| {
             p2p::send_receive_into(as_f64(s), &peer, as_f64_mut(r), &peer);
         });
+    }
+
+    fn sendrecv_c64_overlap(
+        &self,
+        partner: usize,
+        send: &[Complex64],
+        recv: &mut [Complex64],
+        work: &mut dyn FnMut(),
+    ) {
+        use mpi::traits::{Communicator, Destination, Source};
+        debug_assert_eq!(send.len(), recv.len());
+        if send.len() > MPI_MAX_COUNT / 2 {
+            self.sendrecv_c64(partner, send, recv);
+            work();
+            return;
+        }
+        let world = self.world_comm();
+        let peer = world.process_at_rank(partner as i32);
+        let (send, recv) = (as_f64(send), as_f64_mut(recv));
+        mpi::request::scope(|scope| {
+            let receiving = peer.immediate_receive_into(scope, recv);
+            let sending = peer.immediate_send(scope, send);
+            work();
+            receiving.wait_without_status();
+            sending.wait_without_status();
+        });
+    }
+
+    fn supports_cuda_aware(&self) -> bool {
+        crate::distributed::cuda_aware_enabled()
+    }
+
+    unsafe fn sendrecv_device_c64(
+        &self,
+        partner: usize,
+        send_dev: *const Complex64,
+        recv_dev: *mut Complex64,
+        count: usize,
+    ) {
+        use mpi::raw::AsRaw;
+        use mpi::traits::Equivalence;
+        let world = self.world_comm();
+        let raw_comm = world.as_raw();
+        let f64_type = f64::equivalent_datatype().as_raw();
+        let peer = partner as std::os::raw::c_int;
+        let max_amps = MPI_MAX_COUNT / 2;
+        let mut off = 0usize;
+        while off < count {
+            let n = (count - off).min(max_amps);
+            let f64_count = (n * 2) as std::os::raw::c_int;
+            // SAFETY: same contract as the enclosing unsafe fn.
+            let status = unsafe {
+                mpi::ffi::MPI_Sendrecv(
+                    send_dev.add(off) as *const std::os::raw::c_void,
+                    f64_count,
+                    f64_type,
+                    peer,
+                    0,
+                    recv_dev.add(off) as *mut std::os::raw::c_void,
+                    f64_count,
+                    f64_type,
+                    peer,
+                    0,
+                    raw_comm,
+                    mpi::ffi::RSMPI_STATUS_IGNORE,
+                )
+            };
+            assert_eq!(status, 0, "MPI_Sendrecv on device buffers failed: {status}");
+            off += n;
+        }
     }
 
     fn barrier(&self) {

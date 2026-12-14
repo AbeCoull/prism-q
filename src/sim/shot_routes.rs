@@ -349,7 +349,7 @@ pub(crate) fn run_counts_with(
     limits: &ResolvedLimits,
 ) -> Result<(HashMap<Vec<u64>, u64>, RunMetadata)> {
     #[cfg(feature = "distributed")]
-    if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
+    if kind.distributed_target().is_some() {
         let shots = run_shots_with(kind, circuit, num_shots, seed, limits)?;
         return Ok((shots.counts(), shots.metadata));
     }
@@ -534,20 +534,18 @@ pub(super) fn counts_of(
 /// prefused, with per-shot seeds matching the generic slow path.
 #[cfg(feature = "distributed")]
 pub(super) fn run_shots_distributed(
-    context: std::sync::Arc<crate::distributed::DistributedContext>,
+    target: super::dispatch::DistributedTarget,
     circuit: &Circuit,
     num_shots: usize,
     seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
-    use crate::backend::distributed_statevector::DistributedStatevectorBackend;
-
     let meas_map = circuit.measurement_map();
     if meas_map.is_empty() {
         // No measurements means every shot is all false, but init must still
         // run so invalid rank counts and local qubit floor violations surface as
         // errors instead of fabricated output.
-        let mut backend = DistributedStatevectorBackend::with_limits(context, seed, limits);
+        let mut backend = target.build(seed, limits);
         backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
         return Ok(ShotsResult::from_shots(
             vec![vec![false; circuit.num_classical_bits]; num_shots],
@@ -558,7 +556,7 @@ pub(super) fn run_shots_distributed(
 
     if circuit.has_terminal_measurements_only() {
         let stripped = circuit.without_measurements();
-        let mut backend = DistributedStatevectorBackend::with_limits(context, seed, limits);
+        let mut backend = target.build(seed, limits);
         execute(&mut backend, &stripped, &SimOptions::classical_only())?;
         let samples = backend.sample_basis_states(num_shots, seed)?;
         return Ok(ShotsResult::from_shots(
@@ -568,7 +566,7 @@ pub(super) fn run_shots_distributed(
         .with_metadata(backend_metadata(&backend)));
     }
 
-    let mut backend = DistributedStatevectorBackend::with_limits(context, seed, limits);
+    let mut backend = target.build(seed, limits);
     let expanded = expand_for_backend(&backend, circuit);
     let fused = fuse_for_backend(&backend, &expanded);
     backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
@@ -578,7 +576,7 @@ pub(super) fn run_shots_distributed(
         circuit.num_qubits,
     )?;
     let mut shots = Vec::with_capacity(num_shots);
-    let mut metadata = RunMetadata::exact(ResolvedBackend::Distributed);
+    let mut metadata = backend_metadata(&backend);
     for i in 0..num_shots {
         let shot_seed = mix_seed(seed, i);
         backend.set_seed(shot_seed);
@@ -605,7 +603,7 @@ pub(super) fn run_shots_distributed(
 #[cfg(feature = "distributed")]
 pub(super) fn run_noisy_shots_distributed(
     kind: &BackendKind,
-    context: std::sync::Arc<crate::distributed::DistributedContext>,
+    target: super::dispatch::DistributedTarget,
     circuit: &Circuit,
     noise_model: &NoiseModel,
     num_shots: usize,
@@ -614,13 +612,14 @@ pub(super) fn run_noisy_shots_distributed(
 ) -> Result<ShotsResult> {
     use crate::backend::distributed_statevector::DistributedStatevectorBackend;
 
-    let mut backend = DistributedStatevectorBackend::with_limits(context, seed, limits);
+    let mut backend = target.build(seed, limits);
     let fingerprint =
         DistributedStatevectorBackend::debug_fingerprint(&(circuit, noise_model, num_shots, seed));
     let validated = decide_noisy(kind, circuit, noise_model, limits).map(|_| ());
     backend.fail_together(fingerprint, validated)?;
     let ready = backend.init(circuit.num_qubits, circuit.num_classical_bits);
     backend.fail_together(fingerprint, ready)?;
+    let placement = backend.placement();
     trajectory::run_trajectories_held(
         &mut backend,
         DistributedStatevectorBackend::set_seed,
@@ -632,6 +631,7 @@ pub(super) fn run_noisy_shots_distributed(
     )
     .map(|mut result| {
         result.metadata.reason = RouteRule::PerShot;
+        result.metadata.placement = placement;
         result
     })
 }
@@ -648,8 +648,8 @@ pub(crate) fn run_shots_with(
     // must not route through shortcuts that reshape the collective call
     // sequence. Dispatch directly.
     #[cfg(feature = "distributed")]
-    if let BackendKind::StatevectorDistributed { context } = &kind {
-        return run_shots_distributed(context.clone(), circuit, num_shots, seed, limits).map(
+    if let Some(target) = kind.distributed_target() {
+        return run_shots_distributed(target, circuit, num_shots, seed, limits).map(
             |mut result| {
                 result.metadata.reason = RouteRule::ExplicitBackend;
                 result
@@ -1157,10 +1157,10 @@ pub(crate) fn run_shots_with_noise(
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
     #[cfg(feature = "distributed")]
-    if let BackendKind::StatevectorDistributed { context } = &kind {
+    if let Some(target) = kind.distributed_target() {
         return run_noisy_shots_distributed(
             &kind,
-            context.clone(),
+            target,
             circuit,
             noise_model,
             num_shots,

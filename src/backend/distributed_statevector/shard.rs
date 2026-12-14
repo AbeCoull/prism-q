@@ -3,6 +3,8 @@
 
 use num_complex::Complex64;
 
+#[cfg(feature = "gpu")]
+use crate::backend::Backend;
 #[cfg(feature = "parallel")]
 use crate::backend::SendPtr;
 use crate::backend::is_phase_one;
@@ -654,6 +656,37 @@ pub(super) fn apply_multi_fused_local(
     rank: usize,
 ) -> SmallVec<[(usize, [[Complex64; 2]; 2]); 8]> {
     let mut split = split_multi_fused(&data.gates, local, rank);
+    #[cfg(feature = "gpu")]
+    if inner.is_gpu_resident() {
+        if split.local_gates.is_empty() {
+            if !is_phase_one(split.scalar) {
+                inner
+                    .gpu_scale_global(split.scalar)
+                    .expect("gpu multi_fused scalar");
+            }
+        } else {
+            if !is_phase_one(split.scalar) {
+                for row in &mut split.local_gates[0].1 {
+                    for entry in row {
+                        *entry *= split.scalar;
+                    }
+                }
+            }
+            let all_diagonal = data.all_diagonal
+                || split
+                    .local_gates
+                    .iter()
+                    .all(|(_, mat)| is_diagonal_2x2(mat));
+            let local_data = MultiFusedData {
+                gates: split.local_gates.into_vec(),
+                all_diagonal,
+            };
+            inner
+                .apply_gate_ref(&Gate::MultiFused(Box::new(local_data)), &[])
+                .expect("gpu local multi_fused");
+        }
+        return split.global_nondiag;
+    }
     if split.local_gates.is_empty() {
         if !is_phase_one(split.scalar) {
             scale_shard(&mut inner.state, split.scalar);
@@ -687,6 +720,79 @@ pub(super) fn apply_batch_phase_local(
     local: usize,
     rank: usize,
 ) {
+    #[cfg(feature = "gpu")]
+    if inner.is_gpu_resident() {
+        let zero = Complex64::new(0.0, 0.0);
+        match split_batch_phase(control, phases, local, rank) {
+            BatchPhaseSplit::Inactive => {}
+            BatchPhaseSplit::GlobalControl { scalar, local_1q } => match local_1q.len() {
+                0 => {
+                    if !is_phase_one(scalar) {
+                        inner
+                            .gpu_scale_global(scalar)
+                            .expect("gpu batch_phase scalar");
+                    }
+                }
+                1 => {
+                    let (q, phase) = local_1q[0];
+                    inner
+                        .apply_1q_matrix(q, &[[scalar, zero], [zero, scalar * phase]])
+                        .expect("gpu batch_phase 1q");
+                }
+                _ => {
+                    let entries: Vec<DiagEntry> = local_1q
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(qubit, phase))| {
+                            let s = if i == 0 { scalar } else { ONE };
+                            DiagEntry::Phase1q {
+                                qubit,
+                                d0: s,
+                                d1: s * phase,
+                            }
+                        })
+                        .collect();
+                    if diagonal_batch_fits(&entries) {
+                        inner
+                            .apply_gate_ref(
+                                &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(entries))),
+                                &[],
+                            )
+                            .expect("gpu batch_phase diag batch");
+                    } else {
+                        let gates: Vec<(usize, [[Complex64; 2]; 2])> =
+                            entries.iter().filter_map(DiagEntry::as_1q_matrix).collect();
+                        let data = MultiFusedData {
+                            gates,
+                            all_diagonal: true,
+                        };
+                        inner
+                            .apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])
+                            .expect("gpu batch_phase multi_fused");
+                    }
+                }
+            },
+            BatchPhaseSplit::LocalControl {
+                ctrl_phase,
+                local_phases,
+            } => {
+                if !local_phases.is_empty() {
+                    inner
+                        .apply_gate_ref(
+                            &Gate::BatchPhase(Box::new(BatchPhaseData::new(local_phases))),
+                            &[control],
+                        )
+                        .expect("gpu batch_phase local");
+                }
+                if !is_phase_one(ctrl_phase) {
+                    inner
+                        .apply_1q_matrix(control, &[[ONE, zero], [zero, ctrl_phase]])
+                        .expect("gpu batch_phase ctrl_phase");
+                }
+            }
+        }
+        return;
+    }
     match split_batch_phase(control, phases, local, rank) {
         BatchPhaseSplit::Inactive => {}
         BatchPhaseSplit::GlobalControl { scalar, local_1q } => match local_1q.len() {
@@ -829,6 +935,56 @@ pub(super) fn apply_batch_rzz_local(
     rank: usize,
 ) {
     let split = split_batch_rzz(edges, local, rank);
+    #[cfg(feature = "gpu")]
+    if inner.is_gpu_resident() {
+        let zero = Complex64::new(0.0, 0.0);
+        if !split.local_edges.is_empty() {
+            inner
+                .apply_gate_ref(
+                    &Gate::BatchRzz(Box::new(BatchRzzData::new(split.local_edges))),
+                    &[],
+                )
+                .expect("gpu local batch_rzz");
+        }
+        match split.local_1q.len() {
+            0 => {
+                if !is_phase_one(split.scalar) {
+                    inner
+                        .gpu_scale_global(split.scalar)
+                        .expect("gpu batch_rzz scalar");
+                }
+            }
+            1 => {
+                let (q, angle) = split.local_1q[0];
+                let (d0, d1) = rzz_phases(angle);
+                inner
+                    .apply_1q_matrix(q, &[[d0 * split.scalar, zero], [zero, d1 * split.scalar]])
+                    .expect("gpu batch_rzz 1q");
+            }
+            _ => {
+                let mut gates: Vec<(usize, [[Complex64; 2]; 2])> = split
+                    .local_1q
+                    .iter()
+                    .map(|&(q, angle)| {
+                        let (d0, d1) = rzz_phases(angle);
+                        (q, [[d0, zero], [zero, d1]])
+                    })
+                    .collect();
+                if !is_phase_one(split.scalar) {
+                    gates[0].1[0][0] *= split.scalar;
+                    gates[0].1[1][1] *= split.scalar;
+                }
+                let data = MultiFusedData {
+                    gates,
+                    all_diagonal: true,
+                };
+                inner
+                    .apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])
+                    .expect("gpu batch_rzz residual");
+            }
+        }
+        return;
+    }
     if split.local_edges.is_empty() {
         apply_rzz_1q_residual(inner, &split.local_1q, split.scalar);
     } else if split.local_edges.len() == 1 && split.local_1q.is_empty() {
@@ -902,6 +1058,43 @@ pub(super) fn apply_diagonal_batch_local(
     rank: usize,
 ) {
     let (scalar, mut local_entries) = split_diagonal_batch(entries, local, rank);
+    #[cfg(feature = "gpu")]
+    if inner.is_gpu_resident() {
+        if local_entries.is_empty() {
+            if !is_phase_one(scalar) {
+                inner
+                    .gpu_scale_global(scalar)
+                    .expect("gpu diagonal_batch scalar");
+            }
+            return;
+        }
+        if !is_phase_one(scalar) {
+            if let Some(DiagEntry::Phase1q { d0, d1, .. }) = local_entries
+                .iter_mut()
+                .find(|e| matches!(e, DiagEntry::Phase1q { .. }))
+            {
+                *d0 *= scalar;
+                *d1 *= scalar;
+            } else {
+                let qubit = match local_entries[0] {
+                    DiagEntry::Phase1q { qubit, .. } => qubit,
+                    DiagEntry::Phase2q { q0, .. } | DiagEntry::Parity2q { q0, .. } => q0,
+                };
+                local_entries.push(DiagEntry::Phase1q {
+                    qubit,
+                    d0: scalar,
+                    d1: scalar,
+                });
+            }
+        }
+        inner
+            .apply_gate_ref(
+                &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(local_entries))),
+                &[],
+            )
+            .expect("gpu local diagonal_batch");
+        return;
+    }
     match local_entries.len() {
         0 => {
             if !is_phase_one(scalar) {

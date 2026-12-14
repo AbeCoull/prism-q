@@ -174,6 +174,7 @@ exclude = [
 "Simulate::braket_results" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
 "Simulate::braket_results_sampled" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
 "Simulate::distributed" = { rust_only = "Python selects BackendKind.statevector_distributed(context)" }
+"Simulate::distributed_gpu" = { rust_only = "distributed GPU shard execution requires a Rust DistributedContext and GpuContext" }
 "Simulate::entanglement_entropy" = "Simulation.entanglement_entropy"
 "Simulate::expectation_gradient" = "Simulation.expectation_gradient"
 "Simulate::expectation_gradient_shift" = "Simulation.expectation_gradient_shift"
@@ -321,6 +322,7 @@ exclude = [
 "BackendKind::StabilizerRank" = "BackendKind.stabilizer_rank"
 "BackendKind::Statevector" = "BackendKind.statevector"
 "BackendKind::StatevectorDistributed" = "BackendKind.statevector_distributed"
+"BackendKind::StatevectorDistributedGpu" = { rust_only = "distributed GPU shard execution requires a Rust DistributedContext and GpuContext" }
 "BackendKind::StatevectorGpu" = "BackendKind.statevector_gpu"
 "BackendKind::StochasticPauli" = "BackendKind.stochastic_pauli"
 "BackendKind::TensorNetwork" = "BackendKind.tensor_network"

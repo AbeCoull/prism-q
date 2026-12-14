@@ -536,6 +536,8 @@ pub(super) fn bound_to_one_context(kind: &BackendKind) -> bool {
         | BackendKind::StabilizerGpu { .. } => true,
         #[cfg(feature = "distributed")]
         BackendKind::StatevectorDistributed { .. } => true,
+        #[cfg(all(feature = "distributed", feature = "gpu"))]
+        BackendKind::StatevectorDistributedGpu { .. } => true,
         _ => false,
     }
 }

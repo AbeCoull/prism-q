@@ -851,6 +851,13 @@ pub(crate) fn complex_as_interleaved(values: &[Complex64]) -> &[f64] {
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<f64>(), 2 * values.len()) }
 }
 
+/// Mutable view of complex amplitudes as interleaved `[re, im, re, im, ...]` f64s.
+#[cfg(feature = "distributed")]
+pub(crate) fn complex_as_interleaved_mut(values: &mut [Complex64]) -> &mut [f64] {
+    // SAFETY: same layout as `complex_as_interleaved`; the mutable borrow is exclusive.
+    unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<f64>(), 2 * values.len()) }
+}
+
 /// Reinterpret an interleaved `[re, im, re, im, ...]` vector as complex amplitudes
 /// without copying. `raw.len()` must be even.
 fn interleaved_into_complex(raw: Vec<f64>) -> Vec<Complex64> {

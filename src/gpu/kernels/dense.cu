@@ -2362,3 +2362,16 @@ extern "C" __launch_bounds__(MIX_BLOCK, 3) __global__ void apply_mixed_tile(
         state[h] = tile[tid + m * MIX_BLOCK];
     }
 }
+
+extern "C" __global__ void combine_shard_c64(
+    double2 *state, const double2 *recv, unsigned long long offset, unsigned long long count,
+    double c_self_r, double c_self_i, double c_remote_r, double c_remote_i)
+{
+    unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= count) return;
+    double2 s = state[offset + tid];
+    double2 r = recv[tid];
+    double2 a = cmul(make_double2(c_self_r, c_self_i), s);
+    double2 b = cmul(make_double2(c_remote_r, c_remote_i), r);
+    state[offset + tid] = make_double2(a.x + b.x, a.y + b.y);
+}

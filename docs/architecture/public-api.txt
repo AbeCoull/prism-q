@@ -109,6 +109,9 @@ pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend:
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::sample_state_indices(&mut self, usize, u64) -> prism_q::error::Result<alloc::vec::Vec<u64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::is_on_gpu(&self) -> bool
 impl prism_q::backend::Backend for prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -1914,7 +1917,10 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
 pub trait prism_q::distributed::comm::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn prism_q::distributed::comm::RankComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::distributed::comm::RankComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>
@@ -1924,7 +1930,10 @@ pub fn prism_q::distributed::comm::RankComm::allreduce_sum_f64(&self, f64) -> f6
 pub fn prism_q::distributed::comm::RankComm::barrier(&self)
 pub fn prism_q::distributed::comm::RankComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::RankComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::RankComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::RankComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::RankComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::RankComm::supports_cuda_aware(&self) -> bool
 impl prism_q::distributed::comm::RankComm for prism_q::distributed::comm::SerialComm
 pub fn prism_q::distributed::comm::SerialComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::distributed::comm::SerialComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>
@@ -1934,7 +1943,10 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
 pub struct prism_q::distributed::DistributedContext
 impl prism_q::distributed::DistributedContext
 pub fn prism_q::distributed::DistributedContext::from_comm(alloc::sync::Arc<dyn prism_q::distributed::comm::RankComm>) -> alloc::sync::Arc<Self>
@@ -1953,7 +1965,10 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
 pub const prism_q::distributed::EXCHANGE_CHUNK_DEFAULT: usize
 pub const prism_q::distributed::MIN_LOCAL_QUBITS_DEFAULT: usize
 pub trait prism_q::distributed::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
@@ -1965,7 +1980,10 @@ pub fn prism_q::distributed::RankComm::allreduce_sum_f64(&self, f64) -> f64
 pub fn prism_q::distributed::RankComm::barrier(&self)
 pub fn prism_q::distributed::RankComm::rank(&self) -> usize
 pub fn prism_q::distributed::RankComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::RankComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::RankComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::RankComm::size(&self) -> usize
+pub fn prism_q::distributed::RankComm::supports_cuda_aware(&self) -> bool
 impl prism_q::distributed::comm::RankComm for prism_q::distributed::comm::SerialComm
 pub fn prism_q::distributed::comm::SerialComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::distributed::comm::SerialComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>
@@ -1975,7 +1993,11 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
+pub fn prism_q::distributed::cuda_aware_enabled() -> bool
 pub fn prism_q::distributed::exchange_chunk() -> usize
 pub fn prism_q::distributed::min_local_qubits() -> usize
 pub fn prism_q::distributed::relabel_enabled() -> bool
@@ -3528,6 +3550,9 @@ pub prism_q::sim::BackendKind::StabilizerRank
 pub prism_q::sim::BackendKind::Statevector
 pub prism_q::sim::BackendKind::StatevectorDistributed
 pub prism_q::sim::BackendKind::StatevectorDistributed::context: alloc::sync::Arc<prism_q::distributed::DistributedContext>
+pub prism_q::sim::BackendKind::StatevectorDistributedGpu
+pub prism_q::sim::BackendKind::StatevectorDistributedGpu::context: alloc::sync::Arc<prism_q::distributed::DistributedContext>
+pub prism_q::sim::BackendKind::StatevectorDistributedGpu::gpu: alloc::sync::Arc<prism_q::gpu::GpuContext>
 pub prism_q::sim::BackendKind::StatevectorGpu
 pub prism_q::sim::BackendKind::StatevectorGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
 pub prism_q::sim::BackendKind::StochasticPauli
@@ -3790,6 +3815,7 @@ pub struct prism_q::sim::Simulate<'c, SeedState>
 impl<'c, SeedState> prism_q::Simulate<'c, SeedState>
 pub fn prism_q::Simulate<'c, SeedState>::backend(self, prism_q::BackendKind) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::distributed(self, alloc::sync::Arc<prism_q::distributed::DistributedContext>) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::distributed_gpu(self, alloc::sync::Arc<prism_q::distributed::DistributedContext>, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::initial_density_matrix(self, &'c [num_complex::Complex64]) -> Self
@@ -3878,6 +3904,9 @@ pub prism_q::BackendKind::StabilizerRank
 pub prism_q::BackendKind::Statevector
 pub prism_q::BackendKind::StatevectorDistributed
 pub prism_q::BackendKind::StatevectorDistributed::context: alloc::sync::Arc<prism_q::distributed::DistributedContext>
+pub prism_q::BackendKind::StatevectorDistributedGpu
+pub prism_q::BackendKind::StatevectorDistributedGpu::context: alloc::sync::Arc<prism_q::distributed::DistributedContext>
+pub prism_q::BackendKind::StatevectorDistributedGpu::gpu: alloc::sync::Arc<prism_q::gpu::GpuContext>
 pub prism_q::BackendKind::StatevectorGpu
 pub prism_q::BackendKind::StatevectorGpu::context: alloc::sync::Arc<prism_q::gpu::GpuContext>
 pub prism_q::BackendKind::StochasticPauli
@@ -4807,6 +4836,9 @@ pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend:
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::sample_state_indices(&mut self, usize, u64) -> prism_q::error::Result<alloc::vec::Vec<u64>>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::is_on_gpu(&self) -> bool
 impl prism_q::backend::Backend for prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -5842,7 +5874,10 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
 pub struct prism_q::ShotsResult
 pub prism_q::ShotsResult::leaked: core::option::Option<alloc::vec::Vec<alloc::vec::Vec<bool>>>
 pub prism_q::ShotsResult::metadata: prism_q::RunMetadata
@@ -5857,6 +5892,7 @@ pub struct prism_q::Simulate<'c, SeedState>
 impl<'c, SeedState> prism_q::Simulate<'c, SeedState>
 pub fn prism_q::Simulate<'c, SeedState>::backend(self, prism_q::BackendKind) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::distributed(self, alloc::sync::Arc<prism_q::distributed::DistributedContext>) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::distributed_gpu(self, alloc::sync::Arc<prism_q::distributed::DistributedContext>, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::initial_density_matrix(self, &'c [num_complex::Complex64]) -> Self
@@ -6425,7 +6461,10 @@ pub fn prism_q::RankComm::allreduce_sum_f64(&self, f64) -> f64
 pub fn prism_q::RankComm::barrier(&self)
 pub fn prism_q::RankComm::rank(&self) -> usize
 pub fn prism_q::RankComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::RankComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::RankComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::RankComm::size(&self) -> usize
+pub fn prism_q::RankComm::supports_cuda_aware(&self) -> bool
 impl prism_q::distributed::comm::RankComm for prism_q::distributed::comm::SerialComm
 pub fn prism_q::distributed::comm::SerialComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::distributed::comm::SerialComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>
@@ -6435,7 +6474,10 @@ pub fn prism_q::distributed::comm::SerialComm::allreduce_sum_f64(&self, f64) -> 
 pub fn prism_q::distributed::comm::SerialComm::barrier(&self)
 pub fn prism_q::distributed::comm::SerialComm::rank(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64])
+pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize, &[num_complex::Complex64], &mut [num_complex::Complex64], &mut dyn core::ops::function::FnMut())
+pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
+pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
 pub trait prism_q::ShotAccumulator
 pub fn prism_q::ShotAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 impl prism_q::ShotAccumulator for prism_q::CorrelatorAccumulator

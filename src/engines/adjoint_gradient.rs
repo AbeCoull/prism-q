@@ -238,14 +238,13 @@ pub(crate) fn expectation_gradient_within(
     Ok(ExpectationGradient { value, gradient })
 }
 
-/// Distributed adjoint gradient across the ranks of `context`.
+/// Distributed adjoint gradient on a caller-constructed distributed backend.
 #[cfg(feature = "distributed")]
 pub(crate) fn expectation_gradient_distributed(
-    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    mut phi: crate::backend::distributed_statevector::DistributedStatevectorBackend,
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     params: &Parameters,
-    seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ExpectationGradient> {
     use crate::backend::distributed_statevector::DistributedStatevectorBackend;
@@ -253,7 +252,6 @@ pub(crate) fn expectation_gradient_distributed(
     validate_adjoint_circuit(circuit, params, limits)?;
     let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
 
-    let mut phi = DistributedStatevectorBackend::with_limits(context.clone(), seed, limits);
     run_forward_pass(&mut phi, circuit, &kept, None)?;
 
     let terms: Vec<(f64, (usize, usize, u32))> =

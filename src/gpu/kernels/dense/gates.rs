@@ -19,6 +19,42 @@ pub(crate) fn launch_set_initial_state(ctx: &GpuContext, state: &mut GpuState) -
     launch_set_initial_state_common(ctx, state.buffer_mut().raw_mut(), "set_initial_state")
 }
 
+/// Elementwise `state[offset..offset+count] = c_self * state[offset..] + c_remote * recv[..]`
+/// on the device, used by CUDA-aware distributed global 1q exchanges.
+#[cfg(feature = "distributed")]
+pub(crate) fn launch_combine_shard(
+    ctx: &GpuContext,
+    state: &mut GpuState,
+    recv: &crate::gpu::GpuBuffer<f64>,
+    offset_amps: usize,
+    count_amps: usize,
+    c_self: Complex64,
+    c_remote: Complex64,
+) -> Result<()> {
+    if count_amps == 0 {
+        return Ok(());
+    }
+    let (stream, func) = stream_and_fn(ctx, "combine_shard_c64")?;
+    let count_u64 = count_amps as u64;
+    let offset_u64 = offset_amps as u64;
+    let cfg = linear_cfg(BLOCK_SIZE, grid_for(count_u64, BLOCK_SIZE));
+    let mut builder = stream.launch_builder(&func);
+    let state_buf = state.buffer_mut().raw_mut();
+    let recv_buf = recv.raw();
+    builder
+        .arg(state_buf)
+        .arg(recv_buf)
+        .arg(&offset_u64)
+        .arg(&count_u64)
+        .arg(&c_self.re)
+        .arg(&c_self.im)
+        .arg(&c_remote.re)
+        .arg(&c_remote.im);
+    // SAFETY: signature matches `combine_shard_c64`; grid covers `count_amps` amplitudes within
+    // `state[offset_amps..offset_amps + count_amps]` and `recv[..count_amps]`.
+    unsafe { launch_counted(builder, cfg, "combine_shard_c64", ctx.device(), 1) }
+}
+
 pub(crate) fn launch_apply_gate_1q(
     ctx: &GpuContext,
     state: &mut GpuState,

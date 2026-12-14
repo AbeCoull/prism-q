@@ -59,6 +59,17 @@ pub fn relabel_enabled() -> bool {
     *CACHED.get_or_init(|| bool_knob("PRISM_DIST_RELABEL", true))
 }
 
+/// Whether `MpiComm` passes CUDA device pointers directly to `MPI_Sendrecv`.
+///
+/// Off by default (`PRISM_DIST_CUDA_AWARE=0`) because transports such as MS-MPI
+/// require host-staged transfers; enable on clusters built with CUDA-aware MPI
+/// (for example Open MPI + UCX or MVAPICH2-GDR).
+pub fn cuda_aware_enabled() -> bool {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| bool_knob("PRISM_DIST_CUDA_AWARE", false))
+}
+
 /// Shared handle to a rank transport for distributed simulation.
 pub struct DistributedContext {
     comm: Arc<dyn RankComm>,

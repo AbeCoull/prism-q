@@ -1230,7 +1230,7 @@ pub(super) fn decide_marginals_after_spd(
     limits: &ResolvedLimits,
 ) -> Result<MarginalRoute> {
     #[cfg(feature = "distributed")]
-    if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
+    if kind.distributed_target().is_some() {
         return Ok(MarginalRoute::Common(CommonObservableRoute::Native(
             resolve_backend(kind, circuit, false, limits),
         )));
@@ -1575,12 +1575,12 @@ fn validate_trajectory_plan(
     // under the export cap, gathering the whole state when the pair cannot sit in the
     // local slice.
     #[cfg(feature = "distributed")]
-    if let BackendKind::StatevectorDistributed { context } = kind
+    if let Some(target) = kind.distributed_target()
         && noise_model.has_two_qubit_kraus()
     {
         let name = crate::backend::distributed_statevector::BACKEND_NAME;
         crate::backend::reduced_density::reduced_density_side(name, 2, limits)?;
-        let rank_bits = context.size().trailing_zeros() as usize;
+        let rank_bits = target.context.size().trailing_zeros() as usize;
         if circuit.num_qubits.saturating_sub(rank_bits) < 2 {
             crate::backend::dense_statevector_len(
                 name,

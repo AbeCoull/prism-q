@@ -514,9 +514,9 @@ pub(super) fn inspect<S>(
         } => {
             validate_adjoint_gradient_request(req)?;
             #[cfg(feature = "distributed")]
-            if let BackendKind::StatevectorDistributed { context } = req.kind {
+            if let Some(target) = req.kind.distributed_target() {
                 return Ok(backend_plan(
-                    &BackendPlan::Distributed(context.clone()),
+                    &BackendPlan::Distributed(target),
                     req.kind,
                     req.circuit,
                     limits,
@@ -1109,7 +1109,7 @@ fn check_diagnostic_plan_caps(
         }
         Query::Entropy(q) if p.would_fail.is_none() => {
             #[cfg(feature = "distributed")]
-            let handled_distributed = if let BackendPlan::Distributed(ctx) = backend {
+            let handled_distributed = if let BackendPlan::Distributed(target) = backend {
                 let side = q.len().min(n.saturating_sub(q.len()));
                 if let Err(error) = crate::backend::schmidt::check_schmidt_side(
                     "distributed_statevector",
@@ -1119,7 +1119,7 @@ fn check_diagnostic_plan_caps(
                 ) {
                     p.would_fail = Some(error);
                 } else {
-                    let rank_bits = ctx.size().trailing_zeros() as usize;
+                    let rank_bits = target.context.size().trailing_zeros() as usize;
                     let local_qubits = n.saturating_sub(rank_bits);
                     if side > local_qubits
                         && let Err(error) = crate::backend::dense_statevector_len(
@@ -1210,7 +1210,7 @@ fn inspect_probability(
 ) -> Result<Plan> {
     validate_explicit_backend(kind, circuit, limits)?;
     #[cfg(feature = "distributed")]
-    if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
+    if kind.distributed_target().is_some() {
         return Ok(execution_plan(
             &resolve(kind, circuit, false, limits),
             kind,
@@ -1375,8 +1375,8 @@ fn backend_plan(
         p.would_fail = crate::backend::sparse::check_index_width(circuit.num_qubits).err();
     }
     #[cfg(feature = "distributed")]
-    if let BackendPlan::Distributed(context) = backend {
-        let size = context.size();
+    if let BackendPlan::Distributed(target) = backend {
+        let size = target.context.size();
         if !size.is_power_of_two() {
             p.would_fail = Some(PrismError::BackendUnsupported {
                 backend: "distributed_statevector".into(),
@@ -1403,6 +1403,22 @@ fn backend_plan(
                     LimitKnob::StatevectorQubits,
                 )
                 .err();
+                #[cfg(feature = "gpu")]
+                if let Some(gpu) = target.gpu.as_ref() {
+                    p.placement = Placement::Device;
+                    if p.would_fail.is_none() {
+                        let needed = (local_qubits < usize::BITS as usize - 4).then(|| {
+                            (1usize << local_qubits) * crate::gpu::STATEVECTOR_BYTES_PER_AMPLITUDE
+                        });
+                        p.would_fail = gpu
+                            .require_device_bytes(
+                                "distributed_statevector",
+                                format!("the {local_qubits}-qubit shard on the device"),
+                                needed,
+                            )
+                            .err();
+                    }
+                }
             }
         }
     }

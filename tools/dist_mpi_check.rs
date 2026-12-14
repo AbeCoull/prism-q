@@ -135,7 +135,14 @@ fn run() {
     observable_check(ctx.clone(), num_qubits);
 
     // Distributed adjoint gradient against parameter-shift and dense reference.
-    gradient_check(ctx, num_qubits);
+    gradient_check(ctx.clone(), num_qubits);
+
+    // Non-blocking sendrecv overlap progress check under MPI.
+    overlap_check();
+
+    // GPU-backed distributed shards when built with `gpu` on a CUDA host.
+    #[cfg(feature = "gpu")]
+    gpu_shard_check(ctx, num_qubits);
 }
 
 /// Repetition count of the timed arm, from `PRISM_DIST_TIMED_REPS`. Unset runs
@@ -521,6 +528,138 @@ fn gradient_check(
         println!(
             "GRAD: {size} ranks, params={}, max_shift_diff={max_diff:.2e}, max_sv_diff={max_sv_diff:.2e}",
             adj.gradient.len()
+        );
+    }
+}
+
+#[cfg(feature = "distributed-mpi")]
+fn overlap_check() {
+    use num_complex::Complex64;
+    use prism_q::distributed::comm::{MpiComm, RankComm};
+
+    let comm = MpiComm::attach_world()
+        .expect("attach MPI world")
+        .expect("MPI must be initialized");
+    let rank = comm.rank();
+    let size = comm.size();
+    let partner = if size > 1 { rank ^ 1 } else { rank };
+    let send: Vec<Complex64> = (0..64)
+        .map(|k| Complex64::new((rank * 1000 + k) as f64, -(k as f64)))
+        .collect();
+    let mut recv = vec![Complex64::new(0.0, 0.0); 64];
+    let mut ran = false;
+    comm.sendrecv_c64_overlap(partner, &send, &mut recv, &mut || {
+        ran = true;
+    });
+    assert!(ran, "overlap work callback must run on rank {rank}");
+    for (k, &got) in recv.iter().enumerate() {
+        let want = Complex64::new((partner * 1000 + k) as f64, -(k as f64));
+        assert_eq!(got, want, "rank {rank} overlap slot {k}");
+    }
+    if rank == 0 {
+        println!("OVERLAP: {size} ranks, 64 amplitudes verified");
+    }
+}
+
+#[cfg(all(feature = "distributed-mpi", feature = "gpu"))]
+fn gpu_shard_check(
+    ctx: std::sync::Arc<prism_q::distributed::DistributedContext>,
+    num_qubits: usize,
+) {
+    use prism_q::circuit::Parameters;
+    use prism_q::circuit::builder::CircuitBuilder;
+    use prism_q::distributed::comm::{MpiComm, RankComm};
+    use prism_q::gpu::GpuContext;
+    use prism_q::{BackendKind, PauliObservable, PauliTerm, Placement, simulate};
+
+    const SEED: u64 = 42;
+    const TOL: f64 = 1e-8;
+
+    let comm = MpiComm::attach_world()
+        .expect("attach MPI world")
+        .expect("MPI must be initialized");
+    let local_avail = u64::from(GpuContext::is_available());
+    let all_avail = comm.allgather_u64(&[local_avail]);
+    if all_avail.iter().any(|&v| v == 0) {
+        if ctx.rank() == 0 {
+            println!("GPU-SHARD: skipped (CUDA device not available on every rank)");
+        }
+        return;
+    }
+    let gpu = GpuContext::new(0).expect("init CUDA context");
+    let n = num_qubits.min(12);
+    let top = n - 1;
+    let hi = n - 2;
+    let mut b = CircuitBuilder::new(n);
+    for q in 0..n {
+        b.ry(0.2 + 0.05 * q as f64, q);
+    }
+    for q in 0..n - 1 {
+        b.cx(q, q + 1);
+    }
+    b.rzz(0.3, 0, top).swap(1, top).rx(0.4, top).ry(-0.3, hi);
+    let circuit = b.build();
+    let params = Parameters::all_rotations(&circuit);
+    let ham = PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(top)]),
+        (-0.5, vec![PauliTerm::x(top)]),
+        (0.4, vec![PauliTerm::y(hi), PauliTerm::x(top)]),
+        (0.9, Vec::new()),
+    ])
+    .expect("hamiltonian");
+
+    let rank = ctx.rank();
+    let size = ctx.size();
+    let out = simulate(&circuit)
+        .distributed_gpu(ctx.clone(), gpu.clone())
+        .seed(SEED)
+        .run()
+        .expect("distributed GPU run");
+    assert_eq!(out.metadata.placement, Placement::Device);
+    let var = simulate(&circuit)
+        .distributed_gpu(ctx.clone(), gpu.clone())
+        .seed(SEED)
+        .observable_variance(&ham)
+        .expect("distributed GPU variance");
+    let grad = simulate(&circuit)
+        .distributed_gpu(ctx, gpu)
+        .seed(SEED)
+        .expectation_gradient(&ham, &params)
+        .expect("distributed GPU adjoint gradient");
+
+    if rank == 0 {
+        let ref_out = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .run()
+            .expect("reference run");
+        let ref_var = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .observable_variance(&ham)
+            .expect("reference variance");
+        let ref_grad = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .expectation_gradient(&ham, &params)
+            .expect("reference gradient");
+        let gpu_probs = out.probabilities.expect("probs").to_vec();
+        let ref_probs = ref_out.probabilities.expect("ref probs").to_vec();
+        let mut max_prob_err = 0.0_f64;
+        for (a, e) in gpu_probs.iter().zip(ref_probs.iter()) {
+            max_prob_err = max_prob_err.max((a - e).abs());
+        }
+        assert!(max_prob_err < TOL, "GPU shard prob err {max_prob_err:.3e}");
+        assert!((var.mean - ref_var.mean).abs() < TOL);
+        assert!((var.variance - ref_var.variance).abs() < TOL);
+        assert!((grad.value - ref_grad.value).abs() < TOL);
+        let mut max_grad_err = 0.0_f64;
+        for (a, e) in grad.gradient.iter().zip(ref_grad.gradient.iter()) {
+            max_grad_err = max_grad_err.max((a - e).abs());
+        }
+        assert!(max_grad_err < TOL, "GPU shard grad err {max_grad_err:.3e}");
+        println!(
+            "GPU-SHARD: {size} ranks, {n} qubits, max_prob_err={max_prob_err:.2e}, max_grad_err={max_grad_err:.2e}"
         );
     }
 }

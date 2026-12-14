@@ -24,6 +24,8 @@ pub(crate) use batch::{
     launch_apply_multi_fused_diagonal,
 };
 pub(crate) use expect::{group_moments, operator_moments, pauli_sums};
+#[cfg(feature = "distributed")]
+pub(crate) use gates::launch_combine_shard;
 pub(crate) use gates::{
     Route2q, launch_apply_cu, launch_apply_cu_phase, launch_apply_cx, launch_apply_cz,
     launch_apply_diagonal_1q, launch_apply_fused_2q, launch_apply_gate_1q, launch_apply_matrix_2q,

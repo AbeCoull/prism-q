@@ -133,6 +133,8 @@ fn assert_probs_match(circuit: &Circuit) {
 mod exchange;
 mod fused_agreement;
 mod gates;
+#[cfg(feature = "gpu")]
+mod gpu_shards;
 mod rdm_observables;
 mod shots_noise;
 

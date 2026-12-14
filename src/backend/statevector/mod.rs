@@ -838,6 +838,120 @@ impl StatevectorBackend {
         self.gpu_state.as_mut()
     }
 
+    /// Apply a borrowed gate to either the GPU-resident state or the host state.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn apply_gate_ref(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.dispatch_gate_gpu(gate, targets);
+        }
+        self.dispatch_gate(gate, targets);
+        Ok(())
+    }
+
+    /// Multiply every device amplitude by `factor`.
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_scale_global(&mut self, factor: Complex64) -> Result<()> {
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("gpu_scale_global called without gpu_state");
+        let ctx = gpu.context().clone();
+        crate::gpu::kernels::dense::launch_apply_diagonal_1q(&ctx, gpu, 0, factor, factor)
+    }
+
+    /// Scaled probability mass of `qubit == outcome` on the device (`pending_norm^2` applied).
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_prob_outcome(&self, qubit: usize, outcome: bool) -> Result<f64> {
+        let gpu = self
+            .gpu_state
+            .as_ref()
+            .expect("gpu_prob_outcome called without gpu_state");
+        let ctx = gpu.context();
+        if outcome {
+            crate::gpu::kernels::dense::measure_prob_one(ctx, gpu, qubit)
+        } else {
+            let rho = crate::gpu::kernels::dense::reduced_density_matrix_1q(ctx, gpu, qubit)?;
+            Ok(rho[0][0].re)
+        }
+    }
+
+    /// Total scaled norm squared of the device shard (`pending_norm^2` applied).
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_norm_sqr(&self) -> Result<f64> {
+        let gpu = self
+            .gpu_state
+            .as_ref()
+            .expect("gpu_norm_sqr called without gpu_state");
+        let ctx = gpu.context();
+        let rho = crate::gpu::kernels::dense::reduced_density_matrix_1q(ctx, gpu, 0)?;
+        Ok(rho[0][0].re + rho[1][1].re)
+    }
+
+    /// Collapse a local qubit on the device without updating `pending_norm`.
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_collapse_local(&mut self, qubit: usize, outcome: bool) -> Result<()> {
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("gpu_collapse_local called without gpu_state");
+        let ctx = gpu.context().clone();
+        crate::gpu::kernels::dense::measure_collapse(&ctx, gpu, qubit, outcome)
+    }
+
+    /// Zero all amplitudes in the device buffer in place.
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_zero_state(&mut self) -> Result<()> {
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("gpu_zero_state called without gpu_state");
+        let ctx = gpu.context().clone();
+        gpu.buffer_mut().zero(ctx.device())
+    }
+
+    /// Scale the device state's deferred norm and fold it if large.
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn gpu_scale_pending_norm(&mut self, factor: f64) -> Result<()> {
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("gpu_scale_pending_norm called without gpu_state");
+        gpu.scale_pending_norm(factor);
+        gpu.fold_pending_norm_if_large()
+    }
+
+    /// Temporarily move raw device amplitudes into `self.state` and detach `gpu_state`,
+    /// returning the detached `GpuState` to restore via [`Self::restore_gpu_from_host`].
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn detach_gpu_to_host(&mut self) -> Result<Option<GpuState>> {
+        let Some(gpu) = self.gpu_state.take() else {
+            return Ok(None);
+        };
+        let len = 1usize << self.num_qubits;
+        self.state.resize(len, Complex64::new(0.0, 0.0));
+        gpu.buffer().copy_to_host(
+            gpu.context().device(),
+            crate::gpu::complex_as_interleaved_mut(&mut self.state),
+        )?;
+        self.pending_norm = gpu.pending_norm();
+        Ok(Some(gpu))
+    }
+
+    /// Upload `self.state` back into `gpu`, reattach it, and clear host storage.
+    #[cfg(all(feature = "gpu", feature = "distributed"))]
+    pub(crate) fn restore_gpu_from_host(&mut self, mut gpu: GpuState) -> Result<()> {
+        let ctx = gpu.context().clone();
+        gpu.buffer_mut().copy_from_host(
+            ctx.device(),
+            crate::gpu::complex_as_interleaved(&self.state),
+        )?;
+        gpu.set_pending_norm(self.pending_norm);
+        self.state.clear();
+        self.gpu_state = Some(gpu);
+        Ok(())
+    }
+
     fn apply_stream(&mut self, instructions: &[Instruction]) -> crate::error::Result<()> {
         use crate::backend::Backend;
         if !self.is_gpu_resident() && schedule::enabled(self.num_qubits) {

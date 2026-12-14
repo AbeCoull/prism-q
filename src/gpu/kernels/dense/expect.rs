@@ -212,10 +212,33 @@ pub(crate) fn operator_moments(
     state: &GpuState,
     table: &crate::observable::OperatorTable,
 ) -> Result<(f64, f64)> {
+    let dim: u64 = 1u64 << state.num_qubits();
+    if dim as usize >= super::super::adjoint::MIN_GPU_TILED_DIM
+        && table.zs.len() >= super::super::adjoint::MIN_GPU_TILED_TERMS
+    {
+        let mut raw_terms = Vec::with_capacity(table.zs.len());
+        for (g, &xmask) in table.xs.iter().enumerate() {
+            for t in table.offsets[g]..table.offsets[g + 1] {
+                let c = table.coefficients[t];
+                raw_terms.push((xmask as u64, table.zs[t] as u64, c.re, c.im));
+            }
+        }
+        let (s0, s1, s2) = super::super::adjoint::launch_complex_tiled_operator(
+            ctx,
+            state.buffer(),
+            None,
+            dim as usize,
+            &raw_terms,
+        )?;
+        return Ok(if s0 == 0.0 {
+            (0.0, 0.0)
+        } else {
+            (s1 / s0, s2 / s0)
+        });
+    }
     let device = ctx.device();
     let stream = device.stream()?;
     let func = device.function("sv_operator_moments")?;
-    let dim: u64 = 1u64 << state.num_qubits();
     let num_groups = require_u32("sv_operator_moments", "groups", table.xs.len())?;
     let xs: Vec<u64> = table.xs.iter().map(|&x| x as u64).collect();
     let offsets = table

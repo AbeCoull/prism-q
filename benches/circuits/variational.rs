@@ -421,6 +421,38 @@ fn bench_observable_variance(c: &mut Criterion) {
             });
         }
     }
+    {
+        let n = 20usize;
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let observable =
+            PauliObservable::from_terms(circuits::jordan_wigner_hamiltonian(n, 3000, SEED))
+                .unwrap();
+        group.bench_with_input(BenchmarkId::new("jw_3000", n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::Statevector)
+                        .seed(SEED)
+                        .observable_variance(&observable)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
+fn bench_gradient_jw(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/jw_3000");
+    configure_group(&mut group);
+    let n = 20usize;
+    let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+    let params = Parameters::all_rotations(&circuit);
+    let ham =
+        PauliObservable::from_terms(circuits::jordan_wigner_hamiltonian(n, 3000, SEED)).unwrap();
+    group.bench_with_input(BenchmarkId::new("adjoint", n), &circuit, |b, circ| {
+        b.iter(|| black_box(run_expectation_gradient(circ, &ham, &params, 42).unwrap()));
+    });
     group.finish();
 }
 
@@ -780,6 +812,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_qaoa(c);
     bench_gradient_prefix(c);
     bench_gradient_shift_small(c);
+    bench_gradient_jw(c);
     bench_batch_sweep(c);
     bench_prepared_energy(c);
     bench_observable_variance(c);

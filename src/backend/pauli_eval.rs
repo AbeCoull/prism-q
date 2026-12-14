@@ -497,6 +497,14 @@ pub(crate) fn operator_moment_partials(
     state: &[Complex64],
     table: &OperatorTable,
 ) -> (f64, f64, f64) {
+    if state.len() >= crate::backend::tiled_pauli::TILE_LEN
+        && state.len().is_power_of_two()
+        && table.zs.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+        && table.xs.iter().all(|&x| x < state.len())
+    {
+        return crate::backend::tiled_pauli::operator_moment_partials_tiled(state, table);
+    }
+
     let accumulate = |acc: &mut (f64, f64, f64), base: usize, len: usize| {
         for k in base..base + len {
             let amp = state[k];
@@ -639,6 +647,15 @@ fn expectation_sums(
         .filter(|&&(xmask, _, _)| xmask != 0)
         .map(|&(xmask, zmask, _)| (xmask, zmask))
         .collect();
+
+    if state.len() >= crate::backend::tiled_pauli::TILE_LEN
+        && state.len().is_power_of_two()
+        && (z_only.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+            || general.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS)
+        && general.iter().all(|&(xmask, _)| xmask < state.len())
+    {
+        return crate::backend::tiled_pauli::expectation_sums_tiled(state, &z_only, &general);
+    }
 
     let accumulate =
         |z_acc: &mut [f64], g_acc: &mut [Complex64], norm: &mut f64, base: usize, len: usize| {

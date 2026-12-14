@@ -564,6 +564,7 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "pp_expect_z_n128",
     // GPU adjoint gradient kernels.
     "adjoint_complex_build_lambda_and_value",
+    "adjoint_complex_tiled_operator",
     "adjoint_real_build_lambda_and_value",
     "adjoint_complex_pauli_sandwiches_im",
     "adjoint_real_pauli_sandwiches_im",

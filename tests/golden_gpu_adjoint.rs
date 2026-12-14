@@ -385,3 +385,57 @@ fn gpu_adjoint_small_fallback_and_vram_limit() {
         .unwrap_err();
     assert!(matches!(err, PrismError::ResourceLimit(_)));
 }
+
+#[test]
+fn complex_gpu_tiled_jw_adjoint_and_variance_match_cpu() {
+    let Some(ctx) = ctx() else { return };
+
+    let n = 12;
+    let hea = circuits::hardware_efficient_ansatz(n, 2, SEED);
+    let params = Parameters::all_rotations(&hea);
+    let jw_terms = circuits::jordan_wigner_hamiltonian(n, 300, 0xDEAD_BEEF);
+    let ham = PauliObservable::from_terms(jw_terms).unwrap();
+
+    let cpu_grad = run_expectation_gradient(&hea, &ham, &params, SEED).unwrap();
+    let gpu_grad = simulate(&hea)
+        .backend(BackendKind::StatevectorGpu {
+            context: ctx.clone(),
+        })
+        .seed(SEED)
+        .expectation_gradient(&ham, &params)
+        .unwrap();
+
+    assert!(
+        (gpu_grad.value - cpu_grad.value).abs() < 1e-10,
+        "JW adjoint value mismatch: gpu={} cpu={}",
+        gpu_grad.value,
+        cpu_grad.value
+    );
+    for (k, (&g, &c)) in gpu_grad.gradient.iter().zip(&cpu_grad.gradient).enumerate() {
+        assert!(
+            (g - c).abs() < 1e-10,
+            "JW adjoint grad[{k}] mismatch: gpu={g} cpu={c}"
+        );
+    }
+
+    let cpu_var = simulate(&hea).seed(SEED).observable_variance(&ham).unwrap();
+    let gpu_var = simulate(&hea)
+        .backend(BackendKind::StatevectorGpu {
+            context: ctx.clone(),
+        })
+        .seed(SEED)
+        .observable_variance(&ham)
+        .unwrap();
+    assert!(
+        (gpu_var.mean - cpu_var.mean).abs() < 1e-10,
+        "JW variance mean mismatch: gpu={} cpu={}",
+        gpu_var.mean,
+        cpu_var.mean
+    );
+    assert!(
+        (gpu_var.variance - cpu_var.variance).abs() < 1e-9,
+        "JW variance mismatch: gpu={} cpu={}",
+        gpu_var.variance,
+        cpu_var.variance
+    );
+}

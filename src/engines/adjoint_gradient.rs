@@ -1019,6 +1019,26 @@ pub(crate) fn build_lambda_and_value(
     phi: &[Complex64],
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<(f64, Vec<Complex64>)> {
+    let dim = phi.len();
+    if dim >= crate::backend::tiled_pauli::TILE_LEN
+        && masked.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+    {
+        assert!(
+            dim.is_power_of_two() && masked.iter().all(|&(_, xmask, _, _)| xmask < dim),
+            "observable masks must index the state dimension"
+        );
+        let mut lambda: Vec<Complex64> = Vec::new();
+        reserve_dense_output(
+            &mut lambda,
+            dim,
+            "Statevector",
+            "adjoint gradient lambda state",
+        )?;
+        lambda.resize(dim, Complex64::new(0.0, 0.0));
+        let value =
+            crate::backend::tiled_pauli::build_lambda_and_value_tiled(phi, masked, &mut lambda);
+        return Ok((value, lambda));
+    }
     let groups = group_terms_by_xmask(masked);
     build_lambda_and_value_with(
         phi,
@@ -1034,6 +1054,29 @@ fn build_lambda_and_value_real(
     phi: &[f64],
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<(f64, Vec<f64>)> {
+    let dim = phi.len();
+    if dim >= crate::backend::tiled_pauli::TILE_LEN
+        && masked.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+    {
+        assert!(
+            dim.is_power_of_two() && masked.iter().all(|&(_, xmask, _, _)| xmask < dim),
+            "observable masks must index the state dimension"
+        );
+        let mut lambda: Vec<f64> = Vec::new();
+        reserve_dense_output(
+            &mut lambda,
+            dim,
+            "RealStatevector",
+            "real adjoint gradient lambda state",
+        )?;
+        lambda.resize(dim, 0.0);
+        let value = crate::backend::tiled_pauli::build_real_lambda_and_value_tiled(
+            phi,
+            masked,
+            &mut lambda,
+        );
+        return Ok((value, lambda));
+    }
     let groups = group_real_terms_by_xmask(masked);
     build_lambda_and_value_with(
         phi,

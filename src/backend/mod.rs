@@ -72,6 +72,7 @@ pub mod stabilizer;
 pub mod statevector;
 pub(crate) mod tensor_linalg;
 pub mod tensornetwork;
+pub(crate) mod tiled_pauli;
 pub mod tn_bp;
 mod validate;
 pub(crate) mod word_ops;

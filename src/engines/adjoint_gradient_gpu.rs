@@ -185,6 +185,23 @@ fn build_complex_lambda_gpu(
     dim: usize,
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<f64> {
+    if masked.is_empty() {
+        return Ok(0.0);
+    }
+    if dim >= ak::MIN_GPU_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+        let raw_terms: Vec<(u64, u64, f64, f64)> = masked
+            .iter()
+            .map(|&(coeff, xmask, zmask, num_y)| {
+                let factor = crate::observable::i_pow(num_y) * coeff;
+                (xmask as u64, zmask as u64, factor.re, factor.im)
+            })
+            .collect();
+        let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+        let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+        let (_, val, _) =
+            ak::launch_complex_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, &raw_terms)?;
+        return Ok(val);
+    }
     let groups = group_terms_by_xmask(masked);
     if groups.is_empty() {
         return Ok(0.0);

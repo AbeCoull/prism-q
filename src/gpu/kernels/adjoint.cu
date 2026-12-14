@@ -91,6 +91,230 @@ extern "C" __launch_bounds__(256) __global__ void adjoint_complex_build_lambda_a
     }
 }
 
+extern "C" __launch_bounds__(256) __global__ void adjoint_complex_tiled_operator(
+    const double2 * __restrict__ phi,
+    double2 * __restrict__ lambda,
+    unsigned long long dim,
+    const unsigned long long * __restrict__ bucket_xhi,
+    const unsigned int * __restrict__ bucket_sub_offsets,
+    unsigned int num_buckets,
+    const unsigned int * __restrict__ sub_xlo,
+    const unsigned int * __restrict__ sub_mode,
+    const unsigned int * __restrict__ sub_zlo_offsets,
+    const unsigned int * __restrict__ zlo_vals,
+    const unsigned int * __restrict__ zlo_term_offsets,
+    const unsigned long long * __restrict__ term_zhi,
+    const double * __restrict__ term_re,
+    const double * __restrict__ term_im,
+    int write_lambda,
+    double * __restrict__ out_partials)
+{
+    __shared__ double2 smem_src[1024];
+    __shared__ double2 smem_w[1024];
+    __shared__ unsigned int smem_zlo[16];
+    __shared__ double warp_s0[8];
+    __shared__ double warp_s1[8];
+    __shared__ double warp_s2[8];
+
+    unsigned int t = threadIdx.x;
+    unsigned long long num_tiles = dim >> 10;
+    double local_s0 = 0.0;
+    double local_s1 = 0.0;
+    double local_s2 = 0.0;
+
+    for (unsigned long long tile = blockIdx.x; tile < num_tiles; tile += gridDim.x) {
+        unsigned long long i_hi = tile << 10;
+        double2 acc0 = make_double2(0.0, 0.0);
+        double2 acc1 = make_double2(0.0, 0.0);
+        double2 acc2 = make_double2(0.0, 0.0);
+        double2 acc3 = make_double2(0.0, 0.0);
+
+        for (unsigned int b = 0; b < num_buckets; ++b) {
+            unsigned long long src_hi = i_hi ^ bucket_xhi[b];
+            smem_src[t]       = phi[src_hi + t];
+            smem_src[t + 256] = phi[src_hi + t + 256];
+            smem_src[t + 512] = phi[src_hi + t + 512];
+            smem_src[t + 768] = phi[src_hi + t + 768];
+            __syncthreads();
+
+            unsigned int s_start = bucket_sub_offsets[b];
+            unsigned int s_end = bucket_sub_offsets[b + 1];
+            for (unsigned int s_idx = s_start; s_idx < s_end; ++s_idx) {
+                unsigned int x_lo = sub_xlo[s_idx];
+                unsigned int z_start = sub_zlo_offsets[s_idx];
+                unsigned int z_end = sub_zlo_offsets[s_idx + 1];
+                unsigned int n_zlo = z_end - z_start;
+
+                if (sub_mode[s_idx] == 0u) {
+                    if (t < n_zlo) {
+                        unsigned int z_idx = z_start + t;
+                        unsigned int t_start = zlo_term_offsets[z_idx];
+                        unsigned int t_end = zlo_term_offsets[z_idx + 1];
+                        double wr = 0.0;
+                        double wi = 0.0;
+                        for (unsigned int k = t_start; k < t_end; ++k) {
+                            double sgn = (__popcll(src_hi & term_zhi[k]) & 1) ? -1.0 : 1.0;
+                            wr = fma(sgn, term_re[k], wr);
+                            wi = fma(sgn, term_im[k], wi);
+                        }
+                        smem_w[t] = make_double2(wr, wi);
+                        smem_zlo[t] = zlo_vals[z_idx];
+                    }
+                    __syncthreads();
+
+                    unsigned int s0 = t ^ x_lo;
+                    unsigned int s1 = (t + 256u) ^ x_lo;
+                    unsigned int s2 = (t + 512u) ^ x_lo;
+                    unsigned int s3 = (t + 768u) ^ x_lo;
+                    double w0r = 0.0, w0i = 0.0;
+                    double w1r = 0.0, w1i = 0.0;
+                    double w2r = 0.0, w2i = 0.0;
+                    double w3r = 0.0, w3i = 0.0;
+                    for (unsigned int m = 0; m < n_zlo; ++m) {
+                        unsigned int zm = smem_zlo[m];
+                        double2 wm = smem_w[m];
+                        double g0 = (__popc(s0 & zm) & 1) ? -1.0 : 1.0;
+                        double g1 = (__popc(s1 & zm) & 1) ? -1.0 : 1.0;
+                        double g2 = (__popc(s2 & zm) & 1) ? -1.0 : 1.0;
+                        double g3 = (__popc(s3 & zm) & 1) ? -1.0 : 1.0;
+                        w0r = fma(g0, wm.x, w0r); w0i = fma(g0, wm.y, w0i);
+                        w1r = fma(g1, wm.x, w1r); w1i = fma(g1, wm.y, w1i);
+                        w2r = fma(g2, wm.x, w2r); w2i = fma(g2, wm.y, w2i);
+                        w3r = fma(g3, wm.x, w3r); w3i = fma(g3, wm.y, w3i);
+                    }
+                    double2 p0 = smem_src[s0];
+                    double2 p1 = smem_src[s1];
+                    double2 p2 = smem_src[s2];
+                    double2 p3 = smem_src[s3];
+                    acc0.x = fma(w0r, p0.x, fma(-w0i, p0.y, acc0.x));
+                    acc0.y = fma(w0r, p0.y, fma(w0i, p0.x, acc0.y));
+                    acc1.x = fma(w1r, p1.x, fma(-w1i, p1.y, acc1.x));
+                    acc1.y = fma(w1r, p1.y, fma(w1i, p1.x, acc1.y));
+                    acc2.x = fma(w2r, p2.x, fma(-w2i, p2.y, acc2.x));
+                    acc2.y = fma(w2r, p2.y, fma(w2i, p2.x, acc2.y));
+                    acc3.x = fma(w3r, p3.x, fma(-w3i, p3.y, acc3.x));
+                    acc3.y = fma(w3r, p3.y, fma(w3i, p3.x, acc3.y));
+                    __syncthreads();
+                } else {
+                    smem_w[t]       = make_double2(0.0, 0.0);
+                    smem_w[t + 256] = make_double2(0.0, 0.0);
+                    smem_w[t + 512] = make_double2(0.0, 0.0);
+                    smem_w[t + 768] = make_double2(0.0, 0.0);
+                    __syncthreads();
+
+                    for (unsigned int m = t; m < n_zlo; m += 256u) {
+                        unsigned int z_idx = z_start + m;
+                        unsigned int t_start = zlo_term_offsets[z_idx];
+                        unsigned int t_end = zlo_term_offsets[z_idx + 1];
+                        double wr = 0.0;
+                        double wi = 0.0;
+                        for (unsigned int k = t_start; k < t_end; ++k) {
+                            double sgn = (__popcll(src_hi & term_zhi[k]) & 1) ? -1.0 : 1.0;
+                            wr = fma(sgn, term_re[k], wr);
+                            wi = fma(sgn, term_im[k], wi);
+                        }
+                        smem_w[zlo_vals[z_idx]] = make_double2(wr, wi);
+                    }
+                    __syncthreads();
+
+                    for (int stage = 0; stage < 10; ++stage) {
+                        int step = 1 << stage;
+                        int mask = step - 1;
+                        #pragma unroll
+                        for (int bfly = 0; bfly < 2; ++bfly) {
+                            int pair = (int)t + bfly * 256;
+                            int lo = pair & mask;
+                            int hi = pair >> stage;
+                            int idx0 = (hi << (stage + 1)) | lo;
+                            int idx1 = idx0 | step;
+                            double2 a = smem_w[idx0];
+                            double2 b_val = smem_w[idx1];
+                            smem_w[idx0] = make_double2(a.x + b_val.x, a.y + b_val.y);
+                            smem_w[idx1] = make_double2(a.x - b_val.x, a.y - b_val.y);
+                        }
+                        __syncthreads();
+                    }
+
+                    unsigned int s0 = t ^ x_lo;
+                    unsigned int s1 = (t + 256u) ^ x_lo;
+                    unsigned int s2 = (t + 512u) ^ x_lo;
+                    unsigned int s3 = (t + 768u) ^ x_lo;
+                    double2 w0 = smem_w[s0], p0 = smem_src[s0];
+                    double2 w1 = smem_w[s1], p1 = smem_src[s1];
+                    double2 w2 = smem_w[s2], p2 = smem_src[s2];
+                    double2 w3 = smem_w[s3], p3 = smem_src[s3];
+                    acc0.x = fma(w0.x, p0.x, fma(-w0.y, p0.y, acc0.x));
+                    acc0.y = fma(w0.x, p0.y, fma(w0.y, p0.x, acc0.y));
+                    acc1.x = fma(w1.x, p1.x, fma(-w1.y, p1.y, acc1.x));
+                    acc1.y = fma(w1.x, p1.y, fma(w1.y, p1.x, acc1.y));
+                    acc2.x = fma(w2.x, p2.x, fma(-w2.y, p2.y, acc2.x));
+                    acc2.y = fma(w2.x, p2.y, fma(w2.y, p2.x, acc2.y));
+                    acc3.x = fma(w3.x, p3.x, fma(-w3.y, p3.y, acc3.x));
+                    acc3.y = fma(w3.x, p3.y, fma(w3.y, p3.x, acc3.y));
+                    __syncthreads();
+                }
+            }
+        }
+
+        unsigned long long idx0 = i_hi + t;
+        unsigned long long idx1 = idx0 + 256ULL;
+        unsigned long long idx2 = idx0 + 512ULL;
+        unsigned long long idx3 = idx0 + 768ULL;
+        if (write_lambda) {
+            lambda[idx0] = acc0;
+            lambda[idx1] = acc1;
+            lambda[idx2] = acc2;
+            lambda[idx3] = acc3;
+        }
+        double2 q0 = phi[idx0];
+        double2 q1 = phi[idx1];
+        double2 q2 = phi[idx2];
+        double2 q3 = phi[idx3];
+        local_s0 = fma(q0.x, q0.x, fma(q0.y, q0.y, local_s0));
+        local_s0 = fma(q1.x, q1.x, fma(q1.y, q1.y, local_s0));
+        local_s0 = fma(q2.x, q2.x, fma(q2.y, q2.y, local_s0));
+        local_s0 = fma(q3.x, q3.x, fma(q3.y, q3.y, local_s0));
+        local_s1 = fma(q0.x, acc0.x, fma(q0.y, acc0.y, local_s1));
+        local_s1 = fma(q1.x, acc1.x, fma(q1.y, acc1.y, local_s1));
+        local_s1 = fma(q2.x, acc2.x, fma(q2.y, acc2.y, local_s1));
+        local_s1 = fma(q3.x, acc3.x, fma(q3.y, acc3.y, local_s1));
+        local_s2 = fma(acc0.x, acc0.x, fma(acc0.y, acc0.y, local_s2));
+        local_s2 = fma(acc1.x, acc1.x, fma(acc1.y, acc1.y, local_s2));
+        local_s2 = fma(acc2.x, acc2.x, fma(acc2.y, acc2.y, local_s2));
+        local_s2 = fma(acc3.x, acc3.x, fma(acc3.y, acc3.y, local_s2));
+    }
+
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        local_s0 += __shfl_down_sync(0xffffffffu, local_s0, offset);
+        local_s1 += __shfl_down_sync(0xffffffffu, local_s1, offset);
+        local_s2 += __shfl_down_sync(0xffffffffu, local_s2, offset);
+    }
+    unsigned int lane = t & 31u;
+    unsigned int warp = t >> 5;
+    if (lane == 0u) {
+        warp_s0[warp] = local_s0;
+        warp_s1[warp] = local_s1;
+        warp_s2[warp] = local_s2;
+    }
+    __syncthreads();
+    if (warp == 0u) {
+        double v0 = (lane < 8u) ? warp_s0[lane] : 0.0;
+        double v1 = (lane < 8u) ? warp_s1[lane] : 0.0;
+        double v2 = (lane < 8u) ? warp_s2[lane] : 0.0;
+        for (int offset = 4; offset > 0; offset >>= 1) {
+            v0 += __shfl_down_sync(0xffffffffu, v0, offset);
+            v1 += __shfl_down_sync(0xffffffffu, v1, offset);
+            v2 += __shfl_down_sync(0xffffffffu, v2, offset);
+        }
+        if (lane == 0u) {
+            unsigned long long out_base = (unsigned long long)blockIdx.x * 3ULL;
+            out_partials[out_base]     = v0;
+            out_partials[out_base + 1] = v1;
+            out_partials[out_base + 2] = v2;
+        }
+    }
+}
+
 extern "C" __launch_bounds__(256) __global__ void adjoint_real_build_lambda_and_value(
     const double * __restrict__ phi,
     double * __restrict__ lambda,

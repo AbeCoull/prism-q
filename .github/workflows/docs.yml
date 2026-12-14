@@ -56,7 +56,9 @@ jobs:
             echo "atlas=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Build book
-        run: mdbook build docs
+        run: |
+          mdbook build docs
+          rm -rf docs/book/atlas
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.scope.outputs.atlas == 'true'
         with:

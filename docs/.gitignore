@@ -1,0 +1,11 @@
+# Mirror docs/atlas/.gitignore at the mdBook root so `mdbook build docs` does not
+# copy node_modules, Playwright caches, or build output into docs/book/atlas/.
+atlas/node_modules/
+atlas/dist/
+atlas/.cache/
+atlas/test-results/
+atlas/playwright-report/
+atlas/.openai/
+atlas/public/native-gates.json
+atlas/public/native-fusion.json
+atlas/*.tsbuildinfo

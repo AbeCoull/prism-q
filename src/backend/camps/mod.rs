@@ -362,8 +362,9 @@ impl CampsBackend {
         Ok(rho)
     }
 
-    /// Polynomial-time sequential CAMPS basis-state sampler: each shot clones the state
-    /// and measures `Z_0..Z_{n-1}` in the Clifford frame using a per-shot substream.
+    /// Polynomial-time sequential CAMPS basis-state sampler: each shot reuses per-worker
+    /// scratch buffers to measure `Z_0..Z_{n-1}` in the Clifford frame using a per-shot
+    /// substream, skipping disentangling sweeps on the throwaway shot state.
     pub(crate) fn sample_basis_states_sequential(
         &self,
         num_shots: usize,
@@ -375,17 +376,20 @@ impl CampsBackend {
             return Ok(samples);
         }
 
+        let initial_zero_sites: Vec<bool> = (0..n)
+            .map(|q| {
+                self.mps
+                    .is_site_strictly_zero(q, disentangle::ZERO_SITE_TOL_SQ)
+            })
+            .collect();
         let words_per_shot = samples.words_per_shot();
-        let sample_one = |shot: usize, shot_words: &mut [u64]| -> Result<()> {
+        let sample_one = |ws: &mut disentangle::SamplingWorkspace,
+                          shot: usize,
+                          shot_words: &mut [u64]|
+         -> Result<()> {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
             rng.set_stream(shot as u64 + 2);
-            let mut clone = self.clone();
-            for q in 0..n {
-                if clone.measure_z_with_rng(q, &mut rng)? {
-                    shot_words[q / 64] |= 1u64 << (q % 64);
-                }
-            }
-            Ok(())
+            self.sample_one_shot(&initial_zero_sites, ws, &mut rng, shot_words)
         };
 
         #[cfg(feature = "parallel")]
@@ -394,13 +398,18 @@ impl CampsBackend {
                 .words_mut()
                 .par_chunks_mut(words_per_shot)
                 .enumerate()
-                .try_for_each(|(shot, shot_words)| sample_one(shot, shot_words))?;
+                .try_for_each_init(
+                    || disentangle::SamplingWorkspace::new(self),
+                    |ws, (shot, shot_words)| sample_one(ws, shot, shot_words),
+                )?;
             return Ok(samples);
         }
 
+        let mut ws = disentangle::SamplingWorkspace::new(self);
         for shot in 0..num_shots {
             let start = shot * words_per_shot;
             sample_one(
+                &mut ws,
                 shot,
                 &mut samples.words_mut()[start..start + words_per_shot],
             )?;
@@ -439,6 +448,19 @@ impl crate::backend::sealed::Sealed for CampsBackend {
             pauli_expectation: true,
             ..crate::backend::BackendCapabilities::DEFAULT
         }
+    }
+
+    fn damp_no_jump(&mut self, qubit: usize, gamma: f64, keep: f64) -> Option<f64> {
+        self.damp_no_jump_clifford(qubit, gamma, keep)
+    }
+
+    fn damping_probability(&mut self, qubit: usize) -> Option<Result<f64>> {
+        Some(self.damping_probability_clifford(qubit))
+    }
+
+    fn reseed_for_shot(&mut self, seed: u64) -> bool {
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        true
     }
 }
 
@@ -548,18 +570,24 @@ impl Backend for CampsBackend {
     }
 
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
-        let localize_ops = self.prefix.localize_qubits(&[qubit]);
-        for (g, t) in localize_ops {
-            self.mps.apply(&Instruction::Gate {
-                gate: g,
-                targets: t,
-            })?;
+        if matrix[0][1].norm_sqr() <= disentangle::DIAG_ZERO_TOL_SQ
+            && matrix[1][0].norm_sqr() <= disentangle::DIAG_ZERO_TOL_SQ
+        {
+            return self.apply_diagonal_1q_clifford(qubit, matrix[0][0], matrix[1][1]);
         }
-        self.mps.apply_1q_matrix(qubit, matrix)?;
-        if self.mps.current_max_bond_dim() > 1 {
-            self.disentangle_entangled_bonds()?;
+        if matrix[0][0].norm_sqr() <= disentangle::DIAG_ZERO_TOL_SQ
+            && matrix[1][1].norm_sqr() <= disentangle::DIAG_ZERO_TOL_SQ
+        {
+            self.apply_diagonal_1q_clifford(qubit, matrix[1][0], matrix[0][1])?;
+            self.apply_clifford(&Gate::X, &[qubit]);
+            return Ok(());
         }
-        Ok(())
+        self.apply_localized_1q_matrix(qubit, matrix)
+    }
+
+    fn qubit_probability(&self, qubit: usize) -> Result<f64> {
+        let z = self.qubit_z_expectation(qubit)?;
+        Ok((0.5 * (1.0 - z)).clamp(0.0, 1.0))
     }
 
     fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {

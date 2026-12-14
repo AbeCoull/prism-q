@@ -120,6 +120,26 @@ impl MpsBackend {
         let theta = scratch_slice(&mut self.scratch_theta, bl * chunk_size);
         gemm_nn(theta, left_data, right_data, bl * 2, bond_mid, 2 * br);
 
+        self.split_contracted_two_site(Some(&g), left_site, weight, maintained)
+    }
+
+    /// Apply an optional already-oriented 4x4 gate to the contracted two-site tensor
+    /// currently held in `self.scratch_theta`, then SVD-split back into `left_site` and
+    /// `left_site + 1`. Passing `None` reshapes the identity without 4x4 multiplies.
+    pub(super) fn split_contracted_two_site(
+        &mut self,
+        gate: Option<&[[Complex64; 4]; 4]>,
+        left_site: usize,
+        weight: WeightSide,
+        maintained: bool,
+    ) -> Result<bool> {
+        let right_site = left_site + 1;
+        let bl = self.sites[left_site].bond_left;
+        #[cfg(feature = "parallel")]
+        let bond_mid = self.sites[left_site].bond_right;
+        let br = self.sites[right_site].bond_right;
+        let chunk_size = 4 * br;
+
         // 2 & 3. Apply gate and reshape directly into column-major M (rows = bl*2, cols = 2*br):
         //    M[(α*2+i'), (j'*br+β)] = Σ_{i,j} G[i'2+j', i2+j] · Θ[α,i,j,β]
         let theta = &self.scratch_theta[..bl * chunk_size];
@@ -133,48 +153,101 @@ impl MpsBackend {
         #[cfg(not(feature = "parallel"))]
         let parallel = false;
 
-        if parallel {
-            #[cfg(feature = "parallel")]
-            mat.par_chunks_mut(rows).enumerate().for_each(|(c, col)| {
-                let jp = c / br;
-                let beta = c % br;
-                let g0 = g[jp];
-                let g1 = g[2 + jp];
-                for alpha in 0..bl {
-                    let base = alpha * chunk_size + beta;
-                    let z00 = theta[base];
-                    let z01 = theta[base + br];
-                    let z10 = theta[base + 2 * br];
-                    let z11 = theta[base + 3 * br];
-                    col[alpha * 2] = g0[0] * z00 + g0[1] * z01 + g0[2] * z10 + g0[3] * z11;
-                    col[alpha * 2 + 1] = g1[0] * z00 + g1[1] * z01 + g1[2] * z10 + g1[3] * z11;
+        match gate {
+            Some(g) => {
+                let g = *g;
+                if parallel {
+                    #[cfg(feature = "parallel")]
+                    mat.par_chunks_mut(rows).enumerate().for_each(|(c, col)| {
+                        let jp = c / br;
+                        let beta = c % br;
+                        let g0 = g[jp];
+                        let g1 = g[2 + jp];
+                        for alpha in 0..bl {
+                            let base = alpha * chunk_size + beta;
+                            let z00 = theta[base];
+                            let z01 = theta[base + br];
+                            let z10 = theta[base + 2 * br];
+                            let z11 = theta[base + 3 * br];
+                            col[alpha * 2] = g0[0] * z00 + g0[1] * z01 + g0[2] * z10 + g0[3] * z11;
+                            col[alpha * 2 + 1] =
+                                g1[0] * z00 + g1[1] * z01 + g1[2] * z10 + g1[3] * z11;
+                        }
+                    });
+                } else {
+                    let (col0, col1) = mat.split_at_mut(br * rows);
+                    const TILE: usize = 16;
+                    for a0 in (0..bl).step_by(TILE) {
+                        let a_end = (a0 + TILE).min(bl);
+                        for b0 in (0..br).step_by(TILE) {
+                            let b_end = (b0 + TILE).min(br);
+                            for alpha in a0..a_end {
+                                let base = alpha * chunk_size;
+                                let t00 = &theta[base..base + br];
+                                let t01 = &theta[base + br..base + 2 * br];
+                                let t10 = &theta[base + 2 * br..base + 3 * br];
+                                let t11 = &theta[base + 3 * br..base + 4 * br];
+                                let r0 = alpha * 2;
+                                for beta in b0..b_end {
+                                    let (z00, z01, z10, z11) =
+                                        (t00[beta], t01[beta], t10[beta], t11[beta]);
+                                    let off = beta * rows + r0;
+                                    col0[off] = g[0][0] * z00
+                                        + g[0][1] * z01
+                                        + g[0][2] * z10
+                                        + g[0][3] * z11;
+                                    col0[off + 1] = g[2][0] * z00
+                                        + g[2][1] * z01
+                                        + g[2][2] * z10
+                                        + g[2][3] * z11;
+                                    col1[off] = g[1][0] * z00
+                                        + g[1][1] * z01
+                                        + g[1][2] * z10
+                                        + g[1][3] * z11;
+                                    col1[off + 1] = g[3][0] * z00
+                                        + g[3][1] * z01
+                                        + g[3][2] * z10
+                                        + g[3][3] * z11;
+                                }
+                            }
+                        }
+                    }
                 }
-            });
-        } else {
-            let (col0, col1) = mat.split_at_mut(br * rows);
-            const TILE: usize = 16;
-            for a0 in (0..bl).step_by(TILE) {
-                let a_end = (a0 + TILE).min(bl);
-                for b0 in (0..br).step_by(TILE) {
-                    let b_end = (b0 + TILE).min(br);
-                    for alpha in a0..a_end {
-                        let base = alpha * chunk_size;
-                        let t00 = &theta[base..base + br];
-                        let t01 = &theta[base + br..base + 2 * br];
-                        let t10 = &theta[base + 2 * br..base + 3 * br];
-                        let t11 = &theta[base + 3 * br..base + 4 * br];
-                        let r0 = alpha * 2;
-                        for beta in b0..b_end {
-                            let (z00, z01, z10, z11) = (t00[beta], t01[beta], t10[beta], t11[beta]);
-                            let off = beta * rows + r0;
-                            col0[off] =
-                                g[0][0] * z00 + g[0][1] * z01 + g[0][2] * z10 + g[0][3] * z11;
-                            col0[off + 1] =
-                                g[2][0] * z00 + g[2][1] * z01 + g[2][2] * z10 + g[2][3] * z11;
-                            col1[off] =
-                                g[1][0] * z00 + g[1][1] * z01 + g[1][2] * z10 + g[1][3] * z11;
-                            col1[off + 1] =
-                                g[3][0] * z00 + g[3][1] * z01 + g[3][2] * z10 + g[3][3] * z11;
+            }
+            None => {
+                if parallel {
+                    #[cfg(feature = "parallel")]
+                    mat.par_chunks_mut(rows).enumerate().for_each(|(c, col)| {
+                        let jp = c / br;
+                        let beta = c % br;
+                        for alpha in 0..bl {
+                            let base = alpha * chunk_size + beta;
+                            col[alpha * 2] = theta[base + jp * br];
+                            col[alpha * 2 + 1] = theta[base + (2 + jp) * br];
+                        }
+                    });
+                } else {
+                    let (col0, col1) = mat.split_at_mut(br * rows);
+                    const TILE: usize = 16;
+                    for a0 in (0..bl).step_by(TILE) {
+                        let a_end = (a0 + TILE).min(bl);
+                        for b0 in (0..br).step_by(TILE) {
+                            let b_end = (b0 + TILE).min(br);
+                            for alpha in a0..a_end {
+                                let base = alpha * chunk_size;
+                                let t00 = &theta[base..base + br];
+                                let t01 = &theta[base + br..base + 2 * br];
+                                let t10 = &theta[base + 2 * br..base + 3 * br];
+                                let t11 = &theta[base + 3 * br..base + 4 * br];
+                                let r0 = alpha * 2;
+                                for beta in b0..b_end {
+                                    let off = beta * rows + r0;
+                                    col0[off] = t00[beta];
+                                    col0[off + 1] = t10[beta];
+                                    col1[off] = t01[beta];
+                                    col1[off + 1] = t11[beta];
+                                }
+                            }
                         }
                     }
                 }

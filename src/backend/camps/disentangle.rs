@@ -7,9 +7,9 @@ use num_complex::Complex64;
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
 
-use super::prefix::{PauliKind, SignedCliffordPrefix, build_xy_anchor_cascade};
+use super::prefix::{PauliKind, SignedCliffordPrefix, SignedPauli, build_xy_anchor_cascade};
 use crate::backend::Backend;
-use crate::backend::mps::MpsPauliAxis;
+use crate::backend::mps::{MpsBackend, MpsPauliAxis};
 use crate::circuit::{Instruction, SmallVec};
 use crate::error::Result;
 use crate::gates::Gate;
@@ -20,6 +20,13 @@ use super::cosets::{coset_table, screen_best_coset};
 
 /// Squared-weight tolerance for treating an MPS site as strictly in `|0>`.
 pub(super) const ZERO_SITE_TOL_SQ: f64 = 1e-24;
+
+/// Tighter squared-weight tolerance (`|a1| <= 1e-14`) for expectation and probability
+/// shortcuts on `|0>` sites.
+const EXPECTATION_ZERO_TOL_SQ: f64 = 1e-28;
+
+/// Squared-magnitude tolerance for recognizing diagonal, anti-diagonal, or scalar 2x2 ops.
+pub(super) const DIAG_ZERO_TOL_SQ: f64 = 1e-30;
 
 /// Tolerance for snapping a rotation angle to a Clifford multiple of `pi / 2`.
 const CLIFFORD_ANGLE_TOL: f64 = 1e-13;
@@ -49,6 +56,24 @@ pub(super) fn clifford_inverse(gate: &Gate) -> Gate {
         Gate::SX => Gate::SXdg,
         Gate::SXdg => Gate::SX,
         other => other.clone(),
+    }
+}
+
+/// Build the 2x2 matrix `c0 * I + c_p * P` for `P in {I, X, Y, Z}`.
+fn single_qubit_pauli_linear_matrix(
+    kind: PauliKind,
+    c0: Complex64,
+    c_p: Complex64,
+) -> [[Complex64; 2]; 2] {
+    let zero = Complex64::new(0.0, 0.0);
+    match kind {
+        PauliKind::I => [[c0 + c_p, zero], [zero, c0 + c_p]],
+        PauliKind::Z => [[c0 + c_p, zero], [zero, c0 - c_p]],
+        PauliKind::X => [[c0, c_p], [c_p, c0]],
+        PauliKind::Y => {
+            let ic = Complex64::new(-c_p.im, c_p.re);
+            [[c0, -ic], [ic, c0]]
+        }
     }
 }
 
@@ -245,25 +270,410 @@ impl CampsBackend {
             neg_i_sin_half,
         )?;
 
-        // Left-to-right compression sweep: screen all 20 cosets before SVD truncation.
-        for bond in first..last {
-            self.screen_and_apply_coset(bond, true)?;
+        self.compress_and_disentangle_span(first, last)
+    }
+
+    /// Scale the MPS core by `factor` on a single site, preserving the orthogonality center.
+    fn scale_state(&mut self, factor: Complex64) -> Result<()> {
+        let one = Complex64::new(1.0, 0.0);
+        if self.num_qubits == 0 || (factor - one).norm_sqr() <= DIAG_ZERO_TOL_SQ {
+            return Ok(());
+        }
+        let site = self.mps.center_site().unwrap_or(0);
+        let q = self.mps.logical_at_site(site);
+        let zero = Complex64::new(0.0, 0.0);
+        let mat = [[factor, zero], [zero, factor]];
+        if (factor.norm_sqr() - 1.0).abs() <= 1e-14 {
+            self.mps.apply_single_qubit_unitary(q, &mat);
+            Ok(())
+        } else {
+            self.mps.apply_1q_matrix(q, &mat)
+        }
+    }
+
+    /// Apply a diagonal 1q operator `diag(a, b) = c0*I + c1*Z_q` directly in the Clifford
+    /// frame without localizing `qubit`.
+    pub(super) fn apply_diagonal_1q_clifford(
+        &mut self,
+        qubit: usize,
+        a: Complex64,
+        b: Complex64,
+    ) -> Result<()> {
+        let c0 = (a + b) * 0.5;
+        let c1 = (a - b) * 0.5;
+        if c1.norm_sqr() <= DIAG_ZERO_TOL_SQ {
+            return self.scale_state(c0);
+        }
+        if c0.norm_sqr() <= DIAG_ZERO_TOL_SQ {
+            self.apply_clifford(&Gate::Z, &[qubit]);
+            return self.scale_state(c1);
+        }
+        let twisted = self.prefix.conjugate_z(qubit);
+        self.apply_diagonal_1q_twisted(qubit, &twisted, c0, c1)
+    }
+
+    fn apply_diagonal_1q_twisted(
+        &mut self,
+        qubit: usize,
+        twisted: &SignedPauli,
+        c0: Complex64,
+        c1: Complex64,
+    ) -> Result<()> {
+        let n = self.num_qubits;
+        let c_p = if (twisted.phase4 & 3) == 2 { -c1 } else { c1 };
+        let support: Vec<usize> = (0..n)
+            .filter(|&q| !matches!(twisted.pauli_at(q), PauliKind::I))
+            .collect();
+
+        if support.is_empty() {
+            return self.scale_state(c0 + c_p);
         }
 
-        // Post-compression 20-coset disentangling sweeps across all entangled bonds.
-        self.disentangle_entangled_bonds()?;
-        for site in 0..n {
+        if support.len() == 1 {
+            let q = support[0];
+            let mat = single_qubit_pauli_linear_matrix(twisted.pauli_at(q), c0, c_p);
+            self.mps.apply_1q_matrix(q, &mat)?;
+            self.normalize_product_stabilizer_site(q);
+            return Ok(());
+        }
+
+        // OFD works for any linear combination c0*I + c_p*P whenever a free |0> anchor
+        // carries X or Y, keeping bond dimension unchanged.
+        if let Some(&anchor) = support.iter().find(|&&q| {
+            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y)
+                && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ)
+        }) {
+            return self.apply_diagonal_1q_ofd(qubit, twisted, anchor, c0, c1);
+        }
+
+        let eff_support: Vec<usize> = support
+            .into_iter()
+            .filter(|&q| {
+                !(matches!(twisted.pauli_at(q), PauliKind::Z)
+                    && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ))
+            })
+            .collect();
+        self.apply_diagonal_1q_on_eff(twisted, &eff_support, c0, c_p)
+    }
+
+    fn apply_diagonal_1q_ofd(
+        &mut self,
+        qubit: usize,
+        twisted: &SignedPauli,
+        anchor: usize,
+        c0: Complex64,
+        c1: Complex64,
+    ) -> Result<()> {
+        let n = self.num_qubits;
+        let cascade = build_xy_anchor_cascade(twisted, anchor, n);
+        fold_cascade_inverse(&mut self.prefix, &cascade);
+
+        let reduced = self.prefix.conjugate_z(qubit);
+        debug_assert!(
+            (0..n).all(|q| q == anchor || matches!(reduced.pauli_at(q), PauliKind::I)),
+            "OFD did not concentrate twisted Pauli onto anchor {anchor}"
+        );
+        let c_p_red = if (reduced.phase4 & 3) == 2 { -c1 } else { c1 };
+        let mat = single_qubit_pauli_linear_matrix(reduced.pauli_at(anchor), c0, c_p_red);
+        self.mps.apply_1q_matrix(anchor, &mat)?;
+        self.normalize_product_stabilizer_site(anchor);
+        Ok(())
+    }
+
+    fn apply_diagonal_1q_on_eff(
+        &mut self,
+        twisted: &SignedPauli,
+        eff_support: &[usize],
+        c0: Complex64,
+        c_p: Complex64,
+    ) -> Result<()> {
+        if eff_support.is_empty() {
+            return self.scale_state(c0 + c_p);
+        }
+        if eff_support.len() == 1 {
+            let q = eff_support[0];
+            let mat = single_qubit_pauli_linear_matrix(twisted.pauli_at(q), c0, c_p);
+            self.mps.apply_1q_matrix(q, &mat)?;
+            self.normalize_product_stabilizer_site(q);
+            return Ok(());
+        }
+
+        let mut site_paulis: Vec<(usize, MpsPauliAxis)> = eff_support
+            .iter()
+            .map(|&q| {
+                let axis = twisted
+                    .pauli_at(q)
+                    .to_mps_axis()
+                    .expect("effective support has non-identity Pauli");
+                (self.mps.site_for_qubit(q), axis)
+            })
+            .collect();
+        site_paulis.sort_unstable_by_key(|&(site, _)| site);
+
+        // Factor c0 = r * phase so the real coefficient r fits apply_pauli_rotation_mpo_uncompressed.
+        let r = c0.norm();
+        let phase = c0 / r;
+        let (first, last) =
+            self.mps
+                .apply_pauli_rotation_mpo_uncompressed(&site_paulis, r, c_p * phase.conj())?;
+        let one = Complex64::new(1.0, 0.0);
+        if (phase - one).norm_sqr() > DIAG_ZERO_TOL_SQ {
+            let q_first = self.mps.logical_at_site(first);
+            let zero = Complex64::new(0.0, 0.0);
+            self.mps
+                .apply_single_qubit_unitary(q_first, &[[phase, zero], [zero, phase]]);
+        }
+        self.compress_and_disentangle_span(first, last)
+    }
+
+    #[inline]
+    fn is_trusted_zero_site(&self, q: usize) -> bool {
+        (self.mps.center_site().is_some() || self.mps.site_product_vector(q).is_some())
+            && self.mps.is_site_strictly_zero(q, EXPECTATION_ZERO_TOL_SQ)
+    }
+
+    /// Exact `<Z_q>` evaluated in the Clifford frame, short-circuiting on `|0>` sites.
+    pub(super) fn qubit_z_expectation(&self, qubit: usize) -> Result<f64> {
+        let twisted = self.prefix.conjugate_z(qubit);
+        let n = self.num_qubits;
+        let mut factors = Vec::new();
+        for q in 0..n {
+            match twisted.pauli_at(q) {
+                PauliKind::I => {}
+                PauliKind::X | PauliKind::Y => {
+                    if self.is_trusted_zero_site(q) {
+                        return Ok(0.0);
+                    }
+                    factors.push((
+                        q,
+                        twisted
+                            .pauli_at(q)
+                            .to_mps_axis()
+                            .expect("non-identity Pauli"),
+                    ));
+                }
+                PauliKind::Z => {
+                    if !self.is_trusted_zero_site(q) {
+                        factors.push((q, MpsPauliAxis::Z));
+                    }
+                }
+            }
+        }
+        let sign = if (twisted.phase4 & 3) == 2 { -1.0 } else { 1.0 };
+        if factors.is_empty() {
+            return Ok(sign);
+        }
+        let norm = self.mps.pauli_expectation(&[])?.re;
+        if norm == 0.0 {
+            return Ok(0.0);
+        }
+        let val = self.mps.pauli_expectation(&factors)?.re;
+        Ok((sign * val / norm).clamp(-1.0, 1.0))
+    }
+
+    /// Read `P(qubit = |1>)` in the Clifford frame while positioning the MPS center when
+    /// the conjugated `Z` reduces to a single MPS `Z` site.
+    pub(super) fn damping_probability_clifford(&mut self, qubit: usize) -> Result<f64> {
+        let twisted = self.prefix.conjugate_z(qubit);
+        let neg = (twisted.phase4 & 3) == 2;
+        let n = self.num_qubits;
+        let mut eff = Vec::new();
+        for q in 0..n {
+            match twisted.pauli_at(q) {
+                PauliKind::I => {}
+                PauliKind::X | PauliKind::Y => {
+                    if self.is_trusted_zero_site(q) {
+                        return Ok(0.5);
+                    }
+                    eff.push(q);
+                }
+                PauliKind::Z => {
+                    if !self.is_trusted_zero_site(q) {
+                        eff.push(q);
+                    }
+                }
+            }
+        }
+        if eff.is_empty() {
+            return Ok(if neg { 1.0 } else { 0.0 });
+        }
+        if eff.len() == 1 && matches!(twisted.pauli_at(eff[0]), PauliKind::Z) {
+            let p1_mps = crate::backend::sealed::Sealed::damping_probability(&mut self.mps, eff[0])
+                .expect("MpsBackend implements damping_probability")?;
+            return Ok((if neg { 1.0 - p1_mps } else { p1_mps }).clamp(0.0, 1.0));
+        }
+        let factors: Vec<(usize, MpsPauliAxis)> = eff
+            .iter()
+            .map(|&q| {
+                (
+                    q,
+                    twisted
+                        .pauli_at(q)
+                        .to_mps_axis()
+                        .expect("effective support has non-identity Pauli"),
+                )
+            })
+            .collect();
+        let norm = self.mps.pauli_expectation(&[])?.re;
+        let z = if norm == 0.0 {
+            0.0
+        } else {
+            let sign = if neg { -1.0 } else { 1.0 };
+            (sign * self.mps.pauli_expectation(&factors)?.re / norm).clamp(-1.0, 1.0)
+        };
+        Ok((0.5 * (1.0 - z)).clamp(0.0, 1.0))
+    }
+
+    /// Read `p1 = P(qubit = |1>)` and apply the damping no-jump operator
+    /// `diag(1, keep) / sqrt(1 - gamma * p1)` in one Clifford-frame pass.
+    pub(super) fn damp_no_jump_clifford(
+        &mut self,
+        qubit: usize,
+        gamma: f64,
+        keep: f64,
+    ) -> Option<f64> {
+        let twisted = self.prefix.conjugate_z(qubit);
+        let neg = (twisted.phase4 & 3) == 2;
+        let n = self.num_qubits;
+
+        let mut ofd_anchor = None;
+        let mut eff = Vec::new();
+        for q in 0..n {
+            match twisted.pauli_at(q) {
+                PauliKind::I => {}
+                PauliKind::X | PauliKind::Y => {
+                    if self.is_trusted_zero_site(q) {
+                        ofd_anchor = Some(q);
+                        break;
+                    }
+                    eff.push(q);
+                }
+                PauliKind::Z => {
+                    if !self.is_trusted_zero_site(q) {
+                        eff.push(q);
+                    }
+                }
+            }
+        }
+
+        if let Some(anchor) = ofd_anchor {
+            let p1 = 0.5;
+            let denom = 1.0 - gamma * p1;
+            if denom <= crate::circuit::noise::JUMP_EPSILON {
+                return Some(p1);
+            }
+            let inv = 1.0 / denom.sqrt();
+            let a = Complex64::new(inv, 0.0);
+            let b = Complex64::new(keep * inv, 0.0);
+            let c0 = (a + b) * 0.5;
+            let c1 = (a - b) * 0.5;
+            if c1.norm_sqr() <= DIAG_ZERO_TOL_SQ {
+                self.scale_state(c0).ok()?;
+            } else {
+                self.apply_diagonal_1q_ofd(qubit, &twisted, anchor, c0, c1)
+                    .ok()?;
+            }
+            return Some(p1);
+        }
+
+        if eff.is_empty() {
+            let p1 = if neg { 1.0 } else { 0.0 };
+            let denom = 1.0 - gamma * p1;
+            if denom <= crate::circuit::noise::JUMP_EPSILON {
+                return Some(p1);
+            }
+            if neg {
+                self.scale_state(Complex64::new(keep / denom.sqrt(), 0.0))
+                    .ok()?;
+            }
+            return Some(p1);
+        }
+
+        if eff.len() == 1 && matches!(twisted.pauli_at(eff[0]), PauliKind::Z) {
+            let p1_mps =
+                crate::backend::sealed::Sealed::damping_probability(&mut self.mps, eff[0])?.ok()?;
+            let p1 = (if neg { 1.0 - p1_mps } else { p1_mps }).clamp(0.0, 1.0);
+            let denom = 1.0 - gamma * p1;
+            if denom <= crate::circuit::noise::JUMP_EPSILON {
+                return Some(p1);
+            }
+            let inv = 1.0 / denom.sqrt();
+            let (d0, d1) = if neg {
+                (keep * inv, inv)
+            } else {
+                (inv, keep * inv)
+            };
+            let zero = Complex64::new(0.0, 0.0);
+            self.mps
+                .apply_1q_matrix(
+                    eff[0],
+                    &[
+                        [Complex64::new(d0, 0.0), zero],
+                        [zero, Complex64::new(d1, 0.0)],
+                    ],
+                )
+                .ok()?;
+            self.normalize_product_stabilizer_site(eff[0]);
+            return Some(p1);
+        }
+
+        let factors: Vec<(usize, MpsPauliAxis)> = eff
+            .iter()
+            .map(|&q| {
+                (
+                    q,
+                    twisted
+                        .pauli_at(q)
+                        .to_mps_axis()
+                        .expect("effective support has non-identity Pauli"),
+                )
+            })
+            .collect();
+        let norm = self.mps.pauli_expectation(&[]).ok()?.re;
+        let z = if norm == 0.0 {
+            0.0
+        } else {
+            let sign = if neg { -1.0 } else { 1.0 };
+            (sign * self.mps.pauli_expectation(&factors).ok()?.re / norm).clamp(-1.0, 1.0)
+        };
+        let p1 = (0.5 * (1.0 - z)).clamp(0.0, 1.0);
+        let denom = 1.0 - gamma * p1;
+        if denom <= crate::circuit::noise::JUMP_EPSILON {
+            return Some(p1);
+        }
+        let inv = 1.0 / denom.sqrt();
+        let a = Complex64::new(inv, 0.0);
+        let b = Complex64::new(keep * inv, 0.0);
+        let c0 = (a + b) * 0.5;
+        let c1 = (a - b) * 0.5;
+        if c1.norm_sqr() <= DIAG_ZERO_TOL_SQ {
+            self.scale_state(c0).ok()?;
+            return Some(p1);
+        }
+        let c_p = if neg { -c1 } else { c1 };
+        self.apply_diagonal_1q_on_eff(&twisted, &eff, c0, c_p)
+            .ok()?;
+        Some(p1)
+    }
+
+    /// Compress an uncompressed MPO span `[first..=last]` losslessly before 20-coset
+    /// screening, then run scoped disentangling sweeps and normalize touched product sites.
+    fn compress_and_disentangle_span(&mut self, first: usize, last: usize) -> Result<()> {
+        self.mps.compress_span_exact(first, last)?;
+        let (touched_lo, touched_hi) = self.disentangle_site_range(first, last)?;
+        for site in touched_lo..=touched_hi {
             let q = self.mps.logical_at_site(site);
             self.normalize_product_stabilizer_site(q);
         }
         Ok(())
     }
 
-    /// Screen all 20 cosets at MPS bond `(bond, bond + 1)` and apply the best one.
+    /// Screen all 20 cosets at MPS bond `(bond, bond + 1)` and apply the best one directly
+    /// from the already-contracted two-site tensor without re-contracting.
     ///
-    /// When `force_svd` is true (uncompressed MPO sweep), applies identity if coset 0
-    /// wins so the bond is still SVD-truncated down to `max_bond_dim`. Returns `true`
-    /// when a non-identity coset strictly improved 2-Renyi purity.
+    /// When `force_svd` is true (over-cap bond), applies identity if coset 0 wins so the
+    /// bond is SVD-truncated down to `max_bond_dim`. Returns `true` when a non-identity
+    /// coset strictly improved 2-Renyi purity.
     fn screen_and_apply_coset(&mut self, bond: usize, force_svd: bool) -> Result<bool> {
         if !force_svd && self.mps.bond_dim(bond) <= 1 {
             return Ok(false);
@@ -274,7 +684,7 @@ impl CampsBackend {
         if best_idx != 0 {
             let rep = &table[best_idx];
             self.mps
-                .apply_adjacent_two_qubit_unitary(&rep.matrix, bond)?;
+                .apply_adjacent_two_qubit_from_contracted_theta(Some(&rep.matrix), bond)?;
             let q0 = self.mps.logical_at_site(bond);
             let q1 = self.mps.logical_at_site(bond + 1);
             rep.fold_inverse_into(&mut self.prefix, q0, q1);
@@ -282,7 +692,7 @@ impl CampsBackend {
             Ok(true)
         } else if force_svd {
             self.mps
-                .apply_adjacent_two_qubit_unitary(&table[0].matrix, bond)?;
+                .apply_adjacent_two_qubit_from_contracted_theta(None, bond)?;
             Ok(false)
         } else {
             Ok(false)
@@ -290,28 +700,54 @@ impl CampsBackend {
     }
 
     /// Alternate right-to-left and left-to-right 20-coset 2-Renyi disentangling sweeps
-    /// over all bonds with `bond_dim > 1`, stopping once a pass finds no improvement.
-    pub(super) fn disentangle_entangled_bonds(&mut self) -> Result<()> {
+    /// scoped to bonds touching `[site_lo..=site_hi]` (and any neighbors dirtied by a
+    /// coset update), returning the inclusive site span touched.
+    pub(super) fn disentangle_site_range(
+        &mut self,
+        site_lo: usize,
+        site_hi: usize,
+    ) -> Result<(usize, usize)> {
         if self.num_qubits < 2 {
-            return Ok(());
+            return Ok((site_lo, site_hi));
         }
         let num_bonds = self.num_qubits - 1;
+        let mut cur_lo = site_lo.saturating_sub(1).min(num_bonds);
+        let mut cur_hi = (site_hi + 1).min(num_bonds);
+        let mut touched_lo = site_lo;
+        let mut touched_hi = site_hi;
+
         for sweep in 0..MAX_DISENTANGLE_SWEEPS {
-            let mut improved = false;
-            if sweep % 2 == 0 {
-                for bond in (0..num_bonds).rev() {
-                    improved |= self.screen_and_apply_coset(bond, false)?;
-                }
-            } else {
-                for bond in 0..num_bonds {
-                    improved |= self.screen_and_apply_coset(bond, false)?;
-                }
-            }
-            if !improved {
+            if cur_lo >= cur_hi {
                 break;
             }
+            let mut changed_lo = usize::MAX;
+            let mut changed_hi = 0usize;
+            if sweep % 2 == 0 {
+                for bond in (cur_lo..cur_hi).rev() {
+                    let force_svd = self.mps.bond_dim(bond) > self.max_bond_dim;
+                    if self.screen_and_apply_coset(bond, force_svd)? {
+                        changed_lo = changed_lo.min(bond);
+                        changed_hi = changed_hi.max(bond);
+                    }
+                }
+            } else {
+                for bond in cur_lo..cur_hi {
+                    let force_svd = self.mps.bond_dim(bond) > self.max_bond_dim;
+                    if self.screen_and_apply_coset(bond, force_svd)? {
+                        changed_lo = changed_lo.min(bond);
+                        changed_hi = changed_hi.max(bond);
+                    }
+                }
+            }
+            if changed_lo == usize::MAX {
+                break;
+            }
+            touched_lo = touched_lo.min(changed_lo);
+            touched_hi = touched_hi.max(changed_hi + 1);
+            cur_lo = changed_lo.saturating_sub(1);
+            cur_hi = (changed_hi + 2).min(num_bonds);
         }
-        Ok(())
+        Ok((touched_lo, touched_hi))
     }
 
     /// If `qubit`'s MPS site is unentangled (`bond_left == bond_right == 1`) and holds a
@@ -447,6 +883,8 @@ impl CampsBackend {
         // 3. Concentrate `eff` onto its median site with local Clifford + nearest-neighbor
         //    CNOT ladder, then project and collapse back to |0>.
         eff.sort_unstable_by_key(|&q| self.mps.site_for_qubit(q));
+        let mut site_lo = self.mps.site_for_qubit(eff[0]);
+        let mut site_hi = self.mps.site_for_qubit(*eff.last().unwrap());
         let anchor_pos = eff.len() / 2;
         let anchor = eff[anchor_pos];
 
@@ -490,8 +928,13 @@ impl CampsBackend {
         }
 
         if eff.len() >= 2 && self.mps.current_max_bond_dim() > 1 {
-            self.disentangle_entangled_bonds()?;
-            for site in 0..n {
+            for &q in &eff {
+                let s = self.mps.site_for_qubit(q);
+                site_lo = site_lo.min(s);
+                site_hi = site_hi.max(s);
+            }
+            let (touched_lo, touched_hi) = self.disentangle_site_range(site_lo, site_hi)?;
+            for site in touched_lo..=touched_hi {
                 let q = self.mps.logical_at_site(site);
                 self.normalize_product_stabilizer_site(q);
             }
@@ -556,27 +999,313 @@ impl CampsBackend {
     }
 
     /// Localize `targets` in `self.prefix` onto the same MPS qubits and apply `gate`
-    /// directly to `self.mps`, followed by 20-coset disentangling.
+    /// directly to `self.mps`, followed by scoped 20-coset disentangling.
     pub(super) fn apply_localized_on_mps(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
         let localize_ops = self.prefix.localize_qubits(targets);
+        let mut site_lo = usize::MAX;
+        let mut site_hi = 0usize;
         for (g, t) in localize_ops {
+            for &q in &t {
+                let s = self.mps.site_for_qubit(q);
+                site_lo = site_lo.min(s);
+                site_hi = site_hi.max(s);
+            }
             self.mps.apply(&Instruction::Gate {
                 gate: g,
-                targets: t,
+                targets: t.clone(),
             })?;
+            for &q in &t {
+                let s = self.mps.site_for_qubit(q);
+                site_lo = site_lo.min(s);
+                site_hi = site_hi.max(s);
+            }
+        }
+        for &q in targets {
+            let s = self.mps.site_for_qubit(q);
+            site_lo = site_lo.min(s);
+            site_hi = site_hi.max(s);
         }
         self.mps.apply(&Instruction::Gate {
             gate: gate.clone(),
             targets: SmallVec::from_slice(targets),
         })?;
-        if self.mps.current_max_bond_dim() > 1 {
-            self.disentangle_entangled_bonds()?;
+        for &q in targets {
+            let s = self.mps.site_for_qubit(q);
+            site_lo = site_lo.min(s);
+            site_hi = site_hi.max(s);
         }
-        for site in 0..self.num_qubits {
+        if site_lo <= site_hi {
+            let (touched_lo, touched_hi) = if self.mps.current_max_bond_dim() > 1 {
+                self.disentangle_site_range(site_lo, site_hi)?
+            } else {
+                (site_lo, site_hi)
+            };
+            for site in touched_lo..=touched_hi {
+                let q = self.mps.logical_at_site(site);
+                self.normalize_product_stabilizer_site(q);
+            }
+        }
+        Ok(())
+    }
+
+    /// Localize `qubit` and apply a general non-diagonal 2x2 Kraus matrix directly on the
+    /// MPS, followed by scoped 20-coset disentangling.
+    pub(super) fn apply_localized_1q_matrix(
+        &mut self,
+        qubit: usize,
+        matrix: &[[Complex64; 2]; 2],
+    ) -> Result<()> {
+        let localize_ops = self.prefix.localize_qubits(&[qubit]);
+        let mut site_lo = self.mps.site_for_qubit(qubit);
+        let mut site_hi = site_lo;
+        for (g, t) in localize_ops {
+            for &q in &t {
+                let s = self.mps.site_for_qubit(q);
+                site_lo = site_lo.min(s);
+                site_hi = site_hi.max(s);
+            }
+            self.mps.apply(&Instruction::Gate {
+                gate: g,
+                targets: t.clone(),
+            })?;
+            for &q in &t {
+                let s = self.mps.site_for_qubit(q);
+                site_lo = site_lo.min(s);
+                site_hi = site_hi.max(s);
+            }
+        }
+        let s = self.mps.site_for_qubit(qubit);
+        site_lo = site_lo.min(s);
+        site_hi = site_hi.max(s);
+        self.mps.apply_1q_matrix(qubit, matrix)?;
+        let (touched_lo, touched_hi) = if self.mps.current_max_bond_dim() > 1 {
+            self.disentangle_site_range(site_lo, site_hi)?
+        } else {
+            (site_lo, site_hi)
+        };
+        for site in touched_lo..=touched_hi {
             let q = self.mps.logical_at_site(site);
             self.normalize_product_stabilizer_site(q);
         }
         Ok(())
+    }
+
+    /// Sample one computational-basis shot into `shot_words` using reusable per-worker
+    /// `ws`, updating only the remaining `inv_z` rows and skipping disentangling sweeps
+    /// on the throwaway shot state.
+    pub(super) fn sample_one_shot(
+        &self,
+        initial_zero_sites: &[bool],
+        ws: &mut SamplingWorkspace,
+        rng: &mut ChaCha8Rng,
+        shot_words: &mut [u64],
+    ) -> Result<()> {
+        let n = self.num_qubits;
+        for (dst, src) in ws.z_rows.iter_mut().zip(&self.prefix.inv_z) {
+            dst.copy_from(src);
+        }
+        let mut mps_dirty = false;
+
+        for q in 0..n {
+            let is_last = q + 1 == n;
+            ws.support.clear();
+            for j in 0..n {
+                if !matches!(ws.z_rows[q].pauli_at(j), PauliKind::I) {
+                    ws.support.push(j);
+                }
+            }
+
+            let is_zero = |j: usize, mps_dirty: bool, mps: &Option<MpsBackend>| -> bool {
+                if mps_dirty {
+                    mps.as_ref()
+                        .expect("mps initialized when dirty")
+                        .is_site_strictly_zero(j, ZERO_SITE_TOL_SQ)
+                } else {
+                    initial_zero_sites[j]
+                }
+            };
+
+            // 1. Free-qubit OFD measurement: zero MPS ops and zero bond growth.
+            if let Some(&anchor) = ws.support.iter().find(|&&j| {
+                matches!(ws.z_rows[q].pauli_at(j), PauliKind::X | PauliKind::Y)
+                    && is_zero(j, mps_dirty, &ws.mps)
+            }) {
+                let outcome: bool = if is_last {
+                    rng.random()
+                } else {
+                    let cascade = build_xy_anchor_cascade(&ws.z_rows[q], anchor, n);
+                    for row in &mut ws.z_rows[q..] {
+                        for (gate, targets) in &cascade {
+                            let inv = clifford_inverse(gate);
+                            row.fold_right_state_gate(&inv, targets)
+                                .expect("OFD cascade contains only Clifford gates");
+                        }
+                    }
+                    let axis = ws.z_rows[q].pauli_at(anchor);
+                    let neg = (ws.z_rows[q].phase4 & 3) == 2;
+                    let outcome: bool = rng.random();
+                    let eig_neg = outcome ^ neg;
+                    let post_gates: &[Gate] = match (axis, eig_neg) {
+                        (PauliKind::X, false) => &[Gate::H],
+                        (PauliKind::X, true) => &[Gate::H, Gate::X],
+                        (PauliKind::Y, false) => &[Gate::S, Gate::H],
+                        (PauliKind::Y, true) => &[Gate::S, Gate::H, Gate::X],
+                        _ => unreachable!("OFD anchor carries X or Y"),
+                    };
+                    for row in &mut ws.z_rows[q + 1..] {
+                        for gate in post_gates {
+                            row.fold_right_state_gate(gate, &[anchor])
+                                .expect("OFD post-measurement gate is Clifford");
+                        }
+                    }
+                    outcome
+                };
+                if outcome {
+                    shot_words[q / 64] |= 1u64 << (q % 64);
+                }
+                continue;
+            }
+
+            // 2. Drop any |0> qubits with Z in `z_rows[q]`.
+            ws.eff.clear();
+            for &j in &ws.support {
+                if !(matches!(ws.z_rows[q].pauli_at(j), PauliKind::Z)
+                    && is_zero(j, mps_dirty, &ws.mps))
+                {
+                    ws.eff.push(j);
+                }
+            }
+
+            if ws.eff.is_empty() {
+                if (ws.z_rows[q].phase4 & 3) == 2 {
+                    shot_words[q / 64] |= 1u64 << (q % 64);
+                }
+                continue;
+            }
+
+            if is_last {
+                ws.factors.clear();
+                for &j in &ws.eff {
+                    let axis = ws.z_rows[q]
+                        .pauli_at(j)
+                        .to_mps_axis()
+                        .expect("effective support has non-identity Pauli");
+                    ws.factors.push((j, axis));
+                }
+                let mps_ref = if mps_dirty {
+                    ws.mps.as_ref().expect("mps initialized when dirty")
+                } else {
+                    &self.mps
+                };
+                let norm = mps_ref.pauli_expectation(&[])?.re;
+                let val = mps_ref.pauli_expectation(&ws.factors)?.re;
+                let sign = if (ws.z_rows[q].phase4 & 3) == 2 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let z_exp = if norm == 0.0 {
+                    0.0
+                } else {
+                    (sign * val / norm).clamp(-1.0, 1.0)
+                };
+                let p1 = (0.5 * (1.0 - z_exp)).clamp(0.0, 1.0);
+                if rng.random::<f64>() < p1 {
+                    shot_words[q / 64] |= 1u64 << (q % 64);
+                }
+                continue;
+            }
+
+            // 3. Lazily copy MPS state for this shot and collapse onto |0> without
+            //    disentangling sweeps on the throwaway state.
+            let mps = if mps_dirty {
+                ws.mps.as_mut().expect("mps initialized when dirty")
+            } else {
+                mps_dirty = true;
+                match ws.mps.as_mut() {
+                    Some(existing) => {
+                        existing.copy_state_from(&self.mps);
+                        existing
+                    }
+                    None => ws.mps.insert(self.mps.clone()),
+                }
+            };
+
+            ws.eff.sort_unstable_by_key(|&j| mps.site_for_qubit(j));
+            let anchor_pos = ws.eff.len() / 2;
+            let anchor = ws.eff[anchor_pos];
+
+            ws.cascade.clear();
+            for &j in &ws.eff {
+                match ws.z_rows[q].pauli_at(j) {
+                    PauliKind::X => ws.cascade.push((Gate::H, SmallVec::from_slice(&[j]))),
+                    PauliKind::Y => {
+                        ws.cascade.push((Gate::Sdg, SmallVec::from_slice(&[j])));
+                        ws.cascade.push((Gate::H, SmallVec::from_slice(&[j])));
+                    }
+                    PauliKind::Z | PauliKind::I => {}
+                }
+            }
+            for i in 0..anchor_pos {
+                ws.cascade
+                    .push((Gate::Cx, SmallVec::from_slice(&[ws.eff[i], ws.eff[i + 1]])));
+            }
+            for i in (anchor_pos + 1..ws.eff.len()).rev() {
+                ws.cascade
+                    .push((Gate::Cx, SmallVec::from_slice(&[ws.eff[i], ws.eff[i - 1]])));
+            }
+
+            for (gate, targets) in &ws.cascade {
+                mps.apply(&Instruction::Gate {
+                    gate: gate.clone(),
+                    targets: targets.clone(),
+                })?;
+            }
+            for row in &mut ws.z_rows[q + 1..] {
+                for (gate, targets) in &ws.cascade {
+                    let inv = clifford_inverse(gate);
+                    row.fold_right_state_gate(&inv, targets)
+                        .expect("measurement ladder contains only Clifford gates");
+                }
+            }
+
+            let invert_sign = (ws.z_rows[q].phase4 & 3) == 2;
+            let (outcome, mps_was_one) =
+                mps.sample_and_collapse_to_zero(anchor, rng, invert_sign)?;
+            if mps_was_one {
+                for row in &mut ws.z_rows[q + 1..] {
+                    row.fold_right_x(anchor);
+                }
+            }
+            if outcome {
+                shot_words[q / 64] |= 1u64 << (q % 64);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reusable per-worker scratch state for [`CampsBackend::sample_basis_states_sequential`].
+pub(super) struct SamplingWorkspace {
+    z_rows: Vec<SignedPauli>,
+    mps: Option<MpsBackend>,
+    support: Vec<usize>,
+    eff: Vec<usize>,
+    cascade: Vec<(Gate, SmallVec<[usize; 4]>)>,
+    factors: Vec<(usize, MpsPauliAxis)>,
+}
+
+impl SamplingWorkspace {
+    pub(super) fn new(backend: &CampsBackend) -> Self {
+        let n = backend.num_qubits;
+        Self {
+            z_rows: backend.prefix.inv_z.clone(),
+            mps: None,
+            support: Vec::with_capacity(n),
+            eff: Vec::with_capacity(n),
+            cascade: Vec::with_capacity(n * 2),
+            factors: Vec::with_capacity(n),
+        }
     }
 }
 

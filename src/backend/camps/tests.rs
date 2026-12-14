@@ -728,3 +728,481 @@ fn synthesize_gates_reproduces_random_clifford_tableaus() {
         assert!((sv1.overlap_sq(&sv2).unwrap() - 1.0).abs() < 1e-13);
     }
 }
+
+#[test]
+fn diagonal_and_antidiagonal_1q_kraus_stay_in_clifford_frame_and_match_statevector() {
+    let gamma = 0.25f64;
+    let keep = (1.0 - gamma).sqrt();
+    let ops: Vec<(&str, [[Complex64; 2]; 2])> = vec![
+        (
+            "identity_scalar",
+            [
+                [Complex64::new(0.7, -0.3), ZERO],
+                [ZERO, Complex64::new(0.7, -0.3)],
+            ],
+        ),
+        (
+            "z_scalar",
+            [
+                [Complex64::new(0.4, 0.9), ZERO],
+                [ZERO, Complex64::new(-0.4, -0.9)],
+            ],
+        ),
+        (
+            "amp_damp_no_jump",
+            [[ONE, ZERO], [ZERO, Complex64::new(keep, 0.0)]],
+        ),
+        (
+            "complex_diagonal",
+            [
+                [Complex64::new(0.6, 0.5), ZERO],
+                [ZERO, Complex64::new(-0.3, 0.8)],
+            ],
+        ),
+        (
+            "general_non_diagonal",
+            [
+                [Complex64::new(0.8, 0.1), Complex64::new(0.2, -0.15)],
+                [Complex64::new(-0.1, 0.25), Complex64::new(0.7, -0.2)],
+            ],
+        ),
+    ];
+
+    // 8q scrambling Clifford+T: test every diagonal/anti-diagonal/general Kraus case against Statevector.
+    let circ = scrambling_brickwork_clifford_t(8, 10, 12, SEED + 77);
+    let obs = local_and_pair_observables(8);
+    let mut sv = StatevectorBackend::new(SEED);
+    run_on(&mut sv, &circ).unwrap();
+    let mut camps = CampsBackend::new(SEED, 256);
+    run_on(&mut camps, &circ).unwrap();
+
+    for (idx, (label, mat)) in ops.iter().enumerate() {
+        let q = idx % 8;
+        sv.apply_1q_matrix(q, mat).unwrap();
+        camps.apply_1q_matrix(q, mat).unwrap();
+
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!(
+            (overlap - 1.0).abs() < 1e-12,
+            "{label} on q{q}: overlap={overlap}"
+        );
+        let sv_exp = sv.pauli_expectations(&obs).unwrap();
+        let camps_exp = camps.pauli_expectations(&obs).unwrap();
+        let max_diff = sv_exp
+            .iter()
+            .zip(&camps_exp)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_diff < 1e-12,
+            "{label} on q{q}: max expectation diff {max_diff:.3e}"
+        );
+    }
+
+    // Test projective jump branches (phase damping |1><1|, amplitude damping |0><1|,
+    // thermal excite |1><0|) on an 8q scrambled Clifford+T state.
+    let mut sv_jump = StatevectorBackend::new(SEED);
+    run_on(&mut sv_jump, &circ).unwrap();
+    let mut camps_jump = CampsBackend::new(SEED, 256);
+    run_on(&mut camps_jump, &circ).unwrap();
+
+    let jumps: [(&str, usize, [[Complex64; 2]; 2]); 3] = [
+        (
+            "phase_damp_jump",
+            1,
+            [[ZERO, ZERO], [ZERO, Complex64::new(1.4, 0.0)]],
+        ),
+        (
+            "amp_damp_jump",
+            3,
+            [[ZERO, Complex64::new(1.3, 0.0)], [ZERO, ZERO]],
+        ),
+        (
+            "thermal_excite_jump",
+            5,
+            [[ZERO, ZERO], [Complex64::new(1.2, 0.0), ZERO]],
+        ),
+    ];
+    for (label, q, mat) in jumps {
+        sv_jump.apply_1q_matrix(q, &mat).unwrap();
+        camps_jump.apply_1q_matrix(q, &mat).unwrap();
+        let overlap = camps_jump.overlap_sq(&sv_jump).unwrap();
+        assert!(
+            (overlap - 1.0).abs() < 1e-12,
+            "{label} on q{q}: overlap={overlap}"
+        );
+    }
+
+    // 16q scrambling Clifford+T: diagonal K_0 ops must stay in the Clifford frame without
+    // localizing qubits into the MPS, keeping bond dimension tiny.
+    let circ_16 = scrambling_brickwork_clifford_t(16, 16, 12, 0xDEAD_BEEF);
+    let mut camps_16 = CampsBackend::new(SEED, 256);
+    run_on(&mut camps_16, &circ_16).unwrap();
+    let k0 = [
+        [ONE, ZERO],
+        [ZERO, Complex64::new((1.0 - 0.05f64).sqrt(), 0.0)],
+    ];
+    for q in 0..8 {
+        camps_16.apply_1q_matrix(q, &k0).unwrap();
+    }
+    assert!(
+        !camps_16.prefix.is_identity(),
+        "Clifford frame must be preserved across diagonal 1q Kraus ops"
+    );
+    assert!(
+        camps_16.current_max_bond_dim() <= 8,
+        "diagonal 1q Kraus ops should avoid localize_qubits bond explosion, got chi={}",
+        camps_16.current_max_bond_dim()
+    );
+}
+
+#[test]
+fn qubit_probability_damping_probability_and_damp_no_jump_match_statevector() {
+    use crate::backend::sealed::Sealed;
+
+    // 1. Pure basis and GHZ states (deterministic 0/1 and OFD 0.5 paths).
+    let mut ghz = Circuit::new(6, 0);
+    ghz.add_gate(Gate::H, &[0]);
+    for q in 0..5 {
+        ghz.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut camps_ghz = CampsBackend::new(SEED, 64);
+    run_on(&mut camps_ghz, &ghz).unwrap();
+    for q in 0..6 {
+        assert!((camps_ghz.qubit_probability(q).unwrap() - 0.5).abs() < 1e-13);
+        let dp = camps_ghz.damping_probability(q).unwrap().unwrap();
+        assert!((dp - 0.5).abs() < 1e-13);
+    }
+
+    // Test denom <= JUMP_EPSILON leaves state untouched on |1>.
+    let mut one_circ = Circuit::new(2, 0);
+    one_circ.add_gate(Gate::X, &[0]);
+    let mut camps_one = CampsBackend::new(SEED, 16);
+    run_on(&mut camps_one, &one_circ).unwrap();
+    let p1 = camps_one.damp_no_jump(0, 1.0, 1e-12).unwrap();
+    assert!((p1 - 1.0).abs() < 1e-13);
+    assert!(
+        (camps_one.qubit_probability(0).unwrap() - 1.0).abs() < 1e-13,
+        "damp_no_jump must leave state untouched when 1 - gamma*p1 <= JUMP_EPSILON"
+    );
+
+    // 2. Scrambling Clifford+T (8q t=12): compare qubit_probability, damping_probability,
+    //    and sequential damp_no_jump against StatevectorBackend.
+    let circ = scrambling_brickwork_clifford_t(8, 10, 14, SEED + 99);
+    let mut sv = StatevectorBackend::new(SEED);
+    run_on(&mut sv, &circ).unwrap();
+    let mut camps = CampsBackend::new(SEED, 256);
+    run_on(&mut camps, &circ).unwrap();
+
+    for q in 0..8 {
+        let want = sv.qubit_probability(q).unwrap();
+        let got_qp = camps.qubit_probability(q).unwrap();
+        let got_dp = camps.damping_probability(q).unwrap().unwrap();
+        assert!(
+            (got_qp - want).abs() < 1e-13,
+            "qubit_probability({q}): got={got_qp}, want={want}"
+        );
+        assert!(
+            (got_dp - want).abs() < 1e-13,
+            "damping_probability({q}): got={got_dp}, want={want}"
+        );
+    }
+
+    let gamma = 0.2f64;
+    let keep = (1.0 - gamma).sqrt();
+    for q in 0..8 {
+        let p1_sv = sv.damp_no_jump(q, gamma, keep).unwrap();
+        let p1_camps = camps.damp_no_jump(q, gamma, keep).unwrap();
+        assert!(
+            (p1_camps - p1_sv).abs() < 1e-12,
+            "damp_no_jump({q}) p1 mismatch: camps={p1_camps}, sv={p1_sv}"
+        );
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!(
+            (overlap - 1.0).abs() < 1e-12,
+            "damp_no_jump({q}) state overlap={overlap}"
+        );
+    }
+}
+
+#[test]
+fn reseed_for_shot_and_noisy_trajectories_match_density_matrix() {
+    use crate::backend::sealed::Sealed;
+    use crate::circuit::noise::{NoiseChannel, NoiseEvent, NoiseModel};
+
+    // 1. reseed_for_shot + init produces bit-identical mid-circuit measurement/reset results
+    //    to constructing a fresh CampsBackend.
+    let mut dyn_circ = Circuit::new(4, 4);
+    dyn_circ.add_gate(Gate::H, &[0]);
+    dyn_circ.add_gate(Gate::T, &[0]);
+    dyn_circ.add_gate(Gate::Cx, &[0, 1]);
+    dyn_circ.add_gate(Gate::Ry(0.45), &[2]);
+    dyn_circ.add_gate(Gate::Cx, &[2, 3]);
+    dyn_circ.add_measure(0, 0);
+    dyn_circ.add_reset(1);
+    dyn_circ.add_measure(1, 1);
+    dyn_circ.add_measure(2, 2);
+    dyn_circ.add_measure(3, 3);
+
+    let mut reused = CampsBackend::new(0, 64);
+    for shot_seed in [11u64, 22, 33, 44] {
+        assert!(reused.reseed_for_shot(shot_seed));
+        run_on(&mut reused, &dyn_circ).unwrap();
+
+        let mut fresh = CampsBackend::new(shot_seed, 64);
+        run_on(&mut fresh, &dyn_circ).unwrap();
+
+        assert_eq!(reused.classical_results(), fresh.classical_results());
+        assert!((reused.overlap_sq(&fresh).unwrap() - 1.0).abs() < 1e-13);
+    }
+
+    // 2. Amplitude damping, phase damping, and thermal relaxation trajectories match exact
+    //    DensityMatrixBackend Pauli expectations.
+    let circ = scrambling_brickwork_clifford_t(5, 6, 6, SEED + 5);
+    let obs: Vec<Vec<PauliTerm>> = (0..5)
+        .map(|q| vec![PauliTerm::z(q)])
+        .chain((0..4).map(|q| vec![PauliTerm::x(q)]))
+        .collect();
+
+    let ad_noise = NoiseModel::with_amplitude_damping(&circ, 0.12);
+    let mut pd_noise = NoiseModel::uniform_depolarizing(&circ, 0.0);
+    for events in &mut pd_noise.after_gate {
+        *events = events
+            .iter()
+            .map(|e| NoiseEvent {
+                channel: NoiseChannel::PhaseDamping { gamma: 0.15 },
+                qubits: e.qubits.clone(),
+            })
+            .collect();
+    }
+    let mut tr_noise = NoiseModel::uniform_depolarizing(&circ, 0.0);
+    for events in &mut tr_noise.after_gate {
+        *events = events
+            .iter()
+            .map(|e| NoiseEvent {
+                channel: NoiseChannel::ThermalRelaxation {
+                    t1: 50.0,
+                    t2: 30.0,
+                    gate_time: 2.0,
+                    excited_population: 0.0,
+                },
+                qubits: e.qubits.clone(),
+            })
+            .collect();
+    }
+
+    for (label, noise) in [
+        ("amplitude_damping", &ad_noise),
+        ("phase_damping", &pd_noise),
+        ("thermal_relaxation", &tr_noise),
+    ] {
+        let exact = simulate(&circ)
+            .backend(BackendKind::DensityMatrix)
+            .noise(noise)
+            .seed(SEED)
+            .expectation_values(&obs)
+            .unwrap();
+        let camps_a = simulate(&circ)
+            .backend(BackendKind::Camps { max_bond_dim: 64 })
+            .noise(noise)
+            .seed(SEED)
+            .expectation_values_sampled(&obs, 1200)
+            .unwrap();
+        let camps_b = simulate(&circ)
+            .backend(BackendKind::Camps { max_bond_dim: 64 })
+            .noise(noise)
+            .seed(SEED)
+            .expectation_values_sampled(&obs, 1200)
+            .unwrap();
+        assert_eq!(
+            camps_a.values, camps_b.values,
+            "{label}: seeded trajectories must be deterministic"
+        );
+        for (i, (&got, &want)) in camps_a.values.iter().zip(&exact).enumerate() {
+            let se = camps_a.std_errors.as_ref().map_or(0.03, |errs| errs[i]);
+            let tol = 5.0 * se.max(0.01) + 0.01;
+            assert!(
+                (got - want).abs() <= tol,
+                "{label} obs[{i}]: got={got:.4}, want={want:.4}, tol={tol:.4}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sequential_sampler_tvd_and_determinism_across_clifford_and_magic_states() {
+    // 1. Pure Clifford state (zero MPS mutation path) + high-magic Clifford+T states.
+    for (label, circ) in [
+        (
+            "pure_clifford_7q",
+            scrambling_brickwork_clifford_t(7, 10, 0, SEED + 11),
+        ),
+        (
+            "magic_6q_t10",
+            scrambling_brickwork_clifford_t(6, 10, 10, SEED + 22),
+        ),
+        (
+            "magic_7q_t12",
+            scrambling_brickwork_clifford_t(7, 10, 12, SEED + 33),
+        ),
+    ] {
+        let n = circ.num_qubits;
+        let dim = 1usize << n;
+        let mut sv = StatevectorBackend::new(SEED);
+        run_on(&mut sv, &circ).unwrap();
+        let exact_probs = sv.probabilities().unwrap();
+
+        let mut camps = CampsBackend::new(SEED, 256);
+        run_on(&mut camps, &circ).unwrap();
+
+        // Serial path (< MIN_SHOTS_FOR_PAR) determinism.
+        let s1 = camps.sample_basis_states_sequential(8, SEED).unwrap();
+        let s2 = camps.sample_basis_states_sequential(8, SEED).unwrap();
+        assert_eq!(s1.words(), s2.words(), "{label}: serial determinism");
+
+        // Parallel path determinism + histogram TVD check.
+        let num_shots = 4000usize;
+        let p1 = camps
+            .sample_basis_states_sequential(num_shots, SEED)
+            .unwrap();
+        let p2 = camps
+            .sample_basis_states_sequential(num_shots, SEED)
+            .unwrap();
+        assert_eq!(p1.words(), p2.words(), "{label}: parallel determinism");
+
+        let mut counts = vec![0usize; dim];
+        for shot in 0..num_shots {
+            let mut idx = 0usize;
+            for q in 0..n {
+                if p1.bit(shot, q) {
+                    idx |= 1 << q;
+                }
+            }
+            counts[idx] += 1;
+        }
+        let tvd: f64 = counts
+            .iter()
+            .zip(&exact_probs)
+            .map(|(&c, &p)| (c as f64 / num_shots as f64 - p).abs())
+            .sum::<f64>()
+            * 0.5;
+        assert!(
+            tvd < 0.08,
+            "{label}: sequential sampler TVD={tvd:.4} exceeded tolerance"
+        );
+    }
+
+    // 2. Edge cases: zero shots and single qubit.
+    let mut single = Circuit::new(1, 0);
+    single.add_gate(Gate::Ry(0.8), &[0]);
+    let mut camps1 = CampsBackend::new(SEED, 16);
+    run_on(&mut camps1, &single).unwrap();
+    let empty = camps1.sample_basis_states_sequential(0, SEED).unwrap();
+    assert_eq!(empty.num_shots(), 0);
+    let one_q = camps1.sample_basis_states_sequential(1000, SEED).unwrap();
+    let ones = (0..1000).filter(|&s| one_q.bit(s, 0)).count() as f64 / 1000.0;
+    let want_p1 = 0.4f64.sin().powi(2);
+    assert!((ones - want_p1).abs() < 0.05);
+}
+
+#[test]
+fn purity_tensor_symmetry_matches_bruteforce_and_scoped_disentangling_is_exact() {
+    let mut rng = ChaCha8Rng::seed_from_u64(0x1234_5678);
+    let mut scratch = PurityScratch::default();
+
+    // 1. Compare all 256 entries of symmetric compute_purity_tensor against brute-force
+    //    Tr(Theta_p Theta_q^dag Theta_r Theta_s^dag) for both bl <= br and bl > br.
+    for (bl, br) in [(3usize, 5usize), (6, 3), (4, 4), (1, 5), (5, 1)] {
+        let theta: Vec<Complex64> = (0..bl * 4 * br)
+            .map(|_| Complex64::new(rng.random::<f64>() - 0.5, rng.random::<f64>() - 0.5))
+            .collect();
+        let (fast_t, fast_norm) = compute_purity_tensor(&theta, bl, br, &mut scratch);
+
+        let mut slices = vec![vec![ZERO; bl * br]; 4];
+        for a in 0..bl {
+            for p in 0..4 {
+                for b in 0..br {
+                    slices[p][a * br + b] = theta[a * 4 * br + p * br + b];
+                }
+            }
+        }
+        let brute_norm: f64 = theta.iter().map(Complex64::norm_sqr).sum();
+        assert!((fast_norm - brute_norm).abs() < 1e-13);
+
+        // Compute G[p][q] = Theta_p * Theta_q^dag (bl x bl) directly.
+        let mut g = vec![vec![ZERO; bl * bl]; 16];
+        for p in 0..4 {
+            for q in 0..4 {
+                for a in 0..bl {
+                    for b in 0..bl {
+                        let mut acc = ZERO;
+                        for k in 0..br {
+                            acc += slices[p][a * br + k] * slices[q][b * br + k].conj();
+                        }
+                        g[p * 4 + q][a * bl + b] = acc;
+                    }
+                }
+            }
+        }
+        for p in 0..4 {
+            for q in 0..4 {
+                for r in 0..4 {
+                    for s in 0..4 {
+                        let mut tr = ZERO;
+                        for a in 0..bl {
+                            for b in 0..bl {
+                                tr += g[p * 4 + q][a * bl + b] * g[r * 4 + s][b * bl + a];
+                            }
+                        }
+                        let idx = ((p * 4 + q) * 4 + r) * 4 + s;
+                        let diff = (fast_t[idx] - tr).norm();
+                        assert!(
+                            diff < 1e-13,
+                            "({bl}, {br}) T[{p},{q},{r},{s}]: fast={}, brute={}, diff={diff:.3e}",
+                            fast_t[idx],
+                            tr
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scoped bond-range disentangling and pre-screen compression on a 10q circuit
+    //    with two separate entangled clusters and a cross-cluster non-Clifford rotation.
+    let mut circ = Circuit::new(10, 0);
+    for q in [0, 1, 2, 3, 6, 7, 8, 9] {
+        circ.add_gate(Gate::H, &[q]);
+    }
+    for (a, b) in [(0, 1), (1, 2), (2, 3), (6, 7), (7, 8), (8, 9)] {
+        circ.add_gate(Gate::Cx, &[a, b]);
+    }
+    for q in [0, 1, 2, 3, 6, 7, 8, 9] {
+        circ.add_gate(Gate::T, &[q]);
+    }
+    for (a, b) in [(0, 1), (2, 3), (1, 2), (6, 7), (8, 9), (7, 8)] {
+        circ.add_gate(Gate::Cx, &[a, b]);
+    }
+    for q in [0, 2, 6, 8] {
+        circ.add_gate(Gate::H, &[q]);
+        circ.add_gate(Gate::T, &[q]);
+    }
+    circ.add_gate(Gate::Cx, &[3, 6]);
+    circ.add_gate(Gate::Rz(0.37), &[6]);
+    circ.add_gate(Gate::Cx, &[3, 6]);
+
+    let mut sv = StatevectorBackend::new(SEED);
+    run_on(&mut sv, &circ).unwrap();
+
+    let mut camps = CampsBackend::new(SEED, 64);
+    run_on(&mut camps, &circ).unwrap();
+    assert!((camps.overlap_sq(&sv).unwrap() - 1.0).abs() < 1e-12);
+
+    // Tight bond cap exercises over-cap force_svd inside scoped disentangling sweeps.
+    let mut camps_tight = CampsBackend::new(SEED, 4);
+    run_on(&mut camps_tight, &circ).unwrap();
+    assert!(camps_tight.current_max_bond_dim() <= 4);
+    let report = camps_tight.bond_report().unwrap();
+    assert!(report.peak <= 4);
+    assert!(camps_tight.coset_disentangle_count() > 0 || camps_tight.ofd_count() > 0);
+}

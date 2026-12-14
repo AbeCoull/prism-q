@@ -5,7 +5,7 @@ pub(super) use crate::circuit::Circuit;
 pub(super) use crate::circuit::builder::CircuitBuilder;
 pub(super) use crate::distributed::DistributedContext;
 pub(super) use crate::distributed::loopback::{
-    run_ranks, run_ranks_max_exchange, run_ranks_max_gather,
+    run_ranks, run_ranks_exchange_totals, run_ranks_max_exchange, run_ranks_max_gather,
 };
 pub(super) use crate::error::PrismError;
 pub(super) use crate::gates::Gate;

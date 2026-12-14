@@ -129,7 +129,10 @@ fn run() {
 
     // Shot sampling: terminal measurements sample basis indices without
     // gathering the dense state on any rank.
-    shots_check(ctx, num_qubits);
+    shots_check(ctx.clone(), num_qubits);
+
+    // Batched Pauli expectations and single-pass operator variance.
+    observable_check(ctx, num_qubits);
 }
 
 /// Repetition count of the timed arm, from `PRISM_DIST_TIMED_REPS`. Unset runs
@@ -344,5 +347,91 @@ fn shots_check(ctx: std::sync::Arc<prism_q::distributed::DistributedContext>, nu
 
     if rank == 0 {
         println!("SHOTS: {size} ranks, ones={ones}/{NUM_SHOTS}, shots_sig=0x{sig:016x}");
+    }
+}
+
+#[cfg(feature = "distributed-mpi")]
+fn observable_check(
+    ctx: std::sync::Arc<prism_q::distributed::DistributedContext>,
+    num_qubits: usize,
+) {
+    use prism_q::circuit::builder::CircuitBuilder;
+    use prism_q::{BackendKind, PauliObservable, PauliTerm, simulate};
+
+    const SEED: u64 = 42;
+    const TOL: f64 = 1e-9;
+
+    let n = num_qubits.min(12);
+    let top = n - 1;
+    let hi = n - 2;
+    let mut b = CircuitBuilder::new(n);
+    for q in 0..n {
+        b.ry(0.2 + 0.07 * q as f64, q);
+    }
+    for q in 0..n - 1 {
+        b.cx(q, q + 1);
+    }
+    b.swap(0, top).rx(0.5, hi).ry(-0.4, top);
+    let circuit = b.build();
+
+    let obs = PauliObservable::from_terms([
+        (0.6, vec![PauliTerm::z(0), PauliTerm::z(top)]),
+        (-0.4, vec![PauliTerm::x(top)]),
+        (0.5, vec![PauliTerm::y(hi), PauliTerm::x(top)]),
+        (-0.3, vec![PauliTerm::x(1), PauliTerm::y(top)]),
+        (0.8, vec![PauliTerm::y(hi)]),
+        (1.2, Vec::new()),
+    ])
+    .expect("observable");
+
+    let rank = ctx.rank();
+    let size = ctx.size();
+    let dist_var = simulate(&circuit)
+        .distributed(ctx.clone())
+        .seed(SEED)
+        .observable_variance(&obs)
+        .expect("distributed observable_variance");
+    let dist_exp = simulate(&circuit)
+        .distributed(ctx)
+        .seed(SEED)
+        .observable_expectation(&obs)
+        .expect("distributed observable_expectation");
+
+    if rank == 0 {
+        let ref_var = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .observable_variance(&obs)
+            .expect("reference observable_variance");
+        let ref_exp = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .observable_expectation(&obs)
+            .expect("reference observable_expectation");
+
+        assert!(
+            (dist_var.mean - ref_var.mean).abs() < TOL,
+            "observable_variance mean mismatch: {} vs {}",
+            dist_var.mean,
+            ref_var.mean
+        );
+        assert!(
+            (dist_var.variance - ref_var.variance).abs() < TOL,
+            "observable_variance mismatch: {} vs {}",
+            dist_var.variance,
+            ref_var.variance
+        );
+        assert!(
+            (dist_exp.mean - ref_exp.mean).abs() < TOL,
+            "observable_expectation mean mismatch"
+        );
+        assert!(
+            (dist_exp.variance.unwrap() - ref_exp.variance.unwrap()).abs() < TOL,
+            "observable_expectation grouped variance mismatch"
+        );
+        println!(
+            "OBS: {size} ranks, mean={:.6}, var={:.6}",
+            dist_var.mean, dist_var.variance
+        );
     }
 }

@@ -478,10 +478,25 @@ pub(crate) fn pauli_expectations_from_masks(
     (finish_expectations(masks, &z_sum, &g_sum, norm), norm)
 }
 
-/// `(<H>, <H^2>)` of the operator in `table` over `state`, normalized by the state's
-/// norm, from one pass: `(H psi)[k]` sums every term's `psi[k ^ x]` with its sign and
-/// phase, then `<H> = Re <psi|H psi>` and `<H^2> = |H psi|^2`. `(0, 0)` for a zero state.
-pub(crate) fn operator_moments(state: &[Complex64], table: &OperatorTable) -> (f64, f64) {
+/// Unnormalized `⟨ψ|P_i|ψ⟩` for every mask triple in one traversal of `state`,
+/// and the local norm `Σ|amp|^2` read in that same traversal.
+#[cfg(feature = "distributed")]
+pub(crate) fn pauli_expectation_partials(
+    state: &[Complex64],
+    masks: &[(usize, usize, u32)],
+) -> (Vec<f64>, f64) {
+    if masks.is_empty() {
+        return (Vec::new(), crate::backend::state_norm_sqr(state));
+    }
+    let (z_sum, g_sum, norm) = expectation_sums(state, masks);
+    (finish_expectations(masks, &z_sum, &g_sum, 1.0), norm)
+}
+
+/// Unnormalized `(Σ|ψ|^2, Re⟨ψ|Hψ⟩, Σ|Hψ|^2)` for the operator in `table` over `state`.
+pub(crate) fn operator_moment_partials(
+    state: &[Complex64],
+    table: &OperatorTable,
+) -> (f64, f64, f64) {
     let accumulate = |acc: &mut (f64, f64, f64), base: usize, len: usize| {
         for k in base..base + len {
             let amp = state[k];
@@ -505,10 +520,10 @@ pub(crate) fn operator_moments(state: &[Complex64], table: &OperatorTable) -> (f
     };
 
     #[cfg(feature = "parallel")]
-    let (s0, s1, s2) = if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
+    if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
         use rayon::prelude::*;
         let chunk = crate::platform::MIN_PAR_ELEMS;
-        state
+        return state
             .par_chunks(chunk)
             .enumerate()
             .fold(
@@ -518,18 +533,89 @@ pub(crate) fn operator_moments(state: &[Complex64], table: &OperatorTable) -> (f
                     acc
                 },
             )
-            .reduce(|| (0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
-    } else {
+            .reduce(|| (0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    }
+
+    let mut acc = (0.0, 0.0, 0.0);
+    accumulate(&mut acc, 0, state.len());
+    acc
+}
+
+/// Accumulate `H_table |src>` into `dst` across all local indices.
+#[cfg(feature = "distributed")]
+pub(crate) fn accumulate_operator_into(
+    src: &[Complex64],
+    dst: &mut [Complex64],
+    table: &OperatorTable,
+) {
+    let accumulate = |block: &mut [Complex64], base: usize| {
+        for (off, slot) in block.iter_mut().enumerate() {
+            let k = base + off;
+            let mut h = Complex64::new(0.0, 0.0);
+            for (g, &xmask) in table.xs.iter().enumerate() {
+                let source = k ^ xmask;
+                let mut d = Complex64::new(0.0, 0.0);
+                for t in table.offsets[g]..table.offsets[g + 1] {
+                    if (source & table.zs[t]).count_ones() & 1 == 1 {
+                        d -= table.coefficients[t];
+                    } else {
+                        d += table.coefficients[t];
+                    }
+                }
+                h += d * src[source];
+            }
+            *slot += h;
+        }
+    };
+
+    #[cfg(feature = "parallel")]
+    if dst.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
+        use rayon::prelude::*;
+        let chunk = crate::platform::MIN_PAR_ELEMS;
+        dst.par_chunks_mut(chunk)
+            .enumerate()
+            .for_each(|(c, block)| accumulate(block, c * chunk));
+        return;
+    }
+
+    accumulate(dst, 0);
+}
+
+/// Unnormalized `(Σ|ψ|^2, Re⟨ψ|applied⟩, Σ|applied|^2)` from a state and its applied vector.
+#[cfg(feature = "distributed")]
+pub(crate) fn moment_partials_with_applied(
+    state: &[Complex64],
+    applied: &[Complex64],
+) -> (f64, f64, f64) {
+    let accumulate = |s: &[Complex64], a: &[Complex64]| {
         let mut acc = (0.0, 0.0, 0.0);
-        accumulate(&mut acc, 0, state.len());
+        for (&amp, &h) in s.iter().zip(a.iter()) {
+            acc.0 += amp.norm_sqr();
+            acc.1 += (amp.conj() * h).re;
+            acc.2 += h.norm_sqr();
+        }
         acc
     };
-    #[cfg(not(feature = "parallel"))]
-    let (s0, s1, s2) = {
-        let mut acc = (0.0, 0.0, 0.0);
-        accumulate(&mut acc, 0, state.len());
-        acc
-    };
+
+    #[cfg(feature = "parallel")]
+    if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
+        use rayon::prelude::*;
+        let chunk = crate::platform::MIN_PAR_ELEMS;
+        return state
+            .par_chunks(chunk)
+            .zip(applied.par_chunks(chunk))
+            .map(|(s, a)| accumulate(s, a))
+            .reduce(|| (0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    }
+
+    accumulate(state, applied)
+}
+
+/// `(<H>, <H^2>)` of the operator in `table` over `state`, normalized by the state's
+/// norm, from one pass: `(H psi)[k]` sums every term's `psi[k ^ x]` with its sign and
+/// phase, then `<H> = Re <psi|H psi>` and `<H^2> = |H psi|^2`. `(0, 0)` for a zero state.
+pub(crate) fn operator_moments(state: &[Complex64], table: &OperatorTable) -> (f64, f64) {
+    let (s0, s1, s2) = operator_moment_partials(state, table);
     if s0 == 0.0 {
         (0.0, 0.0)
     } else {

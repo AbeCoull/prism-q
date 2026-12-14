@@ -855,3 +855,244 @@ fn start_state_terminal_shots_sample_natively_across_rank_counts() {
         );
     }
 }
+
+#[test]
+fn pauli_expectations_batches_exchanges_by_partner_bits() {
+    relax_min_local_qubits();
+    let n = 6;
+    let state = random_state(n, SEED + 7);
+    let mut sv = StatevectorBackend::new(SEED);
+    sv.init_from_amplitudes(state.clone(), 0).unwrap();
+
+    // 18 terms across 4 partner_bits groups on 4 ranks (0, 1, 2, 3), mixing
+    // local X/Y/Z supports, global-only Y (xlocal == 0, num_y > 0), and high/low local X.
+    let observables = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(4), PauliTerm::z(5)],
+        vec![PauliTerm::x(0), PauliTerm::y(2), PauliTerm::z(5)],
+        vec![PauliTerm::y(1), PauliTerm::x(3)],
+        // partner_bits = 1 (qubit 4)
+        vec![PauliTerm::x(4)],
+        vec![PauliTerm::y(4)],
+        vec![PauliTerm::x(0), PauliTerm::x(4)],
+        vec![PauliTerm::y(2), PauliTerm::z(3), PauliTerm::y(4)],
+        vec![PauliTerm::x(3), PauliTerm::z(5), PauliTerm::x(4)],
+        // partner_bits = 2 (qubit 5)
+        vec![PauliTerm::x(5)],
+        vec![PauliTerm::y(5)],
+        vec![PauliTerm::x(1), PauliTerm::y(5)],
+        vec![PauliTerm::y(3), PauliTerm::z(4), PauliTerm::x(5)],
+        // partner_bits = 3 (qubits 4 and 5)
+        vec![PauliTerm::x(4), PauliTerm::x(5)],
+        vec![PauliTerm::y(4), PauliTerm::y(5)],
+        vec![PauliTerm::x(0), PauliTerm::x(4), PauliTerm::y(5)],
+        vec![PauliTerm::y(3), PauliTerm::y(4), PauliTerm::x(5)],
+        vec![
+            PauliTerm::z(1),
+            PauliTerm::x(2),
+            PauliTerm::x(4),
+            PauliTerm::x(5),
+        ],
+    ];
+    let expected = sv.pauli_expectations(&observables).unwrap();
+
+    for size in [1usize, 2, 4] {
+        let slice = 1usize << (n - size.trailing_zeros() as usize);
+        let distinct_partners = if size == 1 { 0 } else { size - 1 };
+        for chunk in [usize::MAX, 4, 1] {
+            let (per_rank, total_calls, total_amps) = run_ranks_exchange_totals(size, |ctx| {
+                let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
+                backend.set_relabel(false);
+                backend.set_exchange_chunk(chunk);
+                backend.init_from_amplitudes(state.clone(), 0).unwrap();
+                backend.pauli_expectations(&observables).unwrap()
+            });
+            for values in &per_rank {
+                assert_eq!(values.len(), expected.len());
+                for (i, (e, a)) in expected.iter().zip(values.iter()).enumerate() {
+                    assert!(
+                        (e - a).abs() < 1e-12,
+                        "size {size} chunk {chunk}: observable {i} expected {e}, got {a}"
+                    );
+                }
+            }
+            assert_eq!(
+                total_amps,
+                size * distinct_partners * slice,
+                "size {size} chunk {chunk}: expected at most one slice exchange per distinct partner"
+            );
+            if chunk == usize::MAX {
+                assert_eq!(
+                    total_calls,
+                    size * distinct_partners,
+                    "size {size}: expected exactly one sendrecv per distinct partner rank"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn observable_variance_matches_statevector_and_runs_circuit_once() {
+    relax_min_local_qubits();
+    let n = 6;
+    let mut b = CircuitBuilder::new(n);
+    for q in 0..n {
+        b.ry(0.3 + 0.17 * q as f64, q);
+    }
+    b.cx(0, 5)
+        .cz(1, 4)
+        .swap(2, 5)
+        .cx(4, 3)
+        .rx(0.7, 5)
+        .ry(-0.4, 4);
+    let circuit = b.build();
+
+    let z_only = crate::PauliObservable::from_terms([
+        (1.5, vec![PauliTerm::z(0)]),
+        (-0.8, vec![PauliTerm::z(2), PauliTerm::z(5)]),
+        (0.4, vec![PauliTerm::z(4), PauliTerm::z(5)]),
+        (2.25, Vec::new()),
+    ])
+    .unwrap();
+    let general = crate::PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::x(5)]),
+        (-0.5, vec![PauliTerm::y(4), PauliTerm::x(5)]),
+        (0.9, vec![PauliTerm::x(0), PauliTerm::z(4), PauliTerm::y(5)]),
+        (-0.3, vec![PauliTerm::y(1), PauliTerm::y(3)]),
+        (0.6, vec![PauliTerm::z(2), PauliTerm::z(5)]),
+        (1.0e6, Vec::new()),
+    ])
+    .unwrap();
+
+    for (name, obs) in [("z_only", &z_only), ("general", &general)] {
+        let expected = simulate(&circuit)
+            .backend(crate::BackendKind::Statevector)
+            .seed(SEED)
+            .observable_variance(obs)
+            .unwrap();
+        for size in [1usize, 2, 4] {
+            let per_rank = run_ranks(size, |ctx| {
+                let res = simulate(&circuit)
+                    .distributed(ctx)
+                    .seed(SEED)
+                    .observable_variance(obs)
+                    .unwrap();
+                assert_eq!(res.metadata.backend, ResolvedBackend::Distributed);
+                (res.mean, res.variance)
+            });
+            for (mean, var) in per_rank {
+                assert!(
+                    (mean - expected.mean).abs() < 1e-6,
+                    "{name} size {size}: mean expected {}, got {mean}",
+                    expected.mean
+                );
+                assert!(
+                    (var - expected.variance).abs() < 1e-10,
+                    "{name} size {size}: variance expected {}, got {var}",
+                    expected.variance
+                );
+            }
+        }
+    }
+
+    // With initial state.
+    let init = random_state(n, SEED + 11);
+    let expected_init = simulate(&circuit)
+        .backend(crate::BackendKind::Statevector)
+        .initial_state(&init)
+        .seed(SEED)
+        .observable_variance(&general)
+        .unwrap();
+    for (mean, var) in run_ranks(4, |ctx| {
+        let res = simulate(&circuit)
+            .distributed(ctx)
+            .initial_state(&init)
+            .seed(SEED)
+            .observable_variance(&general)
+            .unwrap();
+        (res.mean, res.variance)
+    }) {
+        assert!((mean - expected_init.mean).abs() < 1e-6);
+        assert!((var - expected_init.variance).abs() < 1e-10);
+    }
+
+    // Verify circuit runs once: for a Z-only observable on a circuit that does
+    // gate exchanges, observable_variance issues the exact same sendrecv count
+    // as a single circuit run (not 2x).
+    let mut g = CircuitBuilder::new(n);
+    g.h(5).rx(0.5, 4).cx(0, 5).ry(0.7, 5);
+    let c_exch = g.build();
+    let (_, run_calls, _) = run_ranks_exchange_totals(4, |ctx| {
+        simulate(&c_exch).distributed(ctx).seed(SEED).run().unwrap();
+    });
+    let (_, var_calls, _) = run_ranks_exchange_totals(4, |ctx| {
+        simulate(&c_exch)
+            .distributed(ctx)
+            .seed(SEED)
+            .observable_variance(&z_only)
+            .unwrap()
+    });
+    assert!(run_calls > 0, "circuit must perform at least one exchange");
+    assert_eq!(
+        var_calls, run_calls,
+        "observable_variance must execute the circuit once (got {var_calls} vs {run_calls})"
+    );
+}
+
+#[test]
+fn grouped_observable_expectation_matches_statevector_across_group_sizes() {
+    relax_min_local_qubits();
+    let n = 6;
+    let mut b = CircuitBuilder::new(n);
+    for q in 0..n {
+        b.ry(0.25 + 0.15 * q as f64, q);
+    }
+    b.cx(0, 5).cx(1, 4).swap(0, 4).rx(0.6, 5).ry(-0.8, 3);
+    let circuit = b.build();
+
+    // 8 commuting Z terms -> 28 pairs > MAX_PAIR_MASKS_PER_GROUP (deferred moments path),
+    // plus a small X/Y commuting group (pair-mask path) and an identity offset.
+    let mut terms = vec![(1.25, Vec::new())];
+    for q in 0..n {
+        terms.push((0.3 + 0.05 * q as f64, vec![PauliTerm::z(q)]));
+    }
+    terms.push((0.4, vec![PauliTerm::z(0), PauliTerm::z(5)]));
+    terms.push((-0.2, vec![PauliTerm::z(1), PauliTerm::z(4)]));
+    terms.push((0.5, vec![PauliTerm::x(0), PauliTerm::y(5)]));
+    terms.push((-0.7, vec![PauliTerm::x(0), PauliTerm::x(4)]));
+    terms.push((0.3, vec![PauliTerm::x(4), PauliTerm::y(5)]));
+    let obs = crate::PauliObservable::from_terms(terms).unwrap();
+
+    let expected = simulate(&circuit)
+        .backend(crate::BackendKind::Statevector)
+        .seed(SEED)
+        .observable_expectation(&obs)
+        .unwrap();
+
+    for size in [1usize, 2, 4] {
+        let per_rank = run_ranks(size, |ctx| {
+            simulate(&circuit)
+                .distributed(ctx)
+                .seed(SEED)
+                .observable_expectation(&obs)
+                .unwrap()
+        });
+        for actual in per_rank {
+            assert!((actual.mean - expected.mean).abs() < 1e-10);
+            assert!(
+                (actual.variance.unwrap() - expected.variance.unwrap()).abs() < 1e-10,
+                "size {size}: grouped variance mismatch"
+            );
+            let exp_g = expected.group_variances.as_ref().unwrap();
+            let act_g = actual.group_variances.as_ref().unwrap();
+            assert_eq!(exp_g.len(), act_g.len());
+            for (gi, (e, a)) in exp_g.iter().zip(act_g.iter()).enumerate() {
+                assert!(
+                    (e - a).abs() < 1e-10,
+                    "size {size} group {gi}: expected {e}, got {a}"
+                );
+            }
+        }
+    }
+}

@@ -65,8 +65,8 @@ use dispatch::{
     MIN_FACTORED_STABILIZER_QUBITS, MIN_QUBITS_FOR_SPD_AUTO, accel_for,
     auto_selects_cpu_statevector, build_statevector, has_temporal_clifford_opportunity,
     initial_state_plan, mps_apply_cost, plan_for_family, plan_temporal_clifford, resolve,
-    resolve_backend, run_temporal_clifford, statevector_work, validate_explicit_backend,
-    validate_kind_parameters,
+    resolve_backend, resolve_with_probe, run_temporal_clifford, statevector_work,
+    validate_explicit_backend, validate_kind_parameters,
 };
 pub use dynamic::{SimulateProgram, simulate_program};
 #[cfg(test)]
@@ -685,6 +685,17 @@ fn run_with_internal(
     opts: SimOptions,
     limits: &ResolvedLimits,
 ) -> Result<RunOutcome> {
+    run_with_internal_checked(kind, circuit, seed, opts, limits, false)
+}
+
+fn run_with_internal_checked(
+    kind: BackendKind,
+    circuit: &Circuit,
+    seed: u64,
+    opts: SimOptions,
+    limits: &ResolvedLimits,
+    require_exact: bool,
+) -> Result<RunOutcome> {
     validate_explicit_backend(&kind, circuit, limits)?;
     // The distributed backend runs the whole circuit across ranks in lockstep.
     // Subsystem decomposition, Clifford+T, and temporal-Clifford shortcuts all
@@ -709,7 +720,7 @@ fn run_with_internal(
         });
     }
     let route = plan_probability_route(&kind, circuit, limits);
-    run_route(&kind, circuit, seed, opts, &route, limits)
+    run_route_checked(&kind, circuit, seed, opts, &route, limits, require_exact)
 }
 
 /// Execute one seed of a planned probability route. Shot loops plan once and
@@ -721,6 +732,18 @@ fn run_route(
     opts: SimOptions,
     route: &ProbabilityRoute,
     limits: &ResolvedLimits,
+) -> Result<RunOutcome> {
+    run_route_checked(kind, circuit, seed, opts, route, limits, false)
+}
+
+fn run_route_checked(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    seed: u64,
+    opts: SimOptions,
+    route: &ProbabilityRoute,
+    limits: &ResolvedLimits,
+    require_exact: bool,
 ) -> Result<RunOutcome> {
     match route {
         ProbabilityRoute::FactoredStabilizer => {
@@ -741,6 +764,9 @@ fn run_route(
             })
         }
         ProbabilityRoute::Decomposed(components) => {
+            reject_if_inexact(require_exact, kind, || {
+                probability_route_exactness(kind, circuit, limits)
+            })?;
             run_decomposed(kind, components, circuit, seed, &opts, limits).map(|mut r| {
                 r.metadata.reason = RouteRule::IndependentBlocks;
                 r
@@ -753,11 +779,27 @@ fn run_route(
                 r.metadata.reason = RouteRule::TemporalCliffordPrefix;
                 r
             }),
-            None => run_direct(kind, circuit, seed, opts, *has_partial_independence, limits),
+            None => run_direct(
+                kind,
+                circuit,
+                seed,
+                opts,
+                *has_partial_independence,
+                limits,
+                require_exact,
+            ),
         },
         ProbabilityRoute::Direct {
             has_partial_independence,
-        } => run_direct(kind, circuit, seed, opts, *has_partial_independence, limits),
+        } => run_direct(
+            kind,
+            circuit,
+            seed,
+            opts,
+            *has_partial_independence,
+            limits,
+            require_exact,
+        ),
     }
 }
 
@@ -768,13 +810,33 @@ fn run_direct(
     opts: SimOptions,
     has_partial_independence: bool,
     limits: &ResolvedLimits,
+    require_exact: bool,
 ) -> Result<RunOutcome> {
-    let route = resolve(kind, circuit, has_partial_independence, limits);
+    let (route, sparse_probe) = resolve_with_probe(kind, circuit, has_partial_independence, limits);
+    reject_if_inexact(require_exact, kind, || {
+        execution_planned_exactness(&route, kind, circuit, limits)
+    })?;
     if !matches!(route, ExecutionPlan::Backend(_)) {
         decline_saves(circuit, format_args!("{kind:?}"), "a probability-only run")?;
     }
     match route {
             ExecutionPlan::Backend(plan) => {
+                if let Some(mut probe) = sparse_probe {
+                    probe.finish_probe_measurements(circuit, seed)?;
+                    let probabilities = if opts.probabilities {
+                        try_backend_probabilities(&probe)?
+                    } else {
+                        None
+                    };
+                    let metadata =
+                        route_metadata(&probe, plan.is_gpu(), backend_rule(kind, circuit, &plan));
+                    return Ok(RunOutcome {
+                        classical_bits: probe.classical_results().to_vec(),
+                        probabilities,
+                        metadata,
+                        saves: Vec::new(),
+                    });
+                }
                 let mut backend = plan.build(seed, limits);
                 execute(&mut *backend, circuit, &opts).map(|mut r| {
                     r.metadata.reason = if plan.is_gpu() && r.metadata.placement == Placement::Host { RouteRule::DeviceInitializationFallback } else { backend_rule(kind, circuit, &plan) }; r

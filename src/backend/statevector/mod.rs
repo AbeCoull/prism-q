@@ -1500,12 +1500,61 @@ impl Backend for StatevectorBackend {
     }
 
     fn overlap_sq(&self, other: &dyn Backend) -> crate::error::Result<f64> {
-        if !self.is_gpu_resident()
-            && let crate::backend::BackendRef::RealStatevector(rhs) = other.backend_ref()
-            && !rhs.is_gpu_resident()
-            && rhs.num_qubits() == self.num_qubits
-        {
-            return rhs.overlap_sq(self);
+        crate::backend::overlap::require_equal_width(self.num_qubits, other.num_qubits())?;
+        if !self.is_gpu_resident() {
+            if let crate::backend::BackendRef::Statevector(rhs) = other.backend_ref()
+                && !rhs.is_gpu_resident()
+                && rhs.state.len() == self.state.len()
+            {
+                #[cfg(feature = "parallel")]
+                let (inner, nl, nr) = if self.num_qubits >= super::kernel_parallel_qubits() {
+                    self.state
+                        .par_chunks(4096)
+                        .zip(rhs.state.par_chunks(4096))
+                        .map(|(lc, rc)| {
+                            let (mut acc, mut l, mut r) =
+                                (Complex64::new(0.0, 0.0), 0.0f64, 0.0f64);
+                            for (&a, &b) in lc.iter().zip(rc.iter()) {
+                                acc += a.conj() * b;
+                                l += a.norm_sqr();
+                                r += b.norm_sqr();
+                            }
+                            (acc, l, r)
+                        })
+                        .reduce(
+                            || (Complex64::new(0.0, 0.0), 0.0, 0.0),
+                            |(aa, la, ra), (ab, lb, rb)| (aa + ab, la + lb, ra + rb),
+                        )
+                } else {
+                    let (mut acc, mut l, mut r) = (Complex64::new(0.0, 0.0), 0.0f64, 0.0f64);
+                    for (&a, &b) in self.state.iter().zip(rhs.state.iter()) {
+                        acc += a.conj() * b;
+                        l += a.norm_sqr();
+                        r += b.norm_sqr();
+                    }
+                    (acc, l, r)
+                };
+                #[cfg(not(feature = "parallel"))]
+                let (inner, nl, nr) = {
+                    let (mut acc, mut l, mut r) = (Complex64::new(0.0, 0.0), 0.0f64, 0.0f64);
+                    for (&a, &b) in self.state.iter().zip(rhs.state.iter()) {
+                        acc += a.conj() * b;
+                        l += a.norm_sqr();
+                        r += b.norm_sqr();
+                    }
+                    (acc, l, r)
+                };
+                return Ok(crate::backend::overlap::normalized(
+                    inner.norm_sqr(),
+                    nl,
+                    nr,
+                ));
+            }
+            if let crate::backend::BackendRef::RealStatevector(rhs) = other.backend_ref()
+                && !rhs.is_gpu_resident()
+            {
+                return rhs.overlap_sq(self);
+            }
         }
         crate::backend::overlap::export_overlap_sq(
             self.name(),

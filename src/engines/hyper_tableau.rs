@@ -1334,7 +1334,8 @@ where
         if n_chunks > 1 {
             use rayon::prelude::*;
             let waves_per_chunk = num_waves.div_ceil(n_chunks);
-            let chunk_results: Vec<Result<Vec<Vec<bool>>>> = (0..n_chunks)
+            let active_chunks = num_waves.div_ceil(waves_per_chunk);
+            let chunk_results: Vec<Result<Vec<Vec<bool>>>> = (0..active_chunks)
                 .into_par_iter()
                 .map(|chunk_idx| {
                     let start_wave = chunk_idx * waves_per_chunk;
@@ -1751,5 +1752,18 @@ mod tests {
         let mut c_non_cliff = Circuit::new(4, 1);
         c_non_cliff.add_gate(Gate::T, &[0]);
         assert!(!circuit_eligible(&c_non_cliff, 64, &limits));
+    }
+
+    #[test]
+    fn run_waves_256q_1024_shots_handles_uneven_chunk_split() {
+        let mut circuit = Circuit::new(256, 2);
+        circuit.add_gate(Gate::H, &[0]);
+        circuit.add_gate(Gate::Cx, &[0, 1]);
+        circuit.add_measure(0, 0);
+        circuit.add_measure(1, 1);
+        let limits = ResolvedLimits::resolve(None);
+        let res = run_circuit_shots(&circuit, 1024, 42, &limits).unwrap();
+        assert_eq!(res.shots.len(), 1024);
+        assert!(res.shots.iter().all(|s| s[0] == s[1]));
     }
 }

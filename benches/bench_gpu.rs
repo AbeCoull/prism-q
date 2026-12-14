@@ -1110,6 +1110,29 @@ fn bench_gpu_dm_groups(c: &mut Criterion) {
         });
     }
     group.finish();
+
+    let mut group = c.benchmark_group("gpu_dm/rdm");
+    configure_group(&mut group);
+    for &n in &[10usize, 12] {
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let mut dm = DensityMatrixBackend::new(SEED).with_gpu(ctx.clone());
+        dm.init(n, 0).unwrap();
+        dm.apply_instructions(&circuit.instructions).unwrap();
+        ctx.synchronize().unwrap();
+
+        let sub3 = [0, n / 3, (2 * n) / 3];
+        let sub4 = [0, n / 4, n / 2, (3 * n) / 4];
+        group.bench_function(BenchmarkId::new("rdm_2q", n), |b| {
+            b.iter(|| black_box(dm.reduced_density_matrix_2q(0, n - 1).unwrap()));
+        });
+        group.bench_function(BenchmarkId::new("rdm_3q", n), |b| {
+            b.iter(|| black_box(dm.reduced_density_matrix(black_box(&sub3)).unwrap()));
+        });
+        group.bench_function(BenchmarkId::new("rdm_4q", n), |b| {
+            b.iter(|| black_box(dm.reduced_density_matrix(black_box(&sub4)).unwrap()));
+        });
+    }
+    group.finish();
 }
 
 fn bench_gpu_hamiltonian_query<R>(

@@ -172,6 +172,8 @@ pub(crate) struct LauncherScratch {
     pub(crate) stab_cols: Option<GpuBuffer<u64>>,
     /// Bit-packed column-major phase scratch for GPU stabilizer waves.
     pub(crate) stab_col_phase: Option<GpuBuffer<u64>>,
+    /// Pinned host/device ring buffer for async 2q density-matrix superoperators.
+    pub(crate) dm_superop_ring: Option<density::DmSuperopRing>,
 }
 
 const BLOB_ALIGN: usize = 16;
@@ -465,6 +467,8 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "dm_outer_product",
     "dm_pauli_expect",
     "dm_pauli_expect_finalize",
+    "dm_partial_trace",
+    "dm_partial_trace_wide",
     // Guarded 3M Ozaki-II 5-qubit kernels.
     "ozaki_pack_5q_3m",
     "ozaki_apply_5q_3m",

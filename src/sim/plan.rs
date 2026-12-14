@@ -1094,17 +1094,6 @@ fn check_diagnostic_plan_caps(
                 crate::backend::reduced_density::reduced_density_side("plan", q.len(), limits)
             {
                 p.would_fail = Some(error);
-            } else if p.would_fail.is_none()
-                && p.placement == Placement::Device
-                && p.backend == ResolvedBackend::DensityMatrix
-                && let Err(error) = crate::backend::dense_statevector_len(
-                    "density_matrix",
-                    "reduced density matrix GPU readback",
-                    2 * n,
-                    limits,
-                )
-            {
-                p.would_fail = Some(error);
             }
         }
         Query::Entropy(q) if p.would_fail.is_none() => {

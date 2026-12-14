@@ -960,3 +960,169 @@ fn dm_gpu_9q_tiled_unitary_spans_match_cpu() {
         );
     }
 }
+
+#[test]
+fn dm_gpu_kraus_2q_dense_small_widths_and_ring_wraparound_match_cpu() {
+    let Some(fx) = Fixture::try_new() else {
+        return;
+    };
+    let dense_kraus = |gamma: f64| {
+        let g = (1.0 - gamma).sqrt();
+        let s = gamma.sqrt();
+        let z = Complex64::new(0.0, 0.0);
+        let o = Complex64::new(1.0, 0.0);
+        // Non-diagonal 2q Kraus (entangled amplitude damping + coherent swap mixing).
+        let k0 = [
+            [o, z, z, z],
+            [z, Complex64::new(g, 0.0), z, z],
+            [z, z, Complex64::new(g, 0.0), z],
+            [z, z, z, Complex64::new(1.0 - gamma, 0.0)],
+        ];
+        let k1 = [
+            [z, Complex64::new(s, 0.0), z, z],
+            [z, z, z, z],
+            [z, z, z, Complex64::new(s * g, 0.0)],
+            [z, z, z, z],
+        ];
+        let k2 = [
+            [z, z, Complex64::new(s, 0.0), z],
+            [z, z, z, Complex64::new(s * g, 0.0)],
+            [z, z, z, z],
+            [z, z, z, z],
+        ];
+        let k3 = [
+            [z, z, z, Complex64::new(gamma, 0.0)],
+            [z, z, z, z],
+            [z, z, z, z],
+            [z, z, z, z],
+        ];
+        vec![k0, k1, k2, k3]
+    };
+
+    // Cover n = 2 (groups = 1, partial warp) and n = 3 (groups = 4, partial warp)
+    // plus n = 6 with >64 back-to-back launches so the 64-slot pinned ring wraps.
+    for n in [2usize, 3, 6] {
+        let circuit = prism_q::circuits::random_circuit(n, 4, SEED + n as u64);
+        let mut cpu = DensityMatrixBackend::new(SEED);
+        cpu.init(n, 0).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+
+        let mut gpu = DensityMatrixBackend::new(SEED).with_gpu(fx.ctx.clone());
+        gpu.init(n, 0).unwrap();
+        gpu.apply_instructions(&circuit.instructions).unwrap();
+
+        let rounds = if n == 6 { 72 } else { 4 };
+        for r in 0..rounds {
+            let q0 = r % n;
+            let q1 = (q0 + 1) % n;
+            let k = dense_kraus(0.05 + 0.01 * (r % 5) as f64);
+            cpu.apply_2q_kraus(q0, q1, &k);
+            gpu.apply_2q_kraus(q0, q1, &k);
+        }
+
+        let want = cpu
+            .reduced_density_matrix(&(0..n).collect::<Vec<_>>())
+            .unwrap();
+        let got = gpu
+            .reduced_density_matrix(&(0..n).collect::<Vec<_>>())
+            .unwrap();
+        let max_err = want
+            .iter()
+            .zip(&got)
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "n={n}: GPU dm_kraus_2q_dense diverged (max_err={max_err:.3e})"
+        );
+    }
+}
+
+#[test]
+fn dm_gpu_partial_trace_and_rdm_2q_match_cpu_and_bypass_full_export_cap() {
+    use prism_q::Limits;
+
+    let Some(fx) = Fixture::try_new() else {
+        return;
+    };
+    let n = 8usize;
+    let circuit = prism_q::circuits::random_circuit(n, 4, SEED + 77);
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.03);
+
+    let mut cpu = DensityMatrixBackend::new(SEED);
+    cpu.init(n, 0).unwrap();
+    cpu.apply_instructions(&circuit.instructions).unwrap();
+    cpu.apply_1q_kraus(0, &amplitude_damping(0.15));
+    cpu.apply_2q_depolarizing(2, 5, 0.12);
+
+    let mut gpu = DensityMatrixBackend::new(SEED).with_gpu(fx.ctx.clone());
+    gpu.init(n, 0).unwrap();
+    gpu.apply_instructions(&circuit.instructions).unwrap();
+    gpu.apply_1q_kraus(0, &amplitude_damping(0.15));
+    gpu.apply_2q_depolarizing(2, 5, 0.12);
+
+    // Check 2q RDM on non-adjacent and reversed pairs.
+    for (q0, q1) in [(0, 1), (5, 2), (7, 0)] {
+        let want = cpu.reduced_density_matrix_2q(q0, q1).unwrap();
+        let got = gpu.reduced_density_matrix_2q(q0, q1).unwrap();
+        let max_err = want
+            .as_flattened()
+            .iter()
+            .zip(got.as_flattened())
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "rdm_2q({q0},{q1}) diverged (max_err={max_err:.3e})"
+        );
+    }
+
+    // Check general partial trace across both regimes (groups >= 16 and groups < 16).
+    for sub in [
+        vec![3],
+        vec![6, 1],
+        vec![7, 2, 0],
+        vec![4, 1, 6, 0],
+        vec![0, 2, 4, 6, 7],
+        vec![7, 6, 5, 4, 3, 2, 1, 0],
+    ] {
+        let want = cpu.reduced_density_matrix(&sub).unwrap();
+        let got = gpu.reduced_density_matrix(&sub).unwrap();
+        let max_err = want
+            .iter()
+            .zip(&got)
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "partial_trace({sub:?}) diverged (max_err={max_err:.3e})"
+        );
+    }
+
+    // Verify small-subsystem query succeeds even when export_cap < 2 * n (previously failed).
+    let tight = Limits::new().max_export_qubits(6);
+    let cpu_tight = sim::simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .limits(tight)
+        .seed(SEED)
+        .reduced_density_matrix(&[5, 2, 0])
+        .unwrap();
+    let gpu_tight = sim::simulate(&circuit)
+        .backend(fx.kind())
+        .noise(&noise)
+        .limits(tight)
+        .seed(SEED)
+        .reduced_density_matrix(&[5, 2, 0])
+        .unwrap();
+    let max_err = cpu_tight
+        .data
+        .iter()
+        .zip(&gpu_tight.data)
+        .map(|(a, b)| (a - b).norm())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_err < 1e-11,
+        "tight-cap GPU DM RDM diverged (max_err={max_err:.3e})"
+    );
+}

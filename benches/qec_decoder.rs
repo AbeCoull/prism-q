@@ -227,6 +227,7 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
     );
     let bb144_osd = BpOsdDecoder::from_model(&bb144_model).unwrap();
     let bb144_lsd = bb144_osd.clone().with_localized_statistics(true);
+    let bb144_relay = bb144_lsd.clone().with_relay_legs(8);
     group.bench_with_input(
         BenchmarkId::new("bposd/bb144_r12_p25e-3", 256),
         &bb144_dets,
@@ -236,6 +237,11 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
         BenchmarkId::new("bplsd/bb144_r12_p25e-3", 256),
         &bb144_dets,
         |b, input| b.iter(|| black_box(bb144_lsd.decode_packed(black_box(input)).unwrap())),
+    );
+    group.bench_with_input(
+        BenchmarkId::new("bplsd_relay/bb144_r12_p25e-3", 256),
+        &bb144_dets,
+        |b, input| b.iter(|| black_box(bb144_relay.decode_packed(black_box(input)).unwrap())),
     );
 
     let (bb288_model, bb288_dets) = bb_qldpc_fixture(
@@ -249,6 +255,7 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
     );
     let bb288_osd = BpOsdDecoder::from_model(&bb288_model).unwrap();
     let bb288_lsd = bb288_osd.clone().with_localized_statistics(true);
+    let bb288_relay = bb288_lsd.clone().with_relay_legs(8);
     group.bench_with_input(
         BenchmarkId::new("bposd/bb288_r12_p2e-2", 128),
         &bb288_dets,
@@ -258,6 +265,11 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
         BenchmarkId::new("bplsd/bb288_r12_p2e-2", 128),
         &bb288_dets,
         |b, input| b.iter(|| black_box(bb288_lsd.decode_packed(black_box(input)).unwrap())),
+    );
+    group.bench_with_input(
+        BenchmarkId::new("bplsd_relay/bb288_r12_p2e-2", 128),
+        &bb288_dets,
+        |b, input| b.iter(|| black_box(bb288_relay.decode_packed(black_box(input)).unwrap())),
     );
 
     // Herald-aware dynamic erasure decoding on rotated surface code d=5 (p_pauli=1e-3, p_cx=5e-3).

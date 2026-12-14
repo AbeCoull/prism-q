@@ -500,3 +500,164 @@ fn min_sum_degree_one_detector_stays_finite_across_all_kernels() {
         );
     }
 }
+
+#[test]
+fn relay_bp_boosts_qldpc_convergence_and_matches_scalar_avx2() {
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    // 144-qubit Bivariate Bicycle Z-check matrix (l=12, m=6, weight 6) over 6 rounds.
+    let l = 12usize;
+    let m = 6usize;
+    let n_half = l * m;
+    let rounds = 6usize;
+    let p = 0.025f64;
+    let a_shifts = [(3usize, 0usize), (0, 1), (0, 2)];
+    let b_shifts = [(0usize, 3usize), (1, 0), (2, 0)];
+    let idx = |x: usize, y: usize| (x % l) * m + (y % m);
+
+    let mut h_data: Vec<Vec<usize>> = vec![Vec::new(); 2 * n_half];
+    for cx in 0..l {
+        for cy in 0..m {
+            let c = idx(cx, cy);
+            for &(sx, sy) in &a_shifts {
+                let q = idx(cx + sx, cy + sy);
+                h_data[q].push(c);
+            }
+            for &(sx, sy) in &b_shifts {
+                let q = n_half + idx(cx + sx, cy + sy);
+                h_data[q].push(c);
+            }
+        }
+    }
+
+    let mut dem_text = String::new();
+    for r in 0..rounds {
+        let base = r * n_half;
+        for (q, checks) in h_data.iter().enumerate() {
+            dem_text.push_str(&format!("error({p})"));
+            for &c in checks {
+                dem_text.push_str(&format!(" D{}", base + c));
+            }
+            if q % 12 == 0 {
+                dem_text.push_str(" L0");
+            }
+            dem_text.push('\n');
+        }
+        if r + 1 < rounds {
+            for c in 0..n_half {
+                dem_text.push_str(&format!(
+                    "error({p}) D{} D{}\n",
+                    base + c,
+                    (r + 1) * n_half + c
+                ));
+            }
+        }
+    }
+    let model = DetectorErrorModel::from_text(&dem_text).unwrap();
+    let base_dec = BpOsdDecoder::from_model(&model)
+        .unwrap()
+        .with_localized_statistics(true);
+    let relay_dec = base_dec.clone().with_relay_legs(8);
+    assert_eq!(base_dec.relay_legs(), 0);
+    assert_eq!(relay_dec.relay_legs(), 8);
+    assert!(relay_dec.use_layered_min_sum());
+
+    let num_shots = 64usize;
+    let m_words = model.num_detectors().div_ceil(64);
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let mut det_data = vec![0u64; num_shots * m_words];
+    for shot in 0..num_shots {
+        let row = &mut det_data[shot * m_words..(shot + 1) * m_words];
+        for mech in model.mechanisms() {
+            if rng.random::<f64>() < mech.probability() {
+                for &d in mech.detectors() {
+                    row[d / 64] ^= 1u64 << (d % 64);
+                }
+            }
+        }
+    }
+    let shots = PackedShots::from_shot_major(det_data.clone(), num_shots, model.num_detectors());
+
+    let mut base_conv = 0usize;
+    let mut relay_conv = 0usize;
+    let mut base_scratch = base_dec.scratch();
+    let mut relay_scratch = relay_dec.scratch();
+    let mut scalar_conv_bits = vec![false; num_shots];
+    for shot in 0..num_shots {
+        let row = &det_data[shot * m_words..(shot + 1) * m_words];
+        for d in 0..model.num_detectors() {
+            let bit = u8::from((row[d / 64] >> (d % 64)) & 1 != 0);
+            base_scratch.syndrome[d] = bit;
+            relay_scratch.syndrome[d] = bit;
+        }
+        if base_dec.belief_propagation_layered_f32(&base_dec.prior_f32, &mut base_scratch, 0.625) {
+            base_conv += 1;
+        }
+        let conv = relay_dec.belief_propagation_layered_f32(
+            &relay_dec.prior_f32,
+            &mut relay_scratch,
+            0.625,
+        );
+        if conv {
+            relay_conv += 1;
+            assert!(relay_dec.satisfies_syndrome(&relay_scratch));
+        }
+        scalar_conv_bits[shot] = conv;
+    }
+    assert!(
+        relay_conv > base_conv && relay_conv >= (num_shots * 9) / 10,
+        "Relay-BP must lift qLDPC convergence: base={base_conv}/{num_shots}, relay={relay_conv}/{num_shots}"
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        let mut simd = scratch::BpOsdSimdScratch::new(&relay_dec);
+        for chunk in 0..(num_shots / 8) {
+            simd.syndrome_mask.fill(0);
+            for lane in 0..8 {
+                let shot = chunk * 8 + lane;
+                let row = &det_data[shot * m_words..(shot + 1) * m_words];
+                for d in 0..model.num_detectors() {
+                    if ((row[d / 64] >> (d % 64)) & 1) != 0 {
+                        simd.syndrome_mask[d] |= 1u8 << lane;
+                    }
+                }
+            }
+            // SAFETY: AVX2 detected above.
+            let conv_mask = unsafe {
+                relay_dec.belief_propagation_layered_f32_avx2_x8::<false>(0.625, 8, &mut simd, None)
+            };
+            for lane in 0..8 {
+                let shot = chunk * 8 + lane;
+                let avx_conv = (conv_mask & (1u8 << lane)) != 0;
+                assert_eq!(
+                    avx_conv, scalar_conv_bits[shot],
+                    "AVX2/scalar Relay-BP convergence mismatch on shot {shot}"
+                );
+            }
+        }
+    }
+
+    let decoded = relay_dec.decode_packed(&shots).unwrap();
+    assert_eq!(decoded.num_shots(), num_shots);
+
+    // ProductSum flooding f64 path with Relay-BP enabled.
+    let small_dem = DetectorErrorModel::from_text(
+        "error(0.05) D0 D1 L0\nerror(0.05) D1 D2\nerror(0.05) D0 D2\n",
+    )
+    .unwrap();
+    let flood_opts = BpOsdOptions {
+        max_iterations: 10,
+        bp_method: BpMethod::ProductSum,
+        osd_method: OsdMethod::Zero,
+    };
+    let flood_dec = BpOsdDecoder::with_options(&small_dem, flood_opts)
+        .unwrap()
+        .with_relay_legs(4);
+    let mut s = flood_dec.scratch();
+    s.syndrome.copy_from_slice(&[1, 1, 0]);
+    let conv = flood_dec.belief_propagation_flooding_f64(&flood_dec.prior, &mut s);
+    assert!(conv);
+    assert!(s.posterior.iter().all(|v| v.is_finite()));
+}

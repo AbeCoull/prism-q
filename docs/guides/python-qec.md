@@ -165,7 +165,9 @@ fraction of shots with any observable mispredicted, on bool or packed arrays as 
 both arguments match. `decode_packed` takes the `packed_detectors()` layout below and
 returns flips in that layout. `BpOsdDecoder` takes keyword options `max_iterations`, `bp_method` (`"min_sum"` or
 `"product_sum"`), `min_sum_scaling`, `osd_method` (`"osd0"`, `"cs"`, or `"exhaustive"`),
-`osd_order`, and `localized_statistics` (`bool`, enables BP+LSD). `TesseractDecoder` takes keyword options `det_beam`, `pqlimit`,
+`osd_order`, `localized_statistics` (`bool`, enables BP+LSD), and `relay_legs` (`int`,
+number of disordered memory Relay-BP passes after an unconverged initial BP pass).
+`TesseractDecoder` takes keyword options `det_beam`, `pqlimit`,
 `no_revisit_dets`, `num_det_orders`, and `fallback` (`"none"`, `"bposd"`, or `"bplsd"`),
 and adds `decode_detailed(detectors)` returning a `TesseractDecodeReport`:
 

@@ -51,7 +51,7 @@ pub(super) struct BpOsdHeraldTable {
 /// Reusable per-shot LLR patch buffers, allocated only for heralded decoding.
 pub(in crate::qec) struct BpOsdHeraldScratch {
     pub(super) shot_prior: Vec<f64>,
-    shot_prior_f32: Vec<f32>,
+    pub(super) shot_prior_f32: Vec<f32>,
     pub(super) patch: HeraldPatchScratch,
 }
 

@@ -1,10 +1,11 @@
-//! Belief propagation with ordered-statistics (BP+OSD) and localized-statistics
-//! (BP+LSD) post-processing over detector error models, hypergraph mechanisms
-//! included.
+//! Belief propagation with ordered-statistics (BP+OSD), localized-statistics
+//! (BP+LSD), and disordered memory Relay-BP over detector error models,
+//! hypergraph mechanisms included.
 //!
 //! References: Panteleev and Kalachev (<https://arxiv.org/abs/1904.02703>),
 //! Roffe et al. (<https://arxiv.org/abs/2005.07016>), Hillmann et al.
-//! (<https://arxiv.org/abs/2406.18655>), Wu, Kolkowitz, Puri, and Thompson
+//! (<https://arxiv.org/abs/2406.18655>), Muller et al.
+//! (<https://arxiv.org/abs/2507.11449>), Wu, Kolkowitz, Puri, and Thompson
 //! (<https://arxiv.org/abs/2201.03540>), and Delfosse and Zemor
 //! (<https://arxiv.org/abs/1703.01517>).
 
@@ -119,6 +120,7 @@ pub struct BpOsdDecoder {
     pub(super) max_check_degree: usize,
     pub(super) options: BpOsdOptions,
     pub(super) localized_statistics: bool,
+    pub(super) relay_legs: usize,
     herald: Option<Box<BpOsdHeraldTable>>,
 }
 
@@ -265,6 +267,7 @@ impl BpOsdDecoder {
             max_check_degree,
             options,
             localized_statistics: false,
+            relay_legs: 0,
             herald: None,
         };
         let mut scratch = decoder.scratch();
@@ -305,6 +308,22 @@ impl BpOsdDecoder {
     /// statistics decoding (BP+LSD) instead of global OSD.
     pub fn localized_statistics(&self) -> bool {
         self.localized_statistics
+    }
+
+    /// Set the number of disordered memory Relay-BP legs run after an unconverged
+    /// initial BP pass (Muller et al., <https://arxiv.org/abs/2507.11449>).
+    ///
+    /// Each leg assigns deterministic column memory weights in `[-0.24, 0.66]`
+    /// to break symmetric trapping sets on degenerate qLDPC codes before falling
+    /// back to OSD or LSD. Zero (the default) disables Relay-BP.
+    pub fn with_relay_legs(mut self, legs: usize) -> Self {
+        self.relay_legs = legs;
+        self
+    }
+
+    /// Number of disordered memory Relay-BP legs run after an unconverged BP pass.
+    pub fn relay_legs(&self) -> usize {
+        self.relay_legs
     }
 
     #[inline(always)]

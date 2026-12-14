@@ -731,6 +731,65 @@ pub(super) fn execute_expectations(
         ExpectationRoute::Statevector => {
             expectation_values_statevector(kind, circuit, observables, seed, limits)
         }
+        ExpectationRoute::Tapered(tr) => {
+            use crate::circuit::tapering::TaperedTerm;
+            let mut active_obs = Vec::with_capacity(observables.len());
+            let mut mapping: Vec<Option<(f64, Option<usize>)>> =
+                Vec::with_capacity(observables.len());
+            for obs in observables {
+                match tr.tapered.taper_pauli_term(obs) {
+                    TaperedTerm::Zero => mapping.push(None),
+                    TaperedTerm::Identity(sign) => mapping.push(Some((sign, None))),
+                    TaperedTerm::Projected { sign, terms } => {
+                        let idx = active_obs.len();
+                        active_obs.push(terms);
+                        mapping.push(Some((sign, Some(idx))));
+                    }
+                }
+            }
+            let inner_res = execute_expectations(
+                tr.inner,
+                kind,
+                &tr.tapered.circuit,
+                &active_obs,
+                seed,
+                limits,
+            )?;
+            let mut values = Vec::with_capacity(observables.len());
+            let mut std_errors = inner_res
+                .std_errors
+                .as_ref()
+                .map(|_| Vec::with_capacity(observables.len()));
+            for entry in mapping {
+                match entry {
+                    None => {
+                        values.push(0.0);
+                        if let Some(errs) = &mut std_errors {
+                            errs.push(0.0);
+                        }
+                    }
+                    Some((sign, None)) => {
+                        values.push(sign);
+                        if let Some(errs) = &mut std_errors {
+                            errs.push(0.0);
+                        }
+                    }
+                    Some((sign, Some(idx))) => {
+                        values.push(sign * inner_res.values[idx]);
+                        if let (Some(errs), Some(inner_errs)) =
+                            (&mut std_errors, &inner_res.std_errors)
+                        {
+                            errs.push(inner_errs[idx]);
+                        }
+                    }
+                }
+            }
+            Ok(ExpectationResult {
+                values,
+                std_errors,
+                metadata: inner_res.metadata,
+            })
+        }
     }?;
     if result.metadata.reason != RouteRule::DeviceInitializationFallback {
         result.metadata.reason = rule;
@@ -838,6 +897,28 @@ pub(super) fn execute_observable(
     }
     if let ExpectationRoute::Common(CommonObservableRoute::Subspace(plan)) = route {
         return specialized::execute_subspace_observable(&plan, observable);
+    }
+    if let ExpectationRoute::Tapered(tr) = route {
+        let tapered_obs = tr.tapered.taper_observable(observable);
+        if matches!(tr.inner, ExpectationRoute::Statevector) {
+            return grouped_expectation_statevector(
+                kind,
+                &tr.tapered.circuit,
+                &tapered_obs,
+                seed,
+                limits,
+            );
+        }
+        let t_vecs = observable_vecs(&tapered_obs);
+        return execute_observable(
+            tr.inner,
+            kind,
+            &tr.tapered.circuit,
+            &tapered_obs,
+            &t_vecs,
+            seed,
+            limits,
+        );
     }
     let result = execute_expectations(route, kind, circuit, observables, seed, limits)?;
     Ok(weighted_observable_result(

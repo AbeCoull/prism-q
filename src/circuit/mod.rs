@@ -28,6 +28,7 @@ mod region;
 mod render;
 pub(crate) mod replay;
 pub(crate) mod synthesis;
+pub(crate) mod tapering;
 mod trotter;
 pub(crate) mod zx_teleport;
 

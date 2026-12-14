@@ -61,6 +61,13 @@ pub(crate) fn expectation_gradient_with_gpu(
     limits: &ResolvedLimits,
 ) -> Result<ExpectationGradient> {
     validate_adjoint_circuit(circuit, params, limits)?;
+
+    let tapered_owned =
+        super::adjoint_gradient::try_taper_adjoint(circuit, hamiltonian, params, limits);
+    let (circuit, hamiltonian, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
+        None => (circuit, hamiltonian, params),
+    };
     let n = circuit.num_qubits;
 
     if n < crate::gpu::min_qubits() {

@@ -773,6 +773,160 @@ fn bench_expectation_grouped(c: &mut Criterion) {
     group.finish();
 }
 
+/// Globally entangled 4-sector Z2-symmetric circuit (`r = 4` symmetries `X_{B_k}`).
+fn z2_sector_entangled_circuit(n: usize, layers: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    let sectors = 4usize;
+    let block = n / sectors;
+    for _ in 0..layers {
+        for s in 0..sectors {
+            let start = s * block;
+            let end = if s + 1 == sectors { n } else { start + block };
+            for q in start..end - 1 {
+                c.add_gate(Gate::Rzz(rng.random::<f64>() * 2.0 - 1.0), &[q, q + 1]);
+            }
+            if end - start >= 3 {
+                c.add_gate(
+                    Gate::Rzz(rng.random::<f64>() * 2.0 - 1.0),
+                    &[end - 1, start],
+                );
+            }
+        }
+        for s in 0..sectors {
+            let a = s * block;
+            let b = ((s + 1) % sectors) * block;
+            c.add_pauli_rotation(
+                rng.random::<f64>() * 2.0 - 1.0,
+                &[PauliTerm::x(a), PauliTerm::x(b)],
+            );
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rng.random::<f64>() * 2.0 - 1.0), &[q]);
+        }
+    }
+    c
+}
+
+/// Automatic GF(2) Z2 Pauli-symmetry tapering across expectation, adjoint
+/// gradient, and noiseless density-matrix routes.
+fn bench_tapering(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tapering");
+    configure_group_timed(
+        &mut group,
+        10,
+        Duration::from_secs(1),
+        Duration::from_secs(10),
+    );
+
+    for &n in &[20usize, 24] {
+        let z2_circ = z2_sector_entangled_circuit(n, 3, SEED);
+        let z2_obs = PauliObservable::from_terms(
+            (0..n - 1)
+                .map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+                .chain((0..n).map(|q| (0.3, vec![PauliTerm::x(q)])))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        group.bench_with_input(BenchmarkId::new("z2_gauge_exp", n), &z2_circ, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .seed(SEED)
+                        .observable_expectation(&z2_obs)
+                        .unwrap(),
+                )
+            });
+        });
+
+        let qaoa_circ = circuits::qaoa_circuit(n, 2, SEED);
+        let qaoa_obs = PauliObservable::from_terms(
+            (0..n)
+                .map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z((q + 1) % n)]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        group.bench_with_input(
+            BenchmarkId::new("qaoa_maxcut_exp", n),
+            &qaoa_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .seed(SEED)
+                            .observable_expectation(&qaoa_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+    }
+
+    {
+        let n = 20usize;
+        let z2_circ = z2_sector_entangled_circuit(n, 2, SEED);
+        let z2_params = Parameters::all_rotations(&z2_circ);
+        let z2_obs = PauliObservable::from_terms(
+            (0..n - 1)
+                .map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        group.bench_with_input(BenchmarkId::new("z2_gauge_grad", n), &z2_circ, |b, circ| {
+            b.iter(|| black_box(run_expectation_gradient(circ, &z2_obs, &z2_params, 42).unwrap()));
+        });
+
+        let qaoa_circ = circuits::qaoa_circuit(n, 2, SEED);
+        let qaoa_params = Parameters::all_rotations(&qaoa_circ);
+        let qaoa_obs = PauliObservable::from_terms(
+            (0..n)
+                .map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z((q + 1) % n)]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        group.bench_with_input(
+            BenchmarkId::new("qaoa_maxcut_grad", n),
+            &qaoa_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(run_expectation_gradient(circ, &qaoa_obs, &qaoa_params, 42).unwrap())
+                });
+            },
+        );
+    }
+
+    {
+        let n = 12usize;
+        let dm_circ = z2_sector_entangled_circuit(n, 2, SEED);
+        let dm_obs = PauliObservable::from_terms(
+            (0..n - 1)
+                .map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        group.bench_with_input(
+            BenchmarkId::new("dm_z2_gauge_exp", n),
+            &dm_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(BackendKind::DensityMatrix)
+                            .seed(SEED)
+                            .observable_expectation(&dm_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+    }
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_parameter_sweep(c);
     bench_gradient(c);
@@ -792,4 +946,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_expectation_density_matrix(c);
     bench_expectation_clustered(c);
     bench_expectation_grouped(c);
+    bench_tapering(c);
 }

@@ -946,6 +946,38 @@ impl<'c> Simulate<'c, Seeded> {
                 limits,
             );
         }
+        if let ExpectationDecision::Standard(ExpectationRoute::Tapered(ref tr)) = decision
+            && matches!(tr.inner, ExpectationRoute::Statevector)
+        {
+            let obs_vecs = materialized
+                .as_deref()
+                .map(std::borrow::Cow::Borrowed)
+                .unwrap_or_else(|| std::borrow::Cow::Owned(observable_vecs(observable)));
+            if let Some((var_taper, _)) = crate::circuit::tapering::taper_circuit(
+                self.circuit,
+                None,
+                Some(&obs_vecs),
+                crate::circuit::tapering::TaperOptions::for_statevector(
+                    limits.statevector_qubits.value,
+                ),
+            ) {
+                let var_obs = var_taper.taper_observable(observable);
+                return operator_variance_statevector(
+                    &self.kind,
+                    &var_taper.circuit,
+                    &var_obs,
+                    seed,
+                    limits,
+                );
+            }
+            return operator_variance_statevector(
+                &self.kind,
+                self.circuit,
+                observable,
+                seed,
+                limits,
+            );
+        }
         #[cfg(feature = "distributed")]
         if let Some(target) = self.kind.distributed_target()
             && self.noise_model.is_none()

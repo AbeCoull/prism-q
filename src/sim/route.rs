@@ -989,9 +989,15 @@ pub(super) enum CommonObservableRoute {
     Native(BackendPlan),
 }
 
+pub(super) struct TaperedExpectationRoute {
+    pub(super) tapered: crate::circuit::tapering::TaperedCircuit,
+    pub(super) inner: ExpectationRoute,
+}
+
 pub(super) enum ExpectationRoute {
     Common(CommonObservableRoute),
     Statevector,
+    Tapered(Box<TaperedExpectationRoute>),
 }
 
 pub(super) fn decide_expectations(
@@ -1063,39 +1069,80 @@ pub(super) fn decide_expectations(
                     Box::new(plan),
                 )));
             }
-            let (decompose, partial) = analyze_independence(circuit);
-            let has_partial_independence = partial || decompose.is_some();
-            match select_auto_waterfall(
-                kind,
-                circuit,
-                limits,
-                AutoWaterfallOptions {
-                    has_partial_independence,
-                    decomposed: false,
-                    allow_below_cap_exact_mps: true,
-                    tensor_observables: Some(observables),
-                },
-            )? {
-                AutoWaterfallOutcome::Tensor(planned, rule) => Ok(ExpectationRoute::Common(
-                    CommonObservableRoute::Tensor(planned, rule),
-                )),
-                AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(ExpectationRoute::Common(
-                    CommonObservableRoute::SparseProbed(sparse),
-                )),
-                AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, None) => {
-                    Ok(ExpectationRoute::Statevector)
-                }
-                AutoWaterfallOutcome::Plan(plan, None) => Ok(ExpectationRoute::Common(
-                    CommonObservableRoute::Native(plan),
-                )),
-                AutoWaterfallOutcome::DecomposedFallback => {
-                    unreachable!("decomposed is false")
-                }
+            let base_route =
+                decide_auto_waterfall_expectations(kind, circuit, observables, limits)?;
+            let wants_taper = matches!(
+                base_route,
+                ExpectationRoute::Statevector
+                    | ExpectationRoute::Common(CommonObservableRoute::Native(
+                        BackendPlan::RealStatevector { .. }
+                    ))
+            ) || (circuit.num_qubits > limits.statevector_qubits.value
+                && matches!(
+                    base_route,
+                    ExpectationRoute::Common(CommonObservableRoute::Native(
+                        BackendPlan::Mps { .. }
+                    ))
+                ));
+            if wants_taper
+                && let Some((tapered, _)) = crate::circuit::tapering::taper_circuit(
+                    circuit,
+                    None,
+                    None,
+                    crate::circuit::tapering::TaperOptions::for_statevector(
+                        limits.statevector_qubits.value,
+                    ),
+                )
+                && tapered.circuit.num_qubits <= limits.statevector_qubits.value
+            {
+                let inner = match &base_route {
+                    ExpectationRoute::Common(CommonObservableRoute::Native(
+                        BackendPlan::RealStatevector { .. },
+                    )) => {
+                        if let Some(gpu_real) =
+                            dispatch::try_auto_gpu_real_plan(kind, &tapered.circuit, false, limits)
+                        {
+                            ExpectationRoute::Common(CommonObservableRoute::Native(gpu_real))
+                        } else if specialized::auto_below_cap_cpu_real_eligible(&tapered.circuit) {
+                            ExpectationRoute::Common(CommonObservableRoute::Native(
+                                BackendPlan::RealStatevector {
+                                    accel: dispatch::Accel::Cpu,
+                                },
+                            ))
+                        } else {
+                            ExpectationRoute::Statevector
+                        }
+                    }
+                    _ => ExpectationRoute::Statevector,
+                };
+                return Ok(ExpectationRoute::Tapered(Box::new(
+                    TaperedExpectationRoute { tapered, inner },
+                )));
             }
+            Ok(base_route)
         }
         BackendKind::Statevector => Ok(ExpectationRoute::Statevector),
         #[cfg(feature = "gpu")]
         BackendKind::StatevectorGpu { .. } => Ok(ExpectationRoute::Statevector),
+        BackendKind::DensityMatrix => {
+            if let Some((tapered, _)) = crate::circuit::tapering::taper_circuit(
+                circuit,
+                None,
+                None,
+                crate::circuit::tapering::TaperOptions::for_density_matrix(
+                    limits.density_matrix_qubits.value,
+                ),
+            ) && tapered.circuit.num_qubits <= limits.density_matrix_qubits.value
+            {
+                let inner = decide_native_expectations(kind, &tapered.circuit, limits)
+                    .map(|plan| ExpectationRoute::Common(CommonObservableRoute::Native(plan)))?;
+                return Ok(ExpectationRoute::Tapered(Box::new(
+                    TaperedExpectationRoute { tapered, inner },
+                )));
+            }
+            decide_native_expectations(kind, circuit, limits)
+                .map(|plan| ExpectationRoute::Common(CommonObservableRoute::Native(plan)))
+        }
         BackendKind::TensorNetwork => {
             validate_explicit_backend(kind, circuit, limits)?;
             Ok(ExpectationRoute::Common(CommonObservableRoute::Tensor(
@@ -1105,6 +1152,43 @@ pub(super) fn decide_expectations(
         }
         _ => decide_native_expectations(kind, circuit, limits)
             .map(|plan| ExpectationRoute::Common(CommonObservableRoute::Native(plan))),
+    }
+}
+
+fn decide_auto_waterfall_expectations(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    limits: &ResolvedLimits,
+) -> Result<ExpectationRoute> {
+    let (decompose, partial) = analyze_independence(circuit);
+    let has_partial_independence = partial || decompose.is_some();
+    match select_auto_waterfall(
+        kind,
+        circuit,
+        limits,
+        AutoWaterfallOptions {
+            has_partial_independence,
+            decomposed: false,
+            allow_below_cap_exact_mps: true,
+            tensor_observables: Some(observables),
+        },
+    )? {
+        AutoWaterfallOutcome::Tensor(planned, rule) => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::Tensor(planned, rule),
+        )),
+        AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::SparseProbed(sparse),
+        )),
+        AutoWaterfallOutcome::Plan(BackendPlan::Statevector { .. }, None) => {
+            Ok(ExpectationRoute::Statevector)
+        }
+        AutoWaterfallOutcome::Plan(plan, None) => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::Native(plan),
+        )),
+        AutoWaterfallOutcome::DecomposedFallback => {
+            unreachable!("decomposed is false")
+        }
     }
 }
 
@@ -1148,6 +1232,7 @@ pub(super) fn expectation_rule(route: &ExpectationRoute, kind: &BackendKind) -> 
         },
         ExpectationRoute::Statevector if !kind.is_auto() => RouteRule::ExplicitBackend,
         ExpectationRoute::Statevector => RouteRule::Default,
+        ExpectationRoute::Tapered(tr) => expectation_rule(&tr.inner, kind),
     }
 }
 

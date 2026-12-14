@@ -70,7 +70,7 @@ use crate::metadata::{BondReport, Exactness, ResolvedBackend};
 use crate::pauli::{PauliAxis, PauliTerm};
 
 mod daoe;
-mod ptm;
+pub(crate) mod ptm;
 
 pub use daoe::{DaoeAutocorrelatorReport, DaoeOptions};
 

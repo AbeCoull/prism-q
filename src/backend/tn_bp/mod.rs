@@ -59,7 +59,10 @@ mod bp;
 mod diagnostics;
 mod evolve;
 mod linalg;
+mod pepo;
 mod readout;
+
+pub(crate) use pepo::PepoBp;
 
 use bp::{BpScratch, BpState, has_entangled_cycles, run_bp_pass};
 use linalg::{JacobiWorkspace, ONE, ZERO};

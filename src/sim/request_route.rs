@@ -92,6 +92,21 @@ fn mpo_planned_exactness(
     )
 }
 
+fn tn_bp_planned_exactness(
+    max_bond_dim: usize,
+    req: RouteRequest<'_>,
+) -> (ResolvedBackend, PlannedExactness) {
+    (
+        ResolvedBackend::TensorNetworkBp,
+        backend_planned_exactness(
+            &BackendPlan::TensorNetworkBp { max_bond_dim },
+            req.kind,
+            req.circuit,
+            req.limits,
+        ),
+    )
+}
+
 fn stabilizer_rank_shot_exactness(
     circuit: &Circuit,
     limits: &ResolvedLimits,
@@ -526,6 +541,7 @@ pub(super) fn decide_shots_request(
 pub(super) enum MarginalDecision {
     PauliPath { epsilon: f64, max_terms: usize },
     NoisyMpo { max_bond_dim: usize },
+    NoisyTensorNetworkBp { max_bond_dim: usize },
     ExactMixture,
     InitialState(BackendPlan),
     Standard(MarginalRoute),
@@ -543,6 +559,9 @@ impl MarginalDecision {
             ),
             MarginalDecision::NoisyMpo { max_bond_dim } => {
                 mpo_planned_exactness(*max_bond_dim, req)
+            }
+            MarginalDecision::NoisyTensorNetworkBp { max_bond_dim } => {
+                tn_bp_planned_exactness(*max_bond_dim, req)
             }
             MarginalDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
@@ -575,6 +594,12 @@ pub(super) fn decide_marginals_request(req: RouteRequest<'_>) -> Result<Marginal
             model.ensure_memoryless("mpo")?;
             return Ok(MarginalDecision::NoisyMpo { max_bond_dim });
         }
+        if let BackendKind::TensorNetworkBp { max_bond_dim } = *req.kind {
+            reject_tn_bp_initial_state(req.initial_state)?;
+            reject_readout_at(req.circuit, model, "marginals")?;
+            model.ensure_memoryless("tn_bp")?;
+            return Ok(MarginalDecision::NoisyTensorNetworkBp { max_bond_dim });
+        }
         require_exact_mixture(req.kind, "marginals")?;
         reject_readout_at(req.circuit, model, "marginals")?;
         noise::validate_mixture_inputs(req.circuit, Some(model), req.initial_state)?;
@@ -595,6 +620,7 @@ pub(super) fn decide_marginals_request(req: RouteRequest<'_>) -> Result<Marginal
 pub(super) enum ExpectationDecision {
     PauliPath { epsilon: f64, max_terms: usize },
     NoisyMpo { max_bond_dim: usize },
+    NoisyTensorNetworkBp { max_bond_dim: usize },
     ResetChannelMixture,
     AutoNoisyPauliPath,
     ExactMixture,
@@ -615,6 +641,9 @@ impl ExpectationDecision {
             ),
             ExpectationDecision::NoisyMpo { max_bond_dim } => {
                 mpo_planned_exactness(*max_bond_dim, req)
+            }
+            ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => {
+                tn_bp_planned_exactness(*max_bond_dim, req)
             }
             ExpectationDecision::ResetChannelMixture | ExpectationDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
@@ -666,6 +695,16 @@ pub(super) fn decide_expectation_request<'a>(
         reject_mpo_initial_state(req.initial_state)?;
         model.ensure_memoryless("mpo")?;
         return Ok(ExpectationDecision::NoisyMpo { max_bond_dim });
+    }
+    if let BackendKind::TensorNetworkBp { max_bond_dim } = *req.kind
+        && let Some(model) = req.noise_model
+    {
+        if !has_only_unitary_or_resets(req.circuit) {
+            require_unitary_expectation_circuit(req.kind, req.circuit)?;
+        }
+        reject_tn_bp_initial_state(req.initial_state)?;
+        model.ensure_memoryless("tn_bp")?;
+        return Ok(ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim });
     }
     if evolves_resets_as_channels(req.kind, req.circuit) {
         noise::validate_mixture_inputs(req.circuit, req.noise_model, req.initial_state)?;

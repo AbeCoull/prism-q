@@ -527,6 +527,60 @@ fn bench_tn_bp_heavy_hex(c: &mut Criterion) {
         });
     }
     group.finish();
+
+    fn edge_colored_order(n: usize, edges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        let mut used = vec![0u64; n];
+        let mut colors: Vec<Vec<(usize, usize)>> = Vec::new();
+        for &(u, v) in edges {
+            let busy = used[u] | used[v];
+            let c = (!busy).trailing_zeros() as usize;
+            used[u] |= 1u64 << c;
+            used[v] |= 1u64 << c;
+            if c >= colors.len() {
+                colors.resize_with(c + 1, Vec::new);
+            }
+            colors[c].push((u, v));
+        }
+        colors.into_iter().flatten().collect()
+    }
+
+    let mut noisy_group = c.benchmark_group("tn_bp/heavy_hex_noisy");
+    configure_group(&mut noisy_group);
+    for &(label, rows, cols, n, depth, chi) in &[
+        ("21q_d5_c16", 1usize, 2usize, 21usize, 5usize, 16usize),
+        ("127q_d10_c16", 5, 5, 127, 10, 16),
+    ] {
+        let edges = edge_colored_order(n, &heavy_hex_edges(rows, cols, n));
+        let circuit = kicked_ising(n, &edges, depth);
+        let noise = prism_q::NoiseBuilder::new()
+            .after_gates(
+                prism_q::GateFilter::all().arity(1),
+                prism_q::NoiseChannel::Depolarizing { p: 0.005 },
+            )
+            .after_gates_joint(
+                prism_q::GateFilter::all().arity(2),
+                prism_q::NoiseChannel::TwoQubitDepolarizing { p: 0.01 },
+            )
+            .build(&circuit)
+            .unwrap();
+        let mut observables: Vec<Vec<PauliTerm>> = (0..n).map(|q| vec![PauliTerm::z(q)]).collect();
+        for &(u, v) in &edges {
+            observables.push(vec![PauliTerm::z(u), PauliTerm::z(v)]);
+        }
+        noisy_group.bench_with_input(BenchmarkId::from_parameter(label), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetworkBp { max_bond_dim: chi })
+                        .noise(&noise)
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    noisy_group.finish();
 }
 
 pub(super) fn register(c: &mut Criterion) {

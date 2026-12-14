@@ -297,6 +297,15 @@ Native Born sampling walks qubits in BFS order with one-hop collapse propagation
 Full dense statevector and probability contraction is available up to 16 qubits and
 declines past that width with `BackendUnsupported`.
 
+When a memoryless `NoiseModel` is attached to `marginals`, `expectation_values`, or
+`observable_expectation` on `BackendKind::TensorNetworkBp { max_bond_dim }`, the backend
+switches to a real Pauli transfer representation on the interaction graph (PEPO BP) where
+each site holds `[4, d_0, ..., d_{deg-1}]` in the orthonormal Pauli basis
+`{I, X, Y, Z} / sqrt(2)`. One-qubit and two-qubit noise channels fold into the gate
+transfer matrices, truncating two-site updates use Gram Hilbert-Schmidt BP messages and
+pin the rank-1 trace leg by Wedderburn deflation before SVD truncation of the remaining
+modes, and expectations read from single-layer trace vector BP environments.
+
 Prefer TN-BP for 25 to 127+ qubit high-girth heavy-hex and sparse-graph approximate
 simulation at moderate depth. Do not use it for exact Clifford circuits (use
 `Stabilizer`), small dense circuits (use `Statevector`), or deep girth-4 2D square grids

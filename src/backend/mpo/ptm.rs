@@ -26,7 +26,7 @@ const PAULI_1Q: [[[Complex64; 2]; 2]; 4] = [
 ];
 
 /// Exact 4x4 identity PTM.
-pub(super) const IDENTITY_PTM_1Q: [[f64; 4]; 4] = [
+pub(crate) const IDENTITY_PTM_1Q: [[f64; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -34,7 +34,7 @@ pub(super) const IDENTITY_PTM_1Q: [[f64; 4]; 4] = [
 ];
 
 /// Exact 16x16 identity PTM.
-pub(super) fn identity_ptm_2q() -> [[f64; 16]; 16] {
+pub(crate) fn identity_ptm_2q() -> [[f64; 16]; 16] {
     let mut r = [[0.0; 16]; 16];
     for (i, row) in r.iter_mut().enumerate() {
         row[i] = 1.0;
@@ -43,7 +43,7 @@ pub(super) fn identity_ptm_2q() -> [[f64; 16]; 16] {
 }
 
 /// Exact 4x4 PTM of the reset-to-|0> channel: `rho -> |0><0| Tr(rho)`.
-pub(super) const RESET_PTM_1Q: [[f64; 4]; 4] = [
+pub(crate) const RESET_PTM_1Q: [[f64; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 0.0, 0.0, 0.0],
     [0.0, 0.0, 0.0, 0.0],
@@ -51,7 +51,7 @@ pub(super) const RESET_PTM_1Q: [[f64; 4]; 4] = [
 ];
 
 /// Exact 16x16 PTM of the two-qubit SWAP gate.
-pub(super) fn swap_ptm_2q_gate() -> [[f64; 16]; 16] {
+pub(crate) fn swap_ptm_2q_gate() -> [[f64; 16]; 16] {
     let mut r = [[0.0; 16]; 16];
     for p0 in 0..4 {
         for p1 in 0..4 {
@@ -62,7 +62,7 @@ pub(super) fn swap_ptm_2q_gate() -> [[f64; 16]; 16] {
 }
 
 /// Swap the qubit ordering of a 16x16 PTM (`(p0, p1) <-> (p1, p0)`).
-pub(super) fn permute_ptm_2q_qubits(src: &[[f64; 16]; 16]) -> [[f64; 16]; 16] {
+pub(crate) fn permute_ptm_2q_qubits(src: &[[f64; 16]; 16]) -> [[f64; 16]; 16] {
     let mut dst = [[0.0; 16]; 16];
     for r0 in 0..4 {
         for r1 in 0..4 {
@@ -90,12 +90,12 @@ fn trace_prod<const N: usize>(a: &[[Complex64; N]; N], b: &[[Complex64; N]; N]) 
 }
 
 /// 4x4 real PTM for a 1-qubit unitary `u`: `R[p'][p] = 0.5 * Tr(P_{p'} u P_p u^H)`.
-pub(super) fn ptm_1q_from_unitary(u: &[[Complex64; 2]; 2]) -> [[f64; 4]; 4] {
+pub(crate) fn ptm_1q_from_unitary(u: &[[Complex64; 2]; 2]) -> [[f64; 4]; 4] {
     ptm_1q_from_kraus(std::slice::from_ref(u))
 }
 
 /// 4x4 real PTM for a 1-qubit Kraus list `{K_k}`.
-pub(super) fn ptm_1q_from_kraus(kraus: &[[[Complex64; 2]; 2]]) -> [[f64; 4]; 4] {
+pub(crate) fn ptm_1q_from_kraus(kraus: &[[[Complex64; 2]; 2]]) -> [[f64; 4]; 4] {
     let mut r = [[0.0; 4]; 4];
     for k in kraus {
         let kd = adjoint_2x2(k);
@@ -110,12 +110,12 @@ pub(super) fn ptm_1q_from_kraus(kraus: &[[[Complex64; 2]; 2]]) -> [[f64; 4]; 4] 
 }
 
 /// 16x16 real PTM for a 2-qubit unitary `u` (MSB = first qubit, LSB = second qubit).
-pub(super) fn ptm_2q_from_unitary(u: &[[Complex64; 4]; 4]) -> [[f64; 16]; 16] {
+pub(crate) fn ptm_2q_from_unitary(u: &[[Complex64; 4]; 4]) -> [[f64; 16]; 16] {
     ptm_2q_from_kraus(std::slice::from_ref(u))
 }
 
 /// 16x16 real PTM for a 2-qubit Kraus list `{K_k}`.
-pub(super) fn ptm_2q_from_kraus(kraus: &[[[Complex64; 4]; 4]]) -> [[f64; 16]; 16] {
+pub(crate) fn ptm_2q_from_kraus(kraus: &[[[Complex64; 4]; 4]]) -> [[f64; 16]; 16] {
     let paulis: [[[Complex64; 4]; 4]; 16] =
         std::array::from_fn(|idx| kron_2x2(&PAULI_1Q[idx / 4], &PAULI_1Q[idx % 4]));
     let mut r = [[0.0; 16]; 16];
@@ -170,7 +170,7 @@ fn unsupported_channel_error() -> PrismError {
 
 /// Left-multiply a 4x4 PTM `dst` by a 1-qubit [`NoiseChannel`] (`dst <- R_ch * dst`).
 #[allow(clippy::needless_range_loop)]
-pub(super) fn fold_1q_channel_into_1q_ptm(
+pub(crate) fn fold_1q_channel_into_1q_ptm(
     dst: &mut [[f64; 4]; 4],
     channel: &NoiseChannel,
 ) -> Result<()> {
@@ -198,7 +198,7 @@ pub(super) fn fold_1q_channel_into_1q_ptm(
 /// Left-multiply a 16x16 PTM `dst` by a 1-qubit [`NoiseChannel`] acting on the first
 /// (`!on_second`, MSB) or second (`on_second`, LSB) qubit.
 #[allow(clippy::needless_range_loop)]
-pub(super) fn fold_1q_channel_into_2q_ptm(
+pub(crate) fn fold_1q_channel_into_2q_ptm(
     dst: &mut [[f64; 16]; 16],
     channel: &NoiseChannel,
     on_second: bool,
@@ -269,7 +269,7 @@ pub(super) fn fold_1q_channel_into_2q_ptm(
 
 /// Left-multiply a 16x16 PTM `dst` by a 2-qubit [`NoiseChannel`], permuting the channel's
 /// qubits when `swapped` is true.
-pub(super) fn fold_2q_channel_into_2q_ptm(
+pub(crate) fn fold_2q_channel_into_2q_ptm(
     dst: &mut [[f64; 16]; 16],
     channel: &NoiseChannel,
     swapped: bool,

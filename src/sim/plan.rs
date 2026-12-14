@@ -638,6 +638,28 @@ fn mpo_noisy_plan(max_bond_dim: usize, query: Query<'_>, req: RouteRequest<'_>) 
     p
 }
 
+fn tn_bp_noisy_plan(max_bond_dim: usize, req: RouteRequest<'_>) -> Plan {
+    let backend = BackendPlan::TensorNetworkBp { max_bond_dim };
+    let mut p = backend_plan(
+        &backend,
+        req.kind,
+        req.circuit,
+        req.limits,
+        RouteRule::ExplicitBackend,
+    );
+    if !req.circuit.has_terminal_measurements_under_reset_channel() {
+        p.would_fail = Some(PrismError::IncompatibleBackend {
+            backend: "TensorNetworkBp".into(),
+            reason: "mixed-state TensorNetworkBp evolution holds every branch at once; move \
+                     measurements to the end of the circuit without classical conditionals"
+                .into(),
+        });
+    } else if let Err(err) = dispatch::validate_tn_bp_noisy_circuit(req.circuit) {
+        p.would_fail = Some(err);
+    }
+    p
+}
+
 fn project_run(decision: RunDecision, req: RouteRequest<'_>) -> Result<Plan> {
     let n = req.circuit.num_qubits;
     match decision {
@@ -856,6 +878,9 @@ fn project_marginals(decision: MarginalDecision, req: RouteRequest<'_>) -> Resul
         MarginalDecision::NoisyMpo { max_bond_dim } => {
             Ok(mpo_noisy_plan(max_bond_dim, Query::Marginals, req))
         }
+        MarginalDecision::NoisyTensorNetworkBp { max_bond_dim } => {
+            Ok(tn_bp_noisy_plan(max_bond_dim, req))
+        }
         MarginalDecision::ExactMixture => {
             let mut p = backend_plan(
                 &plan_for_family(req.kind, Family::DensityMatrix, n, req.limits),
@@ -910,6 +935,9 @@ fn project_expectation(
         }
         ExpectationDecision::NoisyMpo { max_bond_dim } => {
             Ok(mpo_noisy_plan(max_bond_dim, query, req))
+        }
+        ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => {
+            Ok(tn_bp_noisy_plan(max_bond_dim, req))
         }
         ExpectationDecision::ResetChannelMixture => {
             let rule = if req.noise_model.is_some() {

@@ -105,6 +105,12 @@ impl DistributedStatevectorBackend {
     /// `exchange_chunk` like the direct global exchange. Pure data movement:
     /// the qubit map is untouched.
     pub(super) fn half_slice_swap(&mut self, local_pos: usize, global_pos: usize) {
+        #[cfg(feature = "gpu")]
+        if self.is_on_gpu() {
+            self.gpu_half_slice_swap(local_pos, global_pos)
+                .expect("gpu half_slice_swap failed");
+            return;
+        }
         let partner = self.context.rank() ^ (1usize << self.global_bit(global_pos));
         let gbit = self.rank_bit_set(global_pos);
         let stride = 1usize << local_pos;

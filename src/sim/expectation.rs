@@ -924,7 +924,7 @@ pub(super) fn operator_variance_statevector(
 /// without expanding `T^2`.
 #[cfg(feature = "distributed")]
 pub(super) fn operator_variance_distributed(
-    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    target: &super::dispatch::DistributedTarget,
     circuit: &Circuit,
     initial_state: Option<StartState<'_>>,
     observable: &PauliObservable,
@@ -938,12 +938,7 @@ pub(super) fn operator_variance_distributed(
         .map(|(c, factors)| Ok((*c, pauli_masks(factors, circuit.num_qubits)?)))
         .collect::<Result<Vec<_>>>()?;
 
-    let mut backend =
-        crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
-            context.clone(),
-            seed,
-            limits,
-        );
+    let mut backend = target.build(seed, limits);
     let reason = match initial_state {
         Some(StartState::Amplitudes(amps)) => {
             backend.init_from_amplitudes(amps.to_vec(), circuit.num_classical_bits)?;
@@ -975,7 +970,7 @@ pub(super) fn operator_variance_distributed(
 /// distributed operator moments.
 #[cfg(feature = "distributed")]
 pub(super) fn grouped_expectation_distributed(
-    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    target: &super::dispatch::DistributedTarget,
     circuit: &Circuit,
     observable: &PauliObservable,
     seed: u64,
@@ -987,12 +982,7 @@ pub(super) fn grouped_expectation_distributed(
         .map(|(_, factors)| pauli_masks(factors, circuit.num_qubits))
         .collect::<Result<Vec<_>>>()?;
 
-    let mut backend =
-        crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
-            context.clone(),
-            seed,
-            limits,
-        );
+    let mut backend = target.build(seed, limits);
     execute(&mut backend, circuit, &SimOptions::classical_only())?;
     let metadata = backend_metadata(&backend).with_reason(RouteRule::ExplicitBackend);
     let grouping = observable.grouping();

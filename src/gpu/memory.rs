@@ -1,8 +1,8 @@
 //! Typed device allocation wrapper with host-to-device and device-to-host copies.
 
 #[cfg(feature = "parallel")]
-use cudarc::driver::{CudaEvent, CudaStream, DevicePtr, PinnedHostSlice};
-use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits, sys};
+use cudarc::driver::{CudaEvent, CudaStream, PinnedHostSlice};
+use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr, ValidAsZeroBits, sys};
 
 use crate::error::Result;
 
@@ -129,6 +129,82 @@ impl<T: DeviceRepr> GpuBuffer<T> {
             .map_err(|e| driver_err("copy_prefix_to_host", e))?;
         device.count_drain();
         Ok(())
+    }
+
+    /// Copy `host.len()` elements starting at `offset` from the device into `host`.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn copy_range_to_host(
+        &self,
+        device: &GpuDevice,
+        offset: usize,
+        host: &mut [T],
+    ) -> Result<()> {
+        if host.is_empty() {
+            return Ok(());
+        }
+        assert!(offset + host.len() <= self.slice.len());
+        let stream = device.stream()?;
+        let src_view = self.slice.slice(offset..offset + host.len());
+        stream
+            .memcpy_dtoh(&src_view, host)
+            .map_err(|e| driver_err("copy_range_to_host", e))?;
+        device.count_drain();
+        Ok(())
+    }
+
+    /// Copy `host` into this buffer starting at `offset`.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn copy_range_from_host(
+        &mut self,
+        device: &GpuDevice,
+        offset: usize,
+        host: &[T],
+    ) -> Result<()> {
+        if host.is_empty() {
+            return Ok(());
+        }
+        assert!(offset + host.len() <= self.slice.len());
+        let stream = device.stream()?;
+        let mut dst_view = self.slice.slice_mut(offset..offset + host.len());
+        stream
+            .memcpy_htod(host, &mut dst_view)
+            .map_err(|e| driver_err("copy_range_from_host", e))?;
+        device.count_upload();
+        Ok(())
+    }
+
+    /// Copy `len` elements from `src[src_offset..]` into `self[dst_offset..]` on the device.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn copy_range_from_device(
+        &mut self,
+        device: &GpuDevice,
+        dst_offset: usize,
+        src: &GpuBuffer<T>,
+        src_offset: usize,
+        len: usize,
+    ) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        assert!(src_offset + len <= src.slice.len() && dst_offset + len <= self.slice.len());
+        let stream = device.stream()?;
+        let src_view = src.slice.slice(src_offset..src_offset + len);
+        let mut dst_view = self.slice.slice_mut(dst_offset..dst_offset + len);
+        stream
+            .memcpy_dtod(&src_view, &mut dst_view)
+            .map_err(|e| driver_err("copy_range_from_device", e))
+    }
+
+    /// Synchronize the device stream and return the raw device address of element `offset`.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn sync_device_ptr_at(&self, device: &GpuDevice, offset: usize) -> Result<u64> {
+        assert!(offset <= self.slice.len());
+        let stream = device.stream()?;
+        stream
+            .synchronize()
+            .map_err(|e| driver_err("synchronize", e))?;
+        let (base, _sync) = self.slice.device_ptr(stream);
+        Ok(base + (offset * std::mem::size_of::<T>()) as u64)
     }
 
     /// Copy the whole buffer from the device into the start of `host`, leaving the rest

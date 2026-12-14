@@ -691,13 +691,8 @@ fn run_with_internal(
     // reshape execution per sub-block, which would desynchronize the collective
     // calls every rank must issue in the same order. Dispatch directly.
     #[cfg(feature = "distributed")]
-    if let BackendKind::StatevectorDistributed { context } = &kind {
-        let mut backend =
-            crate::backend::distributed_statevector::DistributedStatevectorBackend::with_limits(
-                context.clone(),
-                seed,
-                limits,
-            );
+    if let Some(target) = kind.distributed_target() {
+        let mut backend = target.build(seed, limits);
         if opts.probabilities {
             // The gather cap follows from the register width alone, so a
             // register past it is rejected here rather than after the run has

@@ -254,6 +254,33 @@ impl RankComm for LoopbackComm {
         });
     }
 
+    fn sendrecv_c64_overlap(
+        &self,
+        partner: usize,
+        send: &[Complex64],
+        recv: &mut [Complex64],
+        work: &mut dyn FnMut(),
+    ) {
+        debug_assert_eq!(send.len(), recv.len());
+        if send.len() > self.shared.count_limit / 2 {
+            self.sendrecv_c64(partner, send, recv);
+            work();
+            return;
+        }
+        self.shared
+            .max_exchange
+            .fetch_max(send.len(), Ordering::Relaxed);
+        self.shared.exchange_calls.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .exchange_amplitudes
+            .fetch_add(send.len(), Ordering::Relaxed);
+        self.check_count(2 * send.len());
+        let size = self.shared.size;
+        self.shared.mailboxes[self.rank * size + partner].send(send);
+        work();
+        self.shared.mailboxes[partner * size + self.rank].recv(recv);
+    }
+
     fn barrier(&self) {
         self.shared.barrier();
     }
@@ -343,4 +370,35 @@ where
             .map(|h| h.join().expect("rank thread panicked"))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sendrecv_overlap_runs_work_and_matches_blocking() {
+        let (results, calls, amps) = run_ranks_exchange_totals(4, |ctx| {
+            let rank = ctx.rank();
+            let partner = rank ^ 1;
+            let send: Vec<Complex64> = (0..16)
+                .map(|k| Complex64::new((rank * 100 + k) as f64, -(k as f64)))
+                .collect();
+            let mut recv = vec![Complex64::new(0.0, 0.0); 16];
+            let mut work_ran = false;
+            ctx.comm()
+                .sendrecv_c64_overlap(partner, &send, &mut recv, &mut || {
+                    work_ran = true;
+                });
+            assert!(work_ran, "overlap callback must run on every rank");
+            for (k, &got) in recv.iter().enumerate() {
+                let want = Complex64::new((partner * 100 + k) as f64, -(k as f64));
+                assert_eq!(got, want, "rank {rank} slot {k}");
+            }
+            recv
+        });
+        assert_eq!(results.len(), 4);
+        assert_eq!(calls, 4);
+        assert_eq!(amps, 4 * 16);
+    }
 }

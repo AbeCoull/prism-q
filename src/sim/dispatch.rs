@@ -476,9 +476,68 @@ pub enum BackendKind {
     StatevectorDistributed {
         context: Arc<DistributedContext>,
     },
+    /// Distribute the exact state vector across the ranks of `context`, with each
+    /// rank's local shard resident on the CUDA device in `gpu`.
+    ///
+    /// Exchanges use CUDA-aware MPI when enabled or double-buffered host staging
+    /// overlapped with transport progress otherwise.
+    #[cfg(all(feature = "distributed", feature = "gpu"))]
+    StatevectorDistributedGpu {
+        context: Arc<DistributedContext>,
+        gpu: Arc<GpuContext>,
+    },
+}
+
+/// Distributed execution target carrying the rank transport and optional CUDA
+/// context for device-resident shards.
+#[cfg(feature = "distributed")]
+#[derive(Debug, Clone)]
+pub(super) struct DistributedTarget {
+    pub(super) context: Arc<DistributedContext>,
+    #[cfg(feature = "gpu")]
+    pub(super) gpu: Option<Arc<GpuContext>>,
+}
+
+#[cfg(feature = "distributed")]
+impl DistributedTarget {
+    pub(super) fn build(
+        &self,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> DistributedStatevectorBackend {
+        let backend =
+            DistributedStatevectorBackend::with_limits(self.context.clone(), seed, limits);
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_ref() {
+            return backend.with_gpu(gpu.clone());
+        }
+        backend
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn is_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
 }
 
 impl BackendKind {
+    /// Distributed execution target carried by this kind, if any.
+    #[cfg(feature = "distributed")]
+    pub(super) fn distributed_target(&self) -> Option<DistributedTarget> {
+        match self {
+            BackendKind::StatevectorDistributed { context } => Some(DistributedTarget {
+                context: context.clone(),
+                #[cfg(feature = "gpu")]
+                gpu: None,
+            }),
+            #[cfg(feature = "gpu")]
+            BackendKind::StatevectorDistributedGpu { context, gpu } => Some(DistributedTarget {
+                context: context.clone(),
+                gpu: Some(gpu.clone()),
+            }),
+            _ => None,
+        }
+    }
     /// Whether this kind uses automatic shape-based routing. True for
     /// [`BackendKind::Auto`] and its GPU-accelerated sibling
     /// [`BackendKind::AutoGpu`], which make identical routing decisions and
@@ -543,6 +602,8 @@ impl BackendKind {
             | BackendKind::DensityMatrixGpu { .. } => true,
             #[cfg(feature = "distributed")]
             BackendKind::StatevectorDistributed { .. } => true,
+            #[cfg(all(feature = "distributed", feature = "gpu"))]
+            BackendKind::StatevectorDistributedGpu { .. } => true,
             _ => false,
         }
     }
@@ -572,6 +633,8 @@ impl BackendKind {
         names.push("StatevectorGpu");
         #[cfg(feature = "distributed")]
         names.push("StatevectorDistributed");
+        #[cfg(all(feature = "distributed", feature = "gpu"))]
+        names.push("StatevectorDistributedGpu");
         names.extend([
             "Sparse",
             "Mps",
@@ -1149,7 +1212,7 @@ pub(super) enum BackendPlan {
         accel: Accel,
     },
     #[cfg(feature = "distributed")]
-    Distributed(Arc<DistributedContext>),
+    Distributed(DistributedTarget),
 }
 
 /// True when two accelerator targets are the same device with the same failure
@@ -1310,9 +1373,7 @@ impl BackendPlan {
                 Box::new(build_density_matrix(accel, seed, limits))
             }
             #[cfg(feature = "distributed")]
-            BackendPlan::Distributed(context) => Box::new(
-                DistributedStatevectorBackend::with_limits(context.clone(), seed, limits),
-            ),
+            BackendPlan::Distributed(target) => Box::new(target.build(seed, limits)),
         }
     }
 
@@ -1342,6 +1403,8 @@ impl BackendPlan {
             | BackendPlan::Statevector { accel }
             | BackendPlan::RealStatevector { accel }
             | BackendPlan::DensityMatrix { accel } => !matches!(accel, Accel::Cpu),
+            #[cfg(all(feature = "distributed", feature = "gpu"))]
+            BackendPlan::Distributed(target) => target.is_gpu(),
             _ => false,
         }
     }
@@ -1545,9 +1608,20 @@ pub(super) fn resolve_with_probe(
         #[cfg(feature = "gpu")]
         BackendKind::DensityMatrixGpu { .. } => Family::DensityMatrix,
         #[cfg(feature = "distributed")]
-        BackendKind::StatevectorDistributed { context } => {
+        BackendKind::StatevectorDistributed { .. } => {
             return (
-                ExecutionPlan::Backend(BackendPlan::Distributed(context.clone())),
+                ExecutionPlan::Backend(BackendPlan::Distributed(
+                    kind.distributed_target().expect("distributed kind"),
+                )),
+                None,
+            );
+        }
+        #[cfg(all(feature = "distributed", feature = "gpu"))]
+        BackendKind::StatevectorDistributedGpu { .. } => {
+            return (
+                ExecutionPlan::Backend(BackendPlan::Distributed(
+                    kind.distributed_target().expect("distributed gpu kind"),
+                )),
                 None,
             );
         }
@@ -1631,9 +1705,13 @@ pub(super) fn initial_state_plan(
             limits,
         )),
         #[cfg(feature = "distributed")]
-        BackendKind::StatevectorDistributed { context } => {
-            Ok(BackendPlan::Distributed(context.clone()))
-        }
+        BackendKind::StatevectorDistributed { .. } => Ok(BackendPlan::Distributed(
+            kind.distributed_target().expect("distributed kind"),
+        )),
+        #[cfg(all(feature = "distributed", feature = "gpu"))]
+        BackendKind::StatevectorDistributedGpu { .. } => Ok(BackendPlan::Distributed(
+            kind.distributed_target().expect("distributed gpu kind"),
+        )),
         other => Err(PrismError::IncompatibleBackend {
             backend: format!("{other:?}"),
             reason: "a start state other than |0...0> runs on the statevector or the density \

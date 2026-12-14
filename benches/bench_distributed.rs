@@ -495,6 +495,44 @@ fn bench_adjoint_gradient(c: &mut Criterion) {
     group.finish();
 }
 
+/// GPU-backed distributed shards on a 4-layer cyclic wall across two loopback
+/// ranks, exercising GPU tiled local windows plus double-buffered overlapped
+/// relabel exchanges.
+#[cfg(feature = "gpu")]
+fn bench_gpu_shards(c: &mut Criterion) {
+    if !prism_q::gpu::GpuContext::is_available() {
+        return;
+    }
+    let gpu = prism_q::gpu::GpuContext::new(0).unwrap();
+    let mut group = c.benchmark_group("distributed/gpu_shards");
+    configure_group(&mut group);
+
+    for &n in sizes(&[16], &[22, 23]) {
+        let circuit = cyclic_wall(n, 4, SEED);
+        let id = BenchmarkId::new("cyclic4_2ranks", n);
+        group.bench_with_input(id, &circuit, |b, circ| {
+            b.iter(|| {
+                let probs = run_ranks(2, |ctx| {
+                    let mut backend =
+                        DistributedStatevectorBackend::new(ctx, SEED).with_gpu(gpu.clone());
+                    backend.set_relabel(true);
+                    backend
+                        .init(circ.num_qubits, circ.num_classical_bits)
+                        .unwrap();
+                    backend.apply_instructions(&circ.instructions).unwrap();
+                    backend.qubit_probability(0).unwrap()
+                });
+                std::hint::black_box(probs);
+            });
+        });
+    }
+
+    group.finish();
+}
+
+#[cfg(not(feature = "gpu"))]
+fn bench_gpu_shards(_c: &mut Criterion) {}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -509,6 +547,7 @@ criterion_group! {
         bench_noisy_shots,
         bench_pauli_expectations,
         bench_observable_variance,
-        bench_adjoint_gradient
+        bench_adjoint_gradient,
+        bench_gpu_shards
 }
 criterion_main!(benches);

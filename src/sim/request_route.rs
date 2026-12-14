@@ -141,7 +141,7 @@ pub(super) fn probability_route_exactness(
     limits: &ResolvedLimits,
 ) -> (ResolvedBackend, PlannedExactness) {
     #[cfg(feature = "distributed")]
-    if matches!(kind, BackendKind::StatevectorDistributed { .. }) {
+    if kind.distributed_target().is_some() {
         return execution_planned_exactness(
             &resolve(kind, circuit, false, limits),
             kind,
@@ -482,7 +482,7 @@ pub(super) fn decide_shots_request(
             ));
         }
         #[cfg(feature = "distributed")]
-        if matches!(req.kind, BackendKind::StatevectorDistributed { .. }) {
+        if req.kind.distributed_target().is_some() {
             return Ok(ShotDecision::NoisyDistributed);
         }
         if let BackendKind::Mpo { max_bond_dim } = *req.kind {
@@ -502,7 +502,7 @@ pub(super) fn decide_shots_request(
         )?));
     }
     #[cfg(feature = "distributed")]
-    if matches!(req.kind, BackendKind::StatevectorDistributed { .. }) {
+    if req.kind.distributed_target().is_some() {
         return Ok(ShotDecision::Distributed(resolve_backend(
             req.kind,
             req.circuit,
@@ -925,6 +925,8 @@ pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result
         BackendKind::StatevectorGpu { .. } => true,
         #[cfg(feature = "distributed")]
         BackendKind::StatevectorDistributed { .. } => true,
+        #[cfg(all(feature = "distributed", feature = "gpu"))]
+        BackendKind::StatevectorDistributedGpu { .. } => true,
         _ => req.kind.is_auto(),
     };
     if !allowed {

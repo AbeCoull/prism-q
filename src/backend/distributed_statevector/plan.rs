@@ -52,6 +52,12 @@ impl DistributedStatevectorBackend {
         let mut start = 0;
         while start < instructions.len() {
             let end = self.plan_window(instructions, start);
+            #[cfg(feature = "gpu")]
+            if self.is_on_gpu() {
+                self.apply_slice_gpu(&instructions[start..end])?;
+                start = end;
+                continue;
+            }
             for instruction in &instructions[start..end] {
                 self.apply(instruction)?;
             }

@@ -124,6 +124,8 @@
 //! every rank compares its draw against the same value.
 
 mod apply;
+#[cfg(feature = "gpu")]
+mod gpu_shard;
 mod layout;
 #[cfg(test)]
 mod loopback_fuzz_tests;
@@ -202,6 +204,15 @@ pub struct DistributedStatevectorBackend {
     /// Armed by `init`, spent by the first instruction batch or full stream check,
     /// which verifies the circuit fingerprint across ranks.
     pub(super) circuit_check_pending: std::cell::Cell<bool>,
+    /// Shared CUDA context when shards live in device memory.
+    #[cfg(feature = "gpu")]
+    pub(super) gpu_context: Option<Arc<crate::gpu::GpuContext>>,
+    /// Device receive scratch buffer for CUDA-aware exchanges.
+    #[cfg(feature = "gpu")]
+    pub(super) gpu_recv: Option<crate::gpu::GpuBuffer<f64>>,
+    /// Grow-only host staging buffers for double-buffered GPU shard exchanges.
+    #[cfg(feature = "gpu")]
+    gpu_stage: gpu_shard::GpuStageBuffers,
 }
 
 impl DistributedStatevectorBackend {
@@ -238,7 +249,21 @@ impl DistributedStatevectorBackend {
             tick: 0,
             pack: Vec::new(),
             circuit_check_pending: std::cell::Cell::new(true),
+            #[cfg(feature = "gpu")]
+            gpu_context: None,
+            #[cfg(feature = "gpu")]
+            gpu_recv: None,
+            #[cfg(feature = "gpu")]
+            gpu_stage: gpu_shard::GpuStageBuffers::default(),
         }
+    }
+
+    /// Opt into CUDA device-resident shards using the given shared execution context.
+    #[cfg(feature = "gpu")]
+    pub fn with_gpu(mut self, gpu: Arc<crate::gpu::GpuContext>) -> Self {
+        self.inner = self.inner.with_gpu(gpu.clone());
+        self.gpu_context = Some(gpu);
+        self
     }
 
     /// Override the exchange chunk size in amplitudes. Tests use this to cover
@@ -432,6 +457,10 @@ impl DistributedStatevectorBackend {
         self.map_identity = true;
         self.last_used.fill(0);
         self.tick = 0;
+        #[cfg(feature = "gpu")]
+        if self.gpu_context.is_some() && self.context.rank() != 0 {
+            return self.inner.init_gpu_zeros(local_qubits, num_classical_bits);
+        }
         self.inner.init(local_qubits, num_classical_bits)?;
         if self.context.rank() != 0
             && let Some(amp) = self.inner.state.get_mut(0)
@@ -632,6 +661,18 @@ impl DistributedStatevectorBackend {
         self.sample_state_indices_impl(num_shots, seed)
     }
 
+    /// Raw shard amplitudes on the host (borrowing on CPU, downloading on GPU).
+    pub(super) fn shard_host_cow(&self) -> std::borrow::Cow<'_, [Complex64]> {
+        #[cfg(feature = "gpu")]
+        if self.is_on_gpu() {
+            return std::borrow::Cow::Owned(
+                self.download_raw_gpu_shard()
+                    .expect("gpu shard download failed"),
+            );
+        }
+        std::borrow::Cow::Borrowed(self.inner.state.as_slice())
+    }
+
     /// Evaluate Pauli expectations from pre-validated circuit-qubit `(xmask, zmask, num_y)`
     /// tuples, grouping terms by partner rank so each distinct non-zero `partner_bits`
     /// exchanges this rank's slice at most once.
@@ -645,9 +686,6 @@ impl DistributedStatevectorBackend {
         let rank = self.context.rank();
         let local_qubits = self.local_qubits();
         let local_mask = (1usize << local_qubits) - 1;
-        let state = self.inner.state.as_slice();
-        let tile = 1usize << self.exchange_chunk.min(state.len()).ilog2();
-        let tile_mask = tile - 1;
 
         type RemoteTerm = (usize, usize, usize, u32, bool);
         let mut local_indices = Vec::new();
@@ -676,6 +714,47 @@ impl DistributedStatevectorBackend {
 
         let stride = 1 + masks.len();
         let mut partials = vec![0.0f64; stride];
+
+        #[cfg(feature = "gpu")]
+        if remote_groups.is_empty() && self.is_on_gpu() {
+            let request: Vec<(u64, u64)> = local_masks
+                .iter()
+                .map(|&(xl, zl, _)| (xl as u64, zl as u64))
+                .chain(std::iter::once((0, 0)))
+                .collect();
+            let sums = self
+                .inner
+                .gpu_pauli_sums(&request)
+                .expect("gpu_pauli_sums on GPU shard")
+                .expect("gpu_pauli_sums launch failed");
+            partials[0] = sums[local_masks.len()].re;
+            for (((&orig_idx, &(_, _, num_y)), &flip), sum) in local_indices
+                .iter()
+                .zip(local_masks.iter())
+                .zip(local_flips.iter())
+                .zip(sums.iter())
+            {
+                let raw = (*sum * crate::observable::i_pow(num_y)).re;
+                partials[1 + orig_idx] = if flip { -raw } else { raw };
+            }
+            let gathered = comm.allgather_f64(&partials);
+            let mut totals = vec![0.0f64; stride];
+            for chunk in gathered.chunks_exact(stride) {
+                for (total, &part) in totals.iter_mut().zip(chunk) {
+                    *total += part;
+                }
+            }
+            let norm = totals[0];
+            return totals[1..]
+                .iter()
+                .map(|&total| if norm == 0.0 { 0.0 } else { total / norm })
+                .collect();
+        }
+
+        let state_cow = self.shard_host_cow();
+        let state = state_cow.as_ref();
+        let tile = 1usize << self.exchange_chunk.min(state.len()).ilog2();
+        let tile_mask = tile - 1;
         if local_masks.is_empty() {
             partials[0] = crate::backend::state_norm_sqr(state);
         } else {
@@ -787,8 +866,11 @@ impl DistributedStatevectorBackend {
     /// each distinct partner rank's slice at most once in deterministic order.
     ///
     /// Collective: every rank must call it with identical `terms`.
-    pub(crate) fn apply_pauli_sum(&self, terms: &[(f64, (usize, usize, u32))]) -> Vec<Complex64> {
-        let state = self.inner.state.as_slice();
+    fn apply_pauli_sum_with_state(
+        &self,
+        state: &[Complex64],
+        terms: &[(f64, (usize, usize, u32))],
+    ) -> Vec<Complex64> {
         let mut out = vec![Complex64::new(0.0, 0.0); state.len()];
         if terms.is_empty() {
             return out;
@@ -858,11 +940,28 @@ impl DistributedStatevectorBackend {
         let rank = self.context.rank();
         let local_qubits = self.local_qubits();
         let local_mask = (1usize << local_qubits) - 1;
-        let state = self.inner.state.as_slice();
 
         let all_local = terms
             .iter()
             .all(|&(_, (xmask, _, _))| (self.to_physical_mask(xmask) >> local_qubits) == 0);
+        #[cfg(feature = "gpu")]
+        if self.is_single_rank() && all_local && self.is_on_gpu() {
+            let local_terms: Vec<(f64, (usize, usize, u32))> = terms
+                .iter()
+                .map(|&(c, (xmask, zmask, num_y))| {
+                    let xphys = self.to_physical_mask(xmask);
+                    let zphys = self.to_physical_mask(zmask);
+                    (c, (xphys & local_mask, zphys & local_mask, num_y))
+                })
+                .collect();
+            let table = crate::observable::OperatorTable::new(&local_terms);
+            return self
+                .inner
+                .operator_moments(&table)
+                .expect("gpu operator_moments failed");
+        }
+        let state_cow = self.shard_host_cow();
+        let state = state_cow.as_ref();
         let (s0, s1, s2) = if all_local {
             let local_terms: Vec<(f64, (usize, usize, u32))> = terms
                 .iter()
@@ -881,7 +980,7 @@ impl DistributedStatevectorBackend {
             let table = crate::observable::OperatorTable::new(&local_terms);
             crate::backend::pauli_eval::operator_moment_partials(state, &table)
         } else {
-            let applied = self.apply_pauli_sum(terms);
+            let applied = self.apply_pauli_sum_with_state(state, terms);
             crate::backend::pauli_eval::moment_partials_with_applied(state, &applied)
         };
 
@@ -903,7 +1002,14 @@ impl DistributedStatevectorBackend {
     /// qubit map, relabeling state, and exchange settings as `self`, so forward
     /// and adjoint states stay in lockstep across inverse instruction batches.
     pub(crate) fn clone_with_shard(&self, shard: Vec<Complex64>) -> Result<Self> {
-        let mut inner = StatevectorBackend::with_limits(self.seed, &self.inner.limits);
+        let inner = StatevectorBackend::with_limits(self.seed, &self.inner.limits);
+        #[cfg(feature = "gpu")]
+        let mut inner = match self.gpu_context.as_ref() {
+            Some(gpu) => inner.with_gpu(gpu.clone()),
+            None => inner,
+        };
+        #[cfg(not(feature = "gpu"))]
+        let mut inner = inner;
         let ready = inner.init_from_state(shard, self.inner.classical_results().len());
         self.fail_together_local(ready)?;
         Ok(Self {
@@ -925,6 +1031,12 @@ impl DistributedStatevectorBackend {
             tick: self.tick,
             pack: Vec::new(),
             circuit_check_pending: std::cell::Cell::new(false),
+            #[cfg(feature = "gpu")]
+            gpu_context: self.gpu_context.clone(),
+            #[cfg(feature = "gpu")]
+            gpu_recv: None,
+            #[cfg(feature = "gpu")]
+            gpu_stage: gpu_shard::GpuStageBuffers::default(),
         })
     }
 
@@ -936,11 +1048,11 @@ impl DistributedStatevectorBackend {
         &self,
         terms: &[(f64, (usize, usize, u32))],
     ) -> (f64, Vec<Complex64>) {
-        let lambda_shard = self.apply_pauli_sum(terms);
-        let (local_norm, local_val, _) = crate::backend::pauli_eval::moment_partials_with_applied(
-            self.inner.state.as_slice(),
-            &lambda_shard,
-        );
+        let state_cow = self.shard_host_cow();
+        let state = state_cow.as_ref();
+        let lambda_shard = self.apply_pauli_sum_with_state(state, terms);
+        let (local_norm, local_val, _) =
+            crate::backend::pauli_eval::moment_partials_with_applied(state, &lambda_shard);
         let gathered = self.context.comm().allgather_f64(&[local_norm, local_val]);
         let mut total_norm = 0.0;
         let mut total_val = 0.0;
@@ -976,8 +1088,10 @@ impl DistributedStatevectorBackend {
         let rank = phi.context.rank();
         let local_qubits = phi.local_qubits();
         let local_mask = (1usize << local_qubits) - 1;
-        let phi_state = phi.inner.state.as_slice();
-        let lam_state = lambda.inner.state.as_slice();
+        let phi_cow = phi.shard_host_cow();
+        let lam_cow = lambda.shard_host_cow();
+        let phi_state = phi_cow.as_ref();
+        let lam_state = lam_cow.as_ref();
         let tile = 1usize << phi.exchange_chunk.min(phi_state.len()).ilog2();
         let tile_mask = tile - 1;
 
@@ -1176,12 +1290,24 @@ impl Backend for DistributedStatevectorBackend {
         crate::metadata::ResolvedBackend::Distributed
     }
 
+    fn placement(&self) -> crate::metadata::Placement {
+        #[cfg(feature = "gpu")]
+        if self.is_on_gpu() {
+            return crate::metadata::Placement::Device;
+        }
+        crate::metadata::Placement::Host
+    }
+
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
         if self.circuit_check_pending.replace(false) && self.context.size() > 1 {
             self.check_circuit_agreement(instructions)?;
         }
         if self.relabel && self.global_qubits > 0 {
             return self.apply_planned(instructions);
+        }
+        #[cfg(feature = "gpu")]
+        if self.is_on_gpu() {
+            return self.apply_slice_gpu(instructions);
         }
         for instruction in instructions {
             self.apply(instruction)?;
@@ -1191,6 +1317,13 @@ impl Backend for DistributedStatevectorBackend {
 
     fn init(&mut self, num_qubits: usize, num_classical_bits: usize) -> Result<()> {
         let local_qubits = self.prepare_shard(num_qubits, num_classical_bits)?;
+        #[cfg(feature = "gpu")]
+        let ready = if self.gpu_context.is_some() && self.context.rank() != 0 {
+            self.inner.init_gpu_zeros(local_qubits, num_classical_bits)
+        } else {
+            self.inner.init(local_qubits, num_classical_bits)
+        };
+        #[cfg(not(feature = "gpu"))]
         let ready = self.inner.init(local_qubits, num_classical_bits);
         self.fail_together_local(ready)?;
 
@@ -1226,10 +1359,17 @@ impl Backend for DistributedStatevectorBackend {
         if self.is_single_rank() {
             return self.inner.init_from_state(amplitudes, num_classical_bits);
         }
-        let ready = self.inner.init(local_qubits, num_classical_bits);
-        self.fail_together_local(ready)?;
         let len = 1usize << local_qubits;
         let start = self.context.rank() * len;
+        #[cfg(feature = "gpu")]
+        if self.gpu_context.is_some() {
+            let ready = self
+                .inner
+                .init_from_state(amplitudes[start..start + len].to_vec(), num_classical_bits);
+            return self.fail_together_local(ready);
+        }
+        let ready = self.inner.init(local_qubits, num_classical_bits);
+        self.fail_together_local(ready)?;
         self.inner
             .state
             .copy_from_slice(&amplitudes[start..start + len]);
@@ -1373,7 +1513,8 @@ impl Backend for DistributedStatevectorBackend {
             let comm = self.context.comm();
             let partner = self.context.rank() ^ (1usize << self.global_bit(pos));
             let high = self.rank_bit_set(pos);
-            let state = self.inner.state.as_slice();
+            let state_cow = self.shard_host_cow();
+            let state = state_cow.as_ref();
             let half = state.len() / 2;
             let (keep, send) = if high {
                 (&state[half..], &state[..half])
@@ -1396,7 +1537,14 @@ impl Backend for DistributedStatevectorBackend {
                 sums = (sums.0 + b0, sums.1 + b1, sums.2 + br);
                 off += count;
             }
-            let norm_sq = self.inner.pending_norm * self.inner.pending_norm;
+            #[cfg(feature = "gpu")]
+            let pending = self
+                .inner
+                .gpu_state()
+                .map_or(self.inner.pending_norm, |g| g.pending_norm());
+            #[cfg(not(feature = "gpu"))]
+            let pending = self.inner.pending_norm;
+            let norm_sq = pending * pending;
             (sums.0 * norm_sq, sums.1 * norm_sq, sums.2 * norm_sq)
         };
         let parts = self.context.comm().allgather_f64(&[p0, p1, r.re, r.im]);
@@ -1448,7 +1596,8 @@ impl Backend for DistributedStatevectorBackend {
         self.make_local(subsystem);
         let positions: SmallVec<[usize; 8]> =
             subsystem.iter().map(|&q| self.qubit_map[q]).collect();
-        let block = dense_reduced_density(&self.inner.state, self.local_qubits(), &positions);
+        let state_cow = self.shard_host_cow();
+        let block = dense_reduced_density(state_cow.as_ref(), self.local_qubits(), &positions);
         if !self.relabel {
             self.restore_identity_map();
         }

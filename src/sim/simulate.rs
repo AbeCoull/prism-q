@@ -160,6 +160,17 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
         self.backend(BackendKind::StatevectorDistributed { context })
     }
 
+    /// Distribute the exact state vector across the ranks of `context`, keeping
+    /// each rank's local shard resident on the CUDA device in `gpu`.
+    #[cfg(all(feature = "distributed", feature = "gpu"))]
+    pub fn distributed_gpu(
+        self,
+        context: std::sync::Arc<crate::distributed::DistributedContext>,
+        gpu: std::sync::Arc<crate::gpu::GpuContext>,
+    ) -> Self {
+        self.backend(BackendKind::StatevectorDistributedGpu { context, gpu })
+    }
+
     pub(super) fn resolved_limits(&self) -> Result<ResolvedLimits> {
         let limits = ResolvedLimits::resolve(self.limits.as_ref());
         limits.validate()?;
@@ -302,12 +313,12 @@ impl<'c> Simulate<'c, Seeded> {
             ),
             #[cfg(feature = "distributed")]
             ShotDecision::NoisyDistributed => {
-                let BackendKind::StatevectorDistributed { context } = &self.kind else {
-                    unreachable!("NoisyDistributed requires StatevectorDistributed");
+                let Some(target) = self.kind.distributed_target() else {
+                    unreachable!("NoisyDistributed requires a distributed backend kind");
                 };
                 run_noisy_shots_distributed(
                     &self.kind,
-                    context.clone(),
+                    target,
                     self.circuit,
                     self.noise_model.expect("NoisyDistributed requires noise"),
                     num_shots,
@@ -334,10 +345,10 @@ impl<'c> Simulate<'c, Seeded> {
             ),
             #[cfg(feature = "distributed")]
             ShotDecision::Distributed(_) => {
-                let BackendKind::StatevectorDistributed { context } = &self.kind else {
-                    unreachable!("Distributed requires StatevectorDistributed");
+                let Some(target) = self.kind.distributed_target() else {
+                    unreachable!("Distributed requires a distributed backend kind");
                 };
-                run_shots_distributed(context.clone(), self.circuit, num_shots, seed, limits).map(
+                run_shots_distributed(target, self.circuit, num_shots, seed, limits).map(
                     |mut result| {
                         result.metadata.reason = RouteRule::ExplicitBackend;
                         result
@@ -838,9 +849,9 @@ impl<'c> Simulate<'c, Seeded> {
             }
             ExpectationDecision::Standard(route) => {
                 #[cfg(feature = "distributed")]
-                if let BackendKind::StatevectorDistributed { context } = &self.kind {
+                if let Some(target) = self.kind.distributed_target() {
                     return grouped_expectation_distributed(
-                        context,
+                        &target,
                         self.circuit,
                         observable,
                         seed,
@@ -905,11 +916,11 @@ impl<'c> Simulate<'c, Seeded> {
             );
         }
         #[cfg(feature = "distributed")]
-        if let BackendKind::StatevectorDistributed { context } = &self.kind
+        if let Some(target) = self.kind.distributed_target()
             && self.noise_model.is_none()
         {
             return operator_variance_distributed(
-                context,
+                &target,
                 self.circuit,
                 self.initial_state,
                 observable,
@@ -1249,13 +1260,12 @@ impl<'c> Simulate<'c, Seeded> {
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         validate_adjoint_gradient_request(self.route_request(limits))?;
         #[cfg(feature = "distributed")]
-        if let BackendKind::StatevectorDistributed { context } = &self.kind {
+        if let Some(target) = self.kind.distributed_target() {
             return gradient::expectation_gradient_distributed(
-                context,
+                target.build(seed, limits),
                 self.circuit,
                 hamiltonian.terms(),
                 params,
-                seed,
                 limits,
             );
         }

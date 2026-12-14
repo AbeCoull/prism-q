@@ -2,7 +2,229 @@
 
 All notable changes to PRISM-Q will be documented in this file.
 
+## [0.40.0] - 2026-12-14
+
+### Benchmarks
+
+- **comparison:** Refresh comparison results and performance page (#871)([a4dfba6](https://github.com/AbeCoull/prism-q/commit/a4dfba673af91e74eeb40982761af0a49087c60d))
+- **comparison:** Expand public benchmarks and refresh v0.39 results (#760)([9a2d744](https://github.com/AbeCoull/prism-q/commit/9a2d7447cf840c47a89f59f92053d270d0888074))
+
+### Bug Fixes
+
+- **engines:** Bound parallel wave chunks to active waves (#892)([e52f410](https://github.com/AbeCoull/prism-q/commit/e52f410ecfaa50061add12f8efe737e3a5069699))
+- **tn-bp:** Propagate conditional Born collapses through measured sites (#873)([3fe9ccc](https://github.com/AbeCoull/prism-q/commit/3fe9ccc180e208cc71b160f783f726567c024ddb))
+- Resolve audit defects and consolidate shared backend and QEC paths (#872)([011e479](https://github.com/AbeCoull/prism-q/commit/011e47930d63e6550a84b50bf1637c96ed5e8189))
+- **ci:** Close Kani, verification, and flag knob blind spots (#851)([47eeeb4](https://github.com/AbeCoull/prism-q/commit/47eeeb47caa3a3caa57c6cd605af572b86bdb254))
+- **openqasm:** Fix fractional power modifiers and dynamic pow errors (#844)([8a7a432](https://github.com/AbeCoull/prism-q/commit/8a7a43259e0cb6e589a2cf1def6fa2da7c328770))
+- **sim:** Align plan inspection with execution routing (#812)([786b1e3](https://github.com/AbeCoull/prism-q/commit/786b1e33ddcf505c4a9a0f88ad9e09f33edaa85d))
+- **validation:** Prove tile join on stack buffer off SmallVec (#793)([d468f7d](https://github.com/AbeCoull/prism-q/commit/d468f7dafe478289453d459c2e767b01eb5fe28d))
+- **validation:** Bound Kani index proofs and narrow Kani CI triggers (#792)([55c1c17](https://github.com/AbeCoull/prism-q/commit/55c1c1755aa89d1ed650dd5baa409bbf8be51d7e))
+- **noise:** Use fixed 512-shot units in NoisyCompiledSampler (#791)([1d7834f](https://github.com/AbeCoull/prism-q/commit/1d7834f4b79202a4dbac421c6a3d6cfeba5323b3))
+- **tn:** Skip host tile batching in tensor network fusion (#789)([f1ecf08](https://github.com/AbeCoull/prism-q/commit/f1ecf08650ca7d8774e0245214e728593c0b0610))
+- **gpu:** Add CUDA 13 cuSOLVER, Blackwell PTX fallback, and VRAM reclaim (#767)([647eedd](https://github.com/AbeCoull/prism-q/commit/647eedd821dd8b805298c9c38c94b92e0cecb139))
+- **distributed:** Harden rank agreement, expectations, and shot reuse (#766)([1c1d214](https://github.com/AbeCoull/prism-q/commit/1c1d214585f791723dce85b1bf267c98a9c7fd7a))
+- **sim,gpu:** Resolve UB, cuSOLVER safety, MPO gradients, and CI gaps (#763)([993a172](https://github.com/AbeCoull/prism-q/commit/993a1727bdfe975b4e7aee6e2479f33d1b0eeac8))
+- **sim:** Tighten diagnostic, TN preflight, and CI RERUN checks (#754)([c5fc852](https://github.com/AbeCoull/prism-q/commit/c5fc85241bf27250694283be221029702b0fde5a))
+- **sim:** Align plan predictions, width caps, and fuzz edge cases (#741)([377fc12](https://github.com/AbeCoull/prism-q/commit/377fc1270ec2dcee27e396210203b3bbba8df098))
+- **sim:** Enforce export width cap on device statevector saves (#735)([ccddf99](https://github.com/AbeCoull/prism-q/commit/ccddf99438260f290aea98fe70d52875085b78cb))
+- **distributed:** Preserve Multi2q order and fold global diagonals (#730)([0ddd4d5](https://github.com/AbeCoull/prism-q/commit/0ddd4d5c4c701ee1c53bb4ef44accf628bca1f70))
+- **frontend:** Fix QASM gates, 64-bit shifts, and Python caps (#732)([72f53f8](https://github.com/AbeCoull/prism-q/commit/72f53f80a667b961e80a2a55e25c7efeaca629b2))
+- **sim:** Preserve mid-circuit saves across execution routes (#720)([2d68870](https://github.com/AbeCoull/prism-q/commit/2d68870d4e7ff5c3f3f28415b70449d128c434ef))
+- **circuit:** Validate gate operands before insertion (#719)([d3d2d44](https://github.com/AbeCoull/prism-q/commit/d3d2d446a0d7b1bd0b533b9a95ca2170e1278155))
+- **sim:** Keep wide gates away from backends with no kernel for them (#715)([de738cb](https://github.com/AbeCoull/prism-q/commit/de738cb4af6f68dbb475b36a816e07d2ebcd90cc))
+- **mps:** Judge a collapse by the outcome's share of the weight (#717)([619edf6](https://github.com/AbeCoull/prism-q/commit/619edf6915433cee8754e6d41001342ab64de44a))
+- **qasm:** Refuse repeated gate qubits and operands on def calls (#716)([6e2e58c](https://github.com/AbeCoull/prism-q/commit/6e2e58c25b063d66eb7f0d7678a2d7d1f5bed93b))
+- **tn:** Report the bounded fidelity of the worst single query (#718)([b9ae48c](https://github.com/AbeCoull/prism-q/commit/b9ae48ca8f00182ac1b6198fa76d2f610ea788f6))
+- **circuit:** Keep each classical bit inside one independent block (#714)([2b65f52](https://github.com/AbeCoull/prism-q/commit/2b65f52f61e26dd4410dab91295a9b7df0933fd1))
+- **qec:** Validate program text and bound the EXP_VAL fallback (#713)([164a2a2](https://github.com/AbeCoull/prism-q/commit/164a2a2e303094dd691a7e0ad2a71489f18cb86f))
+- **scripts:** Make the gate scripts run what they claim to check (#711)([6f42c22](https://github.com/AbeCoull/prism-q/commit/6f42c2270eeb24187097c917ad86276e1aa78123))
+
+### CI
+
+- **tsan:** Suppress hyphenated crossbeam crate source paths (#885)([13b8ecf](https://github.com/AbeCoull/prism-q/commit/13b8ecfea819d2bb35dec2499bddef4f4ccd5d9e))
+- Cut workflow wall time, fix caches, and split straggler tests (#868)([16039e6](https://github.com/AbeCoull/prism-q/commit/16039e686e2229e40ede334408631e1b3d59c32e))
+- Cache workflow baselines and trim local bench and pre_pr overhead (#861)([194315a](https://github.com/AbeCoull/prism-q/commit/194315a09df1617752a85201adc3f93badc23a9c))
+- Harden workflows, release publishing, and dependency pins (#816)([f20ecfd](https://github.com/AbeCoull/prism-q/commit/f20ecfd6589b9534297af04ea8f1e04ec91daaa6))
+- Gate specialized jobs, cache tools, and consolidate test lanes (#773)([56493d3](https://github.com/AbeCoull/prism-q/commit/56493d387e7bcf6dcf764275c1a123db40d02ac8))
+- **bench:** Judge wall-clock regressions against callgrind twins (#733)([234d7e1](https://github.com/AbeCoull/prism-q/commit/234d7e1f964a35830948ba1c9283e612afba3bc7))
+
+### Documentation
+
+- Sync shipped engines, Python APIs, and decision guide (#859)([5541486](https://github.com/AbeCoull/prism-q/commit/554148608367bdc353f598db307768857dccef37))
+- Align roadmap, architecture pages and docstrings with the code (#710)([503459b](https://github.com/AbeCoull/prism-q/commit/503459b5a1f1129b59a8f876fcdda888ac593849))
+
+### Features
+
+- **bposd:** Add disordered memory Relay-BP legs to AVX2 and scalar BP (#894)([930b541](https://github.com/AbeCoull/prism-q/commit/930b541c902e308d031c949348f90f7966bdddf1))
+- **tn-bp:** Add mixed-state Pauli transfer PEPO BP evolution (#893)([93220da](https://github.com/AbeCoull/prism-q/commit/93220dadeef549b7cb6652c038afa677bd17a4a5))
+- **distributed:** Add GPU shards with overlapped exchanges (#891)([91f4277](https://github.com/AbeCoull/prism-q/commit/91f42777d5bacfa667495014640b52868fe443d9))
+- **distributed:** Add distributed adjoint gradient backpropagation (#890)([77fe363](https://github.com/AbeCoull/prism-q/commit/77fe3633f189ea39a823069e991bd96e45afe667))
+- **bench:** Improve comparison fairness, peer tuning, and engine coverage (#870)([3a8a542](https://github.com/AbeCoull/prism-q/commit/3a8a542c396dc151ec8b16343eec411a7f718c34))
+- **gradient:** Add CPU real adjoint and CUDA GPU adjoint gradients (#864)([01b81d4](https://github.com/AbeCoull/prism-q/commit/01b81d455476f255cdd48b4ef1e34926253b8a1d))
+- **gpu:** Add CUDA PauliPath and budgeted SPD engines (#863)([8b4f7df](https://github.com/AbeCoull/prism-q/commit/8b4f7dffaeb260a24e9bba981f1c4b0ce011bd76))
+- **gpu:** Add cyclotomic F_p Clifford+T equivalence oracle (#862)([a8d09fa](https://github.com/AbeCoull/prism-q/commit/a8d09fa3d7d3f5a80fc63306d2eaa8da82c21ce8))
+- **qec:** Add tropical effective distance and leading error asymptote (#845)([be87e99](https://github.com/AbeCoull/prism-q/commit/be87e995081e80a0c7ab08708defd8f3b4c3fa7b))
+- **engines:** Add super-site statevector tensor network (#847)([fdd70a7](https://github.com/AbeCoull/prism-q/commit/fdd70a7715483f4fa5f89b64cca97d23bc22aac8))
+- **qec:** Add Majorana logical Kraus oracle and coherent splitting (#846)([54bc2f5](https://github.com/AbeCoull/prism-q/commit/54bc2f509055c94d36e4e3d219b2f5419523ad34))
+- **gpu:** Add GPU spectral density matrix and noisy adjoint gradients (#827)([f759164](https://github.com/AbeCoull/prism-q/commit/f759164679525ae4b35e0f091313d566310b8b41))
+- **gpu:** Route AutoGpu real circuits to GPU RealStatevector (#825)([f5d5ae8](https://github.com/AbeCoull/prism-q/commit/f5d5ae8271b6c820f505ddd7c34777b7f08ed251))
+- **sim:** Route Auto to specialized exact engines (#822)([4c26374](https://github.com/AbeCoull/prism-q/commit/4c263741b56cc9b02bbd3bf2d8f96929d13f81b3))
+- **gpu:** Add CUDA real statevector backend (#820)([317363e](https://github.com/AbeCoull/prism-q/commit/317363ec9044a9ee8ccb5f39fd9faf808f974dfa))
+- **circuit:** Add budgeted ZX phase teleportation pass (#805)([522e568](https://github.com/AbeCoull/prism-q/commit/522e5688b3b01729e7ef0cc8bd5bdf3365e8fb17))
+- **sim:** Add automatic orbit space quotienting simulator (#806)([f7a4b37](https://github.com/AbeCoull/prism-q/commit/f7a4b37a20452d7c6ed643d712145432f53a05c5))
+- **sim:** Add trigonometric TCI surrogate on PreparedCircuit (#804)([019f1d7](https://github.com/AbeCoull/prism-q/commit/019f1d7423d97dd555325801d4a33b8177bccc4d))
+- **sim:** Add bidirectional MPS x SPD expectation engine (#802)([bff6bdb](https://github.com/AbeCoull/prism-q/commit/bff6bdb3f75cc102919aa4e6d3cef01d0a65a0b3))
+- **sim:** Add low-rank spectral density matrix and noisy adjoint (#801)([df4fb8c](https://github.com/AbeCoull/prism-q/commit/df4fb8cb05cb392ab796c618ef7ade9f7064ceaa))
+- **backend:** Add exact f64 real statevector backend (#800)([4ccea23](https://github.com/AbeCoull/prism-q/commit/4ccea23d9304e07ace574fbf185eb346d3312336))
+- **mpo:** Add opt-in DAOE infinite-temperature autocorrelators (#797)([f380355](https://github.com/AbeCoull/prism-q/commit/f380355c6fb8608a7165fcbfb5c72e724ef0556d))
+- **qec:** Add logical-sector boundary-MPS coherent surface simulator (#796)([c32aa38](https://github.com/AbeCoull/prism-q/commit/c32aa38906e49bd57d5fe11b142d6456fb737bdc))
+- **sim:** Add C_3 cubic-phase state and hypergraph Arf-Gauss engine (#795)([def87e8](https://github.com/AbeCoull/prism-q/commit/def87e862046ab065264cf4e705c395b630ab24b))
+- **qec:** Add heralded dynamic erasure DEM decoding (#788)([3908674](https://github.com/AbeCoull/prism-q/commit/3908674629460a0c38173b380183fe052699c563))
+- **qec:** Add Tesseract A* hypergraph MLE decoder (#787)([294096c](https://github.com/AbeCoull/prism-q/commit/294096c94d9509b5c34ddc40d612ef4074eb3053))
+- **backend:** Add explicit 20-coset CAMPS backend (#783)([4795ea1](https://github.com/AbeCoull/prism-q/commit/4795ea1be87551cc423daebe2d4862f93760bc28))
+- **sim:** Add Auto fingerprinting and MPS Fubini-Study bound (#780)([70609f7](https://github.com/AbeCoull/prism-q/commit/70609f74494bff8c01ba5a2c658c1a38042f7711))
+- **backend:** Add explicit TensorNetworkBp backend for sparse graphs (#782)([eda83c6](https://github.com/AbeCoull/prism-q/commit/eda83c6021590bd74aa8886dcef9f1b6c6be0b83))
+- **sim:** Add Chained-Cat FastNorm fallback past SplitSampler cap (#784)([314c4ed](https://github.com/AbeCoull/prism-q/commit/314c4ed3cccd51d1fd0b586de31f4b5f698c5156))
+- **qec:** Add Bravyi-Vargo multilevel splitting estimator (#776)([d320cfa](https://github.com/AbeCoull/prism-q/commit/d320cfac28288d64d2dfe19df7c341e1123b310e))
+- **gradient:** Add compiled Pauli DAG reverse-mode AD (#777)([58a6e55](https://github.com/AbeCoull/prism-q/commit/58a6e554dda756ea3a489571c0cdbc0f7a5fd8cd))
+- **pulse:** Add experimental prism_q.pulse Python submodule (#772)([8934a0c](https://github.com/AbeCoull/prism-q/commit/8934a0cce6627b8cc0623c8f5790808770e262d5))
+- **qec:** Add to_stim, HERALDED_PAULI_CHANNEL_1, and Python T strategy (#771)([598ad67](https://github.com/AbeCoull/prism-q/commit/598ad671380ec6f24467dbdcae2f1a2f36ddb8e2))
+- **circuit:** Add compose, inverse, noisy PreparedCircuit, and hygiene (#770)([8435e7c](https://github.com/AbeCoull/prism-q/commit/8435e7c5ea6e92ff59189b6868ce5691ae80180a))
+- **sim:** Add run_qasm_dynamic, program limits, and gphase export (#769)([9f26fe2](https://github.com/AbeCoull/prism-q/commit/9f26fe261bfaa3af302b18102580365d9a8b758d))
+- **pulse:** Add T1/T2 Lindblad channels and Pauli twirl rates (#757)([c8cfe2b](https://github.com/AbeCoull/prism-q/commit/c8cfe2bad7399bbe49963aba03300e51c78a18ac))
+- **openqasm:** Expand for loops, runtime angles, and math builtins (#755)([cf5a2ce](https://github.com/AbeCoull/prism-q/commit/cf5a2ce0d9b6320a58560fe2664348470a44bc33))
+- **mpo:** Add Matrix Product Operator mixed state backend (#753)([f12b299](https://github.com/AbeCoull/prism-q/commit/f12b2997657a4e4fca8f28382430708efd96bc54))
+- **sparse:** Widen index to 128 qubits and support Gate::Unitary (#752)([8627082](https://github.com/AbeCoull/prism-q/commit/86270821d2800c05193e997a6f674536ea87da64))
+- **pauli-path:** Support custom 1q and 2q Kraus channels via PTM (#750)([0dfdf3b](https://github.com/AbeCoull/prism-q/commit/0dfdf3bbfa70007052c39bcb6557d3c9ac56245c))
+- **sim:** Add sampled noisy Pauli expectations across pure backends (#744)([2c1c041](https://github.com/AbeCoull/prism-q/commit/2c1c0412d31864a1cc2982b1d1f38d938ecc60d7))
+- **backend:** Add native overlap and entropy across pure backends (#743)([d1c8faf](https://github.com/AbeCoull/prism-q/commit/d1c8faf2eeb441853f2cacbb94a91847e35c2f75))
+- **gpu:** Add dense 3q-4q unitaries, device 2q RDM, and OOM mapping (#742)([cc77b32](https://github.com/AbeCoull/prism-q/commit/cc77b32235112af732df200b5f46f4965b0f8262))
+- **limits:** Add opt-in Limits::min_fidelity_estimate (#740) (**BREAKING**)([9ce6aea](https://github.com/AbeCoull/prism-q/commit/9ce6aeab0d5b3dc0b8e4b0e0fe6c94d9565dd540))
+
+### Miscellaneous
+
+- Unify env knobs, group bench hooks, and tighten CI builds (#858)([607d952](https://github.com/AbeCoull/prism-q/commit/607d952b2b0ba6eeb00d957fcb629e71a9ef4ce7))
+- **scripts:** Retire legacy bench scripts and group internal hooks (#843)([e55cb69](https://github.com/AbeCoull/prism-q/commit/e55cb6931c89baa69d50b65280ec39f4fd5a34e3))
+- **deps:** Update yanked serde 1.0.229 to 1.0.230 (#837)([44a5e86](https://github.com/AbeCoull/prism-q/commit/44a5e86aca4f5e62b9584c1eecb2e057a7f6c702))
+- **deps:** Migrate to gungraun 0.20, pyo3 0.30, and update TOMLs (#833)([622fc2d](https://github.com/AbeCoull/prism-q/commit/622fc2db1293cc72b6775a646c3594df968bc973))
+- **scripts:** Invoke optional local hook in pre_pr.sh (#824)([602986b](https://github.com/AbeCoull/prism-q/commit/602986b847c5eed3ee95fe091073e98d917924d7))
+- **deps:** Bump serde_json to 1.0.157 (#823)([c7d0a1c](https://github.com/AbeCoull/prism-q/commit/c7d0a1c1bebb3f5f1739d0bf73eff2f586d841f4))
+- **deps:** Update dtolnay/rust-toolchain requirement to df2a88e9fe4098bad09cb42c3dec7187f15861fc in the actions group across 1 directory (#819)([7772d9a](https://github.com/AbeCoull/prism-q/commit/7772d9aca60c9ed0c71af9a3d8c516601fec49ea))
+- **deps:** Bump the atlas-minor-and-patch group in /docs/atlas with 12 updates (#818)([1b092df](https://github.com/AbeCoull/prism-q/commit/1b092df3213a0906d3a46077c34d6aa8bd1ec10a))
+- **deps:** Bump the cargo-minor-and-patch group across 1 directory with 3 updates (#817)([68743cd](https://github.com/AbeCoull/prism-q/commit/68743cd1ed81e425b372726d781d5244098e9b5f))
+- Trim crate packaging, drop backend counts, prune dead code (#807)([2af1091](https://github.com/AbeCoull/prism-q/commit/2af109148a9f2022cb325e8f76eb9063b3590358))
+- **bench:** Tune disturbed cutoff and early stop in bench_interleave (#765)([83f9bf8](https://github.com/AbeCoull/prism-q/commit/83f9bf82be891ed04a754d1a823f643e1df5c90c))
+
+### Performance
+
+- **gpu:** Optimize density matrix 2q channels and device RDM (#889)([90f0757](https://github.com/AbeCoull/prism-q/commit/90f0757a17897ca1c20c4e17c280fc65cc239c39))
+- **gpu:** Add stabilizer column waves, batch ops, and Rayon strips (#888)([1e8bcc2](https://github.com/AbeCoull/prism-q/commit/1e8bcc2ce7efaf5ecc298d2d1a96a2aafbd1ed6c))
+- **gpu:** Add native Pauli rotation and device partial trace kernels (#887)([09cd902](https://github.com/AbeCoull/prism-q/commit/09cd9020ea8e7dda32d414f11a40871c13bbeff1))
+- **distributed:** Batch Pauli expectations and operator variance (#886)([4bae913](https://github.com/AbeCoull/prism-q/commit/4bae91347ec8fd3609ab72916eeab87b11d56ec9))
+- **camps:** Keep diagonal Kraus in Clifford frame and speed sampling (#881)([cda4efb](https://github.com/AbeCoull/prism-q/commit/cda4efb90e34a31176e45c6f271f9a335a0f8b4c))
+- **tn-bp:** Batch colored BP sweeps, reuse buffers, and add diagnostics (#884)([a27a736](https://github.com/AbeCoull/prism-q/commit/a27a736e06939d5dbbb0136f6dde297ab7332639))
+- **stabilizer-rank:** Parallelize register kernels and online sampling (#883)([2b086d8](https://github.com/AbeCoull/prism-q/commit/2b086d81ea49a38762fd546e824822ba79368cd2))
+- **mpo:** Fold noise PTMs and reuse trace environments (#880)([e47b563](https://github.com/AbeCoull/prism-q/commit/e47b563ef9421aabd42070d1a76cae385dac0e6e))
+- **pauli-prop:** Hoist and parallelize CPU/GPU propagation on f64 basis (#882)([20f1ed1](https://github.com/AbeCoull/prism-q/commit/20f1ed1c5adb1d434af17b1d969f1c9a236ecb01))
+- **tn:** Parallelize slicing with hoisting and native queries past cap (#879)([71daee3](https://github.com/AbeCoull/prism-q/commit/71daee35e57b4aa549fb735195c7c410cb241992))
+- **mps:** Add parallel TEBD, MPO PauliRot, and guided SWAP routing (#878)([080188d](https://github.com/AbeCoull/prism-q/commit/080188de553eae69bd751b4937da513897908887))
+- **factored:** Add batched kernel routing, swap ownership, and splits (#877)([550c31a](https://github.com/AbeCoull/prism-q/commit/550c31a51d2c8fafdb09cd44bb3df58119997965))
+- **sparse:** Add native PauliRot kernel, fast paths, and wide keys (#876)([e84c749](https://github.com/AbeCoull/prism-q/commit/e84c749f6833eb52aa7edffbd2ad83b942aa426f))
+- **sim:** Close Auto and AutoGpu routing leaks below the cap (#874)([7bfd8b2](https://github.com/AbeCoull/prism-q/commit/7bfd8b2a25fc40f7fd839d82986a3815dc5a031d))
+- **gpu:** Reuse matching GpuState buffers across statevector reinit (#875)([b361c09](https://github.com/AbeCoull/prism-q/commit/b361c099bc57d0ef56d79e8f01cb22e83d6de8a4))
+- Optimize auto routing, GPU RCS, MPS, DM, MWPM, and Python FFI (#869)([bda9041](https://github.com/AbeCoull/prism-q/commit/bda904172c8c46c09daf19ef9fa95f29fbbc017c))
+- **tn:** Add HyperCut and subtree reconfiguration contraction planner (#865)([5754dff](https://github.com/AbeCoull/prism-q/commit/5754dffa663de28ff8858a17ee5fe2d30053be08))
+- **mps:** Extend block-sparse TEBD to U(1)^k, Z_2, and native PauliRot (#866)([a0a2a2c](https://github.com/AbeCoull/prism-q/commit/a0a2a2cf1a4740bf989f6d90ee32ea586d535422))
+- **subspace:** Add bipartite multi-sector U(1) subspace statevector (#867)([825cfa7](https://github.com/AbeCoull/prism-q/commit/825cfa75907764e580520b1d8f5293bb7a597396))
+- **backends:** Trim sweeps in real, MPS, mixed, and GPU kernels (#856)([c6fec6f](https://github.com/AbeCoull/prism-q/commit/c6fec6f59ae2540655a11156fbc1ebf3369dc06d))
+- **sim:** Reuse Sparse and Orbit probes on Auto routes (#852)([adfcaa1](https://github.com/AbeCoull/prism-q/commit/adfcaa19866cb4255e76e14e7e0a36b4197ddaf0))
+- **tn:** Parallelize batch expectations and reuse cone plans (#855)([bda5732](https://github.com/AbeCoull/prism-q/commit/bda5732e324c5dbc32df1605cc54cbee0eff0ed7))
+- **dm:** Add native conjugation and borrow diagonal batches (#854)([054be49](https://github.com/AbeCoull/prism-q/commit/054be4994d7f43de447547fc989e7a5eaf6e8178))
+- **parallel:** Keep outer shot parallelism for serial backends (#853)([77b5ba4](https://github.com/AbeCoull/prism-q/commit/77b5ba4840d4a838cbba6f29e20bc26f51c1dbfe))
+- **sim:** Promote real CPU Auto circuits from 20 qubits (#834)([68c7089](https://github.com/AbeCoull/prism-q/commit/68c7089eba77f6400acf1a1e261701af21649af5))
+- **stabilizer:** Batch dynamic Clifford shots in 64-shot tableaux (#836)([9a2303e](https://github.com/AbeCoull/prism-q/commit/9a2303efc4a6a316c74ecfdb5241271bd369c4da))
+- **mps:** Add U(1) block-sparse parallel TEBD accelerator (#835)([1234b89](https://github.com/AbeCoull/prism-q/commit/1234b8905f47bd7897d9b3cd3cbd73f07e37b3dc))
+- **real-sv:** Hoist AVX2 tile kernels and add mixed stream scheduling (#826)([609d837](https://github.com/AbeCoull/prism-q/commit/609d8377e5a8db2c04589a03ec7385d89ce5549b))
+- **engines:** Preserve host trajectory fusion and polish spectral_dm (#821)([e6e1e41](https://github.com/AbeCoull/prism-q/commit/e6e1e41a4bc66762ee66ac8d6ba3125612d73316))
+- **pauli:** Prune dead branches via reachability in SPD and PauliPath (#803)([cb842b6](https://github.com/AbeCoull/prism-q/commit/cb842b6de6cc7045a9e0a8b53d9ac0c290441ebd))
+- **gpu:** Cut FP64 work in mixed tiles via real and diagonal forms (#799)([bb52602](https://github.com/AbeCoull/prism-q/commit/bb5260266e3faea982c4f9097a03f19f573916b3))
+- **sim:** Reuse stabilizer tableaus and parallelize outer shots (#798)([e834efe](https://github.com/AbeCoull/prism-q/commit/e834efedcedadb2a8791d9ffefafc1bdad4928bc))
+- **gpu:** Fuse 5-qubit dense clusters with guarded 3M Ozaki-II (#794)([39ff934](https://github.com/AbeCoull/prism-q/commit/39ff934073102f0c262d11f583b8332ae0103a46))
+- **sim:** Project packed shots directly to counts on deferred paths (#786)([c70e2bb](https://github.com/AbeCoull/prism-q/commit/c70e2bb9a1460eb10c5ef0612286dbebbb1059bf))
+- **qec:** Add layered f32 AVX2 BP and localized statistics decoding (#785)([3ef1dcd](https://github.com/AbeCoull/prism-q/commit/3ef1dcdd9e1db8432388474ad584f0315dbee6fd))
+- **sim:** Fold commuting Pauli gadgets in Clifford frame (#781)([a2c3533](https://github.com/AbeCoull/prism-q/commit/a2c353347714a6b08f52e58298000363adc28e58))
+- **mps:** Add projective depolarizing unraveling at center (#778)([2c26bd7](https://github.com/AbeCoull/prism-q/commit/2c26bd7a86f0dce7a352d47671bb519e83e3f430))
+- **simd:** Enable AVX-512 by default with runtime detection (#775)([fa4ab2a](https://github.com/AbeCoull/prism-q/commit/fa4ab2ae9ab5d03c8f8210608d18985337760812))
+- **gpu:** Tile noisy trajectories and density matrix unitary spans (#768)([59194cc](https://github.com/AbeCoull/prism-q/commit/59194cceade2c54f3102695f9ce71cefb5701510))
+- **sim,noise:** Speed up Auto routing, 8q DM, and noisy trajectories (#764)([eb4944a](https://github.com/AbeCoull/prism-q/commit/eb4944a61cd96c90379fb1efb53174dab97c9f78))
+- **mpo:** Accelerate MPO QR/EVD, guard MPS pool, scale QEC, and clean up benches (#762)([ff8c688](https://github.com/AbeCoull/prism-q/commit/ff8c68845ebc224e6198eb7effe575bcf7e61f8d))
+- **mps:** Accelerate SVD, gauge QR, and add cuSOLVER offload (#758)([d34ad23](https://github.com/AbeCoull/prism-q/commit/d34ad23aa2fa3bfb16d60019d661afeef483a80f))
+- **spp:** Flatten Clifford runs and add 64-qubit register fast path (#751)([ae760ec](https://github.com/AbeCoull/prism-q/commit/ae760ecb6f988d6435b7a20255ae2928106d7ebd))
+- **circuit:** Retry fusion plan capture at generic probe angles (#749)([f3bb508](https://github.com/AbeCoull/prism-q/commit/f3bb508c6daed4dcd7bf9137a3cfc53d023c8d69))
+- **gpu:** Lower device tiling floor to 14q for non-diagonal streams (#748)([9bd9022](https://github.com/AbeCoull/prism-q/commit/9bd9022e728d67b9745716f784a34dcfb1cf59a4))
+- **sim:** Stop a budgeted SPD run once it cannot fit (#747)([f8bd576](https://github.com/AbeCoull/prism-q/commit/f8bd576c0da567846e3d34e0ea7c0802a67da63f))
+- **tn:** Cache clean frontier tensors across native sampling shots (#746)([ee5a4c0](https://github.com/AbeCoull/prism-q/commit/ee5a4c01749d3ad76c1ab94d09b779ea4a6c3903))
+- **distributed:** Plan lookahead relabel windows across noisy shots (#745)([e0d4a0d](https://github.com/AbeCoull/prism-q/commit/e0d4a0d3f9e49c4276f029c72f459a4407e36e3f))
+- **gpu:** Tile dense 2q gates and fold diagonal runs in mixed tiles (#737)([f7ff117](https://github.com/AbeCoull/prism-q/commit/f7ff117d9789b5d0850a54939741c0fe2fcc1d61))
+- **noise:** Optimize thermal and unitary trajectories, fix QuasiStatic (#734)([a1f9f69](https://github.com/AbeCoull/prism-q/commit/a1f9f6992a6f717b661521394f7c23e0bd68ebdd))
+- **simd:** Vectorize adjacent 2q, diagonal 1q, BMI2, and PauliRot (#722)([0d792a5](https://github.com/AbeCoull/prism-q/commit/0d792a57e81a84bbe07c5f593043ab9a8b468056))
+- **gpu:** Halve Pauli loads, split noisy BTS, and fix readback caps (#731)([ce11aed](https://github.com/AbeCoull/prism-q/commit/ce11aed51b5c7fb16991e60a3d62ccbed867d744))
+- **tn:** Prune doubled backward light cones and skip unitary norms (#726)([13109e3](https://github.com/AbeCoull/prism-q/commit/13109e3e45446bd380cc4f1dc4caa5cdaa2b022b))
+- **clifford-t:** Snap angles, prune Walsh, and cut rank and QEC work (#728)([85d3b53](https://github.com/AbeCoull/prism-q/commit/85d3b53bf7fab1672b53b892b34878233dbd1fc1))
+- **sim:** Refit Trotter routing, cache shift plans, and reuse probes (#729)([cf300db](https://github.com/AbeCoull/prism-q/commit/cf300db55e58cc7b9cd983a68bc515151c815859))
+- **stabilizer:** Invert and parallelize PCC gather and scatter loops (#727)([9940091](https://github.com/AbeCoull/prism-q/commit/994009139914b4ffedb7d2d28170d01e9d6c401b))
+- **qft:** Hoist AVX2 radix-4 loops and vectorize radix-2 stages (#723)([27d0977](https://github.com/AbeCoull/prism-q/commit/27d09776825e56f293567aa2d4d3af86b73d8b3a))
+- **fusion:** Skip constant replay sites and deduplicate plan guards (#724)([39c6f8c](https://github.com/AbeCoull/prism-q/commit/39c6f8cf983244b2f200225d433af43cbc1c2f17))
+- **mps:** Use BLAS-3 GEMM contractions and reusable SVD scratch (#725)([d3b0692](https://github.com/AbeCoull/prism-q/commit/d3b0692583bb6bb8a977253ea51cf13735db4f16))
+- **mps:** Read damping probabilities at the canonical center (#721)([e38b038](https://github.com/AbeCoull/prism-q/commit/e38b038ed59fdda6c44081b4137d55ec3b444fd3))
+
+### Refactor
+
+- **backend:** Deduplicate tensor linalg, GPU kernels, and real ops (#860)([546194a](https://github.com/AbeCoull/prism-q/commit/546194a1becbca57a14dfd052b1920f1b02c6791))
+- **sim:** Unify Auto routing waterfall and sync documentation (#857)([36b79a3](https://github.com/AbeCoull/prism-q/commit/36b79a3cb2b9269b1c23bc627bbba931dcab02f3))
+- **circuit:** Group openqasm, fusion, render, and replay submodules (#839)([49b2ce8](https://github.com/AbeCoull/prism-q/commit/49b2ce8092cbbee97cd2aeb288d7149b3412d903))
+- **engines:** Split large engine and QEC mod.rs files and bundle high arity args (#840)([192584b](https://github.com/AbeCoull/prism-q/commit/192584b2b1a485b6a7b7e7f42341ff1c00fbd539))
+- **backend:** Split large backend and gate mod.rs files and bundle high arity args (#841)([5e9eddb](https://github.com/AbeCoull/prism-q/commit/5e9eddb6dd3b072c6fa6903d59dcdc2317713a4f))
+- **backend:** Decompose mod.rs and replace probes with BackendCapabilities (#838)([5963c73](https://github.com/AbeCoull/prism-q/commit/5963c73d476e7e5bae443c38aedcb78fcf42fd74))
+- **tests:** Split large unit test monoliths into topic modules (#842)([dfaaac1](https://github.com/AbeCoull/prism-q/commit/dfaaac144424727fd787c4619d6b139c9d1aa51c))
+- **sim:** Unify terminal routing between plan and execution (#815)([e271de1](https://github.com/AbeCoull/prism-q/commit/e271de1246d8a38073131aa13efcc681bcb1e72d))
+- **sim:** Move remaining simulation engines into src/engines (#814)([411da6f](https://github.com/AbeCoull/prism-q/commit/411da6f74ad832fa38ebd9d61b3c761b32e9345a))
+- **sim:** Extract standalone simulation engines into src/engines (#813)([267dfce](https://github.com/AbeCoull/prism-q/commit/267dfce87aa24d7425c6c3b9197c0dbb5f57d093))
+- Enforce src layer DAG and extract tools workspace crate (#811)([903564b](https://github.com/AbeCoull/prism-q/commit/903564baeb3482e647dc8fc5f7c99b2de1fb47bf))
+- Decouple circuit, gpu, and limits modules into a layered DAG (#810)([fdbf46f](https://github.com/AbeCoull/prism-q/commit/fdbf46f506f0232f3a055edfe180c6ac09d92adb))
+- Decouple backend modules from sim internals (#809)([0f82305](https://github.com/AbeCoull/prism-q/commit/0f8230534e9bbf0595666e3ab3f7a8dbd14c28aa))
+- Extract leaf modules to break core src dependency cycles (#808)([463c300](https://github.com/AbeCoull/prism-q/commit/463c3007790a982b1c4823c493b57eb092258907))
+- Split QFT, trajectory, and MPS monoliths with Kani/Miri proofs (#779)([3f12ff2](https://github.com/AbeCoull/prism-q/commit/3f12ff2b243a6cd7adb7abca29f68027cc5daa02))
+
+### Testing
+
+- **validation:** Expand fuzzing, Kani proofs, and contract fixes (#790)([fbd270e](https://github.com/AbeCoull/prism-q/commit/fbd270eab6a158bae05a479d089e17097a0134bb))
+- Consolidate cap binaries, stats helpers, and GPU skip guards (#774)([a0e2e4b](https://github.com/AbeCoull/prism-q/commit/a0e2e4beaad54632c38999422af7bb7391f64a12))
+- **validation:** Add QASM roundtrip fuzzer and index proofs (#759)([b7a9126](https://github.com/AbeCoull/prism-q/commit/b7a9126cb1133ad29273ab890ac8d24046dac870))
+- **validation:** Add QEC, wide, and gradient fuzzing plus Kani proofs (#756)([87d53a7](https://github.com/AbeCoull/prism-q/commit/87d53a7f49ed256c8badc71123067858f2dab210))
+- **fuzz:** Expand simulate stage 2 across backends, noise, and oracles (#739)([6bc2f60](https://github.com/AbeCoull/prism-q/commit/6bc2f60bd0ebd2e52bf5a35bc5959f958ac89585))
+- **sim:** Add plan contract matrix across backends and queries (#738)([059dc54](https://github.com/AbeCoull/prism-q/commit/059dc542647d0e87609b7b1e167717c6ac554e0b))
+- **kani:** Pin shift widths for factored probabilities and QFT (#736)([c2c78ad](https://github.com/AbeCoull/prism-q/commit/c2c78ad9a2bf1b8484fe992583acf60d6e011cd3))
+- **clifford:** Enumerate Pauli sign rules on every SIMD tier (#712)([1d6f3ee](https://github.com/AbeCoull/prism-q/commit/1d6f3ee7c7341687298c834f5d1921d198ced87c))
+- **fuzz:** Drive simulate through a seeded differential harness (#709)([1f4b337](https://github.com/AbeCoull/prism-q/commit/1f4b3374f81a20fe7645637ad8b1dd26b5dae467))
+## [py-v0.39.0] - 2026-11-23
+
+### Miscellaneous
+
+- **python:** Release 0.39.0([1b2c688](https://github.com/AbeCoull/prism-q/commit/1b2c6886bbc8190d0bc9ac0f80240b08cf9009e7))
 ## [0.39.0] - 2026-11-23
+
+### Benchmarks
+
+- **comparison:** Add a circuit zoo, scaling ladders and a new host run (#707)([9bf424d](https://github.com/AbeCoull/prism-q/commit/9bf424dee487cf5f38a369e8da7a59984b661e53))
+- **gpu:** Route the device sampler rows to the device (#676)([5aa8fb5](https://github.com/AbeCoull/prism-q/commit/5aa8fb5f6adc682e0fd9dd287b489f9b49dd338c))
+- **stabilizer:** Census the canonical merge and a cut in two (#661)([fecee4e](https://github.com/AbeCoull/prism-q/commit/fecee4ee59d797b066049cf90015497a225ceb5b))
+- **qec:** Time parse, compile and first shot of a surface memory (#650)([1309219](https://github.com/AbeCoull/prism-q/commit/130921909d34b16b729387630dacf1bac7a83d78))
+- Let the interleaved runner compare two binaries (#649)([1ae970f](https://github.com/AbeCoull/prism-q/commit/1ae970fe2d5982aff9a5cd8485f6dcce89fd9a0a))
+- **clifford-t:** Price the register against the statevector (#647)([72a9b0a](https://github.com/AbeCoull/prism-q/commit/72a9b0aa614d25f8721f7fd66b6e6668a0dd70e3))
+- Fix bench tooling and comparison peers, restyle the docs (#644)([3e7a245](https://github.com/AbeCoull/prism-q/commit/3e7a24575aa06e75a9a12d306cee4a0b0d73745c))
+- **stabilizer-rank:** Add scrambled Clifford+T rows (#640)([085b570](https://github.com/AbeCoull/prism-q/commit/085b5707691bd56afb729fa6c1e086f7c42fa8d6))
+- **stab:** Add depth-50 and depth-100 random pair rows (#638)([634303a](https://github.com/AbeCoull/prism-q/commit/634303a140ff613022f251721b3204157672ec36))
 
 ### Bug Fixes
 
@@ -37,6 +259,7 @@ All notable changes to PRISM-Q will be documented in this file.
 
 ### Miscellaneous
 
+- Release([d14f166](https://github.com/AbeCoull/prism-q/commit/d14f166aa150348f7d789a4bde1c7c5438947ff2))
 - **release:** Stamp unreleased compatibility entries with the version (#686)([18aa407](https://github.com/AbeCoull/prism-q/commit/18aa40757d3c9fb32fc97d83dde74094ae2d1ccf))
 - **deps:** Bump softprops/action-gh-release (#635)([2364858](https://github.com/AbeCoull/prism-q/commit/23648586af9401fe006deb117ba4b485fbe6a59f))
 
@@ -90,24 +313,16 @@ All notable changes to PRISM-Q will be documented in this file.
 
 - Make skips loud, share test helpers and fill coverage gaps (#663)([52df0ee](https://github.com/AbeCoull/prism-q/commit/52df0ee990eff860f97b555d5625338a34bbd9c5))
 - **stabilizer:** Count Clifford register parts in the product gauge (#658)([a7dd8ff](https://github.com/AbeCoull/prism-q/commit/a7dd8ffdaa563ef5608cfb327723984a0ba386ca))
-
-### Bench
-
-- **comparison:** Add a circuit zoo, scaling ladders and a new host run (#707)([9bf424d](https://github.com/AbeCoull/prism-q/commit/9bf424dee487cf5f38a369e8da7a59984b661e53))
-- **gpu:** Route the device sampler rows to the device (#676)([5aa8fb5](https://github.com/AbeCoull/prism-q/commit/5aa8fb5f6adc682e0fd9dd287b489f9b49dd338c))
-- **stabilizer:** Census the canonical merge and a cut in two (#661)([fecee4e](https://github.com/AbeCoull/prism-q/commit/fecee4ee59d797b066049cf90015497a225ceb5b))
-- **qec:** Time parse, compile and first shot of a surface memory (#650)([1309219](https://github.com/AbeCoull/prism-q/commit/130921909d34b16b729387630dacf1bac7a83d78))
-- Let the interleaved runner compare two binaries (#649)([1ae970f](https://github.com/AbeCoull/prism-q/commit/1ae970fe2d5982aff9a5cd8485f6dcce89fd9a0a))
-- **clifford-t:** Price the register against the statevector (#647)([72a9b0a](https://github.com/AbeCoull/prism-q/commit/72a9b0aa614d25f8721f7fd66b6e6668a0dd70e3))
-- Fix bench tooling and comparison peers, restyle the docs (#644)([3e7a245](https://github.com/AbeCoull/prism-q/commit/3e7a24575aa06e75a9a12d306cee4a0b0d73745c))
-- **stabilizer-rank:** Add scrambled Clifford+T rows (#640)([085b570](https://github.com/AbeCoull/prism-q/commit/085b5707691bd56afb729fa6c1e086f7c42fa8d6))
-- **stab:** Add depth-50 and depth-100 random pair rows (#638)([634303a](https://github.com/AbeCoull/prism-q/commit/634303a140ff613022f251721b3204157672ec36))
 ## [py-v0.38.0] - 2026-11-09
 
 ### Miscellaneous
 
 - **python:** Release 0.38.0([f25dd45](https://github.com/AbeCoull/prism-q/commit/f25dd45b132d55ae7f2a6a15fc023c31c6224036))
 ## [0.38.0] - 2026-11-09
+
+### Benchmarks
+
+- **noise:** Add readout rows where a guard reads the measured bit (#629)([82c1298](https://github.com/AbeCoull/prism-q/commit/82c1298eabe572445abf39852eacfefd2aebb920))
 
 ### Bug Fixes
 
@@ -164,16 +379,16 @@ All notable changes to PRISM-Q will be documented in this file.
 
 - **sim:** Share masked-bit packing with terminal sampling (#619)([eb2eb87](https://github.com/AbeCoull/prism-q/commit/eb2eb879c9a18d02d7e3214c0373b02ae789bccb))
 - **circuit:** Share matrix transpose helper (#602)([747c3c3](https://github.com/AbeCoull/prism-q/commit/747c3c3e269124e340bbd58266495ec0262ffdb5))
-
-### Bench
-
-- **noise:** Add readout rows where a guard reads the measured bit (#629)([82c1298](https://github.com/AbeCoull/prism-q/commit/82c1298eabe572445abf39852eacfefd2aebb920))
 ## [py-v0.37.0] - 2026-11-02
 
 ### Miscellaneous
 
 - **python:** Release 0.37.0([bc065e3](https://github.com/AbeCoull/prism-q/commit/bc065e37c77e5d6e8189c7cfb9f6beac658375ad))
 ## [0.37.0] - 2026-11-02
+
+### Benchmarks
+
+- Cover the dense unitary and product expectation kernels (#564)([379f6cc](https://github.com/AbeCoull/prism-q/commit/379f6cc3610485e08ffce5458f1370b4ccde494a))
 
 ### Bug Fixes
 
@@ -253,16 +468,20 @@ All notable changes to PRISM-Q will be documented in this file.
 
 - **mps:** Take the Pauli reference sign from the ket index (#586)([5392c67](https://github.com/AbeCoull/prism-q/commit/5392c67733d625e853d15f384be6adc2db5fbd43))
 - **routing:** Keep Auto off the tensor network on a wide QFT (#551)([abd5d98](https://github.com/AbeCoull/prism-q/commit/abd5d986572c384a64596cbd414ed86bba8cf356))
-
-### Bench
-
-- Cover the dense unitary and product expectation kernels (#564)([379f6cc](https://github.com/AbeCoull/prism-q/commit/379f6cc3610485e08ffce5458f1370b4ccde494a))
 ## [py-v0.36.0] - 2026-10-27
 
 ### Miscellaneous
 
 - **python:** Release 0.36.0([afe53e6](https://github.com/AbeCoull/prism-q/commit/afe53e63120690720477fa18fbdf6c128101b2d4))
 ## [0.36.0] - 2026-10-27
+
+### Benchmarks
+
+- **interleave:** Stop early on settled verdicts, weigh wide controls (#509)([1453835](https://github.com/AbeCoull/prism-q/commit/145383587d8623f6ad3c81c72ed1eed74f78be03))
+- **queue:** Mark a measurement in progress with a host-wide file (#507)([5edfdcb](https://github.com/AbeCoull/prism-q/commit/5edfdcb6e5665a0f3d7fe0f2d274489cbb5bf99d))
+- Add an interleaved same-binary A/B runner (#481)([87ad6d3](https://github.com/AbeCoull/prism-q/commit/87ad6d3a8853e294556207f40f7e325ddd9d94a3))
+- **statevector:** Count sweep passes against a tile lower bound (#473)([1dc8785](https://github.com/AbeCoull/prism-q/commit/1dc8785f6fba693117442f9cf3ee1751237809a2))
+- **gpu:** Add throughput, floor and pass-census rows (#472)([a4ac5a8](https://github.com/AbeCoull/prism-q/commit/a4ac5a899ee85b9f618fd475738aad90831f466b))
 
 ### Bug Fixes
 
@@ -351,20 +570,16 @@ All notable changes to PRISM-Q will be documented in this file.
 - Compare sparse instead of tensor network on 18q QFT (#490)([0ad1628](https://github.com/AbeCoull/prism-q/commit/0ad162866aa674416f27befe60957ca9d11363b5))
 - Add a route ledger and lowered route thresholds (#474)([0d4e55e](https://github.com/AbeCoull/prism-q/commit/0d4e55e83a04d81e2d12aa8f70d03e0141c321a3))
 - **bench:** Smoke-test and check the bench fixtures (#475)([ae12495](https://github.com/AbeCoull/prism-q/commit/ae12495f8b8914112fe0e44b56164dde76a98599))
-
-### Bench
-
-- **interleave:** Stop early on settled verdicts, weigh wide controls (#509)([1453835](https://github.com/AbeCoull/prism-q/commit/145383587d8623f6ad3c81c72ed1eed74f78be03))
-- **queue:** Mark a measurement in progress with a host-wide file (#507)([5edfdcb](https://github.com/AbeCoull/prism-q/commit/5edfdcb6e5665a0f3d7fe0f2d274489cbb5bf99d))
-- Add an interleaved same-binary A/B runner (#481)([87ad6d3](https://github.com/AbeCoull/prism-q/commit/87ad6d3a8853e294556207f40f7e325ddd9d94a3))
-- **statevector:** Count sweep passes against a tile lower bound (#473)([1dc8785](https://github.com/AbeCoull/prism-q/commit/1dc8785f6fba693117442f9cf3ee1751237809a2))
-- **gpu:** Add throughput, floor and pass-census rows (#472)([a4ac5a8](https://github.com/AbeCoull/prism-q/commit/a4ac5a899ee85b9f618fd475738aad90831f466b))
 ## [py-v0.35.0] - 2026-10-12
 
 ### Miscellaneous
 
 - **python:** Release 0.35.0([368c41b](https://github.com/AbeCoull/prism-q/commit/368c41b6cc8fd68b5e72695e698566789ccaeb71))
 ## [0.35.0] - 2026-10-12
+
+### Benchmarks
+
+- Cover factored sampling, sparse noise and the fstab floor (#439)([66db32a](https://github.com/AbeCoull/prism-q/commit/66db32a07be08828ac323f146647c1af1de0140d))
 
 ### Bug Fixes
 
@@ -418,16 +633,18 @@ All notable changes to PRISM-Q will be documented in this file.
 - **gradient:** Schedule the adjoint sweep by commutation frontier (#437)([21492cc](https://github.com/AbeCoull/prism-q/commit/21492cccf6dfecbdd109b301617ebf985a38f642))
 - **sim:** Reuse shot-invariant work in shot and trajectory loops (#438)([3d35bb3](https://github.com/AbeCoull/prism-q/commit/3d35bb37b98fc005c37b2b9d39a28f1c0b8e5836))
 - **statevector:** Batch Pauli rotations into cache-tiled passes (#442)([ea147db](https://github.com/AbeCoull/prism-q/commit/ea147db91a0b11d85478a3f8f538ae7331d5cc26))
-
-### Bench
-
-- Cover factored sampling, sparse noise and the fstab floor (#439)([66db32a](https://github.com/AbeCoull/prism-q/commit/66db32a07be08828ac323f146647c1af1de0140d))
 ## [py-v0.34.0] - 2026-10-06
 
 ### Miscellaneous
 
 - **python:** Release 0.34.0([006c345](https://github.com/AbeCoull/prism-q/commit/006c345dcaef7f12d06a1c78b58e2c0aebedb082))
 ## [0.34.0] - 2026-10-06
+
+### Benchmarks
+
+- **qec:** Time deep noiseless memories and pin their parities (#424)([70115e2](https://github.com/AbeCoull/prism-q/commit/70115e2001063dc4c655435f2ed9f97dc8b59245))
+- Guard A/B runs against busy hosts and lane shifts (#384)([526ac06](https://github.com/AbeCoull/prism-q/commit/526ac06963c42e33a3e4c460cb5045c5df9741ad))
+- Cut Criterion bootstrap resamples to 10,000 (#373)([0de0812](https://github.com/AbeCoull/prism-q/commit/0de08121e379754eff7aae11f3e0e6a600fa5fed))
 
 ### Bug Fixes
 
@@ -517,18 +734,18 @@ All notable changes to PRISM-Q will be documented in this file.
 - **gpu:** Fail the lib device tests when a GPU is required (#382)([c8390af](https://github.com/AbeCoull/prism-q/commit/c8390affc3680b27c3a5bf9cef45689e1eb3f81d))
 - **fuzz:** Add cargo-fuzz targets for the QASM parser and fusion (#375)([dcfc1cc](https://github.com/AbeCoull/prism-q/commit/dcfc1cc1ee4f5bdeac56078f0169b84bb38b257f))
 - Compare every backend against the statevector at 10 to 18 qubits (#365)([7a675e0](https://github.com/AbeCoull/prism-q/commit/7a675e029fdc77c4287bd813191992fe679af8f9))
-
-### Bench
-
-- **qec:** Time deep noiseless memories and pin their parities (#424)([70115e2](https://github.com/AbeCoull/prism-q/commit/70115e2001063dc4c655435f2ed9f97dc8b59245))
-- Guard A/B runs against busy hosts and lane shifts (#384)([526ac06](https://github.com/AbeCoull/prism-q/commit/526ac06963c42e33a3e4c460cb5045c5df9741ad))
-- Cut Criterion bootstrap resamples to 10,000 (#373)([0de0812](https://github.com/AbeCoull/prism-q/commit/0de08121e379754eff7aae11f3e0e6a600fa5fed))
 ## [py-v0.33.0] - 2026-09-24
 
 ### Miscellaneous
 
 - **python:** Release 0.33.0([6958404](https://github.com/AbeCoull/prism-q/commit/695840414d71f62b68d420299638091e36364afe))
 ## [0.33.0] - 2026-09-24
+
+### Benchmarks
+
+- **auto:** Bracket Auto's routing constants with both arms (#331)([157fde3](https://github.com/AbeCoull/prism-q/commit/157fde3f43f36ba5f1fe6b13dfb91396c9a9e538))
+- **ab:** Report a paired estimate beside the lane means (#321)([ab76ef0](https://github.com/AbeCoull/prism-q/commit/ab76ef0d37bc97261e889bd5c8797b2216f498f3))
+- **driver:** Drop the duplicate classical_only row (#308)([19d0d7c](https://github.com/AbeCoull/prism-q/commit/19d0d7ca2af86e47ce97f5fdba45a556e6832f0a))
 
 ### Bug Fixes
 
@@ -600,18 +817,20 @@ All notable changes to PRISM-Q will be documented in this file.
 - **sim:** Run the forward tableau pass on the backward kernels (#348)([f69e641](https://github.com/AbeCoull/prism-q/commit/f69e6419968c9b1007229ef77792a84a9107677b))
 - **stabilizer:** Share the tableau-to-dense pipeline (#349)([39acc00](https://github.com/AbeCoull/prism-q/commit/39acc00b60c78d5cb3979eef7661dce96244e615))
 - **sampler:** Drop the unreachable XOR DAG from shot sampling (#320)([96c8a85](https://github.com/AbeCoull/prism-q/commit/96c8a8590419b2f6ee9dd2d3263b9b4350444fc9))
-
-### Bench
-
-- **auto:** Bracket Auto's routing constants with both arms (#331)([157fde3](https://github.com/AbeCoull/prism-q/commit/157fde3f43f36ba5f1fe6b13dfb91396c9a9e538))
-- **ab:** Report a paired estimate beside the lane means (#321)([ab76ef0](https://github.com/AbeCoull/prism-q/commit/ab76ef0d37bc97261e889bd5c8797b2216f498f3))
-- **driver:** Drop the duplicate classical_only row (#308)([19d0d7c](https://github.com/AbeCoull/prism-q/commit/19d0d7ca2af86e47ce97f5fdba45a556e6832f0a))
 ## [py-v0.32.0] - 2026-09-16
 
 ### Miscellaneous
 
 - **python:** Release 0.32.0([d804366](https://github.com/AbeCoull/prism-q/commit/d804366ae953bacee53fe7a964640233261f5d55))
 ## [0.32.0] - 2026-09-16
+
+### Benchmarks
+
+- Shorten the full A/B tier (#285)([18bd24e](https://github.com/AbeCoull/prism-q/commit/18bd24e232d77a764fbebd29a735c0d00b40d7f5))
+- **distributed:** Add a timed real-rank arm to dist_mpi_check (#246)([53b45ae](https://github.com/AbeCoull/prism-q/commit/53b45ae7e7836cfb6e9e61d5b462c7b92a4fe70d))
+- Add a light triage tier to bench_ab.sh (#233)([7e370ae](https://github.com/AbeCoull/prism-q/commit/7e370ae0242d54e19db9029d67784a20a5e5eb04))
+- Drive two bench_driver groups through the backend they name (#223)([d22a038](https://github.com/AbeCoull/prism-q/commit/d22a0387ea7b9852ee8b587fbb054cd3feee904a))
+- Price and trim an adjacent A/B before it runs (#221)([8a6f281](https://github.com/AbeCoull/prism-q/commit/8a6f28139d78c24e073c50b2ba9ee9f462ffd91a))
 
 ### Bug Fixes
 
@@ -697,20 +916,20 @@ All notable changes to PRISM-Q will be documented in this file.
 ### Testing
 
 - Consolidate the integration suite helpers and cap binaries (#281)([6ea2e1b](https://github.com/AbeCoull/prism-q/commit/6ea2e1bf66ab7f667b3a9af2fd18b2cef0dc974b))
-
-### Bench
-
-- Shorten the full A/B tier (#285)([18bd24e](https://github.com/AbeCoull/prism-q/commit/18bd24e232d77a764fbebd29a735c0d00b40d7f5))
-- **distributed:** Add a timed real-rank arm to dist_mpi_check (#246)([53b45ae](https://github.com/AbeCoull/prism-q/commit/53b45ae7e7836cfb6e9e61d5b462c7b92a4fe70d))
-- Add a light triage tier to bench_ab.sh (#233)([7e370ae](https://github.com/AbeCoull/prism-q/commit/7e370ae0242d54e19db9029d67784a20a5e5eb04))
-- Drive two bench_driver groups through the backend they name (#223)([d22a038](https://github.com/AbeCoull/prism-q/commit/d22a0387ea7b9852ee8b587fbb054cd3feee904a))
-- Price and trim an adjacent A/B before it runs (#221)([8a6f281](https://github.com/AbeCoull/prism-q/commit/8a6f28139d78c24e073c50b2ba9ee9f462ffd91a))
 ## [py-v0.31.0] - 2026-09-03
 
 ### Miscellaneous
 
 - **python:** Release 0.31.0([ad6d772](https://github.com/AbeCoull/prism-q/commit/ad6d772db2476e1253fb472e9c3b1f9bff43ef71))
 ## [0.31.0] - 2026-09-03
+
+### Benchmarks
+
+- **sparse:** Replace misrouted fixtures with pinned-entry families (#205)([35c1a4f](https://github.com/AbeCoull/prism-q/commit/35c1a4f9d950b892ddf2b6262dd62b757e0fff1e))
+- **mps:** Routed brick-wall family at real bond (#203)([c8c0408](https://github.com/AbeCoull/prism-q/commit/c8c0408658b4b5e65c37dc823bb31433de2da4f9))
+- **mps:** Brickwork chi ladder with a pinned entangling floor (#200)([8661da2](https://github.com/AbeCoull/prism-q/commit/8661da2ea7654bfbdace9b36accce71c572ccb21))
+- **mps:** Bond-256 guard rows for the default cap (#195)([9fbf6ab](https://github.com/AbeCoull/prism-q/commit/9fbf6ab822e245acc83ba5c4880cbd50767dc311))
+- **factored-stabilizer:** Rows interleaving gates and measurements (#194)([2d430e2](https://github.com/AbeCoull/prism-q/commit/2d430e2707079dd9c22d976cbc2429db00a5e4b8))
 
 ### Bug Fixes
 
@@ -751,14 +970,6 @@ All notable changes to PRISM-Q will be documented in this file.
 - **mps:** Contract measurement environments once instead of twice (#188)([5a06cc2](https://github.com/AbeCoull/prism-q/commit/5a06cc257aaddee1c30dfd2a2f73d6e7c022b35c))
 - **sparse:** Monomial fast path for the fused 4x4 kernel (#189)([5ae5cf8](https://github.com/AbeCoull/prism-q/commit/5ae5cf8ada034b4b23a012a9aefe673dafbf31b6))
 - **density-matrix:** Accept fused gates and cut the channel kernels (#183)([84fd66a](https://github.com/AbeCoull/prism-q/commit/84fd66aa794c56a0271a531dbd962229221adbb3))
-
-### Bench
-
-- **sparse:** Replace misrouted fixtures with pinned-entry families (#205)([35c1a4f](https://github.com/AbeCoull/prism-q/commit/35c1a4f9d950b892ddf2b6262dd62b757e0fff1e))
-- **mps:** Routed brick-wall family at real bond (#203)([c8c0408](https://github.com/AbeCoull/prism-q/commit/c8c0408658b4b5e65c37dc823bb31433de2da4f9))
-- **mps:** Brickwork chi ladder with a pinned entangling floor (#200)([8661da2](https://github.com/AbeCoull/prism-q/commit/8661da2ea7654bfbdace9b36accce71c572ccb21))
-- **mps:** Bond-256 guard rows for the default cap (#195)([9fbf6ab](https://github.com/AbeCoull/prism-q/commit/9fbf6ab822e245acc83ba5c4880cbd50767dc311))
-- **factored-stabilizer:** Rows interleaving gates and measurements (#194)([2d430e2](https://github.com/AbeCoull/prism-q/commit/2d430e2707079dd9c22d976cbc2429db00a5e4b8))
 ## [py-v0.30.0] - 2026-08-20
 
 ### Miscellaneous
@@ -822,6 +1033,11 @@ All notable changes to PRISM-Q will be documented in this file.
 - **python:** Release 0.29.0([4903042](https://github.com/AbeCoull/prism-q/commit/490304272184e44fbff32d26ae7739688f984157))
 ## [0.29.0] - 2026-08-10
 
+### Benchmarks
+
+- **tn:** Add a wide low-treewidth scalar-expectation row (#145)([abfec50](https://github.com/AbeCoull/prism-q/commit/abfec50600ab7b84d1891f389c2fc75839c5c323))
+- **config:** Lower the default sample count from 100 to 30 (#137)([c5e661a](https://github.com/AbeCoull/prism-q/commit/c5e661a9f2d867fb5b25c1b5696b4067ce7ff746))
+
 ### Bug Fixes
 
 - **factored:** Decline oversize probabilities instead of shifting past a word (#138)([5831fad](https://github.com/AbeCoull/prism-q/commit/5831fadb45f2aa06fd10000b4fc82039d6104a2d))
@@ -860,11 +1076,6 @@ All notable changes to PRISM-Q will be documented in this file.
 - **sim:** Share one state traversal across a batch of observables (#141)([c1068c2](https://github.com/AbeCoull/prism-q/commit/c1068c2bad40dea0174d29883edb7da5ba41282d))
 - **density-matrix:** Compose a 1q gate with the channel that follows it (#140)([89a0350](https://github.com/AbeCoull/prism-q/commit/89a0350d4a295986c691e9f4233cb0d6ae2da465))
 - **stabilizer:** Restrict the batch measure index to the stabilizer half (#135)([2c6378a](https://github.com/AbeCoull/prism-q/commit/2c6378a23d9c160b1f1253760cd982571bd3474a))
-
-### Bench
-
-- **tn:** Add a wide low-treewidth scalar-expectation row (#145)([abfec50](https://github.com/AbeCoull/prism-q/commit/abfec50600ab7b84d1891f389c2fc75839c5c323))
-- **config:** Lower the default sample count from 100 to 30 (#137)([c5e661a](https://github.com/AbeCoull/prism-q/commit/c5e661a9f2d867fb5b25c1b5696b4067ce7ff746))
 ## [py-v0.28.0] - 2026-08-02
 
 ### Miscellaneous

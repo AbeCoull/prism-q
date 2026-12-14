@@ -238,6 +238,50 @@ pub(crate) fn expectation_gradient_within(
     Ok(ExpectationGradient { value, gradient })
 }
 
+/// Distributed adjoint gradient across the ranks of `context`.
+#[cfg(feature = "distributed")]
+pub(crate) fn expectation_gradient_distributed(
+    context: &std::sync::Arc<crate::distributed::DistributedContext>,
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ExpectationGradient> {
+    use crate::backend::distributed_statevector::DistributedStatevectorBackend;
+
+    validate_adjoint_circuit(circuit, params, limits)?;
+    let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
+
+    let mut phi = DistributedStatevectorBackend::with_limits(context.clone(), seed, limits);
+    run_forward_pass(&mut phi, circuit, &kept, None)?;
+
+    let terms: Vec<(f64, (usize, usize, u32))> =
+        masked.iter().map(|&(c, x, z, y)| (c, (x, z, y))).collect();
+    let (value, lambda_shard) = phi.expectation_value_and_lambda_shard(&terms);
+
+    let mut gradient = vec![0.0; params.num_slots()];
+    let Some(setup) = SweepSetup::build(params, &in_cone, &kept) else {
+        return Ok(ExpectationGradient { value, gradient });
+    };
+
+    let mut lambda = phi.clone_with_shard(lambda_shard)?;
+    run_planned_backward_sweep(
+        circuit,
+        &setup,
+        &mut phi,
+        &mut lambda,
+        &mut gradient,
+        |lam, st, masks| {
+            Ok(DistributedStatevectorBackend::pauli_sandwiches_im(
+                lam, st, masks,
+            ))
+        },
+    )?;
+
+    Ok(ExpectationGradient { value, gradient })
+}
+
 fn expectation_gradient_real_cpu(
     circuit: &Circuit,
     masked: &[(f64, usize, usize, u32)],

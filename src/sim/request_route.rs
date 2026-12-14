@@ -919,14 +919,14 @@ pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result
         ));
     }
     require_unitary_circuit(req.kind, req.circuit, "adjoint gradients require")?;
-    #[cfg(feature = "gpu")]
-    let allowed = req.kind.is_auto()
-        || matches!(
-            req.kind,
-            BackendKind::Statevector | BackendKind::StatevectorGpu { .. }
-        );
-    #[cfg(not(feature = "gpu"))]
-    let allowed = req.kind.is_auto() || matches!(req.kind, BackendKind::Statevector);
+    let allowed = match req.kind {
+        BackendKind::Statevector => true,
+        #[cfg(feature = "gpu")]
+        BackendKind::StatevectorGpu { .. } => true,
+        #[cfg(feature = "distributed")]
+        BackendKind::StatevectorDistributed { .. } => true,
+        _ => req.kind.is_auto(),
+    };
     if !allowed {
         return Err(PrismError::IncompatibleBackend {
             backend: format!("{:?}", req.kind),

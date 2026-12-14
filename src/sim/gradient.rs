@@ -20,6 +20,8 @@ use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
 
+#[cfg(feature = "distributed")]
+pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_distributed;
 #[cfg(test)]
 use crate::engines::adjoint_gradient::generator_masks;
 pub use crate::engines::adjoint_gradient::{ExpectationGradient, run_expectation_gradient};

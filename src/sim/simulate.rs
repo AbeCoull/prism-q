@@ -1248,6 +1248,17 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         validate_adjoint_gradient_request(self.route_request(limits))?;
+        #[cfg(feature = "distributed")]
+        if let BackendKind::StatevectorDistributed { context } = &self.kind {
+            return gradient::expectation_gradient_distributed(
+                context,
+                self.circuit,
+                hamiltonian.terms(),
+                params,
+                seed,
+                limits,
+            );
+        }
         #[cfg(feature = "gpu")]
         match &self.kind {
             BackendKind::StatevectorGpu { context } => {

@@ -132,7 +132,10 @@ fn run() {
     shots_check(ctx.clone(), num_qubits);
 
     // Batched Pauli expectations and single-pass operator variance.
-    observable_check(ctx, num_qubits);
+    observable_check(ctx.clone(), num_qubits);
+
+    // Distributed adjoint gradient against parameter-shift and dense reference.
+    gradient_check(ctx, num_qubits);
 }
 
 /// Repetition count of the timed arm, from `PRISM_DIST_TIMED_REPS`. Unset runs
@@ -432,6 +435,92 @@ fn observable_check(
         println!(
             "OBS: {size} ranks, mean={:.6}, var={:.6}",
             dist_var.mean, dist_var.variance
+        );
+    }
+}
+
+#[cfg(feature = "distributed-mpi")]
+fn gradient_check(
+    ctx: std::sync::Arc<prism_q::distributed::DistributedContext>,
+    num_qubits: usize,
+) {
+    use prism_q::circuit::Parameters;
+    use prism_q::circuit::builder::CircuitBuilder;
+    use prism_q::{BackendKind, PauliObservable, PauliTerm, simulate};
+
+    const SEED: u64 = 42;
+    const TOL: f64 = 1e-8;
+
+    let n = num_qubits.min(10);
+    let top = n - 1;
+    let hi = n - 2;
+    let mut b = CircuitBuilder::new(n);
+    b.rx(0.35, 0)
+        .ry(0.55, 1)
+        .rx(-0.45, hi)
+        .ry(0.65, top)
+        .cx(0, top)
+        .cz(1, hi)
+        .rzz(0.3, 0, top)
+        .swap(1, top)
+        .rz(0.4, top)
+        .ry(-0.25, hi);
+    let circuit = b.build();
+    let params = Parameters::all_rotations(&circuit);
+
+    let ham = PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(top)]),
+        (-0.5, vec![PauliTerm::x(top)]),
+        (0.4, vec![PauliTerm::y(hi), PauliTerm::x(top)]),
+        (0.9, Vec::new()),
+    ])
+    .expect("hamiltonian");
+
+    let rank = ctx.rank();
+    let size = ctx.size();
+    let adj = simulate(&circuit)
+        .distributed(ctx.clone())
+        .seed(SEED)
+        .expectation_gradient(&ham, &params)
+        .expect("distributed adjoint gradient");
+    let shift = simulate(&circuit)
+        .distributed(ctx)
+        .seed(SEED)
+        .expectation_gradient_shift(&ham, &params)
+        .expect("distributed shift gradient");
+
+    assert!(
+        (adj.value - shift.value).abs() < TOL,
+        "rank {rank}: value mismatch {} vs {}",
+        adj.value,
+        shift.value
+    );
+    let mut max_diff = 0.0_f64;
+    for (&a, &s) in adj.gradient.iter().zip(shift.gradient.iter()) {
+        max_diff = max_diff.max((a - s).abs());
+    }
+    assert!(
+        max_diff < TOL,
+        "rank {rank}: adjoint vs shift gradient max_diff={max_diff:.3e}"
+    );
+
+    if rank == 0 {
+        let ref_adj = simulate(&circuit)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .expectation_gradient(&ham, &params)
+            .expect("reference adjoint gradient");
+        let mut max_sv_diff = (adj.value - ref_adj.value).abs();
+        for (&a, &r) in adj.gradient.iter().zip(ref_adj.gradient.iter()) {
+            max_sv_diff = max_sv_diff.max((a - r).abs());
+        }
+        assert!(
+            max_sv_diff < TOL,
+            "distributed vs statevector adjoint max_diff={max_sv_diff:.3e}"
+        );
+        println!(
+            "GRAD: {size} ranks, params={}, max_shift_diff={max_diff:.2e}, max_sv_diff={max_sv_diff:.2e}",
+            adj.gradient.len()
         );
     }
 }

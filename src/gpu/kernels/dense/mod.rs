@@ -27,14 +27,16 @@ pub(crate) use expect::{group_moments, operator_moments, pauli_sums};
 pub(crate) use gates::{
     Route2q, launch_apply_cu, launch_apply_cu_phase, launch_apply_cx, launch_apply_cz,
     launch_apply_diagonal_1q, launch_apply_fused_2q, launch_apply_gate_1q, launch_apply_matrix_2q,
-    launch_apply_mcu, launch_apply_mcu_phase, launch_apply_rzz, launch_apply_swap,
-    launch_apply_unitary_nq, launch_set_initial_state, route_2q,
+    launch_apply_mcu, launch_apply_mcu_phase, launch_apply_pauli_rot, launch_apply_pauli_rot_masks,
+    launch_apply_rzz, launch_apply_swap, launch_apply_unitary_nq, launch_set_initial_state,
+    route_2q,
 };
 #[cfg(test)]
 pub(crate) use measure::probabilities_through_scratch;
 pub(crate) use measure::{
     begin_measure_log, launch_compute_probabilities, measure_collapse, measure_logged,
     measure_prob_one, read_measure_log, reduced_density_matrix_1q, reduced_density_matrix_2q,
+    reduced_density_matrix_nq,
 };
 pub(crate) use noise::{noise_damping, noise_kraus, noise_thermal};
 #[cfg(test)]

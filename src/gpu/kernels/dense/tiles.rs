@@ -346,6 +346,29 @@ fn fold_mixed_diag_table(
                     }
                 }
             }
+            TileOp::PauliRot {
+                xmask: 0,
+                zmask,
+                theta,
+            } => {
+                let mut lz = 0usize;
+                let mut m = zmask;
+                while m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    lz |= 1usize << position[q];
+                    m &= m - 1;
+                }
+                let (sn, cs) = (theta * 0.5).sin_cos();
+                let even = Complex64::new(cs, -sn);
+                let odd = Complex64::new(cs, sn);
+                for (e, slot) in tbl.iter_mut().enumerate() {
+                    *slot *= if (e & lz).count_ones() & 1 == 0 {
+                        even
+                    } else {
+                        odd
+                    };
+                }
+            }
             _ => unreachable!("fold_mixed_diag_table called on non-diagonal op"),
         }
     }
@@ -399,11 +422,15 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
     let mut coefs = 0usize;
     let mut idx = 0usize;
     while idx < ops_vec.len() {
-        if matches!(ops_vec[idx], TileOp::Diag1 { .. } | TileOp::Diag2 { .. }) {
+        let is_diag_op = |op: &TileOp<'_>| {
+            matches!(
+                op,
+                TileOp::Diag1 { .. } | TileOp::Diag2 { .. } | TileOp::PauliRot { xmask: 0, .. }
+            )
+        };
+        if is_diag_op(ops_vec[idx]) {
             let mut end = idx + 1;
-            while end < ops_vec.len()
-                && matches!(ops_vec[end], TileOp::Diag1 { .. } | TileOp::Diag2 { .. })
-            {
+            while end < ops_vec.len() && is_diag_op(ops_vec[end]) {
                 end += 1;
             }
             if end - idx >= MIX_DIAG_TABLE_MIN_RUN {
@@ -418,7 +445,7 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
                                 non_unit += 1;
                             }
                         },
-                        TileOp::Diag2 { .. } => {
+                        TileOp::Diag2 { .. } | TileOp::PauliRot { xmask: 0, .. } => {
                             non_identity += 1;
                             non_unit += 1;
                         }
@@ -505,6 +532,43 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
                     }
                 }
                 (MIX_DENSE2Q, position[hi], position[lo], false)
+            }
+            TileOp::PauliRot {
+                xmask,
+                zmask,
+                theta,
+            } => {
+                let (mut lx, mut lz) = (0u32, 0u32);
+                let mut m = xmask;
+                while m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    lx |= 1u32 << position[q];
+                    m &= m - 1;
+                }
+                let mut m = zmask;
+                while m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    lz |= 1u32 << position[q];
+                    m &= m - 1;
+                }
+                let (sn, cs) = (theta * 0.5).sin_cos();
+                let packed = f64::from_bits(
+                    0x3ff0_0000_0000_0000u64 | (u64::from(lz) << 11) | u64::from(lx),
+                );
+                arg.c[coefs] = cs;
+                arg.c[coefs + 1] = sn;
+                arg.c[coefs + 2] = packed;
+                coefs += 3;
+                let (pivot, axis_code) = if lx == 0 {
+                    (15u32, 0u32)
+                } else {
+                    let num_y = (lx & lz).count_ones();
+                    (
+                        lx.trailing_zeros(),
+                        super::gates::pauli_axis_code(num_y) as u32,
+                    )
+                };
+                (MIX_DIAG_TABLE, pivot, axis_code, true)
             }
             TileOp::Gate { .. } => {
                 unreachable!("the planner keeps {op:?} out of tiles")

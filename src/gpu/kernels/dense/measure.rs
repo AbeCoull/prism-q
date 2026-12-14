@@ -1,9 +1,10 @@
 //! Measurement launchers: probabilities, reductions, collapse, and the device measure log.
 
-use cudarc::driver::PushKernelArg;
+use cudarc::driver::{LaunchConfig, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::Result;
+use crate::gpu::memory::GpuBuffer;
 use crate::gpu::{GpuContext, GpuState};
 
 #[cfg(test)]
@@ -174,6 +175,136 @@ pub(crate) fn reduced_density_matrix_2q(
         rho[r][c] = entry;
         rho[c][r] = entry.conj();
     }
+    Ok(rho)
+}
+
+/// Subsystem qubit metadata passed by value to `rdm_nq_tile`; mirrors `struct RdmSubMeta`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RdmSubMetaArg {
+    sub: [u8; 32],
+    sorted: [u8; 32],
+    k: i32,
+}
+
+// SAFETY: plain `repr(C)` arrays and an i32 matching `struct RdmSubMeta` in `dense.cu`.
+unsafe impl cudarc::driver::DeviceRepr for RdmSubMetaArg {}
+
+/// Reduced density matrix over `subsystem` (`k >= 3` qubits, `subsystem[0]` is LSB)
+/// computed on device, with `pending_norm²` applied.
+pub(crate) fn reduced_density_matrix_nq(
+    ctx: &GpuContext,
+    state: &GpuState,
+    subsystem: &[usize],
+) -> Result<Vec<Complex64>> {
+    const MAX_RDM_NQ_SPLITS: u32 = 512;
+    const TARGET_RDM_NQ_BLOCKS: u32 = 1024;
+    const MAX_PARTIALS_F64: usize = 1 << 21; // 16 MiB
+    const MAX_SCRATCH_OUT_F64: usize = 1 << 18; // 2 MiB
+
+    let n = state.num_qubits();
+    let k = subsystem.len();
+    debug_assert!(k >= 3 && k <= n && k <= 32);
+
+    let mut meta = RdmSubMetaArg {
+        sub: [0u8; 32],
+        sorted: [0u8; 32],
+        k: k as i32,
+    };
+    let mut sorted_vec: [u8; 32] = [0u8; 32];
+    for (i, &q) in subsystem.iter().enumerate() {
+        meta.sub[i] = q as u8;
+        sorted_vec[i] = q as u8;
+    }
+    sorted_vec[..k].sort_unstable();
+    meta.sorted[..k].copy_from_slice(&sorted_vec[..k]);
+
+    let dim = 1usize << k;
+    let out_f64 = 2 * dim * dim;
+    let groups: u64 = 1u64 << (n - k);
+    let tiles_per_side: u32 = 1u32 << (k - 3);
+    let num_tiles: u32 = tiles_per_side * (tiles_per_side + 1) / 2;
+    let max_splits_work = groups.div_ceil(32).min(u64::from(MAX_RDM_NQ_SPLITS)) as u32;
+    let max_splits_mem = (MAX_PARTIALS_F64 / (num_tiles as usize * 128)).max(1) as u32;
+    let num_splits: u32 = if num_tiles >= MAX_RDM_NQ_SPLITS {
+        1
+    } else {
+        (TARGET_RDM_NQ_BLOCKS / num_tiles).clamp(1, max_splits_work.min(max_splits_mem))
+    };
+
+    let device = ctx.device();
+    let stream = device.stream()?;
+    let tile_fn = device.function("rdm_nq_tile")?;
+    let tile_cfg = LaunchConfig {
+        grid_dim: (num_tiles, num_splits, 1),
+        block_dim: (256, 1, 1),
+        shared_mem_bytes: 0,
+    };
+
+    let mut scratch = ctx.launcher_scratch();
+    let scratch = &mut *scratch;
+    let mut temp_out: Option<GpuBuffer<f64>>;
+    let out_buf: &mut GpuBuffer<f64> = if out_f64 <= MAX_SCRATCH_OUT_F64 {
+        ensure_capacity(&mut scratch.f64_a, device, out_f64)?
+    } else {
+        temp_out = Some(GpuBuffer::alloc_zeros(device, out_f64)?);
+        temp_out.as_mut().unwrap()
+    };
+
+    if num_splits == 1 {
+        let mut builder = stream.launch_builder(&tile_fn);
+        builder
+            .arg(state.buffer().raw())
+            .arg(&groups)
+            .arg(&meta)
+            .arg(&tiles_per_side)
+            .arg(&num_tiles)
+            .arg(&num_splits)
+            .arg(out_buf.raw_mut());
+        // SAFETY: signature matches `rdm_nq_tile`; `meta.sub[..k]` and `meta.sorted[..k]`
+        // hold distinct qubits below `n`, `groups == 2^(n-k)`, and `out_buf` holds `dim*dim`
+        // `double2` entries.
+        unsafe { launch_counted(builder, tile_cfg, "rdm_nq_tile", device, 1) }?;
+    } else {
+        let partials_f64 = num_splits as usize * num_tiles as usize * 128;
+        let partials = ensure_capacity(&mut scratch.measure_partials, device, partials_f64)?;
+        {
+            let mut builder = stream.launch_builder(&tile_fn);
+            builder
+                .arg(state.buffer().raw())
+                .arg(&groups)
+                .arg(&meta)
+                .arg(&tiles_per_side)
+                .arg(&num_tiles)
+                .arg(&num_splits)
+                .arg(partials.raw_mut());
+            // SAFETY: signature matches `rdm_nq_tile`; `partials` holds `num_splits * num_tiles * 64`
+            // `double2` entries.
+            unsafe { launch_counted(builder, tile_cfg, "rdm_nq_tile", device, 1) }?;
+        }
+        let fin_fn = device.function("rdm_nq_finalize")?;
+        let fin_cfg = linear_cfg(64, num_tiles);
+        let mut builder = stream.launch_builder(&fin_fn);
+        builder
+            .arg(partials.raw())
+            .arg(&tiles_per_side)
+            .arg(&num_tiles)
+            .arg(&num_splits)
+            .arg(out_buf.raw_mut());
+        // SAFETY: signature matches `rdm_nq_finalize`; both buffers are live and sized for
+        // `num_splits * num_tiles * 64` partials and `dim * dim` output `double2`s.
+        unsafe { launch_counted(builder, fin_cfg, "rdm_nq_finalize", device, 0) }?;
+    }
+
+    let mut host = vec![0.0_f64; out_f64];
+    out_buf.copy_prefix_to_host(device, &mut host)?;
+    let norm_sq = state.pending_norm() * state.pending_norm();
+    let rho = host
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| Complex64::new(c[0] * norm_sq, c[1] * norm_sq))
+        .collect();
     Ok(rho)
 }
 

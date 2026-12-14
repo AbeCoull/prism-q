@@ -440,12 +440,12 @@ fn gpu_schmidt_values_rejects_above_limit_without_readback() {
     let Some(ctx) = device_or_skip() else {
         return;
     };
-    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_export_qubits(4)));
-    let mut over = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx.clone());
-    over.init(4, 0).unwrap();
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_export_qubits(3)));
+    let mut sv = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx.clone());
+    sv.init(5, 0).unwrap();
     #[cfg(feature = "bench-internal")]
     let before = ctx.pass_census();
-    let err = over.schmidt_values(&[0]).unwrap_err();
+    let err = sv.schmidt_values(&[0, 1]).unwrap_err();
     assert!(matches!(err, PrismError::ResourceLimit(_)));
     #[cfg(feature = "bench-internal")]
     assert_eq!(
@@ -454,9 +454,7 @@ fn gpu_schmidt_values_rejects_above_limit_without_readback() {
         "limit check must reject before device readback"
     );
 
-    let mut at_cap = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx);
-    at_cap.init(3, 0).unwrap();
-    let values = at_cap.schmidt_values(&[0]).unwrap();
+    let values = sv.schmidt_values(&[0]).unwrap();
     assert_eq!(values.len(), 1);
     assert!((values[0] - 1.0).abs() < 1e-12);
 }
@@ -468,15 +466,14 @@ fn gpu_reduced_density_matrix_rejects_above_export_limit_without_readback() {
         return;
     };
     let limits = ResolvedLimits::resolve(Some(&Limits::new().max_export_qubits(3)));
-    let mut over = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx.clone());
-    over.init(4, 0).unwrap();
+    let mut sv = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx.clone());
+    sv.init(5, 0).unwrap();
     #[cfg(feature = "bench-internal")]
     let before = ctx.pass_census();
-    let err = over.reduced_density_matrix(&[0]).unwrap_err();
+    let err = sv.reduced_density_matrix(&[0, 1]).unwrap_err();
     match err {
         PrismError::ResourceLimit(data) => {
             assert_eq!((data.required, data.limit), (4, 3));
-            assert_eq!(data.operation, "reduced density matrix GPU readback");
         }
         other => panic!("unexpected error: {other:?}"),
     }
@@ -487,9 +484,7 @@ fn gpu_reduced_density_matrix_rejects_above_export_limit_without_readback() {
         "limit check must reject before device readback"
     );
 
-    let mut at_cap = StatevectorBackend::with_limits(42, &limits).with_gpu(ctx);
-    at_cap.init(3, 0).unwrap();
-    let rho = at_cap.reduced_density_matrix(&[0]).unwrap();
+    let rho = sv.reduced_density_matrix(&[0]).unwrap();
     assert_eq!(rho.len(), 4);
     assert!((rho[0].re - 1.0).abs() < 1e-12);
 }

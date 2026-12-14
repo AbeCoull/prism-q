@@ -408,3 +408,67 @@ fn gated_tile_floor_tiles_ansatz_and_keeps_qaoa_batched_at_14q_16q() {
     let qaoa_18 = measure(&prism_q::circuits::qaoa_circuit(18, 3, seed));
     assert!(qaoa_18.tiles > 0, "qaoa_l3/18 must tile: {qaoa_18:?}");
 }
+
+#[test]
+fn statevector_gpu_pauli_rot_tiling_and_device_rdm_census() {
+    use prism_q::PauliTerm;
+    use prism_q::circuit::fusion::fuse_circuit_for_profile;
+
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+    let n = 16usize;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(0.2 + 0.05 * q as f64), &[q]);
+    }
+    for layer in 0..2 {
+        for q in 0..n - 3 {
+            circuit.add_pauli_rotation(
+                0.15 + 0.02 * (layer * n + q) as f64,
+                &[
+                    PauliTerm::x(q),
+                    PauliTerm::y(q + 1),
+                    PauliTerm::z(q + 2),
+                    PauliTerm::x(q + 3),
+                ],
+            );
+        }
+    }
+
+    let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
+    assert!(backend.supports_pauli_rotation());
+    let profile = backend.fusion_profile(n);
+    let fused = fuse_circuit_for_profile(&circuit, true, n, profile);
+    backend.init(n, 0).unwrap();
+
+    let before = ctx.pass_census();
+    backend.apply_instructions(&fused.instructions).unwrap();
+    let rot_census = ctx.pass_census() - before;
+    assert!(
+        rot_census.tiles > 0,
+        "expected tiled PauliRot passes: {rot_census:?}"
+    );
+    assert!(
+        rot_census.launches < 10,
+        "expected tiled PauliRot to collapse 26 weight-4 rotations into <10 launches: {rot_census:?}"
+    );
+
+    let before_rdm = ctx.pass_census();
+    let rho = backend.reduced_density_matrix(&[0, 5, 11]).unwrap();
+    let rdm_census = ctx.pass_census() - before_rdm;
+    assert_eq!(rho.len(), 64);
+    assert_eq!(
+        rdm_census.drains, 1,
+        "device RDM should read back only the 8x8 matrix: {rdm_census:?}"
+    );
+
+    let before_schmidt = ctx.pass_census();
+    let sv = backend.schmidt_values(&[0, 5, 11]).unwrap();
+    let schmidt_census = ctx.pass_census() - before_schmidt;
+    assert!(!sv.is_empty());
+    assert_eq!(
+        schmidt_census.drains, 1,
+        "device Schmidt should read back only the smaller-side RDM: {schmidt_census:?}"
+    );
+}

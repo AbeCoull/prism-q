@@ -146,6 +146,74 @@ pub(crate) fn compose_5q_unitary<'a: 'b, 'b>(
                     }
                 }
             }
+            TileOp::PauliRot {
+                xmask,
+                zmask,
+                theta,
+            } => {
+                let (mut lx, mut lz) = (0usize, 0usize);
+                let mut m = xmask;
+                while m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    lx |= 1usize << local_pos(qubits, q);
+                    m &= m - 1;
+                }
+                let mut m = zmask;
+                while m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    lz |= 1usize << local_pos(qubits, q);
+                    m &= m - 1;
+                }
+                let (sn, cs) = (theta * 0.5).sin_cos();
+                if lx == 0 {
+                    let even = Complex64::new(cs, -sn);
+                    let odd = Complex64::new(cs, sn);
+                    for r in 0..32 {
+                        let s = if (r & lz).count_ones() & 1 == 0 {
+                            even
+                        } else {
+                            odd
+                        };
+                        let row = &mut u[r * 32..(r + 1) * 32];
+                        for v in row {
+                            *v *= s;
+                        }
+                    }
+                } else {
+                    let num_y = (lx & lz).count_ones();
+                    let factor = match (num_y + 3) & 3 {
+                        0 => Complex64::new(sn, 0.0),
+                        1 => Complex64::new(0.0, sn),
+                        2 => Complex64::new(-sn, 0.0),
+                        _ => Complex64::new(0.0, -sn),
+                    };
+                    let pivot_bit = 1usize << lx.trailing_zeros();
+                    for r in 0..32 {
+                        if r & pivot_bit != 0 {
+                            continue;
+                        }
+                        let j = r ^ lx;
+                        let fi = if (j & lz).count_ones() & 1 == 0 {
+                            factor
+                        } else {
+                            -factor
+                        };
+                        let fj = if (r & lz).count_ones() & 1 == 0 {
+                            factor
+                        } else {
+                            -factor
+                        };
+                        let r0 = r * 32;
+                        let r1 = j * 32;
+                        for c in 0..32 {
+                            let a = u[r0 + c];
+                            let b = u[r1 + c];
+                            u[r0 + c] = a * cs + fi * b;
+                            u[r1 + c] = b * cs + fj * a;
+                        }
+                    }
+                }
+            }
             TileOp::Gate { .. } => unreachable!("ozaki 5q cluster never holds TileOp::Gate"),
         }
     }

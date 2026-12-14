@@ -172,6 +172,76 @@ pub(super) fn launch_apply_parity_phase(
     unsafe { launch_counted(builder, cfg, "apply_parity_phase", ctx.device(), 1) }
 }
 
+/// Map `i^{(num_y + 3) % 4}` to the `mul_unit_axis` code (`0=+1, 1=-1, 2=+i, 3=-i`).
+#[inline]
+pub(super) fn pauli_axis_code(num_y: u32) -> i32 {
+    match (num_y + 3) & 3 {
+        0 => 0,
+        1 => 2,
+        2 => 1,
+        _ => 3,
+    }
+}
+
+/// Apply `exp(-i * theta / 2 * P)` directly from `(xmask, zmask)` bit masks.
+pub(crate) fn launch_apply_pauli_rot_masks(
+    ctx: &GpuContext,
+    state: &mut GpuState,
+    xmask: u64,
+    zmask: u64,
+    theta: f64,
+) -> Result<()> {
+    let n = state.num_qubits();
+    let support = xmask | zmask;
+    if n < 64 && (support >> n) != 0 {
+        let bad = 63 - support.leading_zeros() as usize;
+        check_qubit(n, bad)?;
+    }
+    let (sn, cs) = (theta * 0.5).sin_cos();
+    let (count, pivot, axis_code) = if xmask == 0 {
+        (1u64 << n, -1i32, 0i32)
+    } else {
+        let num_y = (xmask & zmask).count_ones();
+        (
+            1u64 << (n - 1),
+            xmask.trailing_zeros() as i32,
+            pauli_axis_code(num_y),
+        )
+    };
+    let (stream, func) = stream_and_fn(ctx, "apply_pauli_rot")?;
+    let cfg = linear_cfg(BLOCK_SIZE, grid_for(count, BLOCK_SIZE));
+    let mut builder = stream.launch_builder(&func);
+    let buffer = state.buffer_mut().raw_mut();
+    builder
+        .arg(buffer)
+        .arg(&count)
+        .arg(&pivot)
+        .arg(&xmask)
+        .arg(&zmask)
+        .arg(&axis_code)
+        .arg(&cs)
+        .arg(&sn);
+    // SAFETY: signature matches `apply_pauli_rot`; every set bit in `xmask | zmask` is
+    // below `n`, and `count` covers every basis amplitude (Z-only) or pair (general).
+    unsafe { launch_counted(builder, cfg, "apply_pauli_rot", ctx.device(), 1) }
+}
+
+/// Apply `exp(-i * theta / 2 * P)` on `targets` with Pauli letters `axes`.
+pub(crate) fn launch_apply_pauli_rot(
+    ctx: &GpuContext,
+    state: &mut GpuState,
+    theta: f64,
+    targets: &[usize],
+    axes: &[crate::pauli::PauliAxis],
+) -> Result<()> {
+    let n = state.num_qubits();
+    for &q in targets {
+        check_qubit(n, q)?;
+    }
+    let (xmask, zmask, _num_y) = crate::gates::pauli_rot_masks(targets, axes);
+    launch_apply_pauli_rot_masks(ctx, state, xmask as u64, zmask as u64, theta)
+}
+
 pub(crate) fn launch_apply_rzz(
     ctx: &GpuContext,
     state: &mut GpuState,

@@ -4048,32 +4048,31 @@ fn statevector_gpu_respects_probability_and_export_limits() {
         .unwrap_err();
     assert!(matches!(export_err, PrismError::ResourceLimit(_)));
 
-    let rdm_err = simulate(&circuit)
+    let rdm_over_sub_cap = simulate(&circuit)
+        .backend(BackendKind::StatevectorGpu {
+            context: f.ctx.clone(),
+        })
+        .limits(Limits::new().max_export_qubits(5))
+        .seed(42)
+        .reduced_density_matrix(&[0, 1, 2])
+        .unwrap_err();
+    match rdm_over_sub_cap {
+        PrismError::ResourceLimit(data) => {
+            assert_eq!((data.required, data.limit), (6, 5));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let rdm_below_full_cap = simulate(&circuit)
         .backend(BackendKind::StatevectorGpu {
             context: f.ctx.clone(),
         })
         .limits(Limits::new().max_export_qubits(n - 1))
         .seed(42)
         .reduced_density_matrix(&[0])
-        .unwrap_err();
-    match rdm_err {
-        PrismError::ResourceLimit(data) => {
-            assert_eq!((data.required, data.limit), (n as u128, (n - 1) as u128));
-            assert_eq!(data.operation, "reduced density matrix GPU readback");
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
-
-    let rdm_at_cap = simulate(&circuit)
-        .backend(BackendKind::StatevectorGpu {
-            context: f.ctx.clone(),
-        })
-        .limits(Limits::new().max_export_qubits(n))
-        .seed(42)
-        .reduced_density_matrix(&[0])
         .unwrap();
-    assert_eq!(rdm_at_cap.metadata.placement, Placement::Device);
-    assert_eq!(rdm_at_cap.data.len(), 4);
+    assert_eq!(rdm_below_full_cap.metadata.placement, Placement::Device);
+    assert_eq!(rdm_below_full_cap.data.len(), 4);
 }
 
 #[test]
@@ -5885,4 +5884,176 @@ fn cyclotomic_gpu_31q_vram_fit_and_equivalence() {
     assert!(!neq.equivalent);
     assert!(neq.mismatch_count > 0);
     assert!(neq.first_mismatch_basis.is_some());
+}
+
+#[test]
+fn statevector_gpu_pauli_rot_and_multi_pauli_rot_match_cpu() {
+    use prism_q::circuit::fusion::{FusionProfile, fuse_circuit_for_profile};
+    use prism_q::{Circuit, PauliTerm};
+
+    let Some(f) = Fixture::try_new() else { return };
+
+    // Direct (below tile floor) and tiled widths (14q and 16q), including Z-only,
+    // all Y-count residues mod 4, wide >11q fallback, and host-fused MultiPauliRot.
+    for n in [6usize, 14, 16] {
+        let mut circuit = Circuit::new(n, 0);
+        for q in 0..n {
+            circuit.add_gate(Gate::Ry(0.23 + 0.11 * q as f64), &[q]);
+            circuit.add_gate(Gate::Rz(0.17 + 0.07 * q as f64), &[q]);
+        }
+        // Z-only (weight 3 and 4)
+        circuit.add_pauli_rotation(0.41, &[PauliTerm::z(0), PauliTerm::z(2), PauliTerm::z(4)]);
+        circuit.add_pauli_rotation(
+            -0.33,
+            &[
+                PauliTerm::z(1),
+                PauliTerm::z(3),
+                PauliTerm::z(5),
+                PauliTerm::z(0),
+            ],
+        );
+        // num_y = 0, 1, 2, 3, 4
+        circuit.add_pauli_rotation(0.57, &[PauliTerm::x(0), PauliTerm::x(1), PauliTerm::z(3)]);
+        circuit.add_pauli_rotation(-0.62, &[PauliTerm::y(1), PauliTerm::x(2), PauliTerm::z(4)]);
+        circuit.add_pauli_rotation(0.29, &[PauliTerm::y(0), PauliTerm::y(2), PauliTerm::x(5)]);
+        circuit.add_pauli_rotation(
+            -0.48,
+            &[
+                PauliTerm::y(0),
+                PauliTerm::y(1),
+                PauliTerm::y(2),
+                PauliTerm::z(3),
+            ],
+        );
+        circuit.add_pauli_rotation(
+            0.73,
+            &[
+                PauliTerm::y(0),
+                PauliTerm::y(1),
+                PauliTerm::y(2),
+                PauliTerm::y(3),
+                PauliTerm::x(4),
+            ],
+        );
+        if n >= 14 {
+            // Multiple overlapping rotations that tile together, plus a 12q rotation
+            // that exceeds the 11q mixed-tile budget and falls back to Step::Single.
+            for start in 0..n - 3 {
+                circuit.add_pauli_rotation(
+                    0.19 + 0.03 * start as f64,
+                    &[
+                        PauliTerm::x(start),
+                        PauliTerm::y(start + 1),
+                        PauliTerm::z(start + 2),
+                        PauliTerm::x(start + 3),
+                    ],
+                );
+            }
+            let wide_mixed: Vec<PauliTerm> = (0..12)
+                .map(|q| match q % 3 {
+                    0 => PauliTerm::x(q),
+                    1 => PauliTerm::y(q),
+                    _ => PauliTerm::z(q),
+                })
+                .collect();
+            circuit.add_pauli_rotation(0.37, &wide_mixed);
+            let wide_z: Vec<PauliTerm> = (0..12).map(PauliTerm::z).collect();
+            circuit.add_pauli_rotation(-0.21, &wide_z);
+        }
+
+        let mut cpu = StatevectorBackend::new(common::SEED);
+        cpu.init(n, 0).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+        let expected = cpu.export_statevector().unwrap();
+
+        for profile in [FusionProfile::Host, FusionProfile::Device] {
+            if profile == FusionProfile::Device && n < 14 {
+                continue;
+            }
+            let mut gpu = StatevectorBackend::new(common::SEED).with_gpu(f.ctx.clone());
+            assert!(gpu.supports_pauli_rotation());
+            let fused = fuse_circuit_for_profile(&circuit, true, n, profile);
+            gpu.init(n, 0).unwrap();
+            gpu.apply_instructions(&fused.instructions).unwrap();
+            let actual = gpu.export_statevector().unwrap();
+
+            let max_err = expected
+                .iter()
+                .zip(&actual)
+                .map(|(a, b)| (a - b).norm())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_err < 1e-11,
+                "n={n} profile={profile:?}: GPU PauliRot diverged from CPU (max_err={max_err:.3e})"
+            );
+        }
+    }
+}
+
+#[test]
+fn statevector_gpu_reduced_density_matrix_and_schmidt_match_cpu() {
+    let Some(f) = Fixture::try_new() else { return };
+
+    for n in [6usize, 10] {
+        let mut circuit = prism_q::circuits::random_circuit(n, 6, 0xBEEF + n as u64);
+        // Include a mid-circuit measurement so pending_norm != 1.0 is also exercised.
+        circuit.num_classical_bits = 1;
+        circuit.add_measure(n - 1, 0);
+        circuit.add_gate(Gate::Ry(0.6), &[0]);
+        circuit.add_gate(Gate::Cx, &[0, 2]);
+
+        let mut cpu = StatevectorBackend::new(common::SEED);
+        cpu.init(n, 1).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+
+        let mut gpu = StatevectorBackend::new(common::SEED).with_gpu(f.ctx.clone());
+        gpu.init(n, 1).unwrap();
+        gpu.apply_instructions(&circuit.instructions).unwrap();
+        assert_eq!(cpu.classical_results(), gpu.classical_results());
+
+        let subsystems: Vec<Vec<usize>> = if n == 6 {
+            vec![
+                vec![3],
+                vec![4, 1],
+                vec![0, 2, 5],
+                vec![5, 2, 0, 3],
+                vec![0, 1, 2, 3, 4, 5],
+            ]
+        } else {
+            vec![
+                vec![7],
+                vec![8, 2],
+                vec![9, 1, 4],
+                vec![6, 0, 3, 8],
+                vec![1, 3, 5, 7, 9],
+            ]
+        };
+
+        for sub in &subsystems {
+            let expected = cpu.reduced_density_matrix(sub).unwrap();
+            let actual = gpu.reduced_density_matrix(sub).unwrap();
+            assert_eq!(expected.len(), actual.len());
+            let max_err = expected
+                .iter()
+                .zip(&actual)
+                .map(|(a, b)| (a - b).norm())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_err < 1e-11,
+                "n={n} sub={sub:?}: GPU RDM diverged (max_err={max_err:.3e})"
+            );
+
+            if sub.len() < n {
+                let want_s = cpu.schmidt_values(sub).unwrap();
+                let got_s = gpu.schmidt_values(sub).unwrap();
+                assert_eq!(want_s.len(), got_s.len(), "n={n} sub={sub:?} schmidt len");
+                for (i, (&w, &g)) in want_s.iter().zip(&got_s).enumerate() {
+                    assert!(
+                        (w - g).abs() < 1e-7,
+                        "n={n} sub={sub:?} schmidt[{i}]: want {w}, got {g}"
+                    );
+                }
+            }
+        }
+    }
 }

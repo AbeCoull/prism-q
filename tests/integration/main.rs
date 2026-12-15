@@ -58,6 +58,7 @@ mod pauli_joint_observable;
 mod pauli_path_correctness;
 mod pauli_rot_correctness;
 mod plan_api;
+mod prepass_compaction;
 mod product_correctness;
 mod qasm_classical;
 mod qasm_externs;

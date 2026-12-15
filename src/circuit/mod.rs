@@ -15,6 +15,7 @@ pub mod openqasm;
 pub mod parameter;
 pub(crate) mod parity_ancilla;
 mod pauli_lowering;
+pub(crate) mod prepass;
 /// Prepared parameterized circuits, re-exported for path compatibility.
 pub mod prepared {
     pub use crate::sim::prepared::PreparedCircuit;

@@ -464,29 +464,68 @@ pub(super) fn inspect<S>(
             query,
             req,
         ),
-        Query::Marginals => project_marginals(decide_marginals_request(req)?, req),
-        Query::Expectation(observables) => project_expectation(
-            decide_expectation_request(
+        Query::Marginals => {
+            if should_run_prepass_upfront(req)
+                && let Some(clustered) = try_prepass_marginals(req)
+            {
+                return Ok(clustered_plan(
+                    req.kind,
+                    &clustered,
+                    req.noise_model.is_some(),
+                ));
+            }
+            let decision = decide_marginals_request(req)?;
+            if !should_run_prepass_upfront(req)
+                && is_prepass_target_marginal_decision(&decision, req)
+                && let Some(clustered) = try_prepass_marginals(req)
+            {
+                return Ok(clustered_plan(req.kind, &clustered, false));
+            }
+            project_marginals(decision, req)
+        }
+        Query::Expectation(observables) => {
+            if should_run_prepass_upfront(req)
+                && let Some(prepass) = try_prepass_expectations(req, observables, false)
+            {
+                return project_prepass_expectation(req, prepass);
+            }
+            let decision = decide_expectation_request(
                 req,
                 || std::borrow::Cow::Borrowed(observables),
                 observables.len(),
                 false,
                 "expectation values",
-            )?,
-            query,
-            req,
-        ),
-        Query::Observable(observable) => project_expectation(
-            decide_expectation_request(
+            )?;
+            if !should_run_prepass_upfront(req)
+                && is_prepass_target_expectation_decision(&decision, req)
+                && let Some(prepass) = try_prepass_expectations(req, observables, false)
+            {
+                return project_prepass_expectation(req, prepass);
+            }
+            project_expectation(decision, query, req)
+        }
+        Query::Observable(observable) => {
+            let obs_vecs = observable_vecs(observable);
+            if should_run_prepass_upfront(req)
+                && let Some(prepass) = try_prepass_expectations(req, &obs_vecs, true)
+            {
+                return project_prepass_observable(req, prepass, observable);
+            }
+            let decision = decide_expectation_request(
                 req,
-                || std::borrow::Cow::Owned(observable_vecs(observable)),
+                || std::borrow::Cow::Owned(obs_vecs.clone()),
                 observable.terms().len(),
                 true,
                 "observable expectation",
-            )?,
-            query,
-            req,
-        ),
+            )?;
+            if !should_run_prepass_upfront(req)
+                && is_prepass_target_expectation_decision(&decision, req)
+                && let Some(prepass) = try_prepass_expectations(req, &obs_vecs, true)
+            {
+                return project_prepass_observable(req, prepass, observable);
+            }
+            project_expectation(decision, query, req)
+        }
         Query::ExpectationSampled {
             observables,
             trajectories,
@@ -501,12 +540,41 @@ pub(super) fn inspect<S>(
                 Query::Entropy(_) => Diagnostic::Entropy,
                 _ => unreachable!(),
             };
-            project_diagnostic(
-                decide_diagnostic_request(req, diagnostic)?,
-                query,
-                diagnostic,
-                req,
-            )
+            if let Query::ReducedDensityMatrix(qubits) = query
+                && should_run_prepass_upfront(req)
+                && let Some(comp) = try_prepass_rdm(req, qubits)
+            {
+                let comp_req = RouteRequest {
+                    circuit: &comp.circuit,
+                    noise_model: comp.noise.as_ref(),
+                    ..req
+                };
+                return project_diagnostic(
+                    decide_diagnostic_request(comp_req, diagnostic)?,
+                    Query::ReducedDensityMatrix(&comp.mapped_qubits),
+                    diagnostic,
+                    comp_req,
+                );
+            }
+            let decision = decide_diagnostic_request(req, diagnostic)?;
+            if let Query::ReducedDensityMatrix(qubits) = query
+                && !should_run_prepass_upfront(req)
+                && is_prepass_target_diagnostic_decision(&decision, req)
+                && let Some(comp) = try_prepass_rdm(req, qubits)
+            {
+                let comp_req = RouteRequest {
+                    circuit: &comp.circuit,
+                    noise_model: comp.noise.as_ref(),
+                    ..req
+                };
+                return project_diagnostic(
+                    decide_diagnostic_request(comp_req, diagnostic)?,
+                    Query::ReducedDensityMatrix(&comp.mapped_qubits),
+                    diagnostic,
+                    comp_req,
+                );
+            }
+            project_diagnostic(decision, query, diagnostic, req)
         }
         Query::Gradient {
             hamiltonian,
@@ -615,6 +683,97 @@ pub(super) fn inspect<S>(
             hamiltonian,
             parameters,
         } => inspect_shift(request, hamiltonian.terms(), parameters, limits),
+    }
+}
+
+fn project_prepass_expectation(req: RouteRequest<'_>, prepass: PrepassExpectation) -> Result<Plan> {
+    match prepass {
+        PrepassExpectation::Single(comp) => {
+            let Some((comp_c, comp_n)) = comp.subcircuit else {
+                return Ok(constant_expectation_plan(
+                    req.kind,
+                    req.noise_model.is_some(),
+                ));
+            };
+            let mapped_obs: Vec<Vec<PauliTerm>> =
+                comp.observables.iter().map(|(_, ts)| ts.clone()).collect();
+            let comp_req = RouteRequest {
+                circuit: &comp_c,
+                noise_model: comp_n.as_ref(),
+                ..req
+            };
+            let decision = if comp_n.is_none()
+                && req.kind.is_auto()
+                && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
+                && comp_c.num_qubits <= req.limits.statevector_qubits.value
+            {
+                ExpectationDecision::Standard(ExpectationRoute::Statevector)
+            } else {
+                decide_expectation_request(
+                    comp_req,
+                    || std::borrow::Cow::Borrowed(&mapped_obs),
+                    mapped_obs.len(),
+                    false,
+                    "expectation values",
+                )?
+            };
+            project_expectation(decision, Query::Expectation(&mapped_obs), comp_req)
+        }
+        PrepassExpectation::Clustered(clustered) => Ok(clustered_plan(
+            req.kind,
+            &clustered,
+            req.noise_model.is_some(),
+        )),
+    }
+}
+
+fn project_prepass_observable(
+    req: RouteRequest<'_>,
+    prepass: PrepassExpectation,
+    observable: &PauliObservable,
+) -> Result<Plan> {
+    match prepass {
+        PrepassExpectation::Single(comp) => {
+            let Some((comp_c, comp_n)) = comp.subcircuit else {
+                return Ok(constant_expectation_plan(
+                    req.kind,
+                    req.noise_model.is_some(),
+                ));
+            };
+            let comp_terms: Vec<(f64, Vec<PauliTerm>)> = observable
+                .terms()
+                .iter()
+                .zip(comp.observables)
+                .map(|((c, _), (scale, ts))| (c * scale, ts))
+                .collect();
+            let comp_obs = PauliObservable::from_terms(comp_terms)?;
+            let comp_req = RouteRequest {
+                circuit: &comp_c,
+                noise_model: comp_n.as_ref(),
+                ..req
+            };
+            let decision = if comp_n.is_none()
+                && req.kind.is_auto()
+                && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
+                && comp_c.num_qubits <= req.limits.statevector_qubits.value
+            {
+                ExpectationDecision::GroupedStatevector
+            } else {
+                decide_expectation_request(
+                    comp_req,
+                    || std::borrow::Cow::Owned(observable_vecs(&comp_obs)),
+                    comp_obs.terms().len(),
+                    true,
+                    "observable expectation",
+                )?
+            };
+            project_expectation(decision, Query::Observable(&comp_obs), comp_req)
+        }
+        PrepassExpectation::Clustered(clustered) => Ok(clustered_plan(
+            req.kind,
+            &clustered,
+            req.noise_model.is_some(),
+        )),
     }
 }
 

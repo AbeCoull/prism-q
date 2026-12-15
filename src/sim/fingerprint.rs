@@ -70,6 +70,7 @@ impl CircuitFingerprint {
         let n = circuit.num_qubits;
         let mut log2_support_bound = 0usize;
         let mut exact_mps_ok = n >= 2 && max_exact_bond > 0;
+        let mut non_adjacent_only = false;
         let mut max_bond_seen = 1usize;
 
         let mut stack_bonds = [1usize; 64];
@@ -95,6 +96,7 @@ impl CircuitFingerprint {
                                 let hi = targets[0].max(targets[1]);
                                 if hi != lo + 1 {
                                     exact_mps_ok = false;
+                                    non_adjacent_only = true;
                                 } else {
                                     let cut_cap = 1usize
                                         .checked_shl((lo + 1).min(n - lo - 1) as u32)
@@ -120,21 +122,35 @@ impl CircuitFingerprint {
                     log2_support_bound =
                         log2_support_bound.saturating_add(gate_log2_branch_factor(gate, targets));
                     exact_mps_ok = false;
+                    non_adjacent_only = false;
                 }
                 Instruction::Region(region) => {
                     log2_support_bound =
                         log2_support_bound.saturating_add(region_log2_branch_factor(region.body()));
                     exact_mps_ok = false;
+                    non_adjacent_only = false;
                 }
                 Instruction::Save { .. } => {
                     exact_mps_ok = false;
+                    non_adjacent_only = false;
                 }
             }
         }
 
+        let exact_1d_mps_bond = if exact_mps_ok {
+            Some(max_bond_seen)
+        } else if non_adjacent_only
+            && let Some(order) =
+                crate::circuit::reorder::recover_1d_order(n, &circuit.instructions, None)
+        {
+            exact_1d_bond_under_map(circuit, &order.old_to_new, max_exact_bond)
+        } else {
+            None
+        };
+
         Self {
             log2_support_bound,
-            exact_1d_mps_bond: exact_mps_ok.then_some(max_bond_seen),
+            exact_1d_mps_bond,
         }
     }
 
@@ -151,6 +167,51 @@ impl CircuitFingerprint {
     pub(super) fn exact_support_within(&self, cap: usize) -> bool {
         self.log2_support_bound < usize::BITS as usize && (1usize << self.log2_support_bound) <= cap
     }
+}
+
+fn exact_1d_bond_under_map(
+    circuit: &Circuit,
+    old_to_new: &[usize],
+    max_exact_bond: usize,
+) -> Option<usize> {
+    let n = circuit.num_qubits;
+    if n < 2 || max_exact_bond == 0 {
+        return None;
+    }
+    let mut bonds = vec![1usize; n - 1];
+    let mut max_bond_seen = 1usize;
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Gate { gate, targets } => {
+                let rank = exact_1d_gate_rank(gate, targets)?;
+                if targets.len() == 2 {
+                    let s0 = old_to_new[targets[0]];
+                    let s1 = old_to_new[targets[1]];
+                    let lo = s0.min(s1);
+                    let hi = s0.max(s1);
+                    if hi != lo + 1 {
+                        return None;
+                    }
+                    let cut_cap = 1usize
+                        .checked_shl((lo + 1).min(n - lo - 1) as u32)
+                        .unwrap_or(usize::MAX);
+                    let next = bonds[lo].saturating_mul(rank).min(cut_cap);
+                    if next > max_exact_bond {
+                        return None;
+                    }
+                    bonds[lo] = next;
+                    max_bond_seen = max_bond_seen.max(next);
+                }
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. } => {}
+            Instruction::Conditional { .. } | Instruction::Region(_) | Instruction::Save { .. } => {
+                return None;
+            }
+        }
+    }
+    Some(max_bond_seen)
 }
 
 fn region_log2_branch_factor(instructions: &[Instruction]) -> usize {

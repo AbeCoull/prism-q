@@ -120,6 +120,7 @@ pub struct MpoBackend {
     sites: Vec<MpoSite>,
     logical_to_site: Vec<usize>,
     site_to_logical: Vec<usize>,
+    fresh_zero: bool,
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     truncation_discarded: f64,
@@ -147,6 +148,7 @@ impl Clone for MpoBackend {
             sites: self.sites.clone(),
             logical_to_site: self.logical_to_site.clone(),
             site_to_logical: self.site_to_logical.clone(),
+            fresh_zero: self.fresh_zero,
             classical_bits: self.classical_bits.clone(),
             rng: self.rng.clone(),
             truncation_discarded: self.truncation_discarded,
@@ -181,6 +183,7 @@ impl MpoBackend {
             sites: Vec::new(),
             logical_to_site: Vec::new(),
             site_to_logical: Vec::new(),
+            fresh_zero: false,
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             truncation_discarded: 0.0,
@@ -349,6 +352,15 @@ impl MpoBackend {
         }
 
         self.init(circuit.num_qubits, circuit.num_classical_bits)?;
+        if let Some(order) = crate::circuit::reorder::recover_1d_order(
+            circuit.num_qubits,
+            &circuit.instructions,
+            noise,
+        ) {
+            self.logical_to_site = order.old_to_new;
+            self.site_to_logical = order.new_to_old;
+        }
+        self.fresh_zero = false;
         with_narrow_pool(|| {
             if let Some(model) = noise {
                 for (inst, events) in circuit.instructions.iter().zip(&model.after_gate) {
@@ -1404,10 +1416,12 @@ impl Backend for MpoBackend {
         self.sites = (0..num_qubits).map(|_| MpoSite::new_zero_state()).collect();
         self.logical_to_site = (0..num_qubits).collect();
         self.site_to_logical = (0..num_qubits).collect();
+        self.fresh_zero = true;
         Ok(())
     }
 
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
+        self.fresh_zero = false;
         match instruction {
             Instruction::Gate { gate, targets } => self.dispatch_gate(gate, targets),
             Instruction::Reset { qubit } => self.reset(*qubit),
@@ -1435,6 +1449,14 @@ impl Backend for MpoBackend {
     }
 
     fn apply_instructions(&mut self, instructions: &[Instruction]) -> Result<()> {
+        if self.fresh_zero
+            && let Some(order) =
+                crate::circuit::reorder::recover_1d_order(self.num_qubits, instructions, None)
+        {
+            self.logical_to_site = order.old_to_new;
+            self.site_to_logical = order.new_to_old;
+        }
+        self.fresh_zero = false;
         with_narrow_pool(|| {
             for inst in instructions {
                 self.apply(inst)?;

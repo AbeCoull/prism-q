@@ -172,6 +172,22 @@ impl SparseBackend {
         Ok(backend)
     }
 
+    /// Complete terminal measurements on a probe state whose gates have already run.
+    pub(crate) fn finish_probe_measurements(
+        &mut self,
+        circuit: &crate::Circuit,
+        seed: u64,
+    ) -> Result<()> {
+        crate::backend::init_classical_bits(&mut self.classical_bits, circuit.num_classical_bits);
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        for inst in &circuit.instructions {
+            if matches!(inst, Instruction::Measure { .. }) {
+                self.apply(inst)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Number of nonzero amplitudes currently stored, the `k` in the O(k) cost
     /// of every gate walk.
     pub fn entry_count(&self) -> usize {

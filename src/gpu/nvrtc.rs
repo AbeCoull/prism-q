@@ -4,6 +4,8 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
+use super::load_cuda_library;
+
 type Program = *mut c_void;
 type Status = c_int;
 
@@ -39,10 +41,7 @@ struct Api {
 }
 
 impl Api {
-    fn load(name: &str) -> Option<Self> {
-        // SAFETY: loading NVRTC by name runs only its own initialisers and asks nothing of
-        // this process.
-        let library = unsafe { libloading::Library::new(name) }.ok()?;
+    fn from_library(library: libloading::Library) -> Option<Self> {
         macro_rules! symbol {
             ($name:literal) => {
                 // SAFETY: each symbol is the NVRTC entry point of that name, whose C
@@ -69,6 +68,10 @@ impl Api {
         })
     }
 
+    fn discover() -> Option<Self> {
+        load_cuda_library(LIBRARY_NAMES, Self::from_library)
+    }
+
     fn check(&self, status: Status, call: &str) -> Result<(), String> {
         if status == SUCCESS {
             return Ok(());
@@ -81,8 +84,7 @@ impl Api {
 
 fn api() -> Option<&'static Api> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| LIBRARY_NAMES.iter().find_map(|name| Api::load(name)))
-        .as_ref()
+    API.get_or_init(Api::discover).as_ref()
 }
 
 /// The library names searched, in order, for error messages.
@@ -159,7 +161,7 @@ pub(crate) fn compile(source: &str, arch: &str, cubin: bool) -> Result<Vec<u8>, 
     // the call.
     let status = unsafe { (api.compile_program)(program.handle, 1, options.as_ptr()) };
     if let Err(e) = api.check(status, "nvrtcCompileProgram") {
-        return Err(format!("{e}: {}", read_text(api, &program, true).trim()));
+        return Err(format!("{e}: {}", read_log(api, &program).trim()));
     }
     if cubin {
         let mut size = 0;
@@ -172,26 +174,34 @@ pub(crate) fn compile(source: &str, arch: &str, cubin: bool) -> Result<Vec<u8>, 
         api.check(status, "nvrtcGetCUBIN")?;
         Ok(bytes)
     } else {
-        Ok(read_text(api, &program, false).into_bytes())
+        let mut size = 0;
+        // SAFETY: `program` compiled; the call only writes its out-parameter.
+        let status = unsafe { (api.ptx_size)(program.handle, &mut size) };
+        api.check(status, "nvrtcGetPTXSize")?;
+        if size == 0 {
+            return Err("nvrtcGetPTXSize returned empty PTX".into());
+        }
+        let mut buffer = vec![0u8; size];
+        // SAFETY: `buffer` holds the `size` bytes nvrtcGetPTXSize reported, NUL included.
+        let status = unsafe { (api.ptx)(program.handle, buffer.as_mut_ptr().cast()) };
+        api.check(status, "nvrtcGetPTX")?;
+        if buffer.last() == Some(&0) {
+            buffer.pop();
+        }
+        Ok(buffer)
     }
 }
 
-/// The program's log (`log`) or PTX as text, without the trailing NUL; empty when NVRTC
-/// cannot produce it.
-fn read_text(api: &Api, program: &ProgramHandle<'_>, log: bool) -> String {
-    let (size_fn, read_fn) = if log {
-        (api.program_log_size, api.program_log)
-    } else {
-        (api.ptx_size, api.ptx)
-    };
+/// The program's compile log as text, without the trailing NUL; empty when unavailable.
+fn read_log(api: &Api, program: &ProgramHandle<'_>) -> String {
     let mut size = 0;
     // SAFETY: `program` is live; the call only writes its out-parameter.
-    if unsafe { size_fn(program.handle, &mut size) } != SUCCESS || size == 0 {
+    if unsafe { (api.program_log_size)(program.handle, &mut size) } != SUCCESS || size == 0 {
         return String::new();
     }
     let mut buffer = vec![0u8; size];
     // SAFETY: `buffer` holds the `size` bytes the size call reported, NUL included.
-    if unsafe { read_fn(program.handle, buffer.as_mut_ptr().cast()) } != SUCCESS {
+    if unsafe { (api.program_log)(program.handle, buffer.as_mut_ptr().cast()) } != SUCCESS {
         return String::new();
     }
     if buffer.last() == Some(&0) {

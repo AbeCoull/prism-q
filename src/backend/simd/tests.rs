@@ -1082,11 +1082,13 @@ fn walsh_hadamard_tiers_agree_bit_for_bit() {
             .map(|_| rng.random::<f64>() - 0.5)
             .collect();
         let mut scalar = values.clone();
-        walsh_blocked::<false>(&mut scalar);
+        // SAFETY: `AVX` is false and `scalar.len() == 1 << r` is a power of two.
+        unsafe { walsh_blocked::<false>(&mut scalar) };
         #[cfg(target_arch = "x86_64")]
         if has_avx2_fma() {
             let mut avx = values.clone();
-            walsh_blocked::<true>(&mut avx);
+            // SAFETY: AVX2 detected above and `avx.len() == 1 << r >= 4` is a power of two.
+            unsafe { walsh_blocked::<true>(&mut avx) };
             assert_eq!(avx, scalar, "2^{r} entries");
         }
         let mut dispatched = values;

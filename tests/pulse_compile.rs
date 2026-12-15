@@ -1087,3 +1087,20 @@ fn invalid_relaxation_is_rejected() {
 fn relaxation_panics_on_missing_site() {
     let _ = Device::new([transmon(5e9, 3)]).relaxation(1, 20e-6, 20e-6);
 }
+
+#[test]
+fn leakage_from_excited_level_reflects_relaxation() {
+    let t1 = 100.0 * NS;
+    let duration = 50.0 * NS;
+    let device = Device::new([transmon(5e9, 3)]).relaxation(0, t1, 2.0 * t1);
+    let mut schedule = Schedule::new(NS);
+    schedule.play(0, 0.0, duration, Envelope::Constant { amp: 0.0 });
+    let compiled = compile(&device, &schedule, 4).unwrap();
+    // Under amplitude damping L = sqrt(1/T1) a, |2> decays at rate 2/T1.
+    let expected = (-2.0 * duration / t1).exp();
+    let got = compiled.leakage_from(&[2]);
+    assert!(
+        (got - expected).abs() < 1e-12,
+        "expected {expected}, got {got}"
+    );
+}

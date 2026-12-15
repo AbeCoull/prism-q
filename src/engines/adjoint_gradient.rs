@@ -256,7 +256,7 @@ pub(crate) fn expectation_gradient_distributed(
 
     let terms: Vec<(f64, (usize, usize, u32))> =
         masked.iter().map(|&(c, x, z, y)| (c, (x, z, y))).collect();
-    let (value, lambda_shard) = phi.expectation_value_and_lambda_shard(&terms);
+    let (value, lambda_shard) = phi.expectation_value_and_lambda_shard(&terms)?;
 
     let mut gradient = vec![0.0; params.num_slots()];
     let Some(setup) = SweepSetup::build(params, &in_cone, &kept) else {
@@ -270,11 +270,7 @@ pub(crate) fn expectation_gradient_distributed(
         &mut phi,
         &mut lambda,
         &mut gradient,
-        |lam, st, masks| {
-            Ok(DistributedStatevectorBackend::pauli_sandwiches_im(
-                lam, st, masks,
-            ))
-        },
+        DistributedStatevectorBackend::pauli_sandwiches_im,
     )?;
 
     Ok(ExpectationGradient { value, gradient })

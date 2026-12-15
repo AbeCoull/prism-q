@@ -228,7 +228,10 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
         let decision = decide_run(req)?;
-        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        let defer_exact = matches!(decision, RunDecision::Standard) && self.kind.is_auto();
+        if !defer_exact {
+            reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        }
         match decision {
             RunDecision::NoisyMpo { max_bond_dim } => {
                 let noise_model = self.noise_model.expect("NoisyMpo requires noise");
@@ -275,12 +278,13 @@ impl<'c> Simulate<'c, Seeded> {
                 limits,
             ),
             RunDecision::Standard => {
-                let outcome = run_with_internal(
+                let outcome = run_with_internal_checked(
                     self.kind,
                     self.circuit,
                     seed,
                     SimOptions::default(),
                     limits,
+                    defer_exact && self.require_exact,
                 )?;
                 ensure_exact_result(self.require_exact, &outcome.metadata)?;
                 Ok(outcome)

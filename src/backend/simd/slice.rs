@@ -145,18 +145,18 @@ pub(super) unsafe fn swap_slices_avx512(a: &mut [Complex64], b: &mut [Complex64]
 
 #[inline(always)]
 pub(crate) fn swap_slices(a: &mut [Complex64], b: &mut [Complex64]) {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len());
     #[cfg(target_arch = "x86_64")]
     if a.len() >= MIN_SIMD_SLICE {
         match simd_tier() {
             SimdTier::Avx512 => {
-                // SAFETY: AVX-512F detected, slices have equal length, and Rust's two
-                // mutable references guarantee non-overlap.
+                // SAFETY: AVX-512F detected, slices have equal length (asserted above),
+                // and Rust's two mutable references guarantee non-overlap.
                 unsafe { swap_slices_avx512(a, b) };
                 return;
             }
             SimdTier::Avx2Fma => {
-                // SAFETY: AVX2 checked above, slices have equal length,
+                // SAFETY: AVX2 checked above, slices have equal length (asserted above),
                 // and Rust's two mutable references guarantee non-overlap.
                 unsafe { swap_slices_avx2(a, b) };
                 return;
@@ -166,8 +166,8 @@ pub(crate) fn swap_slices(a: &mut [Complex64], b: &mut [Complex64]) {
     }
     #[cfg(target_arch = "aarch64")]
     if a.len() >= MIN_SIMD_SLICE {
-        // SAFETY: NEON is baseline on aarch64, slices have
-        // equal length, and Rust's two mutable references guarantee non-overlap.
+        // SAFETY: NEON is baseline on aarch64, slices have equal length (asserted above),
+        // and Rust's two mutable references guarantee non-overlap.
         unsafe { swap_slices_neon(a, b) };
         return;
     }
@@ -600,19 +600,19 @@ pub(crate) fn norm_sqr_to_slice_scaled(src: &[Complex64], dst: &mut [f64], scale
 
 #[inline(always)]
 fn norm_sqr_to_slice_impl<const SCALED: bool>(src: &[Complex64], dst: &mut [f64], scale: f64) {
-    debug_assert!(dst.len() >= src.len());
+    assert!(dst.len() >= src.len());
     #[cfg(target_arch = "x86_64")]
     if src.len() >= MIN_SIMD_SLICE {
         match simd_tier() {
             SimdTier::Avx512 => {
-                // SAFETY: AVX-512F detected. The destination length debug assert keeps
+                // SAFETY: AVX-512F detected. The destination length assert above keeps
                 // all stores in bounds.
                 unsafe { norm_sqr_to_slice_avx512::<SCALED>(src, dst, scale) };
                 return;
             }
             SimdTier::Avx2Fma => {
-                // SAFETY: AVX2 checked above. The destination length debug
-                // assert keeps all stores in bounds.
+                // SAFETY: AVX2 checked above. The destination length assert above keeps
+                // all stores in bounds.
                 unsafe { norm_sqr_to_slice_avx2::<SCALED>(src, dst, scale) };
                 return;
             }
@@ -621,8 +621,8 @@ fn norm_sqr_to_slice_impl<const SCALED: bool>(src: &[Complex64], dst: &mut [f64]
     }
     #[cfg(target_arch = "aarch64")]
     if src.len() >= MIN_SIMD_SLICE {
-        // SAFETY: NEON is baseline on aarch64. The
-        // destination length debug assert keeps all stores in bounds.
+        // SAFETY: NEON is baseline on aarch64. The destination length assert above keeps
+        // all stores in bounds.
         unsafe { norm_sqr_to_slice_neon::<SCALED>(src, dst, scale) };
         return;
     }
@@ -970,7 +970,7 @@ pub(crate) fn combine_global_half(
     c_self: Complex64,
     c_remote: Complex64,
 ) {
-    debug_assert_eq!(dst.len(), remote.len());
+    assert_eq!(dst.len(), remote.len());
     #[cfg(target_arch = "x86_64")]
     {
         let tier = simd_tier();

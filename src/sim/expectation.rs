@@ -1013,7 +1013,7 @@ pub(super) fn operator_variance_distributed(
             RouteRule::ExplicitBackend
         }
     };
-    let (first, second) = backend.operator_moments(&terms);
+    let (first, second) = backend.operator_moments(&terms)?;
     let metadata = backend_metadata(&backend).with_reason(reason);
     Ok(ObservableVariance {
         variance: second - first * first,
@@ -1072,7 +1072,7 @@ pub(super) fn grouped_expectation_distributed(
     let values = if combined.is_empty() {
         Vec::new()
     } else {
-        backend.pauli_expectations_from_masks(&combined)
+        backend.pauli_expectations_from_masks(&combined)?
     };
 
     let mut mean: f64 = terms
@@ -1111,7 +1111,7 @@ pub(super) fn grouped_expectation_distributed(
             .iter()
             .map(|&i| (terms[i].0, masks[i]))
             .collect();
-        let (m1, m2) = backend.operator_moments(&group_terms);
+        let (m1, m2) = backend.operator_moments(&group_terms)?;
         mean += m1;
         group_variances[gi] = (m2 - m1 * m1).max(0.0);
     }

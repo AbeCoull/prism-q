@@ -51,7 +51,7 @@ impl DistributedStatevectorBackend {
     pub(super) fn apply_planned(&mut self, instructions: &[Instruction]) -> Result<()> {
         let mut start = 0;
         while start < instructions.len() {
-            let end = self.plan_window(instructions, start);
+            let end = self.plan_window(instructions, start)?;
             #[cfg(feature = "gpu")]
             if self.is_on_gpu() {
                 self.apply_slice_gpu(&instructions[start..end])?;
@@ -81,7 +81,11 @@ impl DistributedStatevectorBackend {
     /// holds the position at window start. Victims are the local qubits outside
     /// the window whose next required use is furthest away; ties go to the
     /// lowest position.
-    pub(super) fn plan_window(&mut self, instructions: &[Instruction], start: usize) -> usize {
+    pub(super) fn plan_window(
+        &mut self,
+        instructions: &[Instruction],
+        start: usize,
+    ) -> Result<usize> {
         let local = self.local_qubits();
         let mut alias: Vec<usize> = (0..self.num_qubits).collect();
         let mut required: SmallVec<[usize; 16]> = SmallVec::new();
@@ -115,7 +119,7 @@ impl DistributedStatevectorBackend {
             }
             if required.len() + fresh.len() > local {
                 if end == start {
-                    return start + 1;
+                    return Ok(start + 1);
                 }
                 break;
             }
@@ -129,7 +133,7 @@ impl DistributedStatevectorBackend {
             .filter(|&q| self.qubit_map[q] >= local)
             .collect();
         if incoming.is_empty() {
-            return end;
+            return Ok(end);
         }
         let mut candidates: SmallVec<[(usize, usize); 16]> = (0..local)
             .filter(|&pos| !required.contains(&self.phys_map[pos]))
@@ -145,9 +149,9 @@ impl DistributedStatevectorBackend {
         candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (&q, &(victim, _)) in incoming.iter().zip(candidates.iter()) {
             let global_pos = self.qubit_map[q];
-            self.relabel_swap(victim, global_pos);
+            self.relabel_swap(victim, global_pos)?;
         }
-        end
+        Ok(end)
     }
 
     /// Fill each candidate's next required use, scanning from `from` with the

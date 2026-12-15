@@ -18,6 +18,7 @@ use crate::backend::statevector::{StatevectorBackend, rdm_pair_sums};
 #[cfg(feature = "parallel")]
 use crate::backend::{MIN_PAR_ELEMS, MIN_PAR_REDUCE_ELEMS, chunk_min_len};
 use crate::circuit::SmallVec;
+use crate::error::Result;
 use crate::gates::{
     BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Gate, MultiFusedData,
     is_diagonal_2x2,
@@ -649,20 +650,20 @@ pub(super) fn split_diagonal_batch(
     (scalar, local_entries)
 }
 
+pub(super) type GlobalNonDiag1q = SmallVec<[(usize, [[Complex64; 2]; 2]); 8]>;
+
 pub(super) fn apply_multi_fused_local(
     inner: &mut StatevectorBackend,
     data: &MultiFusedData,
     local: usize,
     rank: usize,
-) -> SmallVec<[(usize, [[Complex64; 2]; 2]); 8]> {
+) -> Result<GlobalNonDiag1q> {
     let mut split = split_multi_fused(&data.gates, local, rank);
     #[cfg(feature = "gpu")]
     if inner.is_gpu_resident() {
         if split.local_gates.is_empty() {
             if !is_phase_one(split.scalar) {
-                inner
-                    .gpu_scale_global(split.scalar)
-                    .expect("gpu multi_fused scalar");
+                inner.gpu_scale_global(split.scalar)?;
             }
         } else {
             if !is_phase_one(split.scalar) {
@@ -681,11 +682,9 @@ pub(super) fn apply_multi_fused_local(
                 gates: split.local_gates.into_vec(),
                 all_diagonal,
             };
-            inner
-                .apply_gate_ref(&Gate::MultiFused(Box::new(local_data)), &[])
-                .expect("gpu local multi_fused");
+            inner.apply_gate_ref(&Gate::MultiFused(Box::new(local_data)), &[])?;
         }
-        return split.global_nondiag;
+        return Ok(split.global_nondiag);
     }
     if split.local_gates.is_empty() {
         if !is_phase_one(split.scalar) {
@@ -710,7 +709,7 @@ pub(super) fn apply_multi_fused_local(
             inner.apply_multi_1q(&split.local_gates);
         }
     }
-    split.global_nondiag
+    Ok(split.global_nondiag)
 }
 
 pub(super) fn apply_batch_phase_local(
@@ -719,7 +718,7 @@ pub(super) fn apply_batch_phase_local(
     phases: &[(usize, Complex64)],
     local: usize,
     rank: usize,
-) {
+) -> Result<()> {
     #[cfg(feature = "gpu")]
     if inner.is_gpu_resident() {
         let zero = Complex64::new(0.0, 0.0);
@@ -728,16 +727,12 @@ pub(super) fn apply_batch_phase_local(
             BatchPhaseSplit::GlobalControl { scalar, local_1q } => match local_1q.len() {
                 0 => {
                     if !is_phase_one(scalar) {
-                        inner
-                            .gpu_scale_global(scalar)
-                            .expect("gpu batch_phase scalar");
+                        inner.gpu_scale_global(scalar)?;
                     }
                 }
                 1 => {
                     let (q, phase) = local_1q[0];
-                    inner
-                        .apply_1q_matrix(q, &[[scalar, zero], [zero, scalar * phase]])
-                        .expect("gpu batch_phase 1q");
+                    inner.apply_1q_matrix(q, &[[scalar, zero], [zero, scalar * phase]])?;
                 }
                 _ => {
                     let entries: Vec<DiagEntry> = local_1q
@@ -753,12 +748,10 @@ pub(super) fn apply_batch_phase_local(
                         })
                         .collect();
                     if diagonal_batch_fits(&entries) {
-                        inner
-                            .apply_gate_ref(
-                                &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(entries))),
-                                &[],
-                            )
-                            .expect("gpu batch_phase diag batch");
+                        inner.apply_gate_ref(
+                            &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(entries))),
+                            &[],
+                        )?;
                     } else {
                         let gates: Vec<(usize, [[Complex64; 2]; 2])> =
                             entries.iter().filter_map(DiagEntry::as_1q_matrix).collect();
@@ -766,9 +759,7 @@ pub(super) fn apply_batch_phase_local(
                             gates,
                             all_diagonal: true,
                         };
-                        inner
-                            .apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])
-                            .expect("gpu batch_phase multi_fused");
+                        inner.apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])?;
                     }
                 }
             },
@@ -777,21 +768,17 @@ pub(super) fn apply_batch_phase_local(
                 local_phases,
             } => {
                 if !local_phases.is_empty() {
-                    inner
-                        .apply_gate_ref(
-                            &Gate::BatchPhase(Box::new(BatchPhaseData::new(local_phases))),
-                            &[control],
-                        )
-                        .expect("gpu batch_phase local");
+                    inner.apply_gate_ref(
+                        &Gate::BatchPhase(Box::new(BatchPhaseData::new(local_phases))),
+                        &[control],
+                    )?;
                 }
                 if !is_phase_one(ctrl_phase) {
-                    inner
-                        .apply_1q_matrix(control, &[[ONE, zero], [zero, ctrl_phase]])
-                        .expect("gpu batch_phase ctrl_phase");
+                    inner.apply_1q_matrix(control, &[[ONE, zero], [zero, ctrl_phase]])?;
                 }
             }
         }
-        return;
+        return Ok(());
     }
     match split_batch_phase(control, phases, local, rank) {
         BatchPhaseSplit::Inactive => {}
@@ -886,6 +873,7 @@ pub(super) fn apply_batch_phase_local(
             }
         }
     }
+    Ok(())
 }
 
 fn apply_rzz_1q_residual(
@@ -933,33 +921,28 @@ pub(super) fn apply_batch_rzz_local(
     edges: &[(usize, usize, f64)],
     local: usize,
     rank: usize,
-) {
+) -> Result<()> {
     let split = split_batch_rzz(edges, local, rank);
     #[cfg(feature = "gpu")]
     if inner.is_gpu_resident() {
         let zero = Complex64::new(0.0, 0.0);
         if !split.local_edges.is_empty() {
-            inner
-                .apply_gate_ref(
-                    &Gate::BatchRzz(Box::new(BatchRzzData::new(split.local_edges))),
-                    &[],
-                )
-                .expect("gpu local batch_rzz");
+            inner.apply_gate_ref(
+                &Gate::BatchRzz(Box::new(BatchRzzData::new(split.local_edges))),
+                &[],
+            )?;
         }
         match split.local_1q.len() {
             0 => {
                 if !is_phase_one(split.scalar) {
-                    inner
-                        .gpu_scale_global(split.scalar)
-                        .expect("gpu batch_rzz scalar");
+                    inner.gpu_scale_global(split.scalar)?;
                 }
             }
             1 => {
                 let (q, angle) = split.local_1q[0];
                 let (d0, d1) = rzz_phases(angle);
                 inner
-                    .apply_1q_matrix(q, &[[d0 * split.scalar, zero], [zero, d1 * split.scalar]])
-                    .expect("gpu batch_rzz 1q");
+                    .apply_1q_matrix(q, &[[d0 * split.scalar, zero], [zero, d1 * split.scalar]])?;
             }
             _ => {
                 let mut gates: Vec<(usize, [[Complex64; 2]; 2])> = split
@@ -978,12 +961,10 @@ pub(super) fn apply_batch_rzz_local(
                     gates,
                     all_diagonal: true,
                 };
-                inner
-                    .apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])
-                    .expect("gpu batch_rzz residual");
+                inner.apply_gate_ref(&Gate::MultiFused(Box::new(data)), &[])?;
             }
         }
-        return;
+        return Ok(());
     }
     if split.local_edges.is_empty() {
         apply_rzz_1q_residual(inner, &split.local_1q, split.scalar);
@@ -1049,6 +1030,7 @@ pub(super) fn apply_batch_rzz_local(
             apply_rzz_1q_residual(inner, &split.local_1q, split.scalar);
         }
     }
+    Ok(())
 }
 
 pub(super) fn apply_diagonal_batch_local(
@@ -1056,17 +1038,15 @@ pub(super) fn apply_diagonal_batch_local(
     entries: &[DiagEntry],
     local: usize,
     rank: usize,
-) {
+) -> Result<()> {
     let (scalar, mut local_entries) = split_diagonal_batch(entries, local, rank);
     #[cfg(feature = "gpu")]
     if inner.is_gpu_resident() {
         if local_entries.is_empty() {
             if !is_phase_one(scalar) {
-                inner
-                    .gpu_scale_global(scalar)
-                    .expect("gpu diagonal_batch scalar");
+                inner.gpu_scale_global(scalar)?;
             }
-            return;
+            return Ok(());
         }
         if !is_phase_one(scalar) {
             if let Some(DiagEntry::Phase1q { d0, d1, .. }) = local_entries
@@ -1087,13 +1067,11 @@ pub(super) fn apply_diagonal_batch_local(
                 });
             }
         }
-        inner
-            .apply_gate_ref(
-                &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(local_entries))),
-                &[],
-            )
-            .expect("gpu local diagonal_batch");
-        return;
+        inner.apply_gate_ref(
+            &Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(local_entries))),
+            &[],
+        )?;
+        return Ok(());
     }
     match local_entries.len() {
         0 => {
@@ -1163,4 +1141,5 @@ pub(super) fn apply_diagonal_batch_local(
             );
         }
     }
+    Ok(())
 }

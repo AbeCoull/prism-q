@@ -402,6 +402,39 @@ fn auto_sparse_expectations_and_marginals_reuse_probe_state() {
 }
 
 #[test]
+fn auto_sparse_run_probes_once_and_matches_explicit_sparse() {
+    let limits = crate::Limits::new().max_statevector_qubits(8);
+    let mut circuit = crate::circuits::w_state_circuit(12);
+    circuit.num_classical_bits = 12;
+    for q in 0..12 {
+        circuit.add_measure(q, q);
+    }
+
+    for require_exact in [false, true] {
+        super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
+        let mut req = crate::simulate(&circuit).seed(42).limits(limits);
+        if require_exact {
+            req = req.require_exact();
+        }
+        let auto = req.run().unwrap();
+        assert_eq!(auto.metadata.backend, ResolvedBackend::Sparse);
+        assert_eq!(
+            super::dispatch::SPARSE_PROBES.with(|c| c.get()),
+            1,
+            "require_exact={require_exact}"
+        );
+
+        let explicit = crate::simulate(&circuit)
+            .backend(BackendKind::Sparse)
+            .seed(42)
+            .limits(limits)
+            .run()
+            .unwrap();
+        assert_eq!(auto.classical_bits, explicit.classical_bits);
+    }
+}
+
+#[test]
 fn auto_orbit_reuses_planned_symmetry_once_across_terminals() {
     let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(16)));
     let n = 20;

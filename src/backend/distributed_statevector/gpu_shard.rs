@@ -418,7 +418,7 @@ impl DistributedStatevectorBackend {
                                 self.inner.apply_instructions(&local_batch)?;
                                 local_batch.clear();
                             }
-                            self.make_local(&req);
+                            self.make_local(&req)?;
                         }
                     }
                     if matches!(gate, Gate::QftBlock { .. }) && !self.map_identity {

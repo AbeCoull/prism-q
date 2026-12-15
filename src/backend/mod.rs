@@ -256,13 +256,15 @@ pub(crate) mod sealed {
             &mut self,
             instructions: &[crate::circuit::Instruction],
             _start: usize,
-        ) -> usize {
-            instructions.len()
+        ) -> crate::error::Result<usize> {
+            Ok(instructions.len())
         }
 
         /// Move `qubit` into a local position before a one-qubit Kraus read so
         /// the reduced density matrix read and branch apply share one exchange.
-        fn prepare_kraus_1q(&mut self, _qubit: usize) {}
+        fn prepare_kraus_1q(&mut self, _qubit: usize) -> crate::error::Result<()> {
+            Ok(())
+        }
 
         /// Apply amplitude damping (`jump_moves_population`) or phase damping from the
         /// draw `r` with the branch chosen on the device, bit for bit as the trajectory

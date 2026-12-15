@@ -35,8 +35,8 @@ pub(crate) trait SlotWalk {
     fn fire(&mut self, slot: usize) -> Result<()>;
     /// Delimit a lookahead window starting at `start` in `list` and return its
     /// exclusive end index. Default processes the whole slice at once.
-    fn prepare_window(&mut self, list: &[Instruction], _start: usize) -> usize {
-        list.len()
+    fn prepare_window(&mut self, list: &[Instruction], _start: usize) -> Result<usize> {
+        Ok(list.len())
     }
 }
 
@@ -61,7 +61,7 @@ fn walk_slot_list(
 ) -> Result<()> {
     let mut start = 0;
     while start < list.len() {
-        let end = walk.prepare_window(list, start);
+        let end = walk.prepare_window(list, start)?;
         for (offset, instruction) in list[start..end].iter().enumerate() {
             let index = start + offset;
             match instruction {
@@ -124,7 +124,7 @@ impl<A: EventApplier> SlotWalk for TrajectoryWalk<'_, A> {
         Ok(())
     }
 
-    fn prepare_window(&mut self, list: &[Instruction], start: usize) -> usize {
+    fn prepare_window(&mut self, list: &[Instruction], start: usize) -> Result<usize> {
         self.backend.prepare_window(list, start)
     }
 }
@@ -155,7 +155,7 @@ impl SlotWalk for MemoryWalk<'_> {
         Ok(())
     }
 
-    fn prepare_window(&mut self, list: &[Instruction], start: usize) -> usize {
+    fn prepare_window(&mut self, list: &[Instruction], start: usize) -> Result<usize> {
         self.backend.prepare_window(list, start)
     }
 }
@@ -192,7 +192,7 @@ pub(crate) fn evolve_with_memory(
     if readout.is_empty() && noise.num_slots() == circuit.instructions.len() {
         let mut start = 0;
         while start < circuit.instructions.len() {
-            let end = backend.prepare_window(&circuit.instructions, start);
+            let end = backend.prepare_window(&circuit.instructions, start)?;
             for (instr, events) in circuit.instructions[start..end]
                 .iter()
                 .zip(noise.slots_from(start))
@@ -781,7 +781,7 @@ pub(super) fn evolve_noisy_eager<A: EventApplier>(
     if readout.is_empty() && noise.num_slots() == circuit.instructions.len() {
         let mut start = from;
         while start < circuit.instructions.len() {
-            let end = backend.prepare_window(&circuit.instructions, start);
+            let end = backend.prepare_window(&circuit.instructions, start)?;
             for (instr, events) in circuit.instructions[start..end]
                 .iter()
                 .zip(noise.slots_from(start))

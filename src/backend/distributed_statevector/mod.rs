@@ -662,15 +662,12 @@ impl DistributedStatevectorBackend {
     }
 
     /// Raw shard amplitudes on the host (borrowing on CPU, downloading on GPU).
-    pub(super) fn shard_host_cow(&self) -> std::borrow::Cow<'_, [Complex64]> {
+    pub(super) fn shard_host_cow(&self) -> Result<std::borrow::Cow<'_, [Complex64]>> {
         #[cfg(feature = "gpu")]
         if self.is_on_gpu() {
-            return std::borrow::Cow::Owned(
-                self.download_raw_gpu_shard()
-                    .expect("gpu shard download failed"),
-            );
+            return Ok(std::borrow::Cow::Owned(self.download_raw_gpu_shard()?));
         }
-        std::borrow::Cow::Borrowed(self.inner.state.as_slice())
+        Ok(std::borrow::Cow::Borrowed(self.inner.state.as_slice()))
     }
 
     /// Evaluate Pauli expectations from pre-validated circuit-qubit `(xmask, zmask, num_y)`
@@ -678,9 +675,12 @@ impl DistributedStatevectorBackend {
     /// exchanges this rank's slice at most once.
     ///
     /// Collective: every rank must call it with identical `masks`.
-    pub(crate) fn pauli_expectations_from_masks(&self, masks: &[(usize, usize, u32)]) -> Vec<f64> {
+    pub(crate) fn pauli_expectations_from_masks(
+        &self,
+        masks: &[(usize, usize, u32)],
+    ) -> Result<Vec<f64>> {
         if masks.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let comm = self.context.comm();
         let rank = self.context.rank();
@@ -725,8 +725,7 @@ impl DistributedStatevectorBackend {
             let sums = self
                 .inner
                 .gpu_pauli_sums(&request)
-                .expect("gpu_pauli_sums on GPU shard")
-                .expect("gpu_pauli_sums launch failed");
+                .expect("gpu_pauli_sums on GPU shard")?;
             partials[0] = sums[local_masks.len()].re;
             for (((&orig_idx, &(_, _, num_y)), &flip), sum) in local_indices
                 .iter()
@@ -745,13 +744,13 @@ impl DistributedStatevectorBackend {
                 }
             }
             let norm = totals[0];
-            return totals[1..]
+            return Ok(totals[1..]
                 .iter()
                 .map(|&total| if norm == 0.0 { 0.0 } else { total / norm })
-                .collect();
+                .collect());
         }
 
-        let state_cow = self.shard_host_cow();
+        let state_cow = self.shard_host_cow()?;
         let state = state_cow.as_ref();
         let tile = 1usize << self.exchange_chunk.min(state.len()).ilog2();
         let tile_mask = tile - 1;
@@ -856,10 +855,10 @@ impl DistributedStatevectorBackend {
             }
         }
         let norm = totals[0];
-        totals[1..]
+        Ok(totals[1..]
             .iter()
             .map(|&total| if norm == 0.0 { 0.0 } else { total / norm })
-            .collect()
+            .collect())
     }
 
     /// Compute this rank's shard of `H |psi>` for a weighted Pauli sum, exchanging
@@ -932,9 +931,12 @@ impl DistributedStatevectorBackend {
     /// pass without expanding `H^2`.
     ///
     /// Collective: every rank must call it with identical `terms`.
-    pub(crate) fn operator_moments(&self, terms: &[(f64, (usize, usize, u32))]) -> (f64, f64) {
+    pub(crate) fn operator_moments(
+        &self,
+        terms: &[(f64, (usize, usize, u32))],
+    ) -> Result<(f64, f64)> {
         if terms.is_empty() {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let comm = self.context.comm();
         let rank = self.context.rank();
@@ -955,12 +957,9 @@ impl DistributedStatevectorBackend {
                 })
                 .collect();
             let table = crate::observable::OperatorTable::new(&local_terms);
-            return self
-                .inner
-                .operator_moments(&table)
-                .expect("gpu operator_moments failed");
+            return self.inner.operator_moments(&table);
         }
-        let state_cow = self.shard_host_cow();
+        let state_cow = self.shard_host_cow()?;
         let state = state_cow.as_ref();
         let (s0, s1, s2) = if all_local {
             let local_terms: Vec<(f64, (usize, usize, u32))> = terms
@@ -992,9 +991,9 @@ impl DistributedStatevectorBackend {
             total[2] += chunk[2];
         }
         if total[0] == 0.0 {
-            (0.0, 0.0)
+            Ok((0.0, 0.0))
         } else {
-            (total[1] / total[0], total[2] / total[0])
+            Ok((total[1] / total[0], total[2] / total[0]))
         }
     }
 
@@ -1047,8 +1046,8 @@ impl DistributedStatevectorBackend {
     pub(crate) fn expectation_value_and_lambda_shard(
         &self,
         terms: &[(f64, (usize, usize, u32))],
-    ) -> (f64, Vec<Complex64>) {
-        let state_cow = self.shard_host_cow();
+    ) -> Result<(f64, Vec<Complex64>)> {
+        let state_cow = self.shard_host_cow()?;
         let state = state_cow.as_ref();
         let lambda_shard = self.apply_pauli_sum_with_state(state, terms);
         let (local_norm, local_val, _) =
@@ -1065,7 +1064,7 @@ impl DistributedStatevectorBackend {
         } else {
             total_val / total_norm
         };
-        (value, lambda_shard)
+        Ok((value, lambda_shard))
     }
 
     /// Imaginary parts `Im <lambda | P_m | phi>` for every generator mask in
@@ -1078,18 +1077,18 @@ impl DistributedStatevectorBackend {
         lambda: &Self,
         phi: &Self,
         masks: &[(usize, usize, u32)],
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>> {
         debug_assert_eq!(lambda.qubit_map, phi.qubit_map);
         debug_assert_eq!(lambda.local_qubits(), phi.local_qubits());
         if masks.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let comm = phi.context.comm();
         let rank = phi.context.rank();
         let local_qubits = phi.local_qubits();
         let local_mask = (1usize << local_qubits) - 1;
-        let phi_cow = phi.shard_host_cow();
-        let lam_cow = lambda.shard_host_cow();
+        let phi_cow = phi.shard_host_cow()?;
+        let lam_cow = lambda.shard_host_cow()?;
         let phi_state = phi_cow.as_ref();
         let lam_state = lam_cow.as_ref();
         let tile = 1usize << phi.exchange_chunk.min(phi_state.len()).ilog2();
@@ -1217,7 +1216,7 @@ impl DistributedStatevectorBackend {
                 *total += part;
             }
         }
-        totals
+        Ok(totals)
     }
 
     /// Apply a one qubit gate whose target is stored in the rank id.
@@ -1262,18 +1261,19 @@ impl crate::backend::sealed::Sealed for DistributedStatevectorBackend {
         DistributedStatevectorBackend::check_stream_agreement(self, raw, fused, num_qubits)
     }
 
-    fn prepare_window(&mut self, instructions: &[Instruction], start: usize) -> usize {
+    fn prepare_window(&mut self, instructions: &[Instruction], start: usize) -> Result<usize> {
         if self.relabel && self.global_qubits > 0 {
             self.plan_window(instructions, start)
         } else {
-            instructions.len()
+            Ok(instructions.len())
         }
     }
 
-    fn prepare_kraus_1q(&mut self, qubit: usize) {
+    fn prepare_kraus_1q(&mut self, qubit: usize) -> Result<()> {
         if self.relabel && self.global_qubits > 0 {
-            self.make_local(&[qubit]);
+            self.make_local(&[qubit])?;
         }
+        Ok(())
     }
 }
 
@@ -1387,10 +1387,7 @@ impl Backend for DistributedStatevectorBackend {
             Instruction::Measure {
                 qubit,
                 classical_bit,
-            } => {
-                self.measure_dist(*qubit, *classical_bit);
-                Ok(())
-            }
+            } => self.measure_dist(*qubit, *classical_bit),
             Instruction::Reset { qubit } => self.reset_dist(*qubit),
             Instruction::Barrier { .. } => Ok(()),
             Instruction::Save { label, .. } => Err(crate::backend::save_not_applied(
@@ -1459,7 +1456,7 @@ impl Backend for DistributedStatevectorBackend {
     }
 
     fn qubit_probability(&self, qubit: usize) -> Result<f64> {
-        Ok(self.prob_one_global(self.physical_qubit(qubit)))
+        self.prob_one_global(self.physical_qubit(qubit))
     }
 
     /// Trait-level entry to [`DistributedStatevectorBackend::sample_state_indices`],
@@ -1493,7 +1490,7 @@ impl Backend for DistributedStatevectorBackend {
         for observable in observables {
             masks.push(crate::observable::pauli_masks(observable, self.num_qubits)?);
         }
-        Ok(self.pauli_expectations_from_masks(&masks))
+        self.pauli_expectations_from_masks(&masks)
     }
 
     /// Read in place, since `&self` cannot relabel. A local qubit folds the
@@ -1513,7 +1510,7 @@ impl Backend for DistributedStatevectorBackend {
             let comm = self.context.comm();
             let partner = self.context.rank() ^ (1usize << self.global_bit(pos));
             let high = self.rank_bit_set(pos);
-            let state_cow = self.shard_host_cow();
+            let state_cow = self.shard_host_cow()?;
             let state = state_cow.as_ref();
             let half = state.len() / 2;
             let (keep, send) = if high {
@@ -1593,13 +1590,13 @@ impl Backend for DistributedStatevectorBackend {
         for &q in subsystem {
             self.last_used[q] = self.tick;
         }
-        self.make_local(subsystem);
+        self.make_local(subsystem)?;
         let positions: SmallVec<[usize; 8]> =
             subsystem.iter().map(|&q| self.qubit_map[q]).collect();
-        let state_cow = self.shard_host_cow();
+        let state_cow = self.shard_host_cow()?;
         let block = dense_reduced_density(state_cow.as_ref(), self.local_qubits(), &positions);
         if !self.relabel {
-            self.restore_identity_map();
+            self.restore_identity_map()?;
         }
 
         let gathered = self.context.comm().allgather_c64(&block);
@@ -1651,7 +1648,7 @@ impl Backend for DistributedStatevectorBackend {
             self.tick += 1;
             self.last_used[qubit] = self.tick;
             if !diagonal {
-                self.make_local(&[qubit]);
+                self.make_local(&[qubit])?;
             }
         }
 
@@ -1660,10 +1657,9 @@ impl Backend for DistributedStatevectorBackend {
             return self.inner.apply_1q_matrix(target, matrix);
         }
         if diagonal {
-            self.apply_global_diagonal_1q(target, matrix[0][0], matrix[1][1]);
+            self.apply_global_diagonal_1q(target, matrix[0][0], matrix[1][1])
         } else {
-            self.apply_global_1q(target, *matrix);
+            self.apply_global_1q(target, *matrix)
         }
-        Ok(())
     }
 }

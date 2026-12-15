@@ -1276,7 +1276,7 @@ fn adjoint_gradient_edge_cases_and_tiled_sandwiches() {
                 lam.set_relabel(false);
                 lam.set_exchange_chunk(chunk);
                 lam.init_from_amplitudes(lam_amps.clone(), 0).unwrap();
-                DistributedStatevectorBackend::pauli_sandwiches_im(&lam, &phi, &masks)
+                DistributedStatevectorBackend::pauli_sandwiches_im(&lam, &phi, &masks).unwrap()
             });
             for actual in per_rank {
                 for (i, (&e, &a)) in expected.iter().zip(actual.iter()).enumerate() {

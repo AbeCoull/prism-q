@@ -662,12 +662,12 @@ impl PreparedGate1q {
 
     #[inline(always)]
     pub(crate) fn apply(&self, lo: &mut [Complex64], hi: &mut [Complex64]) {
-        debug_assert_eq!(lo.len(), hi.len());
+        assert_eq!(lo.len(), hi.len());
 
         #[cfg(target_arch = "x86_64")]
         {
             // SAFETY: The selected tier is guarded by runtime feature checks
-            // in the constructor. Slices have matching lengths by debug assert.
+            // in the constructor. Slices have matching lengths (asserted above).
             unsafe {
                 match self.tier {
                     SimdTier::Avx512 => {
@@ -719,10 +719,15 @@ impl PreparedGate1q {
     /// `CAP_AVX2_STATE` the AVX2 and AVX-512 loops take states of at most 8192 amplitudes.
     #[inline(always)]
     fn apply_loop<const CAP_AVX2_STATE: bool>(&self, state: &mut [Complex64], target: usize) {
+        assert!(
+            state.len().is_power_of_two() && target < state.len().trailing_zeros() as usize,
+            "state length {} invalid for target qubit {target}",
+            state.len()
+        );
         #[cfg(target_arch = "x86_64")]
         {
             // SAFETY: The selected tier is guarded by runtime feature checks
-            // in the constructor. The target index is validated by circuit construction.
+            // in the constructor, and `state.len()` and `target` are validated above.
             unsafe {
                 const MAX_AVX2_STATE: usize = 8192;
                 let wide = !CAP_AVX2_STATE || state.len() <= MAX_AVX2_STATE;
@@ -818,9 +823,10 @@ impl PreparedGate1q {
 
     #[inline(always)]
     pub(crate) fn apply_slice_pairs(&self, lo: &mut [Complex64], hi: &mut [Complex64]) {
-        debug_assert_eq!(lo.len(), hi.len());
+        assert_eq!(lo.len(), hi.len());
         for k in 0..lo.len() {
-            // SAFETY: k < lo.len() == hi.len() by debug_assert.
+            // SAFETY: `k < lo.len() == hi.len()` (asserted above), and the two mutable
+            // slices are disjoint.
             unsafe {
                 let a_ptr = (lo.as_mut_ptr().add(k)) as *mut f64;
                 let b_ptr = (hi.as_mut_ptr().add(k)) as *mut f64;
@@ -1106,8 +1112,8 @@ pub(crate) fn apply_1q_sandwich_blocked(
     qubit: usize,
     mat: &[[Complex64; 2]; 2],
 ) {
-    debug_assert_eq!(rho.len(), 1usize << (2 * n));
-    debug_assert!(qubit < n);
+    assert!(qubit < n && 2 * n < usize::BITS as usize);
+    assert_eq!(rho.len(), 1usize << (2 * n));
     let rbit = 1usize << (qubit + n);
     let cbit = 1usize << qubit;
     let conj = [

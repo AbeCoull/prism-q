@@ -1111,3 +1111,31 @@ fn repeated_measure_reset_folds_pending_norm_without_overflow() {
     assert!((total - 1.0).abs() < 1e-12, "probs sum {total} != 1.0");
     assert!((probs[0] - 1.0).abs() < 1e-12, "post-reset state not |00>");
 }
+
+#[test]
+fn statevector_overlap_sq_is_native_past_export_cap() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_export_qubits(4)));
+    let mut left_c = Circuit::new(6, 0);
+    left_c.add_gate(Gate::H, &[0]);
+    left_c.add_gate(Gate::Ry(0.7), &[1]);
+    left_c.add_gate(Gate::Cx, &[0, 5]);
+    let mut right_c = left_c.clone();
+    right_c.add_gate(Gate::Rz(0.9), &[1]);
+
+    let mut left = StatevectorBackend::with_limits(42, &limits);
+    let mut right = StatevectorBackend::with_limits(42, &limits);
+    sim::run_on(&mut left, &left_c).unwrap();
+    sim::run_on(&mut right, &right_c).unwrap();
+
+    // Exporting either vector would exceed the 4-qubit export cap, so success proves
+    // the zero-copy host dot product ran instead of `export_overlap_sq`.
+    assert!(left.export_statevector().is_err());
+    let native = left.overlap_sq(&right).unwrap();
+    let expected =
+        crate::backend::overlap::dense_overlap_sq(left.state_vector(), right.state_vector());
+    assert!(
+        (native - expected).abs() < 1e-12,
+        "native {native} vs {expected}"
+    );
+    assert!((left.overlap_sq(&left).unwrap() - 1.0).abs() < 1e-12);
+}

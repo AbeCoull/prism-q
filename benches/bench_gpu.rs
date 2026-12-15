@@ -1211,7 +1211,7 @@ fn bench_gpu_observable_and_export(c: &mut Criterion) {
     bench_gpu_hamiltonian_query(
         c.benchmark_group("gpu/observable_variance"),
         sizes_22,
-        kind,
+        kind.clone(),
         |kind, circ, obs| {
             sim::simulate(circ)
                 .backend(kind.clone())
@@ -1220,6 +1220,27 @@ fn bench_gpu_observable_and_export(c: &mut Criterion) {
                 .unwrap()
         },
     );
+    {
+        let mut group = c.benchmark_group("gpu/observable_variance_jw");
+        configure_group(&mut group);
+        let n = 20usize;
+        let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let observable =
+            PauliObservable::from_terms(circuits::jordan_wigner_hamiltonian(n, 3000, SEED))
+                .unwrap();
+        group.bench_with_input(BenchmarkId::new("jw_3000", n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(kind.clone())
+                        .seed(SEED)
+                        .observable_variance(&observable)
+                        .unwrap(),
+                )
+            });
+        });
+        group.finish();
+    }
 
     let mut group = c.benchmark_group("gpu/export");
     configure_group(&mut group);
@@ -2089,6 +2110,29 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
                         })
                         .seed(42)
                         .expectation_gradient(black_box(&ham), black_box(&qaoa_params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+        }
+    }
+
+    {
+        let n = 20usize;
+        let hea = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let hea_params = Parameters::all_rotations(&hea);
+        let jw_ham =
+            PauliObservable::from_terms(circuits::jordan_wigner_hamiltonian(n, 3000, SEED))
+                .unwrap();
+        if ctx.fits_statevector(n + 1).unwrap_or(false) {
+            group.bench_function(BenchmarkId::new("jw_3000_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&hea))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&jw_ham), black_box(&hea_params))
                         .unwrap();
                     black_box(g.gradient)
                 });

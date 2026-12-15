@@ -25,6 +25,12 @@ pub(crate) const RADJ_RY_GRAD_ONLY: u32 = 6;
 
 const BLOCK_SIZE: u32 = 256;
 const REDUCE_BLOCKS_CAP: usize = 256;
+const TILED_OP_TILE_MASK: u64 = 1023;
+const TILED_OP_MAX_BLOCKS: usize = 1024;
+const TILED_OP_DIRECT_MAX_ZLO: u32 = 16;
+
+pub(crate) const MIN_GPU_TILED_DIM: usize = 1024;
+pub(crate) const MIN_GPU_TILED_TERMS: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -180,6 +186,176 @@ pub(crate) fn launch_real_build_lambda_and_value(
     let mut host = vec![0.0f64; blocks];
     partials.copy_to_host(ctx.device(), &mut host)?;
     Ok(host.into_iter().sum())
+}
+
+/// Evaluate `H|phi>` (optionally written to `lambda`) and return unnormalized
+/// `(sum |phi|^2, Re <phi|H phi>, sum |H phi|^2)` using a 1024-amplitude SMEM
+/// high-bit-tiled Walsh-Hadamard kernel.
+pub(crate) fn launch_complex_tiled_operator(
+    ctx: &GpuContext,
+    phi: &GpuBuffer<f64>,
+    lambda: Option<&mut GpuBuffer<f64>>,
+    dim: usize,
+    raw_terms: &[(u64, u64, f64, f64)],
+) -> Result<(f64, f64, f64)> {
+    debug_assert!(dim >= MIN_GPU_TILED_DIM && dim.is_power_of_two());
+
+    let mut flat: Vec<(u64, u32, u32, u64, f64, f64)> = Vec::with_capacity(raw_terms.len());
+    for &(xmask, zmask, re, im) in raw_terms {
+        flat.push((
+            xmask & !TILED_OP_TILE_MASK,
+            (xmask & TILED_OP_TILE_MASK) as u32,
+            (zmask & TILED_OP_TILE_MASK) as u32,
+            zmask & !TILED_OP_TILE_MASK,
+            re,
+            im,
+        ));
+    }
+    flat.sort_unstable_by_key(|&(x_hi, x_lo, z_lo, z_hi, _, _)| (x_hi, x_lo, z_lo, z_hi));
+
+    let mut bucket_xhi = Vec::new();
+    let mut bucket_sub_offsets = vec![0u32];
+    let mut sub_xlo = Vec::new();
+    let mut sub_mode = Vec::new();
+    let mut sub_zlo_offsets = vec![0u32];
+    let mut zlo_vals = Vec::new();
+    let mut zlo_term_offsets = vec![0u32];
+    let mut term_zhi = Vec::with_capacity(flat.len());
+    let mut term_re = Vec::with_capacity(flat.len());
+    let mut term_im = Vec::with_capacity(flat.len());
+
+    let mut i = 0;
+    while i < flat.len() {
+        let x_hi = flat[i].0;
+        let sub_start = sub_xlo.len();
+        while i < flat.len() && flat[i].0 == x_hi {
+            let x_lo = flat[i].1;
+            let zlo_start = zlo_vals.len();
+            while i < flat.len() && flat[i].0 == x_hi && flat[i].1 == x_lo {
+                let z_lo = flat[i].2;
+                let term_start = term_zhi.len();
+                while i < flat.len() && flat[i].0 == x_hi && flat[i].1 == x_lo && flat[i].2 == z_lo
+                {
+                    let z_hi = flat[i].3;
+                    let mut acc_re = flat[i].4;
+                    let mut acc_im = flat[i].5;
+                    i += 1;
+                    while i < flat.len()
+                        && flat[i].0 == x_hi
+                        && flat[i].1 == x_lo
+                        && flat[i].2 == z_lo
+                        && flat[i].3 == z_hi
+                    {
+                        acc_re += flat[i].4;
+                        acc_im += flat[i].5;
+                        i += 1;
+                    }
+                    if acc_re != 0.0 || acc_im != 0.0 {
+                        term_zhi.push(z_hi);
+                        term_re.push(acc_re);
+                        term_im.push(acc_im);
+                    }
+                }
+                if term_zhi.len() > term_start {
+                    zlo_vals.push(z_lo);
+                    zlo_term_offsets.push(require_u32(
+                        "adjoint_complex_tiled_operator",
+                        "term_offset",
+                        term_zhi.len(),
+                    )?);
+                }
+            }
+            if zlo_vals.len() > zlo_start {
+                let n_zlo = (zlo_vals.len() - zlo_start) as u32;
+                sub_xlo.push(x_lo);
+                sub_mode.push(u32::from(n_zlo > TILED_OP_DIRECT_MAX_ZLO));
+                sub_zlo_offsets.push(require_u32(
+                    "adjoint_complex_tiled_operator",
+                    "zlo_offset",
+                    zlo_vals.len(),
+                )?);
+            }
+        }
+        if sub_xlo.len() > sub_start {
+            bucket_xhi.push(x_hi);
+            bucket_sub_offsets.push(require_u32(
+                "adjoint_complex_tiled_operator",
+                "sub_offset",
+                sub_xlo.len(),
+            )?);
+        }
+    }
+
+    if bucket_xhi.is_empty() {
+        return Ok((0.0, 0.0, 0.0));
+    }
+
+    let dev = ctx.device();
+    let d_bucket_xhi = GpuBuffer::from_host(dev, &bucket_xhi)?;
+    let d_bucket_sub_offsets = GpuBuffer::from_host(dev, &bucket_sub_offsets)?;
+    let d_sub_xlo = GpuBuffer::from_host(dev, &sub_xlo)?;
+    let d_sub_mode = GpuBuffer::from_host(dev, &sub_mode)?;
+    let d_sub_zlo_offsets = GpuBuffer::from_host(dev, &sub_zlo_offsets)?;
+    let d_zlo_vals = GpuBuffer::from_host(dev, &zlo_vals)?;
+    let d_zlo_term_offsets = GpuBuffer::from_host(dev, &zlo_term_offsets)?;
+    let d_term_zhi = GpuBuffer::from_host(dev, &term_zhi)?;
+    let d_term_re = GpuBuffer::from_host(dev, &term_re)?;
+    let d_term_im = GpuBuffer::from_host(dev, &term_im)?;
+
+    let num_tiles = dim >> 10;
+    let blocks = num_tiles.clamp(1, TILED_OP_MAX_BLOCKS);
+    let mut partials = GpuBuffer::<f64>::alloc_zeros(dev, 3 * blocks)?;
+    let (stream, func) = stream_and_fn(ctx, "adjoint_complex_tiled_operator")?;
+    let dim_u64 = dim as u64;
+    let num_buckets = require_u32(
+        "adjoint_complex_tiled_operator",
+        "num_buckets",
+        bucket_xhi.len(),
+    )?;
+    let write_lambda: i32 = i32::from(lambda.is_some());
+
+    let mut builder = stream.launch_builder(&func);
+    builder.arg(phi.raw());
+    match lambda {
+        Some(lam) => {
+            builder.arg(lam.raw_mut());
+        }
+        None => {
+            builder.arg(phi.raw());
+        }
+    }
+    builder
+        .arg(&dim_u64)
+        .arg(d_bucket_xhi.raw())
+        .arg(d_bucket_sub_offsets.raw())
+        .arg(&num_buckets)
+        .arg(d_sub_xlo.raw())
+        .arg(d_sub_mode.raw())
+        .arg(d_sub_zlo_offsets.raw())
+        .arg(d_zlo_vals.raw())
+        .arg(d_zlo_term_offsets.raw())
+        .arg(d_term_zhi.raw())
+        .arg(d_term_re.raw())
+        .arg(d_term_im.raw())
+        .arg(&write_lambda)
+        .arg(partials.raw_mut());
+    let cfg = linear_cfg(BLOCK_SIZE, blocks as u32);
+    // SAFETY: signature matches `adjoint_complex_tiled_operator` in `adjoint.cu`.
+    // `phi` holds `dim` complex amplitudes (`dim >= 1024`, power of two), every CSR
+    // offset array bounds its target buffer, `lambda` is only written when
+    // `write_lambda != 0`, and `partials` holds three f64s per launched block.
+    unsafe { launch_counted(builder, cfg, "adjoint_complex_tiled_operator", dev, 1) }?;
+
+    let mut host = vec![0.0f64; 3 * blocks];
+    partials.copy_to_host(dev, &mut host)?;
+    let (s0, s1, s2) = host
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .fold((0.0, 0.0, 0.0), |acc, p| {
+            (acc.0 + p[0], acc.1 + p[1], acc.2 + p[2])
+        });
+    Ok((s0, s1, s2))
 }
 
 pub(crate) fn launch_complex_pauli_sandwiches_im(

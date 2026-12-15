@@ -295,6 +295,9 @@ fn expectation_route_exactness(
             common_observable_route_exactness(common, kind, circuit, limits)
         }
         ExpectationRoute::Statevector => (ResolvedBackend::Statevector, PlannedExactness::Exact),
+        ExpectationRoute::Tapered(tr) => {
+            expectation_route_exactness(&tr.inner, kind, &tr.tapered.circuit, limits)
+        }
     }
 }
 

@@ -157,6 +157,34 @@ pub(crate) fn reduce_adjoint_observable(
     Ok((masked, in_cone, kept))
 }
 
+pub(crate) struct TaperedAdjoint {
+    pub(crate) circuit: Circuit,
+    pub(crate) hamiltonian: Vec<(f64, Vec<PauliTerm>)>,
+    pub(crate) params: Parameters,
+}
+
+/// Attempt automatic Z_2 qubit tapering for an adjoint gradient request.
+pub(crate) fn try_taper_adjoint(
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    limits: &ResolvedLimits,
+) -> Option<TaperedAdjoint> {
+    let (tapered, t_params) = crate::circuit::tapering::taper_circuit(
+        circuit,
+        Some(params),
+        None,
+        crate::circuit::tapering::TaperOptions::for_statevector(limits.statevector_qubits.value),
+    )?;
+    let t_params = t_params?;
+    let t_ham = tapered.taper_weighted_terms(hamiltonian);
+    Some(TaperedAdjoint {
+        circuit: tapered.circuit,
+        hamiltonian: t_ham,
+        params: t_params,
+    })
+}
+
 /// [`run_expectation_gradient`] under `limits`.
 ///
 /// `fused_forward`, when given, is `circuit` already fused for the statevector at
@@ -180,6 +208,16 @@ pub(crate) fn expectation_gradient_within(
     )? {
         return Ok(grad);
     }
+
+    let tapered_owned = if fused_forward.is_none() {
+        try_taper_adjoint(circuit, hamiltonian, params, limits)
+    } else {
+        None
+    };
+    let (circuit, hamiltonian, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
+        None => (circuit, hamiltonian, params),
+    };
 
     let cap = limits.statevector_qubits;
     if circuit.num_qubits > cap.value {

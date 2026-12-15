@@ -523,15 +523,28 @@ pub(super) fn inspect<S>(
                     RouteRule::ExplicitBackend,
                 ));
             }
-            let n = req.circuit.num_qubits;
             let subspace = crate::engines::subspace::can_run_subspace_adjoint(
                 req.circuit,
                 hamiltonian.terms(),
                 parameters,
                 limits,
             );
-            let real =
-                !subspace && gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
+            let tapered_grad = if !subspace {
+                crate::engines::adjoint_gradient::try_taper_adjoint(
+                    req.circuit,
+                    hamiltonian.terms(),
+                    parameters,
+                    limits,
+                )
+            } else {
+                None
+            };
+            let (eff_circuit, eff_ham) = match &tapered_grad {
+                Some(t) => (&t.circuit, t.hamiltonian.as_slice()),
+                None => (req.circuit, hamiltonian.terms()),
+            };
+            let n = eff_circuit.num_qubits;
+            let real = !subspace && gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
             let rule = if req.kind.is_auto() {
                 RouteRule::Default
             } else {
@@ -549,7 +562,7 @@ pub(super) fn inspect<S>(
                 && n >= crate::gpu::min_qubits()
             {
                 let soft = matches!(req.kind, BackendKind::AutoGpu { .. });
-                let gpu_real = gradient::adjoint_is_real_eligible(req.circuit, hamiltonian.terms());
+                let gpu_real = gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
                 let gpu_resolved = if gpu_real {
                     ResolvedBackend::RealStatevector
                 } else {
@@ -1589,6 +1602,9 @@ fn inspect_expectation(
             limits,
             rule,
         ),
+        ExpectationRoute::Tapered(tr) => {
+            return inspect_expectation(tr.inner, kind, &tr.tapered.circuit, limits);
+        }
     })
 }
 

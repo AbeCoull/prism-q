@@ -222,7 +222,7 @@ For noisy expectation values and gradients past the density-matrix cap, see
 ## Gates compiled from pulses (`prism_q.pulse`)
 
 The `prism_q.pulse` submodule wraps the `unstable-pulse` transmon integrator for one to
-three coupled transmons (`MAX_DIMENSION = 512`), compiling a `Schedule` into a nearest
+three coupled transmons (`MAX_DIMENSION = 4096`), compiling a `Schedule` into a nearest
 computational unitary, leakage probabilities, a residual Kraus channel (`error_after`),
 and Pauli twirl rates (`pauli_rates`). The submodule is registered in every build; check
 `pulse.is_supported()` to see whether the extension was compiled with `unstable-pulse`

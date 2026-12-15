@@ -15,7 +15,7 @@ pub use schedule::{Envelope, Schedule};
 use num_complex::Complex64;
 
 /// Largest product of per-site levels a device may have.
-pub const MAX_DIMENSION: usize = 512;
+pub const MAX_DIMENSION: usize = 4096;
 
 /// Invalid device or schedule input to [`compile`] and [`evolve`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -91,10 +91,13 @@ pub fn compile(
     let plan = integrate::Plan::new(device, schedule, substeps)?;
     if device.has_relaxation() {
         let evolution = plan.channel();
-        CompiledGate::with_channel(device, evolution)
-    } else {
+        CompiledGate::with_channel(device, schedule, substeps, evolution)
+    } else if plan.dimension() <= integrate::SPARSE_DIM_THRESHOLD {
         let propagator = plan.propagator();
         CompiledGate::new(device, propagator)
+    } else {
+        let closed = plan.closed_subspace();
+        CompiledGate::from_closed_subspace(device, schedule, substeps, closed)
     }
 }
 

@@ -860,7 +860,7 @@ fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
 
     fn dense_real_circuit(n: usize) -> Circuit {
         let mut c = Circuit::new(n, 0);
-        for layer in 0..3 {
+        for layer in 0..5 {
             for q in 0..n {
                 c.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.27 * layer as f64), &[q]);
             }
@@ -870,6 +870,9 @@ fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
             for q in 0..n / 2 {
                 c.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
             }
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.11 * (q + 1) as f64), &[q]);
         }
         c
     }

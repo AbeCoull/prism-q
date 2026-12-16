@@ -9,6 +9,7 @@ use prism_q::circuit::Circuit;
 use prism_q::circuit::fusion::fuse_circuit;
 use prism_q::gates::Gate;
 use prism_q::sim::gradient::{run_expectation_gradient, run_expectation_gradient_shift};
+use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use prism_q::sim::{run_expectation_values, run_observable_expectation};
 use prism_q::{
     BackendKind, Instruction, Parameters, PauliObservable, PauliTerm, PreparedCircuit, circuits,
@@ -959,6 +960,168 @@ fn bench_tapering(c: &mut Criterion) {
     group.finish();
 }
 
+fn shallow_2d_grid_circuit(rows: usize, cols: usize, depth: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let n = rows * cols;
+    let mut layers = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for r in 0..rows {
+        for c in 0..cols {
+            let u = r * cols + c;
+            if c + 1 < cols {
+                layers[c % 2].push((u, u + 1));
+            }
+            if r + 1 < rows {
+                layers[2 + (r % 2)].push((u, u + cols));
+            }
+        }
+    }
+    let mut circuit = Circuit::new(n, 0);
+    for layer in 0..depth {
+        for q in 0..n {
+            circuit.add_gate(Gate::Ry(rng.random_range(0.1..2.5)), &[q]);
+            circuit.add_gate(Gate::Rz(rng.random_range(0.1..2.5)), &[q]);
+        }
+        for &(a, b) in &layers[layer % 4] {
+            circuit.add_gate(Gate::Cx, &[a, b]);
+        }
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(rng.random_range(0.1..2.5)), &[q]);
+    }
+    circuit
+}
+
+/// Causal cone compaction, trailing Clifford peeling, and cone clustering on
+/// shallow 2D grids plus a full cone brickwork abort control.
+fn bench_expectation_causal_cone_prepass(c: &mut Criterion) {
+    let mut group = c.benchmark_group("expectation/causal_cone_prepass");
+    configure_group(&mut group);
+
+    let grid20 = shallow_2d_grid_circuit(4, 5, 3, SEED);
+    let single_z0 = vec![vec![PauliTerm::z(0)]];
+    group.bench_with_input(
+        BenchmarkId::from_parameter("grid20_local_z"),
+        &grid20,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::Statevector)
+                        .seed(42)
+                        .expectation_values(&single_z0)
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
+    let mut grid20_tail = grid20.clone();
+    for _ in 0..2 {
+        for q in 0..20 {
+            grid20_tail.add_gate(Gate::H, &[q]);
+            grid20_tail.add_gate(Gate::S, &[q]);
+        }
+        for q in (0..20).step_by(2) {
+            grid20_tail.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    group.bench_with_input(
+        BenchmarkId::from_parameter("grid20_clifford_tail"),
+        &grid20_tail,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::Statevector)
+                        .seed(42)
+                        .expectation_values(&single_z0)
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
+    let mut full_h_obs: Vec<Vec<PauliTerm>> = (0..20).map(|q| vec![PauliTerm::z(q)]).collect();
+    for r in 0..4 {
+        for col in 0..5 {
+            let u = r * 5 + col;
+            if col + 1 < 5 {
+                full_h_obs.push(vec![PauliTerm::z(u), PauliTerm::z(u + 1)]);
+            }
+            if r + 1 < 4 {
+                full_h_obs.push(vec![PauliTerm::z(u), PauliTerm::z(u + 5)]);
+            }
+        }
+    }
+    group.bench_with_input(
+        BenchmarkId::from_parameter("grid20_full_h"),
+        &grid20,
+        |b, circ| {
+            b.iter(|| black_box(run_expectation_values(circ, &full_h_obs, 42).unwrap()));
+        },
+    );
+
+    let grid12 = shallow_2d_grid_circuit(3, 4, 3, SEED);
+    let mut nm12 = NoiseModel {
+        after_gate: vec![Vec::new(); grid12.instructions.len()],
+        readout: Vec::new(),
+    };
+    for (idx, inst) in grid12.instructions.iter().enumerate() {
+        if let Instruction::Gate { targets, .. } = inst {
+            if targets.len() == 1 {
+                nm12.after_gate[idx].push(NoiseEvent {
+                    channel: NoiseChannel::Depolarizing { p: 0.01 },
+                    qubits: vec![targets[0]].into(),
+                });
+            } else if targets.len() == 2 {
+                nm12.after_gate[idx].push(NoiseEvent {
+                    channel: NoiseChannel::TwoQubitDepolarizing { p: 0.02 },
+                    qubits: targets.to_vec().into(),
+                });
+            }
+        }
+    }
+    group.bench_with_input(
+        BenchmarkId::from_parameter("noisy_dm12_local_z"),
+        &grid12,
+        |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::DensityMatrix)
+                        .noise(&nm12)
+                        .seed(42)
+                        .expectation_values(&single_z0)
+                        .unwrap(),
+                )
+            });
+        },
+    );
+
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    let mut bw20 = Circuit::new(20, 0);
+    for layer in 0..12 {
+        for q in 0..20 {
+            bw20.add_gate(Gate::Ry(rng.random_range(0.1..2.0)), &[q]);
+            bw20.add_gate(Gate::Rz(rng.random_range(0.1..2.0)), &[q]);
+        }
+        let mut q = layer % 2;
+        while q + 1 < 20 {
+            bw20.add_gate(Gate::Cx, &[q, q + 1]);
+            q += 2;
+        }
+    }
+    group.bench_with_input(
+        BenchmarkId::from_parameter("brickwork20_d12_marginals"),
+        &bw20,
+        |b, circ| {
+            b.iter(|| black_box(sim::simulate(circ).seed(42).marginals().unwrap()));
+        },
+    );
+
+    group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_parameter_sweep(c);
     bench_gradient(c);
@@ -980,4 +1143,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_expectation_clustered(c);
     bench_expectation_grouped(c);
     bench_tapering(c);
+    bench_expectation_causal_cone_prepass(c);
 }

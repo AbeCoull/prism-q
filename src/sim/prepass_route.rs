@@ -1,0 +1,407 @@
+//! Routing integration for exact causal cone compaction, cone clustering,
+//! and trailing Heisenberg peeling, shared by execution and [`Simulate::plan`].
+
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+use crate::circuit::prepass::cone::{
+    ClusteredExpectationPlan, CompactedExpectation, CompactedRdm, compact_expectation_query,
+    compact_rdm_query, marginal_z_observables, plan_clustered_expectations,
+};
+use crate::circuit::prepass::{
+    MIN_NOISY_PREPASS_QUBITS, MIN_PREPASS_QUBITS, circuit_supports_compaction,
+    noise_supports_compaction,
+};
+use crate::pauli::PauliTerm;
+
+use super::*;
+
+pub(super) enum PrepassExpectation {
+    Single(CompactedExpectation),
+    Clustered(ClusteredExpectationPlan),
+}
+
+fn kind_supports_single_compaction(kind: &BackendKind, has_noise: bool) -> bool {
+    if has_noise {
+        matches!(kind, BackendKind::DensityMatrix)
+    } else {
+        kind.is_auto() || matches!(kind, BackendKind::Statevector | BackendKind::DensityMatrix)
+    }
+}
+
+fn kind_supports_clustering(kind: &BackendKind, has_noise: bool) -> bool {
+    if has_noise {
+        matches!(kind, BackendKind::DensityMatrix)
+    } else {
+        kind.is_auto()
+    }
+}
+
+fn prepass_base_eligible(req: RouteRequest<'_>) -> bool {
+    let has_noise = req.noise_model.is_some();
+    if req.initial_state.is_some()
+        || req.circuit.save_count() > 0
+        || !circuit_supports_compaction(req.circuit)
+        || req.noise_model.is_some_and(|nm| {
+            nm.validate_for(req.circuit).is_err()
+                || reject_readout_at(req.circuit, nm, "").is_err()
+                || !noise_supports_compaction(nm)
+        })
+    {
+        return false;
+    }
+    // Preserve exact Reset rejection on backends that do not evolve resets as channels.
+    if req.circuit.has_resets() && !evolves_resets_as_channels(req.kind, req.circuit) {
+        return false;
+    }
+    // Skip O(n) product states and O(n^2) Clifford circuits.
+    if !has_noise && (!req.circuit.has_entangling_gates() || req.circuit.is_clifford_only()) {
+        return false;
+    }
+    // Preserve Clifford+T register / SPD routes under Auto.
+    if !has_noise && req.kind.is_auto() && auto_clifford_t_count(req.circuit).is_some() {
+        return false;
+    }
+    // Enforce the width floor on circuits below the density matrix cap.
+    let min_q = if has_noise || matches!(req.kind, BackendKind::DensityMatrix) {
+        MIN_NOISY_PREPASS_QUBITS
+    } else {
+        MIN_PREPASS_QUBITS
+    };
+    let over_dm_cap = matches!(req.kind, BackendKind::DensityMatrix)
+        && req.circuit.num_qubits > req.limits.density_matrix_qubits.value;
+    req.circuit.num_qubits >= min_q || over_dm_cap
+}
+
+/// True when prepass compaction should run ahead of backend dispatch (noisy mixtures
+/// and explicit dense backends). Under `Auto`, dispatch runs first so specialized exact
+/// engines (`ProductState`, `Stabilizer`, `CliffordRegister`, `HypergraphC3`,
+/// `OrbitQuotient`, `Subspace`, `Sparse`, `Factored`, `TensorNetwork`, and exact 1D MPS)
+/// keep their native routes, and the prepass activates whenever dispatch lands on dense
+/// `Statevector`/`RealStatevector` or approximate `Mps`.
+pub(super) fn should_run_prepass_upfront(req: RouteRequest<'_>) -> bool {
+    req.noise_model.is_some() || !req.kind.is_auto()
+}
+
+fn mps_is_provably_exact(req: RouteRequest<'_>) -> bool {
+    let mps_cap = fingerprint::AUTO_EXACT_MPS_MAX_BOND.min(req.limits.auto_mps_bond_dim.value);
+    fingerprint::CircuitFingerprint::analyze(req.circuit, mps_cap)
+        .exact_1d_mps_bond
+        .is_some()
+}
+
+pub(super) fn is_prepass_target_expectation_decision(
+    decision: &ExpectationDecision,
+    req: RouteRequest<'_>,
+) -> bool {
+    match decision {
+        ExpectationDecision::GroupedStatevector
+        | ExpectationDecision::Standard(
+            ExpectationRoute::Statevector
+            | ExpectationRoute::Common(CommonObservableRoute::Native(
+                BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. },
+            )),
+        ) => true,
+        ExpectationDecision::Standard(ExpectationRoute::Common(CommonObservableRoute::Native(
+            BackendPlan::Mps { .. },
+        ))) => decision.exactness(req).1 != PlannedExactness::Exact && !mps_is_provably_exact(req),
+        _ => false,
+    }
+}
+
+pub(super) fn is_prepass_target_marginal_decision(
+    decision: &MarginalDecision,
+    req: RouteRequest<'_>,
+) -> bool {
+    match decision {
+        MarginalDecision::Standard(MarginalRoute::Common(CommonObservableRoute::Native(
+            BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. },
+        ))) => true,
+        MarginalDecision::Standard(MarginalRoute::Common(CommonObservableRoute::Native(
+            BackendPlan::Mps { .. },
+        ))) => decision.exactness(req).1 != PlannedExactness::Exact && !mps_is_provably_exact(req),
+        MarginalDecision::Standard(MarginalRoute::Probabilities) => matches!(
+            resolve(req.kind, req.circuit, false, req.limits),
+            dispatch::ExecutionPlan::Backend(
+                BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. }
+            )
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn is_prepass_target_diagnostic_decision(
+    decision: &DiagnosticDecision,
+    req: RouteRequest<'_>,
+) -> bool {
+    match decision {
+        DiagnosticDecision::Backend(
+            BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. },
+            _,
+        ) => true,
+        DiagnosticDecision::Backend(BackendPlan::Mps { .. }, _) => {
+            decision.exactness(req).1 != PlannedExactness::Exact && !mps_is_provably_exact(req)
+        }
+        _ => false,
+    }
+}
+
+/// Attempt single cone compaction (`1B + 1A`) or cone clustering for an
+/// expectation or weighted observable query.
+pub(super) fn try_prepass_expectations(
+    req: RouteRequest<'_>,
+    observables: &[Vec<PauliTerm>],
+    preserve_grouped_variance: bool,
+) -> Option<PrepassExpectation> {
+    let has_noise = req.noise_model.is_some();
+    if !kind_supports_single_compaction(req.kind, has_noise) || !prepass_base_eligible(req) {
+        return None;
+    }
+    let sv_cap = req.limits.statevector_qubits.value;
+    let dm_cap = req.limits.density_matrix_qubits.value;
+    let n = req.circuit.num_qubits;
+
+    // Preserving QWC grouped variance below the statevector cap forbids Clifford letter
+    // rewrites on Hamiltonians with multiple terms, while qubit compaction preserves QWC.
+    let allow_peel =
+        !(preserve_grouped_variance && !has_noise && n <= sv_cap && observables.len() > 1);
+
+    let single = compact_expectation_query(req.circuit, req.noise_model, observables, allow_peel);
+    if let Some(ref comp) = single {
+        let fits_exact = if has_noise {
+            comp.active_qubits <= dm_cap
+        } else {
+            comp.active_qubits <= sv_cap
+        };
+        if comp.active_qubits < n && fits_exact {
+            return single.map(PrepassExpectation::Single);
+        }
+    }
+
+    if kind_supports_clustering(req.kind, has_noise)
+        && !(preserve_grouped_variance && !has_noise && n <= sv_cap)
+    {
+        let (k_cluster_cap, full_exact_cap) = if has_noise {
+            (dm_cap.min(10), dm_cap)
+        } else if n <= sv_cap {
+            (16.min(sv_cap), sv_cap)
+        } else {
+            (20.min(sv_cap), sv_cap)
+        };
+
+        if let Some(clustered) = plan_clustered_expectations(
+            req.circuit,
+            req.noise_model,
+            observables,
+            k_cluster_cap,
+            full_exact_cap,
+            true,
+        ) {
+            return Some(PrepassExpectation::Clustered(clustered));
+        }
+    }
+
+    single.map(PrepassExpectation::Single)
+}
+
+/// Attempt cone clustering for `Simulate::marginals` (`Z_0 .. Z_{n-1}`).
+pub(super) fn try_prepass_marginals(req: RouteRequest<'_>) -> Option<ClusteredExpectationPlan> {
+    let has_noise = req.noise_model.is_some();
+    if !kind_supports_clustering(req.kind, has_noise) || !prepass_base_eligible(req) {
+        return None;
+    }
+    let n = req.circuit.num_qubits;
+    let sv_cap = req.limits.statevector_qubits.value;
+    let dm_cap = req.limits.density_matrix_qubits.value;
+    let (k_cluster_cap, full_exact_cap) = if has_noise {
+        (dm_cap.min(10), dm_cap)
+    } else if n <= sv_cap {
+        (16.min(sv_cap), sv_cap)
+    } else {
+        (20.min(sv_cap), sv_cap)
+    };
+    let z_obs = marginal_z_observables(n);
+    plan_clustered_expectations(
+        req.circuit,
+        req.noise_model,
+        &z_obs,
+        k_cluster_cap,
+        full_exact_cap,
+        true,
+    )
+}
+
+/// Attempt causal cone compaction (`1A`) for `Simulate::reduced_density_matrix`.
+pub(super) fn try_prepass_rdm(req: RouteRequest<'_>, qubits: &[usize]) -> Option<CompactedRdm> {
+    let has_noise = req.noise_model.is_some();
+    if !kind_supports_single_compaction(req.kind, has_noise) || !prepass_base_eligible(req) {
+        return None;
+    }
+    compact_rdm_query(req.circuit, req.noise_model, qubits)
+}
+
+/// Metadata and values when every observable collapsed to a constant identity term (`k == 0`).
+pub(super) fn constant_expectation_result(
+    kind: &BackendKind,
+    is_noisy: bool,
+    observables: &[(f64, Vec<PauliTerm>)],
+) -> ExpectationResult {
+    let values = observables
+        .iter()
+        .map(|(scale, terms)| if terms.is_empty() { *scale } else { 0.0 })
+        .collect();
+    let backend = constant_resolved_backend(kind, is_noisy);
+    let rule = if kind.is_auto() {
+        RouteRule::Default
+    } else if is_noisy {
+        RouteRule::ExactMixture
+    } else {
+        RouteRule::ExplicitBackend
+    };
+    analytic_expectations(values, RunMetadata::exact(backend).with_reason(rule))
+}
+
+pub(super) fn constant_expectation_plan(kind: &BackendKind, is_noisy: bool) -> Plan {
+    let backend = constant_resolved_backend(kind, is_noisy);
+    let rule = if kind.is_auto() {
+        RouteRule::Default
+    } else if is_noisy {
+        RouteRule::ExactMixture
+    } else {
+        RouteRule::ExplicitBackend
+    };
+    Plan::new(backend, rule)
+}
+
+fn constant_resolved_backend(kind: &BackendKind, is_noisy: bool) -> ResolvedBackend {
+    if is_noisy || matches!(kind, BackendKind::DensityMatrix) {
+        ResolvedBackend::DensityMatrix
+    } else {
+        match kind {
+            BackendKind::Statevector => ResolvedBackend::Statevector,
+            BackendKind::Mps { .. } => ResolvedBackend::Mps,
+            BackendKind::Mpo { .. } => ResolvedBackend::Mpo,
+            _ => ResolvedBackend::ProductState,
+        }
+    }
+}
+
+pub(super) fn scale_expectation_values(
+    result: &mut ExpectationResult,
+    observables: &[(f64, Vec<PauliTerm>)],
+) {
+    for (val, (scale, _)) in result.values.iter_mut().zip(observables) {
+        *val *= *scale;
+    }
+}
+
+/// Build the [`Plan`] for a clustered exact expectation or marginal query.
+pub(super) fn clustered_plan(
+    kind: &BackendKind,
+    _clustered: &ClusteredExpectationPlan,
+    is_noisy: bool,
+) -> Plan {
+    let (backend, rule) = if is_noisy {
+        (ResolvedBackend::DensityMatrix, RouteRule::ExactMixture)
+    } else if kind.is_auto() {
+        (ResolvedBackend::Statevector, RouteRule::Default)
+    } else {
+        (ResolvedBackend::Statevector, RouteRule::ExplicitBackend)
+    };
+    Plan::new(backend, rule)
+}
+
+/// Evaluate one compacted cluster directly on the exact dense engine (statevector or
+/// density matrix) without reentering prepass dispatch.
+fn eval_single_cluster(
+    kind: &BackendKind,
+    comp: &CompactedExpectation,
+    is_noisy: bool,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<Vec<f64>> {
+    let Some((ref circuit, ref noise)) = comp.subcircuit else {
+        return Ok(comp
+            .observables
+            .iter()
+            .map(|(s, ts)| if ts.is_empty() { *s } else { 0.0 })
+            .collect());
+    };
+
+    let raw_obs: Vec<Vec<PauliTerm>> = comp.observables.iter().map(|(_, ts)| ts.clone()).collect();
+    let mut values = if is_noisy || circuit.has_resets() {
+        noise::dm_expectation_values(kind, circuit, &raw_obs, noise.as_ref(), None, seed, limits)?
+    } else if !circuit.has_entangling_gates() {
+        let mut backend = crate::backend::product::ProductStateBackend::new(seed);
+        execute(&mut backend, circuit, &SimOptions::classical_only())?;
+        backend.pauli_expectations(&raw_obs)?
+    } else {
+        expectation_values_statevector(&BackendKind::Statevector, circuit, &raw_obs, seed, limits)?
+            .values
+    };
+
+    for (v, (scale, _)) in values.iter_mut().zip(&comp.observables) {
+        *v *= *scale;
+    }
+    Ok(values)
+}
+
+/// Evaluate all independent compacted clusters, using Rayon across clusters when individual
+/// clusters stay below the inner statevector parallel threshold.
+pub(super) fn execute_clustered_expectations(
+    kind: &BackendKind,
+    clustered: &ClusteredExpectationPlan,
+    total_observables: usize,
+    is_noisy: bool,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ExpectationResult> {
+    let eval_one = |cluster: &crate::circuit::prepass::cone::ExpectationCluster| {
+        let vals = eval_single_cluster(kind, &cluster.compacted, is_noisy, seed, limits)?;
+        Ok::<Vec<(usize, f64)>, PrismError>(
+            cluster.member_indices.iter().copied().zip(vals).collect(),
+        )
+    };
+
+    #[cfg(feature = "parallel")]
+    let per_cluster: Vec<Vec<(usize, f64)>> =
+        if clustered.clusters.len() >= 2 && clustered.max_cluster_width <= 15 {
+            clustered
+                .clusters
+                .par_iter()
+                .map(eval_one)
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            clustered
+                .clusters
+                .iter()
+                .map(eval_one)
+                .collect::<Result<Vec<_>>>()?
+        };
+
+    #[cfg(not(feature = "parallel"))]
+    let per_cluster: Vec<Vec<(usize, f64)>> = clustered
+        .clusters
+        .iter()
+        .map(eval_one)
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut values = vec![0.0; total_observables];
+    for pairs in per_cluster {
+        for (idx, v) in pairs {
+            values[idx] = v;
+        }
+    }
+
+    let metadata = if is_noisy {
+        exact_mixture_metadata(kind)
+    } else {
+        let rule = if kind.is_auto() {
+            RouteRule::Default
+        } else {
+            RouteRule::ExplicitBackend
+        };
+        RunMetadata::exact(ResolvedBackend::Statevector).with_reason(rule)
+    };
+    Ok(analytic_expectations(values, metadata))
+}

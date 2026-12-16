@@ -43,6 +43,7 @@ mod layer_dag;
 mod leakage_and_drift;
 mod measurement_matrix;
 mod mid_circuit_saves;
+mod mps_1d_reorder;
 mod mps_correctness;
 mod native_sampling;
 mod noise_construction;

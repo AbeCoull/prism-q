@@ -677,6 +677,69 @@ fn bench_mps_multisym(c: &mut Criterion) {
     group.finish();
 }
 
+fn permute_1d_brickwork(n: usize, depth: usize, seed: u64) -> (Circuit, Circuit) {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut native = Circuit::new(n, 0);
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = rng.random_range(0..=i);
+        perm.swap(i, j);
+    }
+    let mut shuffled = Circuit::new(n, 0);
+    for layer in 0..depth {
+        for (q, &pq) in perm.iter().enumerate() {
+            let a = rng.random_range(0.1..2.5);
+            let b = rng.random_range(0.1..2.5);
+            native.add_gate(Gate::Ry(a), &[q]);
+            native.add_gate(Gate::Rz(b), &[q]);
+            shuffled.add_gate(Gate::Ry(a), &[pq]);
+            shuffled.add_gate(Gate::Rz(b), &[pq]);
+        }
+        let mut q = layer % 2;
+        while q + 1 < n {
+            native.add_gate(Gate::Cx, &[q, q + 1]);
+            shuffled.add_gate(Gate::Cx, &[perm[q], perm[q + 1]]);
+            q += 2;
+        }
+    }
+    (native, shuffled)
+}
+
+fn bench_mps_mpo_1d_reorder(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/1d_reorder");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    let (native24, shuffled24) = permute_1d_brickwork(24, 16, SEED);
+    group.bench_function("shuffled_brickwork_24q_chi64", |b| {
+        b.iter(|| run_mps_apply_only(&shuffled24, 64));
+    });
+    group.bench_function("native_brickwork_24q_chi64", |b| {
+        b.iter(|| run_mps_apply_only(&native24, 64));
+    });
+    group.finish();
+
+    let mut mpo_group = c.benchmark_group("mpo/1d_reorder");
+    configure_group_at(&mut mpo_group, 10);
+    mpo_group.sampling_mode(SamplingMode::Flat);
+    let (_, shuffled12) = permute_1d_brickwork(12, 8, SEED);
+    let nm12 = prism_q::sim::noise::NoiseModel::uniform_depolarizing(&shuffled12, 0.02);
+    let obs = vec![vec![PauliTerm::z(0)], vec![PauliTerm::z(6)]];
+    mpo_group.bench_function("shuffled_brickwork_12q_chi32", |b| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(&shuffled12)
+                    .backend(BackendKind::Mpo { max_bond_dim: 32 })
+                    .noise(&nm12)
+                    .seed(42)
+                    .expectation_values(&obs)
+                    .unwrap(),
+            )
+        });
+    });
+    mpo_group.finish();
+}
+
 pub(super) fn register(c: &mut Criterion) {
     bench_mps_scaling(c);
     bench_mps_noisy_trajectory(c);
@@ -693,4 +756,5 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mpo_tfim_damping(c);
     bench_mpo_vs_dm(c);
     bench_mitm_mps_spd(c);
+    bench_mps_mpo_1d_reorder(c);
 }

@@ -72,6 +72,8 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
     let mut qubit_block = vec![0usize; n];
     let mut cut_block = vec![0usize; n - 1];
     let mut next_block = 1usize;
+    let order = crate::circuit::reorder::recover_1d_order(n, &circuit.instructions, None);
+    let map_q = |q: usize| order.as_ref().map_or(q, |o| o.old_to_new[q]);
     let mut cost = 0.0;
     let mut block_cuts = 0;
     for instruction in &circuit.instructions {
@@ -81,8 +83,16 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
         if targets.len() < 2 {
             continue;
         }
-        let lo = *targets.iter().min().expect("two or more targets");
-        let hi = *targets.iter().max().expect("two or more targets");
+        let lo = targets
+            .iter()
+            .map(|&q| map_q(q))
+            .min()
+            .expect("two or more targets");
+        let hi = targets
+            .iter()
+            .map(|&q| map_q(q))
+            .max()
+            .expect("two or more targets");
         let rank = match gate {
             Gate::Cx | Gate::Cz | Gate::Cu(_) | Gate::Mcu(_) => 2.0,
             Gate::Rzz(theta) => {
@@ -118,7 +128,7 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
             cost += MPS_GATE_CUT_OVERHEAD + bond[cut].powi(3);
         }
         for &q in targets.iter() {
-            qubit_block[q] = if targets.len() == 2 { block } else { 0 };
+            qubit_block[map_q(q)] = if targets.len() == 2 { block } else { 0 };
         }
     }
     (cost, block_cuts)
@@ -163,6 +173,8 @@ pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option
     if n < 2 || max_bond == 0 {
         return None;
     }
+    let order = crate::circuit::reorder::recover_1d_order(n, &circuit.instructions, None);
+    let map_q = |q: usize| order.as_ref().map_or(q, |o| o.old_to_new[q]);
     let mut bond = vec![1usize; n - 1];
     let mut max_seen = 1usize;
     for instruction in &circuit.instructions {
@@ -172,8 +184,10 @@ pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option
                     .then(|| gate.exact_mps_gate_rank())
                     .flatten()?;
                 if targets.len() == 2 {
-                    let lo = targets[0].min(targets[1]);
-                    let hi = targets[0].max(targets[1]);
+                    let s0 = map_q(targets[0]);
+                    let s1 = map_q(targets[1]);
+                    let lo = s0.min(s1);
+                    let hi = s0.max(s1);
                     for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
                         let cut_cap = 1usize
                             .checked_shl((cut + 1).min(n - cut - 1) as u32)

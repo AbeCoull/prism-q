@@ -26,6 +26,7 @@ pub mod qasm_export {
 mod qft_recognition;
 mod region;
 mod render;
+pub(crate) mod reorder;
 pub(crate) mod replay;
 pub(crate) mod synthesis;
 pub(crate) mod tapering;

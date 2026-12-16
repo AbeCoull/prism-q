@@ -1071,6 +1071,13 @@ impl Backend for MpsBackend {
                 return Ok(());
             }
         }
+        if self.fresh_zero
+            && let Some(order) =
+                crate::circuit::reorder::recover_1d_order(self.num_qubits, remaining, None)
+        {
+            self.logical_to_site = order.old_to_new;
+            self.site_to_logical = order.new_to_old;
+        }
         self.fresh_zero = false;
         #[cfg(feature = "parallel")]
         return self.apply_instructions_dense(remaining);

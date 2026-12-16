@@ -24,9 +24,9 @@ __device__ __constant__ float OZAKI_INV_M_F[OZAKI_MAX_MOD] = {
     1.0f / 199.0f, 1.0f / 197.0f, 1.0f / 193.0f, 1.0f / 191.0f
 };
 
-__device__ __constant__ float OZAKI_INV_MS_F[OZAKI_NUM_MOD] = {
-    249.0f, 158.0f, 64.0f, 184.0f, 149.0f, 121.0f, 15.0f, 32.0f,
-    98.0f, 112.0f, 19.0f, 195.0f, 14.0f, 136.0f, 82.0f
+__device__ __constant__ int OZAKI_INV_MS_I[OZAKI_NUM_MOD] = {
+    249, 158, 64, 184, 149, 121, 15, 32,
+    98, 112, 19, 195, 14, 136, 82
 };
 
 __device__ __constant__ float OZAKI_B14_F[OZAKI_MAX_MOD] = {
@@ -154,6 +154,15 @@ __device__ __forceinline__ int ozaki_centered_mod_i32(
     return r;
 }
 
+__device__ __forceinline__ int ozaki_prescale_mod_i32(int r, int inv_ms, int mi)
+{
+    int half_m = mi >> 1;
+    int p = (r * inv_ms) % mi;
+    if (p >= half_m) p -= mi;
+    if (p < -half_m) p += mi;
+    return p;
+}
+
 __device__ __forceinline__ void ozaki_pack4_3m_f32(
     const OzakiLimbs4 lr[4], const OzakiLimbs4 li[4],
     float mf, float inv_mf, float b14, float b28, float b42, int mi,
@@ -168,8 +177,31 @@ __device__ __forceinline__ void ozaki_pack4_3m_f32(
         int rs = rr + ri;
         if (rs >= half_m) rs -= mi;
         if (rs < -half_m) rs += mi;
-        if (rs >= 128) rs -= mi;
-        if (rs < -128) rs += mi;
+        pr |= ((unsigned int)(unsigned char)(signed char)rr) << (8 * j);
+        pi |= ((unsigned int)(unsigned char)(signed char)ri) << (8 * j);
+        ps |= ((unsigned int)(unsigned char)(signed char)rs) << (8 * j);
+    }
+    out_r = pr;
+    out_i = pi;
+    out_s = ps;
+}
+
+__device__ __forceinline__ void ozaki_pack4_3m_prescaled_f32(
+    const OzakiLimbs4 lr[4], const OzakiLimbs4 li[4],
+    float mf, float inv_mf, float b14, float b28, float b42, int mi, int inv_ms,
+    unsigned int &out_r, unsigned int &out_i, unsigned int &out_s)
+{
+    unsigned int pr = 0U, pi = 0U, ps = 0U;
+    int half_m = mi >> 1;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        int rr = ozaki_prescale_mod_i32(
+            ozaki_centered_mod_i32(lr[j], mf, inv_mf, b14, b28, b42, mi), inv_ms, mi);
+        int ri = ozaki_prescale_mod_i32(
+            ozaki_centered_mod_i32(li[j], mf, inv_mf, b14, b28, b42, mi), inv_ms, mi);
+        int rs = rr + ri;
+        if (rs >= half_m) rs -= mi;
+        if (rs < -half_m) rs += mi;
         pr |= ((unsigned int)(unsigned char)(signed char)rr) << (8 * j);
         pi |= ((unsigned int)(unsigned char)(signed char)ri) << (8 * j);
         ps |= ((unsigned int)(unsigned char)(signed char)rs) << (8 * j);
@@ -196,23 +228,47 @@ __device__ __forceinline__ void ozaki_mma_m16n8k32_s8(
 }
 #endif
 
-__device__ __forceinline__ void ozaki_crt_accum128(
-    unsigned long long &sum_hi, unsigned long long &sum_lo, int c_val,
-    float mf, float inv_mf, float inv_ms_f, int mi,
+struct OzakiAcc128 {
+    unsigned int s0;
+    unsigned int s1;
+    unsigned int s2;
+    unsigned int s3;
+};
+
+__device__ __forceinline__ void ozaki_crt_accum128_prescaled(
+    OzakiAcc128 &acc, int c_val,
+    float mf, float inv_mf, int mi,
     unsigned int w0, unsigned int w1, unsigned int w2, unsigned int w3)
 {
     float xf = __int2float_rn(c_val);
-    float rf = fmaf(-rintf(xf * inv_mf), mf, xf);
-    float pf = rf * inv_ms_f;
-    int ui = __float2int_rn(fmaf(-floorf(pf * inv_mf), mf, pf));
+    int ui = __float2int_rn(fmaf(-floorf(xf * inv_mf), mf, xf));
     if (ui < 0) ui += mi;
     if (ui >= mi) ui -= mi;
     unsigned int u = (unsigned int)ui;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    asm(
+        "mad.lo.cc.u32  %0, %4, %5, %0;\n\t"
+        "madc.lo.cc.u32 %1, %4, %6, %1;\n\t"
+        "madc.lo.cc.u32 %2, %4, %7, %2;\n\t"
+        "madc.lo.u32    %3, %4, %8, %3;\n\t"
+        "mad.hi.cc.u32  %1, %4, %5, %1;\n\t"
+        "madc.hi.cc.u32 %2, %4, %6, %2;\n\t"
+        "madc.hi.u32    %3, %4, %7, %3;\n\t"
+        : "+r"(acc.s0), "+r"(acc.s1), "+r"(acc.s2), "+r"(acc.s3)
+        : "r"(u), "r"(w0), "r"(w1), "r"(w2), "r"(w3));
+#else
+    unsigned long long sum_lo = ((unsigned long long)acc.s1 << 32) | (unsigned long long)acc.s0;
+    unsigned long long sum_hi = ((unsigned long long)acc.s3 << 32) | (unsigned long long)acc.s2;
     unsigned long long p0 = (unsigned long long)u * w0 + (sum_lo & 0xFFFFFFFFULL);
     unsigned long long p1 = (unsigned long long)u * w1 + (sum_lo >> 32) + (p0 >> 32);
     sum_lo = (p1 << 32) | (p0 & 0xFFFFFFFFULL);
     unsigned long long p2 = (unsigned long long)u * w2 + (p1 >> 32);
     sum_hi += (((unsigned long long)u * w3) << 32) + p2;
+    acc.s0 = (unsigned int)sum_lo;
+    acc.s1 = (unsigned int)(sum_lo >> 32);
+    acc.s2 = (unsigned int)sum_hi;
+    acc.s3 = (unsigned int)(sum_hi >> 32);
+#endif
 }
 
 __device__ __forceinline__ double ozaki_crt128_to_double_scaled(
@@ -246,6 +302,14 @@ __device__ __forceinline__ double ozaki_crt128_to_double(
     unsigned long long hi, unsigned long long lo, int total_scale_exp)
 {
     return ozaki_crt128_to_double_scaled(hi, lo, total_scale_exp, OZAKI_M_MANT, OZAKI_M_EXP);
+}
+
+__device__ __forceinline__ double ozaki_acc128_to_double(
+    const OzakiAcc128 &acc, int total_scale_exp)
+{
+    unsigned long long hi = ((unsigned long long)acc.s3 << 32) | (unsigned long long)acc.s2;
+    unsigned long long lo = ((unsigned long long)acc.s1 << 32) | (unsigned long long)acc.s0;
+    return ozaki_crt128_to_double(hi, lo, total_scale_exp);
 }
 
 extern "C" __global__ void ozaki_pack_5q_3m(
@@ -288,6 +352,7 @@ extern "C" __global__ void ozaki_pack_5q_3m(
         int k1 = 16 + 4 * t;
 
         int mi = (int)OZAKI_MOD[s];
+        int inv_ms = OZAKI_INV_MS_I[s];
         float mf = OZAKI_MOD_F[s];
         float inv_mf = OZAKI_INV_M_F[s];
         float b14 = OZAKI_B14_F[s];
@@ -309,7 +374,8 @@ extern "C" __global__ void ozaki_pack_5q_3m(
                 lr[j] = ozaki_split_limbs4(ozaki_double_to_block_i64(u.x, er));
                 li[j] = ozaki_split_limbs4(ozaki_double_to_block_i64(u.y, er));
             }
-            ozaki_pack4_3m_f32(lr, li, mf, inv_mf, b14, b28, b42, mi, ar[q], ai[q], as_[q]);
+            ozaki_pack4_3m_prescaled_f32(
+                lr, li, mf, inv_mf, b14, b28, b42, mi, inv_ms, ar[q], ai[q], as_[q]);
         }
 
         int base = (s * 2 + rh) * (3 * 4 * 32);
@@ -432,21 +498,16 @@ extern "C" __global__ void ozaki_apply_5q_3m(
             li1[j] = ozaki_split_limbs4(ozaki_double_to_block_i64(v1[j].y, e_col));
         }
 
-        unsigned long long sr0_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long sr0_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long si0_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long si0_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long sr1_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long sr1_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long si1_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        unsigned long long si1_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
+        OzakiAcc128 sr0[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
+        OzakiAcc128 si0[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
+        OzakiAcc128 sr1[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
+        OzakiAcc128 si1[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
 
         #pragma unroll 1
         for (int s = 0; s < OZAKI_NUM_MOD; ++s) {
             int mi = (int)OZAKI_MOD[s];
             float mf = OZAKI_MOD_F[s];
             float inv_mf = OZAKI_INV_M_F[s];
-            float inv_ms_f = OZAKI_INV_MS_F[s];
             float b14 = OZAKI_B14_F[s];
             float b28 = OZAKI_B28_F[s];
             float b42 = OZAKI_B42_F[s];
@@ -479,14 +540,14 @@ extern "C" __global__ void ozaki_apply_5q_3m(
                 __ldg(&g_A_3m[base0 + 8 * 32 + lane]), __ldg(&g_A_3m[base0 + 9 * 32 + lane]),
                 __ldg(&g_A_3m[base0 + 10 * 32 + lane]), __ldg(&g_A_3m[base0 + 11 * 32 + lane]),
                 b0s, b1s);
-            ozaki_crt_accum128(sr0_hi[0], sr0_lo[0], p1_0 - p2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr0_hi[1], sr0_lo[1], p1_1 - p2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr0_hi[2], sr0_lo[2], p1_2 - p2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr0_hi[3], sr0_lo[3], p1_3 - p2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si0_hi[0], si0_lo[0], p3_0 - p1_0 - p2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si0_hi[1], si0_lo[1], p3_1 - p1_1 - p2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si0_hi[2], si0_lo[2], p3_2 - p1_2 - p2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si0_hi[3], si0_lo[3], p3_3 - p1_3 - p2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr0[0], p1_0 - p2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr0[1], p1_1 - p2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr0[2], p1_2 - p2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr0[3], p1_3 - p2_3, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si0[0], p3_0 - p1_0 - p2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si0[1], p3_1 - p1_1 - p2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si0[2], p3_2 - p1_2 - p2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si0[3], p3_3 - p1_3 - p2_3, mf, inv_mf, mi, w0, w1, w2, w3);
 
             int base1 = (s * 2 + 1) * (3 * 4 * 32);
             ozaki_mma_m16n8k32_s8(
@@ -504,14 +565,14 @@ extern "C" __global__ void ozaki_apply_5q_3m(
                 __ldg(&g_A_3m[base1 + 8 * 32 + lane]), __ldg(&g_A_3m[base1 + 9 * 32 + lane]),
                 __ldg(&g_A_3m[base1 + 10 * 32 + lane]), __ldg(&g_A_3m[base1 + 11 * 32 + lane]),
                 b0s, b1s);
-            ozaki_crt_accum128(sr1_hi[0], sr1_lo[0], p1_0 - p2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr1_hi[1], sr1_lo[1], p1_1 - p2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr1_hi[2], sr1_lo[2], p1_2 - p2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(sr1_hi[3], sr1_lo[3], p1_3 - p2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si1_hi[0], si1_lo[0], p3_0 - p1_0 - p2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si1_hi[1], si1_lo[1], p3_1 - p1_1 - p2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si1_hi[2], si1_lo[2], p3_2 - p1_2 - p2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-            ozaki_crt_accum128(si1_hi[3], si1_lo[3], p3_3 - p1_3 - p2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr1[0], p1_0 - p2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr1[1], p1_1 - p2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr1[2], p1_2 - p2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(sr1[3], p1_3 - p2_3, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si1[0], p3_0 - p1_0 - p2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si1[1], p3_1 - p1_1 - p2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si1[2], p3_2 - p1_2 - p2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+            ozaki_crt_accum128_prescaled(si1[3], p3_3 - p1_3 - p2_3, mf, inv_mf, mi, w0, w1, w2, w3);
         }
 
         int e_c0 = __shfl_sync(0xFFFFFFFFU, e_col, col0 * 4);
@@ -529,17 +590,17 @@ extern "C" __global__ void ozaki_apply_5q_3m(
             int sc2 = (er2 - 1075) + (e_c0 - 1075);
             int sc3 = (er3 - 1075) + (e_c0 - 1075);
             state[base0 | ozaki_5q_offset(g, q0, q1, q2, q3, q4)] = make_double2(
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(sr0_hi[0], sr0_lo[0], sc0),
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(si0_hi[0], si0_lo[0], sc0));
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(sr0[0], sc0),
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(si0[0], sc0));
             state[base0 | ozaki_5q_offset(g + 8, q0, q1, q2, q3, q4)] = make_double2(
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(sr0_hi[2], sr0_lo[2], sc1),
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(si0_hi[2], si0_lo[2], sc1));
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(sr0[2], sc1),
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(si0[2], sc1));
             state[base0 | ozaki_5q_offset(g + 16, q0, q1, q2, q3, q4)] = make_double2(
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(sr1_hi[0], sr1_lo[0], sc2),
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(si1_hi[0], si1_lo[0], sc2));
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(sr1[0], sc2),
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(si1[0], sc2));
             state[base0 | ozaki_5q_offset(g + 24, q0, q1, q2, q3, q4)] = make_double2(
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(sr1_hi[2], sr1_lo[2], sc3),
-                e_c0 == 0 ? 0.0 : ozaki_crt128_to_double(si1_hi[2], si1_lo[2], sc3));
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(sr1[2], sc3),
+                e_c0 == 0 ? 0.0 : ozaki_acc128_to_double(si1[2], sc3));
         }
         if (!skip1) {
             unsigned long long base1 = ozaki_5q_base(warp_base + (unsigned long long)col1, q0, q1, q2, q3, q4);
@@ -548,17 +609,17 @@ extern "C" __global__ void ozaki_apply_5q_3m(
             int sc2 = (er2 - 1075) + (e_c1 - 1075);
             int sc3 = (er3 - 1075) + (e_c1 - 1075);
             state[base1 | ozaki_5q_offset(g, q0, q1, q2, q3, q4)] = make_double2(
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(sr0_hi[1], sr0_lo[1], sc0),
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(si0_hi[1], si0_lo[1], sc0));
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(sr0[1], sc0),
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(si0[1], sc0));
             state[base1 | ozaki_5q_offset(g + 8, q0, q1, q2, q3, q4)] = make_double2(
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(sr0_hi[3], sr0_lo[3], sc1),
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(si0_hi[3], si0_lo[3], sc1));
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(sr0[3], sc1),
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(si0[3], sc1));
             state[base1 | ozaki_5q_offset(g + 16, q0, q1, q2, q3, q4)] = make_double2(
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(sr1_hi[1], sr1_lo[1], sc2),
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(si1_hi[1], si1_lo[1], sc2));
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(sr1[1], sc2),
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(si1[1], sc2));
             state[base1 | ozaki_5q_offset(g + 24, q0, q1, q2, q3, q4)] = make_double2(
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(sr1_hi[3], sr1_lo[3], sc3),
-                e_c1 == 0 ? 0.0 : ozaki_crt128_to_double(si1_hi[3], si1_lo[3], sc3));
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(sr1[3], sc3),
+                e_c1 == 0 ? 0.0 : ozaki_acc128_to_double(si1[3], sc3));
         }
     }
 #else

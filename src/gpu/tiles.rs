@@ -734,7 +734,7 @@ pub(crate) fn plan_with_ozaki(
         let mut taken;
         if work_rem >= k::OZAKI_5Q_MIN_WORK {
             planner.geometry = &ozaki_geom;
-            let grow_mask = planner.grow();
+            let grow_mask = planner.grow_weighted(&op_work);
             let mut best_mask = grow_mask;
             taken = std::mem::take(&mut planner.taken);
             planner.scan(grow_mask, &mut taken, false);
@@ -934,6 +934,63 @@ impl Planner<'_> {
             };
             high |= missing;
             base = count;
+            self.scan(anchor | high, &mut taken, true);
+        }
+        self.taken = taken;
+        high
+    }
+
+    /// Grow a tile greedily by weighted work per added qubit, breaking ties by op count.
+    fn grow_weighted(&mut self, weights: &[usize]) -> u64 {
+        const MAX_WEIGHTED_CANDIDATES: usize = 32;
+        let anchor = self.geometry.anchor;
+        let mut high = 0u64;
+        let mut taken = std::mem::take(&mut self.taken);
+        self.scan(anchor, &mut taken, true);
+        let mut base_work: usize = taken.iter().map(|&i| weights[i as usize]).sum();
+        let mut base_count = taken.len();
+        loop {
+            let mut seen: smallvec::SmallVec<[u64; MAX_WEIGHTED_CANDIDATES]> =
+                smallvec::SmallVec::new();
+            let mut best: Option<(u64, usize, usize)> = None;
+            let front = std::mem::take(&mut self.front);
+            for &missing in &front {
+                if seen.len() == MAX_WEIGHTED_CANDIDATES {
+                    break;
+                }
+                if seen.contains(&missing) {
+                    continue;
+                }
+                seen.push(missing);
+                self.scan(anchor | high | missing, &mut taken, false);
+                let work: usize = taken.iter().map(|&i| weights[i as usize]).sum();
+                let count = taken.len();
+                if work < base_work || (work == base_work && count <= base_count) {
+                    continue;
+                }
+                let dw = work - base_work;
+                let dc = count.saturating_sub(base_count);
+                let better = best.is_none_or(|(b_missing, b_work, b_count)| {
+                    let b_dw = b_work - base_work;
+                    let lhs = dw * b_missing.count_ones() as usize;
+                    let rhs = b_dw * missing.count_ones() as usize;
+                    lhs > rhs
+                        || (lhs == rhs
+                            && dc * b_missing.count_ones() as usize
+                                > b_count.saturating_sub(base_count)
+                                    * missing.count_ones() as usize)
+                });
+                if better {
+                    best = Some((missing, work, count));
+                }
+            }
+            self.front = front;
+            let Some((missing, work, count)) = best else {
+                break;
+            };
+            high |= missing;
+            base_work = work;
+            base_count = count;
             self.scan(anchor | high, &mut taken, true);
         }
         self.taken = taken;

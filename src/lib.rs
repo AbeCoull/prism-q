@@ -157,6 +157,7 @@ pub use sim::noise::{
     run_shots_noisy,
 };
 pub use sim::orbit::{OrbitOptions, OrbitReport, OrbitState, OrbitSymmetryKind, simulate_orbit};
+pub use sim::shadow::{ClassicalShadow, RobustShadowCalibration, ShadowEnsemble, ShadowEstimate};
 #[cfg(feature = "gpu")]
 pub use sim::spectral_dm::run_spectral_dm_gradient_with_gpu;
 pub use sim::spectral_dm::{

@@ -7,6 +7,7 @@ mod evolve;
 mod grouped;
 mod prefix;
 mod prepared;
+pub(crate) mod shadow;
 
 #[cfg(test)]
 mod tests;

@@ -9,6 +9,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 <!-- parity-table:start -->
 | Rust | Python |
 |------|--------|
+| `backend::stabilizer::random_clifford::random_clifford_circuit` | `circuits.random_clifford` |
+| `backend::stabilizer::random_clifford::random_clifford_tableau` | `StabilizerBackend.random_clifford` |
 | `circuit::guarded` | `CircuitBuilder.guarded` |
 | `circuit::openqasm::parse` | `parse_qasm` |
 | `circuit::openqasm::parse_braket` | `parse_braket` |
@@ -34,6 +36,7 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `circuits::qft_circuit` | `circuits.qft` |
 | `circuits::quantum_volume_circuit` | `circuits.quantum_volume` |
 | `circuits::random_circuit` | `circuits.random` |
+| `circuits::random_clifford_circuit` | `circuits.random_clifford` |
 | `circuits::single_qubit_rotation_circuit` | `circuits.single_qubit_rotation` |
 | `circuits::w_state_circuit` | `circuits.w_state` |
 | `compile_measurements` | `CompiledSampler` |
@@ -68,4 +71,5 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `sim::unified_pauli::run_pauli_path_observable` | `BackendKind.pauli_path` |
 | `simulate` | `simulate` |
 | `simulate_program` | `simulate_program` |
+| `stabilizer_overlap_sq` | `stabilizer_overlap_sq` |
 <!-- parity-table:end -->

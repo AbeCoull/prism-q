@@ -57,6 +57,157 @@ impl MpsBackend {
         [p0, p1]
     }
 
+    /// Conditional outcome weights at `site` on a canonical chain with center at
+    /// site 0, folding a local Pauli measurement basis rotation (`H` for `X`,
+    /// `H Sdg` for `Y`, identity for `Z`) into `w` on the fly in `O(bl * br)`
+    /// without mutating or cloning the MPS tensors.
+    pub(crate) fn site_conditional_weights_canonical_rotated(
+        &self,
+        site: usize,
+        left: &[Complex64],
+        axis: crate::pauli::PauliAxis,
+        w: &mut [Complex64],
+    ) -> [f64; 2] {
+        let t = &self.sites[site];
+        let bl = t.bond_left;
+        let br = t.bond_right;
+
+        let w = &mut w[..2 * br];
+        w.fill(ZERO);
+        for (alpha, &l) in left[..bl].iter().enumerate() {
+            if l == ZERO {
+                continue;
+            }
+            let row = &t.data[alpha * (2 * br)..(alpha + 1) * (2 * br)];
+            for (dst, &src) in w.iter_mut().zip(row) {
+                *dst += l * src;
+            }
+        }
+
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+        match axis {
+            crate::pauli::PauliAxis::Z => {}
+            crate::pauli::PauliAxis::X => {
+                let (w0, w1) = w.split_at_mut(br);
+                for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
+                    let (a0, b0) = (*a, *b);
+                    *a = (a0 + b0) * inv_sqrt2;
+                    *b = (a0 - b0) * inv_sqrt2;
+                }
+            }
+            crate::pauli::PauliAxis::Y => {
+                let (w0, w1) = w.split_at_mut(br);
+                for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
+                    let (a0, b0) = (*a, *b);
+                    // H Sdg: |0> -> (a - i*b)/sqrt(2), |1> -> (a + i*b)/sqrt(2)
+                    let neg_i_b = Complex64::new(b0.im, -b0.re);
+                    *a = (a0 + neg_i_b) * inv_sqrt2;
+                    *b = (a0 - neg_i_b) * inv_sqrt2;
+                }
+            }
+        }
+
+        let p0 = w[..br].iter().map(|v| v.norm_sqr()).sum();
+        let p1 = w[br..2 * br].iter().map(|v| v.norm_sqr()).sum();
+        [p0, p1]
+    }
+
+    /// Sample local Pauli shadow outcomes directly from a prepared MPS without
+    /// cloning the chain. Moves the orthogonality center to site 0 once, then
+    /// sweeps `0..n` per snapshot with per-site basis folding in `O(n * chi^2)`.
+    pub(crate) fn sample_local_pauli_shadows(
+        &mut self,
+        basis_x: &[u64],
+        basis_z: &[u64],
+        num_snapshots: usize,
+        seed: u64,
+    ) -> crate::error::Result<Vec<u64>> {
+        use crate::backend::NORM_CLAMP_MIN;
+        use crate::backend::sampling::sample_in_shot_blocks;
+        use crate::pauli::PauliAxis;
+        use rand::RngExt;
+
+        let n = self.num_qubits;
+        let n_words = n.div_ceil(64);
+        let mut outcomes = vec![0u64; num_snapshots * n_words];
+        if n == 0 || num_snapshots == 0 {
+            return Ok(outcomes);
+        }
+
+        if self.center.is_some() {
+            self.move_center(0);
+        } else {
+            self.establish_center(0);
+        }
+        let mut first = vec![ZERO; 2 * self.sites[0].bond_right];
+        super::require_weight(self.site_conditional_weights_canonical(0, &[ONE], &mut first))?;
+
+        let max_bond = self
+            .sites
+            .iter()
+            .map(|site| site.bond_left.max(site.bond_right))
+            .max()
+            .unwrap_or(1);
+
+        #[cfg(feature = "parallel")]
+        let parallel = num_snapshots >= crate::backend::sampling::MIN_SHOTS_FOR_PAR;
+        #[cfg(not(feature = "parallel"))]
+        let parallel = false;
+
+        // Pass block index via slice offset into basis_x/basis_z so each block
+        // matches its exact snapshot range regardless of thread count.
+        let base_ptr = outcomes.as_ptr() as usize;
+        sample_in_shot_blocks(
+            &mut outcomes,
+            n_words,
+            seed ^ 0x5A17_0001_u64,
+            parallel,
+            |rng, chunk| {
+                let first_shot =
+                    ((chunk.as_ptr() as usize) - base_ptr) / (n_words * std::mem::size_of::<u64>());
+                let mut left = vec![ZERO; max_bond];
+                let mut w = vec![ZERO; 2 * max_bond];
+                for (local_idx, shot_words) in chunk.chunks_exact_mut(n_words).enumerate() {
+                    let snap = first_shot + local_idx;
+                    let bx = &basis_x[snap * n_words..(snap + 1) * n_words];
+                    let bz = &basis_z[snap * n_words..(snap + 1) * n_words];
+                    left[0] = ONE;
+                    left[1..].fill(ZERO);
+                    for site in 0..n {
+                        let qubit = self.logical_for_site(site);
+                        let word = qubit / 64;
+                        let mask = 1u64 << (qubit % 64);
+                        let axis = match ((bx[word] & mask) != 0, (bz[word] & mask) != 0) {
+                            (true, false) => PauliAxis::X,
+                            (true, true) => PauliAxis::Y,
+                            _ => PauliAxis::Z,
+                        };
+                        let br = self.sites[site].bond_right;
+                        let prob = self
+                            .site_conditional_weights_canonical_rotated(site, &left, axis, &mut w);
+                        let total = prob[0] + prob[1];
+                        let prob_one = if total > 0.0 {
+                            (prob[1] / total).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let outcome = usize::from(rng.random::<f64>() < prob_one);
+                        if outcome == 1 {
+                            shot_words[word] |= mask;
+                        }
+                        let scale = 1.0 / prob[outcome].max(NORM_CLAMP_MIN).sqrt();
+                        left[..br].copy_from_slice(&w[outcome * br..(outcome + 1) * br]);
+                        for value in &mut left[..br] {
+                            *value *= scale;
+                        }
+                    }
+                }
+            },
+        );
+
+        Ok(outcomes)
+    }
+
     /// Conditional outcome weights at `site`, given the boundary vector `left`
     /// that carries the bits already fixed to its left.
     ///

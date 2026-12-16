@@ -158,6 +158,98 @@ impl DensityMatrixBackend {
         crate::backend::state_norm_sqr(&self.sv.state)
     }
 
+    /// Overwrite this density matrix from `source`, reusing the `4^n` host or
+    /// device buffer without Hermiticity or trace re-validation.
+    pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<()> {
+        self.num_qubits = source.num_qubits;
+        self.classical_bits.clone_from(&source.classical_bits);
+        #[cfg(feature = "gpu")]
+        if source.sv.is_gpu_resident() {
+            return self.sv.copy_gpu_state_from(&source.sv);
+        }
+        self.sv.copy_state_from(&source.sv);
+        Ok(())
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn host_state_slice(&self) -> &[Complex64] {
+        self.sv.state_vector()
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn copy_from_host_slice(&mut self, src: &[Complex64], num_qubits: usize) {
+        self.num_qubits = num_qubits;
+        self.sv.copy_from_host_slice(src, 2 * num_qubits, 1.0);
+    }
+
+    /// Apply a local Pauli measurement basis rotation layer (`X` -> `H`,
+    /// `Y` -> `H Sdg`, `Z` -> identity) to the density matrix.
+    pub(crate) fn apply_local_pauli_layer(
+        &mut self,
+        basis_x: &[u64],
+        basis_z: &[u64],
+    ) -> Result<()> {
+        let n = self.num_qubits;
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+        let h_mat = [
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(inv_sqrt2, 0.0),
+            ],
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(-inv_sqrt2, 0.0),
+            ],
+        ];
+        let h_sdg_mat = [
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(0.0, -inv_sqrt2),
+            ],
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(0.0, inv_sqrt2),
+            ],
+        ];
+        for q in 0..n {
+            let word = q / 64;
+            let mask = 1u64 << (q % 64);
+            match ((basis_x[word] & mask) != 0, (basis_z[word] & mask) != 0) {
+                (true, false) => self.apply_1q_sandwich(q, &h_mat)?,
+                (true, true) => self.apply_1q_sandwich(q, &h_sdg_mat)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Draw a single computational-basis outcome from the density matrix
+    /// diagonal using an early-exit scan (zero allocation on host).
+    pub(crate) fn sample_diagonal_single(&self, u: f64) -> Result<usize> {
+        let target = u.clamp(0.0, 1.0 - f64::EPSILON);
+        let d = 1usize << self.num_qubits;
+        #[cfg(feature = "gpu")]
+        if self.sv.is_gpu_resident() {
+            let probs = self.probabilities()?;
+            let mut cum = 0.0;
+            for (k, &p) in probs.iter().enumerate() {
+                cum += p;
+                if cum >= target {
+                    return Ok(k);
+                }
+            }
+            return Ok(d.saturating_sub(1));
+        }
+        let mut cum = 0.0;
+        for k in 0..d {
+            cum += self.sv.state[k * d + k].re.max(0.0);
+            if cum >= target {
+                return Ok(k);
+            }
+        }
+        Ok(d.saturating_sub(1))
+    }
+
     /// The host cap, or with a device attached the VRAM budget in its place.
     fn check_capacity(&self, num_qubits: usize) -> Result<()> {
         #[cfg(feature = "gpu")]

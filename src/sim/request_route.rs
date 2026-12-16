@@ -8,6 +8,7 @@ pub(super) struct RouteRequest<'c> {
     pub(super) circuit: &'c Circuit,
     pub(super) kind: &'c BackendKind,
     pub(super) noise_model: Option<&'c noise::NoiseModel>,
+    pub(super) shadow_noise: Option<&'c noise::NoiseBuilder>,
     pub(super) initial_state: Option<StartState<'c>>,
     pub(super) limits: &'c ResolvedLimits,
 }
@@ -994,4 +995,393 @@ pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result
         });
     }
     Ok(())
+}
+
+pub(super) enum ShadowBackendChoice {
+    Statevector { accel: dispatch::Accel },
+    RealStatevector,
+    Mps { max_bond_dim: usize },
+    Stabilizer { accel: dispatch::Accel },
+    DensityMatrix { accel: dispatch::Accel },
+    ProductState,
+}
+
+impl ShadowBackendChoice {
+    pub(super) fn resolved(&self) -> ResolvedBackend {
+        match self {
+            ShadowBackendChoice::Statevector { .. } => ResolvedBackend::Statevector,
+            ShadowBackendChoice::RealStatevector => ResolvedBackend::RealStatevector,
+            ShadowBackendChoice::Mps { .. } => ResolvedBackend::Mps,
+            ShadowBackendChoice::Stabilizer { .. } => ResolvedBackend::Stabilizer,
+            ShadowBackendChoice::DensityMatrix { .. } => ResolvedBackend::DensityMatrix,
+            ShadowBackendChoice::ProductState => ResolvedBackend::ProductState,
+        }
+    }
+
+    pub(super) fn placement(&self) -> Placement {
+        match self {
+            #[cfg(feature = "gpu")]
+            ShadowBackendChoice::Statevector {
+                accel: dispatch::Accel::Gpu { .. },
+            }
+            | ShadowBackendChoice::Stabilizer {
+                accel: dispatch::Accel::Gpu { .. },
+            }
+            | ShadowBackendChoice::DensityMatrix {
+                accel: dispatch::Accel::Gpu { .. },
+            } => Placement::Device,
+            _ => Placement::Host,
+        }
+    }
+}
+
+pub(super) enum ShadowDecision {
+    ExactMixture {
+        #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+        accel: dispatch::Accel,
+        rule: RouteRule,
+    },
+    NoisyTrajectory {
+        choice: ShadowBackendChoice,
+        rule: RouteRule,
+    },
+    Backend {
+        choice: ShadowBackendChoice,
+        rule: RouteRule,
+    },
+}
+
+impl ShadowDecision {
+    pub(super) fn resolved(&self) -> ResolvedBackend {
+        match self {
+            ShadowDecision::ExactMixture { .. } => ResolvedBackend::DensityMatrix,
+            ShadowDecision::NoisyTrajectory { choice, .. }
+            | ShadowDecision::Backend { choice, .. } => choice.resolved(),
+        }
+    }
+
+    pub(super) fn rule(&self) -> RouteRule {
+        match self {
+            ShadowDecision::ExactMixture { rule, .. }
+            | ShadowDecision::NoisyTrajectory { rule, .. }
+            | ShadowDecision::Backend { rule, .. } => *rule,
+        }
+    }
+
+    pub(super) fn placement(&self) -> Placement {
+        match self {
+            #[cfg(feature = "gpu")]
+            ShadowDecision::ExactMixture {
+                accel: dispatch::Accel::Gpu { .. },
+                ..
+            } => Placement::Device,
+            ShadowDecision::ExactMixture { .. } => Placement::Host,
+            ShadowDecision::NoisyTrajectory { choice, .. }
+            | ShadowDecision::Backend { choice, .. } => choice.placement(),
+        }
+    }
+}
+
+/// Validate a `NoiseModel` for classical shadows: allows `readout.len() == num_qubits`
+/// even when the state-preparation circuit has `num_classical_bits == 0`.
+fn validate_shadow_noise_model(model: &noise::NoiseModel, circuit: &Circuit) -> Result<()> {
+    let expected_slots = circuit.noise_slot_count();
+    if model.after_gate.len() != expected_slots {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "noise model has {} gate slots, expected {expected_slots}",
+                model.after_gate.len()
+            ),
+        });
+    }
+    if !model.readout.is_empty()
+        && model.readout.len() != circuit.num_classical_bits
+        && model.readout.len() != circuit.num_qubits
+    {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "shadow readout error length ({}) must be 0, num_classical_bits ({}), or num_qubits ({})",
+                model.readout.len(),
+                circuit.num_classical_bits,
+                circuit.num_qubits
+            ),
+        });
+    }
+    for events in &model.after_gate {
+        for ev in events {
+            for &q in &ev.qubits {
+                if q >= circuit.num_qubits {
+                    return Err(PrismError::InvalidQubit {
+                        index: q,
+                        register_size: circuit.num_qubits,
+                    });
+                }
+            }
+        }
+    }
+    model.validate()
+}
+
+pub(super) fn decide_shadow_request(
+    req: RouteRequest<'_>,
+    ensemble: &crate::engines::shadow::ShadowEnsemble,
+    num_snapshots: usize,
+) -> Result<ShadowDecision> {
+    shadow::validate_num_snapshots(num_snapshots)?;
+    let n = req.circuit.num_qubits;
+
+    if let crate::engines::shadow::ShadowEnsemble::DerandomizedPauli { observable, eta } = ensemble
+    {
+        if !eta.is_finite() || *eta <= 0.0 || *eta >= 1.0 {
+            return Err(PrismError::InvalidParameter {
+                message: format!("derandomization eta must be finite and in (0, 1), got {eta}"),
+            });
+        }
+        let (_, non_id) = observable.split_identity();
+        if non_id.num_terms() == 0 {
+            return Err(PrismError::InvalidParameter {
+                message: "DerandomizedPauli requires at least one non-identity term".to_string(),
+            });
+        }
+        for (_, factors) in non_id.terms() {
+            crate::observable::validate_observable(factors, n)?;
+        }
+    }
+
+    let is_dm_kind = matches!(req.kind, BackendKind::DensityMatrix) || {
+        #[cfg(feature = "gpu")]
+        {
+            matches!(req.kind, BackendKind::DensityMatrixGpu { .. })
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    };
+
+    let is_noisy = req.noise_model.is_some() || req.shadow_noise.is_some();
+    shadow::validate_shadow_circuit(req.kind, req.circuit, is_dm_kind || is_noisy)?;
+
+    if is_noisy {
+        if let Some(model) = req.noise_model {
+            validate_shadow_noise_model(model, req.circuit)?;
+        }
+        if is_dm_kind && req.shadow_noise.is_none() {
+            if let Some(model) = req.noise_model {
+                model.ensure_memoryless("density_matrix")?;
+            }
+            let accel = accel_for(req.kind, Family::DensityMatrix, n);
+            return Ok(ShadowDecision::ExactMixture {
+                accel,
+                rule: RouteRule::ExactMixture,
+            });
+        }
+        if req.initial_state.is_some() {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{:?}", req.kind),
+                reason: "noisy trajectory classical_shadows does not support initial_state; use DensityMatrix instead"
+                    .to_string(),
+            });
+        }
+        let pauli_only_prep = req.noise_model.is_none_or(|m| m.has_only_pauli_channels());
+        let pauli_only_suffix = req.shadow_noise.is_none_or(|b| {
+            let probe = Circuit::new(n, n);
+            b.build(&probe).is_ok_and(|m| m.has_only_pauli_channels())
+        });
+        if req.kind.is_auto() {
+            if req.circuit.is_clifford_only() && pauli_only_prep && pauli_only_suffix {
+                let accel = accel_for(req.kind, Family::Stabilizer, n);
+                return Ok(ShadowDecision::NoisyTrajectory {
+                    choice: ShadowBackendChoice::Stabilizer { accel },
+                    rule: RouteRule::CliffordOnly,
+                });
+            }
+            if n <= req.limits.statevector_qubits.value {
+                let accel = accel_for(req.kind, Family::Statevector, n);
+                return Ok(ShadowDecision::NoisyTrajectory {
+                    choice: ShadowBackendChoice::Statevector { accel },
+                    rule: RouteRule::Default,
+                });
+            }
+            return Ok(ShadowDecision::NoisyTrajectory {
+                choice: ShadowBackendChoice::Mps {
+                    max_bond_dim: req.limits.auto_mps_bond_dim.value,
+                },
+                rule: RouteRule::OverStatevectorCapMps,
+            });
+        }
+
+        validate_explicit_backend(req.kind, req.circuit, req.limits)?;
+        let choice = match *req.kind {
+            BackendKind::Statevector => ShadowBackendChoice::Statevector {
+                accel: dispatch::Accel::Cpu,
+            },
+            #[cfg(feature = "gpu")]
+            BackendKind::StatevectorGpu { .. } => ShadowBackendChoice::Statevector {
+                accel: accel_for(req.kind, Family::Statevector, n),
+            },
+            BackendKind::Stabilizer => {
+                if !pauli_only_prep {
+                    return Err(PrismError::IncompatibleBackend {
+                        backend: "Stabilizer".to_string(),
+                        reason:
+                            "Stabilizer noisy trajectories support Pauli/depolarizing channels only"
+                                .to_string(),
+                    });
+                }
+                ShadowBackendChoice::Stabilizer {
+                    accel: dispatch::Accel::Cpu,
+                }
+            }
+            BackendKind::Mps { max_bond_dim } => ShadowBackendChoice::Mps { max_bond_dim },
+            _ => {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: format!("{:?}", req.kind),
+                    reason: "noisy classical_shadows supports Auto, Statevector, Stabilizer, Mps, and DensityMatrix"
+                        .to_string(),
+                });
+            }
+        };
+        return Ok(ShadowDecision::NoisyTrajectory {
+            choice,
+            rule: RouteRule::ExplicitBackend,
+        });
+    }
+
+    if let Some(start) = req.initial_state {
+        check_initial_state_len(start, n)?;
+        match start {
+            StartState::DensityMatrix(_) => {
+                if is_dm_kind || req.kind.is_auto() {
+                    let accel = accel_for(req.kind, Family::DensityMatrix, n);
+                    return Ok(ShadowDecision::Backend {
+                        choice: ShadowBackendChoice::DensityMatrix { accel },
+                        rule: RouteRule::StartState,
+                    });
+                }
+                return Err(PrismError::IncompatibleBackend {
+                    backend: format!("{:?}", req.kind),
+                    reason: "initial_density_matrix requires DensityMatrix or Auto".to_string(),
+                });
+            }
+            StartState::Amplitudes(_) => {
+                if is_dm_kind {
+                    let accel = accel_for(req.kind, Family::DensityMatrix, n);
+                    return Ok(ShadowDecision::Backend {
+                        choice: ShadowBackendChoice::DensityMatrix { accel },
+                        rule: RouteRule::StartState,
+                    });
+                }
+                if req.kind.is_auto() || matches!(req.kind, BackendKind::Statevector) {
+                    let accel = accel_for(req.kind, Family::Statevector, n);
+                    return Ok(ShadowDecision::Backend {
+                        choice: ShadowBackendChoice::Statevector { accel },
+                        rule: RouteRule::StartState,
+                    });
+                }
+                #[cfg(feature = "gpu")]
+                if matches!(req.kind, BackendKind::StatevectorGpu { .. }) {
+                    let accel = accel_for(req.kind, Family::Statevector, n);
+                    return Ok(ShadowDecision::Backend {
+                        choice: ShadowBackendChoice::Statevector { accel },
+                        rule: RouteRule::StartState,
+                    });
+                }
+                return Err(PrismError::IncompatibleBackend {
+                    backend: format!("{:?}", req.kind),
+                    reason: "classical_shadows with initial_state supports Auto, Statevector, or DensityMatrix".to_string(),
+                });
+            }
+        }
+    }
+
+    let is_local_pauli = matches!(
+        ensemble,
+        crate::engines::shadow::ShadowEnsemble::LocalPauli
+            | crate::engines::shadow::ShadowEnsemble::DerandomizedPauli { .. }
+    );
+
+    if req.kind.is_auto() {
+        if is_local_pauli && !req.circuit.has_entangling_gates() {
+            return Ok(ShadowDecision::Backend {
+                choice: ShadowBackendChoice::ProductState,
+                rule: RouteRule::NoEntanglingGates,
+            });
+        }
+        if req.circuit.is_clifford_only() {
+            let accel = accel_for(req.kind, Family::Stabilizer, n);
+            return Ok(ShadowDecision::Backend {
+                choice: ShadowBackendChoice::Stabilizer { accel },
+                rule: RouteRule::CliffordOnly,
+            });
+        }
+        if n <= req.limits.statevector_qubits.value {
+            let accel = accel_for(req.kind, Family::Statevector, n);
+            if matches!(accel, dispatch::Accel::Cpu)
+                && n >= 20
+                && crate::backend::real_statevector::circuit_is_real(req.circuit)
+            {
+                return Ok(ShadowDecision::Backend {
+                    choice: ShadowBackendChoice::RealStatevector,
+                    rule: RouteRule::RealStatevector,
+                });
+            }
+            return Ok(ShadowDecision::Backend {
+                choice: ShadowBackendChoice::Statevector { accel },
+                rule: RouteRule::Default,
+            });
+        }
+        return Ok(ShadowDecision::Backend {
+            choice: ShadowBackendChoice::Mps {
+                max_bond_dim: req.limits.auto_mps_bond_dim.value,
+            },
+            rule: RouteRule::OverStatevectorCapMps,
+        });
+    }
+
+    validate_explicit_backend(req.kind, req.circuit, req.limits)?;
+    let choice = match *req.kind {
+        BackendKind::Statevector => ShadowBackendChoice::Statevector {
+            accel: dispatch::Accel::Cpu,
+        },
+        #[cfg(feature = "gpu")]
+        BackendKind::StatevectorGpu { .. } => ShadowBackendChoice::Statevector {
+            accel: accel_for(req.kind, Family::Statevector, n),
+        },
+        BackendKind::Stabilizer => ShadowBackendChoice::Stabilizer {
+            accel: dispatch::Accel::Cpu,
+        },
+        #[cfg(feature = "gpu")]
+        BackendKind::StabilizerGpu { .. } => ShadowBackendChoice::Stabilizer {
+            accel: accel_for(req.kind, Family::Stabilizer, n),
+        },
+        BackendKind::Mps { max_bond_dim } => ShadowBackendChoice::Mps { max_bond_dim },
+        BackendKind::DensityMatrix => ShadowBackendChoice::DensityMatrix {
+            accel: dispatch::Accel::Cpu,
+        },
+        #[cfg(feature = "gpu")]
+        BackendKind::DensityMatrixGpu { .. } => ShadowBackendChoice::DensityMatrix {
+            accel: accel_for(req.kind, Family::DensityMatrix, n),
+        },
+        BackendKind::ProductState => {
+            if !is_local_pauli {
+                return Err(PrismError::IncompatibleBackend {
+                    backend: "ProductState".to_string(),
+                    reason: "ProductState supports LocalPauli classical shadows only".to_string(),
+                });
+            }
+            ShadowBackendChoice::ProductState
+        }
+        _ => {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{:?}", req.kind),
+                reason: "classical_shadows supports Auto, Statevector, Stabilizer, Mps, DensityMatrix, and ProductState".to_string(),
+            });
+        }
+    };
+
+    Ok(ShadowDecision::Backend {
+        choice,
+        rule: RouteRule::ExplicitBackend,
+    })
 }

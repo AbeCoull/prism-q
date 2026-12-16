@@ -23,13 +23,14 @@ use crate::circuit::PyCircuit;
 use crate::codec;
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
-use crate::noise::PyNoiseModel;
+use crate::noise::{PyNoiseBuilder, PyNoiseModel};
 use crate::numpy_util::{
     bool_matrix, complex_array, complex_matrix, f64_array, f64_array_readonly, u64_array,
     u64_matrix,
 };
 use crate::parameter::PyParameters;
 use crate::pickle::{Reduced, reduce};
+use crate::shadow::{PyClassicalShadow, PyShadowEnsemble};
 
 pub(crate) const DEFAULT_SEED: u64 = 42;
 
@@ -41,6 +42,7 @@ pub struct PySimulation {
     seed: Option<u64>,
     kind: Option<BackendKind>,
     noise: Option<Py<PyNoiseModel>>,
+    shadow_noise: Option<Py<PyNoiseBuilder>>,
     initial_state: Option<Vec<Complex64>>,
     initial_density_matrix: Option<Vec<Complex64>>,
     require_exact: bool,
@@ -89,6 +91,16 @@ impl PySimulation {
     /// model carrying it and `.sample_counts()` is the terminal that applies it.
     fn noise(mut slf: PyRefMut<'_, Self>, model: Py<PyNoiseModel>) -> PyRefMut<'_, Self> {
         slf.noise = Some(model);
+        slf
+    }
+
+    /// Attach a rule-based `NoiseBuilder` applied to the random shadow measurement
+    /// unitaries `V_i` during `classical_shadows()`.
+    fn shadow_noise(
+        mut slf: PyRefMut<'_, Self>,
+        builder: Py<PyNoiseBuilder>,
+    ) -> PyRefMut<'_, Self> {
+        slf.shadow_noise = Some(builder);
         slf
     }
 
@@ -478,6 +490,25 @@ impl PySimulation {
             right: PyRunMetadata::new(result.right),
         })
     }
+
+    /// Acquire `num_snapshots` randomized classical shadow snapshots using `ensemble`.
+    fn classical_shadows(
+        &self,
+        py: Python<'_>,
+        ensemble: PyShadowEnsemble,
+        num_snapshots: usize,
+    ) -> PyPrismResult<PyClassicalShadow> {
+        let owned_noise = self.owned_noise(py);
+        let owned_shadow_noise = self.owned_shadow_noise(py);
+        let shadow = py.detach(|| {
+            let mut sim = self.core(owned_noise.as_ref());
+            if let Some(builder) = owned_shadow_noise.as_ref() {
+                sim = sim.shadow_noise(builder);
+            }
+            sim.classical_shadows(ensemble.0, num_snapshots)
+        })?;
+        Ok(PyClassicalShadow(shadow))
+    }
 }
 
 pub(crate) fn parse_observables(
@@ -670,6 +701,10 @@ impl Hamiltonian<'_> {
 pub struct PyPauliObservable(pub(crate) PauliObservable, pub(crate) usize);
 
 impl PyPauliObservable {
+    pub(crate) fn inner(&self) -> &PauliObservable {
+        &self.0
+    }
+
     /// Reject a register narrower than the longest Pauli text the observable was
     /// built from.
     pub(crate) fn check_width(&self, num_qubits: usize) -> PyPrismResult<()> {
@@ -812,6 +847,10 @@ impl PySimulation {
     fn owned_noise(&self, py: Python<'_>) -> Option<NoiseModel> {
         self.noise.as_ref().map(|pn| pn.borrow(py).clone_model())
     }
+
+    fn owned_shadow_noise(&self, py: Python<'_>) -> Option<prism_q::NoiseBuilder> {
+        self.shadow_noise.as_ref().map(|pb| pb.borrow(py).0.clone())
+    }
 }
 
 /// Start a `Simulation` builder for `circuit`.
@@ -823,6 +862,7 @@ pub fn simulate(circuit: &PyCircuit) -> PySimulation {
         seed: None,
         kind: None,
         noise: None,
+        shadow_noise: None,
         initial_state: None,
         initial_density_matrix: None,
         require_exact: false,
@@ -935,7 +975,7 @@ pub struct PyRunMetadata {
 }
 
 impl PyRunMetadata {
-    fn new(inner: RunMetadata) -> Self {
+    pub(crate) fn new(inner: RunMetadata) -> Self {
         Self { inner }
     }
 }
@@ -1114,6 +1154,18 @@ pub struct PyReducedDensityMatrix {
     data: Vec<Complex64>,
     purity: f64,
     metadata: PyRunMetadata,
+}
+
+impl PyReducedDensityMatrix {
+    pub(crate) fn from_core(rdm: ReducedDensityMatrix) -> Self {
+        let purity = rdm.purity();
+        Self {
+            qubits: rdm.qubits,
+            data: rdm.data,
+            purity,
+            metadata: PyRunMetadata::new(rdm.metadata),
+        }
+    }
 }
 
 #[pymethods]

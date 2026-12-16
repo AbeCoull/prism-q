@@ -27,6 +27,10 @@ pub enum Query<'a> {
         hamiltonian: &'a PauliObservable,
         parameters: &'a crate::circuit::Parameters,
     },
+    ClassicalShadows {
+        ensemble: &'a crate::engines::shadow::ShadowEnsemble,
+        num_snapshots: usize,
+    },
 }
 
 pub use crate::metadata::RouteRule;
@@ -168,9 +172,14 @@ impl<SeedState> Simulate<'_, SeedState> {
             Query::Entropy(qubits) => {
                 crate::backend::schmidt::validate_subsystem(qubits, self.circuit.num_qubits)?
             }
+            Query::ClassicalShadows { num_snapshots, .. } => {
+                shadow::validate_num_snapshots(num_snapshots)?;
+            }
             _ => {}
         }
-        if let Some(model) = self.noise_model {
+        if let Some(model) = self.noise_model
+            && !matches!(query, Query::ClassicalShadows { .. })
+        {
             model.validate_for(self.circuit)?;
         }
         let decision = inspect(self, query, &limits);
@@ -276,7 +285,10 @@ impl<SeedState> Simulate<'_, SeedState> {
             plan.would_fail =
                 check_probability_width(&plan, self.circuit.num_qubits, &limits, false).err();
         }
-        plan.peak_memory = estimate_buffers(&plan, self.circuit, query, self.noise_model.is_some());
+        if !matches!(query, Query::ClassicalShadows { .. }) {
+            plan.peak_memory =
+                estimate_buffers(&plan, self.circuit, query, self.noise_model.is_some());
+        }
         Ok(plan)
     }
 }
@@ -615,6 +627,21 @@ pub(super) fn inspect<S>(
             hamiltonian,
             parameters,
         } => inspect_shift(request, hamiltonian.terms(), parameters, limits),
+        Query::ClassicalShadows {
+            ensemble,
+            num_snapshots,
+        } => {
+            let decision = decide_shadow_request(req, ensemble, num_snapshots)?;
+            let mut p = Plan::new(decision.resolved(), decision.rule());
+            p.placement = decision.placement();
+            p.exactness = PlannedExactness::Estimated {
+                samples: num_snapshots,
+            };
+            let (bytes, kind) =
+                shadow::shadow_memory_estimate(&decision, req.circuit.num_qubits, num_snapshots);
+            p.peak_memory = MemoryEstimate { bytes, kind };
+            Ok(p)
+        }
     }
 }
 

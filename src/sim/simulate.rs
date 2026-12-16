@@ -18,6 +18,7 @@ pub struct Simulate<'c, SeedState> {
     pub(super) kind: BackendKind,
     pub(super) seed: SeedState,
     pub(super) noise_model: Option<&'c noise::NoiseModel>,
+    pub(super) shadow_noise_builder: Option<&'c noise::NoiseBuilder>,
     pub(super) initial_state: Option<StartState<'c>>,
     pub(super) require_exact: bool,
     pub(super) limits: Option<Limits>,
@@ -83,6 +84,14 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
     #[inline]
     pub fn noise(mut self, model: &'c noise::NoiseModel) -> Self {
         self.noise_model = Some(model);
+        self
+    }
+
+    /// Attach rule-based gate and readout noise applied to the random shadow
+    /// measurement unitaries `V_i` during [`Simulate::classical_shadows`].
+    #[inline]
+    pub fn shadow_noise(mut self, builder: &'c noise::NoiseBuilder) -> Self {
+        self.shadow_noise_builder = Some(builder);
         self
     }
 
@@ -182,6 +191,7 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
             circuit: self.circuit,
             kind: &self.kind,
             noise_model: self.noise_model,
+            shadow_noise: self.shadow_noise_builder,
             initial_state: self.initial_state,
             limits,
         }
@@ -197,6 +207,7 @@ impl<'c> Simulate<'c, Unseeded> {
             kind: self.kind,
             seed: Seeded { seed },
             noise_model: self.noise_model,
+            shadow_noise_builder: self.shadow_noise_builder,
             initial_state: self.initial_state,
             require_exact: self.require_exact,
             limits: self.limits,
@@ -1284,6 +1295,30 @@ impl<'c> Simulate<'c, Seeded> {
         })
     }
 
+    /// Acquire `num_snapshots` randomized classical shadow snapshots using `ensemble`.
+    ///
+    /// Prepares the circuit state once and samples `num_snapshots` random measurement
+    /// bases via backend-specific prefix reuse (zero circuit re-simulation per snapshot).
+    pub fn classical_shadows(
+        self,
+        ensemble: shadow::ShadowEnsemble,
+        num_snapshots: usize,
+    ) -> Result<shadow::ClassicalShadow> {
+        self.reject_saves("classical_shadows")?;
+        let seed = self.seed_value();
+        let limits = &self.resolved_limits()?;
+        validate_kind_parameters(&self.kind)?;
+        let req = self.route_request(limits);
+        let decision = decide_shadow_request(req, &ensemble, num_snapshots)?;
+        if self.require_exact {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{:?}", self.kind),
+                reason: "require_exact declines classical_shadows because shadow estimation is stochastic".into(),
+            });
+        }
+        shadow::execute_classical_shadows(decision, req, &ensemble, num_snapshots, seed)
+    }
+
     /// One side of [`Simulate::overlap`]: the guards both sides answer to,
     /// then the backend this side's kind resolves to, run and handed back with
     /// the rule that chose it.
@@ -1436,6 +1471,7 @@ pub fn simulate(circuit: &Circuit) -> Simulate<'_, Unseeded> {
         kind: BackendKind::Auto,
         seed: Unseeded,
         noise_model: None,
+        shadow_noise_builder: None,
         initial_state: None,
         require_exact: false,
         limits: None,

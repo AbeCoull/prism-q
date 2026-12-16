@@ -601,6 +601,139 @@ impl StatevectorBackend {
         self.pending_norm * self.pending_norm
     }
 
+    #[cfg(feature = "parallel")]
+    pub(crate) fn pending_norm(&self) -> f64 {
+        self.pending_norm
+    }
+
+    /// Overwrite this host state from a raw amplitude slice and pending norm,
+    /// reusing the allocation without validation.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn copy_from_host_slice(
+        &mut self,
+        src: &[Complex64],
+        num_qubits: usize,
+        pending_norm: f64,
+    ) {
+        self.num_qubits = num_qubits;
+        self.pending_norm = pending_norm;
+        self.state.resize(src.len(), Complex64::new(0.0, 0.0));
+        self.state.copy_from_slice(src);
+    }
+
+    /// Draw a single computational-basis outcome from the host state using an
+    /// early-exit linear CDF scan (zero allocation).
+    pub(crate) fn sample_born_single(&self, u: f64) -> usize {
+        let scale = self.pending_norm * self.pending_norm;
+        let target = u.clamp(0.0, 1.0 - f64::EPSILON);
+        let mut cum = 0.0;
+        let last = self.state.len().saturating_sub(1);
+        for (idx, amp) in self.state.iter().enumerate() {
+            cum += amp.norm_sqr() * scale;
+            if cum >= target {
+                return idx;
+            }
+        }
+        last
+    }
+
+    /// Apply a local Pauli measurement basis rotation layer (`X` -> `H`,
+    /// `Y` -> `H Sdg`, `Z` -> identity) to the host or device state using the
+    /// backend's native 1q kernels without circuit validation or fusion.
+    pub(crate) fn apply_local_pauli_layer(
+        &mut self,
+        basis_x: &[u64],
+        basis_z: &[u64],
+    ) -> Result<()> {
+        let n = self.num_qubits;
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+        let h_mat = [
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(inv_sqrt2, 0.0),
+            ],
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(-inv_sqrt2, 0.0),
+            ],
+        ];
+        // H * Sdg = (1/sqrt(2)) [[1, -i], [1, i]]
+        let h_sdg_mat = [
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(0.0, -inv_sqrt2),
+            ],
+            [
+                Complex64::new(inv_sqrt2, 0.0),
+                Complex64::new(0.0, inv_sqrt2),
+            ],
+        ];
+
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            let mut insts = Vec::with_capacity(n);
+            for q in 0..n {
+                let word = q / 64;
+                let mask = 1u64 << (q % 64);
+                match ((basis_x[word] & mask) != 0, (basis_z[word] & mask) != 0) {
+                    (true, false) => insts.push(Instruction::Gate {
+                        gate: Gate::H,
+                        targets: smallvec::smallvec![q],
+                    }),
+                    (true, true) => {
+                        insts.push(Instruction::Gate {
+                            gate: Gate::Sdg,
+                            targets: smallvec::smallvec![q],
+                        });
+                        insts.push(Instruction::Gate {
+                            gate: Gate::H,
+                            targets: smallvec::smallvec![q],
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if !insts.is_empty() {
+                self.apply_instructions(&insts)?;
+            }
+            return Ok(());
+        }
+
+        // Batch 1q rotations through MultiFused when tiled 1q pays off, or apply
+        // directly via SIMD 1q kernels for smaller widths.
+        if n >= 8 {
+            let mut gates = Vec::with_capacity(n);
+            for q in 0..n {
+                let word = q / 64;
+                let mask = 1u64 << (q % 64);
+                match ((basis_x[word] & mask) != 0, (basis_z[word] & mask) != 0) {
+                    (true, false) => gates.push((q, h_mat)),
+                    (true, true) => gates.push((q, h_sdg_mat)),
+                    _ => {}
+                }
+            }
+            if !gates.is_empty() {
+                let multi = Gate::MultiFused(Box::new(crate::gates::MultiFusedData {
+                    gates,
+                    all_diagonal: false,
+                }));
+                self.dispatch_gate(&multi, &[]);
+            }
+            return Ok(());
+        }
+
+        for q in 0..n {
+            let word = q / 64;
+            let mask = 1u64 << (q % 64);
+            match ((basis_x[word] & mask) != 0, (basis_z[word] & mask) != 0) {
+                (true, false) => self.apply_1q_matrix(q, &h_mat)?,
+                (true, true) => self.apply_1q_matrix(q, &h_sdg_mat)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Overwrite this backend's host state with `source`'s, reusing the amplitude
     /// buffer when it already holds enough. The RNG stays this backend's own.
     pub(crate) fn into_state(self) -> Vec<Complex64> {

@@ -146,6 +146,26 @@ pub(super) fn is_prepass_target_diagnostic_decision(
     }
 }
 
+/// True when a noiseless single cone compacted circuit under `Auto` or `AutoGpu` sits
+/// below both the CPU and GPU real crossovers and within the dense statevector cap.
+pub(super) fn compacted_uses_direct_statevector(comp_req: RouteRequest<'_>) -> bool {
+    let comp_qubits = comp_req.circuit.num_qubits;
+    if comp_req.noise_model.is_some()
+        || !comp_req.kind.is_auto()
+        || comp_qubits > comp_req.limits.statevector_qubits.value
+    {
+        return false;
+    }
+    let real_floor = match comp_req.kind {
+        #[cfg(feature = "gpu")]
+        BackendKind::AutoGpu { .. } => {
+            specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS.min(crate::gpu::real_min_qubits())
+        }
+        _ => specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS,
+    };
+    comp_qubits < real_floor
+}
+
 /// Attempt single cone compaction (`1B + 1A`) or cone clustering for an
 /// expectation or weighted observable query.
 pub(super) fn try_prepass_expectations(
@@ -404,4 +424,125 @@ pub(super) fn execute_clustered_expectations(
         RunMetadata::exact(ResolvedBackend::Statevector).with_reason(rule)
     };
     Ok(analytic_expectations(values, metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gates::Gate;
+
+    fn dense_real_18q() -> Circuit {
+        let n = 18;
+        let mut c = Circuit::new(n, 0);
+        for layer in 0..5 {
+            for q in 0..n {
+                c.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.27 * layer as f64), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                c.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+            for q in 0..n / 2 {
+                c.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
+            }
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.11 * (q + 1) as f64), &[q]);
+        }
+        c
+    }
+
+    #[test]
+    fn compacted_direct_statevector_respects_cpu_and_gpu_real_floors() {
+        let limits = ResolvedLimits::resolve(Some(&Limits::new().max_statevector_qubits(28)));
+        let obs = vec![
+            vec![PauliTerm::z(0)],
+            vec![PauliTerm::z(0), PauliTerm::z(17)],
+            vec![PauliTerm::x(2), PauliTerm::z(5)],
+            vec![PauliTerm::y(1), PauliTerm::y(4)],
+        ];
+
+        // 1. Trailing Clifford peeling shape: k == 18 == n, dropped_gates >= 15%.
+        let mut peeled = dense_real_18q();
+        for layer in 0..5 {
+            for q in (layer % 2..17).step_by(2) {
+                peeled.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+        for q in 0..18 {
+            peeled.add_gate(Gate::H, &[q]);
+        }
+        let comp_peel = compact_expectation_query(&peeled, None, &obs, true)
+            .expect("trailing Clifford peeling must trigger on 18q full cone circuit");
+        assert_eq!(comp_peel.active_qubits, 18);
+
+        // 2. Connected 19q -> 18q qubit compaction shape with allow_peel = false
+        // (matching multi term Query::Observable below sv_cap).
+        let mut comp19 = Circuit::new(19, 0);
+        for inst in &dense_real_18q().instructions {
+            comp19.instructions.push(inst.clone());
+        }
+        comp19.add_gate(Gate::Cx, &[0, 18]);
+        comp19.add_gate(Gate::Ry(0.3), &[18]);
+        let comp_q = compact_expectation_query(&comp19, None, &obs, false)
+            .expect("19q -> 18q compaction must trigger without peeling");
+        assert_eq!(comp_q.active_qubits, 18);
+
+        // Auto uses the CPU real floor (MIN_BELOW_CAP_CPU_REAL_QUBITS).
+        let cpu_floor = specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS;
+        let c_below_cpu = Circuit::new(cpu_floor - 1, 0);
+        let c_at_cpu = Circuit::new(cpu_floor, 0);
+        let req_auto_below = RouteRequest {
+            circuit: &c_below_cpu,
+            kind: &BackendKind::Auto,
+            noise_model: None,
+            shadow_noise: None,
+            initial_state: None,
+            limits: &limits,
+        };
+        let req_auto_at = RouteRequest {
+            circuit: &c_at_cpu,
+            ..req_auto_below
+        };
+        assert!(compacted_uses_direct_statevector(req_auto_below));
+        assert!(!compacted_uses_direct_statevector(req_auto_at));
+
+        // Explicit kinds and noisy circuits never take the Auto direct shortcut.
+        let req_explicit = RouteRequest {
+            kind: &BackendKind::Statevector,
+            ..req_auto_below
+        };
+        assert!(!compacted_uses_direct_statevector(req_explicit));
+        let noise = NoiseModel::noiseless_for(&c_below_cpu);
+        let req_noisy = RouteRequest {
+            noise_model: Some(&noise),
+            ..req_auto_below
+        };
+        assert!(!compacted_uses_direct_statevector(req_noisy));
+
+        #[cfg(feature = "gpu")]
+        {
+            let ctx = crate::gpu::GpuContext::stub_for_tests();
+            let auto_gpu = BackendKind::AutoGpu { context: ctx };
+            let gpu_floor =
+                specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS.min(crate::gpu::real_min_qubits());
+            let c_at_gpu = Circuit::new(gpu_floor, 0);
+            let req_gpu_at = RouteRequest {
+                circuit: &c_at_gpu,
+                kind: &auto_gpu,
+                noise_model: None,
+                shadow_noise: None,
+                initial_state: None,
+                limits: &limits,
+            };
+            assert!(!compacted_uses_direct_statevector(req_gpu_at));
+            if gpu_floor > 1 {
+                let c_below_gpu = Circuit::new(gpu_floor - 1, 0);
+                let req_gpu_below = RouteRequest {
+                    circuit: &c_below_gpu,
+                    ..req_gpu_at
+                };
+                assert!(compacted_uses_direct_statevector(req_gpu_below));
+            }
+        }
+    }
 }

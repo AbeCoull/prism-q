@@ -1126,3 +1126,158 @@ fn dm_gpu_partial_trace_and_rdm_2q_match_cpu_and_bypass_full_export_cap() {
         "tight-cap GPU DM RDM diverged (max_err={max_err:.3e})"
     );
 }
+
+#[test]
+fn dm_gpu_sparse_real_kraus_and_tiled_noisy_spans_match_cpu() {
+    use prism_q::{NoiseChannel, NoiseEvent};
+
+    let Some(fx) = Fixture::try_new() else {
+        return;
+    };
+
+    // Exercise CSR real (<= 128 real nonzeros, including empty rows), CSR complex,
+    // dense real (> 128 real nonzeros), and dense complex (> 128 complex nonzeros)
+    // across n = 2 (groups = 1), 3, and 5, plus 72-round 64-slot ring wraparound on both
+    // dense real (`upload_real_slot`) and dense complex (`upload_slot`).
+    let cnot: [[Complex64; 4]; 4] = Gate::Cx.matrix_4x4();
+    let mut k_cx_0 = [[Complex64::new(0.0, 0.0); 4]; 4];
+    let mut k_cx_1 = [[Complex64::new(0.0, 0.0); 4]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            k_cx_0[r][c] = cnot[r][c] * (0.85_f64).sqrt();
+            k_cx_1[r][c] = Complex64::new(if r == c { (0.15_f64).sqrt() } else { 0.0 }, 0.0);
+        }
+    }
+    let mut k_sparse_cplx = k_cx_0;
+    k_sparse_cplx[3][2] *= Complex64::new(0.0, 1.0);
+    // Projector onto |00><00| produces empty rows in the 16x16 CSR superoperator.
+    let mut k_empty_row = [[Complex64::new(0.0, 0.0); 4]; 4];
+    k_empty_row[0][0] = Complex64::new(1.0, 0.0);
+    k_empty_row[0][1] = Complex64::new(0.5, 0.0);
+    let make_dense_real = |phase: f64| -> [[Complex64; 4]; 4] {
+        std::array::from_fn(|r| {
+            std::array::from_fn(|c| {
+                let angle = phase + 0.37 * (r * 4 + c + 1) as f64;
+                Complex64::new(angle.cos() * 0.25, 0.0)
+            })
+        })
+    };
+    let make_dense_complex = |phase: f64| -> [[Complex64; 4]; 4] {
+        std::array::from_fn(|r| {
+            std::array::from_fn(|c| {
+                let angle = phase + 0.41 * (r * 4 + c + 1) as f64;
+                Complex64::new(angle.cos() * 0.2, angle.sin() * 0.15)
+            })
+        })
+    };
+
+    for n in [2usize, 3, 5] {
+        let circuit = circuits::random_circuit(n, 3, SEED + n as u64);
+        let mut cpu = DensityMatrixBackend::new(SEED);
+        cpu.init(n, 0).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+        let mut gpu = fx.device_backend();
+        gpu.init(n, 0).unwrap();
+        gpu.apply_instructions(&circuit.instructions).unwrap();
+
+        for (label, kraus) in [
+            ("csr_real", vec![k_cx_0, k_cx_1]),
+            ("csr_complex", vec![k_sparse_cplx, k_cx_1]),
+            ("csr_empty_row", vec![k_empty_row]),
+            ("dense_real", vec![make_dense_real(0.0)]),
+            ("dense_complex", vec![make_dense_complex(0.0)]),
+        ] {
+            cpu.apply_2q_kraus(0, n - 1, &kraus);
+            gpu.apply_2q_kraus(0, n - 1, &kraus);
+            assert_same_mixture(&cpu, &gpu, &format!("{label} n={n}"));
+        }
+    }
+
+    // 72 back-to-back launches (> 64 ring slots) exercising DmSuperopRing wraparound
+    // on both `dm_kraus_2q_dense` (`upload_slot`) and `dm_kraus_2q_real` (`upload_real_slot`).
+    {
+        let n = 4usize;
+        let circuit = circuits::random_circuit(n, 3, SEED + 55);
+        let mut cpu = DensityMatrixBackend::new(SEED);
+        cpu.init(n, 0).unwrap();
+        cpu.apply_instructions(&circuit.instructions).unwrap();
+        let mut gpu = fx.device_backend();
+        gpu.init(n, 0).unwrap();
+        gpu.apply_instructions(&circuit.instructions).unwrap();
+
+        for r in 0..72 {
+            let q0 = r % n;
+            let q1 = (q0 + 1) % n;
+            let k = if r % 2 == 0 {
+                vec![make_dense_complex(0.03 * r as f64)]
+            } else {
+                vec![make_dense_real(0.03 * r as f64)]
+            };
+            cpu.apply_2q_kraus(q0, q1, &k);
+            gpu.apply_2q_kraus(q0, q1, &k);
+        }
+        assert_same_mixture(&cpu, &gpu, "ring wraparound dense complex + dense real");
+    }
+
+    // Exercise GPU noisy DM deferred 1q flush tiling + CSR/real Kraus (n = 8, 9) with
+    // 1q amplitude damping and an asserted mid-circuit 2q depolarizing barrier.
+    for n in [8usize, 9] {
+        let circuit = circuits::random_circuit(n, 4, SEED + 100 + n as u64);
+        let mut model = NoiseModel::with_amplitude_damping(&circuit, 0.04);
+        let mid = circuit.instructions.len() / 2;
+        let barrier_idx = circuit.instructions[mid..]
+            .iter()
+            .position(|inst| {
+                matches!(inst, prism_q::Instruction::Gate { targets, .. } if targets.len() == 2)
+            })
+            .map(|off| mid + off)
+            .expect("random circuit has a 2q gate past midpoint");
+        if let prism_q::Instruction::Gate { targets, .. } = &circuit.instructions[barrier_idx] {
+            model.after_gate[barrier_idx].push(NoiseEvent {
+                qubits: targets.iter().copied().collect(),
+                channel: NoiseChannel::TwoQubitDepolarizing { p: 0.05 },
+            });
+        }
+        if n == 8 {
+            let all_qubits: Vec<usize> = (0..n).collect();
+            let cpu = sim::simulate(&circuit)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&model)
+                .seed(SEED)
+                .reduced_density_matrix(&all_qubits)
+                .unwrap();
+            let gpu = sim::simulate(&circuit)
+                .backend(fx.kind())
+                .noise(&model)
+                .seed(SEED)
+                .reduced_density_matrix(&all_qubits)
+                .unwrap();
+            for (i, (w, g)) in cpu.data.iter().zip(&gpu.data).enumerate() {
+                assert!(
+                    (w - g).norm() < EPS,
+                    "noisy gpu dm n=8 rho[{i}]: cpu={w:?} gpu={g:?}"
+                );
+            }
+        } else {
+            let cpu = sim::simulate(&circuit)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&model)
+                .seed(SEED)
+                .run()
+                .unwrap()
+                .probabilities
+                .unwrap()
+                .to_vec();
+            let gpu = sim::simulate(&circuit)
+                .backend(fx.kind())
+                .noise(&model)
+                .seed(SEED)
+                .run()
+                .unwrap()
+                .probabilities
+                .unwrap()
+                .to_vec();
+            assert_probs_close(&gpu, &cpu, EPS, "noisy gpu dm n=9");
+        }
+    }
+}

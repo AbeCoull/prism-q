@@ -9,6 +9,8 @@
 // each of the four block positions in ascending order.
 struct DmDiag2q { double d[32]; };
 struct DmSubMeta { unsigned char sub[32]; unsigned char sorted[32]; int k; };
+struct DmCsr2qReal { double val[128]; unsigned char col[128]; unsigned char row_off[17]; unsigned char _pad[7]; };
+struct DmCsr2qComplex { double re[128]; double im[128]; unsigned char col[128]; unsigned char row_off[17]; unsigned char _pad[7]; };
 
 __device__ __forceinline__ unsigned long long dm_insert_zero_bits_u8(
     unsigned long long idx, const unsigned char *sorted, int count)
@@ -212,6 +214,142 @@ extern "C" __global__ void dm_kraus_2q_dense(
     #pragma unroll
     for (int r = 0; r < 4; ++r) {
         state[base | my_offs[r]] = make_double2(k1[r] - k3[r], k1[r] + k2[r]);
+    }
+}
+
+// Dense purely real 16x16 block superoperator stored as one transposed [col][row]
+// plane. Same four-lane warp cooperation as `dm_kraus_2q_dense` with two shuffles
+// and 32 FP64 FMAs per amplitude instead of three shuffles and 48 FMAs.
+extern "C" __global__ void dm_kraus_2q_real(
+    double2 * __restrict__ state, unsigned long long groups, int q0, int q1, int n,
+    const double * __restrict__ s)
+{
+    const unsigned long long gid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned long long m = gid >> 2;
+    if (m >= groups) return;
+
+    const int lane = (int)(threadIdx.x & 31u);
+    const int lane4 = lane & 3;
+    const int group_base_lane = lane & ~3;
+    const unsigned int group_mask = 0xfu << group_base_lane;
+    const unsigned long long base = dm_block_base(m, q0, q1, n);
+
+    unsigned long long my_offs[4];
+    double2 v[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        int k = (j << 2) | lane4;
+        my_offs[j] = dm_block_offset(k, q0, q1, n);
+        v[j] = state[base | my_offs[j]];
+    }
+
+    double ax[4] = {0.0, 0.0, 0.0, 0.0};
+    double ay[4] = {0.0, 0.0, 0.0, 0.0};
+
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        double vx = v[j].x;
+        double vy = v[j].y;
+        #pragma unroll
+        for (int src = 0; src < 4; ++src) {
+            int src_lane = group_base_lane | src;
+            double cx = __shfl_sync(group_mask, vx, src_lane);
+            double cy = __shfl_sync(group_mask, vy, src_lane);
+            int col_base = ((j << 2) | src) << 4;
+            #pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                int idx = col_base | (r << 2) | lane4;
+                double w = __ldg(&s[idx]);
+                ax[r] = fma(w, cx, ax[r]);
+                ay[r] = fma(w, cy, ay[r]);
+            }
+        }
+    }
+
+    #pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        state[base | my_offs[r]] = make_double2(ax[r], ay[r]);
+    }
+}
+
+// Sparse real 16x16 block superoperator (total_nnz <= 128) in CSR form passed by
+// value in kernel parameter space. One thread owns one 16-amplitude block, staging
+// its 16 values in private shared memory (`[16][128]`) so all 32 lanes in a warp
+// read and write coalesced blocks and broadcast uniform `csr` entries with zero
+// constant cache serialization, zero warp divergence, and zero barriers.
+extern "C" __global__ void dm_kraus_2q_csr_real(
+    double2 * __restrict__ state, unsigned long long groups, int q0, int q1, int n,
+    DmCsr2qReal csr)
+{
+    __shared__ double s_vx[16][128];
+    __shared__ double s_vy[16][128];
+
+    const unsigned int tid = threadIdx.x;
+    const unsigned long long m = (unsigned long long)blockIdx.x * 128ULL + (unsigned long long)tid;
+    if (m >= groups) return;
+
+    const unsigned long long base = dm_block_base(m, q0, q1, n);
+    #pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        const double2 v = state[base | dm_block_offset(k, q0, q1, n)];
+        s_vx[k][tid] = v.x;
+        s_vy[k][tid] = v.y;
+    }
+
+    for (int r = 0; r < 16; ++r) {
+        const int beg = (int)csr.row_off[r];
+        const int end = (int)csr.row_off[r + 1];
+        double ax = 0.0;
+        double ay = 0.0;
+        for (int k = beg; k < end; ++k) {
+            const int c = (int)csr.col[k];
+            const double w = csr.val[k];
+            ax = fma(w, s_vx[c][tid], ax);
+            ay = fma(w, s_vy[c][tid], ay);
+        }
+        state[base | dm_block_offset(r, q0, q1, n)] = make_double2(ax, ay);
+    }
+}
+
+// Sparse complex 16x16 block superoperator (total_nnz <= 128) in CSR form passed by
+// value in kernel parameter space, matching `dm_kraus_2q_csr_real`'s shared memory
+// staging and uniform warp broadcast.
+extern "C" __global__ void dm_kraus_2q_csr_complex(
+    double2 * __restrict__ state, unsigned long long groups, int q0, int q1, int n,
+    DmCsr2qComplex csr)
+{
+    __shared__ double s_vx[16][128];
+    __shared__ double s_vy[16][128];
+
+    const unsigned int tid = threadIdx.x;
+    const unsigned long long m = (unsigned long long)blockIdx.x * 128ULL + (unsigned long long)tid;
+    if (m >= groups) return;
+
+    const unsigned long long base = dm_block_base(m, q0, q1, n);
+    #pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        const double2 v = state[base | dm_block_offset(k, q0, q1, n)];
+        s_vx[k][tid] = v.x;
+        s_vy[k][tid] = v.y;
+    }
+
+    for (int r = 0; r < 16; ++r) {
+        const int beg = (int)csr.row_off[r];
+        const int end = (int)csr.row_off[r + 1];
+        double ax = 0.0;
+        double ay = 0.0;
+        for (int k = beg; k < end; ++k) {
+            const int c = (int)csr.col[k];
+            const double wr = csr.re[k];
+            const double wi = csr.im[k];
+            const double sx = s_vx[c][tid];
+            const double sy = s_vy[c][tid];
+            ax = fma(wr, sx, ax);
+            ax = fma(-wi, sy, ax);
+            ay = fma(wr, sy, ay);
+            ay = fma(wi, sx, ay);
+        }
+        state[base | dm_block_offset(r, q0, q1, n)] = make_double2(ax, ay);
     }
 }
 

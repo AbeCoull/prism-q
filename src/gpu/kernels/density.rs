@@ -67,7 +67,64 @@ impl DmSuperopRing {
         let (dev_base, _guard) = self.device.raw().device_ptr(stream);
         Ok(dev_base + (base * std::mem::size_of::<f64>()) as u64)
     }
+
+    fn upload_real_slot(&mut self, device: &GpuDevice, s: &[[Complex64; 16]; 16]) -> Result<u64> {
+        let slot = self.cursor & (DM_SUPEROP_RING_SLOTS - 1);
+        self.cursor = self.cursor.wrapping_add(1);
+        let p0 = &mut self.host[..256];
+        for col in 0..16 {
+            let col_base = col << 4;
+            for (row, s_row) in s.iter().enumerate() {
+                p0[col_base | row] = s_row[col].re;
+            }
+        }
+        let base = slot * DM_SUPEROP_SLOT_F64S;
+        let stream = device.stream()?;
+        let mut dst_slice = self.device.raw_mut().slice_mut(base..base + 256);
+        stream
+            .memcpy_htod(&self.host[..256], &mut dst_slice)
+            .map_err(|e| driver_err("dm superop real ring htod", e))?;
+        device.count_upload();
+        let (dev_base, _guard) = self.device.raw().device_ptr(stream);
+        Ok(dev_base + (base * std::mem::size_of::<f64>()) as u64)
+    }
 }
+
+const DM_CSR_MAX_NNZ: usize = 128;
+const DM_CSR_BLOCK_SIZE: u32 = 128;
+
+/// Sparse real 16x16 block superoperator in CSR form passed by value; mirrors `struct DmCsr2qReal`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmCsr2qRealArg {
+    val: [f64; DM_CSR_MAX_NNZ],
+    col: [u8; DM_CSR_MAX_NNZ],
+    row_off: [u8; 17],
+    _pad: [u8; 7],
+}
+
+// SAFETY: plain `repr(C)` arrays matching `struct DmCsr2qReal` in `density.cu`.
+unsafe impl cudarc::driver::DeviceRepr for DmCsr2qRealArg {}
+
+/// Sparse complex 16x16 block superoperator in CSR form passed by value; mirrors `struct DmCsr2qComplex`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmCsr2qComplexArg {
+    re: [f64; DM_CSR_MAX_NNZ],
+    im: [f64; DM_CSR_MAX_NNZ],
+    col: [u8; DM_CSR_MAX_NNZ],
+    row_off: [u8; 17],
+    _pad: [u8; 7],
+}
+
+// SAFETY: plain `repr(C)` arrays matching `struct DmCsr2qComplex` in `density.cu`.
+unsafe impl cudarc::driver::DeviceRepr for DmCsr2qComplexArg {}
+
+const _: () = {
+    assert!(std::mem::size_of::<DmCsr2qRealArg>() == 1176);
+    assert!(std::mem::size_of::<DmCsr2qComplexArg>() == 2200);
+    assert!(std::mem::size_of::<DmCsr2qComplexArg>() + 64 <= 4096);
+};
 
 /// Diagonal 16-entry block superoperator passed by value; mirrors `struct DmDiag2q`.
 #[repr(C)]
@@ -308,8 +365,10 @@ pub(crate) fn kraus_2q_diagonal(
     unsafe { launch_counted(builder, cfg, "dm_kraus_2q_diagonal", ctx.device(), 1) }
 }
 
-/// Dense 16x16 block superoperator sweep, `s` indexed `[4 * tr + tc][4 * trp + tcp]`.
-/// Uploads asynchronously via a 16-slot pinned ring buffer and stages `s` in shared memory.
+/// 16x16 block superoperator sweep, `s` indexed `[4 * tr + tc][4 * trp + tcp]`.
+/// Dispatches sparse maps (`total_nnz <= 128`) by value through shared memory
+/// CSR kernels with zero HtoD upload, dense real maps through a single transposed
+/// plane, and general complex maps through the Gauss kernel over three planes.
 pub(crate) fn kraus_2q_dense(
     ctx: &GpuContext,
     state: &mut GpuState,
@@ -322,7 +381,84 @@ pub(crate) fn kraus_2q_dense(
     let groups = buffer_len(state, n) >> 4;
     let (q0_i, q1_i, n_i) = (q0 as i32, q1 as i32, n as i32);
     let device = ctx.device();
-    let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_dense")?;
+
+    let zero = Complex64::new(0.0, 0.0);
+    let is_real = s.iter().all(|row| row.iter().all(|c| c.im == 0.0));
+    let total_nnz: usize = s
+        .iter()
+        .map(|row| row.iter().filter(|&&c| c != zero).count())
+        .sum();
+
+    if total_nnz <= DM_CSR_MAX_NNZ {
+        let cfg = linear_cfg(DM_CSR_BLOCK_SIZE, grid_for(groups, DM_CSR_BLOCK_SIZE));
+        if is_real {
+            let mut arg = DmCsr2qRealArg {
+                val: [0.0; DM_CSR_MAX_NNZ],
+                col: [0u8; DM_CSR_MAX_NNZ],
+                row_off: [0u8; 17],
+                _pad: [0u8; 7],
+            };
+            let mut k = 0usize;
+            for (r, row) in s.iter().enumerate() {
+                arg.row_off[r] = k as u8;
+                for (c, &e) in row.iter().enumerate() {
+                    if e != zero {
+                        arg.val[k] = e.re;
+                        arg.col[k] = c as u8;
+                        k += 1;
+                    }
+                }
+            }
+            arg.row_off[16] = k as u8;
+            let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_csr_real")?;
+            let mut builder = stream.launch_builder(&func);
+            builder
+                .arg(state.buffer_mut().raw_mut())
+                .arg(&groups)
+                .arg(&q0_i)
+                .arg(&q1_i)
+                .arg(&n_i)
+                .arg(&arg);
+            // SAFETY: signature matches `dm_kraus_2q_csr_real`; each thread owns one
+            // disjoint 16-amplitude block, `col` entries are in `0..16`, `row_off[16] <= 128`,
+            // and `arg` travels by value in kernel parameter space.
+            return unsafe { launch_counted(builder, cfg, "dm_kraus_2q_csr_real", device, 1) };
+        }
+        let mut arg = DmCsr2qComplexArg {
+            re: [0.0; DM_CSR_MAX_NNZ],
+            im: [0.0; DM_CSR_MAX_NNZ],
+            col: [0u8; DM_CSR_MAX_NNZ],
+            row_off: [0u8; 17],
+            _pad: [0u8; 7],
+        };
+        let mut k = 0usize;
+        for (r, row) in s.iter().enumerate() {
+            arg.row_off[r] = k as u8;
+            for (c, &e) in row.iter().enumerate() {
+                if e != zero {
+                    arg.re[k] = e.re;
+                    arg.im[k] = e.im;
+                    arg.col[k] = c as u8;
+                    k += 1;
+                }
+            }
+        }
+        arg.row_off[16] = k as u8;
+        let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_csr_complex")?;
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer_mut().raw_mut())
+            .arg(&groups)
+            .arg(&q0_i)
+            .arg(&q1_i)
+            .arg(&n_i)
+            .arg(&arg);
+        // SAFETY: signature matches `dm_kraus_2q_csr_complex`; each thread owns one
+        // disjoint 16-amplitude block, `col` entries are in `0..16`, `row_off[16] <= 128`,
+        // and `arg` travels by value in kernel parameter space.
+        return unsafe { launch_counted(builder, cfg, "dm_kraus_2q_csr_complex", device, 1) };
+    }
+
     let total_threads = groups << 2;
     let cfg = linear_cfg(BLOCK_SIZE, grid_for(total_threads, BLOCK_SIZE));
     let mut scratch = ctx.launcher_scratch();
@@ -333,6 +469,23 @@ pub(crate) fn kraus_2q_dense(
             scratch.dm_superop_ring.insert(created)
         }
     };
+    if is_real {
+        let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_real")?;
+        let s_ptr = ring.upload_real_slot(device, s)?;
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(state.buffer_mut().raw_mut())
+            .arg(&groups)
+            .arg(&q0_i)
+            .arg(&q1_i)
+            .arg(&n_i)
+            .arg(&s_ptr);
+        // SAFETY: signature matches `dm_kraus_2q_real`; four consecutive warp lanes
+        // cooperate on each disjoint 16-amplitude block, and `s_ptr` holds 256 f64s in a
+        // device ring slot written in stream order before this launch.
+        return unsafe { launch_counted(builder, cfg, "dm_kraus_2q_real", device, 1) };
+    }
+    let (stream, func) = stream_and_fn(ctx, "dm_kraus_2q_dense")?;
     let s_ptr = ring.upload_slot(device, s)?;
     let mut builder = stream.launch_builder(&func);
     builder
@@ -345,7 +498,7 @@ pub(crate) fn kraus_2q_dense(
     // SAFETY: signature matches `dm_kraus_2q_dense`; four consecutive warp lanes
     // cooperate on each disjoint 16-amplitude block, and `s_ptr` holds 768 f64s in a
     // device ring slot written in stream order before this launch.
-    unsafe { launch_counted(builder, cfg, "dm_kraus_2q_dense", ctx.device(), 1) }
+    unsafe { launch_counted(builder, cfg, "dm_kraus_2q_dense", device, 1) }
 }
 
 /// `B -> alpha B + beta Tr(B) I` on every `(q0, q1)` block.

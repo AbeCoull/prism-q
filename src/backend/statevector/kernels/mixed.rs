@@ -203,30 +203,47 @@ unsafe fn apply_mixed_subcube(
     });
 }
 
-fn push_diagonal(entries: &mut Vec<DiagEntry>, a: usize, b: usize, d: [Complex64; 4]) {
+fn try_push_diagonal(entries: &mut Vec<DiagEntry>, a: usize, b: usize, d: [Complex64; 4]) -> bool {
     if a == b {
         entries.push(DiagEntry::Phase1q {
             qubit: a,
             d0: d[0],
             d1: d[3],
         });
-    } else {
-        entries.push(DiagEntry::Phase1q {
-            qubit: a,
-            d0: d[0],
-            d1: d[2],
-        });
-        entries.push(DiagEntry::Phase1q {
-            qubit: b,
-            d0: Complex64::new(1.0, 0.0),
-            d1: d[1] / d[0],
-        });
-        entries.push(DiagEntry::Phase2q {
+        return true;
+    }
+    if d[0] == d[3] && d[1] == d[2] {
+        entries.push(DiagEntry::Parity2q {
             q0: a,
             q1: b,
-            phase: d[3] * d[0] / (d[1] * d[2]),
+            same: d[0],
+            diff: d[1],
         });
+        return true;
     }
+    const MIN_NORM_SQR: f64 = 1e-12;
+    if d[0].norm_sqr() <= MIN_NORM_SQR
+        || d[1].norm_sqr() <= MIN_NORM_SQR
+        || d[2].norm_sqr() <= MIN_NORM_SQR
+    {
+        return false;
+    }
+    entries.push(DiagEntry::Phase1q {
+        qubit: a,
+        d0: d[0],
+        d1: d[2],
+    });
+    entries.push(DiagEntry::Phase1q {
+        qubit: b,
+        d0: Complex64::new(1.0, 0.0),
+        d1: d[1] / d[0],
+    });
+    entries.push(DiagEntry::Phase2q {
+        q0: a,
+        q1: b,
+        phase: d[3] * d[0] / (d[1] * d[2]),
+    });
+    true
 }
 
 impl StatevectorBackend {
@@ -276,14 +293,20 @@ impl StatevectorBackend {
             .all(|&i| matches!(actions[i], Action::Diagonal(..)))
         {
             let mut entries = Vec::new();
+            let mut all_factored = true;
             for &i in indices {
                 let Action::Diagonal(a, b, d) = actions[i] else {
                     unreachable!();
                 };
-                push_diagonal(&mut entries, a, b, d);
+                if !try_push_diagonal(&mut entries, a, b, d) {
+                    all_factored = false;
+                    break;
+                }
             }
-            self.apply_diagonal_batch(&entries);
-            return;
+            if all_factored {
+                self.apply_diagonal_batch(&entries);
+                return;
+            }
         }
         let moved = indices.iter().fold(0usize, |mask, &i| {
             mask | match actions[i] {
@@ -331,8 +354,10 @@ impl StatevectorBackend {
                     if joined.count_ones() as usize > DIAG_BATCH_MAX_QUBITS_PER_GROUP {
                         break;
                     }
+                    if !try_push_diagonal(&mut entries, virtual_bit(a), virtual_bit(b), d) {
+                        break;
+                    }
                     touched = joined;
-                    push_diagonal(&mut entries, virtual_bit(a), virtual_bit(b), d);
                     cursor += 1;
                 }
                 if cursor - start > 1 {

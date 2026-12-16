@@ -76,7 +76,7 @@ mod helpers;
 mod superop;
 
 use superop::block_superoperator;
-pub(crate) use superop::{DeferredSuperoperators, MIN_DEFERRED_QUBITS, PairChannel};
+pub(crate) use superop::{DeferredSuperoperators, MIN_DEFERRED_QUBITS, PairChannel, past_llc};
 
 #[cfg(feature = "parallel")]
 use helpers::row_aligned_tile;

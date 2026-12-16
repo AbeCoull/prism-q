@@ -3,21 +3,22 @@
 use num_complex::Complex64;
 
 use super::DensityMatrixBackend;
-use super::helpers::{block_base, diag_slot};
 #[cfg(feature = "gpu")]
-use super::helpers::{conjugate_2x2, conjugate_4x4, conjugate_gate, launched, matrix_1q};
+use super::helpers::conjugate_2x2;
+use super::helpers::{block_base, conjugate_gate, diag_slot};
+#[cfg(feature = "gpu")]
+use super::helpers::{conjugate_4x4, launched, matrix_1q};
 use super::superop::{block_superoperator, kraus_2q_superoperator};
-#[cfg(feature = "gpu")]
 use crate::backend::Backend;
 #[cfg(feature = "parallel")]
 use crate::backend::reduced_density;
 #[cfg(target_arch = "x86_64")]
 use crate::backend::simd;
-#[cfg(feature = "gpu")]
 use crate::circuit::Instruction;
 use crate::error::Result;
 #[cfg(feature = "gpu")]
-use crate::gates::{DiagEntry, Gate};
+use crate::gates::DiagEntry;
+use crate::gates::Gate;
 #[cfg(feature = "gpu")]
 use crate::gpu::kernels::density as dk;
 use crate::observable::i_pow;
@@ -261,15 +262,36 @@ impl DensityMatrixBackend {
         flats: &[usize; 16],
         num_groups: usize,
     ) {
-        match positions[0] {
-            0 => self.kraus_2q_sweep_wide_w::<WIDE, 1>(prepared, positions, flats, num_groups),
-            1 => self.kraus_2q_sweep_wide_w::<WIDE, 2>(prepared, positions, flats, num_groups),
-            _ => self.kraus_2q_sweep_wide_w::<WIDE, 4>(prepared, positions, flats, num_groups),
+        if prepared.is_real() {
+            self.kraus_2q_sweep_wide_kind::<WIDE, true>(prepared, positions, flats, num_groups);
+        } else {
+            self.kraus_2q_sweep_wide_kind::<WIDE, false>(prepared, positions, flats, num_groups);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn kraus_2q_sweep_wide_w<const WIDE: bool, const W: usize>(
+    fn kraus_2q_sweep_wide_kind<const WIDE: bool, const REAL: bool>(
+        &mut self,
+        prepared: &simd::PreparedKraus2q,
+        positions: &[usize; 4],
+        flats: &[usize; 16],
+        num_groups: usize,
+    ) {
+        match positions[0] {
+            0 => {
+                self.kraus_2q_sweep_wide_w::<WIDE, 1, REAL>(prepared, positions, flats, num_groups)
+            }
+            1 => {
+                self.kraus_2q_sweep_wide_w::<WIDE, 2, REAL>(prepared, positions, flats, num_groups)
+            }
+            _ => {
+                self.kraus_2q_sweep_wide_w::<WIDE, 4, REAL>(prepared, positions, flats, num_groups)
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn kraus_2q_sweep_wide_w<const WIDE: bool, const W: usize, const REAL: bool>(
         &mut self,
         prepared: &simd::PreparedKraus2q,
         positions: &[usize; 4],
@@ -300,15 +322,27 @@ impl DensityMatrixBackend {
                     // slot stays under `4^n` and iterations are disjoint.
                     unsafe {
                         match W {
-                            4 if WIDE => {
-                                prepared.apply_block_quad_ptr_avx512(ptr.as_f64_ptr(), base, &flats)
-                            }
-                            4 => prepared.apply_block_quad_ptr(ptr.as_f64_ptr(), base, &flats),
-                            2 => prepared.apply_block_pair_ptr(ptr.as_f64_ptr(), base, &flats),
-                            _ if WIDE => {
-                                prepared.apply_block_ptr_avx512(ptr.as_f64_ptr(), base, &flats)
-                            }
-                            _ => prepared.apply_block_ptr(ptr.as_f64_ptr(), base, &flats),
+                            4 if WIDE => prepared.apply_block_quad_ptr_avx512::<REAL>(
+                                ptr.as_f64_ptr(),
+                                base,
+                                &flats,
+                            ),
+                            4 => prepared.apply_block_quad_ptr::<REAL>(
+                                ptr.as_f64_ptr(),
+                                base,
+                                &flats,
+                            ),
+                            2 => prepared.apply_block_pair_ptr::<REAL>(
+                                ptr.as_f64_ptr(),
+                                base,
+                                &flats,
+                            ),
+                            _ if WIDE => prepared.apply_block_ptr_avx512::<REAL>(
+                                ptr.as_f64_ptr(),
+                                base,
+                                &flats,
+                            ),
+                            _ => prepared.apply_block_ptr::<REAL>(ptr.as_f64_ptr(), base, &flats),
                         }
                     }
                 });
@@ -322,11 +356,11 @@ impl DensityMatrixBackend {
             // bases are disjoint and in bounds as in the parallel arm, on one thread.
             unsafe {
                 match W {
-                    4 if WIDE => prepared.apply_block_quad_ptr_avx512(ptr, base, flats),
-                    4 => prepared.apply_block_quad_ptr(ptr, base, flats),
-                    2 => prepared.apply_block_pair_ptr(ptr, base, flats),
-                    _ if WIDE => prepared.apply_block_ptr_avx512(ptr, base, flats),
-                    _ => prepared.apply_block_ptr(ptr, base, flats),
+                    4 if WIDE => prepared.apply_block_quad_ptr_avx512::<REAL>(ptr, base, flats),
+                    4 => prepared.apply_block_quad_ptr::<REAL>(ptr, base, flats),
+                    2 => prepared.apply_block_pair_ptr::<REAL>(ptr, base, flats),
+                    _ if WIDE => prepared.apply_block_ptr_avx512::<REAL>(ptr, base, flats),
+                    _ => prepared.apply_block_ptr::<REAL>(ptr, base, flats),
                 }
             }
         }
@@ -576,6 +610,88 @@ impl DensityMatrixBackend {
             .zip(masks)
             .map(|(value, &(_, _, num_y))| (value * i_pow(num_y)).re)
             .collect()
+    }
+
+    /// Execute a lowered `2n`-qubit instruction span (1q block superoperators
+    /// and ket/bra unitary pairs) through the tiled GPU or CPU subcube scheduler.
+    pub(crate) fn apply_tiled_2n(&mut self, ops: &[Instruction]) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        #[cfg(feature = "gpu")]
+        if self.sv.is_gpu_resident() && crate::gpu::tiles::enabled(2 * self.num_qubits) {
+            return self.sv.apply_tiled_gpu(ops);
+        }
+        if !self.sv.is_gpu_resident()
+            && crate::backend::statevector::schedule::enabled(2 * self.num_qubits)
+        {
+            return self.sv.apply_scheduled(ops);
+        }
+        for inst in ops {
+            self.sv.apply(inst)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a two-qubit gate lowers cleanly into a `2n`-qubit tiled span
+    /// (both ket and bra ops handled by the GPU and CPU tile schedulers).
+    pub(crate) fn can_tile_2q_unitary(&self, gate: &Gate, targets: &[usize]) -> bool {
+        let n = self.num_qubits;
+        if targets.len() != 2 || targets[0] == targets[1] || targets[0] >= n || targets[1] >= n {
+            return false;
+        }
+        match gate {
+            Gate::Cx | Gate::Cz | Gate::Swap | Gate::Rzz(_) | Gate::Fused2q(_) => true,
+            Gate::Cu(mat) => {
+                gate.controlled_phase().is_some() || crate::gates::is_diagonal_2x2(mat)
+            }
+            Gate::PauliRot(_) => targets.iter().all(|&q| q + n < 64),
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Mcu(_)
+            | Gate::Fused(_)
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::QftBlock { .. }
+            | Gate::MultiPauliRot(_)
+            | Gate::Unitary(_) => false,
+        }
+    }
+
+    /// Append the bra (`conj(gate)` on `targets`) and ket (`gate` on `targets + n`)
+    /// instructions of a tileable two-qubit gate to `out`.
+    pub(crate) fn push_tiled_2q_unitary(
+        &self,
+        gate: &Gate,
+        targets: &[usize],
+        out: &mut Vec<Instruction>,
+    ) {
+        let n = self.num_qubits;
+        let bra_gate = conjugate_gate(gate).expect("tileable 2q gate has native conjugate");
+        out.push(Instruction::Gate {
+            gate: bra_gate,
+            targets: targets.iter().copied().collect(),
+        });
+        out.push(Instruction::Gate {
+            gate: gate.clone(),
+            targets: targets.iter().map(|&t| t + n).collect(),
+        });
     }
 
     #[cfg(feature = "gpu")]

@@ -106,52 +106,11 @@ pub(crate) fn evolve_density_matrix(
     };
 
     let evolve = move || -> Result<DensityMatrixBackend> {
-        let defer = circuit.num_qubits >= MIN_DEFERRED_QUBITS;
         let on_gpu = dm.placement() == crate::metadata::Placement::Device;
-        let mut deferred = DeferredSuperoperators::new(circuit.num_qubits, on_gpu);
-        for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
-            let mut trailing: &[NoiseEvent] = events;
-            let mut folded_pair = None;
-            match inst {
-                Instruction::Gate { gate, targets } => match *targets.as_slice() {
-                    [q] if (defer || events.iter().any(|e| e.qubits[..] == [q]))
-                        && deferred.defer_gate(gate, q) => {}
-                    [q0, q1] if defer && fold_2q(&mut dm, &mut deferred, gate, q0, q1, events) => {
-                        folded_pair = Some((q0, q1));
-                    }
-                    _ => {
-                        deferred.flush_qubits(&mut dm, targets);
-                        dm.apply(inst)?;
-                    }
-                },
-                Instruction::Measure { .. } | Instruction::Barrier { .. } => {}
-                _ => {
-                    deferred.flush(&mut dm);
-                    dm.apply(inst)?;
-                }
-            }
-            if let Some((q0, q1)) = folded_pair {
-                let split = events
-                    .iter()
-                    .position(|e| straddles(e, q0, q1))
-                    .unwrap_or(events.len());
-                for event in events[..split]
-                    .iter()
-                    .filter(|e| e.qubits.iter().all(|&q| q != q0 && q != q1))
-                {
-                    defer_event(&mut dm, &mut deferred, event);
-                }
-                trailing = &events[split..];
-            }
-            for event in trailing {
-                defer_event(&mut dm, &mut deferred, event);
-            }
-            if !defer {
-                deferred.flush(&mut dm);
-            }
-        }
-        deferred.flush(&mut dm);
-        Ok(dm)
+        let tile_noisy = !on_gpu
+            && crate::backend::density_matrix::past_llc(circuit.num_qubits)
+            && crate::backend::statevector::schedule::enabled(2 * circuit.num_qubits);
+        evolve_noisy_dm(dm, circuit, noise, tile_noisy)
     };
     #[cfg(feature = "parallel")]
     {
@@ -164,6 +123,106 @@ pub(crate) fn evolve_density_matrix(
     }
     #[cfg(not(feature = "parallel"))]
     evolve()
+}
+
+/// Core noisy density-matrix evolution loop, separated so tests can exercise
+/// tiled spans deterministically regardless of host L3 cache size.
+pub(crate) fn evolve_noisy_dm(
+    mut dm: DensityMatrixBackend,
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    tile_noisy: bool,
+) -> Result<DensityMatrixBackend> {
+    let n = circuit.num_qubits;
+    let defer = n >= MIN_DEFERRED_QUBITS;
+    let tile_noisy = tile_noisy && defer;
+    let on_gpu = dm.placement() == crate::metadata::Placement::Device;
+    let mut deferred = DeferredSuperoperators::new(n, on_gpu);
+    let mut span_ops: Vec<Instruction> = Vec::new();
+    for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
+        let mut trailing: &[NoiseEvent] = events;
+        let mut folded_pair = None;
+        let has_2q_noise = events.iter().any(|e| e.channel.num_qubits() > 1);
+        match inst {
+            Instruction::Gate { gate, targets } => match *targets.as_slice() {
+                [q] if (defer || events.iter().any(|e| e.qubits[..] == [q]))
+                    && deferred.defer_gate(gate, q) => {}
+                [q0, q1]
+                    if tile_noisy && !has_2q_noise && dm.can_tile_2q_unitary(gate, targets) =>
+                {
+                    if let Some(s0) = deferred.take_pending(q0) {
+                        span_ops.push(Instruction::Gate {
+                            gate: Gate::Fused2q(Box::new(s0)),
+                            targets: smallvec::smallvec![q0 + n, q0],
+                        });
+                    }
+                    if let Some(s1) = deferred.take_pending(q1) {
+                        span_ops.push(Instruction::Gate {
+                            gate: Gate::Fused2q(Box::new(s1)),
+                            targets: smallvec::smallvec![q1 + n, q1],
+                        });
+                    }
+                    dm.push_tiled_2q_unitary(gate, targets, &mut span_ops);
+                }
+                [q0, q1] if defer => {
+                    if !span_ops.is_empty() {
+                        dm.apply_tiled_2n(&span_ops)?;
+                        span_ops.clear();
+                    }
+                    if fold_2q(&mut dm, &mut deferred, gate, q0, q1, events) {
+                        folded_pair = Some((q0, q1));
+                    } else {
+                        deferred.flush_qubits(&mut dm, targets);
+                        dm.apply(inst)?;
+                    }
+                }
+                _ => {
+                    if !span_ops.is_empty() {
+                        dm.apply_tiled_2n(&span_ops)?;
+                        span_ops.clear();
+                    }
+                    deferred.flush_qubits(&mut dm, targets);
+                    dm.apply(inst)?;
+                }
+            },
+            Instruction::Measure { .. } | Instruction::Barrier { .. } => {}
+            _ => {
+                if !span_ops.is_empty() {
+                    deferred.drain_pending_into(n, &mut span_ops);
+                    dm.apply_tiled_2n(&span_ops)?;
+                    span_ops.clear();
+                }
+                deferred.flush(&mut dm);
+                dm.apply(inst)?;
+            }
+        }
+        if let Some((q0, q1)) = folded_pair {
+            let split = events
+                .iter()
+                .position(|e| straddles(e, q0, q1))
+                .unwrap_or(events.len());
+            for event in events[..split]
+                .iter()
+                .filter(|e| e.qubits.iter().all(|&q| q != q0 && q != q1))
+            {
+                defer_event(&mut dm, &mut deferred, &mut span_ops, event)?;
+            }
+            trailing = &events[split..];
+        }
+        for event in trailing {
+            defer_event(&mut dm, &mut deferred, &mut span_ops, event)?;
+        }
+        if !defer {
+            deferred.flush(&mut dm);
+        }
+    }
+    if !span_ops.is_empty() {
+        deferred.drain_pending_into(n, &mut span_ops);
+        dm.apply_tiled_2n(&span_ops)?;
+        span_ops.clear();
+    }
+    deferred.flush(&mut dm);
+    Ok(dm)
 }
 
 /// Whether `event` touches exactly one qubit of `(q0, q1)` along with one
@@ -198,18 +257,24 @@ fn fold_2q(
 }
 
 /// Hold a one-qubit channel on its qubit's pending map, or sweep a two-qubit
-/// one after flushing both its qubits.
+/// one after flushing any open tiled span and both its qubits.
 fn defer_event(
     dm: &mut DensityMatrixBackend,
     deferred: &mut DeferredSuperoperators,
+    span_ops: &mut Vec<Instruction>,
     event: &NoiseEvent,
-) {
+) -> Result<()> {
     if event.channel.num_qubits() == 1 {
         deferred.defer_channel(event.qubits[0], &kraus_1q(&event.channel));
     } else {
+        if !span_ops.is_empty() {
+            dm.apply_tiled_2n(span_ops)?;
+            span_ops.clear();
+        }
         deferred.flush_qubits(dm, &event.qubits);
         apply_noise_event_dm(dm, event);
     }
+    Ok(())
 }
 
 /// Exact output distribution of `circuit` under `noise`, read off the diagonal

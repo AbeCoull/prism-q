@@ -541,12 +541,14 @@ fn test_prepared_kraus_2q_matches_scalar_reference() {
             let mut wide = buf.clone();
             // SAFETY: AVX-512F checked above; every slot index is in bounds and no
             // other thread touches the buffer.
-            unsafe { prepared.apply_block_ptr_avx512(wide.as_mut_ptr() as *mut f64, 0, flats) };
+            unsafe {
+                prepared.apply_block_ptr_avx512::<false>(wide.as_mut_ptr() as *mut f64, 0, flats)
+            };
             assert_state_close(&wide, &reference, &format!("avx512 stride {}", flats[1]));
         }
         // SAFETY: AVX2 and FMA checked above; every slot index is in bounds
         // and no other thread touches the buffer.
-        unsafe { prepared.apply_block_ptr(buf.as_mut_ptr() as *mut f64, 0, flats) };
+        unsafe { prepared.apply_block_ptr::<false>(buf.as_mut_ptr() as *mut f64, 0, flats) };
         assert_state_close(&buf, &reference, &format!("stride {}", flats[1]));
     }
 }
@@ -1127,7 +1129,7 @@ fn prepared_kraus_2q_pair_and_quad_match_scalar() {
     for offset in 0..4 {
         // SAFETY: AVX2 and FMA checked above; all 16 slots are in bounds for 256 elements.
         unsafe {
-            prepared.apply_block_ptr(expected.as_mut_ptr() as *mut f64, offset, &flats);
+            prepared.apply_block_ptr::<false>(expected.as_mut_ptr() as *mut f64, offset, &flats);
         }
     }
 
@@ -1135,7 +1137,11 @@ fn prepared_kraus_2q_pair_and_quad_match_scalar() {
     for offset in [0usize, 2] {
         // SAFETY: AVX2 and FMA checked above; 32 contiguous pair slots are in bounds.
         unsafe {
-            prepared.apply_block_pair_ptr(pair_out.as_mut_ptr() as *mut f64, offset, &flats);
+            prepared.apply_block_pair_ptr::<false>(
+                pair_out.as_mut_ptr() as *mut f64,
+                offset,
+                &flats,
+            );
         }
     }
     for (got, want) in pair_out.iter().zip(&expected) {
@@ -1145,19 +1151,95 @@ fn prepared_kraus_2q_pair_and_quad_match_scalar() {
     let mut quad_out = state.clone();
     // SAFETY: AVX2 and FMA checked above; 64 contiguous quad slots are in bounds.
     unsafe {
-        prepared.apply_block_quad_ptr(quad_out.as_mut_ptr() as *mut f64, 0, &flats);
+        prepared.apply_block_quad_ptr::<false>(quad_out.as_mut_ptr() as *mut f64, 0, &flats);
     }
     for (got, want) in quad_out.iter().zip(&expected) {
         assert!((got - want).norm() < 1e-12);
     }
 
     if is_x86_feature_detected!("avx512f") {
-        let mut avx512_out = state;
+        let mut avx512_out = state.clone();
         // SAFETY: AVX-512F checked above; 64 contiguous quad slots are in bounds.
         unsafe {
-            prepared.apply_block_quad_ptr_avx512(avx512_out.as_mut_ptr() as *mut f64, 0, &flats);
+            prepared.apply_block_quad_ptr_avx512::<false>(
+                avx512_out.as_mut_ptr() as *mut f64,
+                0,
+                &flats,
+            );
         }
         for (got, want) in avx512_out.iter().zip(&expected) {
+            assert!((got - want).norm() < 1e-12);
+        }
+    }
+
+    // Exercise REAL = true directly across single, pair, quad, and AVX-512 kernels.
+    let s_real: [[Complex64; 16]; 16] =
+        std::array::from_fn(|r| std::array::from_fn(|c| Complex64::new(s[r][c].re, 0.0)));
+    // SAFETY: AVX2 and FMA checked above; AVX2 implies AVX.
+    let prepared_real = unsafe { PreparedKraus2q::new(&s_real) };
+    assert!(prepared_real.is_real());
+
+    let mut real_expected = state.clone();
+    for offset in 0..4 {
+        // SAFETY: AVX2 and FMA checked above; all 16 slots are in bounds for 256 elements.
+        unsafe {
+            prepared_real.apply_block_ptr::<true>(
+                real_expected.as_mut_ptr() as *mut f64,
+                offset,
+                &flats,
+            );
+        }
+    }
+    let mut real_ref = state.clone();
+    for offset in 0..4 {
+        // SAFETY: AVX2 and FMA checked above; all 16 slots are in bounds for 256 elements.
+        unsafe {
+            prepared_real.apply_block_ptr::<false>(
+                real_ref.as_mut_ptr() as *mut f64,
+                offset,
+                &flats,
+            );
+        }
+    }
+    for (got, want) in real_expected.iter().zip(&real_ref) {
+        assert!((got - want).norm() < 1e-12);
+    }
+
+    let mut real_pair = state.clone();
+    for offset in [0usize, 2] {
+        // SAFETY: AVX2 and FMA checked above; 32 contiguous pair slots are in bounds.
+        unsafe {
+            prepared_real.apply_block_pair_ptr::<true>(
+                real_pair.as_mut_ptr() as *mut f64,
+                offset,
+                &flats,
+            );
+        }
+    }
+    for (got, want) in real_pair.iter().zip(&real_expected) {
+        assert!((got - want).norm() < 1e-12);
+    }
+
+    let mut real_quad = state.clone();
+    // SAFETY: AVX2 and FMA checked above; 64 contiguous quad slots are in bounds.
+    unsafe {
+        prepared_real.apply_block_quad_ptr::<true>(real_quad.as_mut_ptr() as *mut f64, 0, &flats);
+    }
+    for (got, want) in real_quad.iter().zip(&real_expected) {
+        assert!((got - want).norm() < 1e-12);
+    }
+
+    if is_x86_feature_detected!("avx512f") {
+        let mut real_avx512 = state;
+        // SAFETY: AVX-512F checked above; 64 contiguous quad slots are in bounds.
+        unsafe {
+            prepared_real.apply_block_quad_ptr_avx512::<true>(
+                real_avx512.as_mut_ptr() as *mut f64,
+                0,
+                &flats,
+            );
+        }
+        for (got, want) in real_avx512.iter().zip(&real_expected) {
             assert!((got - want).norm() < 1e-12);
         }
     }

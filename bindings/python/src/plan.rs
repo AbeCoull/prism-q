@@ -6,6 +6,7 @@ use pyo3::types::PyDict;
 
 use crate::error::{PyPrismError, PyPrismResult};
 use crate::parameter::PyParameters;
+use crate::shadow::PyShadowEnsemble;
 use crate::sim::{PyPauliObservable, parse_observables, widest_string};
 
 enum OwnedQuery {
@@ -21,6 +22,7 @@ enum OwnedQuery {
     Entropy(Vec<usize>),
     Gradient(PauliObservable, prism_q::Parameters),
     GradientShift(PauliObservable, prism_q::Parameters),
+    ClassicalShadows(prism_q::ShadowEnsemble, usize),
 }
 
 /// Non-consuming terminal description for `Simulation.plan`.
@@ -79,6 +81,10 @@ impl PyQuery {
                 hamiltonian,
                 parameters,
             },
+            OwnedQuery::ClassicalShadows(ensemble, num_snapshots) => Query::ClassicalShadows {
+                ensemble,
+                num_snapshots: *num_snapshots,
+            },
         }
     }
 }
@@ -100,6 +106,10 @@ impl PyQuery {
     #[staticmethod]
     fn marginals() -> Self {
         Self(OwnedQuery::Marginals, 0)
+    }
+    #[staticmethod]
+    fn classical_shadows(ensemble: PyShadowEnsemble, num_snapshots: usize) -> Self {
+        Self(OwnedQuery::ClassicalShadows(ensemble.0, num_snapshots), 0)
     }
     #[staticmethod]
     fn expectation(observables: Vec<crate::sim::PauliString>) -> PyPrismResult<Self> {

@@ -291,6 +291,153 @@ fn solve_diagonal_seed(
     seed
 }
 
+/// Arbitrary-width version of [`solve_diagonal_seed`] returning `nw` packed `u64` words.
+fn solve_diagonal_seed_words(
+    stab_z: &[u64],
+    stab_phase: &[bool],
+    diag: &[usize],
+    nw: usize,
+    n: usize,
+) -> Vec<u64> {
+    let d = diag.len();
+    let mut seed = vec![0u64; nw];
+    if d == 0 {
+        return seed;
+    }
+
+    let mut z_rows: Vec<u64> = Vec::with_capacity(d * nw);
+    let mut phases: Vec<bool> = Vec::with_capacity(d);
+    for &di in diag {
+        z_rows.extend_from_slice(&stab_z[di * nw..(di + 1) * nw]);
+        phases.push(stab_phase[di]);
+    }
+
+    let mut pivot_col = vec![usize::MAX; d];
+    let mut available_cols: Vec<usize> = (0..n).collect();
+
+    for row in 0..d {
+        let row_off = row * nw;
+        let mut found = None;
+        for (ci, &col) in available_cols.iter().enumerate() {
+            if (z_rows[row_off + col / 64] >> (col % 64)) & 1 == 1 {
+                found = Some(ci);
+                break;
+            }
+        }
+        if let Some(ci) = found {
+            let col = available_cols.swap_remove(ci);
+            pivot_col[row] = col;
+            let w = col / 64;
+            let b = col % 64;
+            let pivot_z: SmallVec<[u64; 16]> = SmallVec::from_slice(&z_rows[row_off..row_off + nw]);
+            let pivot_phase = phases[row];
+            #[allow(clippy::needless_range_loop)]
+            for other in 0..d {
+                if other == row {
+                    continue;
+                }
+                let other_off = other * nw;
+                if (z_rows[other_off + w] >> b) & 1 == 1 {
+                    // SAFETY: other_off..other_off+nw and pivot_z are non-overlapping
+                    // valid regions of nw u64s (pivot_z is a stack/heap copy).
+                    unsafe {
+                        xor_words(z_rows.as_mut_ptr().add(other_off), pivot_z.as_ptr(), nw);
+                    }
+                    phases[other] ^= pivot_phase;
+                }
+            }
+        }
+    }
+
+    for row in 0..d {
+        if pivot_col[row] != usize::MAX && phases[row] {
+            let c = pivot_col[row];
+            seed[c / 64] |= 1u64 << (c % 64);
+        }
+    }
+    seed
+}
+
+/// Packed support seed and non-diagonal generators `(seed, gen_x, gen_z, gen_phase)`.
+pub(crate) type CosetDecomposition = (Vec<u64>, Vec<Vec<u64>>, Vec<Vec<u64>>, Vec<bool>);
+
+/// Decompose a stabilizer state (rows `n..2n`) into a support seed bitstring
+/// (`nw` words) and the `k` non-diagonal generators `(gen_x, gen_z, gen_phase)`
+/// spanning its `2^k` support coset.
+pub(crate) fn coset_decomposition_words(
+    xz: &[u64],
+    phase: &[bool],
+    n: usize,
+    nw: usize,
+    stride: usize,
+) -> CosetDecomposition {
+    let (stab_x, stab_z, stab_phase, diag) = gauss_eliminate_x(xz, phase, n, nw, stride);
+    let seed = solve_diagonal_seed_words(&stab_z, &stab_phase, &diag, nw, n);
+
+    let mut is_diag = vec![false; n];
+    for &di in &diag {
+        is_diag[di] = true;
+    }
+
+    let mut gen_x = Vec::new();
+    let mut gen_z = Vec::new();
+    let mut gen_phase = Vec::new();
+    for i in 0..n {
+        if !is_diag[i] {
+            gen_x.push(stab_x[i * nw..(i + 1) * nw].to_vec());
+            gen_z.push(stab_z[i * nw..(i + 1) * nw].to_vec());
+            gen_phase.push(stab_phase[i]);
+        }
+    }
+    (seed, gen_x, gen_z, gen_phase)
+}
+
+/// Exact squared overlap `|<target | psi_stab>|^2` against a read-only dense
+/// statevector `target` (length `2^n`), computed via Gray-code coset walk with
+/// zero `2^n` scratch allocation.
+pub(crate) fn stabilizer_statevector_overlap_sq(
+    target: &[Complex64],
+    xz: &[u64],
+    phase: &[bool],
+    n: usize,
+) -> f64 {
+    debug_assert_eq!(target.len(), 1usize << n);
+    let nw = n.div_ceil(64);
+    let stride = 2 * nw;
+    let (seed_w, gen_x_w, gen_z_w, gen_phase) = coset_decomposition_words(xz, phase, n, nw, stride);
+    let k = gen_x_w.len();
+    let powers_of_i = [
+        Complex64::new(1.0, 0.0),
+        Complex64::new(0.0, 1.0),
+        Complex64::new(-1.0, 0.0),
+        Complex64::new(0.0, -1.0),
+    ];
+
+    let mut y = seed_w[0] as usize;
+    let gen_x: Vec<usize> = gen_x_w.iter().map(|w| w[0] as usize).collect();
+    let gen_z: Vec<usize> = gen_z_w.iter().map(|w| w[0] as usize).collect();
+    let gen_i: Vec<Complex64> = (0..k)
+        .map(|j| powers_of_i[((gen_x[j] & gen_z[j]).count_ones() & 3) as usize])
+        .collect();
+
+    let mut alpha = Complex64::new(1.0, 0.0);
+    let mut sum = alpha * target[y].conj();
+
+    let total = 1usize << k;
+    for step in 1..total {
+        let j = step.trailing_zeros() as usize;
+        let dot_zy = ((gen_z[j] & y).count_ones() & 1) == 1;
+        let flip = gen_phase[j] ^ dot_zy;
+        let factor = if flip { -gen_i[j] } else { gen_i[j] };
+        alpha *= factor;
+        y ^= gen_x[j];
+        sum += alpha * target[y].conj();
+    }
+
+    let inv_coset = 2.0_f64.powi(-(k as i32));
+    sum.norm_sqr() * inv_coset
+}
+
 /// Project a support seed through the `n` stabilizer generators and normalize,
 /// building the dense statevector in place.
 ///

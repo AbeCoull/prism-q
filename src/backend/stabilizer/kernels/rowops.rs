@@ -664,3 +664,157 @@ pub(crate) fn pack_pauli_string(
     }
     Ok(())
 }
+
+/// Forward Heisenberg conjugation `U P U^dagger` of a bit-packed Pauli string
+/// `(term_x, term_z)` through an eager Aaronson-Gottesman tableau `(xz, phase)`
+/// representing `U` (rows `0..n` = `U X_q U^dagger`, `n..2n` = `U Z_q U^dagger`).
+///
+/// Writes the resulting `(out_x, out_z)` into `out` (`2 * nw` words) and returns
+/// `true` iff the conjugated Pauli carries a `-1` sign. Runs in `O(k * nw)` word
+/// operations with zero heap allocation.
+pub(crate) fn conjugate_pauli_packed(
+    xz: &[u64],
+    phase: &[bool],
+    n: usize,
+    nw: usize,
+    term_x: &[u64],
+    term_z: &[u64],
+    out: &mut [u64],
+) -> bool {
+    let stride = 2 * nw;
+    out.fill(0);
+    let (out_x, out_z) = out.split_at_mut(nw);
+    let mut phase4 = 0u64;
+
+    // For each qubit q, write P_q as:
+    //   Z_q -> multiply U Z_q U^dagger
+    //   X_q -> multiply U X_q U^dagger
+    //   Y_q = i X_q Z_q -> multiply U Z_q U^dagger, then left-multiply U X_q U^dagger,
+    //                      and add +1 to phase4 (for the factor of i).
+    // Note: rowmul_words(dst, src, init) computes src * dst.
+    for w in 0..nw {
+        let mut active = term_x[w] | term_z[w];
+        while active != 0 {
+            let bit = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let q = w * 64 + bit;
+            if q >= n {
+                break;
+            }
+            let mask = 1u64 << bit;
+            let has_x = (term_x[w] & mask) != 0;
+            let has_z = (term_z[w] & mask) != 0;
+            if has_z {
+                let row = n + q;
+                let base = row * stride;
+                let init = (phase4 & 3) + if phase[row] { 2 } else { 0 };
+                phase4 = rowmul_words(
+                    out_x,
+                    out_z,
+                    &xz[base..base + nw],
+                    &xz[base + nw..base + stride],
+                    init,
+                );
+            }
+            if has_x {
+                let row = q;
+                let base = row * stride;
+                let init = (phase4 & 3) + if phase[row] { 2 } else { 0 };
+                phase4 = rowmul_words(
+                    out_x,
+                    out_z,
+                    &xz[base..base + nw],
+                    &xz[base + nw..base + stride],
+                    init,
+                );
+            }
+            if has_x && has_z {
+                phase4 = phase4.wrapping_add(1);
+            }
+        }
+    }
+
+    debug_assert_eq!(
+        phase4 & 1,
+        0,
+        "conjugation of a Hermitian Pauli is Hermitian"
+    );
+    (phase4 & 3) == 2
+}
+
+/// Symplectic tableau inversion: given a full unitary tableau `(xz, phase)` of `U`
+/// (rows `0..n` = `U X_q U^dagger`, `n..2n` = `U Z_q U^dagger`), return `(inv_xz, inv_phase)`
+/// for `U^dagger` (rows `0..n` = `U^dagger X_q U`, `n..2n` = `U^dagger Z_q U`).
+pub(crate) fn invert_unitary_tableau(
+    xz: &[u64],
+    phase: &[bool],
+    n: usize,
+    nw: usize,
+) -> (Vec<u64>, Vec<bool>) {
+    let stride = 2 * nw;
+    let total_rows = 2 * n + 1;
+    let mut inv_xz = vec![0u64; total_rows * stride];
+    let mut inv_phase = vec![false; total_rows];
+
+    // Symplectic inverse S^{-1} = Omega S^T Omega = [[D^T, B^T], [C^T, A^T]].
+    for j in 0..n {
+        let x_row = j * stride;
+        let z_row = (n + j) * stride;
+        let jw = j >> 6;
+        let jm = 1u64 << (j & 63);
+        for k in 0..n {
+            let kw = k >> 6;
+            let km = 1u64 << (k & 63);
+            // Destabilizer row k: X-bit j = D[j, k], Z-bit j = B[j, k].
+            if (xz[z_row + nw + kw] & km) != 0 {
+                inv_xz[k * stride + jw] |= jm;
+            }
+            if (xz[x_row + nw + kw] & km) != 0 {
+                inv_xz[k * stride + nw + jw] |= jm;
+            }
+            // Stabilizer row n + k: X-bit j = C[j, k], Z-bit j = A[j, k].
+            if (xz[z_row + kw] & km) != 0 {
+                inv_xz[(n + k) * stride + jw] |= jm;
+            }
+            if (xz[x_row + kw] & km) != 0 {
+                inv_xz[(n + k) * stride + nw + jw] |= jm;
+            }
+        }
+    }
+
+    // Resolve each row's exact phase via forward conjugation through U.
+    let mut out = vec![0u64; stride];
+    for (r, phase_slot) in inv_phase.iter_mut().enumerate().take(2 * n) {
+        let base = r * stride;
+        let neg = conjugate_pauli_packed(
+            xz,
+            phase,
+            n,
+            nw,
+            &inv_xz[base..base + nw],
+            &inv_xz[base + nw..base + stride],
+            &mut out,
+        );
+        *phase_slot = neg;
+    }
+
+    (inv_xz, inv_phase)
+}
+
+/// Unpack a tableau row `(x_words, z_words)` into canonical `Vec<PauliTerm>`.
+pub(crate) fn unpack_pauli_string(x_words: &[u64], z_words: &[u64], n: usize) -> Vec<PauliTerm> {
+    let mut terms = Vec::new();
+    for q in 0..n {
+        let w = q >> 6;
+        let m = 1u64 << (q & 63);
+        let x = (x_words[w] & m) != 0;
+        let z = (z_words[w] & m) != 0;
+        match (x, z) {
+            (true, false) => terms.push(PauliTerm::x(q)),
+            (false, true) => terms.push(PauliTerm::z(q)),
+            (true, true) => terms.push(PauliTerm::y(q)),
+            (false, false) => {}
+        }
+    }
+    terms
+}

@@ -264,6 +264,12 @@ pub struct PyStabilizerBackend {
     inner: StabilizerBackend,
 }
 
+impl PyStabilizerBackend {
+    pub(crate) fn inner(&self) -> &StabilizerBackend {
+        &self.inner
+    }
+}
+
 #[pymethods]
 impl PyStabilizerBackend {
     #[new]
@@ -349,6 +355,22 @@ impl PyStabilizerBackend {
     #[getter]
     fn classical_bits(&self) -> Vec<bool> {
         self.inner.classical_results().to_vec()
+    }
+
+    /// Sample an exact Haar-uniform `num_qubits`-qubit Clifford tableau via Bravyi-Maslov.
+    #[staticmethod]
+    #[pyo3(signature = (num_qubits, seed = DEFAULT_SEED))]
+    fn random_clifford(num_qubits: usize, seed: u64) -> Self {
+        Self {
+            inner: StabilizerBackend::random_clifford(num_qubits, seed),
+        }
+    }
+
+    /// Return the inverted unitary tableau `T(U^dagger)` via symplectic inversion.
+    fn invert_tableau(&self) -> PyPrismResult<Self> {
+        Ok(Self {
+            inner: self.inner.invert_tableau()?,
+        })
     }
 
     fn __repr__(&self) -> String {

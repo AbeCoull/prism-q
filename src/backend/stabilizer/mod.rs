@@ -64,6 +64,7 @@ pub(crate) mod diagnostics;
 mod gpu;
 pub(crate) mod kernels;
 pub(crate) mod overlap;
+pub mod random_clifford;
 #[cfg(test)]
 mod tests;
 
@@ -475,6 +476,144 @@ impl StabilizerBackend {
 
     pub(crate) fn raw_tableau(&self) -> (&[u64], &[bool]) {
         (&self.xz, &self.phase)
+    }
+
+    /// Materialize a host-resident copy with eager destabilizers, copying back
+    /// from the GPU once when device-resident. Safe to clone and reuse across
+    /// parallel workers.
+    pub(crate) fn to_cpu_materialized(&self) -> Result<Self> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_tableau.is_some() {
+            let mut cpu = Self::with_limits(0, &self.limits);
+            let (mut xz, mut phase) = self.copy_device_tableau_with_pending()?;
+            if self.lazy_destab {
+                kernels::rowops::materialize_destabilizers(
+                    &mut xz,
+                    &mut phase,
+                    self.n,
+                    self.num_words,
+                );
+            }
+            cpu.n = self.n;
+            cpu.num_words = self.num_words;
+            cpu.xz = xz;
+            cpu.phase = phase;
+            cpu.classical_bits = vec![false; self.classical_bits.len().max(1)];
+            cpu.lazy_destab = false;
+            cpu.gate_row_start = 0;
+            cpu.sgi_stale = true;
+            return Ok(cpu);
+        }
+        let mut clone = self.clone();
+        clone.ensure_destabilizers();
+        if clone.classical_bits.is_empty() {
+            clone.classical_bits.push(false);
+        }
+        Ok(clone)
+    }
+
+    /// Overwrite this CPU tableau from a materialized CPU `source`, reusing
+    /// existing `xz` and `phase` allocations with zero per-snapshot heap
+    /// allocation.
+    pub(crate) fn copy_from_cpu_tableau(&mut self, source: &Self) {
+        debug_assert!(!source.lazy_destab);
+        self.n = source.n;
+        self.num_words = source.num_words;
+        self.xz.resize(source.xz.len(), 0);
+        self.xz.copy_from_slice(&source.xz);
+        self.phase.resize(source.phase.len(), false);
+        self.phase.copy_from_slice(&source.phase);
+        let cbits = source.classical_bits.len().max(1);
+        self.classical_bits.resize(cbits, false);
+        self.classical_bits.fill(false);
+        self.forced_outcome = None;
+        self.lazy_destab = false;
+        self.gate_row_start = 0;
+        self.sgi_stale = true;
+        self.qubit_active.clear();
+        self.total_weight = 0;
+    }
+
+    /// Measure all qubits `0..n` in the Z basis using the supplied `rng` and
+    /// pack the resulting `n` bits into `out_words` (zeroed by caller).
+    pub(crate) fn measure_all_into_words(&mut self, out_words: &mut [u64], rng: &mut ChaCha8Rng) {
+        self.ensure_destabilizers();
+        if self.classical_bits.is_empty() {
+            self.classical_bits.push(false);
+        }
+        std::mem::swap(&mut self.rng, rng);
+        let n = self.n;
+        for q in 0..n {
+            self.measure_qubit(q, 0);
+            if self.classical_bits[0] {
+                out_words[q / 64] |= 1u64 << (q % 64);
+            }
+        }
+        std::mem::swap(&mut self.rng, rng);
+    }
+
+    /// Forward symplectic Heisenberg conjugation `U P U^dagger` of a Pauli string
+    /// using this tableau's generators, returning `(conjugated_terms, sign)` with
+    /// `sign in {-1, +1}`.
+    pub fn conjugate_pauli(&self, pauli: &[PauliTerm]) -> Result<(Vec<PauliTerm>, i8)> {
+        let (xz, phase) = self.rows_with_destabilizers()?;
+        let nw = self.num_words;
+        let mut term = vec![0u64; 2 * nw];
+        kernels::rowops::pack_pauli_string(pauli, self.n, nw, &mut term)?;
+        let mut out = vec![0u64; 2 * nw];
+        let neg = kernels::rowops::conjugate_pauli_packed(
+            &xz,
+            &phase,
+            self.n,
+            nw,
+            &term[..nw],
+            &term[nw..],
+            &mut out,
+        );
+        let terms = kernels::rowops::unpack_pauli_string(&out[..nw], &out[nw..], self.n);
+        Ok((terms, if neg { -1 } else { 1 }))
+    }
+
+    /// Inverse symplectic Heisenberg conjugation `U^dagger P U` of a Pauli string.
+    pub fn conjugate_pauli_inverse(&self, pauli: &[PauliTerm]) -> Result<(Vec<PauliTerm>, i8)> {
+        let inv = self.invert_tableau()?;
+        inv.conjugate_pauli(pauli)
+    }
+
+    /// Invert this Clifford unitary tableau `T(U)` into `T(U^dagger)` via exact
+    /// symplectic inversion `S^{-1} = Omega S^T Omega` and phase resolution.
+    pub fn invert_tableau(&self) -> Result<Self> {
+        let (xz, phase) = self.rows_with_destabilizers()?;
+        let (inv_xz, inv_phase) =
+            kernels::rowops::invert_unitary_tableau(&xz, &phase, self.n, self.num_words);
+        let mut out = Self::with_limits(0, &self.limits);
+        out.n = self.n;
+        out.num_words = self.num_words;
+        out.xz = inv_xz;
+        out.phase = inv_phase;
+        out.classical_bits = vec![false; self.classical_bits.len()];
+        out.lazy_destab = false;
+        out.gate_row_start = 0;
+        out.sgi_stale = true;
+        Ok(out)
+    }
+
+    /// Construct the inverted stabilizer state `U^dagger |b>` directly from this
+    /// unitary tableau `T(U)` and bit-packed outcome `outcome_bits`.
+    pub fn inverted_basis_state(&self, outcome_bits: &[u64]) -> Result<Self> {
+        let mut inv = self.invert_tableau()?;
+        for q in 0..self.n {
+            let w = q >> 6;
+            if w < outcome_bits.len() && ((outcome_bits[w] >> (q & 63)) & 1) == 1 {
+                inv.phase[self.n + q] ^= true;
+            }
+        }
+        Ok(inv)
+    }
+
+    /// Sample an exact Haar-uniform `n`-qubit Clifford tableau via Bravyi-Maslov.
+    pub fn random_clifford(num_qubits: usize, seed: u64) -> Self {
+        random_clifford::random_clifford_tableau(num_qubits, seed)
     }
 
     /// The tableau as a read-only query sees it. Rows `n..2n` are current
@@ -1206,6 +1345,11 @@ impl Backend for StabilizerBackend {
             && factored.num_qubits() == self.n
         {
             return factored.overlap_sq(self);
+        }
+        if let crate::backend::BackendRef::Mps(mps) = other.backend_ref()
+            && mps.num_qubits() == self.n
+        {
+            return mps.overlap_sq(self);
         }
         crate::backend::overlap::export_overlap_sq(
             self.name(),

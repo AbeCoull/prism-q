@@ -939,6 +939,298 @@ fn ladder_product(n: usize, ops: &[(usize, bool)]) -> Vec<PauliString> {
     product
 }
 
+/// Compact Bruhat canonical specification of a Haar-uniform n-qubit Clifford
+/// unitary `U = P * F_1(Gamma_1, Delta_1) * S(pi) * H(h) * F_2(Gamma_2, Delta_2)`.
+#[derive(Debug, Clone)]
+pub(crate) struct CliffordSpec {
+    pub(crate) n: usize,
+    pub(crate) h: Vec<bool>,
+    pub(crate) perm: Vec<usize>,
+    pub(crate) gamma1: Vec<bool>,
+    pub(crate) gamma2: Vec<bool>,
+    pub(crate) delta1: Vec<bool>,
+    pub(crate) delta2: Vec<bool>,
+    pub(crate) pauli_x: Vec<u64>,
+    pub(crate) pauli_z: Vec<u64>,
+}
+
+/// Draw `g in 0..upper` with `Pr(g) = 2^{upper - 1 - g} / (2^upper - 1)` using
+/// exact leading-zero rejection on uniform random bits.
+fn sample_truncated_geometric(upper: usize, rng: &mut impl RngExt) -> usize {
+    debug_assert!(upper >= 1);
+    loop {
+        let mut g = 0usize;
+        while g < upper {
+            let bits: u64 = rng.random();
+            if bits == 0 {
+                g += 64;
+            } else {
+                g += bits.leading_zeros() as usize;
+                break;
+            }
+        }
+        if g < upper {
+            return g;
+        }
+    }
+}
+
+/// Decompose permutation `perm` (`j -> perm[j]`) into `(a, b)` swaps.
+pub(crate) fn permutation_swaps(perm: &[usize]) -> Vec<(usize, usize)> {
+    let n = perm.len();
+    let mut cur: Vec<usize> = (0..n).collect();
+    let mut pos_of: Vec<usize> = (0..n).collect();
+    let mut swaps = Vec::new();
+    let mut target_at = vec![0usize; n];
+    for (j, &dst) in perm.iter().enumerate() {
+        target_at[dst] = j;
+    }
+    for dst in 0..n {
+        let want = target_at[dst];
+        let src = pos_of[want];
+        if src != dst {
+            swaps.push((src, dst));
+            let displaced = cur[dst];
+            cur.swap(src, dst);
+            pos_of[want] = dst;
+            pos_of[displaced] = src;
+        }
+    }
+    swaps
+}
+
+impl CliffordSpec {
+    /// Sample an exact Haar-uniform `n`-qubit Clifford unitary in `O(n^2)` time.
+    pub(crate) fn sample(n: usize, rng: &mut impl RngExt) -> Self {
+        let nw = n.div_ceil(64);
+        if n == 0 {
+            return Self {
+                n: 0,
+                h: Vec::new(),
+                perm: Vec::new(),
+                gamma1: Vec::new(),
+                gamma2: Vec::new(),
+                delta1: Vec::new(),
+                delta2: Vec::new(),
+                pauli_x: Vec::new(),
+                pauli_z: Vec::new(),
+            };
+        }
+
+        let mut h = vec![false; n];
+        let mut perm = vec![0usize; n];
+        let mut available: Vec<usize> = (0..n).collect();
+        for j in 0..n {
+            let m = n - j;
+            let g = sample_truncated_geometric(2 * m, rng);
+            let k = if g < m {
+                h[j] = true;
+                g
+            } else {
+                h[j] = false;
+                2 * m - 1 - g
+            };
+            perm[j] = available.remove(k);
+        }
+
+        let mut gamma1 = vec![false; n * n];
+        let mut gamma2 = vec![false; n * n];
+        let mut delta1 = vec![false; n * n];
+        let mut delta2 = vec![false; n * n];
+
+        for i in 0..n {
+            gamma1[i * n + i] = rng.random();
+            if h[i] {
+                gamma2[i * n + i] = rng.random();
+            }
+            for j in 0..i {
+                gamma1[i * n + j] = rng.random();
+                delta1[i * n + j] = rng.random();
+
+                let inv = perm[i] < perm[j];
+                let delta2_free = match (h[i], h[j]) {
+                    (false, false) => inv,
+                    (true, true) => !inv,
+                    (true, false) => false,
+                    (false, true) => true,
+                };
+                let gamma2_free = match (h[i], h[j]) {
+                    (false, false) => false,
+                    (true, true) => true,
+                    (true, false) => inv,
+                    (false, true) => !inv,
+                };
+                if delta2_free {
+                    delta2[i * n + j] = rng.random();
+                }
+                if gamma2_free {
+                    gamma2[i * n + j] = rng.random();
+                }
+            }
+        }
+
+        let mut pauli_x = vec![0u64; nw];
+        let mut pauli_z = vec![0u64; nw];
+        let tail_bits = n & 63;
+        let tail_mask = if tail_bits == 0 {
+            u64::MAX
+        } else {
+            (1u64 << tail_bits) - 1
+        };
+        for w in 0..nw {
+            pauli_x[w] = rng.random();
+            pauli_z[w] = rng.random();
+        }
+        if nw > 0 {
+            pauli_x[nw - 1] &= tail_mask;
+            pauli_z[nw - 1] &= tail_mask;
+        }
+
+        Self {
+            n,
+            h,
+            perm,
+            gamma1,
+            gamma2,
+            delta1,
+            delta2,
+            pauli_x,
+            pauli_z,
+        }
+    }
+
+    /// Append a Hadamard-free layer `F(gamma, delta) = U_gamma * U_delta` into `insts`.
+    pub(crate) fn push_f_layer(
+        n: usize,
+        gamma: &[bool],
+        delta: &[bool],
+        insts: &mut Vec<Instruction>,
+    ) {
+        for j in (0..n).rev() {
+            for i in (j + 1)..n {
+                if delta[i * n + j] {
+                    insts.push(Instruction::Gate {
+                        gate: Gate::Cx,
+                        targets: smallvec![j, i],
+                    });
+                }
+            }
+        }
+        for i in 0..n {
+            if gamma[i * n + i] {
+                insts.push(Instruction::Gate {
+                    gate: Gate::S,
+                    targets: smallvec![i],
+                });
+            }
+            for j in 0..i {
+                if gamma[i * n + j] {
+                    insts.push(Instruction::Gate {
+                        gate: Gate::Cz,
+                        targets: smallvec![j, i],
+                    });
+                }
+            }
+        }
+    }
+
+    /// Append `F(gamma, delta)^dagger = U_delta^dagger * U_gamma^dagger` into `insts`.
+    pub(crate) fn push_f_layer_inverse(
+        n: usize,
+        gamma: &[bool],
+        delta: &[bool],
+        insts: &mut Vec<Instruction>,
+    ) {
+        for i in 0..n {
+            if gamma[i * n + i] {
+                insts.push(Instruction::Gate {
+                    gate: Gate::Sdg,
+                    targets: smallvec![i],
+                });
+            }
+            for j in 0..i {
+                if gamma[i * n + j] {
+                    insts.push(Instruction::Gate {
+                        gate: Gate::Cz,
+                        targets: smallvec![j, i],
+                    });
+                }
+            }
+        }
+        for j in 0..n {
+            for i in ((j + 1)..n).rev() {
+                if delta[i * n + j] {
+                    insts.push(Instruction::Gate {
+                        gate: Gate::Cx,
+                        targets: smallvec![j, i],
+                    });
+                }
+            }
+        }
+    }
+
+    /// Emit instructions for `U` omitting the trailing Pauli layer `P`.
+    pub(crate) fn push_instructions_without_pauli(&self, insts: &mut Vec<Instruction>) {
+        let n = self.n;
+        Self::push_f_layer(n, &self.gamma2, &self.delta2, insts);
+        for j in 0..n {
+            if self.h[j] {
+                insts.push(Instruction::Gate {
+                    gate: Gate::H,
+                    targets: smallvec![j],
+                });
+            }
+        }
+        for (a, b) in permutation_swaps(&self.perm) {
+            insts.push(Instruction::Gate {
+                gate: Gate::Swap,
+                targets: smallvec![a, b],
+            });
+        }
+        Self::push_f_layer(n, &self.gamma1, &self.delta1, insts);
+    }
+
+    /// Emit the full instruction sequence for `U = P * F_1 * S(pi) * H(h) * F_2`.
+    pub(crate) fn push_instructions(&self, insts: &mut Vec<Instruction>) {
+        self.push_instructions_without_pauli(insts);
+        for q in 0..self.n {
+            let word = q >> 6;
+            let mask = 1u64 << (q & 63);
+            let x = (self.pauli_x[word] & mask) != 0;
+            let z = (self.pauli_z[word] & mask) != 0;
+            match (x, z) {
+                (true, false) => insts.push(Instruction::Gate {
+                    gate: Gate::X,
+                    targets: smallvec![q],
+                }),
+                (false, true) => insts.push(Instruction::Gate {
+                    gate: Gate::Z,
+                    targets: smallvec![q],
+                }),
+                (true, true) => insts.push(Instruction::Gate {
+                    gate: Gate::Y,
+                    targets: smallvec![q],
+                }),
+                (false, false) => {}
+            }
+        }
+    }
+
+    /// Build a [`Circuit`] containing the exact Clifford gates for `U`.
+    pub(crate) fn to_circuit(&self) -> Circuit {
+        let mut circuit = Circuit::new(self.n, 0);
+        self.push_instructions(&mut circuit.instructions);
+        circuit
+    }
+}
+
+/// Sample an exact Haar-uniform `n`-qubit Clifford circuit using the `O(n^2)`
+/// Bravyi-Maslov Bruhat-form algorithm.
+pub fn random_clifford_circuit(num_qubits: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    CliffordSpec::sample(num_qubits, &mut rng).to_circuit()
+}
+
 #[cfg(test)]
 #[path = "circuits_tests.rs"]
 mod tests;

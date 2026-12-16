@@ -35,6 +35,7 @@ pub use plan::{
 use prepass_route::*;
 use request_route::*;
 use route::*;
+pub mod shadow;
 mod shot_routes;
 pub(crate) use crate::engines::shots;
 mod simulate;

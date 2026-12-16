@@ -84,6 +84,7 @@ mod mitm_contract;
 mod nsite;
 mod routing;
 mod sample;
+pub(crate) mod stab_overlap;
 mod svd;
 #[cfg(any(feature = "parallel", test))]
 mod tebd;
@@ -285,6 +286,10 @@ impl MpsBackend {
     /// Backend under the process default [`Limits`](crate::Limits).
     pub fn new(seed: u64, max_bond_dim: usize) -> Self {
         Self::with_limits(seed, max_bond_dim, &ResolvedLimits::process_default())
+    }
+
+    pub(crate) fn max_bond_dim(&self) -> usize {
+        self.max_bond_dim
     }
 
     pub(crate) fn with_limits(seed: u64, max_bond_dim: usize, limits: &ResolvedLimits) -> Self {
@@ -1221,6 +1226,19 @@ impl Backend for MpsBackend {
             let left = self.inner_product(self)?.re;
             let right = aligned.inner_product(&aligned)?.re;
             return Ok(overlap::normalized(inner.norm_sqr(), left, right));
+        }
+        if let crate::backend::BackendRef::Stabilizer(tableau) = other.backend_ref()
+            && tableau.num_qubits() == self.num_qubits
+        {
+            let (xz, phase) = tableau.stabilizer_rows()?;
+            let (ov, _) = stab_overlap::mps_stabilizer_overlap_sq(
+                self,
+                &xz,
+                &phase,
+                self.num_qubits,
+                self.max_bond_dim,
+            )?;
+            return Ok(ov);
         }
         overlap::export_overlap_sq(
             self.name(),

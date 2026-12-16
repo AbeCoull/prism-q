@@ -71,6 +71,10 @@ impl ProductStateBackend {
         }
     }
 
+    pub(crate) fn qubit_amplitudes(&self) -> &[[Complex64; 2]] {
+        &self.qubits
+    }
+
     #[inline(always)]
     fn apply_single_qubit_matrix(&mut self, target: usize, mat: [[Complex64; 2]; 2]) {
         let [a, b] = self.qubits[target];

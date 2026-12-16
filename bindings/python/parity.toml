@@ -25,6 +25,8 @@ types = [
   "ObservableExpectation", "ObservableVariance", "OverlapResult", "EntropyResult",
   "ReducedDensityMatrix", "RunMetadata", "BondReport", "ExpectationGradient",
   "PauliDagOptions", "PauliDagGradient", "PauliDagAd",
+  # Classical shadows
+  "ShadowEnsemble", "ShadowEstimate", "ClassicalShadow", "RobustShadowCalibration",
   # QEC
   "QecProgram", "QecCompiledSampler", "QecSampleResult", "QecObservableEstimate", "QecOptions",
   "QecBasis", "QecPauli", "QecRecordRef", "QecNoise", "QecCircuitNoise", "QecTStrategy",
@@ -91,6 +93,7 @@ exclude = [
 "circuits::qft_circuit" = "circuits.qft"
 "circuits::quantum_volume_circuit" = "circuits.quantum_volume"
 "circuits::random_circuit" = "circuits.random"
+"circuits::random_clifford_circuit" = "circuits.random_clifford"
 "circuits::single_qubit_rotation_circuit" = "circuits.single_qubit_rotation"
 "circuits::sparse_walk_circuit" = { rust_only = "benchmark workload" }
 "circuits::w_state_circuit" = "circuits.w_state"
@@ -167,12 +170,16 @@ exclude = [
 "simulate_orbit" = { rust_only = "automatic symmetry-quotienting simulator for Rust symmetric circuits" }
 "simulate_program" = "simulate_program"
 "stabilizer_inner_product" = { rust_only = "operates on held tableaux; Python compares states through Simulation.overlap" }
-"stabilizer_overlap_sq" = { rust_only = "operates on held tableaux; Python compares states through Simulation.overlap" }
+"stabilizer_overlap_sq" = "stabilizer_overlap_sq"
+"backend::stabilizer::random_clifford::random_clifford_circuit" = "circuits.random_clifford"
+"backend::stabilizer::random_clifford::random_clifford_tableau" = "StabilizerBackend.random_clifford"
 
 # Simulate and SimulateProgram
 "Simulate::backend" = "Simulation.backend"
 "Simulate::braket_results" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
 "Simulate::braket_results_sampled" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
+"Simulate::classical_shadows" = "Simulation.classical_shadows"
+"Simulate::shadow_noise" = "Simulation.shadow_noise"
 "Simulate::distributed" = { rust_only = "Python selects BackendKind.statevector_distributed(context)" }
 "Simulate::distributed_gpu" = { rust_only = "distributed GPU shard execution requires a Rust DistributedContext and GpuContext" }
 "Simulate::entanglement_entropy" = "Simulation.entanglement_entropy"
@@ -867,6 +874,52 @@ exclude = [
 "Query::Entropy" = "Query.entropy"
 "Query::Gradient" = "Query.gradient"
 "Query::GradientShift" = "Query.gradient_shift"
+"Query::ClassicalShadows" = "Query.classical_shadows"
+
+# Classical shadows
+"ShadowEnsemble::LocalPauli" = "ShadowEnsemble.local_pauli"
+"ShadowEnsemble::GlobalClifford" = "ShadowEnsemble.global_clifford"
+"ShadowEnsemble::DerandomizedPauli" = "ShadowEnsemble.derandomized_pauli"
+"ShadowEnsemble::derandomized_pauli" = "ShadowEnsemble.derandomized_pauli"
+"ShadowEstimate::mean" = "ShadowEstimate.mean"
+"ShadowEstimate::median_of_means" = "ShadowEstimate.median_of_means"
+"ShadowEstimate::std_error" = "ShadowEstimate.std_error"
+"ShadowEstimate::batch_spread" = "ShadowEstimate.batch_spread"
+"ShadowEstimate::shadow_norm_bound" = "ShadowEstimate.shadow_norm_bound"
+"ShadowEstimate::num_batches" = "ShadowEstimate.num_batches"
+"ClassicalShadow::num_qubits" = "ClassicalShadow.num_qubits"
+"ClassicalShadow::num_snapshots" = "ClassicalShadow.num_snapshots"
+"ClassicalShadow::seed" = "ClassicalShadow.seed"
+"ClassicalShadow::ensemble_name" = "ClassicalShadow.ensemble_name"
+"ClassicalShadow::metadata" = "ClassicalShadow.metadata"
+"ClassicalShadow::prepare_tableaux" = "ClassicalShadow.prepare_tableaux"
+"ClassicalShadow::estimate_pauli" = "ClassicalShadow.estimate_pauli"
+"ClassicalShadow::estimate_paulis" = "ClassicalShadow.estimate_paulis"
+"ClassicalShadow::estimate_observable" = "ClassicalShadow.estimate_observable"
+"ClassicalShadow::estimate_reduced_density_matrix" = "ClassicalShadow.estimate_reduced_density_matrix"
+"ClassicalShadow::estimate_fidelity_stabilizer" = "ClassicalShadow.estimate_fidelity_stabilizer"
+"ClassicalShadow::estimate_fidelity_stabilizers" = "ClassicalShadow.estimate_fidelity_stabilizers"
+"ClassicalShadow::estimate_fidelity_statevector" = "ClassicalShadow.estimate_fidelity_statevector"
+"ClassicalShadow::estimate_fidelity_mps" = { rust_only = "operates on a Rust MpsBackend directly; Python compares states via statevector or stabilizer targets" }
+"ClassicalShadow::estimate_purity" = "ClassicalShadow.estimate_purity"
+"ClassicalShadow::estimate_renyi2_entropy" = "ClassicalShadow.estimate_renyi2_entropy"
+"ClassicalShadow::estimate_overlap" = "ClassicalShadow.estimate_overlap"
+"ClassicalShadow::estimate_pauli_mitigated" = "ClassicalShadow.estimate_pauli_mitigated"
+"ClassicalShadow::estimate_paulis_mitigated" = "ClassicalShadow.estimate_paulis_mitigated"
+"ClassicalShadow::estimate_observable_mitigated" = "ClassicalShadow.estimate_observable_mitigated"
+"ClassicalShadow::estimate_fidelity_stabilizer_mitigated" = "ClassicalShadow.estimate_fidelity_stabilizer_mitigated"
+"ClassicalShadow::estimate_fidelity_statevector_mitigated" = "ClassicalShadow.estimate_fidelity_statevector_mitigated"
+"RobustShadowCalibration::num_qubits" = "RobustShadowCalibration.num_qubits"
+"RobustShadowCalibration::weight_factors" = "RobustShadowCalibration.weight_factors"
+"RobustShadowCalibration::weight_std_errors" = "RobustShadowCalibration.weight_std_errors"
+"RobustShadowCalibration::global_factor" = "RobustShadowCalibration.global_factor"
+"RobustShadowCalibration::global_std_error" = "RobustShadowCalibration.global_std_error"
+"RobustShadowCalibration::num_snapshots" = "RobustShadowCalibration.num_snapshots"
+"RobustShadowCalibration::factor_for_weight" = "RobustShadowCalibration.factor_for_weight"
+"RobustShadowCalibration::global_factor_checked" = "RobustShadowCalibration.global_factor_checked"
+"RobustShadowCalibration::from_calibration_shadow" = "RobustShadowCalibration.from_calibration_shadow"
+"RobustShadowCalibration::calibrate" = "RobustShadowCalibration.calibrate"
+"RobustShadowCalibration::calibrate_with_readout" = "RobustShadowCalibration.calibrate_with_readout"
 "Plan::backend" = "Plan.backend"
 "Plan::engine" = "Plan.engine"
 "Plan::placement" = "Plan.placement"

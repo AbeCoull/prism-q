@@ -1,9 +1,47 @@
 //! Exact squared inner product between two Aaronson-Gottesman stabilizer
 //! tableaus via Gaussian elimination over paired Pauli rows.
 
+/// Reusable scratch buffers for repeated stabilizer overlap evaluations without
+/// per-call heap allocations.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct StabilizerOverlapScratch {
+    left: Vec<u64>,
+    right: Vec<u64>,
+    left_sign: Vec<bool>,
+    right_sign: Vec<bool>,
+}
+
+impl StabilizerOverlapScratch {
+    fn prepare(&mut self, total_rows: usize, stride: usize) {
+        let words = total_rows * stride;
+        self.left.resize(words, 0);
+        self.left.fill(0);
+        self.right.resize(words, 0);
+        self.right.fill(0);
+        self.left_sign.resize(total_rows, false);
+        self.left_sign.fill(false);
+        self.right_sign.resize(total_rows, false);
+        self.right_sign.fill(false);
+    }
+}
+
 /// Squared overlap `|<phi_1|phi_2>|^2` directly over two bit-packed stabilizer
 /// row sets (rows `n..2n` in each `(2n + 1) x 2*ceil(n/64)` tableau buffer).
 pub(crate) fn stabilizer_overlap_sq_rows(
+    xz1: &[u64],
+    phase1: &[bool],
+    xz2: &[u64],
+    phase2: &[bool],
+    n: usize,
+) -> f64 {
+    let mut scratch = StabilizerOverlapScratch::default();
+    stabilizer_overlap_sq_rows_with_scratch(&mut scratch, xz1, phase1, xz2, phase2, n)
+}
+
+/// Zero-allocation variant of [`stabilizer_overlap_sq_rows`] reusing caller-owned
+/// scratch buffers across repeated evaluations.
+pub(crate) fn stabilizer_overlap_sq_rows_with_scratch(
+    scratch: &mut StabilizerOverlapScratch,
     xz1: &[u64],
     phase1: &[bool],
     xz2: &[u64],
@@ -14,10 +52,11 @@ pub(crate) fn stabilizer_overlap_sq_rows(
     let stride = 2 * nw;
     let total_rows = 2 * n;
 
-    let mut left = vec![0u64; total_rows * stride];
-    let mut right = vec![0u64; total_rows * stride];
-    let mut left_sign = vec![false; total_rows];
-    let mut right_sign = vec![false; total_rows];
+    scratch.prepare(total_rows, stride);
+    let left = &mut scratch.left;
+    let right = &mut scratch.right;
+    let left_sign = &mut scratch.left_sign;
+    let right_sign = &mut scratch.right_sign;
 
     for i in 0..n {
         let src = (i + n) * stride;
@@ -28,45 +67,122 @@ pub(crate) fn stabilizer_overlap_sq_rows(
         right_sign[i + n] = phase2[i + n];
     }
 
-    // The row's Pauli string, which the elimination pivots on, is the product
-    // of its two factors, and their strings multiply as the XOR.
+    paired_group_overlap(left, right, left_sign, right_sign, n, n, n, nw, stride)
+}
+
+/// Subsystem inner product `Tr(rho_{1,A} rho_{2,A})` for two stabilizer states
+/// restricted to `subsystem` (`|A| = subsystem.len()`), computed via interior
+/// stabilizer subgroup elimination without exporting a `2^|A|` density matrix.
+pub(crate) fn stabilizer_subsystem_overlap_with_scratch(
+    scratch: &mut StabilizerOverlapScratch,
+    xz1: &[u64],
+    phase1: &[bool],
+    xz2: &[u64],
+    phase2: &[bool],
+    n: usize,
+    subsystem: &[usize],
+) -> f64 {
+    let nw = n.div_ceil(64);
+    let stride = 2 * nw;
+    let (g1_xz, g1_phase) =
+        super::diagnostics::interior_generator_rows(xz1, phase1, n, nw, subsystem);
+    let (g2_xz, g2_phase) =
+        super::diagnostics::interior_generator_rows(xz2, phase2, n, nw, subsystem);
+    let k1 = g1_phase.len();
+    let k2 = g2_phase.len();
+    let total_rows = k1 + k2;
+    let k_sub = subsystem.len();
+
+    if total_rows == 0 {
+        return 2.0_f64.powi(-(k_sub as i32));
+    }
+
+    scratch.prepare(total_rows, stride);
+    let left = &mut scratch.left;
+    let right = &mut scratch.right;
+    let left_sign = &mut scratch.left_sign;
+    let right_sign = &mut scratch.right_sign;
+
+    for i in 0..k1 {
+        left[i * stride..(i + 1) * stride].copy_from_slice(&g1_xz[i * stride..(i + 1) * stride]);
+        left_sign[i] = g1_phase[i];
+    }
+    for i in 0..k2 {
+        let dst = k1 + i;
+        right[dst * stride..(dst + 1) * stride]
+            .copy_from_slice(&g2_xz[i * stride..(i + 1) * stride]);
+        right_sign[dst] = g2_phase[i];
+    }
+
+    // For interior stabilizer subgroups G1 (size 2^k1) and G2 (size 2^k2) on
+    // |A| = k_sub qubits:
+    //   rho_1 = 2^{-k_sub} sum_{P in G1} P,  rho_2 = 2^{-k_sub} sum_{Q in G2} Q
+    //   Tr(rho_1 rho_2) = 2^{-k_sub} * |G1 cap G2| (or 0 on sign conflict)
+    //                   = 2^{-k_sub + k1 + k2 - rank}.
+    paired_group_overlap(
+        left, right, left_sign, right_sign, k_sub, k1, k2, nw, stride,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paired_group_overlap(
+    left: &mut [u64],
+    right: &mut [u64],
+    left_sign: &mut [bool],
+    right_sign: &mut [bool],
+    k_sub: usize,
+    k1: usize,
+    k2: usize,
+    nw: usize,
+    stride: usize,
+) -> f64 {
+    let total_rows = k1 + k2;
+    let n = nw * 64;
+
     let has_bit = |left: &[u64], right: &[u64], row: usize, word: usize, mask: u64| {
         (left[row * stride + word] ^ right[row * stride + word]) & mask != 0
     };
 
     let mut rank = 0usize;
-    for col in 0..2 * n {
-        let qubit = col % n;
-        let half = if col < n { 0 } else { nw };
-        let word = half + qubit / 64;
-        let mask = 1u64 << (qubit % 64);
-
-        let Some(pivot) = (rank..total_rows).find(|&r| has_bit(&left, &right, r, word, mask))
-        else {
-            continue;
-        };
-        if pivot != rank {
-            for w in 0..stride {
-                left.swap(rank * stride + w, pivot * stride + w);
-                right.swap(rank * stride + w, pivot * stride + w);
+    for half in [0usize, nw] {
+        for word_off in 0..nw {
+            let word = half + word_off;
+            // Quick skip if no remaining row has any bit set in this word.
+            let mut union = 0u64;
+            for r in rank..total_rows {
+                union |= left[r * stride + word] ^ right[r * stride + word];
             }
-            left_sign.swap(rank, pivot);
-            right_sign.swap(rank, pivot);
-        }
-
-        for row in rank + 1..total_rows {
-            if !has_bit(&left, &right, row, word, mask) {
-                continue;
+            while union != 0 {
+                let bit = union.trailing_zeros() as usize;
+                let mask = 1u64 << bit;
+                union &= union - 1;
+                if word_off * 64 + bit >= n {
+                    break;
+                }
+                let Some(pivot) = (rank..total_rows).find(|&r| has_bit(left, right, r, word, mask))
+                else {
+                    continue;
+                };
+                if pivot != rank {
+                    for w in 0..stride {
+                        left.swap(rank * stride + w, pivot * stride + w);
+                        right.swap(rank * stride + w, pivot * stride + w);
+                    }
+                    left_sign.swap(rank, pivot);
+                    right_sign.swap(rank, pivot);
+                }
+                for row in rank + 1..total_rows {
+                    if !has_bit(left, right, row, word, mask) {
+                        continue;
+                    }
+                    multiply_within_group(left, left_sign, rank, row, nw, stride);
+                    multiply_within_group(right, right_sign, rank, row, nw, stride);
+                }
+                rank += 1;
             }
-            multiply_within_group(&mut left, &mut left_sign, rank, row, nw, stride);
-            multiply_within_group(&mut right, &mut right_sign, rank, row, nw, stride);
         }
-        rank += 1;
     }
 
-    // Every row past the rank has the identity string, so its two factors are
-    // the same Pauli drawn from the two groups. Opposite signs put P in one
-    // group and -P in the other, and the overlap is 0.
     for row in rank..total_rows {
         debug_assert!(
             (0..stride).all(|w| left[row * stride + w] == right[row * stride + w]),
@@ -77,10 +193,7 @@ pub(crate) fn stabilizer_overlap_sq_rows(
         }
     }
 
-    // |⟨φ₁|φ₂⟩|² = 2^{n-r} where r is the combined rank of the stabilizer groups.
-    // r ≥ n always (each group alone has n independent generators).
-    // r = n → identical states (overlap = 1). r = 2n → minimum nonzero overlap (2^{-n}).
-    2.0_f64.powi(n as i32 - rank as i32)
+    2.0_f64.powi((k1 + k2) as i32 - k_sub as i32 - rank as i32)
 }
 
 /// `rows[dst] <- rows[dst] * rows[src]` in Aaronson-Gottesman normal form,

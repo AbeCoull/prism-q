@@ -1502,6 +1502,15 @@ fn w_state(n: usize) -> PyPrismResult<PyCircuit> {
     Ok(PyCircuit(circuits::w_state_circuit(n)))
 }
 
+#[pyfunction]
+#[pyo3(signature = (n, seed = 42))]
+fn random_clifford(n: usize, seed: u64) -> PyPrismResult<PyCircuit> {
+    if n == 0 {
+        return Err(invalid("random_clifford requires at least one qubit"));
+    }
+    Ok(PyCircuit(circuits::random_clifford_circuit(n, seed)))
+}
+
 /// Build and register the `prism_q.circuits` submodule.
 pub fn register_circuits(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(parent.py(), "circuits")?;
@@ -1509,6 +1518,7 @@ pub fn register_circuits(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ghz, &m)?)?;
     m.add_function(wrap_pyfunction!(w_state, &m)?)?;
     m.add_function(wrap_pyfunction!(random, &m)?)?;
+    m.add_function(wrap_pyfunction!(random_clifford, &m)?)?;
     m.add_function(wrap_pyfunction!(hardware_efficient_ansatz, &m)?)?;
     m.add_function(wrap_pyfunction!(clifford_heavy, &m)?)?;
     m.add_function(wrap_pyfunction!(clifford_random_pairs, &m)?)?;

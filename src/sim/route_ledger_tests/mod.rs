@@ -198,6 +198,12 @@ const LEDGER: &[Entry] = &[
     here("entanglement_entropy", "entanglement_entropy", ClosedForm, "entanglement_entropy_matches_the_closed_form"),
     here("overlap", "overlap_native", Tableau, "overlap_matches_the_unfused_statevector"),
     here("overlap", "overlap_dense_export", Sv, "overlap_matches_the_unfused_statevector"),
+    elsewhere("classical_shadows", "classical_shadows_local_pauli", Sv,
+        "tests/shadow_local_pauli.rs", "local_pauli_convergence_across_backends"),
+    elsewhere("classical_shadows", "classical_shadows_global_clifford", Sv,
+        "tests/shadow_global_clifford.rs", "global_clifford_shadow_fidelity_paulis_and_purity"),
+    elsewhere("classical_shadows", "classical_shadows_trajectory", DmOracle,
+        "tests/shadow_noisy_and_robust.rs", "noisy_trajectory_shadows_match_exact_density_matrix"),
     here("expectation_gradient", "adjoint_gradient", Sv, "gradients_match_finite_differences"),
     here("expectation_gradient_shift", "shift_gradient", Sv, "gradients_match_finite_differences"),
 
@@ -251,6 +257,9 @@ const PREDICATE_ROUTES: &[&str] = &[
     "entanglement_entropy",
     "overlap_native",
     "overlap_dense_export",
+    "classical_shadows_local_pauli",
+    "classical_shadows_global_clifford",
+    "classical_shadows_trajectory",
     "adjoint_gradient",
     "shift_gradient",
 ];
@@ -379,6 +388,18 @@ const OTHER_SOURCES: &[(&str, &str)] = &[
     (
         "tests/integration/expectation_values.rs",
         include_str!("../../../tests/integration/expectation_values.rs"),
+    ),
+    (
+        "tests/shadow_local_pauli.rs",
+        include_str!("../../../tests/shadow_local_pauli.rs"),
+    ),
+    (
+        "tests/shadow_global_clifford.rs",
+        include_str!("../../../tests/shadow_global_clifford.rs"),
+    ),
+    (
+        "tests/shadow_noisy_and_robust.rs",
+        include_str!("../../../tests/shadow_noisy_and_robust.rs"),
     ),
 ];
 

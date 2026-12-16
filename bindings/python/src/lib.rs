@@ -22,6 +22,7 @@ mod program;
 mod pulse;
 mod qec;
 mod sampler;
+mod shadow;
 mod sim;
 mod threading;
 
@@ -46,6 +47,7 @@ use qec::{
     PySplittingOptions, PyTesseractDecodeReport, PyTesseractDecoder, PyUnionFindDecoder,
 };
 use sampler::PyCompiledSampler;
+use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
 use sim::{
     PyBondReport, PyCountsResult, PyEntropyResult, PyExpectationGradient, PyExpectationResult,
     PyMarginalsResult, PyObservableExpectation, PyObservableVariance, PyOverlapResult,
@@ -125,6 +127,10 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLimits>()?;
     m.add_class::<plan::PyPlan>()?;
     m.add_class::<plan::PyQuery>()?;
+    m.add_class::<PyShadowEnsemble>()?;
+    m.add_class::<PyShadowEstimate>()?;
+    m.add_class::<PyRobustShadowCalibration>()?;
+    m.add_class::<PyClassicalShadow>()?;
 
     m.add_function(wrap_pyfunction!(circuit::parse_qasm, m)?)?;
     m.add_function(wrap_pyfunction!(circuit::parse_qasm_parametric, m)?)?;
@@ -140,6 +146,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(limits::default_limits, m)?)?;
     m.add_function(wrap_pyfunction!(noise::noisy_marginals_analytical, m)?)?;
     m.add_function(wrap_pyfunction!(dag_ad::run_noisy_expectation_gradient, m)?)?;
+    m.add_function(wrap_pyfunction!(shadow::stabilizer_overlap_sq, m)?)?;
 
     circuit::register_circuits(m)?;
     pulse::register_pulse(m)?;

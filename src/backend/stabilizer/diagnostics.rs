@@ -222,6 +222,79 @@ fn interior_generators(
         .collect()
 }
 
+/// Arbitrary-width interior stabilizer generators supported strictly inside
+/// `subsystem`, returned in Aaronson-Gottesman normal form (`(xz_rows, phases)`).
+pub(super) fn interior_generator_rows(
+    xz: &[u64],
+    phase: &[bool],
+    n: usize,
+    nw: usize,
+    subsystem: &[usize],
+) -> (Vec<u64>, Vec<bool>) {
+    let stride = 2 * nw;
+    let mut rows = vec![0u64; n * stride];
+    let mut pow = vec![0u8; n];
+    for i in 0..n {
+        let (x, z) = generator(xz, n, nw, i);
+        let row = &mut rows[i * stride..(i + 1) * stride];
+        row[..nw].copy_from_slice(x);
+        row[nw..].copy_from_slice(z);
+        let y_count: u32 = x.iter().zip(z).map(|(a, b)| (a & b).count_ones()).sum();
+        pow[i] = ((2 * u32::from(phase[n + i]) + y_count) & 3) as u8;
+    }
+
+    let mut inside = vec![false; n];
+    for &q in subsystem {
+        inside[q] = true;
+    }
+    let mut rank = 0;
+    for q in (0..n).filter(|&q| !inside[q]) {
+        for half in [0, nw] {
+            let (word, mask) = (half + q / 64, 1u64 << (q % 64));
+            let Some(pivot) = (rank..n).find(|&r| rows[r * stride + word] & mask != 0) else {
+                continue;
+            };
+            for w in 0..stride {
+                rows.swap(rank * stride + w, pivot * stride + w);
+            }
+            pow.swap(rank, pivot);
+            let (head, tail) = rows.split_at_mut((rank + 1) * stride);
+            let pivot_row = &head[rank * stride..];
+            for (offset, target) in tail.chunks_exact_mut(stride).enumerate() {
+                if target[word] & mask == 0 {
+                    continue;
+                }
+                let cross: u32 = (0..nw)
+                    .map(|w| (target[nw + w] & pivot_row[w]).count_ones())
+                    .sum();
+                let r = rank + 1 + offset;
+                pow[r] = (pow[r] + pow[rank] + 2 * (cross & 1) as u8) & 3;
+                for (entry, &pivot_word) in target.iter_mut().zip(pivot_row) {
+                    *entry ^= pivot_word;
+                }
+            }
+            rank += 1;
+        }
+    }
+
+    let k = n - rank;
+    let mut out_xz = Vec::with_capacity(k * stride);
+    let mut out_phase = Vec::with_capacity(k);
+    for r in rank..n {
+        let row = &rows[r * stride..(r + 1) * stride];
+        out_xz.extend_from_slice(row);
+        let y_count: u32 = row[..nw]
+            .iter()
+            .zip(&row[nw..])
+            .map(|(a, b)| (a & b).count_ones())
+            .sum();
+        let ag_phase = (pow[r].wrapping_sub((y_count & 3) as u8)) & 3;
+        debug_assert!(ag_phase == 0 || ag_phase == 2);
+        out_phase.push(ag_phase == 2);
+    }
+    (out_xz, out_phase)
+}
+
 /// Reduced density matrix of `subsystem` on the state the tableau stabilizes,
 /// row major with side `dim = 2^k` and bit `i` of the row index the state of
 /// `subsystem[i]`.

@@ -504,13 +504,21 @@ pub fn prism_q::backend::sparse::SparseBackend::supports_pauli_rotation(&self) -
 pub fn prism_q::backend::sparse::SparseBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::sparse::SparseBackend::supports_two_qubit_kraus(&self) -> bool
 pub mod prism_q::backend::stabilizer
+pub mod prism_q::backend::stabilizer::random_clifford
+pub fn prism_q::backend::stabilizer::random_clifford::random_clifford_circuit(usize, u64) -> prism_q::circuit::Circuit
+pub fn prism_q::backend::stabilizer::random_clifford::random_clifford_tableau(usize, u64) -> prism_q::backend::stabilizer::StabilizerBackend
 pub struct prism_q::backend::stabilizer::StabilizerBackend
 impl prism_q::backend::stabilizer::StabilizerBackend
+pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli_inverse(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_tableau(&self) -> prism_q::error::Result<(alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new_lazy(u64) -> Self
+pub fn prism_q::backend::stabilizer::StabilizerBackend::random_clifford(usize, u64) -> Self
 impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
@@ -1902,6 +1910,7 @@ pub fn prism_q::circuits::qaoa_circuit(usize, usize, u64) -> prism_q::circuit::C
 pub fn prism_q::circuits::qft_circuit(usize) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::quantum_volume_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::random_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
+pub fn prism_q::circuits::random_clifford_circuit(usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::single_qubit_rotation_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::sparse_walk_circuit(usize, usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::w_state_circuit(usize) -> prism_q::circuit::Circuit
@@ -3247,6 +3256,64 @@ pub fn prism_q::OrbitState::report(&self) -> &prism_q::OrbitReport
 pub fn prism_q::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
 pub fn prism_q::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::sim::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<prism_q::OrbitState>
+pub mod prism_q::sim::shadow
+#[non_exhaustive] pub enum prism_q::sim::shadow::ShadowEnsemble
+pub prism_q::sim::shadow::ShadowEnsemble::DerandomizedPauli
+pub prism_q::sim::shadow::ShadowEnsemble::DerandomizedPauli::eta: f64
+pub prism_q::sim::shadow::ShadowEnsemble::DerandomizedPauli::observable: prism_q::PauliObservable
+pub prism_q::sim::shadow::ShadowEnsemble::GlobalClifford
+pub prism_q::sim::shadow::ShadowEnsemble::LocalPauli
+impl prism_q::ShadowEnsemble
+pub fn prism_q::ShadowEnsemble::derandomized_pauli(prism_q::PauliObservable) -> Self
+pub struct prism_q::sim::shadow::ClassicalShadow
+pub prism_q::sim::shadow::ClassicalShadow::metadata: prism_q::RunMetadata
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::ensemble_name(&self) -> &'static str
+pub fn prism_q::ClassicalShadow::num_qubits(&self) -> usize
+pub fn prism_q::ClassicalShadow::num_snapshots(&self) -> usize
+pub fn prism_q::ClassicalShadow::prepare_tableaux(&self)
+pub fn prism_q::ClassicalShadow::seed(&self) -> u64
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_fidelity_mps(&self, &prism_q::backend::mps::MpsBackend, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizer(&self, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizers(&self, &[&prism_q::backend::stabilizer::StabilizerBackend], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_statevector(&self, &[num_complex::Complex64], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_observable(&self, &prism_q::PauliObservable, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_pauli(&self, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_paulis(&self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizer_mitigated(&self, &prism_q::backend::stabilizer::StabilizerBackend, usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_statevector_mitigated(&self, &[num_complex::Complex64], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_observable_mitigated(&self, &prism_q::PauliObservable, usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_pauli_mitigated(&self, &[prism_q::PauliTerm], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_paulis_mitigated(&self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_overlap(&self, &prism_q::ClassicalShadow, core::option::Option<&[usize]>, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_purity(&self, &[usize], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_renyi2_entropy(&self, &[usize], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_reduced_density_matrix(&self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
+pub struct prism_q::sim::shadow::RobustShadowCalibration
+pub prism_q::sim::shadow::RobustShadowCalibration::global_factor: core::option::Option<f64>
+pub prism_q::sim::shadow::RobustShadowCalibration::global_std_error: core::option::Option<f64>
+pub prism_q::sim::shadow::RobustShadowCalibration::num_snapshots: usize
+pub prism_q::sim::shadow::RobustShadowCalibration::weight_factors: alloc::vec::Vec<f64>
+pub prism_q::sim::shadow::RobustShadowCalibration::weight_std_errors: alloc::vec::Vec<f64>
+impl prism_q::RobustShadowCalibration
+pub fn prism_q::RobustShadowCalibration::calibrate(usize, prism_q::ShadowEnsemble, &prism_q::sim::noise::builder::NoiseBuilder, usize, u64, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::RobustShadowCalibration::calibrate_with_readout(usize, prism_q::ShadowEnsemble, alloc::vec::Vec<core::option::Option<prism_q::ReadoutError>>, usize, u64, usize) -> prism_q::error::Result<Self>
+impl prism_q::RobustShadowCalibration
+pub fn prism_q::RobustShadowCalibration::factor_for_weight(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::RobustShadowCalibration::from_calibration_shadow(&prism_q::ClassicalShadow, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::RobustShadowCalibration::global_factor_checked(&self) -> prism_q::error::Result<f64>
+pub fn prism_q::RobustShadowCalibration::num_qubits(&self) -> usize
+pub struct prism_q::sim::shadow::ShadowEstimate
+pub prism_q::sim::shadow::ShadowEstimate::batch_spread: f64
+pub prism_q::sim::shadow::ShadowEstimate::mean: f64
+pub prism_q::sim::shadow::ShadowEstimate::median_of_means: f64
+pub prism_q::sim::shadow::ShadowEstimate::num_batches: usize
+pub prism_q::sim::shadow::ShadowEstimate::shadow_norm_bound: f64
+pub prism_q::sim::shadow::ShadowEstimate::std_error: f64
 pub mod prism_q::sim::spectral_dm
 pub struct prism_q::sim::spectral_dm::SpectralDmGradient
 pub prism_q::sim::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
@@ -3602,6 +3669,9 @@ pub fn prism_q::Probabilities::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
 pub fn prism_q::Probabilities::subset_marginal(&self, &[usize]) -> alloc::vec::Vec<f64>
 pub fn prism_q::Probabilities::to_vec(&self) -> alloc::vec::Vec<f64>
 #[non_exhaustive] pub enum prism_q::sim::Query<'a>
+pub prism_q::sim::Query::ClassicalShadows
+pub prism_q::sim::Query::ClassicalShadows::ensemble: &'a prism_q::ShadowEnsemble
+pub prism_q::sim::Query::ClassicalShadows::num_snapshots: usize
 pub prism_q::sim::Query::Counts(usize)
 pub prism_q::sim::Query::Entropy(&'a [usize])
 pub prism_q::sim::Query::Expectation(&'a [alloc::vec::Vec<prism_q::PauliTerm>])
@@ -3825,10 +3895,12 @@ pub fn prism_q::Simulate<'c, SeedState>::initial_state(self, &'c [num_complex::C
 pub fn prism_q::Simulate<'c, SeedState>::limits(self, prism_q::Limits) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::NoiseModel) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::require_exact(self) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::shadow_noise(self, &'c prism_q::sim::noise::builder::NoiseBuilder) -> Self
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::circuit::braket::ResultSpec]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[prism_q::circuit::braket::ResultSpec], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::ShadowEnsemble, usize) -> prism_q::error::Result<prism_q::ClassicalShadow>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
@@ -4270,6 +4342,9 @@ pub prism_q::QecTStrategy::Spd
 impl prism_q::QecTStrategy
 pub fn prism_q::QecTStrategy::label(self) -> &'static str
 #[non_exhaustive] pub enum prism_q::Query<'a>
+pub prism_q::Query::ClassicalShadows
+pub prism_q::Query::ClassicalShadows::ensemble: &'a prism_q::ShadowEnsemble
+pub prism_q::Query::ClassicalShadows::num_snapshots: usize
 pub prism_q::Query::Counts(usize)
 pub prism_q::Query::Entropy(&'a [usize])
 pub prism_q::Query::Expectation(&'a [alloc::vec::Vec<prism_q::PauliTerm>])
@@ -4359,6 +4434,14 @@ pub prism_q::SaveSpec::StateVector
 pub prism_q::SavedValue::DensityMatrix(alloc::vec::Vec<num_complex::Complex64>)
 pub prism_q::SavedValue::Probabilities(alloc::vec::Vec<f64>)
 pub prism_q::SavedValue::StateVector(alloc::vec::Vec<num_complex::Complex64>)
+#[non_exhaustive] pub enum prism_q::ShadowEnsemble
+pub prism_q::ShadowEnsemble::DerandomizedPauli
+pub prism_q::ShadowEnsemble::DerandomizedPauli::eta: f64
+pub prism_q::ShadowEnsemble::DerandomizedPauli::observable: prism_q::PauliObservable
+pub prism_q::ShadowEnsemble::GlobalClifford
+pub prism_q::ShadowEnsemble::LocalPauli
+impl prism_q::ShadowEnsemble
+pub fn prism_q::ShadowEnsemble::derandomized_pauli(prism_q::PauliObservable) -> Self
 #[non_exhaustive] pub enum prism_q::ShotLayout
 pub prism_q::ShotLayout::MeasMajor
 pub prism_q::ShotLayout::ShotMajor
@@ -4560,6 +4643,34 @@ impl prism_q::circuit::builder::CircuitBuilder
 pub fn prism_q::circuit::builder::CircuitBuilder::run(&self, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::circuit::builder::CircuitBuilder::run_shots(&self, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::circuit::builder::CircuitBuilder::run_with(&self, prism_q::BackendKind, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
+pub struct prism_q::ClassicalShadow
+pub prism_q::ClassicalShadow::metadata: prism_q::RunMetadata
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::ensemble_name(&self) -> &'static str
+pub fn prism_q::ClassicalShadow::num_qubits(&self) -> usize
+pub fn prism_q::ClassicalShadow::num_snapshots(&self) -> usize
+pub fn prism_q::ClassicalShadow::prepare_tableaux(&self)
+pub fn prism_q::ClassicalShadow::seed(&self) -> u64
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_fidelity_mps(&self, &prism_q::backend::mps::MpsBackend, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizer(&self, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizers(&self, &[&prism_q::backend::stabilizer::StabilizerBackend], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_statevector(&self, &[num_complex::Complex64], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_observable(&self, &prism_q::PauliObservable, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_pauli(&self, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_paulis(&self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_fidelity_stabilizer_mitigated(&self, &prism_q::backend::stabilizer::StabilizerBackend, usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_fidelity_statevector_mitigated(&self, &[num_complex::Complex64], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_observable_mitigated(&self, &prism_q::PauliObservable, usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_pauli_mitigated(&self, &[prism_q::PauliTerm], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_paulis_mitigated(&self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize, &prism_q::RobustShadowCalibration) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShadowEstimate>>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_overlap(&self, &prism_q::ClassicalShadow, core::option::Option<&[usize]>, usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_purity(&self, &[usize], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+pub fn prism_q::ClassicalShadow::estimate_renyi2_entropy(&self, &[usize], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
+impl prism_q::ClassicalShadow
+pub fn prism_q::ClassicalShadow::estimate_reduced_density_matrix(&self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
 pub struct prism_q::CoherentBmpsOptions
 pub prism_q::CoherentBmpsOptions::max_bond_dim: usize
 pub prism_q::CoherentBmpsOptions::mh_burn_in: usize
@@ -5846,6 +5957,20 @@ pub prism_q::ResourceLimit::limit_source: prism_q::LimitSource
 pub prism_q::ResourceLimit::operation: alloc::string::String
 pub prism_q::ResourceLimit::required: u128
 pub prism_q::ResourceLimit::resource: prism_q::error::ResourceKind
+pub struct prism_q::RobustShadowCalibration
+pub prism_q::RobustShadowCalibration::global_factor: core::option::Option<f64>
+pub prism_q::RobustShadowCalibration::global_std_error: core::option::Option<f64>
+pub prism_q::RobustShadowCalibration::num_snapshots: usize
+pub prism_q::RobustShadowCalibration::weight_factors: alloc::vec::Vec<f64>
+pub prism_q::RobustShadowCalibration::weight_std_errors: alloc::vec::Vec<f64>
+impl prism_q::RobustShadowCalibration
+pub fn prism_q::RobustShadowCalibration::calibrate(usize, prism_q::ShadowEnsemble, &prism_q::sim::noise::builder::NoiseBuilder, usize, u64, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::RobustShadowCalibration::calibrate_with_readout(usize, prism_q::ShadowEnsemble, alloc::vec::Vec<core::option::Option<prism_q::ReadoutError>>, usize, u64, usize) -> prism_q::error::Result<Self>
+impl prism_q::RobustShadowCalibration
+pub fn prism_q::RobustShadowCalibration::factor_for_weight(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::RobustShadowCalibration::from_calibration_shadow(&prism_q::ClassicalShadow, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::RobustShadowCalibration::global_factor_checked(&self) -> prism_q::error::Result<f64>
+pub fn prism_q::RobustShadowCalibration::num_qubits(&self) -> usize
 #[non_exhaustive] pub struct prism_q::RunMetadata
 pub prism_q::RunMetadata::backend: prism_q::ResolvedBackend
 pub prism_q::RunMetadata::blocks: alloc::vec::Vec<prism_q::ResolvedBackend>
@@ -5882,6 +6007,13 @@ pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize
 pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
+pub struct prism_q::ShadowEstimate
+pub prism_q::ShadowEstimate::batch_spread: f64
+pub prism_q::ShadowEstimate::mean: f64
+pub prism_q::ShadowEstimate::median_of_means: f64
+pub prism_q::ShadowEstimate::num_batches: usize
+pub prism_q::ShadowEstimate::shadow_norm_bound: f64
+pub prism_q::ShadowEstimate::std_error: f64
 pub struct prism_q::ShotsResult
 pub prism_q::ShotsResult::leaked: core::option::Option<alloc::vec::Vec<alloc::vec::Vec<bool>>>
 pub prism_q::ShotsResult::metadata: prism_q::RunMetadata
@@ -5904,10 +6036,12 @@ pub fn prism_q::Simulate<'c, SeedState>::initial_state(self, &'c [num_complex::C
 pub fn prism_q::Simulate<'c, SeedState>::limits(self, prism_q::Limits) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::noise(self, &'c prism_q::NoiseModel) -> Self
 pub fn prism_q::Simulate<'c, SeedState>::require_exact(self) -> Self
+pub fn prism_q::Simulate<'c, SeedState>::shadow_noise(self, &'c prism_q::sim::noise::builder::NoiseBuilder) -> Self
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results(self, &[prism_q::circuit::braket::ResultSpec]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[prism_q::circuit::braket::ResultSpec], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::braket::ResultValue>>
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::ShadowEnsemble, usize) -> prism_q::error::Result<prism_q::ClassicalShadow>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
@@ -6087,11 +6221,16 @@ impl prism_q::sim::stabilizer_rank::StabRankResult
 pub fn prism_q::sim::stabilizer_rank::StabRankResult::fidelity_bound(&self) -> f64
 pub struct prism_q::StabilizerBackend
 impl prism_q::backend::stabilizer::StabilizerBackend
+pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli_inverse(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_tableau(&self) -> prism_q::error::Result<(alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new_lazy(u64) -> Self
+pub fn prism_q::backend::stabilizer::StabilizerBackend::random_clifford(usize, u64) -> Self
 impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self

@@ -8,22 +8,21 @@ use std::sync::Arc;
 use num_complex::Complex64;
 
 use crate::backend::Backend;
-use crate::backend::real_statevector::{
-    RealStatevectorBackend, gate_is_structurally_real, mat2_to_real, mat4_to_real,
-};
+use crate::backend::real_statevector::{RealStatevectorBackend, mat2_to_real, mat4_to_real};
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::parameter::Parameters;
 use crate::circuit::{Circuit, Instruction};
 use crate::engines::adjoint_gradient::{
     ExpectationGradient, ExpectationJacobian, ExpectationVjp, Footprint, SweepSetup, TermGroup,
-    adjoint_is_real_eligible, expectation_gradient_within, expectation_jacobian_within,
-    expectation_vjp_within, group_real_terms_by_xmask, group_terms_by_xmask, initial_state_is_real,
-    inverse_instruction, reduce_adjoint_observable, reduce_multi_observables,
-    run_forward_pass_from, run_forward_pass_real_from, run_planned_backward_sweep,
-    validate_adjoint_circuit,
+    adjoint_is_real_eligible, build_vjp_masked, expectation_gradient_within,
+    expectation_jacobian_within, expectation_vjp_within, group_real_terms_by_xmask,
+    group_terms_by_xmask, initial_state_is_real, inverse_instruction, multi_observables_are_real,
+    reduce_adjoint_observable, reduce_multi_observables, run_forward_pass_from,
+    run_forward_pass_real_from, run_planned_backward_sweep, validate_adjoint_circuit,
+    validate_vjp_cotangents,
 };
 use crate::engines::unified_pauli::PauliTerm;
-use crate::error::{PrismError, Result};
+use crate::error::Result;
 use crate::gates::Gate;
 use crate::gpu::kernels::adjoint as ak;
 use crate::gpu::{GpuBuffer, GpuContext};
@@ -876,20 +875,7 @@ pub(crate) fn expectation_vjp_with_gpu(
     initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationVjp> {
     validate_adjoint_circuit(circuit, params, limits)?;
-    if observables.len() != cotangents.len() {
-        return Err(PrismError::InvalidParameter {
-            message: format!(
-                "cotangents length ({}) must match observables length ({})",
-                cotangents.len(),
-                observables.len()
-            ),
-        });
-    }
-    if let Some((i, &w)) = cotangents.iter().enumerate().find(|(_, w)| !w.is_finite()) {
-        return Err(PrismError::InvalidParameter {
-            message: format!("cotangent {i} has non-finite value {w}"),
-        });
-    }
+    validate_vjp_cotangents(observables.len(), cotangents)?;
     if let Some(amps) = initial_state {
         crate::backend::validate_initial_amplitudes(amps)?;
     }
@@ -949,38 +935,14 @@ pub(crate) fn expectation_vjp_with_gpu(
         )?;
     }
 
-    let (per_obs_masks, union_in_cone, union_kept) =
-        reduce_multi_observables(circuit, observables)?;
-    let real = initial_state_is_real(initial_state)
-        && union_kept.iter().all(|&i| {
-            matches!(
-                &circuit.instructions[i],
-                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
-            )
-        })
-        && per_obs_masks.iter().all(|masks| {
-            masks
-                .iter()
-                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
-        });
-
-    let mut vjp_masked: Vec<(f64, usize, usize, u32)> = Vec::new();
-    for (masks, &w) in per_obs_masks.iter().zip(cotangents) {
-        if w == 0.0 {
-            continue;
-        }
-        for &(c, x, z, y) in masks {
-            let cw = c * w;
-            if cw != 0.0 {
-                vjp_masked.push((cw, x, z, y));
-            }
-        }
-    }
+    let reduced = reduce_multi_observables(circuit, observables)?;
+    let real = multi_observables_are_real(circuit, &reduced, initial_state);
+    let vjp_masked = build_vjp_masked(&reduced.per_obs_masks, cotangents);
 
     let dim = 1usize << n;
     if real {
         let mut phi = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-        run_forward_pass_real_from(&mut phi, circuit, &union_kept, initial_state)?;
+        run_forward_pass_real_from(&mut phi, circuit, &reduced.union_kept, initial_state)?;
         let mut flat_terms: Vec<Vec<PauliTerm>> = Vec::new();
         for obs in observables {
             for (_, terms) in obs.terms() {
@@ -1006,7 +968,8 @@ pub(crate) fn expectation_vjp_with_gpu(
         if vjp_masked.is_empty() {
             return Ok(ExpectationVjp { values, gradient });
         }
-        let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+        let Some(setup) = SweepSetup::build(params, &reduced.union_in_cone, &reduced.union_kept)
+        else {
             return Ok(ExpectationVjp { values, gradient });
         };
         let mut lambda = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
@@ -1017,9 +980,9 @@ pub(crate) fn expectation_vjp_with_gpu(
     }
 
     let mut phi = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-    run_forward_pass_from(&mut phi, circuit, &union_kept, None, initial_state)?;
+    run_forward_pass_from(&mut phi, circuit, &reduced.union_kept, None, initial_state)?;
     let mut flat_masks: Vec<(usize, usize, u32)> = Vec::new();
-    for masks in &per_obs_masks {
+    for masks in &reduced.per_obs_masks {
         for &(_, x, z, y) in masks {
             flat_masks.push((x, z, y));
         }
@@ -1032,7 +995,7 @@ pub(crate) fn expectation_vjp_with_gpu(
     };
     let mut values = Vec::with_capacity(observables.len());
     let mut cursor = 0usize;
-    for masks in &per_obs_masks {
+    for masks in &reduced.per_obs_masks {
         let mut sum = 0.0;
         for &(coeff, _, _, _) in masks {
             sum += coeff * exps[cursor];
@@ -1044,7 +1007,7 @@ pub(crate) fn expectation_vjp_with_gpu(
     if vjp_masked.is_empty() {
         return Ok(ExpectationVjp { values, gradient });
     }
-    let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+    let Some(setup) = SweepSetup::build(params, &reduced.union_in_cone, &reduced.union_kept) else {
         return Ok(ExpectationVjp { values, gradient });
     };
     let mut lambda = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
@@ -1128,33 +1091,8 @@ pub(crate) fn expectation_jacobian_with_gpu(
         )?;
     }
 
-    let mut per_obs_masks = Vec::with_capacity(m);
-    let mut per_obs_cones = Vec::with_capacity(m);
-    let mut union_in_cone = vec![false; circuit.instructions.len()];
-    for obs in observables {
-        let (masked, in_cone, _) = reduce_adjoint_observable(circuit, obs.terms())?;
-        for (dst, &src) in union_in_cone.iter_mut().zip(&in_cone) {
-            *dst |= src;
-        }
-        per_obs_masks.push(masked);
-        per_obs_cones.push(in_cone);
-    }
-    let union_kept: Vec<usize> = (0..circuit.instructions.len())
-        .filter(|&i| union_in_cone[i])
-        .collect();
-
-    let real = initial_state_is_real(initial_state)
-        && union_kept.iter().all(|&i| {
-            matches!(
-                &circuit.instructions[i],
-                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
-            )
-        })
-        && per_obs_masks.iter().all(|masks| {
-            masks
-                .iter()
-                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
-        });
+    let reduced = reduce_multi_observables(circuit, observables)?;
+    let real = multi_observables_are_real(circuit, &reduced, initial_state);
 
     let dim = 1usize << n;
     let cbits = circuit.num_classical_bits;
@@ -1163,7 +1101,7 @@ pub(crate) fn expectation_jacobian_with_gpu(
 
     if real {
         let mut phi = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-        run_forward_pass_real_from(&mut phi, circuit, &union_kept, initial_state)?;
+        run_forward_pass_real_from(&mut phi, circuit, &reduced.union_kept, initial_state)?;
         let saved = if m > 1 {
             let mut copy = GpuBuffer::<f64>::alloc_zeros(ctx.device(), dim)?;
             let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
@@ -1174,7 +1112,12 @@ pub(crate) fn expectation_jacobian_with_gpu(
         };
         let mut lambda = RealStatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
         lambda.init_gpu_zeros(n, cbits)?;
-        for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+        for (k, (masks, in_cone)) in reduced
+            .per_obs_masks
+            .iter()
+            .zip(&reduced.per_obs_cones)
+            .enumerate()
+        {
             let mut grad = vec![0.0; params.num_slots()];
             if masks.iter().all(|&(c, ..)| c == 0.0) {
                 values.push(0.0);
@@ -1189,7 +1132,7 @@ pub(crate) fn expectation_jacobian_with_gpu(
             }
             let val = build_real_lambda_gpu(ctx, &phi, &mut lambda, dim, masks)?;
             values.push(val);
-            if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+            if let Some(setup) = SweepSetup::build(params, in_cone, &reduced.union_kept) {
                 run_real_gpu_backward(ctx, circuit, &setup, &mut phi, &mut lambda, &mut grad)?;
             }
             jacobian.push(grad);
@@ -1198,7 +1141,7 @@ pub(crate) fn expectation_jacobian_with_gpu(
     }
 
     let mut phi = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
-    run_forward_pass_from(&mut phi, circuit, &union_kept, None, initial_state)?;
+    run_forward_pass_from(&mut phi, circuit, &reduced.union_kept, None, initial_state)?;
     let saved = if m > 1 {
         let mut copy = GpuBuffer::<f64>::alloc_zeros(ctx.device(), dim * 2)?;
         let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
@@ -1209,7 +1152,12 @@ pub(crate) fn expectation_jacobian_with_gpu(
     };
     let mut lambda = StatevectorBackend::with_limits(seed, limits).with_gpu(ctx.clone());
     lambda.init_gpu_zeros(n, cbits)?;
-    for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+    for (k, (masks, in_cone)) in reduced
+        .per_obs_masks
+        .iter()
+        .zip(&reduced.per_obs_cones)
+        .enumerate()
+    {
         let mut grad = vec![0.0; params.num_slots()];
         if masks.iter().all(|&(c, ..)| c == 0.0) {
             values.push(0.0);
@@ -1224,7 +1172,7 @@ pub(crate) fn expectation_jacobian_with_gpu(
         }
         let val = build_complex_lambda_gpu(ctx, &phi, &mut lambda, dim, masks)?;
         values.push(val);
-        if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+        if let Some(setup) = SweepSetup::build(params, in_cone, &reduced.union_kept) {
             run_complex_gpu_backward(ctx, circuit, &setup, &mut phi, &mut lambda, &mut grad)?;
         }
         jacobian.push(grad);

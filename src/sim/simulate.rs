@@ -1654,6 +1654,14 @@ impl<'c> Simulate<'c, Seeded> {
     /// or `AutoGpu` is selected). The circuit must be unitary. See
     /// [`gradient::run_expectation_gradient`].
     #[inline]
+    fn validated_initial_amplitudes(&self) -> Option<&[Complex64]> {
+        match self.initial_state {
+            Some(StartState::Amplitudes(amps)) => Some(amps),
+            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
+            None => None,
+        }
+    }
+
     pub fn expectation_gradient(
         self,
         hamiltonian: &PauliObservable,
@@ -1664,11 +1672,7 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         validate_adjoint_gradient_request(self.route_request(limits))?;
-        let initial_amps = match self.initial_state {
-            Some(StartState::Amplitudes(amps)) => Some(amps),
-            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
-            None => None,
-        };
+        let initial_amps = self.validated_initial_amplitudes();
         #[cfg(feature = "distributed")]
         if let Some(target) = self.kind.distributed_target() {
             return gradient::expectation_gradient_distributed(
@@ -1743,11 +1747,7 @@ impl<'c> Simulate<'c, Seeded> {
                     .into(),
             });
         }
-        let initial_amps = match self.initial_state {
-            Some(StartState::Amplitudes(amps)) => Some(amps),
-            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
-            None => None,
-        };
+        let initial_amps = self.validated_initial_amplitudes();
         #[cfg(feature = "gpu")]
         match &self.kind {
             BackendKind::StatevectorGpu { context } => {
@@ -1812,11 +1812,7 @@ impl<'c> Simulate<'c, Seeded> {
                         .into(),
             });
         }
-        let initial_amps = match self.initial_state {
-            Some(StartState::Amplitudes(amps)) => Some(amps),
-            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
-            None => None,
-        };
+        let initial_amps = self.validated_initial_amplitudes();
         #[cfg(feature = "gpu")]
         match &self.kind {
             BackendKind::StatevectorGpu { context } => {

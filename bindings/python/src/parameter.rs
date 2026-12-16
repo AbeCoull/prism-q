@@ -704,6 +704,20 @@ impl PyPreparedCircuit {
 
 type GradientArrays<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>);
 
+fn pack_gradient_arrays<'py>(
+    py: Python<'py>,
+    num_slots: usize,
+    results: Vec<ExpectationGradient>,
+) -> PyPrismResult<GradientArrays<'py>> {
+    let rows = results.len();
+    let values = results.iter().map(|g| g.value).collect();
+    let gradients = results.into_iter().flat_map(|g| g.gradient).collect();
+    Ok((
+        f64_array(py, values),
+        f64_matrix(py, rows, num_slots, gradients)?,
+    ))
+}
+
 impl PyPreparedCircuit {
     fn gradient_arrays<'py>(
         &self,
@@ -711,13 +725,7 @@ impl PyPreparedCircuit {
         results: Vec<ExpectationGradient>,
     ) -> PyPrismResult<GradientArrays<'py>> {
         let num_slots = self.locked().parameters().num_slots();
-        let rows = results.len();
-        let values = results.iter().map(|g| g.value).collect();
-        let gradients = results.into_iter().flat_map(|g| g.gradient).collect();
-        Ok((
-            f64_array(py, values),
-            f64_matrix(py, rows, num_slots, gradients)?,
-        ))
+        pack_gradient_arrays(py, num_slots, results)
     }
 }
 
@@ -754,13 +762,7 @@ impl PyPreparedAdjoint {
             let num_params = guard.num_params();
             guard.evaluate_many(&rows).map(|res| (num_params, res))
         })?;
-        let count = results.len();
-        let values = results.iter().map(|g| g.value).collect();
-        let gradients = results.into_iter().flat_map(|g| g.gradient).collect();
-        Ok((
-            f64_array(py, values),
-            f64_matrix(py, count, num_params, gradients)?,
-        ))
+        pack_gradient_arrays(py, num_params, results)
     }
 
     #[getter]

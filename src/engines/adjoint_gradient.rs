@@ -459,20 +459,7 @@ pub(crate) fn expectation_vjp_within(
     initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationVjp> {
     validate_adjoint_circuit(circuit, params, limits)?;
-    if observables.len() != cotangents.len() {
-        return Err(PrismError::InvalidParameter {
-            message: format!(
-                "cotangents length ({}) must match observables length ({})",
-                cotangents.len(),
-                observables.len()
-            ),
-        });
-    }
-    if let Some((i, &w)) = cotangents.iter().enumerate().find(|(_, w)| !w.is_finite()) {
-        return Err(PrismError::InvalidParameter {
-            message: format!("cotangent {i} has non-finite value {w}"),
-        });
-    }
+    validate_vjp_cotangents(observables.len(), cotangents)?;
     if let Some(amps) = initial_state {
         crate::backend::validate_initial_amplitudes(amps)?;
     }
@@ -499,44 +486,22 @@ pub(crate) fn expectation_vjp_within(
         ));
     }
 
-    let (per_obs_masks, union_in_cone, union_kept) =
-        reduce_multi_observables(circuit, observables)?;
-    let mut vjp_masked: Vec<(f64, usize, usize, u32)> = Vec::new();
-    for (masks, &w) in per_obs_masks.iter().zip(cotangents) {
-        if w == 0.0 {
-            continue;
-        }
-        for &(c, x, z, y) in masks {
-            let cw = c * w;
-            if cw != 0.0 {
-                vjp_masked.push((cw, x, z, y));
-            }
-        }
-    }
-
-    let all_real = initial_state_is_real(initial_state)
-        && union_kept.iter().all(|&i| {
-            matches!(
-                &circuit.instructions[i],
-                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
-            )
-        })
-        && per_obs_masks.iter().all(|masks| {
-            masks
-                .iter()
-                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
-        });
+    let reduced = reduce_multi_observables(circuit, observables)?;
+    let vjp_masked = build_vjp_masked(&reduced.per_obs_masks, cotangents);
+    let all_real = multi_observables_are_real(circuit, &reduced, initial_state);
 
     with_adjoint_pool(circuit.num_qubits, || {
         if all_real {
             let mut phi = RealStatevectorBackend::with_limits(seed, limits);
-            run_forward_pass_real_from(&mut phi, circuit, &union_kept, initial_state)?;
+            run_forward_pass_real_from(&mut phi, circuit, &reduced.union_kept, initial_state)?;
             let values = eval_observables_real(&phi, observables)?;
             let mut gradient = vec![0.0; params.num_slots()];
             if vjp_masked.is_empty() {
                 return Ok(ExpectationVjp { values, gradient });
             }
-            let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+            let Some(setup) =
+                SweepSetup::build(params, &reduced.union_in_cone, &reduced.union_kept)
+            else {
                 return Ok(ExpectationVjp { values, gradient });
             };
             let (_, lambda_state) =
@@ -548,13 +513,14 @@ pub(crate) fn expectation_vjp_within(
         }
 
         let mut phi = StatevectorBackend::with_limits(seed, limits);
-        run_forward_pass_from(&mut phi, circuit, &union_kept, None, initial_state)?;
-        let values = eval_observables_complex(phi.state_vector(), &per_obs_masks);
+        run_forward_pass_from(&mut phi, circuit, &reduced.union_kept, None, initial_state)?;
+        let values = eval_observables_complex(phi.state_vector(), &reduced.per_obs_masks);
         let mut gradient = vec![0.0; params.num_slots()];
         if vjp_masked.is_empty() {
             return Ok(ExpectationVjp { values, gradient });
         }
-        let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+        let Some(setup) = SweepSetup::build(params, &reduced.union_in_cone, &reduced.union_kept)
+        else {
             return Ok(ExpectationVjp { values, gradient });
         };
         let (_, lambda_state) = build_lambda_and_value(phi.state_vector(), &vjp_masked)?;
@@ -605,47 +571,32 @@ pub(crate) fn expectation_jacobian_within(
     let n = circuit.num_qubits;
     let cbits = circuit.num_classical_bits;
     let m = observables.len();
-    let mut per_obs_masks = Vec::with_capacity(m);
-    let mut per_obs_cones = Vec::with_capacity(m);
-    let mut union_in_cone = vec![false; circuit.instructions.len()];
-    for obs in observables {
-        let (masked, in_cone, _) = reduce_adjoint_observable(circuit, obs.terms())?;
-        for (dst, &src) in union_in_cone.iter_mut().zip(&in_cone) {
-            *dst |= src;
-        }
-        per_obs_masks.push(masked);
-        per_obs_cones.push(in_cone);
-    }
-    let union_kept: Vec<usize> = (0..circuit.instructions.len())
-        .filter(|&i| union_in_cone[i])
-        .collect();
-
-    let all_real = initial_state_is_real(initial_state)
-        && union_kept.iter().all(|&i| {
-            matches!(
-                &circuit.instructions[i],
-                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
-            )
-        })
-        && per_obs_masks.iter().all(|masks| {
-            masks
-                .iter()
-                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
-        });
+    let reduced = reduce_multi_observables(circuit, observables)?;
+    let all_real = multi_observables_are_real(circuit, &reduced, initial_state);
 
     with_adjoint_pool(n, || {
         let mut values = Vec::with_capacity(m);
         let mut jacobian = Vec::with_capacity(m);
         if all_real {
             let mut phi_final = RealStatevectorBackend::with_limits(seed, limits);
-            run_forward_pass_real_from(&mut phi_final, circuit, &union_kept, initial_state)?;
+            run_forward_pass_real_from(
+                &mut phi_final,
+                circuit,
+                &reduced.union_kept,
+                initial_state,
+            )?;
             let saved = if m > 1 {
                 Some(phi_final.real_state_vector().to_vec())
             } else {
                 None
             };
             let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
-            for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+            for (k, (masks, in_cone)) in reduced
+                .per_obs_masks
+                .iter()
+                .zip(&reduced.per_obs_cones)
+                .enumerate()
+            {
                 let mut grad = vec![0.0; params.num_slots()];
                 if masks.iter().all(|&(c, ..)| c == 0.0) {
                     values.push(0.0);
@@ -661,7 +612,7 @@ pub(crate) fn expectation_jacobian_within(
                 let val =
                     build_lambda_into_real_dispatch(phi_final.real_state_vector(), masks, lam_buf);
                 values.push(val);
-                if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+                if let Some(setup) = SweepSetup::build(params, in_cone, &reduced.union_kept) {
                     run_real_cpu_backward(circuit, &setup, &mut phi_final, &mut lambda, &mut grad)?;
                 }
                 jacobian.push(grad);
@@ -670,14 +621,25 @@ pub(crate) fn expectation_jacobian_within(
         }
 
         let mut phi_final = StatevectorBackend::with_limits(seed, limits);
-        run_forward_pass_from(&mut phi_final, circuit, &union_kept, None, initial_state)?;
+        run_forward_pass_from(
+            &mut phi_final,
+            circuit,
+            &reduced.union_kept,
+            None,
+            initial_state,
+        )?;
         let saved = if m > 1 {
             Some(phi_final.state_vector().to_vec())
         } else {
             None
         };
         let mut lambda = StatevectorBackend::with_limits(seed, limits);
-        for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+        for (k, (masks, in_cone)) in reduced
+            .per_obs_masks
+            .iter()
+            .zip(&reduced.per_obs_cones)
+            .enumerate()
+        {
             let mut grad = vec![0.0; params.num_slots()];
             if masks.iter().all(|&(c, ..)| c == 0.0) {
                 values.push(0.0);
@@ -692,7 +654,7 @@ pub(crate) fn expectation_jacobian_within(
             let lam_buf = lambda.ensure_host_state_mut(n, cbits)?;
             let val = build_lambda_into_complex_dispatch(phi_final.state_vector(), masks, lam_buf);
             values.push(val);
-            if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+            if let Some(setup) = SweepSetup::build(params, in_cone, &reduced.union_kept) {
                 run_complex_cpu_backward(circuit, &setup, &mut phi_final, &mut lambda, &mut grad)?;
             }
             jacobian.push(grad);
@@ -701,24 +663,92 @@ pub(crate) fn expectation_jacobian_within(
     })
 }
 
-#[allow(clippy::type_complexity)]
+pub(crate) struct ReducedMultiObservables {
+    pub(crate) per_obs_masks: Vec<Vec<(f64, usize, usize, u32)>>,
+    pub(crate) per_obs_cones: Vec<Vec<bool>>,
+    pub(crate) union_in_cone: Vec<bool>,
+    pub(crate) union_kept: Vec<usize>,
+}
+
+pub(crate) fn validate_vjp_cotangents(num_observables: usize, cotangents: &[f64]) -> Result<()> {
+    if num_observables != cotangents.len() {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "cotangents length ({}) must match observables length ({num_observables})",
+                cotangents.len(),
+            ),
+        });
+    }
+    if let Some((i, &w)) = cotangents.iter().enumerate().find(|(_, w)| !w.is_finite()) {
+        return Err(PrismError::InvalidParameter {
+            message: format!("cotangent {i} has non-finite value {w}"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn reduce_multi_observables(
     circuit: &Circuit,
     observables: &[PauliObservable],
-) -> Result<(Vec<Vec<(f64, usize, usize, u32)>>, Vec<bool>, Vec<usize>)> {
-    let mut per_obs = Vec::with_capacity(observables.len());
+) -> Result<ReducedMultiObservables> {
+    let mut per_obs_masks = Vec::with_capacity(observables.len());
+    let mut per_obs_cones = Vec::with_capacity(observables.len());
     let mut union_in_cone = vec![false; circuit.instructions.len()];
     for obs in observables {
         let (masked, in_cone, _) = reduce_adjoint_observable(circuit, obs.terms())?;
         for (dst, &src) in union_in_cone.iter_mut().zip(&in_cone) {
             *dst |= src;
         }
-        per_obs.push(masked);
+        per_obs_masks.push(masked);
+        per_obs_cones.push(in_cone);
     }
     let union_kept: Vec<usize> = (0..circuit.instructions.len())
         .filter(|&i| union_in_cone[i])
         .collect();
-    Ok((per_obs, union_in_cone, union_kept))
+    Ok(ReducedMultiObservables {
+        per_obs_masks,
+        per_obs_cones,
+        union_in_cone,
+        union_kept,
+    })
+}
+
+pub(crate) fn multi_observables_are_real(
+    circuit: &Circuit,
+    reduced: &ReducedMultiObservables,
+    initial_state: Option<&[Complex64]>,
+) -> bool {
+    initial_state_is_real(initial_state)
+        && reduced.union_kept.iter().all(|&i| {
+            matches!(
+                &circuit.instructions[i],
+                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
+            )
+        })
+        && reduced.per_obs_masks.iter().all(|masks| {
+            masks
+                .iter()
+                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
+        })
+}
+
+pub(crate) fn build_vjp_masked(
+    per_obs_masks: &[Vec<(f64, usize, usize, u32)>],
+    cotangents: &[f64],
+) -> Vec<(f64, usize, usize, u32)> {
+    let mut vjp_masked = Vec::new();
+    for (masks, &w) in per_obs_masks.iter().zip(cotangents) {
+        if w == 0.0 {
+            continue;
+        }
+        for &(c, x, z, y) in masks {
+            let cw = c * w;
+            if cw != 0.0 {
+                vjp_masked.push((cw, x, z, y));
+            }
+        }
+    }
+    vjp_masked
 }
 
 fn eval_observables_complex(

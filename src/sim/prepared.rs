@@ -12,12 +12,17 @@ use crate::observable::{
     ObservableExpectation, PauliObservable, validate_observables, validate_weighted_observable,
 };
 use crate::pauli::PauliTerm;
-use crate::sim::gradient::{self, ExpectationGradient};
+use crate::sim::gradient::{self, ExpectationGradient, PreparedAdjoint};
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
     ShotsResult, Simulate, Unseeded, prepared_route_with_params, simulate,
 };
+
+struct CachedAdjoint {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    adjoint: PreparedAdjoint,
+}
 
 /// A parameter template plus the fusion and dispatch work its structure
 /// implies, held across bindings.
@@ -47,6 +52,9 @@ pub struct PreparedCircuit {
     /// Set when `fused` last held a fallback stream rather than the skeleton,
     /// so the next replay restores the recorded structure before patching it.
     fused_off_plan: bool,
+    /// Cached adjoint handle reused across repeated `expectation_gradient` calls with the
+    /// same Hamiltonian.
+    cached_adjoint: Option<CachedAdjoint>,
     /// Persistent worker copies reused across parallel batch calls.
     #[cfg(feature = "parallel")]
     workers: Vec<PreparedCircuit>,
@@ -70,6 +78,7 @@ impl Clone for PreparedCircuit {
             bound: self.bound.clone(),
             fused: self.fused.clone(),
             fused_off_plan: self.fused_off_plan,
+            cached_adjoint: None,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -149,6 +158,7 @@ impl PreparedCircuit {
         self.noise = Some(model);
         self.route = None;
         self.terminal_shots = None;
+        self.cached_adjoint = None;
         #[cfg(feature = "parallel")]
         self.workers.clear();
         Ok(self)
@@ -181,6 +191,7 @@ impl PreparedCircuit {
             bound,
             fused,
             fused_off_plan: false,
+            cached_adjoint: None,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -521,10 +532,40 @@ impl PreparedCircuit {
         })
     }
 
+    /// Precompile a reusable reverse-mode adjoint gradient handle for `observable`.
+    ///
+    /// Keeps statevector buffers, any frozen non-trainable prefix state, forward and
+    /// backward fusion plans, and Hamiltonian operator tables resident across bindings.
+    ///
+    /// # Errors
+    /// Rejects noisy circuits, saves, non-unitary circuits, `QftBlock`, out of range
+    /// observable qubits, or backends without a statevector adjoint route.
+    pub fn prepare_adjoint(&self, observable: &PauliObservable) -> Result<PreparedAdjoint> {
+        if self.noise.is_some() {
+            return Err(crate::error::PrismError::IncompatibleBackend {
+                backend: format!("{:?}", self.kind),
+                reason: "the adjoint method backpropagates through a pure state, so no backend \
+                         has a noisy adjoint path; drop the noise model, or take \
+                         `expectation_gradient_shift` on the density-matrix backend"
+                    .into(),
+            });
+        }
+        PreparedAdjoint::build(
+            &self.template,
+            &self.params,
+            observable,
+            &self.kind,
+            self.limits.as_ref(),
+        )
+    }
+
     /// Bind `values` and compute `⟨H⟩` and its exact gradient by the adjoint method, as
     /// [`Simulate::expectation_gradient`](crate::sim::Simulate::expectation_gradient)
-    /// does on the bound circuit with the held parameters. The forward pass applies the
-    /// replayed fusion plan where the statevector fuses as the held route does.
+    /// does on the bound circuit with the held parameters.
+    ///
+    /// Reuses a cached [`PreparedAdjoint`] across repeated calls with the same observable,
+    /// keeping state buffers, any frozen prefix state, fusion plans, and Hamiltonian tables
+    /// resident.
     ///
     /// # Errors
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
@@ -536,32 +577,41 @@ impl PreparedCircuit {
         seed: u64,
     ) -> Result<ExpectationGradient> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
-        if self.noise.is_some()
-            || self.template.save_count() != 0
-            || !(matches!(self.kind, BackendKind::Auto | BackendKind::Statevector))
-        {
+        let supports_prepared = match &self.kind {
+            BackendKind::Auto | BackendKind::Statevector => true,
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { .. } | BackendKind::StatevectorGpu { .. } => true,
+            _ => false,
+        };
+        if self.noise.is_some() || self.template.save_count() != 0 || !supports_prepared {
             self.bind(values)?;
             return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
                 .seed(seed)
                 .expectation_gradient(observable, &self.params);
         }
-        let reuse = fusion_state_qubits(self.route.as_ref(), &self.template)
-            == self.template.num_qubits
-            && fusion_profile(self.route.as_ref()) == FusionProfile::Host
-            && uses_statevector_batching(self.route.as_ref());
-        if reuse {
-            self.bind_fused(values)?;
-        } else {
-            self.bind(values)?;
+        self.params.check_values(values)?;
+        let hit = self
+            .cached_adjoint
+            .as_ref()
+            .is_some_and(|cached| cached.terms.as_slice() == observable.terms());
+        if !hit {
+            let adjoint = PreparedAdjoint::build(
+                &self.template,
+                &self.params,
+                observable,
+                &self.kind,
+                self.limits.as_ref(),
+            )?;
+            self.cached_adjoint = Some(CachedAdjoint {
+                terms: observable.terms().to_vec(),
+                adjoint,
+            });
         }
-        gradient::expectation_gradient_within(
-            &self.bound,
-            observable.terms(),
-            &self.params,
-            seed,
-            &ResolvedLimits::resolve(self.limits.as_ref()),
-            reuse.then_some(&self.fused),
-        )
+        self.cached_adjoint
+            .as_mut()
+            .expect("cached adjoint populated above")
+            .adjoint
+            .evaluate(values)
     }
 
     /// Bind `values` and compute `⟨H⟩` and its gradient by the parameter-shift rule, as

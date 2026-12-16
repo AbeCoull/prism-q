@@ -301,7 +301,10 @@ fn probe_route_circuit<'a>(
     if kind.is_auto()
         && let Some(params) = params
         && !params.is_empty()
-        && let Ok(bound) = params.bind(template, &probe_route_binding(params.num_slots()))
+        && let Ok(bound) = params.bind(
+            template,
+            &crate::circuit::parameter::probe_binding_values(params.num_slots()),
+        )
     {
         return std::borrow::Cow::Owned(bound);
     }
@@ -356,6 +359,8 @@ pub(crate) struct PreparedTerminalShots {
     num_classical_bits: usize,
     held: Option<Box<dyn Backend + Send>>,
 }
+
+type TerminalShotTarget<'a> = (&'a mut dyn Backend, &'a [(usize, usize)]);
 
 impl PreparedTerminalShots {
     pub(crate) fn capture(
@@ -497,11 +502,7 @@ impl PreparedTerminalShots {
         }
     }
 
-    fn prepare_and_evolve(
-        &mut self,
-        values: &[f64],
-        seed: u64,
-    ) -> Result<(&mut dyn Backend, &[(usize, usize)])> {
+    fn prepare_and_evolve(&mut self, values: &[f64], seed: u64) -> Result<TerminalShotTarget<'_>> {
         let Self {
             body_params,
             body_skeleton,
@@ -632,23 +633,6 @@ impl PreparedTerminalShots {
             metadata,
         }))
     }
-}
-
-/// Deterministic generic non-zero angles for probing a parameterized template's
-/// `Auto` route so zero-initialized angles do not lock `Sparse` on a dense ansatz.
-fn probe_route_binding(num_slots: usize) -> Vec<f64> {
-    let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    (0..num_slots)
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            let unit = (z >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
-            0.13 + unit * (std::f64::consts::TAU - 0.26)
-        })
-        .collect()
 }
 
 /// Settle the route for `template`, or `None` when it takes one that reshapes

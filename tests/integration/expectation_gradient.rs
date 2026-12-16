@@ -1160,3 +1160,253 @@ fn prepared_shift_at_tensor_route_min_qubits_matches_statevector() {
         assert_gradients_close(&format!("{label}_direct"), &direct_g, &sv_g);
     }
 }
+
+#[test]
+fn prepared_adjoint_reuses_buffers_prefix_and_plans_complex_and_real() {
+    // 1) Complex circuit with a non-trainable prefix, shared slots, and >= 16-term Hamiltonian
+    //    (exercises tiled WHT plan reuse + cached frozen prefix + backward stretch replay).
+    let n = 10;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::T, &[q]);
+    }
+    for q in 0..n - 1 {
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut params = Parameters::new(4);
+    for layer in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.0), &[q]);
+            params.link_affine(c.instructions.len() - 1, (layer * 2 + q) % 4, 1.5, 0.1);
+            c.add_gate(Gate::Rz(0.0), &[q]);
+            params.link_affine(c.instructions.len() - 1, (layer * 2 + q + 1) % 4, -0.5, 0.2);
+        }
+        for q in 0..n - 1 {
+            c.add_gate(Gate::Rzz(0.0), &[q, q + 1]);
+            params.link(c.instructions.len() - 1, q % 4);
+        }
+    }
+    let terms: Vec<(f64, Vec<PauliTerm>)> = (0..n - 1)
+        .map(|q| (0.7, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+        .chain((0..n).map(|q| (-0.4, vec![PauliTerm::x(q)])))
+        .chain([(0.3, vec![PauliTerm::y(0), PauliTerm::x(n - 1)])])
+        .collect();
+    assert!(terms.len() >= 16);
+    let obs = PauliObservable::from_terms(terms).unwrap();
+
+    let mut prepared = PreparedCircuit::new(c.clone(), params.clone()).unwrap();
+    let mut adj = prepared.prepare_adjoint(&obs).unwrap();
+    assert!(adj.has_cached_prefix());
+    assert!(!adj.is_real());
+    assert_eq!(adj.num_params(), 4);
+
+    let bindings = vec![
+        vec![0.3, -0.4, 0.7, 1.1],
+        vec![0.0, 0.0, 0.0, 0.0],
+        vec![-1.2, 0.8, -0.2, 0.5],
+    ];
+    let mut grad_buf = vec![0.0; 4];
+    for (idx, pt) in bindings.iter().enumerate() {
+        let bound = params.bind(&c, pt).unwrap();
+        let expected = run_expectation_gradient(&bound, &obs, &params, SEED).unwrap();
+        let got = adj.evaluate(pt).unwrap();
+        assert_gradients_close(&format!("complex_{idx}"), &got, &expected);
+
+        let val_into = adj.evaluate_into(pt, &mut grad_buf).unwrap();
+        assert!((val_into - expected.value).abs() < 1e-11);
+        for (a, b) in grad_buf.iter().zip(&expected.gradient) {
+            assert!((a - b).abs() < 1e-10);
+        }
+
+        // PreparedCircuit::expectation_gradient caches PreparedAdjoint transparently.
+        let cached = prepared.expectation_gradient(pt, &obs, SEED).unwrap();
+        assert_gradients_close(&format!("complex_cached_{idx}"), &cached, &expected);
+    }
+    let batch = adj.evaluate_many(&bindings).unwrap();
+    for (idx, (pt, got)) in bindings.iter().zip(&batch).enumerate() {
+        let bound = params.bind(&c, pt).unwrap();
+        let expected = run_expectation_gradient(&bound, &obs, &params, SEED).unwrap();
+        assert_gradients_close(&format!("complex_batch_{idx}"), got, &expected);
+    }
+
+    // Switching observable on PreparedCircuit invalidates the cached handle cleanly.
+    let obs2 = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
+    let pt = &bindings[0];
+    let bound = params.bind(&c, pt).unwrap();
+    let exp2 = run_expectation_gradient(&bound, &obs2, &params, SEED).unwrap();
+    let got2 = prepared.expectation_gradient(pt, &obs2, SEED).unwrap();
+    assert_gradients_close("switched_obs", &got2, &exp2);
+
+    // 2) Real-amplitude ansatz with frozen prefix + real tiled WHT Hamiltonian.
+    let mut rc = Circuit::new(n, 0);
+    for q in 0..n {
+        rc.add_gate(Gate::H, &[q]);
+    }
+    for q in 0..n - 1 {
+        rc.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut rparams = Parameters::new(3);
+    for q in 0..n {
+        rc.add_gate(Gate::Ry(0.0), &[q]);
+        rparams.link(rc.instructions.len() - 1, q % 3);
+    }
+    for q in 0..n - 1 {
+        rc.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    for q in 0..n {
+        rc.add_gate(Gate::Ry(0.0), &[q]);
+        rparams.link(rc.instructions.len() - 1, (q + 1) % 3);
+    }
+    let real_terms: Vec<(f64, Vec<PauliTerm>)> = (0..n - 1)
+        .map(|q| (0.8, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+        .chain((0..n).map(|q| (-0.5, vec![PauliTerm::x(q)])))
+        .collect();
+    let real_obs = PauliObservable::from_terms(real_terms).unwrap();
+    let rprep = PreparedCircuit::new(rc.clone(), rparams.clone()).unwrap();
+    let mut radj = rprep.prepare_adjoint(&real_obs).unwrap();
+    assert!(radj.is_real());
+    assert!(radj.has_cached_prefix());
+
+    for pt in [[0.2, 0.5, -0.7], [0.0, 0.0, 0.0], [1.3, -0.9, 0.4]] {
+        let bound = rparams.bind(&rc, &pt).unwrap();
+        let expected = run_expectation_gradient(&bound, &real_obs, &rparams, SEED).unwrap();
+        let got = radj.evaluate(&pt).unwrap();
+        assert_gradients_close("real_prepared_adjoint", &got, &expected);
+    }
+}
+
+#[test]
+fn prepared_adjoint_handles_no_in_cone_params_and_rejections() {
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Ry(0.5), &[2]);
+    let mut params = Parameters::new(1);
+    params.link(2, 0);
+    // Observable touches only qubits 0,1 so slot 0 is outside the light cone.
+    let obs = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0), PauliTerm::z(1)])]).unwrap();
+
+    let prep = PreparedCircuit::new(c, params).unwrap();
+    let mut adj = prep.prepare_adjoint(&obs).unwrap();
+    let g1 = adj.evaluate(&[0.2]).unwrap();
+    let g2 = adj.evaluate(&[1.7]).unwrap();
+    assert!((g1.value - 1.0).abs() < 1e-12);
+    assert_eq!(g1.gradient, vec![0.0]);
+    assert_eq!(g1, g2);
+
+    // Reject wrong grad_out length and non-finite angles.
+    let mut wrong_buf = vec![0.0; 2];
+    assert!(adj.evaluate_into(&[0.2], &mut wrong_buf).is_err());
+    assert!(adj.evaluate(&[f64::NAN]).is_err());
+    assert!(adj.evaluate(&[0.1, 0.2]).is_err());
+
+    // Reject noisy PreparedCircuit.
+    let mut c2 = Circuit::new(4, 0);
+    c2.add_gate(Gate::H, &[0]);
+    c2.add_gate(Gate::Cx, &[0, 1]);
+    c2.add_gate(Gate::Ry(0.5), &[2]);
+    let mut p2 = Parameters::new(1);
+    p2.link(2, 0);
+    let nm = prism_q::NoiseModel::uniform_depolarizing(&c2, 0.01);
+    let noisy = PreparedCircuit::new(c2, p2).unwrap().noise(nm).unwrap();
+    assert!(noisy.prepare_adjoint(&obs).is_err());
+}
+
+#[test]
+fn prepared_adjoint_tapers_z2_symmetry_with_affine_links() {
+    // 12-qubit parity-symmetric circuit (every gate commutes with Z_0..Z_11):
+    // H-free parity-preserving prefix + two layers of ZZ and XX/YY rotations
+    // via Rzz and PauliRot, with affine parameter links.
+    let n = 12;
+    let mut c = Circuit::new(n, 0);
+    // Flip an even pair of qubits as a frozen prefix (still eigenstate of Z^{\otimes n}).
+    c.add_gate(Gate::X, &[0]);
+    c.add_gate(Gate::X, &[1]);
+    let mut params = Parameters::new(4);
+    for layer in 0..2 {
+        for q in 0..n - 1 {
+            c.add_gate(Gate::Rzz(0.0), &[q, q + 1]);
+            params.link_affine(c.instructions.len() - 1, (layer + q) % 4, 0.7, 0.05);
+        }
+        for q in (0..n - 1).step_by(2) {
+            c.add_pauli_rotation(0.0, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+            params.link_affine(c.instructions.len() - 1, (layer + q + 1) % 4, -1.2, 0.15);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rz(0.0), &[q]);
+            params.link(c.instructions.len() - 1, q % 4);
+        }
+    }
+    let terms: Vec<(f64, Vec<PauliTerm>)> = (0..n - 1)
+        .map(|q| (0.6, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]))
+        .chain(
+            (0..n - 1)
+                .step_by(2)
+                .map(|q| (-0.4, vec![PauliTerm::x(q), PauliTerm::x(q + 1)])),
+        )
+        .chain((0..n).map(|q| (0.25, vec![PauliTerm::z(q)])))
+        .collect();
+    let obs = PauliObservable::from_terms(terms).unwrap();
+
+    let prep = PreparedCircuit::new(c.clone(), params.clone()).unwrap();
+    let mut adj = prep.prepare_adjoint(&obs).unwrap();
+
+    for pt in [
+        [0.2, -0.5, 0.9, 0.3],
+        [0.0, 0.0, 0.0, 0.0],
+        [-0.8, 1.1, -0.4, 0.6],
+    ] {
+        let bound = params.bind(&c, &pt).unwrap();
+        let expected = run_expectation_gradient(&bound, &obs, &params, SEED).unwrap();
+        let got = adj.evaluate(&pt).unwrap();
+        assert_gradients_close("z2_tapered_prepared", &got, &expected);
+    }
+}
+
+#[test]
+fn prepared_adjoint_replays_weight3_pauli_rot_and_phase_gates() {
+    let n = 10;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    let mut params = Parameters::new(4);
+    // Mix P(theta) and weight-3 PauliRot in backward stretch replay at a fusing width.
+    for q in 0..n {
+        c.add_gate(Gate::P(0.0), &[q]);
+        params.link_affine(c.instructions.len() - 1, q % 4, 1.3, -0.2);
+    }
+    for q in 0..n - 2 {
+        c.add_pauli_rotation(
+            0.0,
+            &[PauliTerm::x(q), PauliTerm::y(q + 1), PauliTerm::z(q + 2)],
+        );
+        params.link_affine(c.instructions.len() - 1, (q + 1) % 4, -0.8, 0.1);
+    }
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.0), &[q]);
+        params.link(c.instructions.len() - 1, (q + 2) % 4);
+    }
+    let obs = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::x(3), PauliTerm::y(6)]),
+        (-0.5, vec![PauliTerm::x(n - 1)]),
+        (0.7, vec![PauliTerm::z(2), PauliTerm::z(5)]),
+    ])
+    .unwrap();
+
+    let prep = PreparedCircuit::new(c.clone(), params.clone()).unwrap();
+    let mut adj = prep.prepare_adjoint(&obs).unwrap();
+    assert!(adj.has_cached_prefix());
+
+    for pt in [
+        [0.4, -0.7, 0.2, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [-0.9, 0.3, -1.1, 0.5],
+    ] {
+        let bound = params.bind(&c, &pt).unwrap();
+        let expected = run_expectation_gradient(&bound, &obs, &params, SEED).unwrap();
+        let got = adj.evaluate(&pt).unwrap();
+        assert_gradients_close("pauli_rot_and_p_replay", &got, &expected);
+    }
+}

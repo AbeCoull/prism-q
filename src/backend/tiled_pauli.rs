@@ -210,7 +210,8 @@ fn choose_strategy(zlos: &[ZLoGroup]) -> WeightStrategy {
     }
 }
 
-struct TiledComplexPlan {
+#[derive(Clone)]
+pub(crate) struct TiledComplexPlan {
     buckets: Vec<HiBucket>,
     subgroups: Vec<XLoSubgroup>,
     zlos: Vec<ZLoGroup>,
@@ -218,7 +219,7 @@ struct TiledComplexPlan {
 }
 
 impl TiledComplexPlan {
-    fn from_masked(masked: &[(f64, usize, usize, u32)]) -> Self {
+    pub(crate) fn from_masked(masked: &[(f64, usize, usize, u32)]) -> Self {
         let mut flat: Vec<(usize, usize, u8, usize, Complex64)> = Vec::with_capacity(masked.len());
         for &(coeff, xmask, zmask, num_y) in masked {
             let x_hi = xmask & !TILE_MASK;
@@ -677,7 +678,8 @@ impl TiledComplexPlan {
     }
 }
 
-struct TiledRealPlan {
+#[derive(Clone)]
+pub(crate) struct TiledRealPlan {
     buckets: Vec<HiBucket>,
     subgroups: Vec<XLoSubgroup>,
     zlos: Vec<ZLoGroup>,
@@ -685,7 +687,7 @@ struct TiledRealPlan {
 }
 
 impl TiledRealPlan {
-    fn from_masked(masked: &[(f64, usize, usize, u32)]) -> Self {
+    pub(crate) fn from_masked(masked: &[(f64, usize, usize, u32)]) -> Self {
         let mut flat: Vec<(usize, usize, u8, usize, f64)> = Vec::with_capacity(masked.len());
         for &(coeff, xmask, zmask, num_y) in masked {
             if coeff == 0.0 {
@@ -901,6 +903,38 @@ impl TiledRealPlan {
     }
 }
 
+impl TiledComplexPlan {
+    pub(crate) fn apply_lambda_into(&self, phi: &[Complex64], lambda: &mut [Complex64]) -> f64 {
+        #[cfg(feature = "parallel")]
+        if phi.len() >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
+            use rayon::prelude::*;
+            let chunk = crate::platform::MIN_PAR_ELEMS.max(TILE_LEN);
+            return lambda
+                .par_chunks_mut(chunk)
+                .enumerate()
+                .map(|(c, out)| self.eval_lambda_range(phi, c * chunk, out))
+                .sum();
+        }
+        self.eval_lambda_range(phi, 0, lambda)
+    }
+}
+
+impl TiledRealPlan {
+    pub(crate) fn apply_lambda_into(&self, phi: &[f64], lambda: &mut [f64]) -> f64 {
+        #[cfg(feature = "parallel")]
+        if phi.len() >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
+            use rayon::prelude::*;
+            let chunk = crate::platform::MIN_PAR_ELEMS.max(TILE_LEN);
+            return lambda
+                .par_chunks_mut(chunk)
+                .enumerate()
+                .map(|(c, out)| self.eval_lambda_range(phi, c * chunk, out))
+                .sum();
+        }
+        self.eval_lambda_range(phi, 0, lambda)
+    }
+}
+
 /// Evaluate `|lambda> = H|phi>` into `lambda` and return `Re <phi|lambda>` using
 /// high-bit-tiled Walsh-Hadamard sweeps.
 ///
@@ -911,18 +945,7 @@ pub(crate) fn build_lambda_and_value_tiled(
     masked: &[(f64, usize, usize, u32)],
     lambda: &mut [Complex64],
 ) -> f64 {
-    let plan = TiledComplexPlan::from_masked(masked);
-    #[cfg(feature = "parallel")]
-    if phi.len() >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
-        use rayon::prelude::*;
-        let chunk = crate::platform::MIN_PAR_ELEMS.max(TILE_LEN);
-        return lambda
-            .par_chunks_mut(chunk)
-            .enumerate()
-            .map(|(c, out)| plan.eval_lambda_range(phi, c * chunk, out))
-            .sum();
-    }
-    plan.eval_lambda_range(phi, 0, lambda)
+    TiledComplexPlan::from_masked(masked).apply_lambda_into(phi, lambda)
 }
 
 /// Real statevector counterpart of [`build_lambda_and_value_tiled`].
@@ -931,18 +954,7 @@ pub(crate) fn build_real_lambda_and_value_tiled(
     masked: &[(f64, usize, usize, u32)],
     lambda: &mut [f64],
 ) -> f64 {
-    let plan = TiledRealPlan::from_masked(masked);
-    #[cfg(feature = "parallel")]
-    if phi.len() >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
-        use rayon::prelude::*;
-        let chunk = crate::platform::MIN_PAR_ELEMS.max(TILE_LEN);
-        return lambda
-            .par_chunks_mut(chunk)
-            .enumerate()
-            .map(|(c, out)| plan.eval_lambda_range(phi, c * chunk, out))
-            .sum();
-    }
-    plan.eval_lambda_range(phi, 0, lambda)
+    TiledRealPlan::from_masked(masked).apply_lambda_into(phi, lambda)
 }
 
 /// Unnormalized `(sum |psi|^2, Re <psi|H psi>, sum |H psi|^2)` via tiled sweeps

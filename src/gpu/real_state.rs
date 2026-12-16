@@ -65,10 +65,17 @@ impl GpuRealState {
     /// freeing or reallocating device memory.
     pub(crate) fn reset_to_zero(&mut self) -> Result<()> {
         let ctx = self.context.clone();
+        self.reset_all_zeros()?;
+        real_dense::launch_set_initial_state(&ctx, self)
+    }
+
+    /// Zero all amplitudes and reset deferred norm metadata in place without reallocating.
+    pub(crate) fn reset_all_zeros(&mut self) -> Result<()> {
+        let ctx = self.context.clone();
         self.buffer.zero(ctx.device())?;
         self.pending_norm = 1.0;
         self.norm_in_log = false;
-        real_dense::launch_set_initial_state(&ctx, self)
+        Ok(())
     }
 
     /// Allocate a device real state initialized from host amplitudes.

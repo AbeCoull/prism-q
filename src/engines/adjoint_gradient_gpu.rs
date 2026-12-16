@@ -24,7 +24,7 @@ use crate::gpu::{GpuBuffer, GpuContext};
 use crate::limits::ResolvedLimits;
 
 const ADJOINT_SCRATCH_BYTES: usize = 16 * 1024 * 1024;
-const RADJ_MAX_TILE_GRADS: usize = 64;
+pub(crate) const RADJ_MAX_TILE_GRADS: usize = 64;
 
 /// Device VRAM required for two adjoint statevectors (`phi` and `lambda`) plus
 /// reduction and tile-partial scratch. Returns `None` on `usize` overflow.
@@ -151,14 +151,14 @@ fn expectation_gradient_complex_gpu(
     Ok(ExpectationGradient { value, gradient })
 }
 
-struct PackedTermGroups {
-    d_gx: GpuBuffer<u64>,
-    d_go: GpuBuffer<u32>,
-    d_tz: GpuBuffer<u64>,
-    d_tr: GpuBuffer<f64>,
+pub(crate) struct PackedTermGroups {
+    pub(crate) d_gx: GpuBuffer<u64>,
+    pub(crate) d_go: GpuBuffer<u32>,
+    pub(crate) d_tz: GpuBuffer<u64>,
+    pub(crate) d_tr: GpuBuffer<f64>,
 }
 
-fn upload_term_groups<T>(
+pub(crate) fn upload_term_groups<T>(
     ctx: &GpuContext,
     groups: &[TermGroup<T>],
     mut on_factor: impl FnMut(&T) -> f64,
@@ -262,11 +262,14 @@ fn build_real_lambda_gpu(
     )
 }
 
-enum RealTileStep {
+pub(crate) enum RealTileStep {
     Tile {
         ops: Box<ak::RealAdjTileOps>,
         tile_q: usize,
         op_indices: Vec<u32>,
+        /// `(sweep_idx, coef_index)` for each non-`grad_only` `RyGrad` whose `(cos, sin)`
+        /// coefficients are updated when parameter bindings change.
+        angle_patches: Vec<(usize, usize)>,
     },
     Global {
         sweep_idx: usize,
@@ -403,7 +406,7 @@ fn op_coef_count(op: TileableRealOp) -> usize {
 
 /// Partition the reverse sweep into 11-qubit co-tiles (respecting qubit-chain DAG
 /// dependencies) with global fallback steps for wide or multi-controlled real gates.
-fn plan_real_reverse_tiles(
+pub(crate) fn plan_real_reverse_tiles(
     circuit: &Circuit,
     sweep: &[usize],
     trainable: &[bool],
@@ -587,6 +590,7 @@ fn plan_real_reverse_tiles(
         ops.low_contig = i32::from((0..tile_q).all(|b| ops.q[b] as usize == b));
 
         let mut op_indices: Vec<u32> = Vec::with_capacity(grad_used);
+        let mut angle_patches: Vec<(usize, usize)> = Vec::with_capacity(grad_used);
         let mut ci = 0usize;
         let mut oi = 0usize;
         for (s, top, grad_only) in packed_s {
@@ -612,6 +616,7 @@ fn plan_real_reverse_tiles(
                         ops.c[ci + 1] = sn;
                         ops.op[oi] =
                             ak::RADJ_RY_GRAD | (tq << 4) | (g_slot << 8) | ((ci as u32) << 16);
+                        angle_patches.push((s, ci));
                         ci += 2;
                     }
                     oi += 1;
@@ -650,6 +655,7 @@ fn plan_real_reverse_tiles(
                 ops,
                 tile_q,
                 op_indices,
+                angle_patches,
             });
         }
     }
@@ -700,6 +706,7 @@ fn expectation_gradient_real_gpu(
                 ops,
                 tile_q,
                 op_indices,
+                ..
             } => {
                 if !op_indices.is_empty() {
                     d_op_indices.copy_prefix_from_host(dev, op_indices)?;

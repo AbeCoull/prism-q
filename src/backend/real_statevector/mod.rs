@@ -496,6 +496,56 @@ impl RealStatevectorBackend {
         &self.amps
     }
 
+    /// Ensure the host real amplitude buffer is sized for `num_qubits` and return it for
+    /// in-place overwrite, reusing the existing allocation when the width matches.
+    pub(crate) fn ensure_host_real_state_mut(
+        &mut self,
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<&mut [f64]> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+        let mut cap = self.limits.statevector_qubits;
+        cap.value = cap.value.saturating_add(1);
+        check_state_allocation(self.name(), num_qubits, cap, LimitKnob::StatevectorQubits)?;
+        crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu_state = None;
+            self.measure_defer = None;
+        }
+        let dim = 1usize << num_qubits;
+        if self.amps.len() != dim {
+            self.num_qubits = 0;
+            self.amps.clear();
+            reserve_dense_output(&mut self.amps, dim, "RealStatevector", "host state buffer")?;
+            self.amps.resize(dim, 0.0);
+        }
+        self.num_qubits = num_qubits;
+        Ok(&mut self.amps)
+    }
+
+    /// Copy `src` into this backend's host real amplitude buffer in place.
+    pub(crate) fn load_host_real_state_in_place(
+        &mut self,
+        src: &[f64],
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        let dst = self.ensure_host_real_state_mut(num_qubits, num_classical_bits)?;
+        debug_assert_eq!(dst.len(), src.len());
+        #[cfg(feature = "parallel")]
+        if num_qubits >= 20 {
+            use rayon::prelude::*;
+            dst.par_chunks_mut(1 << 16)
+                .zip(src.par_chunks(1 << 16))
+                .for_each(|(d, s)| d.copy_from_slice(s));
+            return Ok(());
+        }
+        dst.copy_from_slice(src);
+        Ok(())
+    }
+
     /// Initialize directly from an owned real state vector (used by adjoint gradients).
     pub(crate) fn init_from_real_state(
         &mut self,
@@ -530,6 +580,13 @@ impl RealStatevectorBackend {
         self.amps.clear();
         self.classical_bits = vec![false; num_classical_bits];
         self.measure_defer = None;
+        if let Some(existing) = self.gpu_state.as_mut()
+            && existing.num_qubits() == num_qubits
+        {
+            existing.reset_all_zeros()?;
+            return Ok(());
+        }
+        self.gpu_state = None;
         self.gpu_state = Some(GpuRealState::alloc_zeros(ctx, num_qubits)?);
         Ok(())
     }

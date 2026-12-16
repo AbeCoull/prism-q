@@ -9,7 +9,7 @@ use std::ops::Range;
 use num_complex::Complex64;
 
 use super::fusion::is_identity;
-use super::parameter::{Parameters, angle_of};
+use super::parameter::{Parameters, angle_of, probe_binding_values};
 use super::{Circuit, Instruction};
 use crate::gates::{
     DiagEntry, Gate, is_diagonal_2x2, is_diagonal_4x4, kron_2x2, mat_mul_2x2, mat_mul_4x4,
@@ -709,23 +709,6 @@ thread_local! {
             mat4: Vec::new(),
         })
     };
-}
-
-/// Deterministic non-Clifford angles for retrying capture when a template's
-/// default angles collapse parameterized blocks to identity or named gates.
-fn probe_binding_values(num_slots: usize) -> Vec<f64> {
-    let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    (0..num_slots)
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            let unit = (z >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
-            0.13 + unit * (std::f64::consts::TAU - 0.26)
-        })
-        .collect()
 }
 
 impl FusionPlan {

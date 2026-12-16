@@ -18,6 +18,7 @@ pub(crate) mod hyper_tableau;
 pub mod noise;
 pub mod orbit;
 pub(crate) mod pauli_folding;
+pub(crate) mod prepared_adjoint;
 pub mod shadow;
 pub(crate) mod shots;
 pub mod spectral_dm;

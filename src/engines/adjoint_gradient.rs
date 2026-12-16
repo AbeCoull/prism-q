@@ -186,7 +186,7 @@ pub(crate) fn try_taper_adjoint(
 }
 
 #[inline]
-fn with_adjoint_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn with_adjoint_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> R + Send) -> R {
     #[cfg(feature = "parallel")]
     {
         let narrow = crate::backend::hybrid::route_wants_narrow_pool(
@@ -896,6 +896,7 @@ fn observable_light_cone(circuit: &Circuit, hamiltonian: &[(f64, Vec<PauliTerm>)
 /// Hamiltonian terms sharing one X mask. The gather reads `phi[i ^ xmask]`
 /// once per group; each `(Zmask, factor)` pair then contributes its own sign to
 /// that one amplitude.
+#[derive(Clone)]
 pub(crate) struct TermGroup<T = Complex64> {
     pub(crate) xmask: usize,
     pub(crate) terms: Vec<(usize, T)>,
@@ -994,7 +995,7 @@ pub(crate) fn gather_lambda_chunk(
 }
 
 #[inline(always)]
-fn gather_real_lambda_chunk(
+pub(crate) fn gather_real_lambda_chunk(
     groups: &[TermGroup<f64>],
     phi: &[f64],
     base: usize,
@@ -1027,6 +1028,37 @@ fn gather_real_lambda_chunk(
     value
 }
 
+pub(crate) fn build_lambda_into_with<T, G>(
+    phi: &[T],
+    groups: &[TermGroup<T>],
+    lambda: &mut [T],
+    gather_chunk: G,
+) -> f64
+where
+    T: Copy + Send + Sync,
+    G: Fn(&[TermGroup<T>], &[T], usize, &mut [T]) -> f64 + Sync,
+{
+    let dim = phi.len();
+    assert!(
+        dim == lambda.len() && dim.is_power_of_two() && groups.iter().all(|g| g.xmask < dim),
+        "observable masks must index the state dimension"
+    );
+
+    #[cfg(feature = "parallel")]
+    if dim >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
+        use crate::backend::MIN_PAR_ELEMS;
+        use rayon::prelude::*;
+
+        return lambda
+            .par_chunks_mut(MIN_PAR_ELEMS)
+            .enumerate()
+            .map(|(chunk, out)| gather_chunk(groups, phi, chunk * MIN_PAR_ELEMS, out))
+            .sum();
+    }
+
+    gather_chunk(groups, phi, 0, lambda)
+}
+
 fn build_lambda_and_value_with<T, G>(
     phi: &[T],
     groups: &[TermGroup<T>],
@@ -1043,26 +1075,7 @@ where
     let mut lambda: Vec<T> = Vec::new();
     reserve_dense_output(&mut lambda, dim, backend_name, label)?;
     lambda.resize(dim, zero);
-
-    assert!(
-        dim.is_power_of_two() && groups.iter().all(|g| g.xmask < dim),
-        "observable masks must index the state dimension"
-    );
-
-    #[cfg(feature = "parallel")]
-    if dim >= (1 << crate::backend::PARALLEL_THRESHOLD_QUBITS) {
-        use crate::backend::MIN_PAR_ELEMS;
-        use rayon::prelude::*;
-
-        let value = lambda
-            .par_chunks_mut(MIN_PAR_ELEMS)
-            .enumerate()
-            .map(|(chunk, out)| gather_chunk(groups, phi, chunk * MIN_PAR_ELEMS, out))
-            .sum();
-        return Ok((value, lambda));
-    }
-
-    let value = gather_chunk(groups, phi, 0, &mut lambda);
+    let value = build_lambda_into_with(phi, groups, &mut lambda, gather_chunk);
     Ok((value, lambda))
 }
 

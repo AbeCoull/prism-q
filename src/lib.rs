@@ -147,7 +147,7 @@ pub use sim::cyclotomic::{
     check_clifford_t_zero_support_with_gpu,
 };
 pub use sim::gradient::{
-    ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions,
+    ExpectationGradient, PauliDagAd, PauliDagGradient, PauliDagOptions, PreparedAdjoint,
     run_noisy_expectation_gradient,
 };
 pub use sim::homological::{ErrorChainComplex, noisy_marginals_analytical};

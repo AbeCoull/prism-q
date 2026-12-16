@@ -329,24 +329,7 @@ impl Parameters {
     /// Same arity and finiteness conditions as [`bind`](Self::bind); the link
     /// checks belong to [`validate`](Self::validate) and are not repeated here.
     pub(crate) fn check_values(&self, values: &[f64]) -> Result<()> {
-        if values.len() != self.num_slots {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "expected {} parameter values, got {}",
-                    self.num_slots,
-                    values.len()
-                ),
-            });
-        }
-        if let Some(i) = values.iter().position(|v| !v.is_finite()) {
-            return Err(PrismError::InvalidParameter {
-                message: format!(
-                    "parameter value {i} is {}, expected a finite angle",
-                    values[i]
-                ),
-            });
-        }
-        Ok(())
+        check_parameter_values(values, self.num_slots)
     }
 
     /// Overwrite the linked angles of a circuit already shaped like the
@@ -372,6 +355,45 @@ impl Parameters {
         }
         Ok(out)
     }
+}
+
+/// Validate `values` length against `num_slots` and ensure every angle is finite.
+pub(crate) fn check_parameter_values(values: &[f64], num_slots: usize) -> Result<()> {
+    if values.len() != num_slots {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "expected {} parameter values, got {}",
+                num_slots,
+                values.len()
+            ),
+        });
+    }
+    if let Some(i) = values.iter().position(|v| !v.is_finite()) {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "parameter value {i} is {}, expected a finite angle",
+                values[i]
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Deterministic generic non-zero angles for probing parameterized templates so
+/// zero-initialized rotations do not collapse routes or fusion plans.
+pub(crate) fn probe_binding_values(num_slots: usize) -> Vec<f64> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..num_slots)
+        .map(|_| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let unit = (z >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
+            0.13 + unit * (std::f64::consts::TAU - 0.26)
+        })
+        .collect()
 }
 
 /// Angle of a gate already validated as bindable.

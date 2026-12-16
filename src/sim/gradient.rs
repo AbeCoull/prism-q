@@ -32,6 +32,7 @@ pub(crate) use crate::engines::adjoint_gradient::{
 pub(crate) use crate::engines::adjoint_gradient_gpu::{
     adjoint_gpu_required_bytes, expectation_gradient_with_gpu,
 };
+pub use crate::engines::prepared_adjoint::PreparedAdjoint;
 pub use crate::engines::unified_pauli::{
     PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient,
 };

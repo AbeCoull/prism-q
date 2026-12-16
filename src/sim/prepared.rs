@@ -15,8 +15,8 @@ use crate::pauli::PauliTerm;
 use crate::sim::gradient::{self, ExpectationGradient};
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
-    BackendKind, CountsResult, ExpectationResult, PreparedRoute, RunOutcome, ShotsResult, Simulate,
-    Unseeded, prepared_route_with_params, simulate,
+    BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
+    ShotsResult, Simulate, Unseeded, prepared_route_with_params, simulate,
 };
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -40,28 +40,20 @@ pub struct PreparedCircuit {
     noise: Option<NoiseModel>,
     plan: Option<FusionPlan>,
     route: Option<PreparedRoute>,
+    terminal_shots: Option<PreparedTerminalShots>,
     skeleton: Circuit,
     bound: Circuit,
     fused: Circuit,
     /// Set when `fused` last held a fallback stream rather than the skeleton,
     /// so the next replay restores the recorded structure before patching it.
     fused_off_plan: bool,
+    /// Persistent worker copies reused across parallel batch calls.
+    #[cfg(feature = "parallel")]
+    workers: Vec<PreparedCircuit>,
 }
 
 impl Clone for PreparedCircuit {
     fn clone(&self) -> Self {
-        let route = self
-            .noise
-            .is_none()
-            .then(|| {
-                prepared_route_with_params(
-                    &self.kind,
-                    &self.template,
-                    Some(&self.params),
-                    self.limits.as_ref(),
-                )
-            })
-            .flatten();
         Self {
             template: self.template.clone(),
             params: self.params.clone(),
@@ -69,11 +61,17 @@ impl Clone for PreparedCircuit {
             limits: self.limits,
             noise: self.noise.clone(),
             plan: self.plan.clone(),
-            route,
+            route: self.route.as_ref().map(PreparedRoute::clone_shell),
+            terminal_shots: self
+                .terminal_shots
+                .as_ref()
+                .map(PreparedTerminalShots::clone_shell),
             skeleton: self.skeleton.clone(),
             bound: self.bound.clone(),
             fused: self.fused.clone(),
             fused_off_plan: self.fused_off_plan,
+            #[cfg(feature = "parallel")]
+            workers: Vec::new(),
         }
     }
 }
@@ -119,6 +117,8 @@ impl PreparedCircuit {
         params.validate(&template)?;
         ResolvedLimits::resolve(limits.as_ref()).validate()?;
         let route = prepared_route_with_params(&kind, &template, Some(&params), limits.as_ref());
+        let terminal_shots =
+            PreparedTerminalShots::capture(&kind, &template, &params, limits.as_ref());
         let (skeleton, plan) = FusionPlan::capture_with_params(
             &template,
             &params,
@@ -127,7 +127,15 @@ impl PreparedCircuit {
             uses_statevector_batching(route.as_ref()),
         );
         Ok(Self::assemble(
-            template, params, kind, limits, None, route, plan, skeleton,
+            template,
+            params,
+            kind,
+            limits,
+            None,
+            route,
+            terminal_shots,
+            plan,
+            skeleton,
         ))
     }
 
@@ -140,6 +148,9 @@ impl PreparedCircuit {
         model.validate_for(&self.template)?;
         self.noise = Some(model);
         self.route = None;
+        self.terminal_shots = None;
+        #[cfg(feature = "parallel")]
+        self.workers.clear();
         Ok(self)
     }
 
@@ -151,6 +162,7 @@ impl PreparedCircuit {
         limits: Option<Limits>,
         noise: Option<NoiseModel>,
         route: Option<PreparedRoute>,
+        terminal_shots: Option<PreparedTerminalShots>,
         plan: Option<FusionPlan>,
         skeleton: Circuit,
     ) -> Self {
@@ -164,10 +176,13 @@ impl PreparedCircuit {
             noise,
             plan,
             route,
+            terminal_shots,
             skeleton,
             bound,
             fused,
             fused_off_plan: false,
+            #[cfg(feature = "parallel")]
+            workers: Vec::new(),
         }
     }
 
@@ -263,7 +278,13 @@ impl PreparedCircuit {
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
     /// terminal reports.
     pub fn shots(&mut self, values: &[f64], num_shots: usize, seed: u64) -> Result<ShotsResult> {
-        self.bind(values)?;
+        self.params.check_values(values)?;
+        if let Some(terminal) = self.terminal_shots.as_mut()
+            && let Some(result) = terminal.shots(values, num_shots, seed)
+        {
+            return result;
+        }
+        self.params.write_angles(&mut self.bound, values);
         request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
             .seed(seed)
             .shots(num_shots)
@@ -281,7 +302,13 @@ impl PreparedCircuit {
         num_shots: usize,
         seed: u64,
     ) -> Result<CountsResult> {
-        self.bind(values)?;
+        self.params.check_values(values)?;
+        if let Some(terminal) = self.terminal_shots.as_mut()
+            && let Some(result) = terminal.sample_counts(values, num_shots, seed)
+        {
+            return result;
+        }
+        self.params.write_angles(&mut self.bound, values);
         request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
             .seed(seed)
             .sample_counts(num_shots)
@@ -385,7 +412,7 @@ impl PreparedCircuit {
         let applied = if fused { &*fused_circuit } else { &*bound };
         if let Some(result) = route
             .as_mut()
-            .and_then(|route| route.observable_expectation(applied, observable, seed))
+            .and_then(|route| route.observable_expectation(bound, applied, observable, seed))
         {
             return result;
         }
@@ -766,54 +793,50 @@ impl PreparedCircuit {
         if split && items.len() > 1 {
             use rayon::prelude::*;
             use std::sync::atomic::{AtomicUsize, Ordering};
-            let Self {
-                template,
-                params,
-                kind,
-                limits,
-                noise,
-                plan,
-                skeleton,
-                ..
-            } = &*self;
-            // Each worker claims the next unclaimed item until none remain, so it
-            // builds its copy once. `map_init` builds one per split of the range,
-            // which for a short list is nearly one per item.
+            let num_workers = rayon::current_num_threads().max(1).min(items.len());
+            if self.workers.len() < num_workers {
+                let Self {
+                    template,
+                    params,
+                    kind,
+                    limits,
+                    noise,
+                    route,
+                    terminal_shots,
+                    plan,
+                    skeleton,
+                    workers,
+                    ..
+                } = self;
+                workers.reserve(num_workers - workers.len());
+                while workers.len() < num_workers {
+                    workers.push(Self::assemble(
+                        template.clone(),
+                        params.clone(),
+                        kind.clone(),
+                        *limits,
+                        noise.clone(),
+                        route.as_ref().map(PreparedRoute::clone_shell),
+                        terminal_shots
+                            .as_ref()
+                            .map(PreparedTerminalShots::clone_shell),
+                        plan.clone(),
+                        skeleton.clone(),
+                    ));
+                }
+            }
             let next = AtomicUsize::new(0);
-            let claimed: Vec<Vec<(usize, Result<T>)>> = (0..rayon::current_num_threads())
-                .into_par_iter()
-                .map(|_| {
-                    let mut worker = None;
+            let claimed: Vec<Vec<(usize, Result<T>)>> = self.workers[..num_workers]
+                .par_iter_mut()
+                .map(|worker| {
                     let mut claimed = Vec::new();
                     loop {
                         let k = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(k) else {
                             return claimed;
                         };
-                        let worker = worker.get_or_insert_with(|| {
-                            let route = noise
-                                .is_none()
-                                .then(|| {
-                                    prepared_route_with_params(
-                                        kind,
-                                        template,
-                                        Some(params),
-                                        limits.as_ref(),
-                                    )
-                                })
-                                .flatten();
-                            Self::assemble(
-                                template.clone(),
-                                params.clone(),
-                                kind.clone(),
-                                *limits,
-                                noise.clone(),
-                                route,
-                                plan.clone(),
-                                skeleton.clone(),
-                            )
-                        });
-                        claimed.push((k, eval(worker, item)));
+                        let res = crate::backend::with_serial_kernels(|| eval(worker, item));
+                        claimed.push((k, res));
                     }
                 })
                 .collect();

@@ -265,7 +265,9 @@ pub(crate) fn shift_gradient(
             .par_iter()
             .map_init(
                 || circuit.clone(),
-                |shifted, link| term(shifted, link.instruction),
+                |shifted, link| {
+                    crate::backend::with_serial_kernels(|| term(shifted, link.instruction))
+                },
             )
             .collect();
         for (link, t) in links.iter().zip(terms) {

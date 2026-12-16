@@ -93,6 +93,24 @@ impl Drop for ShiftTensorScope {
 }
 
 impl PreparedRoute {
+    /// Clone the settled route metadata and backend plan without carrying over a held
+    /// backend buffer, so worker copies and `PreparedCircuit::clone` skip route probing.
+    pub(crate) fn clone_shell(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            plan: self.plan.clone(),
+            limits: self.limits,
+            supports_fused: self.supports_fused,
+            fusion_state_qubits: self.fusion_state_qubits,
+            fusion_profile: self.fusion_profile,
+            uses_statevector_batching: self.uses_statevector_batching,
+            held: None,
+            draws_randomness: self.draws_randomness,
+            values: self.values,
+            observable: self.observable,
+        }
+    }
+
     /// True when the chosen backend accepts fused gates, so the caller should
     /// hand `run` a fused stream rather than the bound template.
     pub(crate) fn supports_fused(&self) -> bool {
@@ -115,11 +133,17 @@ impl PreparedRoute {
 
     /// Apply `circuit` verbatim, with no further fusion.
     pub(crate) fn run(&mut self, circuit: &Circuit, seed: u64) -> Result<RunOutcome> {
+        let narrow = plan_wants_narrow_pool(&self.plan, circuit.num_qubits);
         if self.draws_randomness {
             let mut backend = self.plan.build(seed, &self.limits);
-            return execute_circuit(&mut *backend, circuit, &SimOptions::default());
+            return on_narrow_pool_if(narrow, || {
+                execute_circuit(&mut *backend, circuit, &SimOptions::default())
+            });
         }
-        execute_circuit(self.held_backend(seed), circuit, &SimOptions::default())
+        let backend = self.held_backend(seed);
+        on_narrow_pool_if(narrow, || {
+            execute_circuit(backend, circuit, &SimOptions::default())
+        })
     }
 
     /// [`Simulate::expectation_values`] on `bound`, evaluated by applying
@@ -135,22 +159,8 @@ impl PreparedRoute {
         match self.values {
             PreparedValues::Simulate => return None,
             PreparedValues::TensorFirst => {
-                let cached = ShiftTensorScope::current();
-                if cached != Some(ShiftTensorVerdict::UseHeld) {
-                    #[cfg(test)]
-                    TENSOR_EXPECTATION_DECISIONS.with(|c| c.set(c.get() + 1));
-                    if let Some(result) =
-                        decide_tensor_expectations(bound, observables, &self.limits)
-                    {
-                        if cached == Some(ShiftTensorVerdict::Undecided) {
-                            SHIFT_TENSOR_VERDICT
-                                .with(|c| c.set(Some(ShiftTensorVerdict::UseTensor)));
-                        }
-                        return Some(result.and_then(|planned| planned.contract(&self.limits)));
-                    }
-                    if cached == Some(ShiftTensorVerdict::Undecided) {
-                        SHIFT_TENSOR_VERDICT.with(|c| c.set(Some(ShiftTensorVerdict::UseHeld)));
-                    }
+                if let Some(result) = try_tensor_expectations(bound, observables, &self.limits) {
+                    return Some(result);
                 }
             }
             PreparedValues::Held => {}
@@ -174,23 +184,35 @@ impl PreparedRoute {
     /// from, or `None` when the caller should ask `Simulate`.
     pub(crate) fn observable_expectation(
         &mut self,
+        bound: &Circuit,
         applied: &Circuit,
         observable: &PauliObservable,
         seed: u64,
     ) -> Option<Result<ObservableExpectation>> {
         match self.observable {
             PreparedObservable::Simulate => None,
-            PreparedObservable::Held => Some(
-                self.held_expectation_values(applied, &observable_vecs(observable), seed)
-                    .map(|(values, metadata)| {
+            PreparedObservable::Held => {
+                let vecs = observable_vecs(observable);
+                if matches!(self.values, PreparedValues::TensorFirst)
+                    && let Some(result) = try_tensor_expectations(bound, &vecs, &self.limits)
+                {
+                    return Some(result.map(|values| {
+                        let metadata = RunMetadata::exact(ResolvedBackend::TensorNetwork)
+                            .with_reason(RouteRule::TensorExpectation);
                         weighted_observable_result(observable, &values, None, metadata)
-                    }),
-            ),
+                    }));
+                }
+                Some(self.held_expectation_values(applied, &vecs, seed).map(
+                    |(values, metadata)| {
+                        weighted_observable_result(observable, &values, None, metadata)
+                    },
+                ))
+            }
             PreparedObservable::Grouped => Some(self.held_grouped(applied, observable, seed)),
         }
     }
 
-    fn held_backend(&mut self, seed: u64) -> &mut dyn Backend {
+    fn held_backend(&mut self, seed: u64) -> &mut (dyn Backend + Send) {
         if !matches!(&self.held, Some((s, _)) if *s == seed) {
             self.held = Some((seed, self.plan.build(seed, &self.limits)));
         }
@@ -205,12 +227,15 @@ impl PreparedRoute {
         seed: u64,
     ) -> Result<(Vec<f64>, RunMetadata)> {
         validate_observables(observables, circuit.num_qubits)?;
+        let narrow = plan_wants_narrow_pool(&self.plan, circuit.num_qubits);
+        let expected_device = self.plan.is_gpu();
+        let reason = backend_rule(&self.kind, circuit, &self.plan);
         let backend = self.held_backend(seed);
-        execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
-        Ok((
-            backend.pauli_expectations(observables)?,
-            backend_metadata(backend),
-        ))
+        on_narrow_pool_if(narrow, || {
+            execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
+            let metadata = route_metadata(backend, expected_device, reason);
+            Ok((backend.pauli_expectations(observables)?, metadata))
+        })
     }
 
     fn held_grouped(
@@ -220,12 +245,392 @@ impl PreparedRoute {
         seed: u64,
     ) -> Result<ObservableExpectation> {
         validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
+        let narrow = plan_wants_narrow_pool(&self.plan, circuit.num_qubits);
         let backend = self.held_backend(seed);
-        execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
-        let crate::backend::BackendRef::Statevector(statevector) = backend.backend_ref() else {
-            panic!("a grouped answer is settled only on a statevector plan");
+        on_narrow_pool_if(narrow, || {
+            execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())?;
+            let crate::backend::BackendRef::Statevector(statevector) = backend.backend_ref() else {
+                panic!("a grouped answer is settled only on a statevector plan");
+            };
+            grouped_expectation_on_state(statevector, observable)
+        })
+    }
+}
+
+fn plan_wants_narrow_pool(plan: &BackendPlan, num_qubits: usize) -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        !plan.is_gpu()
+            && crate::backend::hybrid::route_wants_narrow_pool(plan.resolved(), num_qubits)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = (plan, num_qubits);
+        false
+    }
+}
+
+fn try_tensor_expectations(
+    bound: &Circuit,
+    observables: &[Vec<PauliTerm>],
+    limits: &ResolvedLimits,
+) -> Option<Result<Vec<f64>>> {
+    let cached = ShiftTensorScope::current();
+    if cached == Some(ShiftTensorVerdict::UseHeld) {
+        return None;
+    }
+    #[cfg(test)]
+    TENSOR_EXPECTATION_DECISIONS.with(|c| c.set(c.get() + 1));
+    if let Some(result) = decide_tensor_expectations(bound, observables, limits) {
+        if cached == Some(ShiftTensorVerdict::Undecided) {
+            SHIFT_TENSOR_VERDICT.with(|c| c.set(Some(ShiftTensorVerdict::UseTensor)));
+        }
+        return Some(result.and_then(|planned| planned.contract(limits)));
+    }
+    if cached == Some(ShiftTensorVerdict::Undecided) {
+        SHIFT_TENSOR_VERDICT.with(|c| c.set(Some(ShiftTensorVerdict::UseHeld)));
+    }
+    None
+}
+
+fn probe_route_circuit<'a>(
+    kind: &BackendKind,
+    template: &'a Circuit,
+    params: Option<&crate::circuit::Parameters>,
+) -> std::borrow::Cow<'a, Circuit> {
+    if kind.is_auto()
+        && let Some(params) = params
+        && !params.is_empty()
+        && let Ok(bound) = params.bind(template, &probe_route_binding(params.num_slots()))
+    {
+        return std::borrow::Cow::Owned(bound);
+    }
+    std::borrow::Cow::Borrowed(template)
+}
+
+fn backend_supports_circuit_gates(probe: &dyn Backend, circuit: &Circuit) -> bool {
+    let has_qft_block = crate::circuit::any_gate(&circuit.instructions, &mut |gate| {
+        matches!(gate, crate::gates::Gate::QftBlock { .. })
+    });
+    if has_qft_block && !probe.supports_qft_block() {
+        return false;
+    }
+    let has_pauli_rot = crate::circuit::any_gate(&circuit.instructions, &mut |gate| {
+        matches!(gate, crate::gates::Gate::PauliRot(_))
+    });
+    !(has_pauli_rot && !probe.supports_pauli_rotation())
+}
+
+#[inline]
+fn on_narrow_pool_if<R: Send>(narrow: bool, f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "parallel")]
+    {
+        crate::backend::hybrid::on_narrow_pool(narrow, f)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = narrow;
+        f()
+    }
+}
+
+/// Settled route for terminal measurements on a [`PreparedCircuit`]: holds the unitary
+/// body without measurements, its fusion plan, and a reusable statevector backend so
+/// `shots` and `sample_counts` skip routing, fusion, and buffer allocation across bindings.
+pub(crate) struct PreparedTerminalShots {
+    body_params: crate::circuit::Parameters,
+    body_skeleton: Circuit,
+    body_bound: Circuit,
+    body_fused: Circuit,
+    body_plan: Option<crate::circuit::replay::FusionPlan>,
+    body_fused_off_plan: bool,
+    plan: BackendPlan,
+    limits: ResolvedLimits,
+    supports_fused: bool,
+    fusion_state_qubits: usize,
+    fusion_profile: crate::circuit::fusion::FusionProfile,
+    uses_statevector_batching: bool,
+    expected_device: bool,
+    rule: RouteRule,
+    meas_map: Vec<(usize, usize)>,
+    num_classical_bits: usize,
+    held: Option<Box<dyn Backend + Send>>,
+}
+
+impl PreparedTerminalShots {
+    pub(crate) fn capture(
+        kind: &BackendKind,
+        template: &Circuit,
+        params: &crate::circuit::Parameters,
+        request: Option<&Limits>,
+    ) -> Option<Self> {
+        if template.save_count() != 0 || !template.has_terminal_measurements_only() {
+            return None;
+        }
+        let meas_map = template.measurement_map();
+        if meas_map.is_empty() {
+            return None;
+        }
+        let limits = ResolvedLimits::resolve(request);
+        if limits.validate().is_err() {
+            return None;
+        }
+        let route_circuit = probe_route_circuit(kind, template, Some(params));
+        let req = RouteRequest {
+            kind,
+            circuit: &route_circuit,
+            noise_model: None,
+            initial_state: None,
+            limits: &limits,
         };
-        grouped_expectation_on_state(statevector, observable)
+        let Ok(ShotDecision::Standard {
+            folded: None,
+            route,
+            probe: None,
+        }) = decide_shots_request(req, 1, "shot sampling")
+        else {
+            return None;
+        };
+        let (plan, expected_device, rule) = match route {
+            ShotRoute::TerminalStatevector(_) => {
+                let accel = accel_for(kind, Family::Statevector, template.num_qubits);
+                let expected_device = !matches!(accel, dispatch::Accel::Cpu);
+                (
+                    BackendPlan::Statevector { accel },
+                    expected_device,
+                    RouteRule::TerminalStatevector,
+                )
+            }
+            ShotRoute::Native(plan @ BackendPlan::RealStatevector { .. }, _) => {
+                let expected_device = plan.is_gpu();
+                (plan, expected_device, RouteRule::NativeSampling)
+            }
+            _ => return None,
+        };
+
+        let body_template = template.without_measurements();
+        if crate::circuit::has_nonunitary_or_classical_ops(&body_template) {
+            return None;
+        }
+        let probe = plan.build(0, &limits);
+        if !backend_supports_circuit_gates(&*probe, &body_template) {
+            return None;
+        }
+
+        let mut index_map = vec![usize::MAX; template.instructions.len()];
+        let mut next_idx = 0usize;
+        for (old_idx, inst) in template.instructions.iter().enumerate() {
+            if !matches!(inst, Instruction::Measure { .. }) {
+                index_map[old_idx] = next_idx;
+                next_idx += 1;
+            }
+        }
+        let mut links = Vec::with_capacity(params.links().len());
+        for link in params.links() {
+            let mapped = index_map[link.instruction];
+            if mapped == usize::MAX {
+                return None;
+            }
+            links.push(crate::circuit::ParamLink {
+                instruction: mapped,
+                slot: link.slot,
+                scale: link.scale,
+                offset: link.offset,
+            });
+        }
+        let body_params = crate::circuit::Parameters::from_links(links, params.num_slots());
+
+        let supports_fused = probe.supports_fused_gates();
+        let fusion_state_qubits = probe.fusion_state_qubits(body_template.num_qubits);
+        let fusion_profile = probe.fusion_profile(body_template.num_qubits);
+        let uses_statevector_batching = probe.uses_statevector_batching();
+        let (body_skeleton, body_plan) = crate::circuit::replay::FusionPlan::capture_with_params(
+            &body_template,
+            &body_params,
+            fusion_state_qubits,
+            fusion_profile,
+            uses_statevector_batching,
+        );
+        let body_bound = body_template;
+        let body_fused = body_skeleton.clone();
+
+        Some(Self {
+            body_params,
+            body_skeleton,
+            body_bound,
+            body_fused,
+            body_plan,
+            body_fused_off_plan: false,
+            plan,
+            limits,
+            supports_fused,
+            fusion_state_qubits,
+            fusion_profile,
+            uses_statevector_batching,
+            expected_device,
+            rule,
+            meas_map,
+            num_classical_bits: template.num_classical_bits,
+            held: None,
+        })
+    }
+
+    pub(crate) fn clone_shell(&self) -> Self {
+        Self {
+            body_params: self.body_params.clone(),
+            body_skeleton: self.body_skeleton.clone(),
+            body_bound: self.body_bound.clone(),
+            body_fused: self.body_fused.clone(),
+            body_plan: self.body_plan.clone(),
+            body_fused_off_plan: self.body_fused_off_plan,
+            plan: self.plan.clone(),
+            limits: self.limits,
+            supports_fused: self.supports_fused,
+            fusion_state_qubits: self.fusion_state_qubits,
+            fusion_profile: self.fusion_profile,
+            uses_statevector_batching: self.uses_statevector_batching,
+            expected_device: self.expected_device,
+            rule: self.rule,
+            meas_map: self.meas_map.clone(),
+            num_classical_bits: self.num_classical_bits,
+            held: None,
+        }
+    }
+
+    fn prepare_and_evolve(
+        &mut self,
+        values: &[f64],
+        seed: u64,
+    ) -> Result<(&mut dyn Backend, &[(usize, usize)])> {
+        let Self {
+            body_params,
+            body_skeleton,
+            body_bound,
+            body_fused,
+            body_plan,
+            body_fused_off_plan,
+            plan,
+            limits,
+            supports_fused,
+            fusion_state_qubits,
+            fusion_profile,
+            uses_statevector_batching,
+            meas_map,
+            held,
+            ..
+        } = self;
+        body_params.write_angles(body_bound, values);
+        if *supports_fused {
+            let replayed = if let Some(fplan) = body_plan {
+                if *body_fused_off_plan {
+                    body_fused.clone_from(body_skeleton);
+                    *body_fused_off_plan = false;
+                }
+                if fplan.replay(body_bound, body_fused) {
+                    true
+                } else {
+                    *body_fused_off_plan = true;
+                    false
+                }
+            } else {
+                false
+            };
+            if !replayed {
+                *body_fused = crate::circuit::fusion::fuse_circuit_for_backend(
+                    body_bound,
+                    true,
+                    *fusion_state_qubits,
+                    *fusion_profile,
+                    *uses_statevector_batching,
+                )
+                .into_owned();
+            }
+        }
+        let circuit = if *supports_fused {
+            &*body_fused
+        } else {
+            &*body_bound
+        };
+        let narrow = plan_wants_narrow_pool(plan, circuit.num_qubits);
+        let backend: &mut (dyn Backend + Send) =
+            &mut **held.get_or_insert_with(|| plan.build(seed, limits));
+        on_narrow_pool_if(narrow, || {
+            execute_circuit(&mut *backend, circuit, &SimOptions::classical_only())
+        })?;
+        Ok((backend, meas_map.as_slice()))
+    }
+
+    pub(crate) fn shots(
+        &mut self,
+        values: &[f64],
+        num_shots: usize,
+        seed: u64,
+    ) -> Option<Result<ShotsResult>> {
+        if num_shots == 0 {
+            return None;
+        }
+        let bits = self.num_classical_bits;
+        let expected_device = self.expected_device;
+        let rule = self.rule;
+        let (backend, meas_map) = match self.prepare_and_evolve(values, seed) {
+            Ok(pair) => pair,
+            Err(err) => return Some(Err(err)),
+        };
+        let metadata = route_metadata(backend, expected_device, rule).with_shots(num_shots);
+        let result = match backend.backend_ref() {
+            crate::backend::BackendRef::Statevector(sv) => {
+                shot_routes::sample_shots_from_sv_backend(sv, meas_map, bits, num_shots, seed)
+            }
+            crate::backend::BackendRef::RealStatevector(rsv) if !rsv.is_gpu_resident() => {
+                Ok(shot_routes::sample_shots_from_real_sv_backend(
+                    rsv, meas_map, bits, num_shots, seed,
+                ))
+            }
+            _ => backend.sample_basis_states(num_shots, seed).map(|samples| {
+                ShotsResult::from_shots(shots_from_basis_samples(&samples, meas_map, bits), bits)
+            }),
+        };
+        Some(result.map(|r| r.with_metadata(metadata)))
+    }
+
+    pub(crate) fn sample_counts(
+        &mut self,
+        values: &[f64],
+        num_shots: usize,
+        seed: u64,
+    ) -> Option<Result<CountsResult>> {
+        if num_shots == 0 {
+            return None;
+        }
+        let bits = self.num_classical_bits;
+        let expected_device = self.expected_device;
+        let rule = self.rule;
+        let limits = self.limits;
+        let (backend, meas_map) = match self.prepare_and_evolve(values, seed) {
+            Ok(pair) => pair,
+            Err(err) => return Some(Err(err)),
+        };
+        let metadata = route_metadata(backend, expected_device, rule).with_shots(num_shots);
+        let counts = match backend.backend_ref() {
+            crate::backend::BackendRef::Statevector(sv) => {
+                shot_routes::sample_counts_from_sv_backend(
+                    sv, meas_map, bits, num_shots, seed, &limits,
+                )
+            }
+            crate::backend::BackendRef::RealStatevector(rsv) => {
+                shot_routes::sample_counts_from_real_sv_backend(
+                    rsv, meas_map, bits, num_shots, seed, &limits,
+                )
+            }
+            _ => backend
+                .sample_basis_states(num_shots, seed)
+                .map(|samples| counts_from_basis_samples(&samples, meas_map, bits)),
+        };
+        Some(counts.map(|counts| CountsResult {
+            counts,
+            num_classical_bits: bits,
+            metadata,
+        }))
     }
 }
 
@@ -271,17 +676,8 @@ pub(crate) fn prepared_route_with_params(
     if limits.validate().is_err() {
         return None;
     }
-    let probed;
-    let route_circuit = if kind.is_auto()
-        && let Some(params) = params
-        && !params.is_empty()
-        && let Ok(bound) = params.bind(template, &probe_route_binding(params.num_slots()))
-    {
-        probed = bound;
-        &probed
-    } else {
-        template
-    };
+    let route_circuit = probe_route_circuit(kind, template, params);
+    let route_circuit: &Circuit = &route_circuit;
     if validate_explicit_backend(kind, route_circuit, limits).is_err() {
         return None;
     }
@@ -297,16 +693,7 @@ pub(crate) fn prepared_route_with_params(
         return None;
     };
     let probe = plan.build(0, limits);
-    let has_qft_block = crate::circuit::any_gate(&route_circuit.instructions, &mut |gate| {
-        matches!(gate, crate::gates::Gate::QftBlock { .. })
-    });
-    if has_qft_block && !probe.supports_qft_block() {
-        return None;
-    }
-    let has_pauli_rot = crate::circuit::any_gate(&route_circuit.instructions, &mut |gate| {
-        matches!(gate, crate::gates::Gate::PauliRot(_))
-    });
-    if has_pauli_rot && !probe.supports_pauli_rotation() {
+    if !backend_supports_circuit_gates(&*probe, route_circuit) {
         return None;
     }
     let (values, observable) = prepared_expectations(kind, route_circuit, &*probe, limits);
@@ -365,10 +752,14 @@ pub(super) fn prepared_expectations(
         probe.backend_ref(),
         crate::backend::BackendRef::Statevector(_)
     );
-    let observable = match (grouped, holds_statevector) {
-        (false, _) => PreparedObservable::Held,
-        (true, true) => PreparedObservable::Grouped,
-        (true, false) => PreparedObservable::Simulate,
+    let holds_real_statevector = matches!(
+        probe.backend_ref(),
+        crate::backend::BackendRef::RealStatevector(_)
+    );
+    let observable = match (grouped, holds_statevector, holds_real_statevector) {
+        (false, _, _) | (_, _, true) => PreparedObservable::Held,
+        (true, true, false) => PreparedObservable::Grouped,
+        (true, false, false) => PreparedObservable::Simulate,
     };
     (values, observable)
 }
@@ -410,7 +801,11 @@ pub fn run_batch(circuits: &[Circuit], kind: BackendKind, seed: u64) -> Result<V
             .par_iter()
             .map_init(
                 || None,
-                |held, circuit| run_batch_entry(&kind, circuit, seed, held, limits),
+                |held, circuit| {
+                    crate::backend::with_serial_kernels(|| {
+                        run_batch_entry(&kind, circuit, seed, held, limits)
+                    })
+                },
             )
             .collect();
         return outcomes.into_iter().collect();

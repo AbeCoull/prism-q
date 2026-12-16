@@ -185,6 +185,23 @@ pub(crate) fn try_taper_adjoint(
     })
 }
 
+#[inline]
+fn with_adjoint_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "parallel")]
+    {
+        let narrow = crate::backend::hybrid::route_wants_narrow_pool(
+            crate::metadata::ResolvedBackend::Statevector,
+            num_qubits,
+        );
+        crate::backend::hybrid::on_narrow_pool(narrow, f)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = num_qubits;
+        f()
+    }
+}
+
 /// [`run_expectation_gradient`] under `limits`.
 ///
 /// `fused_forward`, when given, is `circuit` already fused for the statevector at
@@ -235,45 +252,47 @@ pub(crate) fn expectation_gradient_within(
     let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
 
     if adjoint_kept_and_masks_are_real(circuit, &kept, &masked) {
-        return expectation_gradient_real_cpu(
-            circuit, &masked, &in_cone, &kept, params, seed, limits,
-        );
+        return with_adjoint_pool(circuit.num_qubits, || {
+            expectation_gradient_real_cpu(circuit, &masked, &in_cone, &kept, params, seed, limits)
+        });
     }
 
-    // The forward pass has to land |φ⟩ = U|0...0⟩ and nothing else, so it runs
-    // the kept gates through the ordinary fusion pipeline. The sweep below
-    // rebuilds every intermediate state by inverting `circuit.instructions` one
-    // entry at a time, so its 1:1 gate-to-generator view of the trainable gates
-    // survives whatever shape the fused stream takes.
-    let mut phi = StatevectorBackend::with_limits(seed, limits);
-    run_forward_pass(&mut phi, circuit, &kept, fused_forward)?;
+    with_adjoint_pool(circuit.num_qubits, || {
+        // The forward pass has to land |φ⟩ = U|0...0⟩ and nothing else, so it runs
+        // the kept gates through the ordinary fusion pipeline. The sweep below
+        // rebuilds every intermediate state by inverting `circuit.instructions` one
+        // entry at a time, so its 1:1 gate-to-generator view of the trainable gates
+        // survives whatever shape the fused stream takes.
+        let mut phi = StatevectorBackend::with_limits(seed, limits);
+        run_forward_pass(&mut phi, circuit, &kept, fused_forward)?;
 
-    let (value, lambda_state) = build_lambda_and_value(phi.state_vector(), &masked)?;
+        let (value, lambda_state) = build_lambda_and_value(phi.state_vector(), &masked)?;
 
-    let mut gradient = vec![0.0; params.num_slots()];
-    let Some(setup) = SweepSetup::build(params, &in_cone, &kept) else {
-        return Ok(ExpectationGradient { value, gradient });
-    };
+        let mut gradient = vec![0.0; params.num_slots()];
+        let Some(setup) = SweepSetup::build(params, &in_cone, &kept) else {
+            return Ok(ExpectationGradient { value, gradient });
+        };
 
-    let mut lambda = StatevectorBackend::with_limits(seed, limits);
-    lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
+        let mut lambda = StatevectorBackend::with_limits(seed, limits);
+        lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
 
-    run_planned_backward_sweep(
-        circuit,
-        &setup,
-        &mut phi,
-        &mut lambda,
-        &mut gradient,
-        |lam, st, masks| {
-            Ok(pauli_sandwiches_from_masks(
-                lam.state_vector(),
-                st.state_vector(),
-                masks,
-            ))
-        },
-    )?;
+        run_planned_backward_sweep(
+            circuit,
+            &setup,
+            &mut phi,
+            &mut lambda,
+            &mut gradient,
+            |lam, st, masks| {
+                Ok(pauli_sandwiches_from_masks(
+                    lam.state_vector(),
+                    st.state_vector(),
+                    masks,
+                ))
+            },
+        )?;
 
-    Ok(ExpectationGradient { value, gradient })
+        Ok(ExpectationGradient { value, gradient })
+    })
 }
 
 /// Distributed adjoint gradient on a caller-constructed distributed backend.

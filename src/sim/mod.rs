@@ -54,7 +54,7 @@ pub use batch::run_batch;
 #[cfg(feature = "parallel")]
 pub(crate) use batch::runs_split_across_workers;
 use batch::*;
-pub(crate) use batch::{PreparedRoute, prepared_route_with_params};
+pub(crate) use batch::{PreparedRoute, PreparedTerminalShots, prepared_route_with_params};
 pub use braket::ResultValue;
 use decomposed::{
     MIN_DECOMPOSITION_QUBITS, PreparedBlocks, run_decomposed, run_decomposed_prefused,

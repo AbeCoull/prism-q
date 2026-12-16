@@ -628,7 +628,7 @@ impl PyCircuit {
         *,
         dark_mode = false,
         auto_theme = false,
-        animate = SvgOptions::default().animate,
+        animate = false,
         compact = false,
         show_legend = false,
         show_stats_header = false,

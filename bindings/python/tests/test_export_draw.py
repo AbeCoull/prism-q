@@ -1,3 +1,5 @@
+from inspect import signature
+
 import numpy as np
 import pytest
 
@@ -87,6 +89,13 @@ def test_svg_renders_with_options():
     assert "<svg" in circuit.to_svg(compact=True, ellipsis=(1, 1), padding=(5, 5, 5, 5))
     assert circuit.to_svg_heatmap().startswith("<svg")
     assert circuit.to_svg_heatmap(dark_mode=True) != circuit.to_svg_heatmap()
+
+
+def test_svg_animation_is_off_by_default():
+    circuit = _rotated()
+    assert signature(circuit.to_svg).parameters["animate"].default is False
+    assert "@keyframes" not in circuit.to_svg()
+    assert "@keyframes" in circuit.to_svg(animate=True)
 
 
 def test_jupyter_display_is_a_static_svg():

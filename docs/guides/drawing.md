@@ -99,8 +99,11 @@ q[2]: ────────X───@──
   ... truncated at moment 4 of 8
 ```
 
-Past 64 qubits or 500 moments, `draw` returns `summary()` instead: gate counts,
-connectivity, a depth profile, qubit activity, a heatmap, and a classification such as
+By default, `draw` returns `summary()` above 64 qubits or 500 moments.
+Set `max_qubits` for a wider register and `max_moments` for a deeper circuit.
+Set both to inspect a corner of a circuit that exceeds both limits.
+The summary includes gate counts, connectivity, a depth profile,
+qubit activity, a heatmap, and a classification such as
 `Clifford-only`. `summary()` works on a circuit of any size.
 
 ## Heatmaps
@@ -138,6 +141,10 @@ q[7]: ██      ███ ███ █
 does the same for the heatmap and adds marginal activity bars and a color key. The bars
 sum activity by qubit and by moment, and an operation counts once on every qubit it
 touches, so a CX adds two to its moment total.
+
+Open a heatmap with fewer than 5,000 cells to see tooltips. A cell for one qubit and
+one moment names the gate and its operands when there is a single operation.
+Grouped cells show the ranges and total activity.
 
 ```rust,no_run
 use prism_q::SvgOptions;
@@ -188,8 +195,8 @@ The `SvgOptions` fields fall into four groups. Lengths are in SVG user units.
 | Content | `show_idle_wires`, `show_barriers`, `max_qubits`, `max_moments`, `ellipsis_mode` | everything drawn; `ellipsis_mode: Some((first, last))` keeps the first and last moments with a gap between |
 | Layout | `wire_spacing`, `moment_width`, `gate_height`, `gate_min_width`, `padding_*`, `font_size`, `control_radius`, `compact` | 64, 72, 46, 46, padding 64/32/24/32, 20 px, 4.2; `compact` shrinks spacing and fonts for dense embedding |
 
-`animate` is on by default and adds CSS animations, which a `prefers-reduced-motion`
-query switches off. Turn it off for static output.
+`animate` is off by default. Enabling it adds CSS animations, which a
+`prefers-reduced-motion` query switches off.
 
 ```rust
 use prism_q::SvgOptions;
@@ -222,6 +229,21 @@ and a dashed arrow joins a measurement to the bit it writes.
 <img src="../diagrams/bell_2_measured.svg" alt="A Bell pair followed by measurements of q[0] into c[0] and q[1] into c[1].">
 </div>
 <figcaption>Each measurement writes to the corresponding classical bit. <a href="../diagrams/bell_2_measured.svg">Open full SVG</a>.</figcaption>
+</figure>
+
+The condition below X reads two bits. The dashed line crosses `c[1]` without a square
+because only `c[0]` and `c[2]` enter the parity calculation. X flips `q[1]` if they
+differ. The final measurement then writes to `c[1]`.
+
+Drawing places each read after the measurement it depends on and before the next
+write to that bit. Independent reads can share a moment. These dependencies can
+add columns beyond the qubit depth reported by `Circuit::depth()`.
+
+<figure class="circuit-figure">
+<div class="circuit-scroll" role="region" aria-label="Classical feedback circuit" tabindex="0">
+<img src="../diagrams/classical_feedback.svg" alt="Measure q[0] and q[2], flip q[1] if their results differ, then measure q[1].">
+</div>
+<figcaption>Arrows mark writes and squares mark reads. <a href="../diagrams/classical_feedback.svg">Open full SVG</a>.</figcaption>
 </figure>
 
 Barriers align authored layers. With `show_barriers: false` each boundary leaves a small

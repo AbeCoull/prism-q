@@ -934,6 +934,7 @@ impl Circuit {
             if !matches!(inst, Instruction::Barrier { .. }) {
                 depth = depth.max(layer + 1);
             }
+            layer
         });
         depth
     }
@@ -987,47 +988,22 @@ pub(crate) fn inverse_instruction(instruction: &Instruction) -> crate::error::Re
     }
 }
 
-/// Walk instructions in greedy layer order, calling `visit(inst, layer)` with
-/// the earliest layer where every touched qubit is free. Gates and
-/// conditionals advance their qubits past the layer, measurements and resets
-/// advance one step, and barriers synchronize their qubits to the layer
-/// without occupying it. Shared by [`Circuit::depth`] and the drawing
-/// moment assignment.
+/// Pass the earliest free layer to the visitor in instruction order.
+/// The visitor returns the layer used, which may be later for classical feedback.
 fn for_each_placement(
     instructions: &[Instruction],
     num_qubits: usize,
-    mut visit: impl FnMut(&Instruction, usize),
+    mut visit: impl FnMut(&Instruction, usize) -> usize,
 ) {
     let mut qubit_depth = vec![0usize; num_qubits];
     for inst in instructions {
-        match inst {
-            Instruction::Gate { targets, .. } | Instruction::Conditional { targets, .. } => {
-                let d = targets.iter().map(|&q| qubit_depth[q]).max().unwrap_or(0);
-                visit(inst, d);
-                for &q in targets.iter() {
-                    qubit_depth[q] = d + 1;
-                }
-            }
-            Instruction::Region(region) => {
-                let qubits = region.qubits();
-                let d = qubits.iter().map(|&q| qubit_depth[q]).max().unwrap_or(0);
-                visit(inst, d);
-                for &q in qubits {
-                    qubit_depth[q] = d + 1;
-                }
-            }
-            Instruction::Measure { qubit, .. } | Instruction::Reset { qubit } => {
-                let d = qubit_depth[*qubit];
-                visit(inst, d);
-                qubit_depth[*qubit] = d + 1;
-            }
-            Instruction::Barrier { qubits } | Instruction::Save { qubits, .. } => {
-                let d = qubits.iter().map(|&q| qubit_depth[q]).max().unwrap_or(0);
-                visit(inst, d);
-                for &q in qubits.iter() {
-                    qubit_depth[q] = d;
-                }
-            }
+        let qubits = inst.qubits();
+        let earliest = qubits.iter().map(|&q| qubit_depth[q]).max().unwrap_or(0);
+        let layer = visit(inst, earliest);
+        let occupies_layer =
+            !matches!(inst, Instruction::Barrier { .. } | Instruction::Save { .. });
+        for &q in qubits {
+            qubit_depth[q] = layer + usize::from(occupies_layer);
         }
     }
 }

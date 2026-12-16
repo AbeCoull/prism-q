@@ -137,7 +137,7 @@ class Circuit:
         *,
         dark_mode: bool = False,
         auto_theme: bool = False,
-        animate: bool = True,
+        animate: bool = False,
         compact: bool = False,
         show_legend: bool = False,
         show_stats_header: bool = False,

@@ -24,6 +24,7 @@ pub(crate) mod observable;
 pub use crate::engines::orbit;
 mod plan;
 pub(crate) mod prepared;
+mod prepass_route;
 pub(crate) use crate::backend::probability;
 mod request_route;
 pub(crate) mod route;
@@ -31,6 +32,7 @@ pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
     RouteRule,
 };
+use prepass_route::*;
 use request_route::*;
 use route::*;
 mod shot_routes;

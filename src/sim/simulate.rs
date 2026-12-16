@@ -440,7 +440,42 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
+        if should_run_prepass_upfront(req)
+            && let Some(clustered) = try_prepass_marginals(req)
+        {
+            let result = execute_clustered_expectations(
+                &self.kind,
+                &clustered,
+                self.circuit.num_qubits,
+                self.noise_model.is_some(),
+                seed,
+                limits,
+            )?;
+            ensure_exact_result(self.require_exact, &result.metadata)?;
+            return Ok(MarginalsResult {
+                marginals: expectations_to_marginals(&result.values),
+                metadata: result.metadata,
+            });
+        }
         let decision = decide_marginals_request(req)?;
+        if !should_run_prepass_upfront(req)
+            && is_prepass_target_marginal_decision(&decision, req)
+            && let Some(clustered) = try_prepass_marginals(req)
+        {
+            let result = execute_clustered_expectations(
+                &self.kind,
+                &clustered,
+                self.circuit.num_qubits,
+                false,
+                seed,
+                limits,
+            )?;
+            ensure_exact_result(self.require_exact, &result.metadata)?;
+            return Ok(MarginalsResult {
+                marginals: expectations_to_marginals(&result.values),
+                metadata: result.metadata,
+            });
+        }
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let result = match decision {
             MarginalDecision::PauliPath { epsilon, max_terms } => {
@@ -501,49 +536,6 @@ impl<'c> Simulate<'c, Seeded> {
         Ok(result)
     }
 
-    fn exact_mixture_expectation_values(
-        &self,
-        observables: &[Vec<PauliTerm>],
-        noise_model: &NoiseModel,
-        seed: u64,
-        limits: &ResolvedLimits,
-    ) -> Result<ExpectationResult> {
-        let values = noise::dm_expectation_values(
-            &self.kind,
-            self.circuit,
-            observables,
-            Some(noise_model),
-            self.initial_state,
-            seed,
-            limits,
-        )?;
-        Ok(analytic_expectations(
-            values,
-            exact_mixture_metadata(&self.kind),
-        ))
-    }
-
-    fn exact_mixture_observable_expectation(
-        &self,
-        observable: &PauliObservable,
-        noise_model: &NoiseModel,
-        seed: u64,
-        limits: &ResolvedLimits,
-    ) -> Result<ObservableExpectation> {
-        let result = self.exact_mixture_expectation_values(
-            &observable_vecs(observable),
-            noise_model,
-            seed,
-            limits,
-        )?;
-        Ok(weighted_observable_result(
-            observable,
-            &result.values,
-            None,
-            result.metadata,
-        ))
-    }
-
     /// Compute `⟨ψ|P|ψ⟩` for each joint Pauli observable on the circuit's
     /// output state, honoring the selected backend.
     ///
@@ -578,6 +570,17 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
+        if should_run_prepass_upfront(req)
+            && let Some(prepass) = try_prepass_expectations(req, observables, false)
+        {
+            return self.execute_prepass_expectation_values(
+                req,
+                prepass,
+                observables.len(),
+                seed,
+                limits,
+            );
+        }
         let decision = decide_expectation_request(
             req,
             || std::borrow::Cow::Borrowed(observables),
@@ -585,44 +588,131 @@ impl<'c> Simulate<'c, Seeded> {
             false,
             "expectation values",
         )?;
-        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        if !should_run_prepass_upfront(req)
+            && is_prepass_target_expectation_decision(&decision, req)
+            && let Some(prepass) = try_prepass_expectations(req, observables, false)
+        {
+            return self.execute_prepass_expectation_values(
+                req,
+                prepass,
+                observables.len(),
+                seed,
+                limits,
+            );
+        }
+        self.execute_expectation_decision_for(req, decision, observables, seed, limits)
+    }
+
+    fn execute_prepass_expectation_values(
+        &self,
+        req: RouteRequest<'_>,
+        prepass: PrepassExpectation,
+        total_observables: usize,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ExpectationResult> {
+        match prepass {
+            PrepassExpectation::Single(comp) => {
+                let Some((comp_c, comp_n)) = comp.subcircuit else {
+                    return Ok(constant_expectation_result(
+                        &self.kind,
+                        self.noise_model.is_some(),
+                        &comp.observables,
+                    ));
+                };
+                let mapped_obs: Vec<Vec<PauliTerm>> =
+                    comp.observables.iter().map(|(_, ts)| ts.clone()).collect();
+                let comp_req = RouteRequest {
+                    circuit: &comp_c,
+                    noise_model: comp_n.as_ref(),
+                    ..req
+                };
+                let decision = if comp_n.is_none()
+                    && req.kind.is_auto()
+                    && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
+                    && comp_c.num_qubits <= req.limits.statevector_qubits.value
+                {
+                    ExpectationDecision::Standard(ExpectationRoute::Statevector)
+                } else {
+                    decide_expectation_request(
+                        comp_req,
+                        || std::borrow::Cow::Borrowed(&mapped_obs),
+                        mapped_obs.len(),
+                        false,
+                        "expectation values",
+                    )?
+                };
+                let mut res = self.execute_expectation_decision_for(
+                    comp_req,
+                    decision,
+                    &mapped_obs,
+                    seed,
+                    limits,
+                )?;
+                scale_expectation_values(&mut res, &comp.observables);
+                Ok(res)
+            }
+            PrepassExpectation::Clustered(clustered) => {
+                let res = execute_clustered_expectations(
+                    &self.kind,
+                    &clustered,
+                    total_observables,
+                    self.noise_model.is_some(),
+                    seed,
+                    limits,
+                )?;
+                ensure_exact_result(self.require_exact, &res.metadata)?;
+                Ok(res)
+            }
+        }
+    }
+
+    fn execute_expectation_decision_for(
+        &self,
+        req: RouteRequest<'_>,
+        decision: ExpectationDecision,
+        observables: &[Vec<PauliTerm>],
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ExpectationResult> {
+        reject_if_inexact(self.require_exact, req.kind, || decision.exactness(req))?;
         let result = match decision {
             ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_expectations(
-                self.circuit,
-                self.noise_model,
+                req.circuit,
+                req.noise_model,
                 observables,
                 epsilon,
                 max_terms,
             )?,
             ExpectationDecision::NoisyMpo { max_bond_dim } => mpo_expectations(
-                self.circuit,
-                self.noise_model,
+                req.circuit,
+                req.noise_model,
                 observables,
                 max_bond_dim,
                 seed,
                 limits,
             )?,
             ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => tn_bp_noisy_expectations(
-                self.circuit,
-                self.noise_model
+                req.circuit,
+                req.noise_model
                     .expect("NoisyTensorNetworkBp requires noise"),
                 observables,
                 max_bond_dim,
                 limits,
             )?,
             ExpectationDecision::ResetChannelMixture => reset_channel_expectations(
-                &self.kind,
-                self.circuit,
+                req.kind,
+                req.circuit,
                 observables,
-                self.noise_model,
-                self.initial_state,
+                req.noise_model,
+                req.initial_state,
                 seed,
                 limits,
             )?,
             ExpectationDecision::AutoNoisyPauliPath => {
-                let noise_model = self.noise_model.expect("AutoNoisyPauliPath requires noise");
+                let noise_model = req.noise_model.expect("AutoNoisyPauliPath requires noise");
                 if let Some(result) = try_auto_pauli_path_expectations(
-                    self.circuit,
+                    req.circuit,
                     noise_model,
                     observables,
                     fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
@@ -630,17 +720,35 @@ impl<'c> Simulate<'c, Seeded> {
                 )? {
                     return Ok(result);
                 }
-                require_exact_mixture(&self.kind, "expectation values")?;
-                self.exact_mixture_expectation_values(observables, noise_model, seed, limits)?
+                require_exact_mixture(req.kind, "expectation values")?;
+                let values = noise::dm_expectation_values(
+                    req.kind,
+                    req.circuit,
+                    observables,
+                    Some(noise_model),
+                    req.initial_state,
+                    seed,
+                    limits,
+                )?;
+                analytic_expectations(values, exact_mixture_metadata(req.kind))
             }
             ExpectationDecision::ExactMixture => {
-                let noise_model = self.noise_model.expect("ExactMixture requires noise");
-                self.exact_mixture_expectation_values(observables, noise_model, seed, limits)?
+                let noise_model = req.noise_model.expect("ExactMixture requires noise");
+                let values = noise::dm_expectation_values(
+                    req.kind,
+                    req.circuit,
+                    observables,
+                    Some(noise_model),
+                    req.initial_state,
+                    seed,
+                    limits,
+                )?;
+                analytic_expectations(values, exact_mixture_metadata(req.kind))
             }
             ExpectationDecision::InitialState(_) => expectation_values_from_initial_state(
-                &self.kind,
-                self.circuit,
-                self.initial_state.expect("InitialState requires state"),
+                req.kind,
+                req.circuit,
+                req.initial_state.expect("InitialState requires state"),
                 observables,
                 seed,
                 limits,
@@ -649,7 +757,7 @@ impl<'c> Simulate<'c, Seeded> {
                 unreachable!("grouped_ok is false for expectation_values_reported")
             }
             ExpectationDecision::Standard(route) => {
-                execute_expectations(route, &self.kind, self.circuit, observables, seed, limits)?
+                execute_expectations(route, req.kind, req.circuit, observables, seed, limits)?
             }
         };
         ensure_exact_result(self.require_exact, &result.metadata)?;
@@ -781,20 +889,140 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
-        let mut materialized: Option<Vec<Vec<PauliTerm>>> = None;
+        let obs_vecs = observable_vecs(observable);
+        if should_run_prepass_upfront(req)
+            && let Some(prepass) = try_prepass_expectations(req, &obs_vecs, true)
+        {
+            return self.execute_prepass_observable(
+                req,
+                prepass,
+                observable,
+                obs_vecs.len(),
+                seed,
+                limits,
+            );
+        }
+        let mut materialized = Some(obs_vecs);
         let decision = decide_expectation_request(
             req,
             || {
-                let vecs = observable_vecs(observable);
-                materialized = Some(vecs.clone());
-                std::borrow::Cow::Owned(vecs)
+                std::borrow::Cow::Owned(
+                    materialized
+                        .clone()
+                        .unwrap_or_else(|| observable_vecs(observable)),
+                )
             },
             observable.terms().len(),
             true,
             "observable expectation",
         )?;
+        if !should_run_prepass_upfront(req)
+            && is_prepass_target_expectation_decision(&decision, req)
+        {
+            let vecs = materialized.as_deref().unwrap();
+            if let Some(prepass) = try_prepass_expectations(req, vecs, true) {
+                return self.execute_prepass_observable(
+                    req,
+                    prepass,
+                    observable,
+                    vecs.len(),
+                    seed,
+                    limits,
+                );
+            }
+        }
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
-        self.execute_observable_decision(decision, observable, materialized, seed, limits)
+        self.execute_observable_decision_for(
+            req,
+            decision,
+            observable,
+            materialized.take(),
+            seed,
+            limits,
+        )
+    }
+
+    fn execute_prepass_observable(
+        &self,
+        req: RouteRequest<'_>,
+        prepass: PrepassExpectation,
+        observable: &PauliObservable,
+        num_terms: usize,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ObservableExpectation> {
+        match prepass {
+            PrepassExpectation::Single(comp) => {
+                let Some((comp_c, comp_n)) = comp.subcircuit else {
+                    let res = constant_expectation_result(
+                        &self.kind,
+                        self.noise_model.is_some(),
+                        &comp.observables,
+                    );
+                    return Ok(weighted_observable_result(
+                        observable,
+                        &res.values,
+                        None,
+                        res.metadata,
+                    ));
+                };
+                let comp_terms: Vec<(f64, Vec<PauliTerm>)> = observable
+                    .terms()
+                    .iter()
+                    .zip(comp.observables)
+                    .map(|((c, _), (scale, ts))| (c * scale, ts))
+                    .collect();
+                let comp_obs = PauliObservable::from_terms(comp_terms)?;
+                let comp_req = RouteRequest {
+                    circuit: &comp_c,
+                    noise_model: comp_n.as_ref(),
+                    ..req
+                };
+                let mut comp_mat: Option<Vec<Vec<PauliTerm>>> = None;
+                let decision = if comp_n.is_none()
+                    && req.kind.is_auto()
+                    && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
+                    && comp_c.num_qubits <= req.limits.statevector_qubits.value
+                {
+                    ExpectationDecision::GroupedStatevector
+                } else {
+                    decide_expectation_request(
+                        comp_req,
+                        || {
+                            let vecs = observable_vecs(&comp_obs);
+                            comp_mat = Some(vecs.clone());
+                            std::borrow::Cow::Owned(vecs)
+                        },
+                        comp_obs.terms().len(),
+                        true,
+                        "observable expectation",
+                    )?
+                };
+                reject_if_inexact(self.require_exact, comp_req.kind, || {
+                    decision.exactness(comp_req)
+                })?;
+                self.execute_observable_decision_for(
+                    comp_req, decision, &comp_obs, comp_mat, seed, limits,
+                )
+            }
+            PrepassExpectation::Clustered(clustered) => {
+                let res = execute_clustered_expectations(
+                    &self.kind,
+                    &clustered,
+                    num_terms,
+                    self.noise_model.is_some(),
+                    seed,
+                    limits,
+                )?;
+                ensure_exact_result(self.require_exact, &res.metadata)?;
+                Ok(weighted_observable_result(
+                    observable,
+                    &res.values,
+                    None,
+                    res.metadata,
+                ))
+            }
+        }
     }
 
     fn execute_observable_decision(
@@ -805,25 +1033,34 @@ impl<'c> Simulate<'c, Seeded> {
         seed: u64,
         limits: &ResolvedLimits,
     ) -> Result<ObservableExpectation> {
+        let req = self.route_request(limits);
+        self.execute_observable_decision_for(req, decision, observable, materialized, seed, limits)
+    }
+
+    fn execute_observable_decision_for(
+        &self,
+        req: RouteRequest<'_>,
+        decision: ExpectationDecision,
+        observable: &PauliObservable,
+        materialized: Option<Vec<Vec<PauliTerm>>>,
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ObservableExpectation> {
         let result = match decision {
-            ExpectationDecision::PauliPath { epsilon, max_terms } => pauli_path_observable(
-                self.circuit,
-                self.noise_model,
-                observable,
-                epsilon,
-                max_terms,
-            )?,
+            ExpectationDecision::PauliPath { epsilon, max_terms } => {
+                pauli_path_observable(req.circuit, req.noise_model, observable, epsilon, max_terms)?
+            }
             ExpectationDecision::NoisyMpo { max_bond_dim } => mpo_observable(
-                self.circuit,
-                self.noise_model,
+                req.circuit,
+                req.noise_model,
                 observable,
                 max_bond_dim,
                 seed,
                 limits,
             )?,
             ExpectationDecision::NoisyTensorNetworkBp { max_bond_dim } => tn_bp_noisy_observable(
-                self.circuit,
-                self.noise_model
+                req.circuit,
+                req.noise_model
                     .expect("NoisyTensorNetworkBp requires noise"),
                 observable,
                 max_bond_dim,
@@ -831,20 +1068,20 @@ impl<'c> Simulate<'c, Seeded> {
             )?,
             ExpectationDecision::ResetChannelMixture => {
                 let result = reset_channel_expectations(
-                    &self.kind,
-                    self.circuit,
+                    req.kind,
+                    req.circuit,
                     &observable_vecs(observable),
-                    self.noise_model,
-                    self.initial_state,
+                    req.noise_model,
+                    req.initial_state,
                     seed,
                     limits,
                 )?;
                 weighted_observable_result(observable, &result.values, None, result.metadata)
             }
             ExpectationDecision::AutoNoisyPauliPath => {
-                let noise_model = self.noise_model.expect("AutoNoisyPauliPath requires noise");
+                let noise_model = req.noise_model.expect("AutoNoisyPauliPath requires noise");
                 if let Some(result) = try_auto_pauli_path_observable(
-                    self.circuit,
+                    req.circuit,
                     noise_model,
                     observable,
                     fingerprint::AUTO_PAULI_PATH_MAX_TERMS,
@@ -852,18 +1089,46 @@ impl<'c> Simulate<'c, Seeded> {
                 )? {
                     return Ok(result);
                 }
-                require_exact_mixture(&self.kind, "expectation values")?;
-                self.exact_mixture_observable_expectation(observable, noise_model, seed, limits)?
+                require_exact_mixture(req.kind, "expectation values")?;
+                let values = noise::dm_expectation_values(
+                    req.kind,
+                    req.circuit,
+                    &observable_vecs(observable),
+                    Some(noise_model),
+                    req.initial_state,
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(
+                    observable,
+                    &values,
+                    None,
+                    exact_mixture_metadata(req.kind),
+                )
             }
             ExpectationDecision::ExactMixture => {
-                let noise_model = self.noise_model.expect("ExactMixture requires noise");
-                self.exact_mixture_observable_expectation(observable, noise_model, seed, limits)?
+                let noise_model = req.noise_model.expect("ExactMixture requires noise");
+                let values = noise::dm_expectation_values(
+                    req.kind,
+                    req.circuit,
+                    &observable_vecs(observable),
+                    Some(noise_model),
+                    req.initial_state,
+                    seed,
+                    limits,
+                )?;
+                weighted_observable_result(
+                    observable,
+                    &values,
+                    None,
+                    exact_mixture_metadata(req.kind),
+                )
             }
             ExpectationDecision::InitialState(_) => {
                 let result = expectation_values_from_initial_state(
-                    &self.kind,
-                    self.circuit,
-                    self.initial_state.expect("InitialState requires state"),
+                    req.kind,
+                    req.circuit,
+                    req.initial_state.expect("InitialState requires state"),
                     &observable_vecs(observable),
                     seed,
                     limits,
@@ -876,14 +1141,14 @@ impl<'c> Simulate<'c, Seeded> {
                 )
             }
             ExpectationDecision::GroupedStatevector => {
-                grouped_expectation_statevector(&self.kind, self.circuit, observable, seed, limits)?
+                grouped_expectation_statevector(req.kind, req.circuit, observable, seed, limits)?
             }
             ExpectationDecision::Standard(route) => {
                 #[cfg(feature = "distributed")]
-                if let Some(target) = self.kind.distributed_target() {
+                if let Some(target) = req.kind.distributed_target() {
                     return grouped_expectation_distributed(
                         &target,
-                        self.circuit,
+                        req.circuit,
                         observable,
                         seed,
                         limits,
@@ -892,8 +1157,8 @@ impl<'c> Simulate<'c, Seeded> {
                 let observables = materialized.unwrap_or_else(|| observable_vecs(observable));
                 execute_observable(
                     route,
-                    &self.kind,
-                    self.circuit,
+                    req.kind,
+                    req.circuit,
                     observable,
                     &observables,
                     seed,
@@ -1135,16 +1400,66 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("reduced_density_matrix")?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
-        let diagnostic = Diagnostic::ReducedDensityMatrix;
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
         let req = self.route_request(limits);
-        let decision = decide_diagnostic_request(req, diagnostic)?;
-        reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
+        if should_run_prepass_upfront(req)
+            && let Some(comp) = try_prepass_rdm(req, qubits)
+        {
+            let comp_req = RouteRequest {
+                circuit: &comp.circuit,
+                noise_model: comp.noise.as_ref(),
+                ..req
+            };
+            let decision = decide_diagnostic_request(comp_req, Diagnostic::ReducedDensityMatrix)?;
+            let mut rdm = self.execute_reduced_density_matrix_decision(
+                comp_req,
+                decision,
+                &comp.mapped_qubits,
+                seed,
+                limits,
+            )?;
+            rdm.qubits = qubits.to_vec();
+            return Ok(rdm);
+        }
+        let decision = decide_diagnostic_request(req, Diagnostic::ReducedDensityMatrix)?;
+        if !should_run_prepass_upfront(req)
+            && is_prepass_target_diagnostic_decision(&decision, req)
+            && let Some(comp) = try_prepass_rdm(req, qubits)
+        {
+            let comp_req = RouteRequest {
+                circuit: &comp.circuit,
+                noise_model: comp.noise.as_ref(),
+                ..req
+            };
+            let comp_dec = decide_diagnostic_request(comp_req, Diagnostic::ReducedDensityMatrix)?;
+            let mut rdm = self.execute_reduced_density_matrix_decision(
+                comp_req,
+                comp_dec,
+                &comp.mapped_qubits,
+                seed,
+                limits,
+            )?;
+            rdm.qubits = qubits.to_vec();
+            return Ok(rdm);
+        }
+        self.execute_reduced_density_matrix_decision(req, decision, qubits, seed, limits)
+    }
+
+    fn execute_reduced_density_matrix_decision(
+        &self,
+        req: RouteRequest<'_>,
+        decision: DiagnosticDecision,
+        qubits: &[usize],
+        seed: u64,
+        limits: &ResolvedLimits,
+    ) -> Result<ReducedDensityMatrix> {
+        let diagnostic = Diagnostic::ReducedDensityMatrix;
+        reject_if_inexact(self.require_exact, req.kind, || decision.exactness(req))?;
         match decision {
             DiagnosticDecision::NoisyMpo { max_bond_dim } => {
-                let noise_model = self.noise_model.expect("NoisyMpo requires noise");
+                let noise_model = req.noise_model.expect("NoisyMpo requires noise");
                 let mut mpo =
-                    evolve_mpo(self.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
+                    evolve_mpo(req.circuit, Some(noise_model), max_bond_dim, seed, limits)?;
                 let data = mpo.reduced_density_matrix(qubits)?;
                 let metadata = mpo_metadata(&mpo);
                 ensure_exact_result(self.require_exact, &metadata)?;
@@ -1155,19 +1470,19 @@ impl<'c> Simulate<'c, Seeded> {
                 })
             }
             DiagnosticDecision::ExactMixture => {
-                let noise_model = self.noise_model.expect("ExactMixture requires noise");
+                let noise_model = req.noise_model.expect("ExactMixture requires noise");
                 let mut mixture = noise::evolve_density_matrix(
-                    &self.kind,
-                    self.circuit,
+                    req.kind,
+                    req.circuit,
                     Some(noise_model),
-                    self.initial_state,
+                    req.initial_state,
                     seed,
                     limits,
                 )?;
                 Ok(ReducedDensityMatrix {
                     qubits: qubits.to_vec(),
                     data: mixture.reduced_density_matrix(qubits)?,
-                    metadata: exact_mixture_metadata(&self.kind),
+                    metadata: exact_mixture_metadata(req.kind),
                 })
             }
             DiagnosticDecision::Backend(plan, rule) => {

@@ -621,9 +621,7 @@ pub fn run_expectation_values(
     observables: &[Vec<PauliTerm>],
     seed: u64,
 ) -> Result<Vec<f64>> {
-    let limits = &ResolvedLimits::process_default();
-    limits.validate()?;
-    run_expectation_values_with(BackendKind::Auto, circuit, observables, seed, limits)
+    simulate(circuit).seed(seed).expectation_values(observables)
 }
 
 pub(super) fn run_expectation_values_with(
@@ -831,34 +829,9 @@ pub fn run_observable_expectation(
     observable: &PauliObservable,
     seed: u64,
 ) -> Result<ObservableExpectation> {
-    let limits = &ResolvedLimits::process_default();
-    limits.validate()?;
-    run_observable_expectation_reported(BackendKind::Auto, circuit, observable, seed, limits)
-}
-
-pub(super) fn run_observable_expectation_reported(
-    kind: BackendKind,
-    circuit: &Circuit,
-    observable: &PauliObservable,
-    seed: u64,
-    limits: &ResolvedLimits,
-) -> Result<ObservableExpectation> {
-    require_unitary_expectation_circuit(&kind, circuit)?;
-
-    let observables = observable_vecs(observable);
-    let route = decide_expectations(&kind, circuit, &observables, limits)?;
-    if matches!(route, ExpectationRoute::Statevector) {
-        return grouped_expectation_statevector(&kind, circuit, observable, seed, limits);
-    }
-    execute_observable(
-        route,
-        &kind,
-        circuit,
-        observable,
-        &observables,
-        seed,
-        limits,
-    )
+    simulate(circuit)
+        .seed(seed)
+        .observable_expectation(observable)
 }
 
 /// Evaluate a weighted observable on its expectation route. The deterministic

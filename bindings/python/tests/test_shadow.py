@@ -22,7 +22,7 @@ def test_local_pauli_shadow_end_to_end():
     assert shadow.num_qubits == 4
     assert shadow.num_snapshots == 12000
     assert shadow.ensemble_name == "local_pauli"
-    assert shadow.metadata.backend == "stabilizer"
+    assert shadow.metadata.backend == "Stabilizer"
 
     zz = shadow.estimate_pauli("ZZII", num_batches=11)
     assert abs(zz.median_of_means - 1.0) < 0.08
@@ -119,6 +119,6 @@ def test_plan_classical_shadows():
     plan = pq.simulate(c).plan(
         pq.Query.classical_shadows(pq.ShadowEnsemble.local_pauli(), 1000)
     )
-    assert plan.backend == "stabilizer"
+    assert plan.backend == "Stabilizer"
     assert plan.would_fail is None
     assert plan.samples == 1000

@@ -659,6 +659,7 @@ extern "C" __global__ void spectral_oz15_pack_c_3m(
         int en1 = g_exp_C[n1];
 
         int mi = (int)OZAKI_MOD[s];
+        int inv_ms = OZAKI_INV_MS_I[s];
         float mf = OZAKI_MOD_F[s];
         float inv_mf = OZAKI_INV_M_F[s];
         float b14 = OZAKI_B14_F[s];
@@ -685,7 +686,8 @@ extern "C" __global__ void spectral_oz15_pack_c_3m(
                 lr[j] = ozaki_split_limbs4(ozaki_double_to_block_i64(u.x, en));
                 li[j] = ozaki_split_limbs4(ozaki_double_to_block_i64(u.y, en));
             }
-            ozaki_pack4_3m_f32(lr, li, mf, inv_mf, b14, b28, b42, mi, ar[q], ai[q], as_[q]);
+            ozaki_pack4_3m_prescaled_f32(
+                lr, li, mf, inv_mf, b14, b28, b42, mi, inv_ms, ar[q], ai[q], as_[q]);
         }
 
         unsigned long long base = ((unsigned long long)((s * n_tiles + nt) * k_blocks + kb)) * (3ULL * 4ULL * 32ULL);
@@ -823,17 +825,14 @@ extern "C" __launch_bounds__(128, 2) __global__ void spectral_oz15_recomb_3m(
             int en_lo = g_exp_C[n_lo];
             int en_hi = g_exp_C[n_hi];
 
-            unsigned long long sr_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-            unsigned long long sr_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-            unsigned long long si_hi[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-            unsigned long long si_lo[4] = {0ULL, 0ULL, 0ULL, 0ULL};
+            OzakiAcc128 sr[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
+            OzakiAcc128 si[4] = {{0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}, {0U, 0U, 0U, 0U}};
 
             #pragma unroll 1
             for (int s = 0; s < OZAKI_NUM_MOD; ++s) {
                 int mi = (int)OZAKI_MOD[s];
                 float mf = OZAKI_MOD_F[s];
                 float inv_mf = OZAKI_INV_M_F[s];
-                float inv_ms_f = OZAKI_INV_MS_F[s];
                 float b14 = OZAKI_B14_F[s];
                 float b28 = OZAKI_B28_F[s];
                 float b42 = OZAKI_B42_F[s];
@@ -877,14 +876,14 @@ extern "C" __launch_bounds__(128, 2) __global__ void spectral_oz15_recomb_3m(
                     acc3_0 += p3_0; acc3_1 += p3_1; acc3_2 += p3_2; acc3_3 += p3_3;
                 }
 
-                ozaki_crt_accum128(sr_hi[0], sr_lo[0], acc1_0 - acc2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(sr_hi[1], sr_lo[1], acc1_1 - acc2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(sr_hi[2], sr_lo[2], acc1_2 - acc2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(sr_hi[3], sr_lo[3], acc1_3 - acc2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(si_hi[0], si_lo[0], acc3_0 - acc1_0 - acc2_0, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(si_hi[1], si_lo[1], acc3_1 - acc1_1 - acc2_1, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(si_hi[2], si_lo[2], acc3_2 - acc1_2 - acc2_2, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
-                ozaki_crt_accum128(si_hi[3], si_lo[3], acc3_3 - acc1_3 - acc2_3, mf, inv_mf, inv_ms_f, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(sr[0], acc1_0 - acc2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(sr[1], acc1_1 - acc2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(sr[2], acc1_2 - acc2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(sr[3], acc1_3 - acc2_3, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(si[0], acc3_0 - acc1_0 - acc2_0, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(si[1], acc3_1 - acc1_1 - acc2_1, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(si[2], acc3_2 - acc1_2 - acc2_2, mf, inv_mf, mi, w0, w1, w2, w3);
+                ozaki_crt_accum128_prescaled(si[3], acc3_3 - acc1_3 - acc2_3, mf, inv_mf, mi, w0, w1, w2, w3);
             }
 
             if (!skip0) {
@@ -892,14 +891,14 @@ extern "C" __launch_bounds__(128, 2) __global__ void spectral_oz15_recomb_3m(
                 if (n_lo < N) {
                     int sc = (en_lo - 1075) + (e_c0 - 1075);
                     S_out[(unsigned long long)n_lo * M + m0] = make_double2(
-                        (e_c0 == 0 || en_lo == 0) ? 0.0 : ozaki_crt128_to_double(sr_hi[0], sr_lo[0], sc),
-                        (e_c0 == 0 || en_lo == 0) ? 0.0 : ozaki_crt128_to_double(si_hi[0], si_lo[0], sc));
+                        (e_c0 == 0 || en_lo == 0) ? 0.0 : ozaki_acc128_to_double(sr[0], sc),
+                        (e_c0 == 0 || en_lo == 0) ? 0.0 : ozaki_acc128_to_double(si[0], sc));
                 }
                 if (n_hi < N) {
                     int sc = (en_hi - 1075) + (e_c0 - 1075);
                     S_out[(unsigned long long)n_hi * M + m0] = make_double2(
-                        (e_c0 == 0 || en_hi == 0) ? 0.0 : ozaki_crt128_to_double(sr_hi[2], sr_lo[2], sc),
-                        (e_c0 == 0 || en_hi == 0) ? 0.0 : ozaki_crt128_to_double(si_hi[2], si_lo[2], sc));
+                        (e_c0 == 0 || en_hi == 0) ? 0.0 : ozaki_acc128_to_double(sr[2], sc),
+                        (e_c0 == 0 || en_hi == 0) ? 0.0 : ozaki_acc128_to_double(si[2], sc));
                 }
             }
             if (!skip1) {
@@ -907,14 +906,14 @@ extern "C" __launch_bounds__(128, 2) __global__ void spectral_oz15_recomb_3m(
                 if (n_lo < N) {
                     int sc = (en_lo - 1075) + (e_c1 - 1075);
                     S_out[(unsigned long long)n_lo * M + m1] = make_double2(
-                        (e_c1 == 0 || en_lo == 0) ? 0.0 : ozaki_crt128_to_double(sr_hi[1], sr_lo[1], sc),
-                        (e_c1 == 0 || en_lo == 0) ? 0.0 : ozaki_crt128_to_double(si_hi[1], si_lo[1], sc));
+                        (e_c1 == 0 || en_lo == 0) ? 0.0 : ozaki_acc128_to_double(sr[1], sc),
+                        (e_c1 == 0 || en_lo == 0) ? 0.0 : ozaki_acc128_to_double(si[1], sc));
                 }
                 if (n_hi < N) {
                     int sc = (en_hi - 1075) + (e_c1 - 1075);
                     S_out[(unsigned long long)n_hi * M + m1] = make_double2(
-                        (e_c1 == 0 || en_hi == 0) ? 0.0 : ozaki_crt128_to_double(sr_hi[3], sr_lo[3], sc),
-                        (e_c1 == 0 || en_hi == 0) ? 0.0 : ozaki_crt128_to_double(si_hi[3], si_lo[3], sc));
+                        (e_c1 == 0 || en_hi == 0) ? 0.0 : ozaki_acc128_to_double(sr[3], sc),
+                        (e_c1 == 0 || en_hi == 0) ? 0.0 : ozaki_acc128_to_double(si[3], sc));
                 }
             }
         }

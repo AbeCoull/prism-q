@@ -741,3 +741,115 @@ fn lowering_diagonal_batch_stays_inside_tiles_and_matches_host() {
     }
     assert_close(&got, &host.export_statevector().unwrap());
 }
+
+#[test]
+fn plan_with_ozaki_prefers_noncontiguous_dense_cluster_over_cheap_ops() {
+    use crate::gates::{kron_2x2, mat_mul_4x4};
+
+    let n = 12;
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let u_ab = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let u_cd = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let dense = mat_mul_4x4(&u_ab, &mat_mul_4x4(&Gate::Cx.matrix_4x4(), &u_cd));
+
+    let mut ops = Vec::new();
+    for _ in 0..6 {
+        ops.push(TileOp::Cx {
+            control: 0,
+            target: 2,
+        });
+        ops.push(TileOp::Cx {
+            control: 4,
+            target: 6,
+        });
+        ops.push(TileOp::Swap { a: 2, b: 8 });
+    }
+    for &(hi, lo) in &[(1, 3), (3, 5), (5, 7), (7, 9), (1, 9)] {
+        ops.push(TileOp::Dense2q { hi, lo, m: &dense });
+    }
+
+    let mut schedule = Plan::default();
+    let geom = Geometry {
+        anchor: 0b111,
+        budget: 4,
+        max_ops: 64,
+        max_coefs: 1024,
+    };
+    plan_with_ozaki(&ops, n, &geom, true, &mut schedule);
+    check_plan(&ops, n, &geom, &schedule);
+    assert!(
+        schedule
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::Ozaki5q { qubits, .. } if *qubits == [1, 3, 5, 7, 9])),
+        "expected work-weighted planner to emit Ozaki5q on non-contiguous cluster [1, 3, 5, 7, 9]"
+    );
+
+    let mut expected = random_state(n, &mut rng);
+    let mut actual = expected.clone();
+    for op in &ops {
+        apply_op(&mut expected, op);
+    }
+    run_plan(&mut actual, &ops, &schedule);
+    assert_close(&actual, &expected);
+}
+
+#[test]
+fn grow_weighted_rejects_work_decreasing_addition_at_max_ops_cap() {
+    use crate::gates::{kron_2x2, mat_mul_4x4};
+
+    let n = 8;
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let u_ab = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let u_cd = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let dense = mat_mul_4x4(&u_ab, &mat_mul_4x4(&Gate::Cx.matrix_4x4(), &u_cd));
+
+    // Zero-weight X (Anti1) ops on qubit 4 precede 4 Dense2q ops on (0, 1) and (2, 3)
+    // (work = 60). With budget = 5 and max_ops = 5, after picking qubits 0..4 (room = 1),
+    // qubit 4 enters `front` and adding it pulls in the 4 early Anti1 ops and evicts 3
+    // Dense2q ops (work 60 -> 15, count 4 -> 5).
+    let mut ops = Vec::new();
+    for _ in 0..4 {
+        ops.push(TileOp::Anti1 {
+            q: 4,
+            d: [ONE, ONE],
+        });
+    }
+    for &(hi, lo) in &[(0, 1), (2, 3), (0, 2), (1, 3)] {
+        ops.push(TileOp::Dense2q { hi, lo, m: &dense });
+    }
+
+    let shapes: Vec<Shape> = ops
+        .iter()
+        .map(|op| {
+            let (touched, moved) = op.masks();
+            Shape {
+                touched,
+                moved,
+                coefs: op.coefs().map_or(u32::MAX, |c| c as u32),
+            }
+        })
+        .collect();
+    let weights: Vec<usize> = ops.iter().map(op_ozaki_work).collect();
+    let geom = Geometry {
+        anchor: 0,
+        budget: 5,
+        max_ops: 5,
+        max_coefs: usize::MAX,
+    };
+    let mut planner = Planner {
+        shapes: &shapes,
+        geometry: &geom,
+        all: (1 << n) - 1,
+        skip_limit: 4 * n,
+        rem: (0..ops.len() as u32).collect(),
+        taken: Vec::new(),
+        front: Vec::new(),
+    };
+    let mask = planner.grow_weighted(&weights);
+    let mut taken = Vec::new();
+    planner.scan(mask, &mut taken, false);
+    let work: usize = taken.iter().map(|&i| weights[i as usize]).sum();
+    assert_eq!(work, 60, "grow_weighted must not drop work below 60");
+    assert_eq!(mask, 0b1111, "cluster should stay on qubits 0..4");
+}

@@ -212,8 +212,8 @@ fn heatmap_light_colors() {
     assert!(svg.contains("5 qubits"));
     assert!(svg.trim().ends_with("</svg>"));
     assert!(
-        svg.contains("--bg:#ffffff"),
-        "light heatmap uses white background"
+        svg.contains(&format!("--bg:{}", LIGHT.bg)),
+        "light heatmap uses the light canvas"
     );
     let color_count = svg.matches("fill=\"#").count();
     assert!(color_count > 3, "light heatmap has distinct cell colors");
@@ -233,9 +233,11 @@ fn heatmap_large_circuit() {
 fn heatmap_tooltips_small() {
     let circuit = crate::circuits::ghz_circuit(5);
     let svg = circuit.to_svg_heatmap(&SvgOptions::default());
-    assert!(
-        svg.contains("<title>"),
-        "small heatmap should have tooltips"
+    assert!(svg.contains("Moment 0 · H on q[0]"));
+    assert_eq!(
+        svg.matches("Moment 1 · CX: ctrl q[0] → target q[1]")
+            .count(),
+        2
     );
 }
 
@@ -531,7 +533,10 @@ fn wire_crossings_do_not_add_controls() {
 #[test]
 fn entrance_animation_present() {
     let circuit = CircuitBuilder::new(2).h(0).cx(0, 1).build();
-    let svg = circuit.to_svg(&SvgOptions::default());
+    let svg = circuit.to_svg(&SvgOptions {
+        animate: true,
+        ..Default::default()
+    });
     assert!(
         svg.contains("@keyframes gate-in"),
         "gate entrance keyframes"
@@ -554,7 +559,10 @@ fn entrance_animation_present() {
 #[test]
 fn wire_shimmer_present() {
     let circuit = CircuitBuilder::new(2).h(0).build();
-    let svg = circuit.to_svg(&SvgOptions::default());
+    let svg = circuit.to_svg(&SvgOptions {
+        animate: true,
+        ..Default::default()
+    });
     assert!(
         svg.contains("@keyframes wire-flow"),
         "wire shimmer keyframes"
@@ -637,7 +645,10 @@ fn qlabel_class() {
 #[test]
 fn reduced_motion_media_query() {
     let circuit = CircuitBuilder::new(1).h(0).build();
-    let svg = circuit.to_svg(&SvgOptions::default());
+    let svg = circuit.to_svg(&SvgOptions {
+        animate: true,
+        ..Default::default()
+    });
     assert!(
         svg.contains("prefers-reduced-motion:reduce"),
         "reduced motion media query present when animate=true"
@@ -718,11 +729,115 @@ fn conditional_labels_leave_space_for_the_following_gate() {
         .h(0)
         .build();
     let svg = circuit.to_svg(&SvgOptions::default());
-    let conditional = ">c[0..8]==255?X</text>";
+    let conditional = ">if c[0..8] = 255</text>";
     let left = x_before(&svg, conditional, "<rect x=\"");
     let width = x_before(&svg, conditional, " width=\"");
     let next_left = x_before(&svg, "central\">H</text>", "<rect x=\"");
     assert!(left + width < next_left);
+}
+
+#[test]
+fn clipped_feedback_reserves_only_visible_lanes() {
+    use crate::circuit::ClassicalCondition::BitIsOne;
+    let mut builder = CircuitBuilder::new_with_classical(128, 2);
+    builder.x(0);
+    let before = CircuitBuilder::new_with_classical(128, 2).x(0).build();
+    for q in 1..127 {
+        builder.conditional(BitIsOne(0), Gate::X, &[q]);
+    }
+    builder.measure(127, 1);
+    let after = builder.build();
+    for compact in [true, false] {
+        let opts = SvgOptions {
+            max_qubits: Some(1),
+            compact,
+            show_legend: true,
+            ..Default::default()
+        };
+        assert_eq!(before.to_svg(&opts), after.to_svg(&opts));
+    }
+}
+
+#[test]
+fn heatmap_distinguishes_saved_states_from_barriers() {
+    let mut circuit = CircuitBuilder::new(1).h(0).build();
+    circuit.add_save(crate::circuit::SaveSpec::StateVector, "after<&>");
+    let svg = circuit.to_svg_heatmap(&SvgOptions::default());
+    assert!(svg.contains("Moment 1 · Save after&lt;&amp;&gt; on q[0]"));
+    assert!(!svg.contains("Barrier on"));
+    let barrier = CircuitBuilder::new(1).h(0).barrier(&[0]).build();
+    assert!(
+        barrier
+            .to_svg_heatmap(&SvgOptions::default())
+            .contains("Moment 1 · Barrier on q[0]")
+    );
+}
+
+#[test]
+fn register_condition_marks_each_bit_read() {
+    let circuit = CircuitBuilder::new_with_classical(1, 4)
+        .conditional(
+            crate::circuit::ClassicalCondition::RegisterEquals {
+                offset: 1,
+                size: 3,
+                value: 5,
+            },
+            Gate::X,
+            &[0],
+        )
+        .build();
+    let svg = circuit.to_svg(&SvgOptions::default());
+    assert_eq!(svg.matches("class=\"condition-bit\"").count(), 3);
+    assert_eq!(svg.matches("class=\"condition-read\"").count(), 1);
+}
+
+#[test]
+fn parity_condition_marks_only_its_inputs() {
+    let circuit = CircuitBuilder::new_with_classical(3, 5)
+        .measure(0, 0)
+        .measure(1, 2)
+        .conditional(
+            crate::circuit::ClassicalCondition::Parity {
+                bits: vec![0, 2].into_boxed_slice(),
+                expected: true,
+            },
+            Gate::X,
+            &[2],
+        )
+        .build();
+    let svg = circuit.to_svg(&SvgOptions::default());
+    assert_eq!(svg.matches("class=\"condition-bit\"").count(), 2);
+    assert!(svg.rfind("gate gate-meas").unwrap() < svg.find("class=\"condition-read\"").unwrap());
+    assert!(svg.contains("X on q[2] if c[0] ⊕ c[2] = 1</title>"));
+    assert!(svg.contains("Read c[0]"));
+    assert!(svg.contains("Read c[2]"));
+    assert!(!svg.contains("Read c[1]"));
+}
+
+#[test]
+fn simultaneous_controls_have_separate_lanes_and_keep_their_moment() {
+    use crate::circuit::ClassicalCondition::{BitIsOne, BitIsZero};
+    let circuit = CircuitBuilder::new_with_classical(4, 2)
+        .measure(0, 0)
+        .conditional(BitIsOne(0), Gate::X, &[1])
+        .conditional(BitIsZero(0), Gate::Z, &[2])
+        .h(3)
+        .measure(3, 1)
+        .build();
+    for compact in [true, false] {
+        let svg = circuit.to_svg(&SvgOptions {
+            compact,
+            ..Default::default()
+        });
+        assert!(svg.contains("4 qubits, 2 moments"));
+        let first = ">if c[0] = 1</text>";
+        let second = ">if c[0] = 0</text>";
+        let right =
+            |label| x_before(&svg, label, "<rect x=\"") + x_before(&svg, label, " width=\"");
+        assert!(right(first) < x_before(&svg, second, "<rect x=\""));
+        let meter = svg.split_once("Measure q[3]").unwrap().1;
+        assert!(right(second) < x_before(meter, "<path d=", "<rect x=\""));
+    }
 }
 
 #[test]

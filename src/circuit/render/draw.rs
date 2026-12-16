@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec};
+use super::layout::{Heatmap, OpKind, PlacedOp, WireRows, assign_moments, barrier_columns};
+use crate::circuit::{Circuit, ClassicalCondition, Instruction};
+#[cfg(test)]
 use crate::gates::Gate;
 
 const SUMMARY_QUBIT_THRESHOLD: usize = 64;
@@ -37,66 +39,6 @@ impl Default for TextOptions {
     }
 }
 
-pub(super) struct PlacedOp {
-    pub(super) label: String,
-    pub(super) qubits: SmallVec<[usize; 4]>,
-    pub(super) kind: OpKind,
-    pub(super) gate: Option<Gate>,
-}
-
-pub(super) enum OpKind {
-    Single,
-    Controlled { controls: Vec<usize>, target: usize },
-    TwoQubit,
-    Swap,
-    Barrier,
-    Measure { cbit: usize },
-    Reset,
-    Conditional { cbit_label: String },
-    MultiFused,
-}
-
-fn classify_op(gate: &Gate, targets: &[usize]) -> (String, OpKind) {
-    let label = gate.to_string();
-    let kind = match gate {
-        Gate::Cx => OpKind::Controlled {
-            controls: vec![targets[0]],
-            target: targets[1],
-        },
-        Gate::Cu(_) => OpKind::Controlled {
-            controls: vec![targets[0]],
-            target: targets[1],
-        },
-        Gate::Mcu(data) => {
-            let nc = data.num_controls as usize;
-            OpKind::Controlled {
-                controls: targets[..nc].to_vec(),
-                target: targets[nc],
-            }
-        }
-        Gate::Cz => OpKind::Controlled {
-            controls: vec![targets[0]],
-            target: targets[1],
-        },
-        Gate::Swap => OpKind::Swap,
-        Gate::Rzz(_)
-        | Gate::Fused2q(_)
-        | Gate::BatchRzz(_)
-        | Gate::DiagonalBatch(_)
-        | Gate::Multi2q(_)
-        | Gate::PauliRot(_)
-        | Gate::MultiPauliRot(_)
-        | Gate::Unitary(_) => OpKind::TwoQubit,
-        Gate::BatchPhase(_) => OpKind::Controlled {
-            controls: vec![targets[0]],
-            target: *targets.last().unwrap(),
-        },
-        Gate::MultiFused(_) => OpKind::MultiFused,
-        _ => OpKind::Single,
-    };
-    (label, kind)
-}
-
 fn condition_label(condition: &ClassicalCondition) -> String {
     match condition {
         ClassicalCondition::BitIsOne(b) => format!("c[{}]", b),
@@ -124,82 +66,6 @@ fn condition_label(condition: &ClassicalCondition) -> String {
             }
         }
     }
-}
-
-fn place_op(moments: &mut Vec<Vec<PlacedOp>>, moment: usize, op: PlacedOp) {
-    if moment >= moments.len() {
-        moments.resize_with(moment + 1, Vec::new);
-    }
-    moments[moment].push(op);
-}
-
-pub(super) fn assign_moments(circuit: &Circuit) -> Vec<Vec<PlacedOp>> {
-    let mut moments: Vec<Vec<PlacedOp>> = Vec::new();
-
-    crate::circuit::for_each_placement(&circuit.instructions, circuit.num_qubits, |inst, d| {
-        let op = match inst {
-            Instruction::Gate { gate, targets } => {
-                let (label, kind) = classify_op(gate, targets);
-                PlacedOp {
-                    label,
-                    qubits: SmallVec::from_slice(targets),
-                    kind,
-                    gate: Some(gate.clone()),
-                }
-            }
-            Instruction::Measure {
-                qubit,
-                classical_bit,
-            } => PlacedOp {
-                label: "M".into(),
-                qubits: smallvec::smallvec![*qubit],
-                kind: OpKind::Measure {
-                    cbit: *classical_bit,
-                },
-                gate: None,
-            },
-            Instruction::Reset { qubit } => PlacedOp {
-                label: "|0⟩".into(),
-                qubits: smallvec::smallvec![*qubit],
-                kind: OpKind::Reset,
-                gate: None,
-            },
-            Instruction::Barrier { qubits } => PlacedOp {
-                label: String::new(),
-                qubits: SmallVec::from_slice(qubits),
-                kind: OpKind::Barrier,
-                gate: None,
-            },
-            Instruction::Save { qubits, label, .. } => PlacedOp {
-                label: label.clone(),
-                qubits: SmallVec::from_slice(qubits),
-                kind: OpKind::Barrier,
-                gate: None,
-            },
-            Instruction::Conditional {
-                condition,
-                gate,
-                targets,
-            } => PlacedOp {
-                label: gate.to_string(),
-                qubits: SmallVec::from_slice(targets),
-                kind: OpKind::Conditional {
-                    cbit_label: condition_label(condition),
-                },
-                gate: Some(gate.clone()),
-            },
-            Instruction::Region(region) => PlacedOp {
-                label: format!("if[{}]", region.body().len()),
-                qubits: SmallVec::from_slice(region.qubits()),
-                kind: OpKind::Conditional {
-                    cbit_label: condition_label(region.condition()),
-                },
-                gate: None,
-            },
-        };
-        place_op(&mut moments, d, op);
-    });
-    moments
 }
 
 const WIRE: char = '\u{2500}'; // ─
@@ -275,32 +141,11 @@ impl GridCell {
 fn cell_label(op: &PlacedOp) -> Cow<'_, str> {
     match &op.kind {
         OpKind::Measure { cbit } => Cow::Owned(format!("M{cbit}")),
-        OpKind::Conditional { cbit_label } => Cow::Owned(format!("{cbit_label}?{}", op.label)),
+        OpKind::Conditional(condition) => {
+            Cow::Owned(format!("{}?{}", condition_label(condition), op.label))
+        }
         _ => Cow::Borrowed(&op.label),
     }
-}
-
-/// Give each moment's barriers a column ahead of its gates, or drop them when hidden.
-///
-/// Placement synchronizes a barrier's qubits without advancing them, so the next gate
-/// on those qubits shares the barrier's moment and would be drawn over it.
-pub(super) fn barrier_columns(
-    moments: Vec<Vec<PlacedOp>>,
-    show_barriers: bool,
-) -> Vec<Vec<PlacedOp>> {
-    let mut columns = Vec::with_capacity(moments.len());
-    for moment in moments {
-        let (barriers, ops): (Vec<_>, Vec<_>) = moment
-            .into_iter()
-            .partition(|op| matches!(op.kind, OpKind::Barrier));
-        if show_barriers && !barriers.is_empty() {
-            columns.push(barriers);
-        }
-        if !ops.is_empty() {
-            columns.push(ops);
-        }
-    }
-    columns
 }
 
 #[allow(clippy::needless_range_loop)]
@@ -315,51 +160,28 @@ fn render_moments(moments: &[Vec<PlacedOp>], num_qubits: usize, opts: &TextOptio
 
     let label_w = qubit_label_width(num_qubits);
 
-    let mut col_widths: Vec<usize> = Vec::with_capacity(moments.len());
-    for moment in moments {
-        let mut max_label = 1usize;
-        for op in moment {
-            if matches!(op.kind, OpKind::Barrier) {
-                continue;
-            }
-            max_label = max_label.max(cell_label(op).chars().count());
-        }
-        col_widths.push(max_label + 2);
-    }
-
-    let mut active_qubits: Vec<bool> = vec![false; num_qubits];
-    if !opts.show_idle_wires {
-        for moment in moments {
-            for op in moment {
-                for &q in &op.qubits {
-                    if q < num_qubits {
-                        active_qubits[q] = true;
-                    }
-                }
-            }
-        }
-    } else {
-        active_qubits.fill(true);
-    }
-
-    let visible_qubits: Vec<usize> = (0..num_qubits).filter(|&q| active_qubits[q]).collect();
-    if visible_qubits.is_empty() {
+    let wires = WireRows::new(moments, num_qubits, opts.show_idle_wires, opts.max_qubits);
+    let show_qubits = &wires.qubits;
+    let elided = wires.elided;
+    if show_qubits.is_empty() && elided == 0 {
         return vec!["(empty circuit)".to_string()];
     }
-
-    let max_vis_qubits = opts.max_qubits.unwrap_or(visible_qubits.len());
-    let show_qubits = &visible_qubits[..max_vis_qubits.min(visible_qubits.len())];
-    let elided = visible_qubits.len().saturating_sub(show_qubits.len());
-
-    let qubit_to_row: Vec<Option<usize>> = {
-        let mut map = vec![None; num_qubits];
-        for (row, &q) in show_qubits.iter().enumerate() {
-            map[q] = Some(row);
-        }
-        map
-    };
-
+    if show_qubits.is_empty() {
+        return vec![format!("  ... and {elided} more qubits")];
+    }
     let num_rows = show_qubits.len() * 2 - 1;
+    let col_widths: Vec<_> = moments
+        .iter()
+        .map(|moment| {
+            let width = moment
+                .iter()
+                .filter(|op| !op.is_boundary() && wires.visible(op))
+                .map(|op| cell_label(op).chars().count())
+                .max()
+                .unwrap_or(1);
+            width + 2
+        })
+        .collect();
 
     let mut grid: Vec<Vec<GridCell>> = Vec::with_capacity(num_rows);
     for r in 0..num_rows {
@@ -379,136 +201,59 @@ fn render_moments(moments: &[Vec<PlacedOp>], num_qubits: usize, opts: &TextOptio
 
     for (m_idx, moment) in moments.iter().enumerate() {
         let w = col_widths[m_idx];
+        // Crossings go behind the gates, regardless of instruction order.
         for op in moment {
-            match &op.kind {
-                OpKind::Single | OpKind::MultiFused => {
-                    for &q in &op.qubits {
-                        if let Some(row) = qubit_to_row.get(q).copied().flatten() {
-                            grid[row * 2][m_idx] = GridCell::gate(&op.label, w);
-                        }
-                    }
+            if matches!(
+                op.kind,
+                OpKind::Controlled { .. } | OpKind::TwoQubit | OpKind::Swap
+            ) && let Some((first, last)) = wires.span(op)
+            {
+                for (r, row) in grid
+                    .iter_mut()
+                    .enumerate()
+                    .take(last * 2)
+                    .skip(first * 2 + 1)
+                {
+                    row[m_idx] = if r % 2 == 1 {
+                        GridCell::vert_connector(w)
+                    } else {
+                        GridCell::gate("│", w)
+                    };
                 }
+            }
+        }
+
+        for op in moment.iter().filter(|op| wires.visible(op)) {
+            match &op.kind {
                 OpKind::Controlled { controls, target } => {
                     for &c in controls {
-                        if let Some(row) = qubit_to_row.get(c).copied().flatten() {
+                        if let Some(row) = wires.row_of(c) {
                             grid[row * 2][m_idx] = GridCell::control(w);
                         }
                     }
-                    if let Some(row) = qubit_to_row.get(*target).copied().flatten() {
-                        let tgt_label = match op.label.as_str() {
-                            "CX" => "X",
-                            "CZ" => "Z",
-                            "CU" => "U",
-                            other => {
-                                if other.starts_with("MCU") {
-                                    "U"
-                                } else {
-                                    &op.label
-                                }
-                            }
-                        };
-                        grid[row * 2][m_idx] = GridCell::gate(tgt_label, w);
-                    }
-                    let all_rows: Vec<usize> = controls
-                        .iter()
-                        .chain(std::iter::once(target))
-                        .filter_map(|&q| qubit_to_row.get(q).copied().flatten())
-                        .collect();
-                    if all_rows.len() >= 2 {
-                        let min_r = *all_rows.iter().min().unwrap();
-                        let max_r = *all_rows.iter().max().unwrap();
-                        for r in (min_r * 2 + 1)..(max_r * 2) {
-                            if r % 2 == 1 {
-                                grid[r][m_idx] = GridCell::vert_connector(w);
-                            } else {
-                                let row_qubit_idx = r / 2;
-                                if !all_rows.contains(&row_qubit_idx) {
-                                    grid[r][m_idx] = GridCell::gate(&VERT.to_string(), w);
-                                }
-                            }
-                        }
-                    }
-                }
-                OpKind::TwoQubit => {
-                    let rows: Vec<usize> = op
-                        .qubits
-                        .iter()
-                        .filter_map(|&q| qubit_to_row.get(q).copied().flatten())
-                        .collect();
-                    if rows.len() >= 2 {
-                        let min_r = *rows.iter().min().unwrap();
-                        let max_r = *rows.iter().max().unwrap();
-                        grid[min_r * 2][m_idx] = GridCell::gate(&op.label, w);
-                        grid[max_r * 2][m_idx] = GridCell::gate(&op.label, w);
-                        for r in (min_r * 2 + 1)..(max_r * 2) {
-                            if r % 2 == 1 {
-                                grid[r][m_idx] = GridCell::vert_connector(w);
-                            } else {
-                                let row_q = r / 2;
-                                if !rows.contains(&row_q) {
-                                    grid[r][m_idx] = GridCell::gate(&VERT.to_string(), w);
-                                }
-                            }
-                        }
-                    } else if let Some(&row) = rows.first() {
-                        grid[row * 2][m_idx] = GridCell::gate(&op.label, w);
+                    if let Some(row) = wires.row_of(*target) {
+                        grid[row * 2][m_idx] = GridCell::gate(op.target_label(), w);
                     }
                 }
                 OpKind::Swap => {
-                    let rows: Vec<usize> = op
-                        .qubits
-                        .iter()
-                        .filter_map(|&q| qubit_to_row.get(q).copied().flatten())
-                        .collect();
-                    if rows.len() == 2 {
-                        let (min_r, max_r) = (rows[0].min(rows[1]), rows[0].max(rows[1]));
-                        grid[min_r * 2][m_idx] = GridCell::swap_marker(w);
-                        grid[max_r * 2][m_idx] = GridCell::swap_marker(w);
-                        for r in (min_r * 2 + 1)..(max_r * 2) {
-                            if r % 2 == 1 {
-                                grid[r][m_idx] = GridCell::vert_connector(w);
-                            } else {
-                                let row_q = r / 2;
-                                if row_q != min_r && row_q != max_r {
-                                    grid[r][m_idx] = GridCell::gate(&VERT.to_string(), w);
-                                }
-                            }
-                        }
+                    for row in wires.rows(op) {
+                        grid[row * 2][m_idx] = GridCell::swap_marker(w);
                     }
                 }
-                OpKind::Barrier => {
-                    if opts.show_barriers {
-                        for &q in &op.qubits {
-                            if let Some(row) = qubit_to_row.get(q).copied().flatten() {
-                                grid[row * 2][m_idx] = GridCell::barrier(w);
-                            }
-                        }
+                OpKind::Barrier | OpKind::Save => {
+                    for row in wires.rows(op) {
+                        grid[row * 2][m_idx] = GridCell::barrier(w);
                     }
                 }
-                OpKind::Measure { .. } => {
-                    if let Some(row) = op
-                        .qubits
-                        .first()
-                        .and_then(|&q| qubit_to_row.get(q).copied().flatten())
-                    {
-                        grid[row * 2][m_idx] = GridCell::gate(&cell_label(op), w);
-                    }
-                }
-                OpKind::Reset => {
-                    if let Some(row) = op
-                        .qubits
-                        .first()
-                        .and_then(|&q| qubit_to_row.get(q).copied().flatten())
-                    {
-                        grid[row * 2][m_idx] = GridCell::gate("|0⟩", w);
-                    }
-                }
-                OpKind::Conditional { .. } => {
+                OpKind::Single
+                | OpKind::TwoQubit
+                | OpKind::MultiFused
+                | OpKind::Measure { .. }
+                | OpKind::Reset
+                | OpKind::Conditional(_) => {
                     let label = cell_label(op);
-                    for &q in &op.qubits {
-                        if let Some(row) = qubit_to_row.get(q).copied().flatten() {
-                            grid[row * 2][m_idx] = GridCell::gate(&label, w);
-                        }
+                    for row in wires.rows(op) {
+                        grid[row * 2][m_idx] = GridCell::gate(&label, w);
                     }
                 }
             }
@@ -728,8 +473,7 @@ fn render_depth_profile(lines: &mut Vec<String>, moments: &[Vec<PlacedOp>]) {
 
 const HEATMAP_CHARS: &[char] = &[' ', '\u{2591}', '\u{2592}', '\u{2593}', '\u{2588}'];
 
-fn render_heatmap(circuit: &Circuit, opts: &TextOptions) -> Vec<String> {
-    let moments = assign_moments(circuit);
+fn render_heatmap(circuit: &Circuit, moments: &[Vec<PlacedOp>], opts: &TextOptions) -> Vec<String> {
     if moments.is_empty() || circuit.num_qubits == 0 {
         return vec!["(empty circuit)".to_string()];
     }
@@ -738,33 +482,13 @@ fn render_heatmap(circuit: &Circuit, opts: &TextOptions) -> Vec<String> {
     let depth = moments.len();
 
     let max_cols = (opts.fold_width.saturating_sub(14)).max(20);
-    let max_rows = 40.min(n);
-
-    let col_bucket = depth.div_ceil(max_cols).max(1);
-    let row_bucket = n.div_ceil(max_rows).max(1);
-    let actual_cols = depth.div_ceil(col_bucket);
-    let actual_rows = n.div_ceil(row_bucket);
-
-    let mut grid = vec![vec![0usize; actual_cols]; actual_rows];
-    for (m_idx, moment) in moments.iter().enumerate() {
-        let col = m_idx / col_bucket;
-        for op in moment {
-            for &q in &op.qubits {
-                if q < n {
-                    let row = q / row_bucket;
-                    grid[row][col] += 1;
-                }
-            }
-        }
-    }
-
-    let max_density = grid
-        .iter()
-        .flat_map(|r| r.iter())
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let Heatmap {
+        grid,
+        row_bucket,
+        max_density,
+        ..
+    } = Heatmap::new(moments, n, 40, max_cols, 0);
+    let actual_cols = grid[0].len();
 
     let mut lines = Vec::new();
     lines.push(format!(
@@ -833,9 +557,8 @@ fn render_heatmap(circuit: &Circuit, opts: &TextOptions) -> Vec<String> {
     lines
 }
 
-fn render_summary(circuit: &Circuit) -> Vec<String> {
+fn render_summary(circuit: &Circuit, moments: &[Vec<PlacedOp>]) -> Vec<String> {
     let mut lines = Vec::new();
-    let moments = assign_moments(circuit);
     let depth = moments.len();
     lines.push(format!(
         "Circuit: {} qubits, {} gates, depth {}",
@@ -904,7 +627,7 @@ fn render_summary(circuit: &Circuit) -> Vec<String> {
     render_connectivity(&mut lines, circuit);
     lines.push(String::new());
 
-    render_depth_profile(&mut lines, &moments);
+    render_depth_profile(&mut lines, moments);
     lines.push(String::new());
 
     let n = circuit.num_qubits;
@@ -970,7 +693,7 @@ fn render_summary(circuit: &Circuit) -> Vec<String> {
 
     lines.push(String::new());
 
-    let heatmap = render_heatmap(circuit, &TextOptions::default());
+    let heatmap = render_heatmap(circuit, moments, &TextOptions::default());
     lines.extend(heatmap);
     lines.push(String::new());
 
@@ -1006,15 +729,15 @@ fn render_summary(circuit: &Circuit) -> Vec<String> {
 }
 
 impl Circuit {
-    /// Render the circuit as a Unicode wire diagram; circuits over 64 qubits
-    /// or 500 moments fall back to [`summary`](Self::summary) output.
+    /// Render a Unicode wire diagram; an unbounded dimension over 64 qubits or
+    /// 500 moments falls back to [`summary`](Self::summary).
     pub fn draw(&self, opts: &TextOptions) -> String {
         let moments = assign_moments(self);
-        let use_summary =
-            self.num_qubits > SUMMARY_QUBIT_THRESHOLD || moments.len() > SUMMARY_MOMENT_THRESHOLD;
+        let use_summary = (self.num_qubits > SUMMARY_QUBIT_THRESHOLD && opts.max_qubits.is_none())
+            || (moments.len() > SUMMARY_MOMENT_THRESHOLD && opts.max_moments.is_none());
 
         if use_summary {
-            return render_summary(self).join("\n");
+            return render_summary(self, &moments).join("\n");
         }
 
         let moments = barrier_columns(moments, opts.show_barriers);
@@ -1028,13 +751,13 @@ impl Circuit {
     /// Render a statistics report: gate counts, connectivity, depth profile,
     /// qubit activity, gate-density heatmap, and circuit classification.
     pub fn summary(&self) -> String {
-        render_summary(self).join("\n")
+        render_summary(self, &assign_moments(self)).join("\n")
     }
 
     /// Render the gate-density heatmap (qubits by moments) as text, bucketing
     /// rows and columns to fit within `opts.fold_width`.
     pub fn heatmap(&self, opts: &TextOptions) -> String {
-        render_heatmap(self, opts).join("\n")
+        render_heatmap(self, &assign_moments(self), opts).join("\n")
     }
 }
 

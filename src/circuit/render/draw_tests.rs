@@ -159,6 +159,104 @@ fn max_moments_truncates_and_says_so() {
 }
 
 #[test]
+fn large_circuit_draws_when_both_dimensions_are_bounded() {
+    let circuit = crate::circuits::ghz_circuit(512);
+    let opts = TextOptions {
+        max_qubits: Some(3),
+        max_moments: Some(4),
+        ..Default::default()
+    };
+    let text = circuit.draw(&opts);
+    assert!(text.contains("q[0]"));
+    assert!(text.contains("and 509 more qubits"));
+    assert!(text.contains("truncated at moment 4 of 512"));
+    assert!(
+        circuit
+            .draw(&TextOptions {
+                max_qubits: None,
+                ..opts
+            })
+            .contains("Circuit: 512 qubits")
+    );
+    assert!(
+        circuit
+            .draw(&TextOptions {
+                max_moments: None,
+                ..opts
+            })
+            .contains("Circuit: 512 qubits")
+    );
+    assert!(
+        circuit
+            .draw(&TextOptions {
+                max_qubits: Some(0),
+                ..opts
+            })
+            .contains("512 more qubits")
+    );
+}
+
+#[test]
+fn crossing_connectors_preserve_conditional_gates_in_either_order() {
+    for gate in [Gate::Cx, Gate::Rzz(0.5), Gate::Swap] {
+        let mut builder = CircuitBuilder::new_with_classical(3, 1);
+        builder
+            .measure(0, 0)
+            .conditional(ClassicalCondition::BitIsOne(0), Gate::X, &[1]);
+        let mut circuit = builder.build();
+        circuit.add_gate(gate, &[0, 2]);
+        let expected = circuit.draw(&TextOptions::default());
+        assert!(expected.contains("c[0]?X"), "{expected}");
+        circuit.instructions.swap(1, 2);
+        assert_eq!(circuit.draw(&TextOptions::default()), expected);
+    }
+}
+
+#[test]
+fn hidden_condition_does_not_widen_text_column() {
+    let mut builder = CircuitBuilder::new_with_classical(2, 1);
+    builder.x(0);
+    let opts = TextOptions {
+        max_qubits: Some(1),
+        ..Default::default()
+    };
+    let expected = CircuitBuilder::new_with_classical(2, 1)
+        .x(0)
+        .build()
+        .draw(&opts);
+    builder.conditional(ClassicalCondition::BitIsOne(0), Gate::X, &[1]);
+    assert_eq!(builder.build().draw(&opts), expected);
+}
+
+#[test]
+fn guarded_writes_wait_for_readers_and_only_delay_their_consumers() {
+    use ClassicalCondition::BitIsOne;
+    let circuit = CircuitBuilder::new_with_classical(6, 3)
+        .h(0)
+        .measure(0, 0)
+        .conditional(BitIsOne(0), Gate::X, &[1])
+        .guarded(BitIsOne(1), |body| {
+            body.conditional(BitIsOne(0), Gate::Z, &[2]).measure(2, 2);
+        })
+        .conditional(BitIsOne(2), Gate::H, &[3])
+        .measure(4, 0)
+        .conditional(BitIsOne(1), Gate::X, &[5])
+        .build();
+    let moments = assign_moments(&circuit);
+    let layer = |q| {
+        moments
+            .iter()
+            .position(|m| m.iter().any(|op| op.qubits.contains(&q)))
+            .unwrap()
+    };
+    assert_eq!(layer(1), 2);
+    assert_eq!(layer(2), 2);
+    assert_eq!(layer(3), 3);
+    assert_eq!(layer(4), 3);
+    assert_eq!(layer(5), 0);
+}
+
+#[test]
 fn swap_gate_display() {
     let circuit = CircuitBuilder::new(2).swap(0, 1).build();
     let text = circuit.draw(&TextOptions::default());

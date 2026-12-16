@@ -1,0 +1,161 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+body {
+  margin: 16px;
+}
+h3 {
+  margin: 0;
+}
+.viz-controls,
+.form-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.text-small {
+  font-size: 12px;
+}
+.text-muted {
+  color: color-mix(in srgb, CanvasText 74%, Canvas);
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+.btn,
+.form-control {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, CanvasText 21%, Canvas);
+  padding: 6px 12px;
+  border-radius: 20px;
+  min-height: 36px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.btn-ghost {
+  border-color: transparent;
+  width: 36px;
+  padding: 0;
+}
+.btn:enabled:hover {
+  background: color-mix(in srgb, CanvasText 7%, Canvas);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.form-control,
+.form-range {
+  width: 100%;
+  margin: 0;
+}
+.form-control {
+  border-radius: 9px;
+}
+.form-range {
+  accent-color: CanvasText;
+}
+.sr-only {
+  position: absolute;
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (pointer: coarse) {
+  .btn,
+  .form-control,
+  .form-range,
+  .form-check {
+    min-height: 44px;
+  }
+  .btn-ghost {
+    width: 44px;
+  }
+  .form-control {
+    font-size: 16px;
+  }
+}
+
+#pq-lichen-zoom .bar,
+#pq-lichen-zoom .band,
+#pq-lichen-zoom .join,
+#pq-lichen-zoom .key,
+#pq-lichen-zoom .legend,
+#pq-lichen-zoom .legend span,
+#pq-lichen-zoom .key span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+}
+#pq-lichen-zoom .bar {
+  justify-content: space-between;
+  margin-bottom: 9px;
+}
+#pq-lichen-zoom .band {
+  justify-content: space-between;
+  margin: 7px 0;
+}
+#pq-lichen-zoom .key span,
+#pq-lichen-zoom .legend span {
+  gap: 5px;
+}
+#pq-lichen-zoom .key i {
+  height: 10px;
+  width: 10px;
+}
+#pq-lichen-zoom .sizer {
+  width: clamp(86px, 14vw, 165px);
+}
+#pq-lichen-zoom .entry {
+  width: 113px;
+}
+#pq-lichen-zoom .join {
+  gap: 6px;
+}
+#pq-lichen-zoom .drawing {
+  display: block;
+  width: 100%;
+  touch-action: none;
+  user-select: none;
+}
+#pq-lichen-zoom .read {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+#pq-lichen-zoom h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+#pq-lichen-zoom [hidden] {
+  display: none;
+}
+#pq-lichen-zoom .foot {
+  margin-top: 10px;
+}
+@media (max-width: 430px) {
+  #pq-lichen-zoom .sizer {
+    width: 66px;
+  }
+  #pq-lichen-zoom .entry {
+    width: 97px;
+  }
+  #pq-lichen-zoom .join {
+    gap: 5px;
+  }
+}

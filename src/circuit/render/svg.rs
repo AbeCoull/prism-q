@@ -6,11 +6,13 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use super::draw::{OpKind, PlacedOp, assign_moments, barrier_columns};
+use super::layout::{Heatmap, OpKind, PlacedOp, WireRows, assign_moments, barrier_columns};
 use crate::circuit::Circuit;
 use crate::gates::Gate;
 
-const GATE_CORNER_RADIUS: f64 = 1.0;
+mod feedback;
+
+const GATE_CORNER_RADIUS: f64 = 0.0;
 const LABEL_GAP: f64 = 8.0;
 const CHAR_WIDTH_FACTOR: f64 = 0.62;
 const LABEL_PADDING: f64 = 16.0;
@@ -18,7 +20,7 @@ const LABEL_PADDING: f64 = 16.0;
 /// Layout and theme options for SVG rendering of a [`Circuit`].
 ///
 /// All lengths are in SVG user units. `Default` gives the light theme with
-/// animations on and every annotation layer (legend, header, topology) off.
+/// animations off and every annotation layer (legend, header, topology) off.
 pub struct SvgOptions {
     pub wire_spacing: f64,
     /// Minimum width of a moment column; wide gate labels stretch it.
@@ -74,7 +76,7 @@ impl Default for SvgOptions {
             show_barriers: true,
             dark_mode: false,
             auto_theme: false,
-            animate: true,
+            animate: false,
             show_legend: false,
             show_stats_header: false,
             compact: false,
@@ -107,82 +109,82 @@ struct Theme {
 }
 
 const LIGHT: Theme = Theme {
-    bg: "#ffffff",
-    wire: "#626262",
-    text: "#252525",
-    control_dot: "#252525",
-    control_border: "#ffffff",
-    swap_stroke: "#454545",
-    barrier: "#b0b0b0",
+    bg: "#faf7ec",
+    wire: "#797b72",
+    text: "#1e252d",
+    control_dot: "#1e252d",
+    control_border: "#faf7ec",
+    swap_stroke: "#1e252d",
+    barrier: "#9b9586",
     standard: GateStyle {
-        fill: "#ffffff",
-        stroke: "#363636",
-        text: "#252525",
+        fill: "#202832",
+        stroke: "#202832",
+        text: "#fffdf4",
     },
     parametric: GateStyle {
-        fill: "#ffffff",
-        stroke: "#4c6775",
-        text: "#252525",
+        fill: "#d9e6fa",
+        stroke: "#214f9c",
+        text: "#143d84",
     },
     phase: GateStyle {
-        fill: "#ffffff",
-        stroke: "#5d6e64",
-        text: "#252525",
+        fill: "#f5ce60",
+        stroke: "#795215",
+        text: "#49310a",
     },
     controlled: GateStyle {
-        fill: "#ffffff",
-        stroke: "#303030",
-        text: "#252525",
+        fill: "#faf7ec",
+        stroke: "#202832",
+        text: "#202832",
     },
     measure: GateStyle {
-        fill: "#f2f2f2",
-        stroke: "#7b6650",
-        text: "#54432f",
+        fill: "#b73e22",
+        stroke: "#932f18",
+        text: "#fff7e9",
     },
     multi: GateStyle {
-        fill: "#ffffff",
-        stroke: "#707070",
-        text: "#454545",
+        fill: "#e2dfd5",
+        stroke: "#5b544b",
+        text: "#352f29",
     },
 };
 
 const DARK: Theme = Theme {
-    bg: "#181818",
-    wire: "#858585",
-    text: "#dddddd",
-    control_dot: "#dddddd",
-    control_border: "#181818",
-    swap_stroke: "#cccccc",
-    barrier: "#777777",
+    bg: "#181e26",
+    wire: "#88919a",
+    text: "#f6efdc",
+    control_dot: "#f6efdc",
+    control_border: "#181e26",
+    swap_stroke: "#f6efdc",
+    barrier: "#767774",
     standard: GateStyle {
-        fill: "#181818",
-        stroke: "#cccccc",
-        text: "#dddddd",
+        fill: "#f3ead6",
+        stroke: "#f3ead6",
+        text: "#1c232d",
     },
     parametric: GateStyle {
-        fill: "#181818",
-        stroke: "#8fa7b5",
-        text: "#dddddd",
+        fill: "#233c68",
+        stroke: "#93baff",
+        text: "#dfeaff",
     },
     phase: GateStyle {
-        fill: "#181818",
-        stroke: "#9aafa2",
-        text: "#dddddd",
+        fill: "#f0bd4c",
+        stroke: "#f8d781",
+        text: "#322616",
     },
     controlled: GateStyle {
-        fill: "#181818",
-        stroke: "#dddddd",
-        text: "#dddddd",
+        fill: "#181e26",
+        stroke: "#f2ead8",
+        text: "#f2ead8",
     },
     measure: GateStyle {
-        fill: "#242424",
-        stroke: "#ab9986",
-        text: "#c5b5a2",
+        fill: "#f2865b",
+        stroke: "#fda37e",
+        text: "#351e19",
     },
     multi: GateStyle {
-        fill: "#181818",
-        stroke: "#a2a2a2",
-        text: "#cccccc",
+        fill: "#3d4146",
+        stroke: "#b8b3a8",
+        text: "#f6efdc",
     },
 };
 
@@ -263,10 +265,8 @@ impl Theme {
 
 fn classify_gate(gate: Option<&Gate>) -> GateCategory {
     match gate {
-        Some(Gate::S | Gate::T | Gate::Sdg | Gate::Tdg) => GateCategory::Phase,
-        Some(Gate::Rx(_) | Gate::Ry(_) | Gate::Rz(_) | Gate::P(_) | Gate::Rzz(_)) => {
-            GateCategory::Parametric
-        }
+        Some(Gate::S | Gate::T | Gate::Sdg | Gate::Tdg | Gate::P(_)) => GateCategory::Phase,
+        Some(Gate::Rx(_) | Gate::Ry(_) | Gate::Rz(_) | Gate::Rzz(_)) => GateCategory::Parametric,
         _ => GateCategory::Standard,
     }
 }
@@ -274,19 +274,19 @@ fn classify_gate(gate: Option<&Gate>) -> GateCategory {
 fn heatmap_stops(dark_mode: bool) -> [(f64, f64, f64); 5] {
     if dark_mode {
         [
-            (24.0, 24.0, 24.0),
-            (33.0, 68.0, 105.0),
-            (50.0, 108.0, 158.0),
-            (92.0, 164.0, 206.0),
-            (185.0, 230.0, 243.0),
+            (24.0, 30.0, 38.0),
+            (44.0, 69.0, 104.0),
+            (69.0, 110.0, 165.0),
+            (118.0, 164.0, 222.0),
+            (187.0, 216.0, 255.0),
         ]
     } else {
         [
-            (241.0, 241.0, 241.0),
-            (199.0, 217.0, 240.0),
-            (143.0, 181.0, 222.0),
-            (77.0, 135.0, 194.0),
-            (36.0, 90.0, 146.0),
+            (250.0, 247.0, 236.0),
+            (190.0, 209.0, 235.0),
+            (126.0, 163.0, 210.0),
+            (64.0, 111.0, 179.0),
+            (26.0, 65.0, 130.0),
         ]
     }
 }
@@ -364,15 +364,6 @@ fn gate_label(op: &PlacedOp) -> Cow<'_, str> {
     Cow::Borrowed(&op.label)
 }
 
-fn conditional_label(op: &PlacedOp, cbit_label: &str) -> String {
-    let label = gate_label(op);
-    if let Some((name, value)) = parameter_parts(&label) {
-        format!("{cbit_label}?{name}({})", display_parameter(value))
-    } else {
-        format!("{cbit_label}?{label}")
-    }
-}
-
 fn gate_width(label: &str, opts: &SvgOptions) -> f64 {
     let width = if let Some((name, value)) = parameter_parts(label) {
         label_width(name, opts.font_size).max(label_width(
@@ -385,6 +376,23 @@ fn gate_width(label: &str, opts: &SvgOptions) -> f64 {
     width.max(opts.gate_min_width)
 }
 
+fn category(op: &PlacedOp) -> GateCategory {
+    match op.kind {
+        OpKind::MultiFused => GateCategory::Multi,
+        OpKind::Measure { .. } | OpKind::Reset => GateCategory::Measure,
+        OpKind::Controlled { .. } => controlled_category(op),
+        _ => classify_gate(op.gate.as_ref()),
+    }
+}
+
+fn controlled_category(op: &PlacedOp) -> GateCategory {
+    if op.gate.as_ref().and_then(Gate::controlled_phase).is_some() {
+        GateCategory::Phase
+    } else {
+        GateCategory::Controlled
+    }
+}
+
 fn controlled_target_label(op: &PlacedOp) -> Cow<'_, str> {
     if let Some(phase) = op.gate.as_ref().and_then(Gate::controlled_phase) {
         let angle = phase.arg();
@@ -395,11 +403,10 @@ fn controlled_target_label(op: &PlacedOp) -> Cow<'_, str> {
             format!("P({angle})")
         });
     }
-    Cow::Borrowed(match op.label.as_str() {
-        "CZ" => "Z",
-        "CU" => "U",
-        other if other.starts_with("MCU") => "U",
-        other => other,
+    Cow::Borrowed(if op.label == "CX" {
+        "CX"
+    } else {
+        op.target_label()
     })
 }
 
@@ -429,7 +436,7 @@ fn empty_svg(theme: &Theme) -> String {
     )
 }
 
-fn tooltip(op: &PlacedOp) -> String {
+fn tooltip(op: &PlacedOp, label: Option<&feedback::Label>) -> String {
     let qs: Vec<String> = op.qubits.iter().map(|q| format!("q[{q}]")).collect();
     let mut tip = match &op.kind {
         OpKind::Controlled { controls, target } => {
@@ -443,7 +450,19 @@ fn tooltip(op: &PlacedOp) -> String {
         }
         OpKind::Swap => format!("SWAP {} ↔ {}", qs[0], qs[1]),
         OpKind::Measure { cbit } => format!("Measure {} → c[{}]", qs[0], cbit),
+        OpKind::Save => format!("Save {} on {}", op.label, qs.join(", ")),
         OpKind::Barrier => format!("Barrier on {}", qs.join(", ")),
+        OpKind::Conditional(condition) => {
+            format!(
+                "{} on {} {}",
+                gate_label(op),
+                qs.join(", "),
+                label.map_or_else(
+                    || Cow::Owned(feedback::predicate(condition)),
+                    |label| Cow::Borrowed(&label.predicate)
+                )
+            )
+        }
         _ => format!("{} on {}", gate_label(op), qs.join(", ")),
     };
     let angle = match op.gate.as_ref() {
@@ -462,22 +481,25 @@ fn tooltip(op: &PlacedOp) -> String {
 const CLASSICAL_WIRE_SPACING: f64 = 30.0;
 const ELLIPSIS_GAP: f64 = 40.0;
 
-/// Geometry of one wire diagram, computed before anything is written.
-///
-/// `moments` is already cut to `max_moments`, and a column hidden by the ellipsis
-/// has a NaN `col_x`.
+struct PositionedOp<'a> {
+    op: &'a PlacedOp,
+    moment: usize,
+    x: f64,
+    condition: Option<Box<feedback::Label>>,
+}
+
+fn measure_width(opts: &SvgOptions) -> f64 {
+    opts.gate_min_width.max(36.0)
+}
+
 struct SvgLayout<'a> {
-    moments: &'a [Vec<PlacedOp>],
+    gates: Vec<PositionedOp<'a>>,
+    categories: HashSet<GateCategory>,
     num_qubits: usize,
     num_classical_bits: usize,
     max_moments: usize,
-    show_qubits: Vec<usize>,
-    qubit_to_row: Vec<Option<usize>>,
-    num_rows: usize,
-    ellipsis: Option<(usize, usize)>,
-    ellipsis_x: f64,
-    col_widths: Vec<f64>,
-    col_x: Vec<f64>,
+    wires: WireRows,
+    ellipsis_x: Option<f64>,
     stats: String,
     circuit_width: f64,
     circuit_height: f64,
@@ -496,13 +518,9 @@ impl SvgLayout<'_> {
     }
 
     fn classical_y(&self, cbit: usize, opts: &SvgOptions) -> f64 {
-        self.wire_y(self.num_rows - 1, opts)
+        self.wire_y(self.wires.qubits.len() - 1, opts)
             + self.classical_gap
             + cbit as f64 * CLASSICAL_WIRE_SPACING
-    }
-
-    fn row_of(&self, q: usize) -> Option<usize> {
-        self.qubit_to_row.get(q).copied().flatten()
     }
 }
 
@@ -520,12 +538,7 @@ fn layout<'a>(
     let content_columns: Vec<usize> = moments
         .iter()
         .enumerate()
-        .filter_map(|(i, moment)| {
-            moment
-                .iter()
-                .any(|op| !matches!(op.kind, OpKind::Barrier))
-                .then_some(i)
-        })
+        .filter_map(|(i, moment)| moment.iter().any(|op| !op.is_boundary()).then_some(i))
         .collect();
     let max_moments = opts
         .max_moments
@@ -541,41 +554,11 @@ fn layout<'a>(
     let moments = &moments[..moment_end];
     let content_columns = &content_columns[..max_moments];
 
-    let mut active_qubits = vec![false; num_qubits];
-    if !opts.show_idle_wires {
-        for moment in moments {
-            for op in moment {
-                for &q in &op.qubits {
-                    if q < num_qubits {
-                        active_qubits[q] = true;
-                    }
-                }
-            }
-        }
-    } else {
-        active_qubits.fill(true);
-    }
-
-    let visible_qubits: Vec<usize> = (0..num_qubits).filter(|&q| active_qubits[q]).collect();
-    if visible_qubits.is_empty() {
+    let wires = WireRows::new(moments, num_qubits, opts.show_idle_wires, opts.max_qubits);
+    let num_rows = wires.qubits.len();
+    if num_rows == 0 {
         return None;
     }
-
-    let max_vis = opts
-        .max_qubits
-        .unwrap_or(visible_qubits.len())
-        .min(visible_qubits.len());
-    let show_qubits = visible_qubits[..max_vis].to_vec();
-
-    let qubit_to_row: Vec<Option<usize>> = {
-        let mut map = vec![None; num_qubits];
-        for (row, &q) in show_qubits.iter().enumerate() {
-            map[q] = Some(row);
-        }
-        map
-    };
-
-    let num_rows = show_qubits.len();
 
     let ellipsis = opts.ellipsis_mode.and_then(|(first, last)| {
         if first.saturating_add(last) < content_columns.len() {
@@ -591,65 +574,80 @@ fn layout<'a>(
         }
     });
 
-    let mut col_widths: Vec<f64> = Vec::with_capacity(moments.len());
-    for moment in moments {
-        if moment.iter().all(|op| matches!(op.kind, OpKind::Barrier)) {
-            col_widths.push(opts.moment_width * 0.4);
-            continue;
-        }
-        let mut max_w = opts.gate_min_width;
-        for op in moment {
-            let w = match &op.kind {
-                OpKind::Conditional { cbit_label } => {
-                    gate_width(&conditional_label(op, cbit_label), opts)
-                }
-                OpKind::Controlled { .. } => gate_width(&controlled_target_label(op), opts),
-                _ => gate_width(&gate_label(op), opts),
-            };
-            if w > max_w {
-                max_w = w;
-            }
-        }
-        let measurements = moment
-            .iter()
-            .filter(|op| matches!(op.kind, OpKind::Measure { .. }))
-            .count();
-        let shared_lane = usize::from(
-            moment
-                .iter()
-                .any(|op| !matches!(op.kind, OpKind::Measure { .. })),
-        );
-        col_widths
-            .push((max_w + LABEL_GAP).max(opts.moment_width) * (measurements + shared_lane) as f64);
-    }
-
-    let mut col_x: Vec<f64> = Vec::with_capacity(moments.len());
+    let mut gates = Vec::new();
     let mut cx_pos = opts.padding_left;
-    let mut ellipsis_x = 0.0_f64;
-    for (i, &w) in col_widths.iter().enumerate() {
+    let mut ellipsis_x = None;
+    for (i, moment) in moments.iter().enumerate() {
         if let Some((first_end, last_start)) = ellipsis {
             if i == first_end {
-                ellipsis_x = cx_pos;
+                ellipsis_x = Some(cx_pos);
                 cx_pos += ELLIPSIS_GAP;
             }
             if i >= first_end && i < last_start {
-                col_x.push(f64::NAN);
                 continue;
             }
         }
-        col_x.push(cx_pos);
-        cx_pos += w;
+        let start = gates.len();
+        let mut shared = 0.0_f64;
+        for op in moment.iter().filter(|op| wires.visible(op)) {
+            let mut condition = None;
+            match &op.kind {
+                OpKind::Measure { .. } => {}
+                OpKind::Conditional(test) => {
+                    condition = Some(Box::new(feedback::Label::new(op, test, opts)));
+                }
+                OpKind::Barrier | OpKind::Save => {
+                    shared = opts.moment_width * 0.4;
+                    if !opts.show_barriers {
+                        continue;
+                    }
+                }
+                _ => {
+                    let label = if matches!(op.kind, OpKind::Controlled { .. }) {
+                        controlled_target_label(op)
+                    } else {
+                        gate_label(op)
+                    };
+                    shared = shared
+                        .max(gate_width(&label, opts) + LABEL_GAP)
+                        .max(opts.moment_width);
+                }
+            }
+            gates.push(PositionedOp {
+                op,
+                moment: i,
+                x: 0.0,
+                condition,
+            });
+        }
+
+        // Each vertical path to a classical wire needs its own lane after the shared column.
+        let center = cx_pos + shared / 2.0;
+        cx_pos += shared;
+        for gate in &mut gates[start..] {
+            let width = if let Some(label) = &gate.condition {
+                label.width
+            } else if matches!(gate.op.kind, OpKind::Measure { .. }) {
+                measure_width(opts)
+            } else {
+                gate.x = center;
+                continue;
+            };
+            let lane = (width + LABEL_GAP * 2.0).max(opts.moment_width);
+            gate.x = cx_pos + lane / 2.0;
+            cx_pos += lane;
+        }
     }
 
     let stats = if opts.show_stats_header {
         let gate_count = moments
             .iter()
             .flatten()
-            .filter(|op| !matches!(op.kind, OpKind::Barrier | OpKind::Measure { .. }))
+            .filter(|op| !op.is_boundary() && !matches!(op.kind, OpKind::Measure { .. }))
             .count();
         let depth = moments
             .iter()
-            .filter(|m| m.iter().any(|op| !matches!(op.kind, OpKind::Barrier)))
+            .filter(|m| m.iter().any(|op| !op.is_boundary()))
             .count();
         format!(
             "{} qubit{} \u{00b7} {} gate{} \u{00b7} depth {}",
@@ -667,22 +665,18 @@ fn layout<'a>(
         circuit_width = circuit_width
             .max(opts.padding_left + label_width(&stats, opts.font_size) + opts.padding_right);
     }
+    let mut categories = HashSet::new();
     if opts.show_legend {
-        let present: HashSet<_> = moments
-            .iter()
-            .flatten()
-            .filter_map(|op| match op.kind {
-                OpKind::Barrier | OpKind::Swap => None,
-                OpKind::MultiFused => Some(GateCategory::Multi),
-                OpKind::Controlled { .. } => Some(GateCategory::Controlled),
-                OpKind::Measure { .. } | OpKind::Reset => Some(GateCategory::Measure),
-                _ => Some(classify_gate(op.gate.as_ref())),
-            })
-            .collect();
+        for gate in &gates {
+            let op = gate.op;
+            if !op.is_boundary() && !matches!(op.kind, OpKind::Swap) {
+                categories.insert(category(op));
+            }
+        }
         let font = opts.font_size * 0.92;
         let legend_width: f64 = LEGEND_ORDER
             .iter()
-            .filter(|c| present.contains(c))
+            .filter(|c| categories.contains(c))
             .map(|cat| legend_item_width(cat, font))
             .sum();
         circuit_width = circuit_width.max(opts.padding_left + legend_width + opts.padding_right);
@@ -727,17 +721,13 @@ fn layout<'a>(
     let total_height = circuit_height + legend_extra;
 
     Some(SvgLayout {
-        moments,
+        gates,
+        categories,
         num_qubits,
         num_classical_bits,
         max_moments,
-        show_qubits,
-        qubit_to_row,
-        num_rows,
-        ellipsis,
+        wires,
         ellipsis_x,
-        col_widths,
-        col_x,
         stats,
         circuit_width,
         circuit_height,
@@ -757,7 +747,6 @@ fn emit_header_defs(svg: &mut String, l: &SvgLayout, theme: &Theme, opts: &SvgOp
     let total_height = l.total_height;
     let num_qubits = l.num_qubits;
     let max_moments = l.max_moments;
-    let moments = l.moments;
     let stats = &l.stats;
     let _ = writeln!(
         svg,
@@ -788,9 +777,11 @@ fn emit_header_defs(svg: &mut String, l: &SvgLayout, theme: &Theme, opts: &SvgOp
          .pq-circuit text{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\
          text-rendering:optimizeLegibility;\
          font-variant-numeric:tabular-nums;}}\
-         .pq-circuit .gate text{{font-family:Cambria,'Times New Roman',serif;}}\
-         .pq-circuit .gate .gate-name{{font-style:italic;}}\
-         .pq-circuit .gate .gate-param{{font-family:Arial,Helvetica,sans-serif;fill:var(--text);opacity:0.85;}}\
+         .pq-circuit .gate .gate-name{{font-family:Arial,Helvetica,sans-serif;font-weight:700;}}\
+         .pq-circuit .gate .gate-label{{font-family:Arial,Helvetica,sans-serif;font-weight:600;}}\
+         .pq-circuit .gate .gate-param{{font-weight:600;}}\
+         .pq-circuit .gate .predicate{{fill:var(--text);}}\
+         .pq-circuit .gate .predicate-band{{fill:var(--bg);stroke:none;}}\
          .pq-circuit .gate,.pq-circuit .ctrl{{{anim_gate}}}",
         opts.font_size,
     );
@@ -811,7 +802,7 @@ fn emit_header_defs(svg: &mut String, l: &SvgLayout, theme: &Theme, opts: &SvgOp
         svg,
         ".pq-circuit .qlabel{{font-family:Cambria,'Times New Roman',serif;}}\
          .pq-circuit .stats{{font-family:Arial,Helvetica,sans-serif;}}\
-         .pq-circuit .qlabel{{fill:var(--text);}}\
+         .pq-circuit .qlabel{{fill:var(--text);font-weight:600;}}\
          .pq-circuit .qlabel:not([font-size]){{font-size:{:.1}px;}}",
         opts.font_size * 0.92,
     );
@@ -821,7 +812,7 @@ fn emit_header_defs(svg: &mut String, l: &SvgLayout, theme: &Theme, opts: &SvgOp
             "@keyframes gate-in{{from{{opacity:0;transform:translateY(4px)}}\
              to{{opacity:1;transform:translateY(0)}}}}"
         );
-        let max_m = moments.len().min(50);
+        let max_m = l.gates.last().map_or(0, |g| (g.moment + 1).min(50));
         for i in 0..=max_m {
             let _ = write!(svg, ".pq-circuit .m{i}{{animation-delay:{}ms}}", i * 30);
         }
@@ -861,7 +852,7 @@ fn emit_header_defs(svg: &mut String, l: &SvgLayout, theme: &Theme, opts: &SvgOp
 /// Write the wire layer: qubit labels and wires, then the classical register.
 fn emit_wires(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) {
     svg.push_str("<g id=\"layer-wires\">\n");
-    for (row, &q) in l.show_qubits.iter().enumerate() {
+    for (row, &q) in l.wires.qubits.iter().enumerate() {
         let y = l.wire_y(row, opts);
         emit_register_label(svg, "q", q, opts.padding_left - LABEL_GAP, y, opts);
     }
@@ -871,7 +862,7 @@ fn emit_wires(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) {
     } else {
         "shape-rendering=\"crispEdges\""
     };
-    for row in 0..l.num_rows {
+    for row in 0..l.wires.qubits.len() {
         let y = l.wire_y(row, opts);
         let _ = writeln!(
             svg,
@@ -894,36 +885,32 @@ fn emit_classical(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) {
         let _ = writeln!(
             svg,
             "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-             stroke=\"var(--wire)\" stroke-width=\"0.5\" stroke-linecap=\"round\"/>",
+             stroke=\"var(--wire)\" stroke-width=\"0.9\" stroke-linecap=\"round\"/>",
             opts.padding_left,
-            cy - 1.0,
+            cy - 1.5,
             wire_end,
-            cy - 1.0,
+            cy - 1.5,
         );
         let _ = writeln!(
             svg,
             "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-             stroke=\"var(--wire)\" stroke-width=\"0.5\" stroke-linecap=\"round\"/>",
+             stroke=\"var(--wire)\" stroke-width=\"0.9\" stroke-linecap=\"round\"/>",
             opts.padding_left,
-            cy + 1.0,
+            cy + 1.5,
             wire_end,
-            cy + 1.0,
+            cy + 1.5,
         );
     }
 }
 
-/// Write the gate layer and return the categories drawn, for the legend.
-fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSet<GateCategory> {
+fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) {
     svg.push_str("<g id=\"layer-gates\">\n");
     let num_classical_bits = l.num_classical_bits;
     let wire_y = |row: usize| -> f64 { l.wire_y(row, opts) };
     let classical_y = |cbit: usize| -> f64 { l.classical_y(cbit, opts) };
-    let row_of = |q: usize| -> Option<usize> { l.row_of(q) };
-    let mut present_cats: HashSet<GateCategory> = HashSet::new();
-
-    if l.ellipsis.is_some() {
-        let ecx = l.ellipsis_x + ELLIPSIS_GAP / 2.0;
-        for row in 0..l.num_rows {
+    if let Some(x) = l.ellipsis_x {
+        let ecx = x + ELLIPSIS_GAP / 2.0;
+        for row in 0..l.wires.qubits.len() {
             let y = wire_y(row);
             let _ = writeln!(
                 svg,
@@ -935,266 +922,135 @@ fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions) -> HashSe
         }
     }
 
-    for (m_idx, moment) in l.moments.iter().enumerate() {
-        let mx = l.col_x[m_idx];
-        if mx.is_nan() {
-            continue;
-        }
-        let mw = l.col_widths[m_idx];
-        let measurements = moment
-            .iter()
-            .filter(|op| matches!(op.kind, OpKind::Measure { .. }))
-            .count();
-        let shared_lane = usize::from(
-            moment
-                .iter()
-                .any(|op| !matches!(op.kind, OpKind::Measure { .. })),
-        );
-        let lane_width = mw / (measurements + shared_lane) as f64;
-        let center_x = mx + lane_width / 2.0;
-        let mut measurement_lane = shared_lane;
+    for placed in &l.gates {
+        let op = placed.op;
+        let center_x = placed.x;
         let mc = if opts.animate {
-            format!(" m{}", m_idx.min(50))
+            format!(" m{}", placed.moment.min(50))
         } else {
             String::new()
         };
+        let tip_raw = tooltip(op, placed.condition.as_deref());
+        let tip = escape_xml(&tip_raw);
+        let connector = |svg: &mut String, stroke: &str| {
+            if let Some((first, last)) = l.wires.span(op)
+                && first != last
+            {
+                let _ = writeln!(
+                    svg,
+                    "<line x1=\"{center_x:.1}\" y1=\"{:.1}\" x2=\"{center_x:.1}\" y2=\"{:.1}\" \
+                     stroke=\"{stroke}\" stroke-width=\"1\" shape-rendering=\"crispEdges\"/>",
+                    wire_y(first),
+                    wire_y(last),
+                );
+            }
+        };
 
-        for op in moment {
-            let tip_raw = tooltip(op);
-            let tip = escape_xml(&tip_raw);
-
-            match &op.kind {
-                OpKind::Single => {
-                    let cat = classify_gate(op.gate.as_ref());
-                    present_cats.insert(cat);
-                    let cls = cat.css_class();
-                    let label = gate_label(op);
-                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
-                        }
-                    }
+        match &op.kind {
+            OpKind::Single | OpKind::MultiFused | OpKind::TwoQubit | OpKind::Reset => {
+                let cat = category(op);
+                if matches!(op.kind, OpKind::TwoQubit) {
+                    let stroke = match cat {
+                        GateCategory::Standard => "var(--std-str)",
+                        GateCategory::Parametric => "var(--par-str)",
+                        GateCategory::Phase => "var(--pha-str)",
+                        GateCategory::Controlled => "var(--ctrl-str)",
+                        GateCategory::Measure => "var(--meas-str)",
+                        GateCategory::Multi => "var(--mfus-str)",
+                    };
+                    connector(svg, stroke);
                 }
-
-                OpKind::MultiFused => {
-                    present_cats.insert(GateCategory::Multi);
-                    let cls = GateCategory::Multi.css_class();
-                    let label = gate_label(op);
-                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
-                        }
-                    }
+                let label = gate_label(op);
+                let style = GateBoxStyle::solid(&label, cat.css_class(), &tip, &mc);
+                for row in l.wires.rows(op) {
+                    emit_gate_box(svg, center_x, wire_y(row), opts, style);
                 }
-
-                OpKind::Controlled { controls, target } => {
-                    present_cats.insert(GateCategory::Controlled);
-                    let all_rows: Vec<usize> = controls
-                        .iter()
-                        .chain(std::iter::once(target))
-                        .filter_map(|&q| row_of(q))
-                        .collect();
-
-                    if all_rows.len() >= 2 {
-                        let min_row = *all_rows.iter().min().unwrap();
-                        let max_row = *all_rows.iter().max().unwrap();
-                        let min_y = wire_y(min_row);
-                        let max_y = wire_y(max_row);
+            }
+            OpKind::Controlled { controls, target } => {
+                let cat = controlled_category(op);
+                connector(svg, "var(--ctrl-str)");
+                for &c in controls {
+                    if let Some(row) = l.wires.row_of(c) {
+                        let cy = wire_y(row);
                         let _ = writeln!(
                             svg,
-                            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-                             stroke=\"var(--ctrl-str)\" stroke-width=\"1\" \
-                             shape-rendering=\"crispEdges\"/>",
-                            center_x, min_y, center_x, max_y,
-                        );
-                    }
-
-                    for &c in controls {
-                        if let Some(row) = row_of(c) {
-                            let cy = wire_y(row);
-                            let _ = writeln!(
-                                svg,
-                                "<g class=\"ctrl{mc}\"><title>{tip}</title>\
+                            "<g class=\"ctrl{mc}\"><title>{tip}</title>\
                                  <circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" \
                                  fill=\"var(--ctrl-dot)\" stroke=\"var(--ctrl-bdr)\" \
                                  stroke-width=\"1\"/></g>",
-                                center_x, cy, opts.control_radius,
-                            );
-                        }
-                    }
-
-                    if let Some(row) = row_of(*target) {
-                        let cy = wire_y(row);
-                        let is_cx = op.label == "CX";
-                        if is_cx {
-                            emit_cnot_target(svg, center_x, cy, opts, &tip, &mc);
-                        } else {
-                            let tgt_label = controlled_target_label(op);
-                            let cls = GateCategory::Controlled.css_class();
-                            let style = GateBoxStyle::solid(&tgt_label, cls, &tip, &mc);
-                            emit_gate_box(svg, center_x, cy, opts, style);
-                        }
-                    }
-                }
-
-                OpKind::TwoQubit => {
-                    let rows: Vec<usize> = op.qubits.iter().filter_map(|&q| row_of(q)).collect();
-                    let cat = classify_gate(op.gate.as_ref());
-                    present_cats.insert(cat);
-
-                    if rows.len() >= 2 {
-                        let min_y = wire_y(*rows.iter().min().unwrap());
-                        let max_y = wire_y(*rows.iter().max().unwrap());
-                        let var_str = match cat {
-                            GateCategory::Standard => "var(--std-str)",
-                            GateCategory::Parametric => "var(--par-str)",
-                            GateCategory::Phase => "var(--pha-str)",
-                            GateCategory::Controlled => "var(--ctrl-str)",
-                            GateCategory::Measure => "var(--meas-str)",
-                            GateCategory::Multi => "var(--mfus-str)",
-                        };
-                        let _ = writeln!(
-                            svg,
-                            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-                             stroke=\"{}\" stroke-width=\"1\" \
-                             shape-rendering=\"crispEdges\"/>",
-                            center_x, min_y, center_x, max_y, var_str,
+                            center_x, cy, opts.control_radius,
                         );
                     }
-
-                    let cls = cat.css_class();
-                    let label = gate_label(op);
-                    let style = GateBoxStyle::solid(&label, cls, &tip, &mc);
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
-                        }
-                    }
                 }
 
-                OpKind::Swap => {
-                    let rows: Vec<usize> = op.qubits.iter().filter_map(|&q| row_of(q)).collect();
-
-                    if rows.len() == 2 {
-                        let min_row = rows[0].min(rows[1]);
-                        let max_row = rows[0].max(rows[1]);
-                        let min_y = wire_y(min_row);
-                        let max_y = wire_y(max_row);
-                        let _ = writeln!(
-                            svg,
-                            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-                             stroke=\"var(--swap)\" stroke-width=\"1\" \
-                             shape-rendering=\"crispEdges\"/>",
-                            center_x, min_y, center_x, max_y,
-                        );
-                    }
-
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            emit_swap_cross(svg, center_x, cy, opts, &tip, &mc);
-                        }
+                if let Some(row) = l.wires.row_of(*target) {
+                    let cy = wire_y(row);
+                    let is_cx = op.label == "CX";
+                    if is_cx {
+                        emit_cnot_target(svg, center_x, cy, opts, &tip, &mc);
+                    } else {
+                        let tgt_label = controlled_target_label(op);
+                        let cls = cat.css_class();
+                        let style = GateBoxStyle::solid(&tgt_label, cls, &tip, &mc);
+                        emit_gate_box(svg, center_x, cy, opts, style);
                     }
                 }
+            }
 
-                OpKind::Barrier => {
-                    if opts.show_barriers {
-                        let rows: Vec<usize> =
-                            op.qubits.iter().filter_map(|&q| row_of(q)).collect();
-                        if rows.len() >= 2 {
-                            let min_y =
-                                wire_y(*rows.iter().min().unwrap()) - opts.gate_height / 2.0;
-                            let max_y =
-                                wire_y(*rows.iter().max().unwrap()) + opts.gate_height / 2.0;
-                            let bar_w = 4.0;
-                            let _ = writeln!(
-                                svg,
-                                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{bar_w}\" \
+            OpKind::Swap => {
+                connector(svg, "var(--swap)");
+                for row in l.wires.rows(op) {
+                    emit_swap_cross(svg, center_x, wire_y(row), opts, &tip, &mc);
+                }
+            }
+            OpKind::Barrier | OpKind::Save => {
+                if let Some((first, last)) = l.wires.span(op)
+                    && first != last
+                {
+                    let min_y = wire_y(first) - opts.gate_height / 2.0;
+                    let max_y = wire_y(last) + opts.gate_height / 2.0;
+                    let bar_w = 4.0;
+                    let _ = writeln!(
+                        svg,
+                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{bar_w}\" \
                                  height=\"{:.1}\" rx=\"1\" \
                                  fill=\"var(--barrier)\" fill-opacity=\"0.55\" \
                                  stroke=\"var(--barrier)\" stroke-width=\"0.5\"/>",
-                                center_x - bar_w / 2.0,
-                                min_y,
-                                max_y - min_y,
-                            );
-                        }
-                    }
+                        center_x - bar_w / 2.0,
+                        min_y,
+                        max_y - min_y,
+                    );
                 }
-
-                OpKind::Reset => {
-                    present_cats.insert(GateCategory::Measure);
-                    let cls = GateCategory::Measure.css_class();
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            let style = GateBoxStyle::solid(&op.label, cls, &tip, &mc);
-                            emit_gate_box(svg, center_x, wire_y(row), opts, style);
-                        }
-                    }
-                }
-
-                OpKind::Measure { cbit } => {
-                    present_cats.insert(GateCategory::Measure);
-                    let meter_x = mx + lane_width * (measurement_lane as f64 + 0.5);
-                    measurement_lane += 1;
-                    if let Some(row) = op.qubits.first().and_then(|&q| row_of(q)) {
-                        let cy = wire_y(row);
-                        emit_measure_box(svg, meter_x, cy, opts, &tip, &mc);
-                        if *cbit < num_classical_bits {
-                            let cbit_y = classical_y(*cbit);
-                            let arrow_top = cy + opts.gate_height / 2.0;
-                            let _ = writeln!(
-                                svg,
-                                "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-                                 stroke=\"var(--meas-str)\" stroke-width=\"0.75\" \
+            }
+            OpKind::Measure { cbit } => {
+                let meter_x = center_x;
+                if let Some(row) = l.wires.row_of(op.qubits[0]) {
+                    let cy = wire_y(row);
+                    emit_measure_box(svg, meter_x, cy, opts, &tip, &mc);
+                    if *cbit < num_classical_bits {
+                        let cbit_y = classical_y(*cbit);
+                        let arrow_top = cy + opts.gate_height / 2.0;
+                        let _ = writeln!(
+                            svg,
+                            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
+                                 stroke=\"var(--meas-str)\" stroke-width=\"1.25\" \
                                  stroke-dasharray=\"3,3\" marker-end=\"url(#arrow-meas)\"/>",
-                                meter_x,
-                                arrow_top,
-                                meter_x,
-                                cbit_y - 1.0,
-                            );
-                        }
+                            meter_x,
+                            arrow_top,
+                            meter_x,
+                            cbit_y - 1.0,
+                        );
                     }
                 }
+            }
 
-                OpKind::Conditional { cbit_label } => {
-                    let cat = classify_gate(op.gate.as_ref());
-                    present_cats.insert(cat);
-                    for &q in &op.qubits {
-                        if let Some(row) = row_of(q) {
-                            let cy = wire_y(row);
-                            let lbl = conditional_label(op, cbit_label);
-                            let cls = cat.css_class();
-                            let style = GateBoxStyle::dashed(&lbl, cls, &tip, &mc);
-                            emit_gate_box(svg, center_x, cy, opts, style);
-                            let cbit_idx = cbit_label
-                                .strip_prefix("c[")
-                                .and_then(|s| s.strip_suffix(']'))
-                                .and_then(|s| s.parse::<usize>().ok());
-                            if let Some(ci) = cbit_idx
-                                && ci < num_classical_bits
-                            {
-                                let cbit_y = classical_y(ci);
-                                let gate_bottom = cy + opts.gate_height / 2.0;
-                                let _ = writeln!(
-                                    svg,
-                                    "<line x1=\"{:.1}\" y1=\"{:.1}\" \
-                                         x2=\"{:.1}\" y2=\"{:.1}\" \
-                                         stroke=\"var(--wire)\" stroke-width=\"0.75\" \
-                                         stroke-dasharray=\"3,3\"/>",
-                                    center_x, gate_bottom, center_x, cbit_y,
-                                );
-                            }
-                        }
-                    }
-                }
+            OpKind::Conditional(condition) => {
+                feedback::emit(svg, l, opts, placed, condition, &tip, &mc);
             }
         }
     }
 
     svg.push_str("</g>\n");
-    present_cats
 }
 
 fn render_svg(
@@ -1229,16 +1085,16 @@ fn render_svg(
         return empty_svg(theme);
     };
 
-    let mut svg = String::with_capacity(l.moments.len() * l.num_rows * 150 + 4096);
+    let mut svg = String::with_capacity(l.gates.len() * 300 + 4096);
     emit_header_defs(&mut svg, &l, theme, opts);
     emit_wires(&mut svg, &l, opts);
-    let present_cats = emit_moment_ops(&mut svg, &l, opts);
+    emit_moment_ops(&mut svg, &l, opts);
 
-    if opts.show_legend && !present_cats.is_empty() {
+    if !l.categories.is_empty() {
         emit_legend(
             &mut svg,
             opts,
-            &present_cats,
+            &l.categories,
             l.circuit_height,
             l.total_width,
         );
@@ -1283,7 +1139,7 @@ fn extract_topology(moments: &[Vec<PlacedOp>], num_qubits: usize) -> Vec<TopoEdg
                             }
                         }
                     }
-                    OpKind::Barrier => {}
+                    OpKind::Barrier | OpKind::Save => {}
                     _ => {
                         for i in 0..op.qubits.len() {
                             for j in (i + 1)..op.qubits.len() {
@@ -1507,7 +1363,6 @@ struct GateBoxStyle<'a> {
     cat_class: &'a str,
     tip: &'a str,
     mc: &'a str,
-    dashed: bool,
 }
 
 impl<'a> GateBoxStyle<'a> {
@@ -1517,17 +1372,6 @@ impl<'a> GateBoxStyle<'a> {
             cat_class,
             tip,
             mc,
-            dashed: false,
-        }
-    }
-
-    fn dashed(label: &'a str, cat_class: &'a str, tip: &'a str, mc: &'a str) -> Self {
-        Self {
-            label,
-            cat_class,
-            tip,
-            mc,
-            dashed: true,
         }
     }
 }
@@ -1538,20 +1382,14 @@ fn emit_gate_box(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, style: G
         cat_class,
         tip,
         mc,
-        dashed,
     } = style;
     let w = gate_width(label, opts);
     let h = opts.gate_height;
-    let dash_attr = if dashed {
-        " stroke-dasharray=\"4,2\""
-    } else {
-        ""
-    };
     let _ = writeln!(
         svg,
         "<g class=\"gate {cat_class}{mc}\" aria-label=\"{}\"><title>{tip}</title>\
          <rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" \
-         rx=\"{GATE_CORNER_RADIUS}\" stroke-width=\"1.25\"{dash_attr}/>",
+         rx=\"{GATE_CORNER_RADIUS}\" stroke-width=\"1.25\"/>",
         escape_xml(label),
         cx - w / 2.0,
         cy - h / 2.0,
@@ -1610,7 +1448,7 @@ fn emit_gate_box(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, style: G
 }
 
 fn emit_cnot_target(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, tip: &str, mc: &str) {
-    let r = opts.gate_height * 0.3;
+    let r = opts.gate_height * 0.33;
     let _ = writeln!(
         svg,
         "<g class=\"gate gate-ctrl{mc}\"><title>{tip}</title>\
@@ -1647,19 +1485,19 @@ fn emit_swap_cross(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, tip: &
 }
 
 fn emit_measure_box(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, tip: &str, mc: &str) {
-    let w = opts.gate_min_width.max(36.0);
+    let w = measure_width(opts);
     let h = opts.gate_height;
-    let arc_y = cy + 2.0;
-    let arc_r = w * 0.3;
+    let arc_y = cy + h * 0.14;
+    let arc_r = w.min(h) * 0.31;
     let _ = writeln!(
         svg,
         "<g class=\"gate gate-meas{mc}\"><title>{tip}</title>\
          <rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" \
          rx=\"{GATE_CORNER_RADIUS}\" stroke-width=\"1\"/>\
          <path d=\"M {:.1} {:.1} A {:.1} {:.1} 0 0 1 {:.1} {:.1}\" \
-         fill=\"none\" stroke-width=\"1\"/>\
+         fill=\"none\" stroke-width=\"1.6\"/>\
          <line x1=\"{cx:.1}\" y1=\"{arc_y:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" \
-         stroke-width=\"1\"/></g>",
+         stroke-width=\"2\" stroke-linecap=\"round\"/></g>",
         cx - w / 2.0,
         cy - h / 2.0,
         w,
@@ -1670,8 +1508,8 @@ fn emit_measure_box(svg: &mut String, cx: f64, cy: f64, opts: &SvgOptions, tip: 
         arc_r,
         cx + arc_r,
         arc_y,
-        cx + arc_r * 0.6,
-        cy - h * 0.3,
+        cx + arc_r * 0.72,
+        arc_y - arc_r * 0.98,
     );
 }
 
@@ -1685,34 +1523,18 @@ fn render_svg_heatmap(moments: &[Vec<PlacedOp>], num_qubits: usize, opts: &SvgOp
     let depth = moments.len();
     let n = num_qubits;
 
-    let max_cols = 200usize;
-    let max_rows = 200usize;
-    let col_bucket = depth.div_ceil(max_cols).max(1);
-    let row_bucket = n.div_ceil(max_rows).max(1);
-    let actual_cols = depth.div_ceil(col_bucket);
-    let actual_rows = n.div_ceil(row_bucket);
+    const TOOLTIP_LIMIT: usize = 5000;
+    let Heatmap {
+        row_bucket,
+        col_bucket,
+        grid,
+        max_density,
+        details,
+    } = Heatmap::new(moments, n, 200, 200, TOOLTIP_LIMIT);
+    let actual_cols = grid[0].len();
+    let actual_rows = grid.len();
     let aggregated = row_bucket > 1 || col_bucket > 1;
-
-    let mut grid = vec![vec![0usize; actual_cols]; actual_rows];
-    for (m_idx, moment) in moments.iter().enumerate() {
-        let col = m_idx / col_bucket;
-        for op in moment {
-            for &q in &op.qubits {
-                if q < n {
-                    let row = q / row_bucket;
-                    grid[row][col] += 1;
-                }
-            }
-        }
-    }
-
-    let max_density = grid
-        .iter()
-        .flat_map(|r| r.iter())
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let use_tooltips = actual_rows * actual_cols < TOOLTIP_LIMIT;
     let binary = max_density == 1;
     let row_totals: Vec<usize> = grid.iter().map(|r| r.iter().sum()).collect();
     let col_totals: Vec<usize> = (0..actual_cols)
@@ -1787,8 +1609,6 @@ fn render_svg_heatmap(moments: &[Vec<PlacedOp>], num_qubits: usize, opts: &SvgOp
         total_w = total_w.max(label_pad + label_width(note, 10.0) + 16.0);
     }
     let total_h = top_pad + grid_h + bottom_pad;
-
-    let use_tooltips = (actual_rows * actual_cols) < 5000;
 
     let mut svg = String::with_capacity(actual_rows * actual_cols * 90 + 4096);
 
@@ -1867,11 +1687,19 @@ fn render_svg_heatmap(moments: &[Vec<PlacedOp>], num_qubits: usize, opts: &SvgOp
                 let q_hi = ((r + 1) * row_bucket).min(n) - 1;
                 let m_lo = c * col_bucket;
                 let m_hi = ((c + 1) * col_bucket).min(depth) - 1;
+                let title = match &details {
+                    Some(ops) if count == 1 => {
+                        let op = ops[r * actual_cols + c].unwrap();
+                        format!("Moment {c} · {}", tooltip(op, None))
+                    }
+                    _ => format!("q[{q_lo}..{q_hi}] m[{m_lo}..{m_hi}]: activity {count}"),
+                };
                 let _ = writeln!(
                     svg,
                     "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{cw}\" height=\"{ch}\" \
                      rx=\"{cell_rx}\"{cell_sr} fill=\"{fill}\"{theme_style}>\
-                     <title>q[{q_lo}..{q_hi}] m[{m_lo}..{m_hi}]: activity {count}</title></rect>",
+                     <title>{}</title></rect>",
+                    escape_xml(&title),
                 );
             } else {
                 let _ = writeln!(

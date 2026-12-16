@@ -15,7 +15,7 @@ use prism_q::circuits::{
     ghz_circuit, hardware_efficient_ansatz, phase_estimation_circuit, qaoa_circuit, qft_circuit,
     w_state_circuit,
 };
-use prism_q::{CircuitBuilder, Instruction, SvgOptions};
+use prism_q::{CircuitBuilder, ClassicalCondition, Gate, Instruction, SvgOptions};
 use std::fs;
 use std::path::Path;
 
@@ -39,6 +39,23 @@ fn main() {
         .cx(0, 1)
         .measure_all()
         .build();
+    let feedback = CircuitBuilder::new_with_classical(3, 3)
+        .h(0)
+        .ry(std::f64::consts::FRAC_PI_4, 2)
+        .cx(0, 1)
+        .h(2)
+        .measure(0, 0)
+        .measure(2, 2)
+        .conditional(
+            ClassicalCondition::Parity {
+                bits: vec![0, 2].into_boxed_slice(),
+                expected: true,
+            },
+            Gate::X,
+            &[1],
+        )
+        .measure(1, 1)
+        .build();
     let mut ansatz = hardware_efficient_ansatz(4, 2, SEED);
     let layer_boundary = ansatz.instructions.len() / 2;
     ansatz.instructions.insert(
@@ -51,6 +68,7 @@ fn main() {
     let diagrams = [
         ("bell_2", bell.to_svg(&opts)),
         ("bell_2_measured", measured.to_svg(&opts)),
+        ("classical_feedback", feedback.to_svg(&opts)),
         ("ghz_5", ghz_circuit(5).to_svg(&opts)),
         ("qft_4", expand_qft_blocks(&qft_circuit(4)).to_svg(&opts)),
         ("w_state_4", w_state_circuit(4).to_svg(&opts)),

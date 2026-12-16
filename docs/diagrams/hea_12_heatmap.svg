@@ -1,194 +1,194 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="622" height="356" viewBox="0 0 622 356" class="pq-circuit" role="img" aria-label="Gate activity counts: 12 qubits, 25 moments">
-<style>.pq-circuit{--bg:#ffffff;--wire:#626262;--text:#252525;--ctrl-dot:#252525;--ctrl-bdr:#ffffff;--swap:#454545;--barrier:#b0b0b0;--std-fill:#ffffff;--std-str:#363636;--std-txt:#252525;--par-fill:#ffffff;--par-str:#4c6775;--par-txt:#252525;--pha-fill:#ffffff;--pha-str:#5d6e64;--pha-txt:#252525;--ctrl-fill:#ffffff;--ctrl-str:#303030;--ctrl-txt:#252525;--meas-fill:#f2f2f2;--meas-str:#7b6650;--meas-txt:#54432f;--mfus-fill:#ffffff;--mfus-str:#707070;--mfus-txt:#454545;}@media(prefers-color-scheme:dark){.pq-circuit{--bg:#181818;--wire:#858585;--text:#dddddd;--ctrl-dot:#dddddd;--ctrl-bdr:#181818;--swap:#cccccc;--barrier:#777777;--std-fill:#181818;--std-str:#cccccc;--std-txt:#dddddd;--par-fill:#181818;--par-str:#8fa7b5;--par-txt:#dddddd;--pha-fill:#181818;--pha-str:#9aafa2;--pha-txt:#dddddd;--ctrl-fill:#181818;--ctrl-str:#dddddd;--ctrl-txt:#dddddd;--meas-fill:#242424;--meas-str:#ab9986;--meas-txt:#c5b5a2;--mfus-fill:#181818;--mfus-str:#a2a2a2;--mfus-txt:#cccccc;}}.pq-circuit text{font-family:Arial,Helvetica,sans-serif;text-rendering:optimizeLegibility;}.pq-circuit .hm rect{stroke:var(--bg);stroke-width:0.5;transition:filter 0.1s ease;}.pq-circuit .hm rect:hover{stroke:var(--text);stroke-width:1;filter:brightness(1.15);cursor:crosshair;}
+<style>.pq-circuit{--bg:#faf7ec;--wire:#797b72;--text:#1e252d;--ctrl-dot:#1e252d;--ctrl-bdr:#faf7ec;--swap:#1e252d;--barrier:#9b9586;--std-fill:#202832;--std-str:#202832;--std-txt:#fffdf4;--par-fill:#d9e6fa;--par-str:#214f9c;--par-txt:#143d84;--pha-fill:#f5ce60;--pha-str:#795215;--pha-txt:#49310a;--ctrl-fill:#faf7ec;--ctrl-str:#202832;--ctrl-txt:#202832;--meas-fill:#b73e22;--meas-str:#932f18;--meas-txt:#fff7e9;--mfus-fill:#e2dfd5;--mfus-str:#5b544b;--mfus-txt:#352f29;}@media(prefers-color-scheme:dark){.pq-circuit{--bg:#181e26;--wire:#88919a;--text:#f6efdc;--ctrl-dot:#f6efdc;--ctrl-bdr:#181e26;--swap:#f6efdc;--barrier:#767774;--std-fill:#f3ead6;--std-str:#f3ead6;--std-txt:#1c232d;--par-fill:#233c68;--par-str:#93baff;--par-txt:#dfeaff;--pha-fill:#f0bd4c;--pha-str:#f8d781;--pha-txt:#322616;--ctrl-fill:#181e26;--ctrl-str:#f2ead8;--ctrl-txt:#f2ead8;--meas-fill:#f2865b;--meas-str:#fda37e;--meas-txt:#351e19;--mfus-fill:#3d4146;--mfus-str:#b8b3a8;--mfus-txt:#f6efdc;}}.pq-circuit text{font-family:Arial,Helvetica,sans-serif;text-rendering:optimizeLegibility;}.pq-circuit .hm rect{stroke:var(--bg);stroke-width:0.5;transition:filter 0.1s ease;}.pq-circuit .hm rect:hover{stroke:var(--text);stroke-width:1;filter:brightness(1.15);cursor:crosshair;}
 .pq-circuit .hm rect,.pq-circuit .hm-key .hm-active{fill:var(--hm-light);}.pq-circuit .hm-scale stop{stop-color:var(--hm-light);}@media(prefers-color-scheme:dark){.pq-circuit .hm rect,.pq-circuit .hm-key .hm-active{fill:var(--hm-dark);}.pq-circuit .hm-scale stop{stop-color:var(--hm-dark);}}</style>
 <rect width="100%" height="100%" fill="var(--bg)"/>
 <text x="70" y="20" font-size="14" font-weight="600" fill="var(--text)">Gate activity counts</text>
 <text x="70" y="36" font-size="11" fill="var(--text)">12 qubits × 25 moments · active/idle</text>
 <g class="hm">
-<rect x="70.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[1..1]: activity 1</title></rect>
-<rect x="102.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[2..2]: activity 1</title></rect>
-<rect x="118.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[3..3]: activity 1</title></rect>
-<rect x="134.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[4..4]: activity 1</title></rect>
-<rect x="166.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[8..8]: activity 1</title></rect>
-<rect x="230.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[12..12]: activity 1</title></rect>
-<rect x="294.0" y="64.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[0..0] m[14..14]: activity 1</title></rect>
-<rect x="70.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[1..1]: activity 1</title></rect>
-<rect x="102.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[2..2]: activity 1</title></rect>
-<rect x="118.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[3..3]: activity 1</title></rect>
-<rect x="134.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[4..4]: activity 1</title></rect>
-<rect x="150.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[5..5]: activity 1</title></rect>
-<rect x="166.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="80.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[1..1] m[15..15]: activity 1</title></rect>
-<rect x="70.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[1..1]: activity 1</title></rect>
-<rect x="118.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[3..3]: activity 1</title></rect>
-<rect x="134.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[4..4]: activity 1</title></rect>
-<rect x="150.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[5..5]: activity 1</title></rect>
-<rect x="166.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="96.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[2..2] m[16..16]: activity 1</title></rect>
-<rect x="70.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[1..1]: activity 1</title></rect>
-<rect x="134.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[4..4]: activity 1</title></rect>
-<rect x="150.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[5..5]: activity 1</title></rect>
-<rect x="166.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="112.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[3..3] m[17..17]: activity 1</title></rect>
-<rect x="70.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[1..1]: activity 1</title></rect>
-<rect x="150.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[5..5]: activity 1</title></rect>
-<rect x="166.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="128.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[4..4] m[18..18]: activity 1</title></rect>
-<rect x="70.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[1..1]: activity 1</title></rect>
-<rect x="166.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[6..6]: activity 1</title></rect>
-<rect x="182.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="144.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[5..5] m[19..19]: activity 1</title></rect>
-<rect x="70.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[1..1]: activity 1</title></rect>
-<rect x="182.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[7..7]: activity 1</title></rect>
-<rect x="198.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[19..19]: activity 1</title></rect>
-<rect x="390.0" y="160.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[6..6] m[20..20]: activity 1</title></rect>
-<rect x="70.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[1..1]: activity 1</title></rect>
-<rect x="198.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[8..8]: activity 1</title></rect>
-<rect x="214.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[19..19]: activity 1</title></rect>
-<rect x="390.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[20..20]: activity 1</title></rect>
-<rect x="406.0" y="176.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[7..7] m[21..21]: activity 1</title></rect>
-<rect x="70.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[1..1]: activity 1</title></rect>
-<rect x="214.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[9..9]: activity 1</title></rect>
-<rect x="230.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[19..19]: activity 1</title></rect>
-<rect x="390.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[20..20]: activity 1</title></rect>
-<rect x="406.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[21..21]: activity 1</title></rect>
-<rect x="422.0" y="192.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[8..8] m[22..22]: activity 1</title></rect>
-<rect x="70.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[1..1]: activity 1</title></rect>
-<rect x="230.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[10..10]: activity 1</title></rect>
-<rect x="246.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[19..19]: activity 1</title></rect>
-<rect x="390.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[20..20]: activity 1</title></rect>
-<rect x="406.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[21..21]: activity 1</title></rect>
-<rect x="422.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[22..22]: activity 1</title></rect>
-<rect x="438.0" y="208.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[9..9] m[23..23]: activity 1</title></rect>
-<rect x="70.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[1..1]: activity 1</title></rect>
-<rect x="246.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[11..11]: activity 1</title></rect>
-<rect x="262.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[14..14]: activity 1</title></rect>
-<rect x="310.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[15..15]: activity 1</title></rect>
-<rect x="326.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[18..18]: activity 1</title></rect>
-<rect x="374.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[19..19]: activity 1</title></rect>
-<rect x="390.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[20..20]: activity 1</title></rect>
-<rect x="406.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[21..21]: activity 1</title></rect>
-<rect x="422.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[22..22]: activity 1</title></rect>
-<rect x="438.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[23..23]: activity 1</title></rect>
-<rect x="454.0" y="224.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[10..10] m[24..24]: activity 1</title></rect>
-<rect x="70.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[0..0]: activity 1</title></rect>
-<rect x="86.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[1..1]: activity 1</title></rect>
-<rect x="262.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[12..12]: activity 1</title></rect>
-<rect x="278.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[13..13]: activity 1</title></rect>
-<rect x="294.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[14..14]: activity 1</title></rect>
-<rect x="326.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[16..16]: activity 1</title></rect>
-<rect x="342.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[17..17]: activity 1</title></rect>
-<rect x="358.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[18..18]: activity 1</title></rect>
-<rect x="390.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[20..20]: activity 1</title></rect>
-<rect x="406.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[21..21]: activity 1</title></rect>
-<rect x="422.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[22..22]: activity 1</title></rect>
-<rect x="454.0" y="240.0" width="15" height="15" rx="1" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"><title>q[11..11] m[24..24]: activity 1</title></rect>
+<rect x="70.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(6.258755650888766) on q[0]; angle 6.258755650888766 rad</title></rect>
+<rect x="86.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(3.642759745335125) on q[0]; angle 3.642759745335125 rad</title></rect>
+<rect x="102.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 2 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="118.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 3 · Ry(3.9532568344054457) on q[0]; angle 3.9532568344054457 rad</title></rect>
+<rect x="134.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 4 · Rz(1.9727222080340712) on q[0]; angle 1.9727222080340712 rad</title></rect>
+<rect x="166.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="182.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · Ry(4.640719170165117) on q[0]; angle 4.640719170165117 rad</title></rect>
+<rect x="198.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · Rz(5.240448234131209) on q[0]; angle 5.240448234131209 rad</title></rect>
+<rect x="230.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="246.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · Ry(0.24610132310376837) on q[0]; angle 0.24610132310376837 rad</title></rect>
+<rect x="262.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Rz(3.4346158835911536) on q[0]; angle 3.4346158835911536 rad</title></rect>
+<rect x="294.0" y="64.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="70.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(0.03681043445753362) on q[1]; angle 0.03681043445753362 rad</title></rect>
+<rect x="86.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(1.5838500588284932) on q[1]; angle 1.5838500588284932 rad</title></rect>
+<rect x="102.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 2 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="118.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 3 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="134.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 4 · Ry(6.223732779533264) on q[1]; angle 6.223732779533264 rad</title></rect>
+<rect x="150.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 5 · Rz(4.818421827915362) on q[1]; angle 4.818421827915362 rad</title></rect>
+<rect x="166.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="182.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="198.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · Ry(1.5665876909205843) on q[1]; angle 1.5665876909205843 rad</title></rect>
+<rect x="214.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · Rz(3.5347405613886522) on q[1]; angle 3.5347405613886522 rad</title></rect>
+<rect x="230.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="246.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="262.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Ry(1.1432894654626713) on q[1]; angle 1.1432894654626713 rad</title></rect>
+<rect x="278.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Rz(3.028199148470205) on q[1]; angle 3.028199148470205 rad</title></rect>
+<rect x="294.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[0] → target q[1]</title></rect>
+<rect x="310.0" y="80.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="70.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(4.252229327859792) on q[2]; angle 4.252229327859792 rad</title></rect>
+<rect x="86.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(0.19317590758898337) on q[2]; angle 0.19317590758898337 rad</title></rect>
+<rect x="118.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 3 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="134.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 4 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="150.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 5 · Ry(2.5438780992659087) on q[2]; angle 2.5438780992659087 rad</title></rect>
+<rect x="166.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · Rz(2.2463011155094685) on q[2]; angle 2.2463011155094685 rad</title></rect>
+<rect x="182.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="198.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="214.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · Ry(4.190491095330044) on q[2]; angle 4.190491095330044 rad</title></rect>
+<rect x="230.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · Rz(5.242542782364843) on q[2]; angle 5.242542782364843 rad</title></rect>
+<rect x="246.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="262.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="278.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Ry(5.44018752721055) on q[2]; angle 5.44018752721055 rad</title></rect>
+<rect x="294.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Rz(2.859435959839672) on q[2]; angle 2.859435959839672 rad</title></rect>
+<rect x="310.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[1] → target q[2]</title></rect>
+<rect x="326.0" y="96.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="70.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(5.594893208029407) on q[3]; angle 5.594893208029407 rad</title></rect>
+<rect x="86.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(2.8447257091482956) on q[3]; angle 2.8447257091482956 rad</title></rect>
+<rect x="134.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 4 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="150.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 5 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="166.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · Ry(4.158628629867844) on q[3]; angle 4.158628629867844 rad</title></rect>
+<rect x="182.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · Rz(2.3509739034147312) on q[3]; angle 2.3509739034147312 rad</title></rect>
+<rect x="198.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="214.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="230.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · Ry(3.277901284543809) on q[3]; angle 3.277901284543809 rad</title></rect>
+<rect x="246.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · Rz(0.29021530729850403) on q[3]; angle 0.29021530729850403 rad</title></rect>
+<rect x="262.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="278.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="294.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Ry(0.5112948553760703) on q[3]; angle 0.5112948553760703 rad</title></rect>
+<rect x="310.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · Rz(5.72067772829338) on q[3]; angle 5.72067772829338 rad</title></rect>
+<rect x="326.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[2] → target q[3]</title></rect>
+<rect x="342.0" y="112.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="70.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(1.294465275645719) on q[4]; angle 1.294465275645719 rad</title></rect>
+<rect x="86.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(3.3884461685428686) on q[4]; angle 3.3884461685428686 rad</title></rect>
+<rect x="150.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 5 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="166.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="182.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · Ry(3.511646766743474) on q[4]; angle 3.511646766743474 rad</title></rect>
+<rect x="198.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · Rz(1.6506996190224352) on q[4]; angle 1.6506996190224352 rad</title></rect>
+<rect x="214.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="230.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="246.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · Ry(4.365539971603624) on q[4]; angle 4.365539971603624 rad</title></rect>
+<rect x="262.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Rz(4.088209523498305) on q[4]; angle 4.088209523498305 rad</title></rect>
+<rect x="278.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="294.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="310.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · Ry(6.082574437014087) on q[4]; angle 6.082574437014087 rad</title></rect>
+<rect x="326.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · Rz(3.0984747923412392) on q[4]; angle 3.0984747923412392 rad</title></rect>
+<rect x="342.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · CX: ctrl q[3] → target q[4]</title></rect>
+<rect x="358.0" y="128.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="70.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(2.8313271777644022) on q[5]; angle 2.8313271777644022 rad</title></rect>
+<rect x="86.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(1.5086278669063413) on q[5]; angle 1.5086278669063413 rad</title></rect>
+<rect x="166.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 6 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="182.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="198.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · Ry(2.024424471579805) on q[5]; angle 2.024424471579805 rad</title></rect>
+<rect x="214.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · Rz(3.228922235545623) on q[5]; angle 3.228922235545623 rad</title></rect>
+<rect x="230.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="246.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="262.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Ry(2.015521110283392) on q[5]; angle 2.015521110283392 rad</title></rect>
+<rect x="278.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Rz(4.123786155025306) on q[5]; angle 4.123786155025306 rad</title></rect>
+<rect x="294.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="310.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="326.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · Ry(0.5487224643700976) on q[5]; angle 0.5487224643700976 rad</title></rect>
+<rect x="342.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · Rz(2.825936444354342) on q[5]; angle 2.825936444354342 rad</title></rect>
+<rect x="358.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · CX: ctrl q[4] → target q[5]</title></rect>
+<rect x="374.0" y="144.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="70.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(2.761363929936941) on q[6]; angle 2.761363929936941 rad</title></rect>
+<rect x="86.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(6.081213317665991) on q[6]; angle 6.081213317665991 rad</title></rect>
+<rect x="182.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 7 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="198.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="214.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · Ry(1.3095072535114027) on q[6]; angle 1.3095072535114027 rad</title></rect>
+<rect x="230.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · Rz(4.148771961196004) on q[6]; angle 4.148771961196004 rad</title></rect>
+<rect x="246.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="262.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="278.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Ry(5.174828394872722) on q[6]; angle 5.174828394872722 rad</title></rect>
+<rect x="294.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Rz(0.7577105539155741) on q[6]; angle 0.7577105539155741 rad</title></rect>
+<rect x="310.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="326.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="342.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · Ry(3.807861094530548) on q[6]; angle 3.807861094530548 rad</title></rect>
+<rect x="358.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · Rz(3.0987271720675684) on q[6]; angle 3.0987271720675684 rad</title></rect>
+<rect x="374.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · CX: ctrl q[5] → target q[6]</title></rect>
+<rect x="390.0" y="160.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="70.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(4.032815547383165) on q[7]; angle 4.032815547383165 rad</title></rect>
+<rect x="86.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(0.794507683559547) on q[7]; angle 0.794507683559547 rad</title></rect>
+<rect x="198.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 8 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="214.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="230.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · Ry(3.972557177011865) on q[7]; angle 3.972557177011865 rad</title></rect>
+<rect x="246.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · Rz(4.960154056770046) on q[7]; angle 4.960154056770046 rad</title></rect>
+<rect x="262.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="278.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="294.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Ry(5.662548099799062) on q[7]; angle 5.662548099799062 rad</title></rect>
+<rect x="310.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · Rz(0.7680615955488328) on q[7]; angle 0.7680615955488328 rad</title></rect>
+<rect x="326.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="342.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="358.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · Ry(2.5572887285916575) on q[7]; angle 2.5572887285916575 rad</title></rect>
+<rect x="374.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · Rz(0.022840575774409247) on q[7]; angle 0.022840575774409247 rad</title></rect>
+<rect x="390.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · CX: ctrl q[6] → target q[7]</title></rect>
+<rect x="406.0" y="176.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 21 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="70.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(5.521105827812006) on q[8]; angle 5.521105827812006 rad</title></rect>
+<rect x="86.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(2.969993602464528) on q[8]; angle 2.969993602464528 rad</title></rect>
+<rect x="214.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 9 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="230.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="246.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · Ry(0.557227314935259) on q[8]; angle 0.557227314935259 rad</title></rect>
+<rect x="262.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Rz(2.335860314857751) on q[8]; angle 2.335860314857751 rad</title></rect>
+<rect x="278.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="294.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="310.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · Ry(3.821622388750059) on q[8]; angle 3.821622388750059 rad</title></rect>
+<rect x="326.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · Rz(1.1318570740520089) on q[8]; angle 1.1318570740520089 rad</title></rect>
+<rect x="342.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="358.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="374.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · Ry(1.5505556720217852) on q[8]; angle 1.5505556720217852 rad</title></rect>
+<rect x="390.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · Rz(2.929922516422467) on q[8]; angle 2.929922516422467 rad</title></rect>
+<rect x="406.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 21 · CX: ctrl q[7] → target q[8]</title></rect>
+<rect x="422.0" y="192.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 22 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="70.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(3.2391236018137146) on q[9]; angle 3.2391236018137146 rad</title></rect>
+<rect x="86.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(1.1461485053342677) on q[9]; angle 1.1461485053342677 rad</title></rect>
+<rect x="230.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 10 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="246.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="262.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · Ry(0.036996469948086405) on q[9]; angle 0.036996469948086405 rad</title></rect>
+<rect x="278.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Rz(4.827278470180506) on q[9]; angle 4.827278470180506 rad</title></rect>
+<rect x="294.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="310.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="326.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · Ry(4.110866310669882) on q[9]; angle 4.110866310669882 rad</title></rect>
+<rect x="342.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · Rz(5.24194577522252) on q[9]; angle 5.24194577522252 rad</title></rect>
+<rect x="358.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="374.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="390.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · Ry(1.5697762475697052) on q[9]; angle 1.5697762475697052 rad</title></rect>
+<rect x="406.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 21 · Rz(5.476439913510202) on q[9]; angle 5.476439913510202 rad</title></rect>
+<rect x="422.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 22 · CX: ctrl q[8] → target q[9]</title></rect>
+<rect x="438.0" y="208.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 23 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="70.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(2.837528946959114) on q[10]; angle 2.837528946959114 rad</title></rect>
+<rect x="86.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(5.4572024501693015) on q[10]; angle 5.4572024501693015 rad</title></rect>
+<rect x="246.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 11 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="262.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="278.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Ry(2.6564276689506725) on q[10]; angle 2.6564276689506725 rad</title></rect>
+<rect x="294.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Rz(1.3678130830165622) on q[10]; angle 1.3678130830165622 rad</title></rect>
+<rect x="310.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 15 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="326.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="342.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · Ry(5.016646336422273) on q[10]; angle 5.016646336422273 rad</title></rect>
+<rect x="358.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · Rz(4.600001762390039) on q[10]; angle 4.600001762390039 rad</title></rect>
+<rect x="374.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 19 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="390.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="406.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 21 · Ry(5.336888270152472) on q[10]; angle 5.336888270152472 rad</title></rect>
+<rect x="422.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 22 · Rz(2.322508552090042) on q[10]; angle 2.322508552090042 rad</title></rect>
+<rect x="438.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 23 · CX: ctrl q[9] → target q[10]</title></rect>
+<rect x="454.0" y="224.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 24 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="70.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 0 · Ry(2.2712340202664842) on q[11]; angle 2.2712340202664842 rad</title></rect>
+<rect x="86.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 1 · Rz(2.2020996003959152) on q[11]; angle 2.2020996003959152 rad</title></rect>
+<rect x="262.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 12 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="278.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 13 · Ry(4.904045132176515) on q[11]; angle 4.904045132176515 rad</title></rect>
+<rect x="294.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 14 · Rz(1.5668203933899894) on q[11]; angle 1.5668203933899894 rad</title></rect>
+<rect x="326.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 16 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="342.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 17 · Ry(4.522536173752695) on q[11]; angle 4.522536173752695 rad</title></rect>
+<rect x="358.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 18 · Rz(4.58095229423659) on q[11]; angle 4.58095229423659 rad</title></rect>
+<rect x="390.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 20 · CX: ctrl q[10] → target q[11]</title></rect>
+<rect x="406.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 21 · Ry(3.267546150156283) on q[11]; angle 3.267546150156283 rad</title></rect>
+<rect x="422.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 22 · Rz(4.750991094370922) on q[11]; angle 4.750991094370922 rad</title></rect>
+<rect x="454.0" y="240.0" width="15" height="15" rx="1" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"><title>Moment 24 · CX: ctrl q[10] → target q[11]</title></rect>
 </g>
 <rect x="70" y="64" width="400" height="192" fill="none" stroke="var(--wire)" stroke-width="0.5" shape-rendering="crispEdges"/>
 <text x="66" y="72.0" text-anchor="end" font-size="10" fill="var(--text)" dominant-baseline="central">0</text>
@@ -284,6 +284,6 @@
 <text x="446.0" y="296.0" class="hm-col-total" text-anchor="middle" font-size="10" fill="var(--text)" aria-label="m[23..23]: activity 2">2</text>
 <rect x="454.0" y="280.0" width="15" height="4.0" rx="0.5" fill="var(--wire)" opacity="0.4"><title>m[24..24]: activity 2</title></rect>
 <text x="462.0" y="296.0" class="hm-col-total" text-anchor="middle" font-size="10" fill="var(--text)" aria-label="m[24..24]: activity 2">2</text>
-<g class="hm-key" aria-label="Cell activity"><rect x="540.0" y="64.0" width="10" height="10" class="hm-active" fill="#245a92" style="--hm-light:#245a92;--hm-dark:#b9e6f3"/><text x="556.0" y="73.0" font-size="11" fill="var(--text)">Active</text><rect x="540.0" y="86.0" width="10" height="10" fill="var(--bg)" stroke="var(--wire)" stroke-width="0.5"/><text x="556.0" y="95.0" font-size="11" fill="var(--text)">Idle</text></g>
+<g class="hm-key" aria-label="Cell activity"><rect x="540.0" y="64.0" width="10" height="10" class="hm-active" fill="#1a4182" style="--hm-light:#1a4182;--hm-dark:#bbd8ff"/><text x="556.0" y="73.0" font-size="11" fill="var(--text)">Active</text><rect x="540.0" y="86.0" width="10" height="10" fill="var(--bg)" stroke="var(--wire)" stroke-width="0.5"/><text x="556.0" y="95.0" font-size="11" fill="var(--text)">Idle</text></g>
 <text x="70.0" y="348.0" class="hm-note" font-size="10" fill="var(--text)">One count per wire touched; CX contributes 2.</text>
 </svg>

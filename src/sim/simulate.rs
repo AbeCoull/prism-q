@@ -1664,6 +1664,11 @@ impl<'c> Simulate<'c, Seeded> {
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         validate_adjoint_gradient_request(self.route_request(limits))?;
+        let initial_amps = match self.initial_state {
+            Some(StartState::Amplitudes(amps)) => Some(amps),
+            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
+            None => None,
+        };
         #[cfg(feature = "distributed")]
         if let Some(target) = self.kind.distributed_target() {
             return gradient::expectation_gradient_distributed(
@@ -1672,6 +1677,7 @@ impl<'c> Simulate<'c, Seeded> {
                 hamiltonian.terms(),
                 params,
                 limits,
+                initial_amps,
             );
         }
         #[cfg(feature = "gpu")]
@@ -1685,6 +1691,7 @@ impl<'c> Simulate<'c, Seeded> {
                     params,
                     seed,
                     limits,
+                    initial_amps,
                 );
             }
             BackendKind::AutoGpu { context } => {
@@ -1696,6 +1703,7 @@ impl<'c> Simulate<'c, Seeded> {
                     params,
                     seed,
                     limits,
+                    initial_amps,
                 );
             }
             _ => {}
@@ -1707,6 +1715,143 @@ impl<'c> Simulate<'c, Seeded> {
             seed,
             limits,
             None,
+            initial_amps,
+        )
+    }
+
+    /// Compute `<O_k>` for each observable and the vector-Jacobian product
+    /// `sum_k cotangents[k] * d<O_k>/dtheta` in one forward pass and one adjoint backward
+    /// sweep.
+    pub fn expectation_vjp(
+        self,
+        observables: &[PauliObservable],
+        cotangents: &[f64],
+        params: &crate::circuit::Parameters,
+    ) -> Result<gradient::ExpectationVjp> {
+        self.reject_saves("expectation_vjp")?;
+        let seed = self.seed_value();
+        let limits = &self.resolved_limits()?;
+        for obs in observables {
+            validate_weighted_observable(obs.terms(), self.circuit.num_qubits)?;
+        }
+        validate_adjoint_gradient_request(self.route_request(limits))?;
+        #[cfg(feature = "distributed")]
+        if self.kind.distributed_target().is_some() {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{:?}", self.kind),
+                reason: "expectation_vjp runs on Auto, Statevector, AutoGpu, or StatevectorGpu"
+                    .into(),
+            });
+        }
+        let initial_amps = match self.initial_state {
+            Some(StartState::Amplitudes(amps)) => Some(amps),
+            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
+            None => None,
+        };
+        #[cfg(feature = "gpu")]
+        match &self.kind {
+            BackendKind::StatevectorGpu { context } => {
+                return gradient::expectation_vjp_with_gpu(
+                    context,
+                    false,
+                    self.circuit,
+                    observables,
+                    cotangents,
+                    params,
+                    seed,
+                    limits,
+                    initial_amps,
+                );
+            }
+            BackendKind::AutoGpu { context } => {
+                return gradient::expectation_vjp_with_gpu(
+                    context,
+                    true,
+                    self.circuit,
+                    observables,
+                    cotangents,
+                    params,
+                    seed,
+                    limits,
+                    initial_amps,
+                );
+            }
+            _ => {}
+        }
+        gradient::expectation_vjp_within(
+            self.circuit,
+            observables,
+            cotangents,
+            params,
+            seed,
+            limits,
+            initial_amps,
+        )
+    }
+
+    /// Compute `<O_k>` and the full Jacobian `d<O_k>/dtheta` across `observables` from one
+    /// shared forward pass.
+    pub fn expectation_jacobian(
+        self,
+        observables: &[PauliObservable],
+        params: &crate::circuit::Parameters,
+    ) -> Result<gradient::ExpectationJacobian> {
+        self.reject_saves("expectation_jacobian")?;
+        let seed = self.seed_value();
+        let limits = &self.resolved_limits()?;
+        for obs in observables {
+            validate_weighted_observable(obs.terms(), self.circuit.num_qubits)?;
+        }
+        validate_adjoint_gradient_request(self.route_request(limits))?;
+        #[cfg(feature = "distributed")]
+        if self.kind.distributed_target().is_some() {
+            return Err(PrismError::IncompatibleBackend {
+                backend: format!("{:?}", self.kind),
+                reason:
+                    "expectation_jacobian runs on Auto, Statevector, AutoGpu, or StatevectorGpu"
+                        .into(),
+            });
+        }
+        let initial_amps = match self.initial_state {
+            Some(StartState::Amplitudes(amps)) => Some(amps),
+            Some(StartState::DensityMatrix(_)) => unreachable!("rejected above"),
+            None => None,
+        };
+        #[cfg(feature = "gpu")]
+        match &self.kind {
+            BackendKind::StatevectorGpu { context } => {
+                return gradient::expectation_jacobian_with_gpu(
+                    context,
+                    false,
+                    self.circuit,
+                    observables,
+                    params,
+                    seed,
+                    limits,
+                    initial_amps,
+                );
+            }
+            BackendKind::AutoGpu { context } => {
+                return gradient::expectation_jacobian_with_gpu(
+                    context,
+                    true,
+                    self.circuit,
+                    observables,
+                    params,
+                    seed,
+                    limits,
+                    initial_amps,
+                );
+            }
+            _ => {}
+        }
+        gradient::expectation_jacobian_within(
+            self.circuit,
+            observables,
+            params,
+            seed,
+            limits,
+            initial_amps,
         )
     }
 

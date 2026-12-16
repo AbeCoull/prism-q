@@ -1,18 +1,22 @@
 //! A circuit held across many parameter bindings, reusing the fusion plan its
 //! structure implies.
 
+use num_complex::Complex64;
+
 use crate::circuit::Circuit;
 use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
 use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{Parameters, angle_mut};
 use crate::circuit::replay::FusionPlan;
-use crate::error::Result;
+use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
     ObservableExpectation, PauliObservable, validate_observables, validate_weighted_observable,
 };
 use crate::pauli::PauliTerm;
-use crate::sim::gradient::{self, ExpectationGradient, PreparedAdjoint};
+use crate::sim::gradient::{
+    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint,
+};
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
@@ -43,6 +47,7 @@ pub struct PreparedCircuit {
     /// A request's own limits, when it set them; `None` runs under the process default.
     limits: Option<Limits>,
     noise: Option<NoiseModel>,
+    initial_state: Option<Vec<Complex64>>,
     plan: Option<FusionPlan>,
     route: Option<PreparedRoute>,
     terminal_shots: Option<PreparedTerminalShots>,
@@ -68,6 +73,7 @@ impl Clone for PreparedCircuit {
             kind: self.kind.clone(),
             limits: self.limits,
             noise: self.noise.clone(),
+            initial_state: self.initial_state.clone(),
             plan: self.plan.clone(),
             route: self.route.as_ref().map(PreparedRoute::clone_shell),
             terminal_shots: self
@@ -141,6 +147,7 @@ impl PreparedCircuit {
             kind,
             limits,
             None,
+            None,
             route,
             terminal_shots,
             plan,
@@ -164,6 +171,34 @@ impl PreparedCircuit {
         Ok(self)
     }
 
+    /// Start every binding from `amplitudes` instead of `|0...0>`.
+    ///
+    /// # Errors
+    /// Rejects an amplitude slice whose length differs from `2^num_qubits`, contains
+    /// non-finite entries, or is not unit-normalized.
+    pub fn initial_state(mut self, amplitudes: &[Complex64]) -> Result<Self> {
+        let want = (self.template.num_qubits < usize::BITS as usize)
+            .then(|| 1usize << self.template.num_qubits);
+        if want != Some(amplitudes.len()) {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "start state has {} amplitudes, but a {}-qubit circuit needs 2^{}",
+                    amplitudes.len(),
+                    self.template.num_qubits,
+                    self.template.num_qubits
+                ),
+            });
+        }
+        crate::backend::validate_initial_amplitudes(amplitudes)?;
+        self.initial_state = Some(amplitudes.to_vec());
+        self.route = None;
+        self.terminal_shots = None;
+        self.cached_adjoint = None;
+        #[cfg(feature = "parallel")]
+        self.workers.clear();
+        Ok(self)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn assemble(
         template: Circuit,
@@ -171,6 +206,7 @@ impl PreparedCircuit {
         kind: BackendKind,
         limits: Option<Limits>,
         noise: Option<NoiseModel>,
+        initial_state: Option<Vec<Complex64>>,
         route: Option<PreparedRoute>,
         terminal_shots: Option<PreparedTerminalShots>,
         plan: Option<FusionPlan>,
@@ -184,6 +220,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             plan,
             route,
             terminal_shots,
@@ -268,6 +305,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -276,9 +314,15 @@ impl PreparedCircuit {
         let circuit = if fused { &*fused_circuit } else { &*bound };
         match route {
             Some(route) => route.run(circuit, seed),
-            None => request(circuit, kind, *limits, noise.as_ref())
-                .seed(seed)
-                .run(),
+            None => request(
+                circuit,
+                kind,
+                *limits,
+                noise.as_ref(),
+                initial_state.as_deref(),
+            )
+            .seed(seed)
+            .run(),
         }
     }
 
@@ -296,9 +340,15 @@ impl PreparedCircuit {
             return result;
         }
         self.params.write_angles(&mut self.bound, values);
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .shots(num_shots)
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .shots(num_shots)
     }
 
     /// Bind `values` and count distinct measurement outcomes across `num_shots`,
@@ -320,9 +370,15 @@ impl PreparedCircuit {
             return result;
         }
         self.params.write_angles(&mut self.bound, values);
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .sample_counts(num_shots)
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .sample_counts(num_shots)
     }
 
     /// Bind `values` and estimate Pauli expectation values across `trajectories`
@@ -342,9 +398,15 @@ impl PreparedCircuit {
     ) -> Result<ExpectationResult> {
         validate_observables(observables, self.template.num_qubits)?;
         self.bind(values)?;
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .expectation_values_sampled(observables, trajectories)
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .expectation_values_sampled(observables, trajectories)
     }
 
     /// Bind `values` and compute `⟨ψ|P|ψ⟩` for each joint Pauli observable, as
@@ -378,6 +440,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -389,7 +452,14 @@ impl PreparedCircuit {
         }) {
             return result;
         }
-        let mut simulation = request(bound, kind, *limits, noise.as_ref()).seed(seed);
+        let mut simulation = request(
+            bound,
+            kind,
+            *limits,
+            noise.as_ref(),
+            initial_state.as_deref(),
+        )
+        .seed(seed);
         if require_exact {
             simulation = simulation.require_exact();
         }
@@ -415,6 +485,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -427,9 +498,15 @@ impl PreparedCircuit {
         {
             return result;
         }
-        request(bound, kind, *limits, noise.as_ref())
-            .seed(seed)
-            .observable_expectation(observable)
+        request(
+            bound,
+            kind,
+            *limits,
+            noise.as_ref(),
+            initial_state.as_deref(),
+        )
+        .seed(seed)
+        .observable_expectation(observable)
     }
 
     /// [`run`](Self::run) on each binding in order, under one seed.
@@ -556,6 +633,7 @@ impl PreparedCircuit {
             observable,
             &self.kind,
             self.limits.as_ref(),
+            self.initial_state.as_deref(),
         )
     }
 
@@ -585,9 +663,15 @@ impl PreparedCircuit {
         };
         if self.noise.is_some() || self.template.save_count() != 0 || !supports_prepared {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-                .seed(seed)
-                .expectation_gradient(observable, &self.params);
+            return request(
+                &self.bound,
+                &self.kind,
+                self.limits,
+                self.noise.as_ref(),
+                self.initial_state.as_deref(),
+            )
+            .seed(seed)
+            .expectation_gradient(observable, &self.params);
         }
         self.params.check_values(values)?;
         let hit = self
@@ -601,6 +685,7 @@ impl PreparedCircuit {
                 observable,
                 &self.kind,
                 self.limits.as_ref(),
+                self.initial_state.as_deref(),
             )?;
             self.cached_adjoint = Some(CachedAdjoint {
                 terms: observable.terms().to_vec(),
@@ -612,6 +697,47 @@ impl PreparedCircuit {
             .expect("cached adjoint populated above")
             .adjoint
             .evaluate(values)
+    }
+
+    /// Bind `values` and compute `<O_k>` and the vector-Jacobian product
+    /// `sum_k cotangents[k] * d<O_k>/dtheta` in one forward pass and one backward sweep.
+    pub fn expectation_vjp(
+        &mut self,
+        values: &[f64],
+        observables: &[PauliObservable],
+        cotangents: &[f64],
+        seed: u64,
+    ) -> Result<ExpectationVjp> {
+        self.bind(values)?;
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .expectation_vjp(observables, cotangents, &self.params)
+    }
+
+    /// Bind `values` and compute `<O_k>` and the full Jacobian `d<O_k>/dtheta` across
+    /// `observables` from one shared forward pass.
+    pub fn expectation_jacobian(
+        &mut self,
+        values: &[f64],
+        observables: &[PauliObservable],
+        seed: u64,
+    ) -> Result<ExpectationJacobian> {
+        self.bind(values)?;
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .expectation_jacobian(observables, &self.params)
     }
 
     /// Bind `values` and compute `⟨H⟩` and its gradient by the parameter-shift rule, as
@@ -741,11 +867,17 @@ impl PreparedCircuit {
         split: bool,
     ) -> Result<ExpectationGradient> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
-        if self.noise.is_some() || self.template.save_count() != 0 {
+        if self.noise.is_some() || self.initial_state.is_some() || self.template.save_count() != 0 {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-                .seed(seed)
-                .expectation_gradient_shift(observable, &self.params);
+            return request(
+                &self.bound,
+                &self.kind,
+                self.limits,
+                self.noise.as_ref(),
+                self.initial_state.as_deref(),
+            )
+            .seed(seed)
+            .expectation_gradient_shift(observable, &self.params);
         }
         self.params.check_values(values)?;
         let links = self.params.links().to_vec();
@@ -851,6 +983,7 @@ impl PreparedCircuit {
                     kind,
                     limits,
                     noise,
+                    initial_state,
                     route,
                     terminal_shots,
                     plan,
@@ -866,6 +999,7 @@ impl PreparedCircuit {
                         kind.clone(),
                         *limits,
                         noise.clone(),
+                        initial_state.clone(),
                         route.as_ref().map(PreparedRoute::clone_shell),
                         terminal_shots
                             .as_ref()
@@ -918,6 +1052,7 @@ fn request<'c>(
     kind: &BackendKind,
     limits: Option<Limits>,
     noise: Option<&'c NoiseModel>,
+    initial_state: Option<&'c [Complex64]>,
 ) -> Simulate<'c, Unseeded> {
     let mut sim = simulate(circuit).backend(kind.clone());
     if let Some(limits) = limits {
@@ -925,6 +1060,9 @@ fn request<'c>(
     }
     if let Some(model) = noise {
         sim = sim.noise(model);
+    }
+    if let Some(state) = initial_state {
+        sim = sim.initial_state(state);
     }
     sim
 }

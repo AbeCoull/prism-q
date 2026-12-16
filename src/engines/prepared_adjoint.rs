@@ -30,9 +30,9 @@ use crate::engines::adjoint_gradient::Footprint;
 use crate::engines::adjoint_gradient::{
     ExpectationGradient, SweepPlan, SweepSetup, TermGroup, adjoint_kept_and_masks_are_real,
     build_lambda_into_with, gather_lambda_chunk, gather_real_lambda_chunk,
-    group_real_terms_by_xmask, group_terms_by_xmask, inverse_instruction, kept_subcircuit,
-    plan_sweep, reduce_adjoint_observable, try_taper_adjoint, validate_adjoint_circuit,
-    with_adjoint_pool,
+    group_real_terms_by_xmask, group_terms_by_xmask, initial_state_is_real, inverse_instruction,
+    kept_subcircuit, plan_sweep, reduce_adjoint_observable, try_taper_adjoint,
+    validate_adjoint_circuit, with_adjoint_pool,
 };
 #[cfg(feature = "gpu")]
 use crate::engines::adjoint_gradient_gpu::{
@@ -342,7 +342,7 @@ impl CpuRealState {
 enum GpuComplexHam {
     Empty,
     Groups {
-        packed: PackedTermGroups,
+        packed: Box<PackedTermGroups>,
         d_ti: GpuBuffer<f64>,
         num_groups: usize,
     },
@@ -357,6 +357,7 @@ struct GpuComplexState {
     sweep: PreparedSweep,
     ham: GpuComplexHam,
     prefix_gpu: Option<GpuBuffer<f64>>,
+    initial_fallback: Option<Vec<Complex64>>,
     prefix_fallback: Option<Circuit>,
     phi: StatevectorBackend,
     lambda: StatevectorBackend,
@@ -366,7 +367,7 @@ struct GpuComplexState {
 enum GpuRealHam {
     Empty,
     Groups {
-        packed: PackedTermGroups,
+        packed: Box<PackedTermGroups>,
         num_groups: usize,
     },
 }
@@ -381,6 +382,7 @@ struct GpuRealState {
     setup: Option<OwnedSweepSetup>,
     forward_tail: Option<SegmentReplay>,
     prefix_gpu: Option<GpuBuffer<f64>>,
+    initial_fallback: Option<Vec<f64>>,
     prefix_fallback: Option<Circuit>,
     constant_value: Option<f64>,
     ham: GpuRealHam,
@@ -562,11 +564,27 @@ impl PreparedAdjoint {
         observable: &PauliObservable,
         kind: &BackendKind,
         limits_opt: Option<&Limits>,
+        initial_state: Option<&[Complex64]>,
     ) -> Result<Self> {
         let limits = ResolvedLimits::resolve(limits_opt);
         validate_weighted_observable(observable.terms(), template.num_qubits)?;
         validate_kind_for_prepared_adjoint(kind)?;
         validate_adjoint_circuit(template, params, &limits)?;
+        if let Some(amps) = initial_state {
+            crate::backend::validate_initial_amplitudes(amps)?;
+            let want =
+                (template.num_qubits < usize::BITS as usize).then(|| 1usize << template.num_qubits);
+            if want != Some(amps.len()) {
+                return Err(PrismError::InvalidParameter {
+                    message: format!(
+                        "start state has {} amplitudes, but a {}-qubit circuit needs 2^{}",
+                        amps.len(),
+                        template.num_qubits,
+                        template.num_qubits
+                    ),
+                });
+            }
+        }
         if template.save_count() != 0 {
             return Err(PrismError::IncompatibleBackend {
                 backend: format!("{kind:?}"),
@@ -588,11 +606,12 @@ impl PreparedAdjoint {
             _ => None,
         };
 
-        // Bipartite U(1) subspace fast path (CPU / Auto / AutoGpu fallback).
+        // Bipartite U(1) subspace fast path (CPU / Auto / AutoGpu fallback, |0...0> start).
         #[cfg(feature = "gpu")]
-        let try_subspace = !matches!(kind, BackendKind::StatevectorGpu { .. });
+        let try_subspace =
+            initial_state.is_none() && !matches!(kind, BackendKind::StatevectorGpu { .. });
         #[cfg(not(feature = "gpu"))]
-        let try_subspace = true;
+        let try_subspace = initial_state.is_none();
         if try_subspace && can_run_subspace_adjoint(&probed, observable.terms(), params, &limits) {
             return Ok(Self {
                 num_slots: params.num_slots(),
@@ -611,8 +630,12 @@ impl PreparedAdjoint {
             });
         }
 
-        // Apply automatic Z2 qubit tapering once on the probed template.
-        let tapered_owned = try_taper_adjoint(&probed, observable.terms(), params, &limits);
+        // Apply automatic Z2 qubit tapering once on the probed template when starting from |0...0>.
+        let tapered_owned = if initial_state.is_none() {
+            try_taper_adjoint(&probed, observable.terms(), params, &limits)
+        } else {
+            None
+        };
         let (work_circuit, work_ham, work_params): (
             &Circuit,
             &[(f64, Vec<PauliTerm>)],
@@ -623,13 +646,14 @@ impl PreparedAdjoint {
         };
 
         let n = work_circuit.num_qubits;
+        let start_real = initial_state_is_real(initial_state);
 
         #[cfg(feature = "gpu")]
         if let Some((ctx, soft)) = gpu_ctx
             && n >= crate::gpu::min_qubits()
         {
             let (masked, in_cone, kept) = reduce_adjoint_observable(work_circuit, work_ham)?;
-            let real = adjoint_kept_and_masks_are_real(work_circuit, &kept, &masked);
+            let real = start_real && adjoint_kept_and_masks_are_real(work_circuit, &kept, &masked);
             let needed = adjoint_gpu_required_bytes(n, real);
             let fits = if soft {
                 match (needed, ctx.vram_available()) {
@@ -658,6 +682,7 @@ impl PreparedAdjoint {
                         &in_cone,
                         &kept,
                         &limits,
+                        initial_state,
                     )?
                 } else {
                     build_gpu_complex_state(
@@ -668,6 +693,7 @@ impl PreparedAdjoint {
                         &in_cone,
                         &kept,
                         &limits,
+                        initial_state,
                     )?
                 };
                 return Ok(Self {
@@ -697,12 +723,28 @@ impl PreparedAdjoint {
         }
 
         let (masked, in_cone, kept) = reduce_adjoint_observable(work_circuit, work_ham)?;
-        let real = adjoint_kept_and_masks_are_real(work_circuit, &kept, &masked);
+        let real = start_real && adjoint_kept_and_masks_are_real(work_circuit, &kept, &masked);
 
         let inner = if real {
-            build_cpu_real_state(work_circuit, work_params, &masked, &in_cone, &kept, &limits)?
+            build_cpu_real_state(
+                work_circuit,
+                work_params,
+                &masked,
+                &in_cone,
+                &kept,
+                &limits,
+                initial_state,
+            )?
         } else {
-            build_cpu_complex_state(work_circuit, work_params, &masked, &in_cone, &kept, &limits)?
+            build_cpu_complex_state(
+                work_circuit,
+                work_params,
+                &masked,
+                &in_cone,
+                &kept,
+                &limits,
+                initial_state,
+            )?
         };
 
         Ok(Self {
@@ -867,6 +909,7 @@ fn build_cpu_complex_state(
     in_cone: &[bool],
     kept: &[usize],
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<PreparedAdjointInner> {
     let n = circuit.num_qubits;
     let dim = 1usize << n;
@@ -882,14 +925,19 @@ fn build_cpu_complex_state(
     let ham = CpuComplexHam::build(dim, masked);
     let mut lambda = StatevectorBackend::with_limits(0, limits);
 
-    let prefix_state = if !prefix_kept.is_empty() {
-        phi.init(n, circuit.num_classical_bits)?;
-        let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
-        let expanded = expand_for_backend(&phi, &prefix_circ);
-        let fused = fuse_for_backend(&phi, &expanded);
-        phi.apply_instructions(&fused.instructions)?;
+    let has_start_or_prefix = !prefix_kept.is_empty() || initial_state.is_some();
+    let prefix_state = if has_start_or_prefix {
+        match initial_state {
+            Some(amps) => phi.load_host_state_in_place(amps, n, circuit.num_classical_bits)?,
+            None => phi.init(n, circuit.num_classical_bits)?,
+        }
+        if !prefix_kept.is_empty() {
+            let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
+            let expanded = expand_for_backend(&phi, &prefix_circ);
+            let fused = fuse_for_backend(&phi, &expanded);
+            phi.apply_instructions(&fused.instructions)?;
+        }
         if sweep.setup.is_none() {
-            // Entire circuit is frozen: compute constant expectation once and release buffers.
             let lam = lambda.ensure_host_state_mut(n, circuit.num_classical_bits)?;
             let val = ham.apply_into(phi.state_vector(), lam);
             sweep.constant_value = Some(val);
@@ -932,6 +980,7 @@ fn build_cpu_real_state(
     in_cone: &[bool],
     kept: &[usize],
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<PreparedAdjointInner> {
     let n = circuit.num_qubits;
     let dim = 1usize << n;
@@ -947,12 +996,21 @@ fn build_cpu_real_state(
     let ham = CpuRealHam::build(dim, masked);
     let mut lambda = RealStatevectorBackend::with_limits(0, limits);
 
-    let prefix_state = if !prefix_kept.is_empty() {
-        phi.init(n, circuit.num_classical_bits)?;
-        let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
-        let expanded = expand_for_backend(&phi, &prefix_circ);
-        let fused = fuse_for_backend(&phi, &expanded);
-        phi.apply_instructions(&fused.instructions)?;
+    let has_start_or_prefix = !prefix_kept.is_empty() || initial_state.is_some();
+    let prefix_state = if has_start_or_prefix {
+        match initial_state {
+            Some(amps) => {
+                let real_amps: Vec<f64> = amps.iter().map(|z| z.re).collect();
+                phi.load_host_real_state_in_place(&real_amps, n, circuit.num_classical_bits)?;
+            }
+            None => phi.init(n, circuit.num_classical_bits)?,
+        }
+        if !prefix_kept.is_empty() {
+            let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
+            let expanded = expand_for_backend(&phi, &prefix_circ);
+            let fused = fuse_for_backend(&phi, &expanded);
+            phi.apply_instructions(&fused.instructions)?;
+        }
         if sweep.setup.is_none() {
             let lam = lambda.ensure_host_real_state_mut(n, circuit.num_classical_bits)?;
             let val = ham.apply_into(phi.real_state_vector(), lam);
@@ -988,6 +1046,7 @@ fn build_cpu_real_state(
 }
 
 #[cfg(feature = "gpu")]
+#[allow(clippy::too_many_arguments)]
 fn build_gpu_complex_state(
     ctx: Arc<GpuContext>,
     circuit: &Circuit,
@@ -996,6 +1055,7 @@ fn build_gpu_complex_state(
     in_cone: &[bool],
     kept: &[usize],
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<PreparedAdjointInner> {
     let n = circuit.num_qubits;
     let dim = 1usize << n;
@@ -1027,7 +1087,7 @@ fn build_gpu_complex_state(
             })?;
             let d_ti = GpuBuffer::from_host(ctx.device(), &term_im)?;
             GpuComplexHam::Groups {
-                packed,
+                packed: Box::new(packed),
                 d_ti,
                 num_groups: groups.len(),
             }
@@ -1036,17 +1096,28 @@ fn build_gpu_complex_state(
 
     // Allocate persistent phi and lambda buffers upfront so prefix headroom check sees
     // remaining free VRAM accurately.
-    phi.init(n, circuit.num_classical_bits)?;
+    match initial_state {
+        Some(amps) => phi.init_from_amplitudes(amps.to_vec(), circuit.num_classical_bits)?,
+        None => phi.init(n, circuit.num_classical_bits)?,
+    }
     lambda.init_gpu_zeros(n, circuit.num_classical_bits)?;
 
     let mut prefix_gpu = None;
+    let mut initial_fallback = None;
     let mut prefix_fallback = None;
-    if !prefix_kept.is_empty() {
-        let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
-        let expanded = expand_for_backend(&phi, &prefix_circ);
-        let fused = fuse_for_backend(&phi, &expanded).into_owned();
+    let has_start_or_prefix = !prefix_kept.is_empty() || initial_state.is_some();
+    if has_start_or_prefix {
+        let fused_prefix = if !prefix_kept.is_empty() {
+            let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
+            let expanded = expand_for_backend(&phi, &prefix_circ);
+            Some(fuse_for_backend(&phi, &expanded).into_owned())
+        } else {
+            None
+        };
         if sweep.setup.is_none() {
-            phi.apply_instructions(&fused.instructions)?;
+            if let Some(ref fused) = fused_prefix {
+                phi.apply_instructions(&fused.instructions)?;
+            }
             let val = apply_gpu_complex_ham(&ctx, &ham, &phi, &mut lambda, dim)?;
             sweep.constant_value = Some(val);
             phi = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
@@ -1057,13 +1128,16 @@ fn build_gpu_complex_state(
                 .vram_available()
                 .is_ok_and(|free| free >= state_bytes.saturating_add(GPU_PREFIX_HEADROOM_BYTES));
             if can_cache {
-                phi.apply_instructions(&fused.instructions)?;
+                if let Some(ref fused) = fused_prefix {
+                    phi.apply_instructions(&fused.instructions)?;
+                }
                 let mut cached = GpuBuffer::<f64>::alloc_zeros(ctx.device(), dim * 2)?;
                 let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
                 cached.copy_from_device(ctx.device(), phi_buf)?;
                 prefix_gpu = Some(cached);
             } else {
-                prefix_fallback = Some(fused);
+                initial_fallback = initial_state.map(|s| s.to_vec());
+                prefix_fallback = fused_prefix;
             }
         }
     } else if sweep.setup.is_none() {
@@ -1079,6 +1153,7 @@ fn build_gpu_complex_state(
             sweep,
             ham,
             prefix_gpu,
+            initial_fallback,
             prefix_fallback,
             phi,
             lambda,
@@ -1087,6 +1162,7 @@ fn build_gpu_complex_state(
 }
 
 #[cfg(feature = "gpu")]
+#[allow(clippy::too_many_arguments)]
 fn build_gpu_real_state(
     ctx: Arc<GpuContext>,
     circuit: &Circuit,
@@ -1095,6 +1171,7 @@ fn build_gpu_real_state(
     in_cone: &[bool],
     kept: &[usize],
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<PreparedAdjointInner> {
     let n = circuit.num_qubits;
     let dim = 1usize << n;
@@ -1107,12 +1184,16 @@ fn build_gpu_real_state(
     } else {
         let packed = upload_term_groups(&ctx, &groups, |&factor| factor)?;
         GpuRealHam::Groups {
-            packed,
+            packed: Box::new(packed),
             num_groups: groups.len(),
         }
     };
 
-    phi.init(n, circuit.num_classical_bits)?;
+    let real_init: Option<Vec<f64>> = initial_state.map(|amps| amps.iter().map(|z| z.re).collect());
+    match &real_init {
+        Some(amps) => phi.init_from_real_state(amps.clone(), circuit.num_classical_bits)?,
+        None => phi.init(n, circuit.num_classical_bits)?,
+    }
     lambda.init_gpu_zeros(n, circuit.num_classical_bits)?;
 
     let links_by_inst = index_links_by_instruction(circuit.instructions.len(), params);
@@ -1147,16 +1228,23 @@ fn build_gpu_real_state(
             (kept.to_vec(), None, Vec::new(), false, 0)
         };
 
-    let has_prefix = !prefix_kept.is_empty();
+    let has_start_or_prefix = !prefix_kept.is_empty() || real_init.is_some();
     let mut constant_value = None;
     let mut prefix_gpu = None;
+    let mut initial_fallback = None;
     let mut prefix_fallback = None;
-    if has_prefix {
-        let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
-        let expanded = expand_for_backend(&phi, &prefix_circ);
-        let fused = fuse_for_backend(&phi, &expanded).into_owned();
+    if has_start_or_prefix {
+        let fused_prefix = if !prefix_kept.is_empty() {
+            let prefix_circ = kept_subcircuit(circuit, &prefix_kept);
+            let expanded = expand_for_backend(&phi, &prefix_circ);
+            Some(fuse_for_backend(&phi, &expanded).into_owned())
+        } else {
+            None
+        };
         if setup.is_none() {
-            phi.apply_instructions(&fused.instructions)?;
+            if let Some(ref fused) = fused_prefix {
+                phi.apply_instructions(&fused.instructions)?;
+            }
             constant_value = Some(apply_gpu_real_ham(&ctx, &ham, &phi, &mut lambda, dim)?);
             phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
             lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
@@ -1166,13 +1254,16 @@ fn build_gpu_real_state(
                 .vram_available()
                 .is_ok_and(|free| free >= state_bytes.saturating_add(GPU_PREFIX_HEADROOM_BYTES));
             if can_cache {
-                phi.apply_instructions(&fused.instructions)?;
+                if let Some(ref fused) = fused_prefix {
+                    phi.apply_instructions(&fused.instructions)?;
+                }
                 let mut cached = GpuBuffer::<f64>::alloc_zeros(ctx.device(), dim)?;
                 let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
                 cached.copy_from_device(ctx.device(), phi_buf)?;
                 prefix_gpu = Some(cached);
             } else {
-                prefix_fallback = Some(fused);
+                initial_fallback = real_init;
+                prefix_fallback = fused_prefix;
             }
         }
     } else if setup.is_none() {
@@ -1201,6 +1292,7 @@ fn build_gpu_real_state(
         setup,
         forward_tail,
         prefix_gpu,
+        initial_fallback,
         prefix_fallback,
         constant_value,
         ham,
@@ -1236,6 +1328,7 @@ fn eval_subspace(
         &state.params,
         0,
         &state.limits,
+        None,
         None,
     )?;
     grad_out.copy_from_slice(&res.gradient);
@@ -1446,7 +1539,14 @@ fn eval_gpu_complex(
         let phi_buf = state.phi.gpu_buffer_mut().expect("phi lives on GPU");
         phi_buf.copy_from_device(state.ctx.device(), prefix_gpu)?;
     } else {
-        state.phi.init(n, cbits)?;
+        match &state.initial_fallback {
+            Some(amps) => {
+                let phi_buf = state.phi.gpu_buffer_mut().expect("phi lives on GPU");
+                phi_buf
+                    .copy_from_host(state.ctx.device(), crate::gpu::complex_as_interleaved(amps))?;
+            }
+            None => state.phi.init(n, cbits)?,
+        }
         if let Some(prefix_circ) = &state.prefix_fallback {
             state.phi.apply_instructions(&prefix_circ.instructions)?;
         }
@@ -1499,7 +1599,13 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
         let phi_buf = state.phi.gpu_buffer_mut().expect("phi lives on GPU");
         phi_buf.copy_from_device(state.ctx.device(), prefix_gpu)?;
     } else {
-        state.phi.init(n, cbits)?;
+        match &state.initial_fallback {
+            Some(amps) => {
+                let phi_buf = state.phi.gpu_buffer_mut().expect("phi lives on GPU");
+                phi_buf.copy_from_host(state.ctx.device(), amps)?;
+            }
+            None => state.phi.init(n, cbits)?,
+        }
         if let Some(prefix_circ) = &state.prefix_fallback {
             state.phi.apply_instructions(&prefix_circ.instructions)?;
         }

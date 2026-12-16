@@ -560,13 +560,12 @@ impl RealStatevectorBackend {
         debug_assert!(state.len().is_power_of_two() && !state.is_empty());
         let n = state.len().trailing_zeros() as usize;
         self.num_qubits = n;
-        self.amps = state;
         self.classical_bits = vec![false; num_classical_bits];
         #[cfg(feature = "gpu")]
-        {
-            self.gpu_state = None;
-            self.measure_defer = None;
+        if self.try_init_from_real_gpu(&state)? {
+            return Ok(());
         }
+        self.amps = state;
         Ok(())
     }
 

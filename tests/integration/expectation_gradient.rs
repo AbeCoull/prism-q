@@ -388,8 +388,7 @@ fn shift_differentiates_a_circuit_holding_a_qft_block() {
 
 #[test]
 fn shift_differentiates_from_a_start_state() {
-    // The adjoint declines a start state: its backward pass inverts the circuit
-    // back to |0...0>. Parameter shift only ever runs forward. Starting from
+    // Parameter shift runs forward from the supplied start state. Starting from
     // |1> on q0, Rx(theta) gives <Z0> = -cos(theta), so the gradient is
     // sin(theta).
     let theta = 0.8;
@@ -1507,5 +1506,395 @@ fn cpu_cotiled_adjoint_matches_shift_at_wide_complex_and_real_widths() {
         assert_gradients_close("cotile_16q_real_oneshot", &oneshot, &shift);
         assert_gradients_close("cotile_16q_real_prepared", &prepared, &shift);
         assert_gradients_close("cotile_16q_real_batch", &r_batch[idx], &shift);
+    }
+}
+
+#[test]
+fn adjoint_differentiates_from_complex_and_real_initial_states() {
+    use prism_q::{Query, ResolvedBackend};
+
+    // Real-eligible ansatz with a frozen prefix before trainable gates.
+    let mut rc = Circuit::new(3, 0);
+    rc.add_gate(Gate::H, &[0]);
+    rc.add_gate(Gate::Cx, &[0, 1]);
+    rc.add_gate(Gate::Ry(0.0), &[0]);
+    rc.add_gate(Gate::Ry(0.0), &[1]);
+    rc.add_gate(Gate::Cx, &[1, 2]);
+    rc.add_gate(Gate::Ry(0.0), &[2]);
+    let mut rparams = Parameters::new(2);
+    rparams.link(2, 0);
+    rparams.link_affine(3, 1, 1.5, -0.2);
+    rparams.link_affine(5, 0, -0.7, 0.3);
+
+    let robs = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(2)]),
+        (-0.4, vec![PauliTerm::x(1)]),
+        (0.25, vec![]),
+    ])
+    .unwrap();
+
+    // Normalized strictly real initial state.
+    let real_init: Vec<Complex64> = [0.5, -0.25, 0.5, 0.1, -0.3, 0.4, -0.2, 0.39]
+        .iter()
+        .map(|&r| Complex64::new(r, 0.0))
+        .collect();
+    let real_norm: f64 = real_init.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+    let real_init: Vec<Complex64> = real_init.into_iter().map(|z| z / real_norm).collect();
+
+    // Normalized complex initial state with imaginary parts.
+    let complex_init: Vec<Complex64> = [
+        Complex64::new(0.4, 0.2),
+        Complex64::new(-0.3, 0.5),
+        Complex64::new(0.1, -0.4),
+        Complex64::new(0.2, 0.1),
+        Complex64::new(-0.2, -0.3),
+        Complex64::new(0.3, -0.1),
+        Complex64::new(0.0, 0.25),
+        Complex64::new(-0.15, 0.1),
+    ]
+    .to_vec();
+    let complex_norm: f64 = complex_init
+        .iter()
+        .map(|z| z.norm_sqr())
+        .sum::<f64>()
+        .sqrt();
+    let complex_init: Vec<Complex64> = complex_init.into_iter().map(|z| z / complex_norm).collect();
+
+    // Plan reports RealStatevector for real initial state and Statevector for complex.
+    let plan_real = simulate(&rc)
+        .initial_state(&real_init)
+        .plan(Query::Gradient {
+            hamiltonian: &robs,
+            parameters: &rparams,
+        })
+        .unwrap();
+    assert!(plan_real.would_fail.is_none());
+    assert_eq!(plan_real.backend, ResolvedBackend::RealStatevector);
+
+    let plan_complex = simulate(&rc)
+        .initial_state(&complex_init)
+        .plan(Query::Gradient {
+            hamiltonian: &robs,
+            parameters: &rparams,
+        })
+        .unwrap();
+    assert!(plan_complex.would_fail.is_none());
+    assert_eq!(plan_complex.backend, ResolvedBackend::Statevector);
+
+    // Real initial state: Simulate, PreparedCircuit, and PreparedAdjoint match shift.
+    let mut rprep = PreparedCircuit::new(rc.clone(), rparams.clone())
+        .unwrap()
+        .initial_state(&real_init)
+        .unwrap();
+    let mut radj = rprep.prepare_adjoint(&robs).unwrap();
+    assert!(radj.is_real());
+    assert!(radj.has_cached_prefix());
+
+    // Complex initial state on the same real-eligible circuit forces complex adjoint.
+    let mut cprep = PreparedCircuit::new(rc.clone(), rparams.clone())
+        .unwrap()
+        .initial_state(&complex_init)
+        .unwrap();
+    let mut cadj = cprep.prepare_adjoint(&robs).unwrap();
+    assert!(!cadj.is_real());
+    assert!(cadj.has_cached_prefix());
+
+    for pt in [[0.45, -0.8], [-1.1, 0.65]] {
+        let bound = rparams.bind(&rc, &pt).unwrap();
+
+        let r_shift = simulate(&bound)
+            .initial_state(&real_init)
+            .seed(SEED)
+            .expectation_gradient_shift(&robs, &rparams)
+            .unwrap();
+        let r_sim = simulate(&bound)
+            .initial_state(&real_init)
+            .seed(SEED)
+            .expectation_gradient(&robs, &rparams)
+            .unwrap();
+        let r_prep = rprep.expectation_gradient(&pt, &robs, SEED).unwrap();
+        let r_adj = radj.evaluate(&pt).unwrap();
+        assert_gradients_close("initial_real_sim", &r_sim, &r_shift);
+        assert_gradients_close("initial_real_prep", &r_prep, &r_shift);
+        assert_gradients_close("initial_real_adj", &r_adj, &r_shift);
+
+        let c_shift = simulate(&bound)
+            .initial_state(&complex_init)
+            .seed(SEED)
+            .expectation_gradient_shift(&robs, &rparams)
+            .unwrap();
+        let c_sim = simulate(&bound)
+            .initial_state(&complex_init)
+            .seed(SEED)
+            .expectation_gradient(&robs, &rparams)
+            .unwrap();
+        let c_prep = cprep.expectation_gradient(&pt, &robs, SEED).unwrap();
+        let c_adj = cadj.evaluate(&pt).unwrap();
+        assert_gradients_close("initial_complex_sim", &c_sim, &c_shift);
+        assert_gradients_close("initial_complex_prep", &c_prep, &c_shift);
+        assert_gradients_close("initial_complex_adj", &c_adj, &c_shift);
+    }
+
+    // Wrong amplitude length and density-matrix start states remain rejected.
+    assert!(
+        PreparedCircuit::new(rc.clone(), rparams.clone())
+            .unwrap()
+            .initial_state(&[Complex64::new(1.0, 0.0)])
+            .is_err()
+    );
+    let dm = vec![Complex64::new(0.0, 0.0); 64];
+    assert!(
+        simulate(&rc)
+            .initial_density_matrix(&dm)
+            .seed(SEED)
+            .expectation_gradient(&robs, &rparams)
+            .is_err()
+    );
+}
+
+#[test]
+fn expectation_vjp_and_jacobian_match_individual_gradients() {
+    // Union-cone entangler edge case: Cx(0, 1) is outside O_1 = Z_0's backward cone
+    // but inside O_2 = Z_1's cone. Shared forward evolution keeps Cx(0, 1), so both
+    // backward sweeps must invert Cx(0, 1) before reaching Ry(0).
+    let mut cone_c = Circuit::new(2, 0);
+    cone_c.add_gate(Gate::Ry(0.73), &[0]);
+    cone_c.add_gate(Gate::Cx, &[0, 1]);
+    let mut cone_p = Parameters::new(1);
+    cone_p.link(0, 0);
+    let o_z0 = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
+    let o_z1 = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(1)])]).unwrap();
+    let obs_cone = [o_z0.clone(), o_z1.clone()];
+    let cots_cone = [1.5, -0.7];
+
+    let vjp_cone = simulate(&cone_c)
+        .seed(SEED)
+        .expectation_vjp(&obs_cone, &cots_cone, &cone_p)
+        .unwrap();
+    let jac_cone = simulate(&cone_c)
+        .seed(SEED)
+        .expectation_jacobian(&obs_cone, &cone_p)
+        .unwrap();
+    let g0 = run_expectation_gradient(&cone_c, &o_z0, &cone_p, SEED).unwrap();
+    let g1 = run_expectation_gradient(&cone_c, &o_z1, &cone_p, SEED).unwrap();
+
+    assert!((vjp_cone.values[0] - g0.value).abs() < 1e-12);
+    assert!((vjp_cone.values[1] - g1.value).abs() < 1e-12);
+    assert!(
+        (vjp_cone.gradient[0] - (cots_cone[0] * g0.gradient[0] + cots_cone[1] * g1.gradient[0]))
+            .abs()
+            < 1e-12
+    );
+    assert!((jac_cone.values[0] - g0.value).abs() < 1e-12);
+    assert!((jac_cone.values[1] - g1.value).abs() < 1e-12);
+    assert!((jac_cone.jacobian[0][0] - g0.gradient[0]).abs() < 1e-12);
+    assert!((jac_cone.jacobian[1][0] - g1.gradient[0]).abs() < 1e-12);
+
+    // Multi-observable complex circuit with affine links and complex initial state.
+    let mut c = Circuit::new(3, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Rx(0.0), &[0]);
+    c.add_gate(Gate::Ry(0.0), &[1]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Rzz(0.0), &[1, 2]);
+    c.add_gate(Gate::Rz(0.0), &[2]);
+    let mut params = Parameters::new(3);
+    params.link_affine(1, 0, 1.3, 0.1);
+    params.link(2, 1);
+    params.link_affine(4, 2, -0.8, 0.2);
+    params.link(5, 0);
+
+    let observables = vec![
+        PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0), PauliTerm::z(2)]), (0.2, vec![])])
+            .unwrap(),
+        PauliObservable::from_terms([
+            (0.6, vec![PauliTerm::x(0), PauliTerm::y(1)]),
+            (-0.5, vec![PauliTerm::z(1)]),
+        ])
+        .unwrap(),
+        PauliObservable::from_terms([(0.9, vec![PauliTerm::y(2)])]).unwrap(),
+    ];
+    let cotangents = [0.7, -1.25, 0.4];
+    let pt = [0.5, -0.35, 0.9];
+
+    let init: Vec<Complex64> = (0..8)
+        .map(|i| Complex64::new((i as f64 + 1.0) * 0.15, (7.0 - i as f64) * 0.1))
+        .collect();
+    let norm: f64 = init.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+    let init: Vec<Complex64> = init.into_iter().map(|z| z / norm).collect();
+
+    let bound = params.bind(&c, &pt).unwrap();
+    let mut prep = PreparedCircuit::new(c.clone(), params.clone())
+        .unwrap()
+        .initial_state(&init)
+        .unwrap();
+
+    let vjp_sim = simulate(&bound)
+        .initial_state(&init)
+        .seed(SEED)
+        .expectation_vjp(&observables, &cotangents, &params)
+        .unwrap();
+    let vjp_prep = prep
+        .expectation_vjp(&pt, &observables, &cotangents, SEED)
+        .unwrap();
+    let jac_sim = simulate(&bound)
+        .initial_state(&init)
+        .seed(SEED)
+        .expectation_jacobian(&observables, &params)
+        .unwrap();
+    let jac_prep = prep.expectation_jacobian(&pt, &observables, SEED).unwrap();
+
+    let mut expected_vjp = vec![0.0; params.num_slots()];
+    for (k, obs) in observables.iter().enumerate() {
+        let g = simulate(&bound)
+            .initial_state(&init)
+            .seed(SEED)
+            .expectation_gradient(obs, &params)
+            .unwrap();
+        assert!((vjp_sim.values[k] - g.value).abs() < 1e-12);
+        assert!((vjp_prep.values[k] - g.value).abs() < 1e-12);
+        assert!((jac_sim.values[k] - g.value).abs() < 1e-12);
+        assert!((jac_prep.values[k] - g.value).abs() < 1e-12);
+        for (s, exp) in expected_vjp.iter_mut().enumerate() {
+            assert!((jac_sim.jacobian[k][s] - g.gradient[s]).abs() < 1e-11);
+            assert!((jac_prep.jacobian[k][s] - g.gradient[s]).abs() < 1e-11);
+            *exp += cotangents[k] * g.gradient[s];
+        }
+    }
+    for (s, &exp) in expected_vjp.iter().enumerate() {
+        assert!((vjp_sim.gradient[s] - exp).abs() < 1e-11);
+        assert!((vjp_prep.gradient[s] - exp).abs() < 1e-11);
+    }
+
+    // Zero cotangents return exact values and zero gradient.
+    let zero_vjp = simulate(&bound)
+        .initial_state(&init)
+        .seed(SEED)
+        .expectation_vjp(&observables, &[0.0, 0.0, 0.0], &params)
+        .unwrap();
+    assert_eq!(zero_vjp.gradient, vec![0.0; params.num_slots()]);
+    for (a, b) in zero_vjp.values.iter().zip(&vjp_sim.values) {
+        assert!((a - b).abs() < 1e-12);
+    }
+
+    // Empty observables return empty results.
+    let empty_vjp = simulate(&bound)
+        .seed(SEED)
+        .expectation_vjp(&[], &[], &params)
+        .unwrap();
+    assert!(empty_vjp.values.is_empty());
+    assert_eq!(empty_vjp.gradient, vec![0.0; params.num_slots()]);
+    let empty_jac = simulate(&bound)
+        .seed(SEED)
+        .expectation_jacobian(&[], &params)
+        .unwrap();
+    assert!(empty_jac.values.is_empty());
+    assert!(empty_jac.jacobian.is_empty());
+
+    // Zero-coefficient observable after a non-zero observable produces exact zero row.
+    let zero_obs = PauliObservable::from_terms([(0.0, vec![PauliTerm::z(0)])]).unwrap();
+    let jac_with_zero = simulate(&cone_c)
+        .seed(SEED)
+        .expectation_jacobian(&[o_z0.clone(), zero_obs], &cone_p)
+        .unwrap();
+    assert!((jac_with_zero.values[0] - g0.value).abs() < 1e-12);
+    assert_eq!(jac_with_zero.values[1], 0.0);
+    assert!((jac_with_zero.jacobian[0][0] - g0.gradient[0]).abs() < 1e-12);
+    assert_eq!(jac_with_zero.jacobian[1], vec![0.0]);
+
+    // 0-qubit circuit: default |0> works across adjoint terminals, while length-1
+    // initial_state is uniformly rejected (start states require >= 1 qubit).
+    let c0 = Circuit::new(0, 0);
+    let p0 = Parameters::new(0);
+    let obs0 = PauliObservable::from_terms([(2.5, vec![])]).unwrap();
+    let g0_sim = simulate(&c0)
+        .seed(SEED)
+        .expectation_gradient(&obs0, &p0)
+        .unwrap();
+    assert!((g0_sim.value - 2.5).abs() < 1e-12);
+    assert!(g0_sim.gradient.is_empty());
+    let vjp0 = simulate(&c0)
+        .seed(SEED)
+        .expectation_vjp(std::slice::from_ref(&obs0), &[1.0], &p0)
+        .unwrap();
+    assert!((vjp0.values[0] - 2.5).abs() < 1e-12);
+    let jac0 = simulate(&c0)
+        .seed(SEED)
+        .expectation_jacobian(std::slice::from_ref(&obs0), &p0)
+        .unwrap();
+    assert!((jac0.values[0] - 2.5).abs() < 1e-12);
+    let init0 = [Complex64::new(0.0, 1.0)];
+    assert!(
+        simulate(&c0)
+            .initial_state(&init0)
+            .seed(SEED)
+            .expectation_gradient(&obs0, &p0)
+            .is_err()
+    );
+    assert!(
+        PreparedCircuit::new(c0, p0)
+            .unwrap()
+            .initial_state(&init0)
+            .is_err()
+    );
+
+    // Error cases: length mismatch and non-finite cotangents.
+    assert!(
+        simulate(&bound)
+            .seed(SEED)
+            .expectation_vjp(&observables, &[1.0], &params)
+            .is_err()
+    );
+    assert!(
+        simulate(&bound)
+            .seed(SEED)
+            .expectation_vjp(&observables, &[1.0, f64::NAN, 0.0], &params)
+            .is_err()
+    );
+}
+
+#[test]
+fn expectation_vjp_and_jacobian_match_at_cotiled_width() {
+    let n = 16;
+    let mut rc = Circuit::new(n, 0);
+    for q in 0..n {
+        rc.add_gate(Gate::H, &[q]);
+    }
+    let mut rparams = Parameters::new(3);
+    for q in 0..n {
+        rc.add_gate(Gate::Ry(0.35 - 0.03 * q as f64), &[q]);
+        rparams.link(rc.instructions.len() - 1, q % 3);
+    }
+    for q in 0..n - 1 {
+        rc.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    rc.add_gate(Gate::Cz, &[0, n - 1]);
+
+    let obs = vec![
+        PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0), PauliTerm::z(n - 1)])]).unwrap(),
+        PauliObservable::from_terms([(-0.8, vec![PauliTerm::x(4), PauliTerm::x(n - 2)])]).unwrap(),
+    ];
+    let cots = [0.6, -1.1];
+
+    let vjp = simulate(&rc)
+        .seed(SEED)
+        .expectation_vjp(&obs, &cots, &rparams)
+        .unwrap();
+    let jac = simulate(&rc)
+        .seed(SEED)
+        .expectation_jacobian(&obs, &rparams)
+        .unwrap();
+    let g0 = run_expectation_gradient(&rc, &obs[0], &rparams, SEED).unwrap();
+    let g1 = run_expectation_gradient(&rc, &obs[1], &rparams, SEED).unwrap();
+
+    assert!((vjp.values[0] - g0.value).abs() < 1e-11);
+    assert!((vjp.values[1] - g1.value).abs() < 1e-11);
+    assert!((jac.values[0] - g0.value).abs() < 1e-11);
+    assert!((jac.values[1] - g1.value).abs() < 1e-11);
+    for s in 0..rparams.num_slots() {
+        let exp_vjp = cots[0] * g0.gradient[s] + cots[1] * g1.gradient[s];
+        assert!((vjp.gradient[s] - exp_vjp).abs() < 1e-10);
+        assert!((jac.jacobian[0][s] - g0.gradient[s]).abs() < 1e-10);
+        assert!((jac.jacobian[1][s] - g1.gradient[s]).abs() < 1e-10);
     }
 }

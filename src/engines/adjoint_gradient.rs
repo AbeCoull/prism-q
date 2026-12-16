@@ -25,6 +25,26 @@ pub struct ExpectationGradient {
     pub gradient: Vec<f64>,
 }
 
+/// Expectation values for multiple observables and their vector-Jacobian product
+/// `sum_k cotangents[k] * d<O_k>/dtheta`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpectationVjp {
+    /// `<O_k>` for each observable in order.
+    pub values: Vec<f64>,
+    /// `sum_k cotangents[k] * d<O_k>/dtheta`, one entry per parameter slot.
+    pub gradient: Vec<f64>,
+}
+
+/// Expectation values for multiple observables and the full Jacobian matrix
+/// `d<O_k>/dtheta`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpectationJacobian {
+    /// `<O_k>` for each observable in order.
+    pub values: Vec<f64>,
+    /// `jacobian[k]` is `d<O_k>/dtheta` for observable `k`.
+    pub jacobian: Vec<Vec<f64>>,
+}
+
 /// Compute `⟨H⟩` and its exact gradient with respect to the trainable
 /// parameters using the adjoint method on the statevector backend.
 ///
@@ -62,7 +82,18 @@ pub fn run_expectation_gradient(
         seed,
         &ResolvedLimits::process_default(),
         None,
+        None,
     )
+}
+
+/// Return true when an optional initial state has negligible imaginary components
+/// (or is absent, meaning `|0...0>`).
+#[inline]
+pub(crate) fn initial_state_is_real(initial_state: Option<&[Complex64]>) -> bool {
+    initial_state.is_none_or(|amps| {
+        amps.iter()
+            .all(|z| z.im.abs() <= crate::gates::REAL_EPS && z.re.is_finite())
+    })
 }
 
 /// Return true if every in-cone gate is structurally real and every nonzero Hamiltonian
@@ -214,19 +245,25 @@ pub(crate) fn expectation_gradient_within(
     seed: u64,
     limits: &ResolvedLimits,
     fused_forward: Option<&Circuit>,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationGradient> {
     validate_adjoint_circuit(circuit, params, limits)?;
+    if let Some(amps) = initial_state {
+        crate::backend::validate_initial_amplitudes(amps)?;
+    }
 
-    if let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
-        circuit,
-        hamiltonian,
-        params,
-        limits,
-    )? {
+    if initial_state.is_none()
+        && let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
+            circuit,
+            hamiltonian,
+            params,
+            limits,
+        )?
+    {
         return Ok(grad);
     }
 
-    let tapered_owned = if fused_forward.is_none() {
+    let tapered_owned = if fused_forward.is_none() && initial_state.is_none() {
         try_taper_adjoint(circuit, hamiltonian, params, limits)
     } else {
         None
@@ -251,20 +288,26 @@ pub(crate) fn expectation_gradient_within(
 
     let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
 
-    if adjoint_kept_and_masks_are_real(circuit, &kept, &masked) {
+    if initial_state_is_real(initial_state)
+        && adjoint_kept_and_masks_are_real(circuit, &kept, &masked)
+    {
         return with_adjoint_pool(circuit.num_qubits, || {
-            expectation_gradient_real_cpu(circuit, &masked, &in_cone, &kept, params, seed, limits)
+            expectation_gradient_real_cpu(
+                circuit,
+                &masked,
+                &in_cone,
+                &kept,
+                params,
+                seed,
+                limits,
+                initial_state,
+            )
         });
     }
 
     with_adjoint_pool(circuit.num_qubits, || {
-        // The forward pass has to land |φ⟩ = U|0...0⟩ and nothing else, so it runs
-        // the kept gates through the ordinary fusion pipeline. The sweep below
-        // rebuilds every intermediate state by inverting `circuit.instructions` one
-        // entry at a time, so its 1:1 gate-to-generator view of the trainable gates
-        // survives whatever shape the fused stream takes.
         let mut phi = StatevectorBackend::with_limits(seed, limits);
-        run_forward_pass(&mut phi, circuit, &kept, fused_forward)?;
+        run_forward_pass_from(&mut phi, circuit, &kept, fused_forward, initial_state)?;
 
         let (value, lambda_state) = build_lambda_and_value(phi.state_vector(), &masked)?;
 
@@ -276,34 +319,64 @@ pub(crate) fn expectation_gradient_within(
         let mut lambda = StatevectorBackend::with_limits(seed, limits);
         lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
 
-        if crate::engines::adjoint_cotile::should_cotile_complex(circuit.num_qubits) {
-            let plan = crate::engines::adjoint_cotile::ComplexCoTilePlan::build(
-                circuit,
-                setup.sweep,
-                &setup.trainable,
-            );
-            plan.execute(circuit, &mut phi, &mut lambda, |s, im| {
-                setup.accumulate(s, im, &mut gradient);
-            })?;
-        } else {
-            run_planned_backward_sweep(
-                circuit,
-                &setup,
-                &mut phi,
-                &mut lambda,
-                &mut gradient,
-                |lam, st, masks| {
-                    Ok(pauli_sandwiches_from_masks(
-                        lam.state_vector(),
-                        st.state_vector(),
-                        masks,
-                    ))
-                },
-            )?;
-        }
+        run_complex_cpu_backward(circuit, &setup, &mut phi, &mut lambda, &mut gradient)?;
 
         Ok(ExpectationGradient { value, gradient })
     })
+}
+
+fn run_complex_cpu_backward(
+    circuit: &Circuit,
+    setup: &SweepSetup<'_>,
+    phi: &mut StatevectorBackend,
+    lambda: &mut StatevectorBackend,
+    gradient: &mut [f64],
+) -> Result<()> {
+    if crate::engines::adjoint_cotile::should_cotile_complex(circuit.num_qubits) {
+        let plan = crate::engines::adjoint_cotile::ComplexCoTilePlan::build(
+            circuit,
+            setup.sweep,
+            &setup.trainable,
+        );
+        plan.execute(circuit, phi, lambda, |s, im| {
+            setup.accumulate(s, im, gradient);
+        })
+    } else {
+        run_planned_backward_sweep(circuit, setup, phi, lambda, gradient, |lam, st, masks| {
+            Ok(pauli_sandwiches_from_masks(
+                lam.state_vector(),
+                st.state_vector(),
+                masks,
+            ))
+        })
+    }
+}
+
+fn run_real_cpu_backward(
+    circuit: &Circuit,
+    setup: &SweepSetup<'_>,
+    phi: &mut RealStatevectorBackend,
+    lambda: &mut RealStatevectorBackend,
+    gradient: &mut [f64],
+) -> Result<()> {
+    if crate::engines::adjoint_cotile::should_cotile_real(circuit.num_qubits) {
+        let plan = crate::engines::adjoint_cotile::RealCoTilePlan::build(
+            circuit,
+            setup.sweep,
+            &setup.trainable,
+        );
+        plan.execute(circuit, phi, lambda, |s, im| {
+            setup.accumulate(s, im, gradient);
+        })
+    } else {
+        run_planned_backward_sweep(circuit, setup, phi, lambda, gradient, |lam, st, masks| {
+            Ok(pauli_sandwiches_real_im(
+                lam.real_state_vector(),
+                st.real_state_vector(),
+                masks,
+            ))
+        })
+    }
 }
 
 /// Distributed adjoint gradient on a caller-constructed distributed backend.
@@ -314,13 +387,14 @@ pub(crate) fn expectation_gradient_distributed(
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     params: &Parameters,
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationGradient> {
     use crate::backend::distributed_statevector::DistributedStatevectorBackend;
 
     validate_adjoint_circuit(circuit, params, limits)?;
     let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
 
-    run_forward_pass(&mut phi, circuit, &kept, None)?;
+    run_forward_pass_from(&mut phi, circuit, &kept, None, initial_state)?;
 
     let terms: Vec<(f64, (usize, usize, u32))> =
         masked.iter().map(|&(c, x, z, y)| (c, (x, z, y))).collect();
@@ -344,6 +418,7 @@ pub(crate) fn expectation_gradient_distributed(
     Ok(ExpectationGradient { value, gradient })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expectation_gradient_real_cpu(
     circuit: &Circuit,
     masked: &[(f64, usize, usize, u32)],
@@ -352,9 +427,10 @@ fn expectation_gradient_real_cpu(
     params: &Parameters,
     seed: u64,
     limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationGradient> {
     let mut phi = RealStatevectorBackend::with_limits(seed, limits);
-    run_forward_pass(&mut phi, circuit, kept, None)?;
+    run_forward_pass_real_from(&mut phi, circuit, kept, initial_state)?;
 
     let (value, lambda_state) = build_lambda_and_value_real(phi.real_state_vector(), masked)?;
 
@@ -366,42 +442,386 @@ fn expectation_gradient_real_cpu(
     let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
     lambda.init_from_real_state(lambda_state, circuit.num_classical_bits)?;
 
-    if crate::engines::adjoint_cotile::should_cotile_real(circuit.num_qubits) {
-        let plan = crate::engines::adjoint_cotile::RealCoTilePlan::build(
-            circuit,
-            setup.sweep,
-            &setup.trainable,
-        );
-        plan.execute(circuit, &mut phi, &mut lambda, |s, im| {
-            setup.accumulate(s, im, &mut gradient);
-        })?;
-    } else {
-        run_planned_backward_sweep(
-            circuit,
-            &setup,
-            &mut phi,
-            &mut lambda,
-            &mut gradient,
-            |lam, st, masks| {
-                Ok(pauli_sandwiches_real_im(
-                    lam.real_state_vector(),
-                    st.real_state_vector(),
-                    masks,
-                ))
-            },
-        )?;
-    }
+    run_real_cpu_backward(circuit, &setup, &mut phi, &mut lambda, &mut gradient)?;
 
     Ok(ExpectationGradient { value, gradient })
 }
 
-pub(crate) fn run_forward_pass<B: Backend>(
+/// Evaluate `<O_k>` for each observable and the VJP `sum_k cotangents[k] * d<O_k>/dtheta`
+/// in one forward pass and one backward sweep.
+pub(crate) fn expectation_vjp_within(
+    circuit: &Circuit,
+    observables: &[PauliObservable],
+    cotangents: &[f64],
+    params: &Parameters,
+    seed: u64,
+    limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
+) -> Result<ExpectationVjp> {
+    validate_adjoint_circuit(circuit, params, limits)?;
+    if observables.len() != cotangents.len() {
+        return Err(PrismError::InvalidParameter {
+            message: format!(
+                "cotangents length ({}) must match observables length ({})",
+                cotangents.len(),
+                observables.len()
+            ),
+        });
+    }
+    if let Some((i, &w)) = cotangents.iter().enumerate().find(|(_, w)| !w.is_finite()) {
+        return Err(PrismError::InvalidParameter {
+            message: format!("cotangent {i} has non-finite value {w}"),
+        });
+    }
+    if let Some(amps) = initial_state {
+        crate::backend::validate_initial_amplitudes(amps)?;
+    }
+    for obs in observables {
+        crate::observable::validate_weighted_observable(obs.terms(), circuit.num_qubits)?;
+    }
+    if observables.is_empty() {
+        return Ok(ExpectationVjp {
+            values: Vec::new(),
+            gradient: vec![0.0; params.num_slots()],
+        });
+    }
+
+    let cap = limits.statevector_qubits;
+    if circuit.num_qubits > cap.value {
+        return Err(crate::limits::resource_limit_error(
+            "Statevector",
+            "adjoint gradients, which hold two statevectors,",
+            crate::error::ResourceKind::Qubits,
+            circuit.num_qubits as u128,
+            cap.value as u128,
+            crate::limits::LimitKnob::StatevectorQubits,
+            cap.source,
+        ));
+    }
+
+    let (per_obs_masks, union_in_cone, union_kept) =
+        reduce_multi_observables(circuit, observables)?;
+    let mut vjp_masked: Vec<(f64, usize, usize, u32)> = Vec::new();
+    for (masks, &w) in per_obs_masks.iter().zip(cotangents) {
+        if w == 0.0 {
+            continue;
+        }
+        for &(c, x, z, y) in masks {
+            let cw = c * w;
+            if cw != 0.0 {
+                vjp_masked.push((cw, x, z, y));
+            }
+        }
+    }
+
+    let all_real = initial_state_is_real(initial_state)
+        && union_kept.iter().all(|&i| {
+            matches!(
+                &circuit.instructions[i],
+                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
+            )
+        })
+        && per_obs_masks.iter().all(|masks| {
+            masks
+                .iter()
+                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
+        });
+
+    with_adjoint_pool(circuit.num_qubits, || {
+        if all_real {
+            let mut phi = RealStatevectorBackend::with_limits(seed, limits);
+            run_forward_pass_real_from(&mut phi, circuit, &union_kept, initial_state)?;
+            let values = eval_observables_real(&phi, observables)?;
+            let mut gradient = vec![0.0; params.num_slots()];
+            if vjp_masked.is_empty() {
+                return Ok(ExpectationVjp { values, gradient });
+            }
+            let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+                return Ok(ExpectationVjp { values, gradient });
+            };
+            let (_, lambda_state) =
+                build_lambda_and_value_real(phi.real_state_vector(), &vjp_masked)?;
+            let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
+            lambda.init_from_real_state(lambda_state, circuit.num_classical_bits)?;
+            run_real_cpu_backward(circuit, &setup, &mut phi, &mut lambda, &mut gradient)?;
+            return Ok(ExpectationVjp { values, gradient });
+        }
+
+        let mut phi = StatevectorBackend::with_limits(seed, limits);
+        run_forward_pass_from(&mut phi, circuit, &union_kept, None, initial_state)?;
+        let values = eval_observables_complex(phi.state_vector(), &per_obs_masks);
+        let mut gradient = vec![0.0; params.num_slots()];
+        if vjp_masked.is_empty() {
+            return Ok(ExpectationVjp { values, gradient });
+        }
+        let Some(setup) = SweepSetup::build(params, &union_in_cone, &union_kept) else {
+            return Ok(ExpectationVjp { values, gradient });
+        };
+        let (_, lambda_state) = build_lambda_and_value(phi.state_vector(), &vjp_masked)?;
+        let mut lambda = StatevectorBackend::with_limits(seed, limits);
+        lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
+        run_complex_cpu_backward(circuit, &setup, &mut phi, &mut lambda, &mut gradient)?;
+        Ok(ExpectationVjp { values, gradient })
+    })
+}
+
+/// Evaluate `<O_k>` and the full Jacobian `d<O_k>/dtheta` across `observables` from one
+/// shared forward pass.
+pub(crate) fn expectation_jacobian_within(
+    circuit: &Circuit,
+    observables: &[PauliObservable],
+    params: &Parameters,
+    seed: u64,
+    limits: &ResolvedLimits,
+    initial_state: Option<&[Complex64]>,
+) -> Result<ExpectationJacobian> {
+    validate_adjoint_circuit(circuit, params, limits)?;
+    if let Some(amps) = initial_state {
+        crate::backend::validate_initial_amplitudes(amps)?;
+    }
+    for obs in observables {
+        crate::observable::validate_weighted_observable(obs.terms(), circuit.num_qubits)?;
+    }
+    if observables.is_empty() {
+        return Ok(ExpectationJacobian {
+            values: Vec::new(),
+            jacobian: Vec::new(),
+        });
+    }
+
+    let cap = limits.statevector_qubits;
+    if circuit.num_qubits > cap.value {
+        return Err(crate::limits::resource_limit_error(
+            "Statevector",
+            "adjoint gradients, which hold two statevectors,",
+            crate::error::ResourceKind::Qubits,
+            circuit.num_qubits as u128,
+            cap.value as u128,
+            crate::limits::LimitKnob::StatevectorQubits,
+            cap.source,
+        ));
+    }
+
+    let n = circuit.num_qubits;
+    let cbits = circuit.num_classical_bits;
+    let m = observables.len();
+    let mut per_obs_masks = Vec::with_capacity(m);
+    let mut per_obs_cones = Vec::with_capacity(m);
+    let mut union_in_cone = vec![false; circuit.instructions.len()];
+    for obs in observables {
+        let (masked, in_cone, _) = reduce_adjoint_observable(circuit, obs.terms())?;
+        for (dst, &src) in union_in_cone.iter_mut().zip(&in_cone) {
+            *dst |= src;
+        }
+        per_obs_masks.push(masked);
+        per_obs_cones.push(in_cone);
+    }
+    let union_kept: Vec<usize> = (0..circuit.instructions.len())
+        .filter(|&i| union_in_cone[i])
+        .collect();
+
+    let all_real = initial_state_is_real(initial_state)
+        && union_kept.iter().all(|&i| {
+            matches!(
+                &circuit.instructions[i],
+                Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)
+            )
+        })
+        && per_obs_masks.iter().all(|masks| {
+            masks
+                .iter()
+                .all(|&(coeff, _, _, num_y)| coeff == 0.0 || num_y.is_multiple_of(2))
+        });
+
+    with_adjoint_pool(n, || {
+        let mut values = Vec::with_capacity(m);
+        let mut jacobian = Vec::with_capacity(m);
+        if all_real {
+            let mut phi_final = RealStatevectorBackend::with_limits(seed, limits);
+            run_forward_pass_real_from(&mut phi_final, circuit, &union_kept, initial_state)?;
+            let saved = if m > 1 {
+                Some(phi_final.real_state_vector().to_vec())
+            } else {
+                None
+            };
+            let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
+            for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+                let mut grad = vec![0.0; params.num_slots()];
+                if masks.iter().all(|&(c, ..)| c == 0.0) {
+                    values.push(0.0);
+                    jacobian.push(grad);
+                    continue;
+                }
+                if k > 0
+                    && let Some(ref base) = saved
+                {
+                    phi_final.load_host_real_state_in_place(base, n, cbits)?;
+                }
+                let lam_buf = lambda.ensure_host_real_state_mut(n, cbits)?;
+                let val =
+                    build_lambda_into_real_dispatch(phi_final.real_state_vector(), masks, lam_buf);
+                values.push(val);
+                if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+                    run_real_cpu_backward(circuit, &setup, &mut phi_final, &mut lambda, &mut grad)?;
+                }
+                jacobian.push(grad);
+            }
+            return Ok(ExpectationJacobian { values, jacobian });
+        }
+
+        let mut phi_final = StatevectorBackend::with_limits(seed, limits);
+        run_forward_pass_from(&mut phi_final, circuit, &union_kept, None, initial_state)?;
+        let saved = if m > 1 {
+            Some(phi_final.state_vector().to_vec())
+        } else {
+            None
+        };
+        let mut lambda = StatevectorBackend::with_limits(seed, limits);
+        for (k, (masks, in_cone)) in per_obs_masks.iter().zip(&per_obs_cones).enumerate() {
+            let mut grad = vec![0.0; params.num_slots()];
+            if masks.iter().all(|&(c, ..)| c == 0.0) {
+                values.push(0.0);
+                jacobian.push(grad);
+                continue;
+            }
+            if k > 0
+                && let Some(ref base) = saved
+            {
+                phi_final.load_host_state_in_place(base, n, cbits)?;
+            }
+            let lam_buf = lambda.ensure_host_state_mut(n, cbits)?;
+            let val = build_lambda_into_complex_dispatch(phi_final.state_vector(), masks, lam_buf);
+            values.push(val);
+            if let Some(setup) = SweepSetup::build(params, in_cone, &union_kept) {
+                run_complex_cpu_backward(circuit, &setup, &mut phi_final, &mut lambda, &mut grad)?;
+            }
+            jacobian.push(grad);
+        }
+        Ok(ExpectationJacobian { values, jacobian })
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn reduce_multi_observables(
+    circuit: &Circuit,
+    observables: &[PauliObservable],
+) -> Result<(Vec<Vec<(f64, usize, usize, u32)>>, Vec<bool>, Vec<usize>)> {
+    let mut per_obs = Vec::with_capacity(observables.len());
+    let mut union_in_cone = vec![false; circuit.instructions.len()];
+    for obs in observables {
+        let (masked, in_cone, _) = reduce_adjoint_observable(circuit, obs.terms())?;
+        for (dst, &src) in union_in_cone.iter_mut().zip(&in_cone) {
+            *dst |= src;
+        }
+        per_obs.push(masked);
+    }
+    let union_kept: Vec<usize> = (0..circuit.instructions.len())
+        .filter(|&i| union_in_cone[i])
+        .collect();
+    Ok((per_obs, union_in_cone, union_kept))
+}
+
+fn eval_observables_complex(
+    phi: &[Complex64],
+    per_obs_masks: &[Vec<(f64, usize, usize, u32)>],
+) -> Vec<f64> {
+    let mut flat_masks: Vec<(usize, usize, u32)> = Vec::new();
+    for masks in per_obs_masks {
+        for &(_, x, z, y) in masks {
+            flat_masks.push((x, z, y));
+        }
+    }
+    if flat_masks.is_empty() {
+        return vec![0.0; per_obs_masks.len()];
+    }
+    let (exps, _) = crate::backend::pauli_eval::pauli_expectations_from_masks(phi, &flat_masks);
+    let mut out = Vec::with_capacity(per_obs_masks.len());
+    let mut cursor = 0usize;
+    for masks in per_obs_masks {
+        let mut sum = 0.0;
+        for &(coeff, _, _, _) in masks {
+            sum += coeff * exps[cursor];
+            cursor += 1;
+        }
+        out.push(sum);
+    }
+    out
+}
+
+fn eval_observables_real(
+    phi: &RealStatevectorBackend,
+    observables: &[PauliObservable],
+) -> Result<Vec<f64>> {
+    let mut flat_terms: Vec<Vec<PauliTerm>> = Vec::new();
+    for obs in observables {
+        for (_, terms) in obs.terms() {
+            flat_terms.push(terms.clone());
+        }
+    }
+    if flat_terms.is_empty() {
+        return Ok(vec![0.0; observables.len()]);
+    }
+    let exps = phi.pauli_expectations(&flat_terms)?;
+    let mut out = Vec::with_capacity(observables.len());
+    let mut cursor = 0usize;
+    for obs in observables {
+        let mut sum = 0.0;
+        for &(coeff, _) in obs.terms() {
+            sum += coeff * exps[cursor];
+            cursor += 1;
+        }
+        out.push(sum);
+    }
+    Ok(out)
+}
+
+fn build_lambda_into_complex_dispatch(
+    phi: &[Complex64],
+    masked: &[(f64, usize, usize, u32)],
+    lambda: &mut [Complex64],
+) -> f64 {
+    if masked.is_empty() {
+        lambda.fill(Complex64::new(0.0, 0.0));
+        return 0.0;
+    }
+    if phi.len() >= crate::backend::tiled_pauli::TILE_LEN
+        && masked.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+    {
+        return crate::backend::tiled_pauli::build_lambda_and_value_tiled(phi, masked, lambda);
+    }
+    let groups = group_terms_by_xmask(masked);
+    build_lambda_into_with(phi, &groups, lambda, gather_lambda_chunk)
+}
+
+fn build_lambda_into_real_dispatch(
+    phi: &[f64],
+    masked: &[(f64, usize, usize, u32)],
+    lambda: &mut [f64],
+) -> f64 {
+    if masked.is_empty() {
+        lambda.fill(0.0);
+        return 0.0;
+    }
+    if phi.len() >= crate::backend::tiled_pauli::TILE_LEN
+        && masked.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+    {
+        return crate::backend::tiled_pauli::build_real_lambda_and_value_tiled(phi, masked, lambda);
+    }
+    let groups = group_real_terms_by_xmask(masked);
+    build_lambda_into_with(phi, &groups, lambda, gather_real_lambda_chunk)
+}
+
+pub(crate) fn run_forward_pass_from<B: Backend>(
     backend: &mut B,
     circuit: &Circuit,
     kept: &[usize],
     fused_forward: Option<&Circuit>,
+    initial_state: Option<&[Complex64]>,
 ) -> Result<()> {
-    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
+    match initial_state {
+        Some(amps) => backend.init_from_amplitudes(amps.to_vec(), circuit.num_classical_bits)?,
+        None => backend.init(circuit.num_qubits, circuit.num_classical_bits)?,
+    }
     let forward = kept_subcircuit(circuit, kept);
     let expanded = expand_for_backend(backend, &forward);
     let fused = match fused_forward {
@@ -412,6 +832,25 @@ pub(crate) fn run_forward_pass<B: Backend>(
         }
         _ => fuse_for_backend(backend, &expanded),
     };
+    backend.apply_instructions(&fused.instructions)
+}
+
+pub(crate) fn run_forward_pass_real_from(
+    backend: &mut RealStatevectorBackend,
+    circuit: &Circuit,
+    kept: &[usize],
+    initial_state: Option<&[Complex64]>,
+) -> Result<()> {
+    match initial_state {
+        Some(amps) => {
+            let real_amps: Vec<f64> = amps.iter().map(|z| z.re).collect();
+            backend.init_from_real_state(real_amps, circuit.num_classical_bits)?;
+        }
+        None => backend.init(circuit.num_qubits, circuit.num_classical_bits)?,
+    }
+    let forward = kept_subcircuit(circuit, kept);
+    let expanded = expand_for_backend(backend, &forward);
+    let fused = fuse_for_backend(backend, &expanded);
     backend.apply_instructions(&fused.instructions)
 }
 

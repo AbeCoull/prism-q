@@ -2308,7 +2308,7 @@ mod tests {
     use crate::circuit::Parameters;
     use crate::engines::adjoint_gradient::{
         SweepSetup, build_lambda_and_value, build_lambda_and_value_real, reduce_adjoint_observable,
-        run_forward_pass, run_planned_backward_sweep,
+        run_forward_pass_from, run_planned_backward_sweep,
     };
     use crate::limits::ResolvedLimits;
     use crate::observable::PauliObservable;
@@ -2434,7 +2434,7 @@ mod tests {
         ];
         for (label, cur) in &test_circuits {
             plan.patch_angles(cur);
-            run_forward_pass(&mut phi_ref, cur, &kept, None).unwrap();
+            run_forward_pass_from(&mut phi_ref, cur, &kept, None, None).unwrap();
             let (_, lam_vec) = build_lambda_and_value(phi_ref.state_vector(), &masked).unwrap();
             lam_ref.init_from_state(lam_vec.clone(), 0).unwrap();
             phi_co
@@ -2569,7 +2569,7 @@ mod tests {
         ];
         for (label, cur) in &test_circuits {
             plan.patch_angles(cur);
-            run_forward_pass(&mut phi_ref, cur, &kept, None).unwrap();
+            run_forward_pass_from(&mut phi_ref, cur, &kept, None, None).unwrap();
             let (_, lam_vec) =
                 build_lambda_and_value_real(phi_ref.real_state_vector(), &masked).unwrap();
             lam_ref.init_from_real_state(lam_vec.clone(), 0).unwrap();

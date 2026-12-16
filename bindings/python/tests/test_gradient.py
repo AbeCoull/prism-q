@@ -349,3 +349,151 @@ def test_pauli_dag_ad_and_run_noisy_gradient_match_density_matrix():
 
     with pytest.raises(PrismError):
         dag.evaluate([0.1])
+
+
+def test_prepared_adjoint_vjp_jacobian_and_initial_state():
+    from prism_q import (
+        Circuit,
+        ExpectationJacobian,
+        ExpectationVjp,
+        Gate,
+        Parameters,
+        PauliObservable,
+        PreparedAdjoint,
+        PreparedCircuit,
+    )
+
+    c = Circuit(2)
+    c.add_gate(Gate.h(), [0])
+    c.add_gate(Gate.ry(0.0), [0])
+    c.add_gate(Gate.cx(), [0, 1])
+    c.add_gate(Gate.ry(0.0), [1])
+
+    params = Parameters(2)
+    params.link(1, 0)
+    params.link_affine(3, 1, 1.5, -0.25)
+
+    obs_z0 = PauliObservable([(1.0, "ZI")])
+    obs_z1 = PauliObservable([(1.0, "IZ")])
+    obs_zz = PauliObservable([(1.0, "ZZ"), (-0.5, "XI")])
+
+    init = np.array([0.5, 0.5j, -0.5, 0.5], dtype=np.complex128)
+    prepared = PreparedCircuit(c, params).initial_state(init)
+    adj = prepared.prepare_adjoint(obs_zz)
+    assert isinstance(adj, PreparedAdjoint)
+    assert adj.num_params == 2
+    assert adj.has_cached_prefix is True
+    assert adj.is_real is False
+
+    pt = [0.6, -0.4]
+    bound = params.bind(c, pt)
+    want = simulate(bound).initial_state(init).seed(42).expectation_gradient_shift(obs_zz, params)
+    got_adj = adj.evaluate(pt)
+    assert math.isclose(got_adj.value, want.value, abs_tol=1e-10)
+    np.testing.assert_allclose(got_adj.gradient, want.gradient, atol=1e-10)
+
+    batch_vals, batch_grads = adj.evaluate_many([pt, [-0.3, 0.9]])
+    assert batch_vals.shape == (2,)
+    assert batch_grads.shape == (2, 2)
+    assert math.isclose(batch_vals[0], want.value, abs_tol=1e-10)
+    np.testing.assert_allclose(batch_grads[0], want.gradient, atol=1e-10)
+
+    cots = [0.8, -1.2]
+    vjp = prepared.expectation_vjp(pt, [obs_z0, obs_z1], cots, seed=42)
+    assert isinstance(vjp, ExpectationVjp)
+    vjp_vals, vjp_grad = vjp
+    jac = prepared.expectation_jacobian(pt, [obs_z0, obs_z1], seed=42)
+    assert isinstance(jac, ExpectationJacobian)
+    jac_vals, jac_mat = jac
+    assert jac_mat.shape == (2, 2)
+
+    g0 = simulate(bound).initial_state(init).seed(42).expectation_gradient(obs_z0, params)
+    g1 = simulate(bound).initial_state(init).seed(42).expectation_gradient(obs_z1, params)
+    np.testing.assert_allclose(vjp_vals, [g0.value, g1.value], atol=1e-11)
+    np.testing.assert_allclose(jac_vals, [g0.value, g1.value], atol=1e-11)
+    np.testing.assert_allclose(jac_mat[0], g0.gradient, atol=1e-11)
+    np.testing.assert_allclose(jac_mat[1], g1.gradient, atol=1e-11)
+    np.testing.assert_allclose(vjp_grad, cots[0] * g0.gradient + cots[1] * g1.gradient, atol=1e-11)
+
+    sim_vjp = (
+        simulate(bound).initial_state(init).seed(42).expectation_vjp([obs_z0, obs_z1], cots, params)
+    )
+    sim_jac = (
+        simulate(bound).initial_state(init).seed(42).expectation_jacobian([obs_z0, obs_z1], params)
+    )
+    np.testing.assert_allclose(sim_vjp.gradient, vjp_grad, atol=1e-12)
+    np.testing.assert_allclose(sim_jac.jacobian, jac_mat, atol=1e-12)
+
+
+def test_surrogate_and_spectral_dm_bindings():
+    from prism_q import (
+        BackendKind,
+        GateFilter,
+        NoiseBuilder,
+        NoiseChannel,
+        PauliObservable,
+        PreparedCircuit,
+        SpectralDmGradient,
+        SpectralDmOptions,
+        SpectralDmState,
+        SurrogateOptions,
+        TrigonometricSurrogate,
+        run_spectral_dm_gradient,
+    )
+
+    builder = CircuitBuilder(2)
+    builder.ry(0.3, 0).param(0)
+    builder.cx(0, 1)
+    builder.rz(0.5, 1).param(1)
+    circuit, params = builder.build_parametric()
+    ham = PauliObservable([(1.0, "ZZ"), (0.4, "XI")])
+
+    prepared = PreparedCircuit(circuit, params)
+    surr = prepared.compile_surrogate(ham, SurrogateOptions(tolerance=1e-8), seed=42)
+    assert isinstance(surr, TrigonometricSurrogate)
+    assert surr.num_params == 2
+    assert surr.report.converged is True
+
+    pt = [0.7, -0.4]
+    val, grad = surr.eval_and_grad(pt)
+    exact = prepared.expectation_gradient(pt, ham, seed=42)
+    assert math.isclose(surr.eval(pt), exact.value, abs_tol=1e-6)
+    assert math.isclose(val, exact.value, abs_tol=1e-6)
+    np.testing.assert_allclose(grad, exact.gradient, atol=1e-5)
+    vals = surr.eval_many([pt, [0.1, 0.2]])
+    assert vals.shape == (2,)
+    assert math.isclose(vals[0], val, abs_tol=1e-12)
+
+    noise = (
+        NoiseBuilder()
+        .after_gates(GateFilter.all().arity(1), NoiseChannel.depolarizing(0.05))
+        .build(circuit)
+    )
+    opts = SpectralDmOptions(max_rank=16, eigen_cutoff=1e-14)
+    state = SpectralDmState(2, opts)
+    state.evolve(circuit, noise)
+    assert state.num_qubits == 2
+    assert state.rank >= 1
+    assert math.isclose(state.trace, 1.0, abs_tol=1e-12)
+    assert state.export_density_matrix().shape == (4, 4)
+
+    dm_res = (
+        simulate(circuit)
+        .backend(BackendKind.density_matrix())
+        .noise(noise)
+        .seed(42)
+        .expectation(ham)
+    )
+    assert math.isclose(state.observable_expectation(ham), dm_res.mean, abs_tol=1e-11)
+
+    sdm_grad = run_spectral_dm_gradient(circuit, ham, params, noise=noise, options=opts)
+    assert isinstance(sdm_grad, SpectralDmGradient)
+    assert math.isclose(sdm_grad.value, dm_res.mean, abs_tol=1e-11)
+    shift = (
+        simulate(circuit)
+        .backend(BackendKind.density_matrix())
+        .noise(noise)
+        .seed(42)
+        .expectation_gradient_shift(ham, params)
+    )
+    np.testing.assert_allclose(sdm_grad.gradient, shift.gradient, atol=1e-9)

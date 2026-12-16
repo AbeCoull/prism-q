@@ -24,13 +24,17 @@ use crate::observable::PauliObservable;
 pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_distributed;
 #[cfg(test)]
 use crate::engines::adjoint_gradient::generator_masks;
-pub use crate::engines::adjoint_gradient::{ExpectationGradient, run_expectation_gradient};
+pub use crate::engines::adjoint_gradient::{
+    ExpectationGradient, ExpectationJacobian, ExpectationVjp, run_expectation_gradient,
+};
 pub(crate) use crate::engines::adjoint_gradient::{
-    adjoint_is_real_eligible, expectation_gradient_within,
+    adjoint_is_real_eligible, expectation_gradient_within, expectation_jacobian_within,
+    expectation_vjp_within,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use crate::engines::adjoint_gradient_gpu::{
-    adjoint_gpu_required_bytes, expectation_gradient_with_gpu,
+    adjoint_gpu_required_bytes, expectation_gradient_with_gpu, expectation_jacobian_with_gpu,
+    expectation_vjp_with_gpu,
 };
 pub use crate::engines::prepared_adjoint::PreparedAdjoint;
 pub use crate::engines::unified_pauli::{

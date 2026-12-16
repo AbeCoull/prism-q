@@ -3,9 +3,11 @@
 
 use std::sync::Mutex;
 
+use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::{
-    BackendKind, Circuit, ExpectationGradient, Instruction, Parameters, PreparedCircuit, RunOutcome,
+    BackendKind, Circuit, ExpectationGradient, Instruction, Parameters, PreparedAdjoint,
+    PreparedCircuit, RunOutcome, SurrogateOptions,
 };
 use pyo3::prelude::*;
 
@@ -19,9 +21,10 @@ use crate::numpy_util::{f64_array, f64_matrix};
 use crate::pickle::{Reduced, reduce};
 use crate::sim::{
     DEFAULT_SEED, Hamiltonian, Observables, PauliString, PyCountsResult, PyExpectationGradient,
-    PyExpectationResult, PyObservableExpectation, PyRunOutcome, PyShotsResult, check_text_width,
-    parse_observables,
+    PyExpectationJacobian, PyExpectationResult, PyExpectationVjp, PyObservableExpectation,
+    PyRunOutcome, PyShotsResult, check_text_width, parse_hamiltonians, parse_observables,
 };
+use crate::surrogate::{PySurrogateOptions, PyTrigonometricSurrogate};
 
 /// Parameter slots over the rotation angles of a circuit.
 ///
@@ -93,6 +96,29 @@ impl PyParameters {
             )));
         }
         self.0.link(instruction, slot);
+        Ok(())
+    }
+
+    /// Record that instruction `instruction` reads `scale * values[slot] + offset`.
+    fn link_affine(
+        &mut self,
+        instruction: usize,
+        slot: usize,
+        scale: f64,
+        offset: f64,
+    ) -> PyPrismResult<()> {
+        if slot >= self.0.num_slots() {
+            return Err(invalid(format!(
+                "slot {slot} out of bounds (parameter set declares {} slots)",
+                self.0.num_slots()
+            )));
+        }
+        if !scale.is_finite() || !offset.is_finite() {
+            return Err(invalid(format!(
+                "affine link scale ({scale}) and offset ({offset}) must be finite"
+            )));
+        }
+        self.0.link_affine(instruction, slot, scale, offset);
         Ok(())
     }
 
@@ -253,6 +279,21 @@ impl PyPreparedCircuit {
                 .expect("empty template is valid");
             let current = std::mem::replace(&mut *guard, dummy);
             *guard = current.noise(model.inner.clone())?;
+        }
+        Ok(slf)
+    }
+
+    /// Start every binding from `amplitudes` instead of `|0...0>`. Returns `self`
+    /// for chaining.
+    fn initial_state<'py>(
+        slf: Bound<'py, Self>,
+        amplitudes: Vec<Complex64>,
+    ) -> PyPrismResult<Bound<'py, Self>> {
+        {
+            let this = slf.borrow();
+            let mut guard = this.locked();
+            let updated = guard.clone().initial_state(&amplitudes)?;
+            *guard = updated;
         }
         Ok(slf)
     }
@@ -562,6 +603,75 @@ impl PyPreparedCircuit {
         self.gradient_arrays(py, results)
     }
 
+    /// Precompile a reusable reverse-mode adjoint gradient handle for `hamiltonian`.
+    fn prepare_adjoint<'py>(
+        &self,
+        py: Python<'py>,
+        hamiltonian: Hamiltonian<'py>,
+    ) -> PyPrismResult<PyPreparedAdjoint> {
+        hamiltonian.check_width(self.locked().template().num_qubits)?;
+        let observable = hamiltonian.observable()?;
+        let adjoint = py.detach(|| self.locked().prepare_adjoint(&observable))?;
+        Ok(PyPreparedAdjoint {
+            inner: Mutex::new(adjoint),
+        })
+    }
+
+    /// Bind `values` and compute `<O_k>` and the vector-Jacobian product
+    /// `sum_k cotangents[k] * d<O_k>/dtheta` in one forward pass and one backward sweep.
+    #[pyo3(signature = (values, observables, cotangents, seed = DEFAULT_SEED))]
+    fn expectation_vjp<'py>(
+        &self,
+        py: Python<'py>,
+        values: Vec<f64>,
+        observables: Vec<Hamiltonian<'py>>,
+        cotangents: Vec<f64>,
+        seed: u64,
+    ) -> PyPrismResult<PyExpectationVjp> {
+        let num_qubits = self.locked().template().num_qubits;
+        let parsed = parse_hamiltonians(observables, num_qubits)?;
+        let result = py.detach(|| {
+            self.locked()
+                .expectation_vjp(&values, &parsed, &cotangents, seed)
+        })?;
+        Ok(PyExpectationVjp::from(result))
+    }
+
+    /// Bind `values` and compute `<O_k>` and the Jacobian `d<O_k>/dtheta` across
+    /// `observables` from one shared forward pass.
+    #[pyo3(signature = (values, observables, seed = DEFAULT_SEED))]
+    fn expectation_jacobian<'py>(
+        &self,
+        py: Python<'py>,
+        values: Vec<f64>,
+        observables: Vec<Hamiltonian<'py>>,
+        seed: u64,
+    ) -> PyPrismResult<PyExpectationJacobian> {
+        let (num_qubits, num_params) = {
+            let guard = self.locked();
+            (guard.template().num_qubits, guard.parameters().num_slots())
+        };
+        let parsed = parse_hamiltonians(observables, num_qubits)?;
+        let result = py.detach(|| self.locked().expectation_jacobian(&values, &parsed, seed))?;
+        Ok(PyExpectationJacobian::from_result(result, num_params))
+    }
+
+    /// Compile a trigonometric tensor cross interpolation surrogate for `hamiltonian`.
+    #[pyo3(signature = (hamiltonian, options = None, seed = DEFAULT_SEED))]
+    fn compile_surrogate<'py>(
+        &self,
+        py: Python<'py>,
+        hamiltonian: Hamiltonian<'py>,
+        options: Option<&PySurrogateOptions>,
+        seed: u64,
+    ) -> PyPrismResult<PyTrigonometricSurrogate> {
+        hamiltonian.check_width(self.locked().template().num_qubits)?;
+        let observable = hamiltonian.observable()?;
+        let opts = options.map_or_else(SurrogateOptions::default, |o| o.inner.clone());
+        let surrogate = py.detach(|| self.locked().compile_surrogate(&observable, &opts, seed))?;
+        Ok(PyTrigonometricSurrogate::from(surrogate))
+    }
+
     /// The unbound template this was built from.
     #[getter]
     fn template(&self) -> PyCircuit {
@@ -611,8 +721,80 @@ impl PyPreparedCircuit {
     }
 }
 
+/// Reusable reverse-mode adjoint gradient handle compiled from a `PreparedCircuit`.
+#[pyclass(name = "PreparedAdjoint", module = "prism_q")]
+pub struct PyPreparedAdjoint {
+    inner: Mutex<PreparedAdjoint>,
+}
+
+impl PyPreparedAdjoint {
+    fn locked(&self) -> std::sync::MutexGuard<'_, PreparedAdjoint> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[pymethods]
+impl PyPreparedAdjoint {
+    /// Evaluate `<H>` and its exact gradient at `values`.
+    fn evaluate(&self, py: Python<'_>, values: Vec<f64>) -> PyPrismResult<PyExpectationGradient> {
+        let result = py.detach(|| self.locked().evaluate(&values))?;
+        Ok(PyExpectationGradient::from(result))
+    }
+
+    /// Evaluate `<H>` and its exact gradient on each row of `bindings`.
+    /// Returns `(values, gradients)` as 1-D and 2-D `float64` arrays.
+    fn evaluate_many<'py>(
+        &self,
+        py: Python<'py>,
+        bindings: &Bound<'py, PyAny>,
+    ) -> PyPrismResult<GradientArrays<'py>> {
+        let rows = binding_rows(bindings)?;
+        let (num_params, results) = py.detach(|| {
+            let mut guard = self.locked();
+            let num_params = guard.num_params();
+            guard.evaluate_many(&rows).map(|res| (num_params, res))
+        })?;
+        let count = results.len();
+        let values = results.iter().map(|g| g.value).collect();
+        let gradients = results.into_iter().flat_map(|g| g.gradient).collect();
+        Ok((
+            f64_array(py, values),
+            f64_matrix(py, count, num_params, gradients)?,
+        ))
+    }
+
+    #[getter]
+    fn num_params(&self) -> usize {
+        self.locked().num_params()
+    }
+
+    #[getter]
+    fn has_cached_prefix(&self) -> bool {
+        self.locked().has_cached_prefix()
+    }
+
+    #[getter]
+    fn is_real(&self) -> bool {
+        self.locked().is_real()
+    }
+
+    fn __repr__(&self) -> String {
+        let inner = self.locked();
+        format!(
+            "PreparedAdjoint(num_params={}, has_cached_prefix={}, is_real={})",
+            inner.num_params(),
+            if inner.has_cached_prefix() {
+                "True"
+            } else {
+                "False"
+            },
+            if inner.is_real() { "True" } else { "False" }
+        )
+    }
+}
+
 /// Rows of a `float64` matrix, or of any sequence of float sequences.
-fn binding_rows(bindings: &Bound<'_, PyAny>) -> PyPrismResult<Vec<Vec<f64>>> {
+pub(crate) fn binding_rows(bindings: &Bound<'_, PyAny>) -> PyPrismResult<Vec<Vec<f64>>> {
     if let Ok(array) = bindings.extract::<PyReadonlyArray2<'_, f64>>() {
         return Ok(array
             .as_array()

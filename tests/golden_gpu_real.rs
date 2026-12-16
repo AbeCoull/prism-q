@@ -1026,17 +1026,20 @@ fn auto_gpu_routes_real_circuits_to_gpu_real_statevector_with_plan_parity() {
 
     let n = 18;
     let mut real_circ = Circuit::new(n, 0);
-    for layer in 0..4 {
+    for layer in 0..5 {
         for q in 0..n {
             real_circ.add_gate(Gate::Ry(0.19 * (q + 1) as f64 + 0.27 * layer as f64), &[q]);
         }
         for q in (layer % 2..n - 1).step_by(2) {
             real_circ.add_gate(Gate::Cx, &[q, q + 1]);
         }
-        // Long-range coupling prevents 1D MPS / lightcone tensor shortcuts.
+        // Long-range coupling prevents 1D MPS / lightcone tensor / cone clustering shortcuts.
         for q in 0..n / 2 {
             real_circ.add_gate(Gate::Cx, &[q, (q + 5 + layer) % n]);
         }
+    }
+    for q in 0..n {
+        real_circ.add_gate(Gate::Ry(0.11 * (q + 1) as f64), &[q]);
     }
 
     let obs = vec![
@@ -1077,6 +1080,155 @@ fn auto_gpu_routes_real_circuits_to_gpu_real_statevector_with_plan_parity() {
     for (g, c) in gpu_exp.values.iter().zip(cpu_exp.iter()) {
         assert!((g - c).abs() < 1e-13, "gpu={g} cpu={c}");
     }
+
+    // 1b. Weighted observable: plan() and execution agree on RealStatevector + Device.
+    let weighted = prism_q::PauliObservable::from_terms(vec![
+        (0.5, vec![PauliTerm::z(0)]),
+        (-0.25, vec![PauliTerm::z(0), PauliTerm::z(n - 1)]),
+        (0.75, vec![PauliTerm::x(2), PauliTerm::z(5)]),
+        (-0.4, vec![PauliTerm::y(1), PauliTerm::y(4)]),
+    ])
+    .unwrap();
+    let obs_plan = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Observable(&weighted))
+        .unwrap();
+    assert_eq!(obs_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(obs_plan.placement, Placement::Device);
+    assert_eq!(obs_plan.rule, RouteRule::RealStatevector);
+
+    let gpu_obs = simulate(&real_circ)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .observable_expectation(&weighted)
+        .unwrap();
+    assert_eq!(gpu_obs.metadata.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(gpu_obs.metadata.placement, Placement::Device);
+    assert_eq!(gpu_obs.metadata.reason, RouteRule::RealStatevector);
+    let cpu_obs = simulate(&real_circ)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&weighted)
+        .unwrap();
+    assert!(
+        (gpu_obs.mean - cpu_obs.mean).abs() < 1e-13,
+        "obs gpu={} cpu={}",
+        gpu_obs.mean,
+        cpu_obs.mean
+    );
+
+    // 1c. Trailing Clifford peeling (>15% dropped gates, k == 18 == n) on a full cone
+    // 18q real circuit must keep GPU RealStatevector promotion on both Expectation and
+    // single term Observable queries rather than dropping to complex Statevector.
+    let mut peeled_real = real_circ.clone();
+    for layer in 0..5 {
+        for q in (layer % 2..n - 1).step_by(2) {
+            peeled_real.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    for q in 0..n {
+        peeled_real.add_gate(Gate::H, &[q]);
+    }
+    let peeled_exp_plan = simulate(&peeled_real)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Expectation(&obs))
+        .unwrap();
+    assert_eq!(peeled_exp_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(peeled_exp_plan.placement, Placement::Device);
+    assert_eq!(peeled_exp_plan.rule, RouteRule::RealStatevector);
+
+    let peeled_exp = simulate(&peeled_real)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(
+        peeled_exp.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(peeled_exp.metadata.placement, Placement::Device);
+    assert_eq!(peeled_exp.metadata.reason, RouteRule::RealStatevector);
+    let cpu_peeled_exp = simulate(&peeled_real)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (g, c) in peeled_exp.values.iter().zip(cpu_peeled_exp.iter()) {
+        assert!((g - c).abs() < 1e-13, "peeled exp gpu={g} cpu={c}");
+    }
+
+    let single_obs =
+        prism_q::PauliObservable::from_terms(vec![(0.75, vec![PauliTerm::z(0)])]).unwrap();
+    let peeled_single_plan = simulate(&peeled_real)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Observable(&single_obs))
+        .unwrap();
+    assert_eq!(peeled_single_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(peeled_single_plan.placement, Placement::Device);
+    assert_eq!(peeled_single_plan.rule, RouteRule::RealStatevector);
+
+    let peeled_single = simulate(&peeled_real)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .observable_expectation(&single_obs)
+        .unwrap();
+    assert_eq!(
+        peeled_single.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(peeled_single.metadata.placement, Placement::Device);
+    assert_eq!(peeled_single.metadata.reason, RouteRule::RealStatevector);
+    let cpu_peeled_single = simulate(&peeled_real)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&single_obs)
+        .unwrap();
+    assert!(
+        (peeled_single.mean - cpu_peeled_single.mean).abs() < 1e-13,
+        "peeled single obs gpu={} cpu={}",
+        peeled_single.mean,
+        cpu_peeled_single.mean
+    );
+
+    // 1d. Multi term Observable with 19q -> 18q qubit compaction (allow_peel == false
+    // below sv_cap) must also keep GPU RealStatevector promotion.
+    let mut comp19_real = Circuit::new(n + 1, 0);
+    for inst in &real_circ.instructions {
+        comp19_real.instructions.push(inst.clone());
+    }
+    comp19_real.add_gate(Gate::Cx, &[0, n]);
+    comp19_real.add_gate(Gate::Ry(0.3), &[n]);
+
+    let comp19_obs_plan = simulate(&comp19_real)
+        .gpu_auto(ctx.clone())
+        .plan(Query::Observable(&weighted))
+        .unwrap();
+    assert_eq!(comp19_obs_plan.backend, ResolvedBackend::RealStatevector);
+    assert_eq!(comp19_obs_plan.placement, Placement::Device);
+    assert_eq!(comp19_obs_plan.rule, RouteRule::RealStatevector);
+
+    let comp19_obs = simulate(&comp19_real)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .observable_expectation(&weighted)
+        .unwrap();
+    assert_eq!(
+        comp19_obs.metadata.backend,
+        ResolvedBackend::RealStatevector
+    );
+    assert_eq!(comp19_obs.metadata.placement, Placement::Device);
+    assert_eq!(comp19_obs.metadata.reason, RouteRule::RealStatevector);
+    let cpu_comp19_obs = simulate(&comp19_real)
+        .backend(prism_q::BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&weighted)
+        .unwrap();
+    assert!(
+        (comp19_obs.mean - cpu_comp19_obs.mean).abs() < 1e-13,
+        "comp19 obs gpu={} cpu={}",
+        comp19_obs.mean,
+        cpu_comp19_obs.mean
+    );
 
     // 2. Marginals: plan() and execution agree on RealStatevector + Device.
     let marg_plan = simulate(&real_circ)

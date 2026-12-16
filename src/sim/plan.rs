@@ -729,11 +729,7 @@ fn project_prepass_expectation(req: RouteRequest<'_>, prepass: PrepassExpectatio
                 noise_model: comp_n.as_ref(),
                 ..req
             };
-            let decision = if comp_n.is_none()
-                && req.kind.is_auto()
-                && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
-                && comp_c.num_qubits <= req.limits.statevector_qubits.value
-            {
+            let decision = if compacted_uses_direct_statevector(comp_req) {
                 ExpectationDecision::Standard(ExpectationRoute::Statevector)
             } else {
                 decide_expectation_request(
@@ -779,11 +775,7 @@ fn project_prepass_observable(
                 noise_model: comp_n.as_ref(),
                 ..req
             };
-            let decision = if comp_n.is_none()
-                && req.kind.is_auto()
-                && comp_c.num_qubits < specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS
-                && comp_c.num_qubits <= req.limits.statevector_qubits.value
-            {
+            let decision = if compacted_uses_direct_statevector(comp_req) {
                 ExpectationDecision::GroupedStatevector
             } else {
                 decide_expectation_request(

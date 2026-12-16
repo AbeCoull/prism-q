@@ -306,7 +306,7 @@ pub(crate) fn density_matrix_probabilities(
 /// `IncompatibleBackend` for an event on a qubit between two of its
 /// measurements, or one coupling a measured qubit to an unmeasured one: the
 /// record and the state part ways there, and the mixture holds only the state.
-fn settle_measured_qubits<'a>(
+pub(crate) fn settle_measured_qubits<'a>(
     circuit: &Circuit,
     noise: &'a NoiseModel,
 ) -> Result<std::borrow::Cow<'a, NoiseModel>> {

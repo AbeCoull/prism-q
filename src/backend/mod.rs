@@ -62,6 +62,7 @@ pub(crate) mod probability;
 pub mod product;
 #[cfg(any(kani, test))]
 mod proofs;
+pub mod ptm_density_matrix;
 pub mod real_statevector;
 pub(crate) mod reduced_density;
 pub(crate) mod sampling;

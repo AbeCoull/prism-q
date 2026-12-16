@@ -33,7 +33,7 @@
 
 #[cfg(feature = "gpu")]
 mod gpu;
-mod kernels;
+pub(crate) mod kernels;
 mod schedule;
 #[cfg(test)]
 mod tests;
@@ -494,6 +494,11 @@ impl RealStatevectorBackend {
     /// resident on a GPU device).
     pub fn real_state_vector(&self) -> &[f64] {
         &self.amps
+    }
+
+    /// Borrow the underlying host real amplitude slice mutably.
+    pub(crate) fn real_state_vector_mut(&mut self) -> &mut [f64] {
+        &mut self.amps
     }
 
     /// Ensure the host real amplitude buffer is sized for `num_qubits` and return it for

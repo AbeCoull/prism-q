@@ -662,6 +662,13 @@ impl StatevectorBackend {
         Ok(())
     }
 
+    /// Borrow the underlying host amplitude slice mutably, flushing any deferred
+    /// measurement norm first.
+    pub(crate) fn state_vector_mut(&mut self) -> &mut [Complex64] {
+        self.fold_pending_norm();
+        &mut self.state
+    }
+
     pub(crate) fn probability_scale(&self) -> f64 {
         self.pending_norm * self.pending_norm
     }

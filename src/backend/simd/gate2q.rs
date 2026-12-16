@@ -17,6 +17,7 @@ use super::{SimdTier, avx2_2q_enabled, complex_mul_sse2, simd_tier};
 /// Each of the 16 complex matrix elements is split into `rr = [re, re]` and
 /// `ii = [im, im]` for the standard permute-mul-fmaddsub complex multiply.
 #[cfg(target_arch = "x86_64")]
+#[derive(Clone)]
 struct Mat4x4Broadcast {
     rr: [__m128d; 16],
     ii: [__m128d; 16],
@@ -28,6 +29,7 @@ struct Mat4x4Broadcast {
 /// so a single `_mm256_fmaddsub_pd` performs the complex multiply for two
 /// 4-element groups simultaneously.
 #[cfg(target_arch = "x86_64")]
+#[derive(Clone)]
 struct Mat4x4Broadcast256 {
     rr: [__m256d; 16],
     ii: [__m256d; 16],
@@ -492,6 +494,7 @@ unsafe fn apply_fused_2q_group_sse2(state: *mut f64, i: [usize; 4], mat: &Mat4x4
 }
 
 #[cfg(target_arch = "aarch64")]
+#[derive(Clone)]
 struct Mat4x4Broadcast {
     rr: [float64x2_t; 16],
     ii_as: [float64x2_t; 16],
@@ -657,6 +660,7 @@ unsafe fn apply_fused_2q_loop_neon(
 
 /// Two-qubit gate prepared once and applied per 4-element group: the 4×4 matrix
 /// in broadcast form on x86_64 and aarch64, raw elsewhere.
+#[derive(Clone)]
 pub(crate) struct PreparedGate2q {
     #[cfg(target_arch = "x86_64")]
     broadcast: Mat4x4Broadcast,

@@ -18,6 +18,7 @@ use super::{
 };
 
 #[cfg(target_arch = "x86_64")]
+#[derive(Clone)]
 struct MatBroadcast {
     m00_rr: __m128d,
     m00_ii: __m128d,
@@ -51,6 +52,7 @@ impl MatBroadcast {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[derive(Clone)]
 struct MatBroadcast256 {
     m00_rr: __m256d,
     m00_ii: __m256d,
@@ -111,6 +113,7 @@ impl MatBroadcast512 {
 }
 
 #[cfg(target_arch = "aarch64")]
+#[derive(Clone)]
 struct MatBroadcast {
     m00_rr: float64x2_t,
     m00_ii_as: float64x2_t,
@@ -616,6 +619,7 @@ pub(super) fn apply_slices_scalar(
 
 /// Single-qubit gate with its matrix broadcast and SIMD tier chosen once, then
 /// applied per chunk.
+#[derive(Clone)]
 pub(crate) struct PreparedGate1q {
     #[cfg(target_arch = "x86_64")]
     broadcast: MatBroadcast,

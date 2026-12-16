@@ -858,7 +858,7 @@ unsafe fn ry_tile_sandwich_avx2(lam: &[f64], phi: &[f64], q: usize) -> f64 {
 }
 
 #[inline(always)]
-fn ry_tile_sandwich(lam: &[f64], phi: &[f64], q: usize) -> f64 {
+pub(crate) fn ry_tile_sandwich(lam: &[f64], phi: &[f64], q: usize) -> f64 {
     #[cfg(target_arch = "x86_64")]
     if phi.len() >= 4
         && std::is_x86_feature_detected!("avx2")

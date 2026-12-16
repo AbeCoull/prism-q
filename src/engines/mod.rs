@@ -4,6 +4,7 @@
 //! of `gates`, `circuit`, `gpu`, and `backend`. Public paths remain re-exported
 //! through `crate::sim` and the crate root.
 
+pub(crate) mod adjoint_cotile;
 pub(crate) mod adjoint_gradient;
 #[cfg(feature = "gpu")]
 pub(crate) mod adjoint_gradient_gpu;

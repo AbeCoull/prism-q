@@ -1410,3 +1410,102 @@ fn prepared_adjoint_replays_weight3_pauli_rot_and_phase_gates() {
         assert_gradients_close("pauli_rot_and_p_replay", &got, &expected);
     }
 }
+
+#[test]
+fn cpu_cotiled_adjoint_matches_shift_at_wide_complex_and_real_widths() {
+    // 16 qubits exceeds both complex (12-13q) and real (13-14q) L2 co-tile widths,
+    // exercising parallel contiguous and subcube co-tiled backward sweeps in both
+    // one-shot adjoint and PreparedAdjoint across bindings.
+    let n = 16;
+
+    // Complex HEA with Ry, Rz, Rx, Cx, Rzz, P, and weight-3 PauliRot.
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    let mut params = Parameters::new(4);
+    for layer in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.0), &[q]);
+            params.link_affine(c.instructions.len() - 1, (layer + q) % 4, 1.2, 0.1);
+            c.add_gate(Gate::Rz(0.0), &[q]);
+            params.link(c.instructions.len() - 1, (layer + q + 1) % 4);
+        }
+        for q in 0..n - 1 {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        c.add_gate(Gate::Rzz(0.0), &[0, n - 1]);
+        params.link(c.instructions.len() - 1, 2);
+        c.add_gate(Gate::P(0.0), &[n - 2]);
+        params.link(c.instructions.len() - 1, 3);
+        c.add_pauli_rotation(
+            0.0,
+            &[PauliTerm::x(1), PauliTerm::y(8), PauliTerm::z(n - 1)],
+        );
+        params.link(c.instructions.len() - 1, 0);
+    }
+    let obs = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(n - 1)]),
+        (-0.5, vec![PauliTerm::x(7), PauliTerm::y(n - 2)]),
+        (0.4, vec![PauliTerm::z(3)]),
+    ])
+    .unwrap();
+
+    let prep = PreparedCircuit::new(c.clone(), params.clone()).unwrap();
+    let mut adj = prep.prepare_adjoint(&obs).unwrap();
+    let c_pts = [[0.3, -0.4, 0.7, -0.9], [-0.5, 1.1, -0.2, 0.6]];
+    let c_batch = adj.evaluate_many(&c_pts).unwrap();
+    for (idx, pt) in c_pts.iter().enumerate() {
+        let bound = params.bind(&c, pt).unwrap();
+        let shift = run_expectation_gradient_shift(&bound, &obs, &params, SEED).unwrap();
+        let oneshot = run_expectation_gradient(&bound, &obs, &params, SEED).unwrap();
+        let prepared = adj.evaluate(pt).unwrap();
+        assert_gradients_close("cotile_16q_complex_oneshot", &oneshot, &shift);
+        assert_gradients_close("cotile_16q_complex_prepared", &prepared, &shift);
+        assert_gradients_close("cotile_16q_complex_batch", &c_batch[idx], &shift);
+    }
+
+    // Real ansatz at 16 qubits with Ry, Cx, Cz, Swap, and odd-Y PauliRot.
+    let mut rc = Circuit::new(n, 0);
+    for q in 0..n {
+        rc.add_gate(Gate::H, &[q]);
+    }
+    let mut rparams = Parameters::new(4);
+    for layer in 0..2 {
+        for q in 0..n {
+            rc.add_gate(Gate::Ry(0.0), &[q]);
+            rparams.link_affine(rc.instructions.len() - 1, (layer + q) % 4, 0.9, -0.05);
+        }
+        for q in 0..n - 1 {
+            rc.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        rc.add_gate(Gate::Cz, &[0, n - 1]);
+        rc.add_gate(Gate::Swap, &[2, n - 3]);
+        rc.add_pauli_rotation(
+            0.0,
+            &[PauliTerm::x(0), PauliTerm::y(9), PauliTerm::z(n - 1)],
+        );
+        rparams.link(rc.instructions.len() - 1, 3);
+    }
+    let robs = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(n - 1)]),
+        (-0.6, vec![PauliTerm::x(5), PauliTerm::x(n - 2)]),
+        (0.35, vec![PauliTerm::z(8)]),
+    ])
+    .unwrap();
+
+    let rprep = PreparedCircuit::new(rc.clone(), rparams.clone()).unwrap();
+    let mut radj = rprep.prepare_adjoint(&robs).unwrap();
+    assert!(radj.is_real());
+    let r_pts = [[0.25, -0.6, 0.8, 0.15], [-0.9, 0.4, -0.35, 1.05]];
+    let r_batch = radj.evaluate_many(&r_pts).unwrap();
+    for (idx, pt) in r_pts.iter().enumerate() {
+        let bound = rparams.bind(&rc, pt).unwrap();
+        let shift = run_expectation_gradient_shift(&bound, &robs, &rparams, SEED).unwrap();
+        let oneshot = run_expectation_gradient(&bound, &robs, &rparams, SEED).unwrap();
+        let prepared = radj.evaluate(pt).unwrap();
+        assert_gradients_close("cotile_16q_real_oneshot", &oneshot, &shift);
+        assert_gradients_close("cotile_16q_real_prepared", &prepared, &shift);
+        assert_gradients_close("cotile_16q_real_batch", &r_batch[idx], &shift);
+    }
+}

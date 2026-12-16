@@ -276,20 +276,31 @@ pub(crate) fn expectation_gradient_within(
         let mut lambda = StatevectorBackend::with_limits(seed, limits);
         lambda.init_from_state(lambda_state, circuit.num_classical_bits)?;
 
-        run_planned_backward_sweep(
-            circuit,
-            &setup,
-            &mut phi,
-            &mut lambda,
-            &mut gradient,
-            |lam, st, masks| {
-                Ok(pauli_sandwiches_from_masks(
-                    lam.state_vector(),
-                    st.state_vector(),
-                    masks,
-                ))
-            },
-        )?;
+        if crate::engines::adjoint_cotile::should_cotile_complex(circuit.num_qubits) {
+            let plan = crate::engines::adjoint_cotile::ComplexCoTilePlan::build(
+                circuit,
+                setup.sweep,
+                &setup.trainable,
+            );
+            plan.execute(circuit, &mut phi, &mut lambda, |s, im| {
+                setup.accumulate(s, im, &mut gradient);
+            })?;
+        } else {
+            run_planned_backward_sweep(
+                circuit,
+                &setup,
+                &mut phi,
+                &mut lambda,
+                &mut gradient,
+                |lam, st, masks| {
+                    Ok(pauli_sandwiches_from_masks(
+                        lam.state_vector(),
+                        st.state_vector(),
+                        masks,
+                    ))
+                },
+            )?;
+        }
 
         Ok(ExpectationGradient { value, gradient })
     })
@@ -355,20 +366,31 @@ fn expectation_gradient_real_cpu(
     let mut lambda = RealStatevectorBackend::with_limits(seed, limits);
     lambda.init_from_real_state(lambda_state, circuit.num_classical_bits)?;
 
-    run_planned_backward_sweep(
-        circuit,
-        &setup,
-        &mut phi,
-        &mut lambda,
-        &mut gradient,
-        |lam, st, masks| {
-            Ok(pauli_sandwiches_real_im(
-                lam.real_state_vector(),
-                st.real_state_vector(),
-                masks,
-            ))
-        },
-    )?;
+    if crate::engines::adjoint_cotile::should_cotile_real(circuit.num_qubits) {
+        let plan = crate::engines::adjoint_cotile::RealCoTilePlan::build(
+            circuit,
+            setup.sweep,
+            &setup.trainable,
+        );
+        plan.execute(circuit, &mut phi, &mut lambda, |s, im| {
+            setup.accumulate(s, im, &mut gradient);
+        })?;
+    } else {
+        run_planned_backward_sweep(
+            circuit,
+            &setup,
+            &mut phi,
+            &mut lambda,
+            &mut gradient,
+            |lam, st, masks| {
+                Ok(pauli_sandwiches_real_im(
+                    lam.real_state_vector(),
+                    st.real_state_vector(),
+                    masks,
+                ))
+            },
+        )?;
+    }
 
     Ok(ExpectationGradient { value, gradient })
 }
@@ -1120,7 +1142,7 @@ pub(crate) fn build_lambda_and_value(
     )
 }
 
-fn build_lambda_and_value_real(
+pub(crate) fn build_lambda_and_value_real(
     phi: &[f64],
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<(f64, Vec<f64>)> {

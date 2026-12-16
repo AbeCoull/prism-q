@@ -34,10 +34,10 @@ pub(super) const REAL_MIN_TILE_BITS: usize = 14;
 
 /// Contiguous run length in subcube gather (2^7 = 128 f64 = 1 KiB = 16 cache lines per run,
 /// matching complex statevector's 1 KiB run length for DRAM burst and DTLB efficiency).
-pub(super) const REAL_SUBCUBE_LOW_BITS: usize = 7;
+pub(crate) const REAL_SUBCUBE_LOW_BITS: usize = 7;
 
 /// Upper bound on distinct high qubits gathered into a real tile across all platforms.
-pub(super) const REAL_MAX_HIGH_BUDGET: usize = REAL_MAX_TILE_BITS - REAL_SUBCUBE_LOW_BITS;
+pub(crate) const REAL_MAX_HIGH_BUDGET: usize = REAL_MAX_TILE_BITS - REAL_SUBCUBE_LOW_BITS;
 
 /// Log2 of the real L2 tile in amplitudes (2^15 f64 = 256 KiB on 256 KiB L2 cores).
 #[inline]
@@ -160,7 +160,7 @@ pub(super) fn apply_1q_real(amps: &mut [f64], num_qubits: usize, q: usize, m: &[
 
 /// Apply a real 2x2 matrix to qubit `q` inside a single L2 tile without parallel dispatch.
 #[inline]
-pub(super) fn apply_1q_real_in_tile(tile: &mut [f64], q: usize, m: &[[f64; 2]; 2]) {
+pub(crate) fn apply_1q_real_in_tile(tile: &mut [f64], q: usize, m: &[[f64; 2]; 2]) {
     let len = tile.len();
     assert!(
         q + 1 < usize::BITS as usize,
@@ -395,7 +395,7 @@ unsafe fn apply_1q_q1_avx2(amps: &mut [f64], m: &[[f64; 2]; 2]) {
 /// Reorder rows and columns `1 <-> 2` when `q0 < q1` so bit `hi` is always the MSB and bit
 /// `lo` is always the LSB in the canonical 4x4 matrix.
 #[inline(always)]
-pub(super) fn canonicalize_2q_matrix(q0: usize, q1: usize, m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+pub(crate) fn canonicalize_2q_matrix(q0: usize, q1: usize, m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     if q0 > q1 {
         *m
     } else {
@@ -480,7 +480,7 @@ pub(super) fn apply_2q_real_in_tile(tile: &mut [f64], q0: usize, q1: usize, m: &
 /// Apply a canonicalized 4x4 matrix (`lo < hi`, `hi` as MSB) across an entire L2 tile with a
 /// single SIMD dispatch and zero register spills.
 #[inline]
-pub(super) fn apply_2q_canonical_in_tile(
+pub(crate) fn apply_2q_canonical_in_tile(
     tile: &mut [f64],
     lo: usize,
     hi: usize,
@@ -1192,7 +1192,7 @@ pub(super) fn apply_mcu_real_fast(
 /// Apply `CX` inside a single L2 tile (`ctrl_in_tile` is `Some(bit)` or `None` when controlled
 /// by an outer qubit whose mask is `outer_ctrl_mask`).
 #[inline]
-pub(super) fn apply_cx_real_in_tile(
+pub(crate) fn apply_cx_real_in_tile(
     tile: &mut [f64],
     ctrl_in_tile: Option<usize>,
     outer_ctrl_mask: usize,
@@ -1240,7 +1240,7 @@ pub(super) fn apply_cx_real_in_tile(
 
 /// Apply `SWAP` on two qubit bits `(a, b)` inside the tile.
 #[inline]
-pub(super) fn apply_swap_real_in_tile(tile: &mut [f64], a: usize, b: usize) {
+pub(crate) fn apply_swap_real_in_tile(tile: &mut [f64], a: usize, b: usize) {
     let lo = a.min(b);
     let hi = a.max(b);
     let lo_step = 1usize << lo;
@@ -1260,7 +1260,7 @@ pub(super) fn apply_swap_real_in_tile(tile: &mut [f64], a: usize, b: usize) {
 
 /// Apply a real 1q or 2q diagonal gate inside a tile, factoring out any outer qubit bits.
 #[inline]
-pub(super) fn apply_diag_real_in_tile(
+pub(crate) fn apply_diag_real_in_tile(
     tile: &mut [f64],
     a_mask: usize,
     b_mask: usize,
@@ -1318,7 +1318,7 @@ pub(super) fn apply_diag_real_in_tile(
 
 /// Apply an odd-Y real Pauli rotation inside a tile (`x_in_tile != 0`).
 #[inline]
-pub(super) fn apply_pauli_real_in_tile(
+pub(crate) fn apply_pauli_real_in_tile(
     tile: &mut [f64],
     x_in_tile: usize,
     z_in_tile: usize,

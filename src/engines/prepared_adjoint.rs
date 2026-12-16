@@ -22,6 +22,9 @@ use crate::circuit::parameter::{
     ParamLink, Parameters, check_parameter_values, probe_binding_values,
 };
 use crate::circuit::replay::FusionPlan;
+use crate::engines::adjoint_cotile::{
+    ComplexCoTilePlan, RealCoTilePlan, should_cotile_complex, should_cotile_real,
+};
 #[cfg(feature = "gpu")]
 use crate::engines::adjoint_gradient::Footprint;
 use crate::engines::adjoint_gradient::{
@@ -276,8 +279,16 @@ impl CpuRealHam {
     }
 }
 
+#[derive(Clone)]
+struct CpuCoTile<P> {
+    plan: P,
+    params: Parameters,
+    bound: Circuit,
+}
+
 struct CpuComplexState {
     sweep: PreparedSweep,
+    cotile: Option<CpuCoTile<ComplexCoTilePlan>>,
     ham: CpuComplexHam,
     prefix_state: Option<Vec<Complex64>>,
     phi: StatevectorBackend,
@@ -291,6 +302,7 @@ impl CpuComplexState {
     fn clone_shell(&self) -> Self {
         Self {
             sweep: self.sweep.clone(),
+            cotile: self.cotile.clone(),
             ham: self.ham.clone(),
             prefix_state: self.prefix_state.clone(),
             phi: StatevectorBackend::with_limits(0, &self.limits),
@@ -302,6 +314,7 @@ impl CpuComplexState {
 
 struct CpuRealState {
     sweep: PreparedSweep,
+    cotile: Option<CpuCoTile<RealCoTilePlan>>,
     ham: CpuRealHam,
     prefix_state: Option<Vec<f64>>,
     phi: RealStatevectorBackend,
@@ -315,6 +328,7 @@ impl CpuRealState {
     fn clone_shell(&self) -> Self {
         Self {
             sweep: self.sweep.clone(),
+            cotile: self.cotile.clone(),
             ham: self.ham.clone(),
             prefix_state: self.prefix_state.clone(),
             phi: RealStatevectorBackend::with_limits(0, &self.limits),
@@ -426,13 +440,14 @@ fn index_links_by_instruction(num_insts: usize, params: &Parameters) -> Vec<Vec<
     out
 }
 
-fn build_prepared_sweep(
+fn build_prepared_sweep<T>(
     circuit: &Circuit,
     params: &Parameters,
     in_cone: &[bool],
     kept: &[usize],
     backend: &dyn Backend,
-) -> (PreparedSweep, Vec<usize>) {
+    build_cotile: impl FnOnce(&SweepSetup<'_>) -> Option<T>,
+) -> (PreparedSweep, Vec<usize>, Option<T>) {
     let num_qubits = circuit.num_qubits;
     let num_classical_bits = circuit.num_classical_bits;
     let links_by_inst = index_links_by_instruction(circuit.instructions.len(), params);
@@ -447,7 +462,7 @@ fn build_prepared_sweep(
             backward_steps: Vec::new(),
             constant_value: None,
         };
-        return (sweep, kept.to_vec());
+        return (sweep, kept.to_vec(), None);
     };
 
     let earliest = setup.sweep[0];
@@ -464,46 +479,52 @@ fn build_prepared_sweep(
         backend,
     ));
 
-    let footprints = setup.footprints(circuit);
-    let plan: SweepPlan = plan_sweep(&footprints, &setup.trainable, num_qubits);
-    let mut backward_steps = Vec::with_capacity(plan.last_step + 1);
-    let (mut evaluated, mut inverted) = (0usize, 0usize);
-    for step in 0..=plan.last_step {
-        let eval_end = plan.evaluate.partition_point(|&(t, _)| t <= step);
-        let mut eval_masks = Vec::with_capacity(eval_end - evaluated);
-        let mut eval_sites = Vec::with_capacity(eval_end - evaluated);
-        for &(_, s) in &plan.evaluate[evaluated..eval_end] {
-            let f = &footprints[s];
-            eval_masks.push((f.xmask, f.zmask, f.num_y));
-            eval_sites.push(s);
+    let cotile = build_cotile(&setup);
+    let backward_steps = if cotile.is_some() {
+        Vec::new()
+    } else {
+        let footprints = setup.footprints(circuit);
+        let plan: SweepPlan = plan_sweep(&footprints, &setup.trainable, num_qubits);
+        let mut steps = Vec::with_capacity(plan.last_step + 1);
+        let (mut evaluated, mut inverted) = (0usize, 0usize);
+        for step in 0..=plan.last_step {
+            let eval_end = plan.evaluate.partition_point(|&(t, _)| t <= step);
+            let mut eval_masks = Vec::with_capacity(eval_end - evaluated);
+            let mut eval_sites = Vec::with_capacity(eval_end - evaluated);
+            for &(_, s) in &plan.evaluate[evaluated..eval_end] {
+                let f = &footprints[s];
+                eval_masks.push((f.xmask, f.zmask, f.num_y));
+                eval_sites.push(s);
+            }
+            evaluated = eval_end;
+
+            let inv_end = plan.invert.partition_point(|&(t, _)| t <= step);
+            let invert_replay = if inv_end > inverted {
+                let orig_indices: Vec<usize> = plan.invert[inverted..inv_end]
+                    .iter()
+                    .map(|&(_, s)| setup.sweep[s])
+                    .collect();
+                Some(build_segment_replay(
+                    circuit,
+                    &orig_indices,
+                    &links_by_inst,
+                    params.num_slots(),
+                    true,
+                    backend,
+                ))
+            } else {
+                None
+            };
+            inverted = inv_end;
+
+            steps.push(PreparedBackwardStep {
+                eval_masks,
+                eval_sites,
+                invert: invert_replay,
+            });
         }
-        evaluated = eval_end;
-
-        let inv_end = plan.invert.partition_point(|&(t, _)| t <= step);
-        let invert_replay = if inv_end > inverted {
-            let orig_indices: Vec<usize> = plan.invert[inverted..inv_end]
-                .iter()
-                .map(|&(_, s)| setup.sweep[s])
-                .collect();
-            Some(build_segment_replay(
-                circuit,
-                &orig_indices,
-                &links_by_inst,
-                params.num_slots(),
-                true,
-                backend,
-            ))
-        } else {
-            None
-        };
-        inverted = inv_end;
-
-        backward_steps.push(PreparedBackwardStep {
-            eval_masks,
-            eval_sites,
-            invert: invert_replay,
-        });
-    }
+        steps
+    };
 
     let sweep = PreparedSweep {
         num_qubits,
@@ -513,7 +534,7 @@ fn build_prepared_sweep(
         backward_steps,
         constant_value: None,
     };
-    (sweep, prefix_kept)
+    (sweep, prefix_kept, cotile)
 }
 
 fn validate_kind_for_prepared_adjoint(kind: &BackendKind) -> Result<()> {
@@ -850,7 +871,14 @@ fn build_cpu_complex_state(
     let n = circuit.num_qubits;
     let dim = 1usize << n;
     let mut phi = StatevectorBackend::with_limits(0, limits);
-    let (mut sweep, prefix_kept) = build_prepared_sweep(circuit, params, in_cone, kept, &phi);
+    let (mut sweep, prefix_kept, cotile) =
+        build_prepared_sweep(circuit, params, in_cone, kept, &phi, |setup| {
+            should_cotile_complex(n).then(|| CpuCoTile {
+                plan: ComplexCoTilePlan::build(circuit, setup.sweep, &setup.trainable),
+                params: params.clone(),
+                bound: circuit.clone(),
+            })
+        });
     let ham = CpuComplexHam::build(dim, masked);
     let mut lambda = StatevectorBackend::with_limits(0, limits);
 
@@ -886,6 +914,7 @@ fn build_cpu_complex_state(
     Ok(PreparedAdjointInner::CpuComplex(Box::new(
         CpuComplexState {
             sweep,
+            cotile,
             ham,
             prefix_state,
             phi,
@@ -907,7 +936,14 @@ fn build_cpu_real_state(
     let n = circuit.num_qubits;
     let dim = 1usize << n;
     let mut phi = RealStatevectorBackend::with_limits(0, limits);
-    let (mut sweep, prefix_kept) = build_prepared_sweep(circuit, params, in_cone, kept, &phi);
+    let (mut sweep, prefix_kept, cotile) =
+        build_prepared_sweep(circuit, params, in_cone, kept, &phi, |setup| {
+            should_cotile_real(n).then(|| CpuCoTile {
+                plan: RealCoTilePlan::build(circuit, setup.sweep, &setup.trainable),
+                params: params.clone(),
+                bound: circuit.clone(),
+            })
+        });
     let ham = CpuRealHam::build(dim, masked);
     let mut lambda = RealStatevectorBackend::with_limits(0, limits);
 
@@ -941,6 +977,7 @@ fn build_cpu_real_state(
 
     Ok(PreparedAdjointInner::CpuReal(Box::new(CpuRealState {
         sweep,
+        cotile,
         ham,
         prefix_state,
         phi,
@@ -964,7 +1001,8 @@ fn build_gpu_complex_state(
     let dim = 1usize << n;
     let mut phi = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
     let mut lambda = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
-    let (mut sweep, prefix_kept) = build_prepared_sweep(circuit, params, in_cone, kept, &phi);
+    let (mut sweep, prefix_kept, _) =
+        build_prepared_sweep(circuit, params, in_cone, kept, &phi, |_| None::<()>);
 
     let ham = if masked.is_empty() {
         GpuComplexHam::Empty
@@ -1229,6 +1267,16 @@ fn eval_cpu_complex(
         let Some(setup) = state.sweep.setup.as_ref() else {
             return Ok(value);
         };
+        if let Some(cotile) = state.cotile.as_mut() {
+            cotile.params.write_angles(&mut cotile.bound, values);
+            cotile.plan.patch_angles(&cotile.bound);
+            cotile
+                .plan
+                .execute(&cotile.bound, &mut state.phi, &mut state.lambda, |s, im| {
+                    setup.accumulate(s, im, grad_out)
+                })?;
+            return Ok(value);
+        }
         for step in &mut state.sweep.backward_steps {
             if !step.eval_masks.is_empty() {
                 let vals = pauli_sandwiches_from_masks(
@@ -1271,6 +1319,16 @@ fn eval_cpu_real(state: &mut CpuRealState, values: &[f64], grad_out: &mut [f64])
         let Some(setup) = state.sweep.setup.as_ref() else {
             return Ok(value);
         };
+        if let Some(cotile) = state.cotile.as_mut() {
+            cotile.params.write_angles(&mut cotile.bound, values);
+            cotile.plan.patch_angles(&cotile.bound);
+            cotile
+                .plan
+                .execute(&cotile.bound, &mut state.phi, &mut state.lambda, |s, im| {
+                    setup.accumulate(s, im, grad_out)
+                })?;
+            return Ok(value);
+        }
         for step in &mut state.sweep.backward_steps {
             if !step.eval_masks.is_empty() {
                 let vals = pauli_sandwiches_real_im(

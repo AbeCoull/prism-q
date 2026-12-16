@@ -19,6 +19,7 @@ fn has_popcnt() -> bool {
 /// `m_lo` and `m_hi` are the parity-even cross coefficients toward the pivot-clear
 /// and pivot-set side; `even` and `odd` hold the pair matrix
 /// `[[c, ±m_lo], [±m_hi, c]]` for each parity with its SIMD tier chosen once.
+#[derive(Clone)]
 struct PauliRotPair {
     c: f64,
     m_lo: Complex64,
@@ -483,6 +484,7 @@ unsafe fn apply_parity_phase_avx2fma(
 }
 
 /// How one `MultiPauliRot` rotation acts inside a tile.
+#[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 enum TiledAction {
     /// A diagonal string: the phase for an even and for an odd Z parity.
@@ -495,7 +497,8 @@ enum TiledAction {
 /// `xmask` and `zmask` cover tile bits. `zrest` keeps the Z letters on qubits
 /// outside the tile: their parity is fixed across a tile and, when odd, negates
 /// both cross terms or swaps the two phases.
-pub(super) struct TiledPauliRot {
+#[derive(Clone)]
+pub(crate) struct TiledPauliRot {
     xmask: usize,
     zmask: usize,
     zrest: usize,
@@ -506,7 +509,7 @@ impl TiledPauliRot {
     /// Move a rotation's global masks into the tile `tile_bit` describes: the tile
     /// bit a qubit lands on, or `None` for a qubit outside the tile, which must
     /// carry no X or Y letter.
-    pub(super) fn new(
+    pub(crate) fn new(
         xmask: usize,
         zmask: usize,
         theta: f64,
@@ -542,10 +545,23 @@ impl TiledPauliRot {
         }
     }
 
+    /// Update the rotation angle in place without recomputing tile bit masks.
+    pub(crate) fn set_theta(&mut self, theta: f64) {
+        self.action = if self.xmask == 0 {
+            let (s, c) = (theta / 2.0).sin_cos();
+            TiledAction::Parity([Complex64::new(c, -s), Complex64::new(c, s)])
+        } else {
+            TiledAction::Pairs(PauliRotPair::new(
+                theta,
+                (self.xmask & self.zmask).count_ones(),
+            ))
+        };
+    }
+
     /// Apply to `tile`, whose first amplitude has global index `base` once the
     /// tile bits are cleared.
     #[inline(always)]
-    pub(super) fn apply(&self, tile: &mut [Complex64], base: usize) {
+    pub(crate) fn apply(&self, tile: &mut [Complex64], base: usize) {
         let flip = (base & self.zrest).count_ones() & 1;
         match &self.action {
             TiledAction::Parity([even, odd]) => {

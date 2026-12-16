@@ -89,6 +89,7 @@ pub(crate) fn multi_2q_ordered_prefix_with(
 /// setting of the `high` qubits, and `low + high.len() == tile_bits`.
 /// Gathered into one buffer, run `c` occupies `[c << low, (c + 1) << low)`, so
 /// a low qubit keeps its bit and the `j`th high qubit becomes bit `low + j`.
+#[derive(Clone)]
 pub(crate) struct SubcubePlan {
     pub(crate) tile_bits: usize,
     pub(crate) low: usize,

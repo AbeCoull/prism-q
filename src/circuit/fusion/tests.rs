@@ -2,8 +2,14 @@ use super::*;
 use crate::backend::Backend;
 use crate::circuit::replay::Tracer;
 use crate::gates::PauliRotData;
+use crate::gates::{
+    DiagEntry, DiagonalBatchData, MultiFusedData, is_diagonal_4x4, kron_2x2, mat_mul_2x2,
+    mat_mul_4x4,
+};
 use crate::pauli::PauliAxis;
 use crate::test_support::assert_mat_close;
+use num_complex::Complex64;
+use smallvec::smallvec;
 const EPS: f64 = 1e-12;
 
 #[test]

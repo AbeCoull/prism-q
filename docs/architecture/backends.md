@@ -346,6 +346,18 @@ whose answers a mixture does not define. `run` and `marginals`
 reject a model carrying readout error and point at `sample_counts`.
 [Noise across the terminals](./engine.md#noise-across-the-terminals) has the full rules.
 
+Noisy exact density matrix requests of at least 8 qubits with a `|0...0>` start state
+and one-qubit or two-qubit gates run through `PtmDensityMatrixBackend`
+(`src/backend/ptm_density_matrix/`). It stores `rho` as `4^n` real `f64` coordinates
+`c_P = Tr(P rho) / sqrt(2^n)` in the orthonormal Pauli basis `{I, X, Y, Z}^n`, using
+`8 * 4^n` bytes (half the footprint of the complex buffer). Consecutive single-qubit
+gates, resets, and single-qubit noise channels compose per qubit, controlled phase gates
+lower to `Rzz` and `Rz`, and both CPU and CUDA paths pack gates and noise channels into
+six-qubit tiles (32 KiB) so each tile completes many operations before writing back.
+Pauli expectations read in `O(1)` per observable from the PTM array. Circuits with
+explicit start states, save points, or undecomposed wider gates, as well as
+`reduced_density_matrix`, fall back to the complex density matrix buffer.
+
 ## MPO (Matrix Product Operator)
 
 Mixed-state tensor train in the orthonormal Pauli basis `{I, X, Y, Z} / sqrt(2)`, selected

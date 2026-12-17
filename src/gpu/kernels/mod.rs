@@ -9,6 +9,7 @@ pub(crate) mod cyclotomic;
 pub(crate) mod dense;
 pub(crate) mod density;
 pub(crate) mod pauli_path;
+pub(crate) mod ptm;
 pub(crate) mod real_dense;
 pub(crate) mod spectral;
 pub(crate) mod stabilizer;
@@ -366,6 +367,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(pauli_path::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(adjoint::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(ptm::KERNEL_SOURCE);
     src
 }
 
@@ -573,6 +576,12 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "adjoint_real_pauli_sandwiches_im",
     "real_adjoint_reverse_tile",
     "adjoint_reduce_partials_to_slots",
+    // Real Pauli-transfer matrix (PTM) density-matrix kernels.
+    "ptm_init_zero",
+    "ptm_norm_sqr",
+    "ptm_extract_iz",
+    "ptm_gather_indices",
+    "ptm_apply_tile_6q",
 ];
 
 #[cfg(test)]

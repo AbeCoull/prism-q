@@ -367,6 +367,14 @@ pub(super) fn reset_channel_expectations(
         .iter()
         .map(|obs| pauli_masks(obs, circuit.num_qubits))
         .collect::<Result<Vec<_>>>()?;
+    if let Some(ptm) =
+        noise::try_evolve_ptm_density_matrix(kind, circuit, noise_model, initial_state, limits)?
+    {
+        return Ok(analytic_expectations(
+            ptm.pauli_expectations(observables)?,
+            exact_mixture_metadata(kind),
+        ));
+    }
     let rule = if initial_state.is_some() {
         RouteRule::StartState
     } else {

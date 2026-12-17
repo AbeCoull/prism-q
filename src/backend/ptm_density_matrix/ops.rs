@@ -6,13 +6,16 @@
 
 use num_complex::Complex64;
 
+use crate::circuit::noise::{
+    AnalyticalPauliChannel, NoiseChannel, NoiseEvent, NoiseModel, analytical_pauli_channel,
+    settle_measured_qubits,
+};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 #[cfg(test)]
 use crate::pauli::PauliAxis;
 use crate::pauli::PauliTerm;
-use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel, kraus_1q, settle_measured_qubits};
 
 /// Reset channel `rho -> |0><0| Tr_q(rho)` in the `{I, X, Y, Z}` basis.
 pub(crate) const RESET_PTM_1Q: [[f64; 4]; 4] = [
@@ -332,9 +335,26 @@ fn push_noise_event(
                 operation: format!("noise channel {:?}", event.channel),
             });
         }
-        other => {
+        NoiseChannel::Custom { kraus } => {
             let q = event.qubits[0];
-            let m = ptm_1q_from_kraus(&kraus_1q(other));
+            compose_1q(pending, q, ptm_1q_from_kraus(kraus));
+        }
+        other => {
+            let Some(AnalyticalPauliChannel::Local1q { lambda, z_shift }) =
+                analytical_pauli_channel(other)
+            else {
+                return Err(PrismError::BackendUnsupported {
+                    backend: "ptm_density_matrix".into(),
+                    operation: format!("noise channel {other:?}"),
+                });
+            };
+            let q = event.qubits[0];
+            let m = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, lambda[0], 0.0, 0.0],
+                [0.0, 0.0, lambda[1], 0.0],
+                [z_shift, 0.0, 0.0, lambda[2]],
+            ];
             compose_1q(pending, q, m);
         }
     }
@@ -394,40 +414,81 @@ pub(crate) fn lower_circuit_to_ptm(
                     }
                 }
                 [a, b] => {
-                    flush_qubit(&mut pending, a, &mut out);
-                    flush_qubit(&mut pending, b, &mut out);
-                    match gate {
-                        Gate::Cx => out.push(PtmOp::Cx {
-                            control: a,
-                            target: b,
-                        }),
-                        Gate::Cz => out.push(PtmOp::Cz { a, b }),
-                        Gate::Swap => out.push(PtmOp::Swap { a, b }),
-                        Gate::Rzz(theta) => {
-                            let (s, c) = theta.sin_cos();
+                    if let Gate::Cu(_) = gate
+                        && let Some(phase) = gate.controlled_phase()
+                    {
+                        // CPhase(theta) = e^{i theta / 4} Rzz(-theta / 2) (Rz(theta / 2) x Rz(theta / 2)).
+                        let theta = phase.arg();
+                        if theta.abs() > ZERO_TOL {
+                            let rz = ptm_1q_from_kraus(&[Gate::Rz(0.5 * theta).matrix_2x2()]);
+                            compose_1q(&mut pending, a, rz);
+                            compose_1q(&mut pending, b, rz);
+                            flush_qubit(&mut pending, a, &mut out);
+                            flush_qubit(&mut pending, b, &mut out);
+                            let (s, c) = (-0.5 * theta).sin_cos();
                             out.push(PtmOp::Rzz { a, b, c, s });
                         }
-                        Gate::Cu(_) | Gate::Fused2q(_) => {
-                            let mat = gate.matrix_4x4();
-                            out.push(PtmOp::Mat2 {
-                                a,
-                                b,
-                                m: Box::new(ptm_2q_from_kraus(&[mat])),
-                            });
-                        }
-                        Gate::PauliRot(data) if data.axes.len() == 2 => {
-                            let mat = gate.matrix_4x4();
-                            out.push(PtmOp::Mat2 {
-                                a,
-                                b,
-                                m: Box::new(ptm_2q_from_kraus(&[mat])),
-                            });
-                        }
-                        _ => {
-                            return Err(PrismError::BackendUnsupported {
-                                backend: "ptm_density_matrix".into(),
-                                operation: format!("two-qubit gate {gate:?}"),
-                            });
+                    } else {
+                        flush_qubit(&mut pending, a, &mut out);
+                        flush_qubit(&mut pending, b, &mut out);
+                        match gate {
+                            Gate::Cx => out.push(PtmOp::Cx {
+                                control: a,
+                                target: b,
+                            }),
+                            Gate::Cz => out.push(PtmOp::Cz { a, b }),
+                            Gate::Swap => out.push(PtmOp::Swap { a, b }),
+                            Gate::Rzz(theta) => {
+                                let (s, c) = theta.sin_cos();
+                                out.push(PtmOp::Rzz { a, b, c, s });
+                            }
+                            Gate::Cu(_) | Gate::Fused2q(_) => {
+                                let mat = gate.matrix_4x4();
+                                out.push(PtmOp::Mat2 {
+                                    a,
+                                    b,
+                                    m: Box::new(ptm_2q_from_kraus(&[mat])),
+                                });
+                            }
+                            Gate::PauliRot(data) if data.axes.len() == 2 => {
+                                let mat = gate.matrix_4x4();
+                                out.push(PtmOp::Mat2 {
+                                    a,
+                                    b,
+                                    m: Box::new(ptm_2q_from_kraus(&[mat])),
+                                });
+                            }
+                            Gate::Id
+                            | Gate::X
+                            | Gate::Y
+                            | Gate::Z
+                            | Gate::H
+                            | Gate::S
+                            | Gate::Sdg
+                            | Gate::T
+                            | Gate::Tdg
+                            | Gate::SX
+                            | Gate::SXdg
+                            | Gate::Rx(_)
+                            | Gate::Ry(_)
+                            | Gate::Rz(_)
+                            | Gate::P(_)
+                            | Gate::Fused(_)
+                            | Gate::Mcu(_)
+                            | Gate::BatchPhase(_)
+                            | Gate::BatchRzz(_)
+                            | Gate::DiagonalBatch(_)
+                            | Gate::MultiFused(_)
+                            | Gate::Multi2q(_)
+                            | Gate::QftBlock { .. }
+                            | Gate::PauliRot(_)
+                            | Gate::MultiPauliRot(_)
+                            | Gate::Unitary(_) => {
+                                return Err(PrismError::BackendUnsupported {
+                                    backend: "ptm_density_matrix".into(),
+                                    operation: format!("two-qubit gate {gate:?}"),
+                                });
+                            }
                         }
                     }
                 }
@@ -441,7 +502,7 @@ pub(crate) fn lower_circuit_to_ptm(
                     });
                 }
             },
-            _ => {
+            Instruction::Conditional { .. } | Instruction::Region(_) | Instruction::Save { .. } => {
                 return Err(PrismError::BackendUnsupported {
                     backend: "ptm_density_matrix".into(),
                     operation: format!("instruction {inst:?}"),

@@ -408,6 +408,25 @@ pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_expectatio
 pub fn prism_q::backend::product::ProductStateBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::product::ProductStateBackend::supports_two_qubit_kraus(&self) -> bool
+pub mod prism_q::backend::ptm_density_matrix
+pub struct prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend
+impl prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::apply_2q_depolarizing(&mut self, usize, usize, f64) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::init(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::init_from_density_matrix(&mut self, &[num_complex::Complex64], usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::is_gpu_resident(&self) -> bool
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::new() -> Self
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::num_qubits(&self) -> usize
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::purity(&self) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl core::default::Default for prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend
+pub fn prism_q::backend::ptm_density_matrix::PtmDensityMatrixBackend::default() -> Self
 pub mod prism_q::backend::real_statevector
 pub struct prism_q::backend::real_statevector::RealStatevectorBackend
 impl prism_q::backend::real_statevector::RealStatevectorBackend

@@ -13,11 +13,27 @@ use crate::backend::Backend;
 use crate::backend::density_matrix::{
     DeferredSuperoperators, DensityMatrixBackend, MIN_DEFERRED_QUBITS, PairChannel,
 };
+use crate::backend::ptm_density_matrix::{PtmDensityMatrixBackend, ops::lower_circuit_to_ptm};
+use crate::circuit::noise::settle_measured_qubits;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::Result;
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 use crate::sim::BackendKind;
+
+pub(crate) const MIN_PTM_CPU_QUBITS: usize = 8;
+#[cfg(feature = "gpu")]
+pub(crate) const MIN_PTM_GPU_QUBITS: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    static PTM_ROUTED_EXECUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn ptm_routed_executions() -> usize {
+    PTM_ROUTED_EXECUTIONS.with(std::cell::Cell::get)
+}
 
 pub(in crate::sim) fn validate_mixture_inputs(
     circuit: &Circuit,
@@ -277,6 +293,88 @@ fn defer_event(
     Ok(())
 }
 
+/// Try evolving a noisy density-matrix request on the real Pauli-transfer matrix
+/// engine, returning `Ok(None)` when the circuit, start state, or width should
+/// stay on `DensityMatrixBackend`.
+pub(crate) fn try_evolve_ptm_density_matrix(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    initial_state: Option<crate::sim::StartState<'_>>,
+    limits: &ResolvedLimits,
+) -> Result<Option<PtmDensityMatrixBackend>> {
+    use crate::sim::dispatch::{Accel, Family, accel_for};
+
+    let Some(noise) = noise else {
+        return Ok(None);
+    };
+    if initial_state.is_some() {
+        return Ok(None);
+    }
+
+    limits.validate()?;
+    let accel = accel_for(kind, Family::DensityMatrix, circuit.num_qubits);
+    let min_qubits = match &accel {
+        Accel::Cpu => MIN_PTM_CPU_QUBITS,
+        #[cfg(feature = "gpu")]
+        Accel::Gpu { .. } => MIN_PTM_GPU_QUBITS,
+    };
+    if circuit.num_qubits < min_qubits || circuit.num_qubits > 24 {
+        return Ok(None);
+    }
+
+    if matches!(accel, Accel::Cpu) {
+        crate::backend::check_state_allocation(
+            "density_matrix",
+            circuit.num_qubits,
+            limits.density_matrix_qubits,
+            crate::limits::LimitKnob::DensityMatrixQubits,
+        )?;
+    }
+    validate_mixture_inputs(circuit, Some(noise), None)?;
+
+    let ops = match lower_circuit_to_ptm(circuit, Some(noise)) {
+        Ok(ops) => ops,
+        Err(crate::error::PrismError::BackendUnsupported { .. }) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+
+    #[cfg(feature = "gpu")]
+    if let Accel::Gpu { context, soft } = accel {
+        let mut ptm = PtmDensityMatrixBackend::new().with_gpu(context);
+        if let Err(err) = ptm.init(circuit.num_qubits) {
+            if soft {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+        ptm.execute_ops(&ops)?;
+        #[cfg(test)]
+        PTM_ROUTED_EXECUTIONS.with(|c| c.set(c.get() + 1));
+        return Ok(Some(ptm));
+    }
+
+    let evolve = move || -> Result<PtmDensityMatrixBackend> {
+        let mut ptm = PtmDensityMatrixBackend::new();
+        ptm.init(circuit.num_qubits)?;
+        ptm.execute_ops(&ops)?;
+        Ok(ptm)
+    };
+    #[cfg(feature = "parallel")]
+    let ptm = {
+        let narrow = crate::backend::hybrid::route_wants_narrow_pool(
+            crate::metadata::ResolvedBackend::DensityMatrix,
+            circuit.num_qubits,
+        );
+        crate::backend::hybrid::on_narrow_pool(narrow, evolve)?
+    };
+    #[cfg(not(feature = "parallel"))]
+    let ptm = evolve()?;
+    #[cfg(test)]
+    PTM_ROUTED_EXECUTIONS.with(|c| c.set(c.get() + 1));
+    Ok(Some(ptm))
+}
+
 /// Exact output distribution of `circuit` under `noise`, read off the diagonal
 /// of the evolved mixture. Measurements are not collapsed during evolution, so
 /// the distribution answers for a whole shot only when every measurement is
@@ -295,74 +393,12 @@ pub(crate) fn density_matrix_probabilities(
     } else {
         std::borrow::Cow::Borrowed(noise)
     };
+    if let Some(ptm) =
+        try_evolve_ptm_density_matrix(kind, circuit, Some(&noise), initial_state, limits)?
+    {
+        return ptm.probabilities();
+    }
     evolve_density_matrix(kind, circuit, Some(&noise), initial_state, seed, limits)?.probabilities()
-}
-
-/// `noise` without the events that fire after the last measurement of every
-/// qubit they act on. A shot records the bit before such an event, but the
-/// mixture is read once at the end, so applying it would rewrite the outcome.
-///
-/// # Errors
-/// `IncompatibleBackend` for an event on a qubit between two of its
-/// measurements, or one coupling a measured qubit to an unmeasured one: the
-/// record and the state part ways there, and the mixture holds only the state.
-pub(crate) fn settle_measured_qubits<'a>(
-    circuit: &Circuit,
-    noise: &'a NoiseModel,
-) -> Result<std::borrow::Cow<'a, NoiseModel>> {
-    let mut first = vec![usize::MAX; circuit.num_qubits];
-    let mut last = vec![usize::MAX; circuit.num_qubits];
-    for (idx, inst) in circuit.instructions.iter().enumerate() {
-        if let Instruction::Measure { qubit, .. } = *inst {
-            first[qubit] = first[qubit].min(idx);
-            last[qubit] = idx;
-        }
-    }
-    let measured = |q: usize, idx: usize| first.get(q).is_some_and(|&m| m <= idx);
-    let settled = |event: &NoiseEvent, idx: usize| {
-        event
-            .qubits
-            .iter()
-            .all(|&q| last.get(q).is_some_and(|&m| m <= idx))
-    };
-
-    let mut any_settled = false;
-    for (idx, events) in noise.after_gate.iter().enumerate() {
-        for event in events {
-            if settled(event, idx) {
-                any_settled = true;
-            } else if event.qubits.iter().any(|&q| measured(q, idx)) {
-                return Err(crate::error::PrismError::IncompatibleBackend {
-                    backend: "density_matrix".into(),
-                    reason: format!(
-                        "the noise event after instruction {idx} acts on a measured qubit that \
-                         is measured again or coupled to an unmeasured one, so the recorded bit \
-                         and the state diverge and one mixture cannot hold both; run \
-                         trajectories on a backend with a per-shot pure state"
-                    ),
-                });
-            }
-        }
-    }
-    if !any_settled {
-        return Ok(std::borrow::Cow::Borrowed(noise));
-    }
-    let after_gate = noise
-        .after_gate
-        .iter()
-        .enumerate()
-        .map(|(idx, events)| {
-            events
-                .iter()
-                .filter(|event| !settled(event, idx))
-                .cloned()
-                .collect()
-        })
-        .collect();
-    Ok(std::borrow::Cow::Owned(NoiseModel {
-        after_gate,
-        readout: noise.readout.clone(),
-    }))
 }
 
 /// Exact `Tr(rho P_k)` for each joint Pauli `P_k`, evolving the density-matrix
@@ -415,6 +451,9 @@ pub(crate) fn dm_expectation_values(
         });
     }
     crate::observable::validate_observables(observables, circuit.num_qubits)?;
+    if let Some(ptm) = try_evolve_ptm_density_matrix(kind, circuit, noise, initial_state, limits)? {
+        return ptm.pauli_expectations(observables);
+    }
     let dm = evolve_density_matrix(kind, circuit, noise, initial_state, seed, limits)?;
     let masks = observables
         .iter()

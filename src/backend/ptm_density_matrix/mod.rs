@@ -32,11 +32,11 @@ use std::sync::Arc;
 use num_complex::Complex64;
 
 use crate::circuit::Circuit;
+use crate::circuit::noise::NoiseModel;
 use crate::error::{PrismError, Result};
 #[cfg(feature = "gpu")]
 use crate::gpu::{GpuContext, kernels::ptm as pk, memory::GpuBuffer};
 use crate::pauli::PauliTerm;
-use crate::sim::noise::NoiseModel;
 
 pub(crate) mod cpu;
 pub(crate) mod ops;
@@ -211,7 +211,7 @@ impl PtmDensityMatrixBackend {
         Ok(())
     }
 
-    fn execute_ops(&mut self, ops: &[PtmOp]) -> Result<()> {
+    pub(crate) fn execute_ops(&mut self, ops: &[PtmOp]) -> Result<()> {
         self.require_initialized()?;
         if ops.is_empty() {
             return Ok(());
@@ -227,7 +227,8 @@ impl PtmDensityMatrixBackend {
                 PTM_GPU_MAX_OPS,
                 PTM_GPU_MAX_COEFS,
             );
-            return pk::execute_tiles(ctx, buf, self.num_qubits, ops, &tiles);
+            let (tile_plans, all_coefs) = pack_gpu_tile_plans(self.num_qubits, ops, &tiles);
+            return pk::execute_tiles(ctx, buf, &tile_plans, &all_coefs);
         }
 
         let tiles = plan_ptm_tiles(
@@ -379,4 +380,82 @@ impl PtmDensityMatrixBackend {
         }
         Ok(cpu::ptm_to_density_matrix(&self.state, self.num_qubits))
     }
+}
+
+#[cfg(feature = "gpu")]
+fn pack_gpu_tile_plans(
+    n: usize,
+    ops: &[PtmOp],
+    tiles: &[tile::PtmTile],
+) -> (Vec<pk::GpuPtmTilePlan>, Vec<f64>) {
+    let mut all_coefs: Vec<f64> = Vec::with_capacity(tiles.len() * 256);
+    let mut tile_plans: Vec<pk::GpuPtmTilePlan> = Vec::with_capacity(tiles.len());
+
+    for tile in tiles {
+        let k = tile.qubits.len();
+        debug_assert!((1..=6).contains(&k) && n <= 24);
+        let mut map = [usize::MAX; 32];
+        let mut meta = pk::PtmTileMetaArg {
+            tile_q: [0u8; 8],
+            outer_q: [0u8; 24],
+            k: k as i32,
+            num_outer: (n - k) as i32,
+            num_ops: tile.op_indices.len() as i32,
+            ops: [0u32; pk::PTM_GPU_MAX_OPS],
+        };
+        for (local, &g) in tile.qubits.iter().enumerate() {
+            map[g] = local;
+            meta.tile_q[local] = g as u8;
+        }
+        let mut o_idx = 0usize;
+        for (g, &slot) in map.iter().enumerate().take(n) {
+            if slot == usize::MAX {
+                meta.outer_q[o_idx] = g as u8;
+                o_idx += 1;
+            }
+        }
+        let coef_base = all_coefs.len();
+        for (slot, &op_idx) in tile.op_indices.iter().enumerate() {
+            let coff = all_coefs.len() - coef_base;
+            meta.ops[slot] = match &ops[op_idx] {
+                PtmOp::Diag1 { q, d } => {
+                    all_coefs.extend_from_slice(d);
+                    pk::pack_op(pk::PTM_OP_DIAG1, map[*q], 0, coff)
+                }
+                PtmOp::Mat1 { q, m } => {
+                    for row in m {
+                        all_coefs.extend_from_slice(row);
+                    }
+                    pk::pack_op(pk::PTM_OP_MAT1, map[*q], 0, coff)
+                }
+                PtmOp::Cx { control, target } => {
+                    pk::pack_op(pk::PTM_OP_CX, map[*control], map[*target], 0)
+                }
+                PtmOp::Cz { a, b } => pk::pack_op(pk::PTM_OP_CZ, map[*a], map[*b], 0),
+                PtmOp::Swap { a, b } => pk::pack_op(pk::PTM_OP_SWAP, map[*a], map[*b], 0),
+                PtmOp::Depol2 { a, b, alpha } => {
+                    all_coefs.push(*alpha);
+                    pk::pack_op(pk::PTM_OP_DEPOL2, map[*a], map[*b], coff)
+                }
+                PtmOp::Rzz { a, b, c, s } => {
+                    all_coefs.push(*c);
+                    all_coefs.push(*s);
+                    pk::pack_op(pk::PTM_OP_RZZ, map[*a], map[*b], coff)
+                }
+                PtmOp::Mat2 { a, b, m } => {
+                    for row in m.iter() {
+                        all_coefs.extend_from_slice(row);
+                    }
+                    pk::pack_op(pk::PTM_OP_MAT2, map[*a], map[*b], coff)
+                }
+            };
+        }
+        tile_plans.push(pk::GpuPtmTilePlan {
+            meta,
+            coef_base,
+            num_tiles: 1usize << (2 * (n - k)),
+        });
+    }
+    all_coefs.push(0.0);
+    (tile_plans, all_coefs)
 }

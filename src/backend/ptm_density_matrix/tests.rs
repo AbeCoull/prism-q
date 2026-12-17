@@ -757,3 +757,294 @@ fn ptm_validation_and_error_edge_cases() {
         assert!(b.evolve(&c_ok, Some(&nm)).is_err());
     }
 }
+
+#[test]
+fn ptm_cphase_lowering_matches_complex_density_matrix() {
+    let n = 5;
+    let mut circuit = Circuit::new(n, 0);
+    for i in 0..n {
+        circuit.add_gate(Gate::H, &[i]);
+        circuit.add_gate(Gate::Ry(0.27 * (i as f64 + 1.0)), &[i]);
+        for j in i + 1..n {
+            let theta = std::f64::consts::PI / (1u64 << (j - i)) as f64;
+            // Exercise both target orderings (a < b and a > b).
+            if (i + j) % 2 == 0 {
+                circuit.add_gate(Gate::cphase(theta), &[j, i]);
+            } else {
+                circuit.add_gate(Gate::cphase(-theta), &[i, j]);
+            }
+        }
+    }
+    // Exercise edge angles (pi branch cut and zero elision) plus non-unital Reset and
+    // AmplitudeDamping immediately before a CPhase to pin pending composition order.
+    circuit.add_gate(Gate::cphase(std::f64::consts::PI), &[0, 4]);
+    circuit.add_gate(Gate::cphase(0.0), &[1, 3]);
+    circuit.add_reset(2);
+    circuit.add_gate(Gate::Ry(0.81), &[2]);
+    let before_cphase_idx = circuit.instructions.len() - 1;
+    circuit.add_gate(Gate::cphase(0.93), &[2, 0]);
+
+    let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.02);
+    noise.after_gate[before_cphase_idx].push(NoiseEvent {
+        qubits: smallvec![2],
+        channel: NoiseChannel::AmplitudeDamping { gamma: 0.15 },
+    });
+
+    // Confirm lowering emits Rzz rather than dense Mat2 for CPhase gates.
+    let ops = super::ops::lower_circuit_to_ptm(&circuit, Some(&noise)).unwrap();
+    assert!(ops.iter().any(|op| matches!(op, PtmOp::Rzz { .. })));
+    assert!(!ops.iter().any(|op| matches!(op, PtmOp::Mat2 { .. })));
+
+    let mut dm = DensityMatrixBackend::new(42);
+    dm.init(n, 0).unwrap();
+    for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
+        dm.apply(inst).unwrap();
+        for ev in events {
+            apply_noise_event_dm(&mut dm, ev);
+        }
+    }
+
+    let mut ptm = PtmDensityMatrixBackend::new();
+    ptm.init(n).unwrap();
+    ptm.evolve(&circuit, Some(&noise)).unwrap();
+
+    let want_rho = dm.density_matrix().unwrap();
+    let got_rho = ptm.density_matrix().unwrap();
+    for (i, (g, w)) in got_rho.iter().zip(&want_rho).enumerate() {
+        assert!((g - w).norm() < EPS, "cphase rho[{i}]: {g:?} vs {w:?}");
+    }
+}
+
+fn eval_dm_observable_reference(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    obs: &crate::PauliObservable,
+) -> f64 {
+    let mut dm = DensityMatrixBackend::new(42);
+    dm.init(circuit.num_qubits, 0).unwrap();
+    for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
+        dm.apply(inst).unwrap();
+        for ev in events {
+            apply_noise_event_dm(&mut dm, ev);
+        }
+    }
+    let terms: Vec<Vec<PauliTerm>> = obs.terms().iter().map(|(_, t)| t.clone()).collect();
+    let vals = dm.pauli_expectations(&terms).unwrap();
+    obs.terms()
+        .iter()
+        .zip(&vals)
+        .map(|((coeff, _), v)| coeff * v)
+        .sum()
+}
+
+#[test]
+fn sim_noisy_density_matrix_routes_ptm_and_falls_back_cleanly() {
+    use crate::PauliObservable;
+    use crate::circuit::Parameters;
+    use crate::sim::noise::ptm_routed_executions;
+    use crate::sim::{BackendKind, simulate};
+
+    let n = crate::sim::noise::MIN_PTM_CPU_QUBITS;
+    let mut circuit = hardware_efficient_ansatz(n, 2, 42);
+    circuit.add_gate(Gate::cphase(0.61), &[n - 1, 0]);
+    circuit.add_reset(n - 1);
+    circuit.add_gate(Gate::Ry(0.45), &[n - 1]);
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.015);
+
+    // Reference direct complex DensityMatrixBackend evolution.
+    let mut dm = DensityMatrixBackend::new(42);
+    dm.init(n, 0).unwrap();
+    for (inst, events) in circuit.instructions.iter().zip(&noise.after_gate) {
+        dm.apply(inst).unwrap();
+        for ev in events {
+            apply_noise_event_dm(&mut dm, ev);
+        }
+    }
+    let want_probs = dm.probabilities().unwrap();
+
+    // 1. simulate().run() (density_matrix_probabilities -> PTM).
+    let before = ptm_routed_executions();
+    let run = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .run()
+        .unwrap();
+    assert_eq!(ptm_routed_executions(), before + 1);
+    let got_probs = run.probabilities.unwrap().to_vec();
+    for (i, (g, w)) in got_probs.iter().zip(&want_probs).enumerate() {
+        assert!((g - w).abs() < EPS, "sim run prob[{i}]: {g} vs {w}");
+    }
+
+    // 2. simulate().expectation_values() (reset_channel_expectations -> PTM).
+    let obs = vec![
+        vec![PauliTerm::new(0, PauliAxis::Z)],
+        vec![PauliTerm::new(n - 1, PauliAxis::X)],
+        vec![
+            PauliTerm::new(0, PauliAxis::Y),
+            PauliTerm::new(n - 1, PauliAxis::Z),
+        ],
+    ];
+    let want_exp = dm.pauli_expectations(&obs).unwrap();
+    let before = ptm_routed_executions();
+    let got_exp = simulate(&circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    assert_eq!(ptm_routed_executions(), before + 1);
+    for (k, (g, w)) in got_exp.iter().zip(&want_exp).enumerate() {
+        assert!((g - w).abs() < EPS, "sim reset exp[{k}]: {g} vs {w}");
+    }
+
+    // 3. simulate().expectation_gradient_shift() (dm_expectation_values -> PTM).
+    let hea = hardware_efficient_ansatz(n, 1, 42);
+    let hea_noise = NoiseModel::uniform_depolarizing(&hea, 0.01);
+    let mut params = Parameters::new(2);
+    params.link(0, 0);
+    params.link(1, 1);
+    let ham = PauliObservable::from_terms(vec![
+        (1.0, vec![PauliTerm::new(0, PauliAxis::Z)]),
+        (
+            0.5,
+            vec![
+                PauliTerm::new(0, PauliAxis::Z),
+                PauliTerm::new(1, PauliAxis::Z),
+            ],
+        ),
+    ])
+    .unwrap();
+    let before = ptm_routed_executions();
+    let grad = simulate(&hea)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&hea_noise)
+        .seed(42)
+        .expectation_gradient_shift(&ham, &params)
+        .unwrap();
+    // Base evaluation runs on the calling thread; multi-link shifts may fan out on Rayon.
+    assert!(ptm_routed_executions() > before);
+    assert_eq!(grad.gradient.len(), 2);
+
+    // Single-link gradient runs every shift on the calling thread (base + 2 shifts = 3).
+    let mut single_param = Parameters::new(1);
+    single_param.link(0, 0);
+    let before = ptm_routed_executions();
+    let single_grad = simulate(&hea)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&hea_noise)
+        .seed(42)
+        .expectation_gradient_shift(&ham, &single_param)
+        .unwrap();
+    assert_eq!(ptm_routed_executions(), before + 3);
+    assert!((single_grad.gradient[0] - grad.gradient[0]).abs() < EPS);
+
+    // Direct complex DensityMatrixBackend reference for value and parameter-shift gradient.
+    let want_val = eval_dm_observable_reference(&hea, &hea_noise, &ham);
+    assert!(
+        (grad.value - want_val).abs() < EPS,
+        "sim grad value: {} vs {}",
+        grad.value,
+        want_val
+    );
+    let base_angles = params.values(&hea).unwrap();
+    let shift = std::f64::consts::FRAC_PI_2;
+    for p in 0..2 {
+        let mut plus = base_angles.clone();
+        plus[p] += shift;
+        let mut minus = base_angles.clone();
+        minus[p] -= shift;
+        let c_plus = params.bind(&hea, &plus).unwrap();
+        let c_minus = params.bind(&hea, &minus).unwrap();
+        let want_g = 0.5
+            * (eval_dm_observable_reference(&c_plus, &hea_noise, &ham)
+                - eval_dm_observable_reference(&c_minus, &hea_noise, &ham));
+        assert!(
+            (grad.gradient[p] - want_g).abs() < EPS,
+            "sim grad[{p}]: {} vs {}",
+            grad.gradient[p],
+            want_g
+        );
+    }
+
+    // 4. Below-floor width stays on complex DensityMatrixBackend (counter unchanged).
+    let small = hardware_efficient_ansatz(n - 1, 1, 42);
+    let small_noise = NoiseModel::uniform_depolarizing(&small, 0.01);
+    let before = ptm_routed_executions();
+    let _ = simulate(&small)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&small_noise)
+        .seed(42)
+        .run()
+        .unwrap();
+    assert_eq!(ptm_routed_executions(), before);
+
+    // 5. Fallback to complex DensityMatrixBackend on unsupported 3q gate (`Mcu`).
+    let mut fallback = hardware_efficient_ansatz(n, 1, 42);
+    fallback.add_gate(
+        Gate::Mcu(Box::new(crate::gates::McuData {
+            mat: Gate::X.matrix_2x2(),
+            num_controls: 2,
+        })),
+        &[0, 1, 2],
+    );
+    let fb_noise = NoiseModel::uniform_depolarizing(&fallback, 0.01);
+    let mut fb_ref = DensityMatrixBackend::new(42);
+    fb_ref.init(n, 0).unwrap();
+    for (inst, events) in fallback.instructions.iter().zip(&fb_noise.after_gate) {
+        fb_ref.apply(inst).unwrap();
+        for ev in events {
+            apply_noise_event_dm(&mut fb_ref, ev);
+        }
+    }
+    let want_fb_probs = fb_ref.probabilities().unwrap();
+
+    let before = ptm_routed_executions();
+    let fb_run = simulate(&fallback)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&fb_noise)
+        .seed(42)
+        .run()
+        .unwrap();
+    assert_eq!(ptm_routed_executions(), before);
+    let fb_probs = fb_run.probabilities.unwrap().to_vec();
+    for (i, (g, w)) in fb_probs.iter().zip(&want_fb_probs).enumerate() {
+        assert!((g - w).abs() < EPS, "fallback prob[{i}]: {g} vs {w}");
+    }
+
+    #[cfg(feature = "gpu")]
+    if let Ok(ctx) = crate::gpu::GpuContext::new(0) {
+        let before = ptm_routed_executions();
+        let gpu_run = simulate(&circuit)
+            .backend(BackendKind::DensityMatrixGpu {
+                context: ctx.clone(),
+            })
+            .noise(&noise)
+            .seed(42)
+            .run()
+            .unwrap();
+        assert_eq!(ptm_routed_executions(), before + 1);
+        let gpu_probs = gpu_run.probabilities.unwrap().to_vec();
+        for (i, (g, w)) in gpu_probs.iter().zip(&want_probs).enumerate() {
+            assert!((g - w).abs() < 1e-11, "gpu sim run prob[{i}]: {g} vs {w}");
+        }
+
+        let before = ptm_routed_executions();
+        let gpu_grad = simulate(&hea)
+            .backend(BackendKind::DensityMatrixGpu { context: ctx })
+            .noise(&hea_noise)
+            .seed(42)
+            .expectation_gradient_shift(&ham, &params)
+            .unwrap();
+        assert_eq!(ptm_routed_executions(), before + 5);
+        assert!(
+            (gpu_grad.value - want_val).abs() < 1e-10,
+            "gpu grad value: {} vs {}",
+            gpu_grad.value,
+            want_val
+        );
+        for (k, (g, w)) in gpu_grad.gradient.iter().zip(&grad.gradient).enumerate() {
+            assert!((g - w).abs() < 1e-10, "gpu grad[{k}]: {g} vs {w}");
+        }
+    }
+}

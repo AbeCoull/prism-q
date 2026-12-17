@@ -26,8 +26,10 @@ mod plan;
 pub(crate) mod prepared;
 mod prepass_route;
 pub(crate) use crate::backend::probability;
+mod registry;
 mod request_route;
 pub(crate) mod route;
+pub(crate) mod thresholds;
 pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
     RouteRule,
@@ -56,20 +58,15 @@ pub(crate) use batch::runs_split_across_workers;
 use batch::*;
 pub(crate) use batch::{PreparedRoute, PreparedTerminalShots, prepared_route_with_params};
 pub use braket::ResultValue;
-use decomposed::{
-    MIN_DECOMPOSITION_QUBITS, PreparedBlocks, run_decomposed, run_decomposed_prefused,
-    should_decompose,
-};
+use decomposed::{PreparedBlocks, run_decomposed, run_decomposed_prefused, should_decompose};
 use diagnostic::*;
 pub use dispatch::BackendKind;
 pub(crate) use dispatch::auto_spd_work_budget;
 use dispatch::{
-    BackendPlan, ExecutionPlan, Family, MAX_AUTO_MID_CIRCUIT_BRANCH_T, MIN_BLOCK_FOR_FACTORED_STAB,
-    MIN_FACTORED_STABILIZER_QUBITS, MIN_QUBITS_FOR_SPD_AUTO, accel_for,
-    auto_selects_cpu_statevector, build_statevector, has_temporal_clifford_opportunity,
-    initial_state_plan, mps_apply_cost, plan_for_family, plan_temporal_clifford, resolve,
-    resolve_backend, resolve_with_probe, run_temporal_clifford, statevector_work,
-    validate_explicit_backend, validate_kind_parameters,
+    BackendPlan, ExecutionPlan, Family, accel_for, auto_selects_cpu_statevector, build_statevector,
+    has_temporal_clifford_opportunity, initial_state_plan, mps_apply_cost, plan_for_family,
+    plan_temporal_clifford, resolve, resolve_backend, resolve_with_probe, run_temporal_clifford,
+    statevector_work, validate_explicit_backend, validate_kind_parameters,
 };
 pub use dynamic::{SimulateProgram, simulate_program};
 #[cfg(test)]
@@ -94,6 +91,13 @@ pub(crate) use shot_routes::{
 };
 pub use shots::{ShotsResult, bitstring};
 pub use simulate::{Seeded, Simulate, Unseeded, simulate};
+#[cfg(feature = "parallel")]
+use thresholds::RUN_SPLIT_QUBITS;
+use thresholds::{
+    MAX_AUTO_MID_CIRCUIT_BRANCH_T, MAX_PAIR_MASKS_PER_GROUP, MIN_AUTO_CLIFFORD_REGISTER_QUBITS,
+    MIN_BLOCK_FOR_FACTORED_STAB, MIN_DECOMPOSITION_QUBITS, MIN_FACTORED_STABILIZER_QUBITS,
+    MIN_QUBITS_FOR_SPD_AUTO,
+};
 
 use std::collections::HashMap;
 
@@ -910,16 +914,6 @@ pub fn run_on_state(
     })
 }
 
-/// Width below which separate runs split across Rayon workers, above the kernels'
-/// own parallel floor: on a 4-core host a 200-circuit two-layer ansatz batch split
-/// one circuit per core took 18% of the unsplit time at 14 qubits and 53% at 16, and
-/// 10% more at 18. Under miri it follows the kernels' floor down.
-/// Bracketed by `batch/hea_l2_sweep` (`run_batch/16` and `run_batch/18` against `loop`).
-#[cfg(all(feature = "parallel", not(miri)))]
-const RUN_SPLIT_QUBITS: usize = 17;
-#[cfg(all(feature = "parallel", miri))]
-const RUN_SPLIT_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
-
 /// Parse an OpenQASM string and execute with automatic backend selection.
 pub fn run_qasm(qasm: &str, seed: u64) -> Result<RunOutcome> {
     let circuit = crate::circuit::openqasm::parse(qasm)?;
@@ -975,24 +969,7 @@ fn auto_clifford_t_count(circuit: &Circuit) -> Option<usize> {
     (circuit.is_clifford_plus_t() && circuit.has_t_gates()).then(|| circuit.t_count())
 }
 
-/// Narrowest register `Auto` samples through the Clifford register rather than the
-/// statevector. At 12 qubits the statevector still wins, 0.8 against 1.3 ms for 1024
-/// shots; at 16 the register takes 1.5 ms against 3.3.
-/// No bench row brackets this yet.
-#[cfg(not(prism_lowered_thresholds))]
-const MIN_AUTO_CLIFFORD_REGISTER_QUBITS: usize = 16;
-#[cfg(prism_lowered_thresholds)]
-const MIN_AUTO_CLIFFORD_REGISTER_QUBITS: usize = 4;
-
 pub(super) use crate::circuit::has_nonunitary_or_classical_ops;
-
-/// Pair-expansion budget per commuting group. The dedicated pass pays a scratch
-/// copy and a basis rotation per group that the pair expansion avoids. On the
-/// 2000-string Jordan-Wigner fixture, sending every multi-term group through it
-/// cost about 3x this budget's reduction at n=16 and n=20, and about 0.6x at
-/// n=12.
-/// Bracketed by `expectation/pauli_sum_grouped` (`grouped/16`, `grouped/20`).
-const MAX_PAIR_MASKS_PER_GROUP: usize = 20;
 
 pub(crate) use crate::rng::{mix_seed, splitmix64};
 

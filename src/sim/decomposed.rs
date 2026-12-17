@@ -20,8 +20,6 @@ use super::{
     plan_temporal_clifford, resolve, run_route, run_temporal_clifford,
 };
 
-pub(super) const MIN_DECOMPOSITION_QUBITS: usize = 8;
-
 pub(super) fn should_decompose(components: &[Vec<usize>], total_qubits: usize) -> bool {
     let max_block = components.iter().map(|c| c.len()).max().unwrap_or(0);
     max_block + 3 <= total_qubits

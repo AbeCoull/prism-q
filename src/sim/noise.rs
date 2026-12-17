@@ -21,9 +21,9 @@ use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 use crate::sim::BackendKind;
 
-pub(crate) const MIN_PTM_CPU_QUBITS: usize = 8;
+pub(crate) use super::thresholds::MIN_PTM_CPU_QUBITS;
 #[cfg(feature = "gpu")]
-pub(crate) const MIN_PTM_GPU_QUBITS: usize = 8;
+use super::thresholds::MIN_PTM_GPU_QUBITS;
 
 #[cfg(test)]
 thread_local! {

@@ -24,15 +24,8 @@ const SPLIT_STREAM: u64 = u64::MAX;
 /// Stream of the run seed whose generator shuffles the finished rows.
 const SHUFFLE_STREAM: u64 = u64::MAX - 1;
 
-/// Width from which the two branches of a split may run on separate workers.
-/// Below it a branch evolves in about the time fork-join takes to dispatch it.
 #[cfg(feature = "parallel")]
-pub(super) const MIN_QUBITS_FOR_PARALLEL_SPLITS: usize = 10;
-
-/// Splits that may hand their two branches to separate workers, counted from
-/// the root. Past it the walk stays on the worker it reached.
-#[cfg(feature = "parallel")]
-const MAX_PARALLEL_SPLIT_DEPTH: usize = 12;
+pub(super) use super::thresholds::{MAX_PARALLEL_SPLIT_DEPTH, MIN_QUBITS_FOR_PARALLEL_SPLITS};
 
 /// Outcome record and the number of shots that ended on it.
 type Leaf = (Vec<bool>, usize);

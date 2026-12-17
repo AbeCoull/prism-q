@@ -18,37 +18,13 @@ use crate::observable::PauliObservable;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::expectation::{analytic_expectations, analytic_observable, expectations_to_marginals};
+pub(super) use super::thresholds::MIN_BELOW_CAP_CPU_REAL_QUBITS;
+use super::thresholds::{
+    self, BELOW_CAP_ORBIT_MAX_DIM, BELOW_CAP_ORBIT_MIN_COMPRESSION,
+    MIN_BELOW_CAP_HYPERGRAPH_QUBITS, MIN_BELOW_CAP_ORBIT_QUBITS, ZX_AUTO_ANGLE_TOL,
+    ZX_AUTO_MAX_EDGE_OPS, ZX_AUTO_MAX_INSTRUCTIONS, ZX_AUTO_MAX_OPS, ZX_AUTO_MAX_VERTS,
+};
 use super::{ExpectationResult, MarginalsResult, ObservableExpectation};
-
-/// Minimum width for `HypergraphC3` routing below the statevector cap; below this the
-/// dense statevector finishes in microseconds.
-#[cfg(not(prism_lowered_thresholds))]
-const MIN_BELOW_CAP_HYPERGRAPH_QUBITS: usize = 14;
-#[cfg(prism_lowered_thresholds)]
-const MIN_BELOW_CAP_HYPERGRAPH_QUBITS: usize = 4;
-
-/// Minimum width for `DickeEngine` (`TwinBlocks`) orbit routing below the statevector cap.
-#[cfg(not(prism_lowered_thresholds))]
-const MIN_BELOW_CAP_ORBIT_QUBITS: usize = 18;
-#[cfg(prism_lowered_thresholds)]
-const MIN_BELOW_CAP_ORBIT_QUBITS: usize = 4;
-
-/// Reduced dimension ceiling for `TwinBlocks` routing below the statevector cap.
-const BELOW_CAP_ORBIT_MAX_DIM: usize = 16_384;
-
-/// Minimum compression factor `2^n / reduced_dim` for `TwinBlocks` routing below the cap.
-#[cfg(not(prism_lowered_thresholds))]
-const BELOW_CAP_ORBIT_MIN_COMPRESSION: usize = 64;
-#[cfg(prism_lowered_thresholds)]
-const BELOW_CAP_ORBIT_MIN_COMPRESSION: usize = 2;
-
-/// Deterministic budget caps for automatic ZX phase teleportation (`max_millis = 0` so
-/// planning and execution always produce identical circuits).
-const ZX_AUTO_MAX_OPS: usize = 2_000;
-const ZX_AUTO_MAX_EDGE_OPS: usize = 50_000;
-const ZX_AUTO_MAX_VERTS: usize = 4_000;
-const ZX_AUTO_MAX_INSTRUCTIONS: usize = 2_000;
-const ZX_AUTO_ANGLE_TOL: f64 = 1e-12;
 
 fn instructions_real_eligible(instructions: &[Instruction]) -> bool {
     for inst in instructions {
@@ -75,14 +51,6 @@ fn instructions_real_eligible(instructions: &[Instruction]) -> bool {
     }
     true
 }
-
-/// Minimum qubit count for CPU `Auto` promotion to `RealStatevectorBackend` below the
-/// statevector cap.
-/// Bracketed by `auto/real_below_cap` (promoted side only).
-#[cfg(not(prism_lowered_thresholds))]
-pub(super) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = 20;
-#[cfg(prism_lowered_thresholds)]
-pub(super) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = 4;
 
 /// True when `Auto` should promote a dense circuit below the cap to CPU
 /// `RealStatevectorBackend`. Requires at least [`MIN_BELOW_CAP_CPU_REAL_QUBITS`], an
@@ -259,8 +227,7 @@ pub(super) fn decide_hypergraph_expectations(
         if n < MIN_BELOW_CAP_HYPERGRAPH_QUBITS || num_observables == 0 {
             return None;
         }
-        #[cfg(not(prism_lowered_thresholds))]
-        {
+        if thresholds::DEFAULT.enforce_below_cap_hypergraph_obs_cap {
             let obs_cap = 1usize << (n.saturating_sub(10)).min(20);
             if num_observables > obs_cap {
                 return None;

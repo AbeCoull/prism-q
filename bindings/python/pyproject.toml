@@ -44,6 +44,10 @@ dynamic = ["version"]
 
 [project.optional-dependencies]
 cuda12 = ["nvidia-cuda-nvrtc-cu12"]
+braket = ["amazon-braket-default-simulator>=1.43", "amazon-braket-sdk"]
+
+[project.entry-points."braket.simulators"]
+prism_q = "prism_q.braket:PrismQSimulator"
 
 [project.urls]
 Homepage = "https://github.com/AbeCoull/prism-q"

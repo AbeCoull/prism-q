@@ -16,6 +16,7 @@ matrix product state, product state or factored form where the circuit allows. O
 ```bash
 pip install prism-q                 # Python 3.11+, wheels for Linux, macOS arm64, Windows
 pip install "prism-q[cuda12]"       # adds NVRTC from PyPI for CUDA runs on Linux and Windows
+pip install "prism-q[braket]"       # registers LocalSimulator("prism_q") for Amazon Braket
 
 cargo add prism-q                   # Rust 1.89+, Rayon parallelism + faer SVD by default
 cargo add prism-q --features gpu    # optional CUDA backends (builds without a CUDA toolkit)

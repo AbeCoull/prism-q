@@ -22,6 +22,7 @@ use ops::format_angle;
 #[cfg(test)]
 use std::f64::consts::PI;
 pub(crate) use tile::*;
+pub(crate) use validate::accumulate_gram_upper;
 
 /// Zero threshold on an entry's `norm_sqr` in `preserves_sparsity`.
 const NEAR_ZERO_NORM_SQ: f64 = 1e-24;
@@ -156,7 +157,11 @@ pub enum Gate {
 const _: () = assert!(std::mem::size_of::<Gate>() == 16);
 
 /// Widest matrix [`Gate::unitary`] accepts, in qubits.
-pub const MAX_UNITARY_QUBITS: usize = 4;
+///
+/// Twelve qubits corresponds to a 4096 x 4096 complex128 matrix (256 MiB),
+/// preventing accidental gigabyte allocations while supporting arbitrary
+/// multi-qubit unitaries within memory limits.
+pub const MAX_UNITARY_QUBITS: usize = 12;
 
 /// Tolerance on `max |(U^dagger U - I)_ij|` for a matrix [`Gate::unitary`]
 /// accepts, matching the norm tolerance on a caller-supplied start state.

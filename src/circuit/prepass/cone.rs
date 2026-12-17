@@ -123,7 +123,9 @@ fn analyze_causal_cone(
                             }
                         }
                     }
-                    NoiseChannel::Custom { .. } | NoiseChannel::Kraus2q { .. } => {
+                    NoiseChannel::Custom { .. }
+                    | NoiseChannel::Kraus2q { .. }
+                    | NoiseChannel::Kraus { .. } => {
                         for &q in &ev.qubits {
                             bwd[q] = LETTER_ALL;
                             used[q] = true;

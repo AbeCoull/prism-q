@@ -147,6 +147,106 @@ impl MpsBackend {
         Ok(self.project_site_outcome(site, outcome, weights))
     }
 
+    /// Project a logical qubit onto `outcome`, rejecting impossible branches
+    /// without mutating the MPS state.
+    pub(crate) fn project_qubit(
+        &mut self,
+        qubit: usize,
+        outcome: bool,
+        normalize: bool,
+    ) -> Result<f64> {
+        if qubit >= self.num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        let site = self.site_for_logical(qubit);
+        let out_idx = usize::from(outcome);
+        let weights = self.born_weights(site)?;
+        let total = weights[0] + weights[1];
+        let prob = if total > 0.0 {
+            weights[out_idx] / total
+        } else {
+            0.0
+        };
+        if !prob.is_finite() || prob <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!(
+                    "impossible postselection: qubit {qubit} has probability {prob:.3e} for outcome {out_idx}"
+                ),
+            });
+        }
+        if normalize {
+            self.project_site_outcome(site, out_idx, weights);
+        } else {
+            let t = &mut self.sites[site];
+            let br = t.bond_right;
+            let zeroed = 1 - out_idx;
+            for alpha in 0..t.bond_left {
+                let base = alpha * (2 * br) + zeroed * br;
+                for beta in 0..br {
+                    t.data[base + beta] = ZERO;
+                }
+            }
+        }
+        Ok(prob)
+    }
+
+    /// Measure `qubit` in the computational basis and collapse in place.
+    pub(crate) fn measure_qubit_native(&mut self, qubit: usize) -> Result<bool> {
+        if qubit >= self.num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        let site = self.site_for_logical(qubit);
+        let weights = self.born_weights(site)?;
+        let outcome = self.draw_outcome(weights);
+        self.project_site_outcome(site, outcome, weights);
+        Ok(outcome == 1)
+    }
+
+    /// Renormalize the MPS state at its orthogonality center, returning the
+    /// squared norm before scaling.
+    pub(crate) fn normalize_state(&mut self) -> Result<f64> {
+        let site = 0;
+        let weights = self.born_weights(site)?;
+        let norm_sq = weights[0] + weights[1];
+        if !norm_sq.is_finite() || norm_sq <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("cannot normalize MPS with squared norm {norm_sq:.3e}"),
+            });
+        }
+        let scale = Complex64::new(1.0 / norm_sq.sqrt(), 0.0);
+        for v in &mut self.sites[site].data {
+            *v *= scale;
+        }
+        Ok(norm_sq)
+    }
+
+    pub(crate) fn memory_usage_bytes(&self) -> usize {
+        let site_bytes: usize = self
+            .sites
+            .iter()
+            .map(|s| s.data.capacity() * std::mem::size_of::<Complex64>())
+            .sum();
+        site_bytes + self.classical_bits.capacity() * std::mem::size_of::<bool>()
+    }
+
+    pub(crate) fn rng(&self) -> &rand_chacha::ChaCha8Rng {
+        &self.rng
+    }
+
+    pub(crate) fn rng_mut(&mut self) -> &mut rand_chacha::ChaCha8Rng {
+        &mut self.rng
+    }
+
+    pub(crate) fn set_rng(&mut self, rng: rand_chacha::ChaCha8Rng) {
+        self.rng = rng;
+    }
+
     /// Sample `Z` (or `-Z` when `invert_sign`) on `qubit` using `rng`, collapse the site
     /// onto the surviving branch, and rotate `|1>` back to `|0>` on that site.
     ///

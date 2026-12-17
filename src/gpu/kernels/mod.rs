@@ -4,7 +4,7 @@
 
 pub(crate) mod adjoint;
 pub(crate) mod bts;
-mod common;
+pub(crate) mod common;
 pub(crate) mod cyclotomic;
 pub(crate) mod dense;
 pub(crate) mod density;

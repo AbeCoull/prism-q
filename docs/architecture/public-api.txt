@@ -62,6 +62,14 @@ pub fn prism_q::backend::density_matrix::DensityMatrixBackend::expectations_paul
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::new(u64) -> Self
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::purity(&self) -> f64
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::backend::density_matrix::DensityMatrixBackend
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_nq_kraus(&mut self, &[usize], &[alloc::vec::Vec<num_complex::Complex64>]) -> prism_q::error::Result<()>
+impl prism_q::backend::density_matrix::DensityMatrixBackend
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::measure_qubit(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::memory_usage_bytes(&self) -> usize
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::normalize_state(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::project_qubit(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::reset_qubit(&mut self, usize) -> prism_q::error::Result<()>
 impl prism_q::backend::Backend for prism_q::backend::density_matrix::DensityMatrixBackend
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -568,7 +576,13 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::supports_two_qubit_kraus
 pub mod prism_q::backend::statevector
 pub struct prism_q::backend::statevector::StatevectorBackend
 impl prism_q::backend::statevector::StatevectorBackend
+pub fn prism_q::backend::statevector::StatevectorBackend::apply_kraus_trajectory(&mut self, &[usize], &[alloc::vec::Vec<num_complex::Complex64>]) -> prism_q::error::Result<usize>
 pub fn prism_q::backend::statevector::StatevectorBackend::init_from_state(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::statevector::StatevectorBackend::measure_qubit(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::backend::statevector::StatevectorBackend::memory_usage_bytes(&self) -> usize
+pub fn prism_q::backend::statevector::StatevectorBackend::normalize_state(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::statevector::StatevectorBackend::project_qubit(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::statevector::StatevectorBackend::reset_qubit(&mut self, usize) -> prism_q::error::Result<()>
 pub fn prism_q::backend::statevector::StatevectorBackend::state_vector(&self) -> &[num_complex::Complex64]
 impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self
@@ -1357,6 +1371,7 @@ pub fn prism_q::circuit::builder::CircuitBuilder::ch(&mut self, usize, usize) ->
 pub fn prism_q::circuit::builder::CircuitBuilder::circuit(&self) -> &prism_q::circuit::Circuit
 pub fn prism_q::circuit::builder::CircuitBuilder::compose(&mut self, &prism_q::circuit::Circuit) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::conditional(&mut self, prism_q::ClassicalCondition, prism_q::gates::Gate, &[usize]) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::cphase(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::crx(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::cry(&mut self, f64, usize, usize) -> &mut Self
@@ -1398,6 +1413,7 @@ pub fn prism_q::circuit::builder::CircuitBuilder::t(&mut self, usize) -> &mut Se
 pub fn prism_q::circuit::builder::CircuitBuilder::tdg(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::u(&mut self, f64, f64, f64, usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::x(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::y(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::z(&mut self, usize) -> &mut Self
@@ -1725,6 +1741,8 @@ pub fn prism_q::circuit::Circuit::save_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::t_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::without_measurements(&self) -> prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::zx_phase_teleport(&self, &prism_q::ZxTeleportOptions) -> prism_q::error::Result<(prism_q::circuit::Circuit, prism_q::ZxTeleportReport)>
+impl prism_q::circuit::Circuit
+pub fn prism_q::circuit::Circuit::add_controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> prism_q::error::Result<()>
 impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder)
 impl prism_q::circuit::Circuit
@@ -3373,6 +3391,9 @@ pub prism_q::sim::noise::NoiseChannel::Custom
 pub prism_q::sim::noise::NoiseChannel::Custom::kraus: alloc::vec::Vec<[[num_complex::Complex64; 2]; 2]>
 pub prism_q::sim::noise::NoiseChannel::Depolarizing
 pub prism_q::sim::noise::NoiseChannel::Depolarizing::p: f64
+pub prism_q::sim::noise::NoiseChannel::Kraus
+pub prism_q::sim::noise::NoiseChannel::Kraus::kraus: alloc::vec::Vec<alloc::vec::Vec<num_complex::Complex64>>
+pub prism_q::sim::noise::NoiseChannel::Kraus::num_qubits: usize
 pub prism_q::sim::noise::NoiseChannel::Kraus2q
 pub prism_q::sim::noise::NoiseChannel::Kraus2q::kraus: alloc::vec::Vec<[[num_complex::Complex64; 4]; 4]>
 pub prism_q::sim::noise::NoiseChannel::Leakage
@@ -3401,6 +3422,7 @@ impl prism_q::NoiseChannel
 pub fn prism_q::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
 pub fn prism_q::NoiseChannel::is_exactly_samplable(&self) -> bool
 pub fn prism_q::NoiseChannel::is_pauli(&self) -> bool
+pub fn prism_q::NoiseChannel::kraus(alloc::vec::Vec<alloc::vec::Vec<num_complex::Complex64>>, usize) -> prism_q::error::Result<Self>
 pub fn prism_q::NoiseChannel::num_qubits(&self) -> usize
 pub fn prism_q::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
 pub fn prism_q::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
@@ -3474,6 +3496,51 @@ pub prism_q::sim::noise::ReadoutError::p10: f64
 pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
+pub mod prism_q::sim::session
+pub struct prism_q::sim::session::Session
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::apply_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_channel_trajectory(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<usize>
+pub fn prism_q::sim::session::Session::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::density_matrix(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::session::Session::expectation(&mut self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::measure(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_into(&mut self, usize, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_qubits(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::sim::session::Session::normalize(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::probabilities(&mut self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::session::Session::project(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::sample(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<usize>>
+pub fn prism_q::sim::session::Session::sample_counts(&mut self, usize) -> prism_q::error::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, usize>>
+pub fn prism_q::sim::session::Session::state_vector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::sim::session::Session::classical_results(&self) -> &[bool]
+pub fn prism_q::sim::session::Session::is_normalized(&self) -> bool
+pub fn prism_q::sim::session::Session::memory_usage(&self) -> usize
+pub fn prism_q::sim::session::Session::new(usize, prism_q::BackendKind, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::session::Session::num_classical_bits(&self) -> usize
+pub fn prism_q::sim::session::Session::num_qubits(&self) -> usize
+pub fn prism_q::sim::session::Session::reseed(&mut self, u64)
+pub fn prism_q::sim::session::Session::reset_all(&mut self) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::with_limits(usize, prism_q::BackendKind, u64, &prism_q::Limits) -> prism_q::error::Result<Self>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::checkpoint(&mut self) -> prism_q::error::Result<prism_q::SessionCheckpoint>
+pub fn prism_q::sim::session::Session::fork(&mut self, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::from_checkpoint(&prism_q::SessionCheckpoint, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::restore(&mut self, &prism_q::SessionCheckpoint) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::restore_with_rng(&mut self, &prism_q::SessionCheckpoint, bool) -> prism_q::error::Result<()>
+pub struct prism_q::sim::session::SessionCheckpoint
+impl prism_q::SessionCheckpoint
+pub fn prism_q::SessionCheckpoint::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::SessionCheckpoint::is_normalized(&self) -> bool
+pub fn prism_q::SessionCheckpoint::memory_usage(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_classical_bits(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_qubits(&self) -> usize
 pub mod prism_q::sim::shadow
 #[non_exhaustive] pub enum prism_q::sim::shadow::ShadowEnsemble
 pub prism_q::sim::shadow::ShadowEnsemble::DerandomizedPauli
@@ -3825,6 +3892,50 @@ pub prism_q::sim::RunOutcome::metadata: prism_q::RunMetadata
 pub prism_q::sim::RunOutcome::probabilities: core::option::Option<prism_q::Probabilities>
 pub prism_q::sim::RunOutcome::saves: alloc::vec::Vec<prism_q::circuit::SaveRecord>
 pub struct prism_q::sim::Seeded
+pub struct prism_q::sim::Session
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::apply_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_channel_trajectory(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<usize>
+pub fn prism_q::sim::session::Session::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::density_matrix(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::session::Session::expectation(&mut self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::measure(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_into(&mut self, usize, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_qubits(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::sim::session::Session::normalize(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::probabilities(&mut self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::session::Session::project(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::sample(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<usize>>
+pub fn prism_q::sim::session::Session::sample_counts(&mut self, usize) -> prism_q::error::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, usize>>
+pub fn prism_q::sim::session::Session::state_vector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::sim::session::Session::classical_results(&self) -> &[bool]
+pub fn prism_q::sim::session::Session::is_normalized(&self) -> bool
+pub fn prism_q::sim::session::Session::memory_usage(&self) -> usize
+pub fn prism_q::sim::session::Session::new(usize, prism_q::BackendKind, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::session::Session::num_classical_bits(&self) -> usize
+pub fn prism_q::sim::session::Session::num_qubits(&self) -> usize
+pub fn prism_q::sim::session::Session::reseed(&mut self, u64)
+pub fn prism_q::sim::session::Session::reset_all(&mut self) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::with_limits(usize, prism_q::BackendKind, u64, &prism_q::Limits) -> prism_q::error::Result<Self>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::checkpoint(&mut self) -> prism_q::error::Result<prism_q::SessionCheckpoint>
+pub fn prism_q::sim::session::Session::fork(&mut self, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::from_checkpoint(&prism_q::SessionCheckpoint, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::restore(&mut self, &prism_q::SessionCheckpoint) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::restore_with_rng(&mut self, &prism_q::SessionCheckpoint, bool) -> prism_q::error::Result<()>
+pub struct prism_q::sim::SessionCheckpoint
+impl prism_q::SessionCheckpoint
+pub fn prism_q::SessionCheckpoint::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::SessionCheckpoint::is_normalized(&self) -> bool
+pub fn prism_q::SessionCheckpoint::memory_usage(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_classical_bits(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_qubits(&self) -> usize
 pub struct prism_q::sim::ShotsResult
 pub prism_q::sim::ShotsResult::leaked: core::option::Option<alloc::vec::Vec<alloc::vec::Vec<bool>>>
 pub prism_q::sim::ShotsResult::metadata: prism_q::RunMetadata
@@ -4088,6 +4199,9 @@ pub prism_q::NoiseChannel::Custom
 pub prism_q::NoiseChannel::Custom::kraus: alloc::vec::Vec<[[num_complex::Complex64; 2]; 2]>
 pub prism_q::NoiseChannel::Depolarizing
 pub prism_q::NoiseChannel::Depolarizing::p: f64
+pub prism_q::NoiseChannel::Kraus
+pub prism_q::NoiseChannel::Kraus::kraus: alloc::vec::Vec<alloc::vec::Vec<num_complex::Complex64>>
+pub prism_q::NoiseChannel::Kraus::num_qubits: usize
 pub prism_q::NoiseChannel::Kraus2q
 pub prism_q::NoiseChannel::Kraus2q::kraus: alloc::vec::Vec<[[num_complex::Complex64; 4]; 4]>
 pub prism_q::NoiseChannel::Leakage
@@ -4116,6 +4230,7 @@ impl prism_q::NoiseChannel
 pub fn prism_q::NoiseChannel::as_pauli(&self) -> core::option::Option<(f64, f64, f64)>
 pub fn prism_q::NoiseChannel::is_exactly_samplable(&self) -> bool
 pub fn prism_q::NoiseChannel::is_pauli(&self) -> bool
+pub fn prism_q::NoiseChannel::kraus(alloc::vec::Vec<alloc::vec::Vec<num_complex::Complex64>>, usize) -> prism_q::error::Result<Self>
 pub fn prism_q::NoiseChannel::num_qubits(&self) -> usize
 pub fn prism_q::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
 pub fn prism_q::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
@@ -4505,6 +4620,8 @@ pub fn prism_q::circuit::Circuit::t_count(&self) -> usize
 pub fn prism_q::circuit::Circuit::without_measurements(&self) -> prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::zx_phase_teleport(&self, &prism_q::ZxTeleportOptions) -> prism_q::error::Result<(prism_q::circuit::Circuit, prism_q::ZxTeleportReport)>
 impl prism_q::circuit::Circuit
+pub fn prism_q::circuit::Circuit::add_controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> prism_q::error::Result<()>
+impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::add_trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder)
 impl prism_q::circuit::Circuit
 pub fn prism_q::circuit::Circuit::draw(&self, &prism_q::TextOptions) -> alloc::string::String
@@ -4525,6 +4642,7 @@ pub fn prism_q::circuit::builder::CircuitBuilder::ch(&mut self, usize, usize) ->
 pub fn prism_q::circuit::builder::CircuitBuilder::circuit(&self) -> &prism_q::circuit::Circuit
 pub fn prism_q::circuit::builder::CircuitBuilder::compose(&mut self, &prism_q::circuit::Circuit) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::conditional(&mut self, prism_q::ClassicalCondition, prism_q::gates::Gate, &[usize]) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::cphase(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::crx(&mut self, f64, usize, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::cry(&mut self, f64, usize, usize) -> &mut Self
@@ -4566,6 +4684,7 @@ pub fn prism_q::circuit::builder::CircuitBuilder::t(&mut self, usize) -> &mut Se
 pub fn prism_q::circuit::builder::CircuitBuilder::tdg(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::trotter(&mut self, &prism_q::PauliObservable, f64, usize, prism_q::TrotterOrder) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::u(&mut self, f64, f64, f64, usize) -> &mut Self
+pub fn prism_q::circuit::builder::CircuitBuilder::unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::x(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::y(&mut self, usize) -> &mut Self
 pub fn prism_q::circuit::builder::CircuitBuilder::z(&mut self, usize) -> &mut Self
@@ -4675,6 +4794,14 @@ pub fn prism_q::backend::density_matrix::DensityMatrixBackend::expectations_paul
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::new(u64) -> Self
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::purity(&self) -> f64
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::backend::density_matrix::DensityMatrixBackend
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_nq_kraus(&mut self, &[usize], &[alloc::vec::Vec<num_complex::Complex64>]) -> prism_q::error::Result<()>
+impl prism_q::backend::density_matrix::DensityMatrixBackend
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::measure_qubit(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::memory_usage_bytes(&self) -> usize
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::normalize_state(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::project_qubit(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::density_matrix::DensityMatrixBackend::reset_qubit(&mut self, usize) -> prism_q::error::Result<()>
 impl prism_q::backend::Backend for prism_q::backend::density_matrix::DensityMatrixBackend
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::density_matrix::DensityMatrixBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -5714,6 +5841,50 @@ pub fn prism_q::distributed::comm::SerialComm::sendrecv_c64_overlap(&self, usize
 pub unsafe fn prism_q::distributed::comm::SerialComm::sendrecv_device_c64(&self, usize, *const num_complex::Complex64, *mut num_complex::Complex64, usize)
 pub fn prism_q::distributed::comm::SerialComm::size(&self) -> usize
 pub fn prism_q::distributed::comm::SerialComm::supports_cuda_aware(&self) -> bool
+pub struct prism_q::Session
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::apply_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_channel_trajectory(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<usize>
+pub fn prism_q::sim::session::Session::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_controlled_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize], &[bool], &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::apply_unitary(&mut self, alloc::vec::Vec<num_complex::Complex64>, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::density_matrix(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::sim::session::Session::expectation(&mut self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::measure(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_into(&mut self, usize, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::sim::session::Session::measure_qubits(&mut self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<bool>>
+pub fn prism_q::sim::session::Session::normalize(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::probabilities(&mut self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::session::Session::project(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::sim::session::Session::reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::sample(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<usize>>
+pub fn prism_q::sim::session::Session::sample_counts(&mut self, usize) -> prism_q::error::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, usize>>
+pub fn prism_q::sim::session::Session::state_vector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::sim::session::Session::classical_results(&self) -> &[bool]
+pub fn prism_q::sim::session::Session::is_normalized(&self) -> bool
+pub fn prism_q::sim::session::Session::memory_usage(&self) -> usize
+pub fn prism_q::sim::session::Session::new(usize, prism_q::BackendKind, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::session::Session::num_classical_bits(&self) -> usize
+pub fn prism_q::sim::session::Session::num_qubits(&self) -> usize
+pub fn prism_q::sim::session::Session::reseed(&mut self, u64)
+pub fn prism_q::sim::session::Session::reset_all(&mut self) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::with_limits(usize, prism_q::BackendKind, u64, &prism_q::Limits) -> prism_q::error::Result<Self>
+impl prism_q::sim::session::Session
+pub fn prism_q::sim::session::Session::checkpoint(&mut self) -> prism_q::error::Result<prism_q::SessionCheckpoint>
+pub fn prism_q::sim::session::Session::fork(&mut self, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::from_checkpoint(&prism_q::SessionCheckpoint, core::option::Option<u64>) -> prism_q::error::Result<prism_q::sim::session::Session>
+pub fn prism_q::sim::session::Session::restore(&mut self, &prism_q::SessionCheckpoint) -> prism_q::error::Result<()>
+pub fn prism_q::sim::session::Session::restore_with_rng(&mut self, &prism_q::SessionCheckpoint, bool) -> prism_q::error::Result<()>
+pub struct prism_q::SessionCheckpoint
+impl prism_q::SessionCheckpoint
+pub fn prism_q::SessionCheckpoint::backend(&self) -> prism_q::ResolvedBackend
+pub fn prism_q::SessionCheckpoint::is_normalized(&self) -> bool
+pub fn prism_q::SessionCheckpoint::memory_usage(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_classical_bits(&self) -> usize
+pub fn prism_q::SessionCheckpoint::num_qubits(&self) -> usize
 pub struct prism_q::ShadowEstimate
 pub prism_q::ShadowEstimate::batch_spread: f64
 pub prism_q::ShadowEstimate::mean: f64
@@ -5949,7 +6120,13 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::supports_qft_block(&self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::supports_two_qubit_kraus(&self) -> bool
 pub struct prism_q::StatevectorBackend
 impl prism_q::backend::statevector::StatevectorBackend
+pub fn prism_q::backend::statevector::StatevectorBackend::apply_kraus_trajectory(&mut self, &[usize], &[alloc::vec::Vec<num_complex::Complex64>]) -> prism_q::error::Result<usize>
 pub fn prism_q::backend::statevector::StatevectorBackend::init_from_state(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
+pub fn prism_q::backend::statevector::StatevectorBackend::measure_qubit(&mut self, usize) -> prism_q::error::Result<bool>
+pub fn prism_q::backend::statevector::StatevectorBackend::memory_usage_bytes(&self) -> usize
+pub fn prism_q::backend::statevector::StatevectorBackend::normalize_state(&mut self) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::statevector::StatevectorBackend::project_qubit(&mut self, usize, bool, bool) -> prism_q::error::Result<f64>
+pub fn prism_q::backend::statevector::StatevectorBackend::reset_qubit(&mut self, usize) -> prism_q::error::Result<()>
 pub fn prism_q::backend::statevector::StatevectorBackend::state_vector(&self) -> &[num_complex::Complex64]
 impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self

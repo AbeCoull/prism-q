@@ -719,7 +719,7 @@ impl StatevectorBackend {
                 self.apply_multi_pauli_rot(&data.rotations);
             }
             Gate::Unitary(data) => {
-                self.apply_unitary(targets, data.matrix());
+                self.apply_unitary_data(targets, data);
             }
             Gate::MultiFused(data) => {
                 if data.all_diagonal {
@@ -784,5 +784,363 @@ impl StatevectorBackend {
         };
         reduced_density::normalize_trace(&mut rho, dim);
         Ok(rho)
+    }
+
+    /// Project `qubit` onto computational basis `outcome` (`false` for `|0>`, `true`
+    /// for `|1>`), returning the Born-rule probability before projection.
+    ///
+    /// When `normalize` is `true`, the surviving amplitudes are scaled by `1 / sqrt(p)`.
+    /// When `normalize` is `false`, the state holds `P|psi>` without rescaling.
+    ///
+    /// # Errors
+    /// Returns `InvalidQubit` if `qubit >= self.num_qubits()`.
+    /// Returns `InvalidParameter` if the outcome has probability `<= 1e-15`, leaving
+    /// the state vector unchanged.
+    pub fn project_qubit(&mut self, qubit: usize, outcome: bool, normalize: bool) -> Result<f64> {
+        if qubit >= self.num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            return self.project_qubit_gpu(qubit, outcome, normalize);
+        }
+        let prob_one = self.qubit_probability_one(qubit);
+        let prob = if outcome {
+            prob_one
+        } else {
+            (1.0 - prob_one).max(0.0)
+        };
+        if !prob.is_finite() || prob <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!(
+                    "impossible postselection: qubit {qubit} has probability {prob:.3e} for outcome {}",
+                    usize::from(outcome)
+                ),
+            });
+        }
+        if normalize {
+            self.collapse_qubit(qubit, outcome, prob_one);
+        } else {
+            if (self.pending_norm - 1.0).abs() > 0.0 {
+                self.fold_pending_norm();
+            }
+            kernels::for_each_half_pair(
+                &mut self.state,
+                self.num_qubits,
+                1usize << qubit,
+                1,
+                |lo, hi| {
+                    simd::zero_slice(if outcome { lo } else { hi });
+                },
+            );
+        }
+        Ok(prob)
+    }
+
+    /// Measure `qubit` in the computational basis using the backend's RNG, collapse
+    /// the state vector in place, and return the sampled bit.
+    ///
+    /// # Errors
+    /// Returns `InvalidQubit` if `qubit >= self.num_qubits()`.
+    pub fn measure_qubit(&mut self, qubit: usize) -> Result<bool> {
+        if qubit >= self.num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            return self.measure_qubit_gpu(qubit);
+        }
+        use rand::RngExt;
+        let prob_one = self.qubit_probability_one(qubit);
+        let outcome = self.rng.random::<f64>() < prob_one;
+        self.collapse_qubit(qubit, outcome, prob_one);
+        Ok(outcome)
+    }
+
+    /// Reset `qubit` to `|0>` by sampled measurement followed by conditional X.
+    ///
+    /// # Errors
+    /// Returns `InvalidQubit` if `qubit >= self.num_qubits()`.
+    pub fn reset_qubit(&mut self, qubit: usize) -> Result<()> {
+        if qubit >= self.num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        self.reset(qubit)
+    }
+
+    /// Renormalize the state vector in place and return its squared norm before scaling.
+    ///
+    /// # Errors
+    /// Returns `InvalidParameter` if the squared norm is zero or non-finite, leaving
+    /// the state unchanged.
+    pub fn normalize_state(&mut self) -> Result<f64> {
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            return self.normalize_state_gpu();
+        }
+        let raw_norm_sq = crate::backend::parallel::state_norm_sqr(&self.state);
+        let norm_sq = raw_norm_sq * self.pending_norm * self.pending_norm;
+        if !norm_sq.is_finite() || norm_sq <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("cannot normalize state with squared norm {norm_sq:.3e}"),
+            });
+        }
+        self.pending_norm /= norm_sq.sqrt();
+        self.fold_pending_norm();
+        Ok(norm_sq)
+    }
+
+    /// Approximate state memory footprint in bytes (host or device).
+    pub fn memory_usage_bytes(&self) -> usize {
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            return self.gpu_memory_usage_bytes()
+                + self.classical_bits.capacity() * std::mem::size_of::<bool>();
+        }
+        self.state.capacity() * std::mem::size_of::<Complex64>()
+            + self.classical_bits.capacity() * std::mem::size_of::<bool>()
+    }
+
+    /// Overwrite the host state buffer by applying a 1-qubit matrix directly from
+    /// immutable `src` into `self.state`, fusing checkpoint restore with the first gate.
+    pub(crate) fn load_host_state_with_1q(
+        &mut self,
+        src: &[Complex64],
+        target: usize,
+        mat: [[Complex64; 2]; 2],
+    ) {
+        debug_assert_eq!(self.state.len(), src.len());
+        self.pending_norm = 1.0;
+        kernels::apply_1q_out_of_place(src, &mut self.state, self.num_qubits, target, mat);
+    }
+
+    pub(crate) fn rng(&self) -> &rand_chacha::ChaCha8Rng {
+        &self.rng
+    }
+
+    pub(crate) fn rng_mut(&mut self) -> &mut rand_chacha::ChaCha8Rng {
+        &mut self.rng
+    }
+
+    pub(crate) fn set_rng(&mut self, rng: rand_chacha::ChaCha8Rng) {
+        self.rng = rng;
+    }
+
+    pub(crate) fn ensure_folded_state(&mut self) -> &[Complex64] {
+        if (self.pending_norm - 1.0).abs() > 0.0 {
+            self.fold_pending_norm();
+        }
+        &self.state
+    }
+
+    /// Apply one stochastic trajectory step of an arbitrary-width Kraus channel
+    /// `{K_m}` on `targets`, returning the index of the sampled Kraus operator.
+    ///
+    /// Computes exact branch probabilities `p_m = <psi| K_m^dagger K_m |psi>`
+    /// without materializing candidate state vectors, samples an operator using
+    /// the backend RNG, and applies `K_m / sqrt(p_m)` in place.
+    ///
+    /// # Errors
+    /// Returns `InvalidParameter` if `targets` or `kraus` is empty, targets contain
+    /// duplicates, matrix lengths disagree with `4^k`, or total branch probability
+    /// is zero. Returns `InvalidQubit` if any target exceeds `self.num_qubits`.
+    pub fn apply_kraus_trajectory(
+        &mut self,
+        targets: &[usize],
+        kraus: &[Vec<Complex64>],
+    ) -> Result<usize> {
+        let mut rng = self.rng.clone();
+        let chosen = self.apply_kraus_trajectory_with_rng(targets, kraus, &mut rng)?;
+        self.rng = rng;
+        Ok(chosen)
+    }
+
+    pub(crate) fn apply_kraus_trajectory_with_rng(
+        &mut self,
+        targets: &[usize],
+        kraus: &[Vec<Complex64>],
+        rng: &mut rand_chacha::ChaCha8Rng,
+    ) -> Result<usize> {
+        use crate::error::PrismError;
+        use rand::RngExt;
+
+        let k = targets.len();
+        let (dim, _mat_len) = crate::backend::validate::validate_kraus_call(
+            "Kraus trajectory",
+            targets,
+            kraus,
+            self.num_qubits,
+        )?;
+        #[cfg(feature = "gpu")]
+        if self.is_gpu_resident() {
+            return Err(PrismError::BackendUnsupported {
+                backend: "statevector_gpu".into(),
+                operation: format!("{k}-qubit Kraus trajectory"),
+            });
+        }
+
+        if (self.pending_norm - 1.0).abs() > 0.0 {
+            self.fold_pending_norm();
+        }
+
+        // Compute branch probabilities p_m = <psi| K_m^dagger K_m |psi> without
+        // allocating any full candidate state vector.
+        let offsets = kernels::unitary_offsets_vec(targets);
+        let mut sorted: smallvec::SmallVec<[usize; 12]> = targets.iter().copied().collect();
+        sorted.sort_unstable();
+        let num_bases = self.state.len() >> k;
+
+        let probs: Vec<f64> = if k <= 6 {
+            // Single pass builds the dim x dim local reduced density matrix
+            // rho_local[a, b] = sum_base psi[base + off[a]] * conj(psi[base + off[b]]).
+            let rho = self.local_rdm_for_kraus(&sorted, &offsets, dim, num_bases);
+            kraus
+                .iter()
+                .map(|op| {
+                    // Tr(K^dagger K rho) = sum_{r, a, b} conj(K[r, a]) K[r, b] rho[b, a]
+                    // = sum_r (K rho K^dagger)[r, r]
+                    let mut p = 0.0f64;
+                    for r in 0..dim {
+                        let k_row = &op[r * dim..(r + 1) * dim];
+                        for a in 0..dim {
+                            let ka = k_row[a];
+                            if ka.re == 0.0 && ka.im == 0.0 {
+                                continue;
+                            }
+                            let mut inner = Complex64::new(0.0, 0.0);
+                            let rho_row = &rho[a * dim..(a + 1) * dim];
+                            for (&rv, &kb) in rho_row.iter().zip(k_row.iter()) {
+                                inner += rv * kb.conj();
+                            }
+                            p += (ka * inner).re;
+                        }
+                    }
+                    p.max(0.0)
+                })
+                .collect()
+        } else {
+            // Direct local norm-squared accumulation for k > 6 to keep scratch O(dim).
+            let mut probs = vec![0.0f64; kraus.len()];
+            let mut local = vec![Complex64::new(0.0, 0.0); dim];
+            for i in 0..num_bases {
+                let base = crate::backend::validate::insert_zero_bits(i, &sorted);
+                for (slot, &off) in local.iter_mut().zip(offsets.iter()) {
+                    *slot = self.state[base + off];
+                }
+                for (p_slot, op) in probs.iter_mut().zip(kraus.iter()) {
+                    let mut norm_sq = 0.0;
+                    for r in 0..dim {
+                        let row = &op[r * dim..(r + 1) * dim];
+                        let mut acc = Complex64::new(0.0, 0.0);
+                        for (&c, &a) in row.iter().zip(local.iter()) {
+                            acc += c * a;
+                        }
+                        norm_sq += acc.norm_sqr();
+                    }
+                    *p_slot += norm_sq;
+                }
+            }
+            probs
+        };
+
+        let total: f64 = probs.iter().sum();
+        if !total.is_finite() || total <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(PrismError::InvalidParameter {
+                message: format!("Kraus channel has zero total branch probability ({total:.3e})"),
+            });
+        }
+
+        let r = rng.random::<f64>() * total;
+        let mut cum = 0.0;
+        let mut chosen: Option<(usize, f64)> = None;
+        let mut last_positive: Option<(usize, f64)> = None;
+        for (idx, &p) in probs.iter().enumerate() {
+            if p > crate::backend::validate::PROJECT_ZERO_EPS {
+                last_positive = Some((idx, p));
+                cum += p;
+                if r < cum {
+                    chosen = Some((idx, p));
+                    break;
+                }
+            }
+        }
+        let (idx, pk) = chosen
+            .or(last_positive)
+            .ok_or_else(|| PrismError::InvalidParameter {
+                message: "no positive-probability Kraus branch available".into(),
+            })?;
+
+        let inv = Complex64::new(1.0 / pk.sqrt(), 0.0);
+        let scaled: Vec<Complex64> = kraus[idx].iter().map(|&v| v * inv).collect();
+        self.apply_raw_matrix(targets, &scaled);
+        Ok(idx)
+    }
+
+    fn local_rdm_for_kraus(
+        &self,
+        sorted: &[usize],
+        offsets: &[usize],
+        dim: usize,
+        num_bases: usize,
+    ) -> Vec<Complex64> {
+        let zero = Complex64::new(0.0, 0.0);
+        let mat_len = dim * dim;
+
+        let state = &self.state;
+        let accum_base = |rho: &mut [Complex64], local: &mut [Complex64], i: usize| {
+            let base = crate::backend::validate::insert_zero_bits(i, sorted);
+            for (slot, &off) in local.iter_mut().zip(offsets.iter()) {
+                *slot = state[base + off];
+            }
+            for a in 0..dim {
+                let va = local[a];
+                if va.re == 0.0 && va.im == 0.0 {
+                    continue;
+                }
+                let row = &mut rho[a * dim..(a + 1) * dim];
+                for (slot, &vb) in row.iter_mut().zip(local.iter()) {
+                    *slot += va * vb.conj();
+                }
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= crate::backend::kernel_parallel_qubits() && num_bases >= 64 {
+            return (0..num_bases)
+                .into_par_iter()
+                .fold(
+                    || (vec![zero; mat_len], vec![zero; dim]),
+                    |(mut rho, mut local), i| {
+                        accum_base(&mut rho, &mut local, i);
+                        (rho, local)
+                    },
+                )
+                .map(|(rho, _)| rho)
+                .reduce(
+                    || vec![zero; mat_len],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b.iter()) {
+                            *x += *y;
+                        }
+                        a
+                    },
+                );
+        }
+
+        let mut rho = vec![zero; mat_len];
+        let mut local = vec![zero; dim];
+        for i in 0..num_bases {
+            accum_base(&mut rho, &mut local, i);
+        }
+        rho
     }
 }

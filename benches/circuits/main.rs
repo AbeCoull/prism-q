@@ -15,6 +15,7 @@ mod dynamic;
 mod factored;
 mod mps_mpo;
 mod sampling_noise;
+mod session_primitives;
 mod sparse_product;
 mod stabilizer;
 mod statevector;
@@ -48,6 +49,7 @@ criterion_group! {
         clifford_t::register,
         sampling_noise::register,
         density_matrix::register,
-        dynamic::register
+        dynamic::register,
+        session_primitives::register
 }
 criterion_main!(benches);

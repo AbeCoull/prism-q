@@ -972,11 +972,21 @@ pub(crate) fn parse_noise_pragma(
             2 => NoiseChannel::Kraus2q {
                 kraus: kraus_2q(&entries, line)?,
             },
-            other => {
-                return Err(unsupported(
-                    line,
-                    format!("`kraus` on {other} qubits, which Braket caps at two"),
-                ));
+            k => {
+                let dim = 1usize.checked_shl(k as u32).ok_or_else(|| {
+                    unsupported(line, format!("`kraus` width {k} overflows dimension"))
+                })?;
+                let mut mats = Vec::with_capacity(entries.len());
+                for m in &entries {
+                    if m.len() != dim || m.iter().any(|row| row.len() != dim) {
+                        return Err(PrismError::Parse {
+                            line,
+                            message: format!("`kraus` on {k} qubits expects {dim}x{dim} matrices"),
+                        });
+                    }
+                    mats.push(m.iter().flatten().copied().collect());
+                }
+                NoiseChannel::kraus(mats, k)?
             }
         };
         channel.validate()?;

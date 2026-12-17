@@ -70,7 +70,8 @@ pub(crate) fn channel_is_cptp_memoryless(channel: &NoiseChannel) -> bool {
         | NoiseChannel::ThermalRelaxation { .. }
         | NoiseChannel::TwoQubitDepolarizing { .. }
         | NoiseChannel::Custom { .. }
-        | NoiseChannel::Kraus2q { .. } => true,
+        | NoiseChannel::Kraus2q { .. }
+        | NoiseChannel::Kraus { .. } => true,
         NoiseChannel::Leakage { .. }
         | NoiseChannel::Seepage { .. }
         | NoiseChannel::LeakageTransport { .. }

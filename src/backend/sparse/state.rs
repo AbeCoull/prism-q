@@ -1498,7 +1498,7 @@ impl<K: BasisKey> SparseState<K> {
         Ok(())
     }
 
-    fn masked_prob(&self, qubit: usize, bit_set: bool) -> f64 {
+    pub(super) fn masked_prob(&self, qubit: usize, bit_set: bool) -> f64 {
         #[cfg(feature = "parallel")]
         if self.state.len() >= MIN_STATES_FOR_PAR_QUERY {
             return self

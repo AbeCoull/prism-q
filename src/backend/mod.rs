@@ -75,7 +75,7 @@ pub(crate) mod tensor_linalg;
 pub mod tensornetwork;
 pub(crate) mod tiled_pauli;
 pub mod tn_bp;
-mod validate;
+pub(crate) mod validate;
 pub(crate) mod word_ops;
 
 use num_complex::Complex64;
@@ -329,9 +329,7 @@ pub(crate) mod sealed {
             None
         }
 
-        /// Unravel a single-qubit Pauli channel with per-axis rates `(px, py, pz)`
-        /// using a backend-specific Kraus decomposition, or return `None` for the
-        /// standard unitary Pauli draw.
+        /// Unravel a 1q Pauli channel via backend-specific Kraus, or `None` for Pauli draw.
         fn depolarizing_1q_trajectory(
             &mut self,
             _qubit: usize,
@@ -343,9 +341,7 @@ pub(crate) mod sealed {
             None
         }
 
-        /// Unravel a symmetric two-qubit depolarizing channel of total rate `p`
-        /// using a backend-specific Kraus decomposition, or return `None` for the
-        /// standard unitary 15-Pauli draw.
+        /// Unravel a 2q depolarizing channel via backend-specific Kraus, or `None` for Pauli draw.
         fn depolarizing_2q_trajectory(
             &mut self,
             _q0: usize,
@@ -356,20 +352,24 @@ pub(crate) mod sealed {
             None
         }
 
-        /// Whether host statevector batching and cache staging run after gate
-        /// fusion. Backends that unpack batched payloads into individual
-        /// operations disable this so their fused stream stays independent of
-        /// host cache geometry and core count.
+        /// Whether host statevector batching and cache staging run after gate fusion.
         fn uses_statevector_batching(&self) -> bool {
             true
         }
 
         /// Reset this backend's shot RNG to `seed` for buffer reuse across trajectory shots.
-        ///
-        /// Returns `true` when in-place reuse is supported; `false` instructs the caller to
-        /// construct a fresh backend for the shot.
         fn reseed_for_shot(&mut self, _seed: u64) -> bool {
             false
+        }
+
+        /// Apply a `k`-qubit Kraus trajectory jump on `targets` using `rng`.
+        fn apply_kraus_nq(
+            &mut self,
+            _targets: &[usize],
+            _kraus: &[Vec<num_complex::Complex64>],
+            _rng: &mut rand_chacha::ChaCha8Rng,
+        ) -> Option<crate::error::Result<()>> {
+            None
         }
     }
 }

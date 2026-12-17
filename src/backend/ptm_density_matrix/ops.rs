@@ -326,7 +326,8 @@ fn push_noise_event(
                 m: Box::new(m),
             });
         }
-        NoiseChannel::Leakage { .. }
+        NoiseChannel::Kraus { .. }
+        | NoiseChannel::Leakage { .. }
         | NoiseChannel::Seepage { .. }
         | NoiseChannel::LeakageTransport { .. }
         | NoiseChannel::QuasiStatic { .. } => {

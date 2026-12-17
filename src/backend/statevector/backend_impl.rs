@@ -153,6 +153,18 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         self.rng = ChaCha8Rng::seed_from_u64(seed);
         true
     }
+
+    fn apply_kraus_nq(
+        &mut self,
+        targets: &[usize],
+        kraus: &[Vec<Complex64>],
+        rng: &mut ChaCha8Rng,
+    ) -> Option<Result<()>> {
+        Some(
+            self.apply_kraus_trajectory_with_rng(targets, kraus, rng)
+                .map(|_| ()),
+        )
+    }
 }
 
 impl Backend for StatevectorBackend {

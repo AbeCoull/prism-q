@@ -439,4 +439,155 @@ impl StatevectorBackend {
             k::launch_apply_gate_1q(&ctx, gpu, qubit, *matrix)
         }
     }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn project_qubit_gpu(
+        &mut self,
+        qubit: usize,
+        outcome: bool,
+        normalize: bool,
+    ) -> Result<f64> {
+        use crate::gpu::kernels::dense as k;
+
+        self.sync_measure_log()?;
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("project_qubit_gpu called without gpu_state");
+        let ctx = gpu.context().clone();
+        let prob_one = k::measure_prob_one(&ctx, gpu, qubit)?;
+        let prob = if outcome {
+            prob_one
+        } else {
+            (1.0 - prob_one).max(0.0)
+        };
+        if !prob.is_finite() || prob <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!(
+                    "impossible postselection: qubit {qubit} has probability {prob:.3e} for outcome {}",
+                    usize::from(outcome)
+                ),
+            });
+        }
+        k::measure_collapse(&ctx, gpu, qubit, outcome)?;
+        if normalize {
+            gpu.scale_pending_norm(1.0 / prob.sqrt());
+            gpu.fold_pending_norm_if_large()?;
+        }
+        Ok(prob)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn measure_qubit_gpu(&mut self, qubit: usize) -> Result<bool> {
+        use crate::gpu::kernels::dense as k;
+        use rand::RngExt;
+
+        self.sync_measure_log()?;
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("measure_qubit_gpu called without gpu_state");
+        let ctx = gpu.context().clone();
+        let prob_one = k::measure_prob_one(&ctx, gpu, qubit)?;
+        let outcome = self.rng.random::<f64>() < prob_one;
+        k::measure_collapse(&ctx, gpu, qubit, outcome)?;
+        gpu.scale_pending_norm(crate::backend::measurement_inv_norm(outcome, prob_one));
+        gpu.fold_pending_norm_if_large()?;
+        Ok(outcome)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn normalize_state_gpu(&mut self) -> Result<f64> {
+        use crate::gpu::kernels::dense as k;
+
+        self.sync_measure_log()?;
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("normalize_state_gpu called without gpu_state");
+        let ctx = gpu.context().clone();
+        let rdm = k::reduced_density_matrix_1q(&ctx, gpu, 0)?;
+        let norm_sq = rdm[0][0].re + rdm[1][1].re;
+        if !norm_sq.is_finite() || norm_sq <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("cannot normalize GPU state with squared norm {norm_sq:.3e}"),
+            });
+        }
+        gpu.scale_pending_norm(1.0 / norm_sq.sqrt());
+        gpu.fold_pending_norm_if_large()?;
+        Ok(norm_sq)
+    }
+
+    /// Duplicate the active device state into a standalone device buffer (D2D, zero PCIe).
+    #[cfg(feature = "gpu")]
+    pub(crate) fn duplicate_gpu_buffer(
+        &mut self,
+        label: &str,
+    ) -> Result<(Arc<GpuContext>, crate::gpu::GpuBuffer<f64>, f64)> {
+        self.sync_measure_log()?;
+        let gpu = self
+            .gpu_state
+            .as_ref()
+            .expect("duplicate_gpu_buffer called without gpu_state");
+        let ctx = gpu.context().clone();
+        let len = gpu.buffer().len();
+        let bytes = len.checked_mul(std::mem::size_of::<f64>());
+        ctx.require_device_bytes(label, format!("a {len}-f64 device state copy"), bytes)?;
+        let mut copy = crate::gpu::GpuBuffer::<f64>::alloc_zeros(ctx.device(), len)?;
+        copy.copy_from_device(ctx.device(), gpu.buffer())?;
+        Ok((ctx, copy, gpu.pending_norm()))
+    }
+
+    /// Overwrite the active device buffer in place from `src` (D2D, zero reallocation).
+    #[cfg(feature = "gpu")]
+    pub(crate) fn restore_gpu_buffer(
+        &mut self,
+        src: &crate::gpu::GpuBuffer<f64>,
+        pending_norm: f64,
+    ) -> Result<()> {
+        self.measure_defer = None;
+        let gpu = self
+            .gpu_state
+            .as_mut()
+            .expect("restore_gpu_buffer called without gpu_state");
+        let ctx = gpu.context().clone();
+        gpu.buffer_mut().copy_from_device(ctx.device(), src)?;
+        gpu.set_pending_norm(pending_norm);
+        Ok(())
+    }
+
+    /// Construct a fresh device-resident statevector from a standalone device buffer.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn init_from_gpu_buffer(
+        &mut self,
+        ctx: Arc<GpuContext>,
+        src: &crate::gpu::GpuBuffer<f64>,
+        num_qubits: usize,
+        pending_norm: f64,
+    ) -> Result<()> {
+        let bytes = src.len().checked_mul(std::mem::size_of::<f64>());
+        ctx.require_device_bytes(
+            "Session",
+            format!("a {num_qubits}-qubit device state"),
+            bytes,
+        )?;
+        let mut gpu = GpuState::alloc_zeros(ctx.clone(), num_qubits)?;
+        gpu.buffer_mut().copy_from_device(ctx.device(), src)?;
+        gpu.set_pending_norm(pending_norm);
+        self.num_qubits = num_qubits;
+        self.state.clear();
+        self.classical_bits.clear();
+        self.pending_norm = 1.0;
+        self.measure_defer = None;
+        self.gpu_context = Some(ctx);
+        self.gpu_state = Some(gpu);
+        Ok(())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn gpu_memory_usage_bytes(&self) -> usize {
+        self.gpu_state
+            .as_ref()
+            .map_or(0, |g| g.buffer().len() * std::mem::size_of::<f64>())
+    }
 }

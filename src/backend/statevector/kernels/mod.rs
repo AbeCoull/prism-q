@@ -11,6 +11,7 @@ mod mixed;
 mod pauli_rot;
 mod qft;
 mod tiling;
+mod unitary;
 #[cfg(any(kani, test))]
 mod unitary_proofs;
 
@@ -18,6 +19,14 @@ pub(crate) use batch_tables::*;
 pub(crate) use pauli_rot::TiledPauliRot;
 pub(crate) use qft::*;
 pub(crate) use tiling::*;
+#[cfg(feature = "parallel")]
+pub(crate) use unitary::par_apply_unitary;
+pub(crate) use unitary::{
+    apply_1q_out_of_place, apply_controlled_unitary, apply_unitary_data, apply_unitary_seq,
+    unitary_offsets_vec,
+};
+#[cfg(any(kani, test))]
+use unitary::{sorted_unitary_targets, unitary_offsets};
 
 use num_complex::Complex64;
 use rand::RngExt;
@@ -39,7 +48,7 @@ use crate::circuit::{QftTextbookStep, qft_textbook_steps};
 #[cfg(target_arch = "x86_64")]
 use crate::gates::BatchRzzData;
 use crate::gates::{
-    DiagEntry, Gate, MAX_UNITARY_QUBITS, MULTI_2Q_HIGH_BUDGET, diag_entries_phase,
+    DiagEntry, Gate, MULTI_2Q_HIGH_BUDGET, UnitaryData, diag_entries_phase,
     multi_2q_high_budget_for, multi_2q_low_bits, multi_2q_tile_bits_for, pauli_rot_masks,
 };
 use crate::pauli::PauliAxis;
@@ -89,7 +98,7 @@ fn for_each_hi_half(
 /// [`for_each_hi_half`] splits, with both halves tiled in step.
 #[cfg_attr(not(feature = "parallel"), allow(unused_variables))]
 #[inline(always)]
-fn for_each_half_pair(
+pub(super) fn for_each_half_pair(
     state: &mut [Complex64],
     num_qubits: usize,
     half: usize,
@@ -336,159 +345,6 @@ pub(crate) fn apply_single_gate_par(
                 });
         }
     }
-}
-
-/// Gather offsets of a dense unitary's `2^k` amplitudes from a base index:
-/// matrix index `m` reads bit `k - 1 - i` for `targets[i]`, so `targets[0]`
-/// is the most significant matrix-index bit.
-#[inline(always)]
-fn unitary_offsets(targets: &[usize]) -> [usize; 1 << MAX_UNITARY_QUBITS] {
-    let k = targets.len();
-    let mut offsets = [0usize; 1 << MAX_UNITARY_QUBITS];
-    for (m, offset) in offsets.iter_mut().enumerate().take(1 << k) {
-        for (i, &target) in targets.iter().enumerate() {
-            *offset |= ((m >> (k - 1 - i)) & 1) << target;
-        }
-    }
-    offsets
-}
-
-/// Targets sorted ascending, the order `insert_zero_bit` needs to place a base
-/// index around every target bit.
-#[inline(always)]
-fn sorted_unitary_targets(targets: &[usize]) -> [usize; MAX_UNITARY_QUBITS] {
-    let mut sorted = [0usize; MAX_UNITARY_QUBITS];
-    sorted[..targets.len()].copy_from_slice(targets);
-    sorted[..targets.len()].sort_unstable();
-    sorted
-}
-
-/// `state[base + offsets[r]] = sum_c mat[r * dim + c] * state[base + offsets[c]]`
-/// over the `dim` amplitudes one base index selects, `amps` the gather buffer.
-///
-/// # Safety
-/// `base + off` must index the buffer behind `ptr` for every entry of
-/// `offsets`, `mat.len() >= dim * dim` where `dim = offsets.len()`, and nothing
-/// else may touch those amplitudes meanwhile.
-#[inline(always)]
-unsafe fn apply_unitary_at(
-    ptr: *mut Complex64,
-    base: usize,
-    offsets: &[usize],
-    mat: &[Complex64],
-    amps: &mut [Complex64],
-) {
-    let dim = offsets.len();
-    // SAFETY: same contract as the enclosing unsafe fn.
-    unsafe {
-        for (slot, &off) in amps.iter_mut().zip(offsets) {
-            *slot = *ptr.add(base + off);
-        }
-        for (row, &off) in offsets.iter().enumerate() {
-            let coeffs = mat.get_unchecked(row * dim..(row + 1) * dim);
-            let mut acc = Complex64::new(0.0, 0.0);
-            for (c, a) in coeffs.iter().zip(amps.iter()) {
-                acc += c * a;
-            }
-            *ptr.add(base + off) = acc;
-        }
-    }
-}
-
-#[inline(always)]
-fn assert_unitary_args(state_len: usize, targets: &[usize], sorted: &[usize], mat_len: usize) {
-    let k = targets.len();
-    assert!(
-        state_len.is_power_of_two(),
-        "statevector length must be a power of two, got {state_len}"
-    );
-    assert!(
-        k <= MAX_UNITARY_QUBITS,
-        "unitary target count {k} exceeds MAX_UNITARY_QUBITS ({MAX_UNITARY_QUBITS})"
-    );
-    let num_qubits = state_len.trailing_zeros() as usize;
-    for pair in sorted[..k].windows(2) {
-        assert!(
-            pair[0] < pair[1],
-            "unitary targets must be distinct, got duplicate qubit {}",
-            pair[0]
-        );
-    }
-    if k > 0 {
-        assert!(
-            sorted[k - 1] < num_qubits,
-            "unitary target {} out of range for {num_qubits}-qubit state",
-            sorted[k - 1]
-        );
-    }
-    let dim = 1usize << k;
-    assert!(
-        mat_len >= dim * dim,
-        "unitary matrix length {mat_len} smaller than required {}",
-        dim * dim
-    );
-}
-
-/// Apply a dense `2^k x 2^k` matrix over `targets` in one gather-scatter pass,
-/// `targets[0]` the most significant matrix-index bit. Shared with the
-/// factored backend, whose blocks are bare statevector slices.
-#[inline(always)]
-pub(crate) fn apply_unitary_seq(state: &mut [Complex64], targets: &[usize], mat: &[Complex64]) {
-    let k = targets.len();
-    let dim = 1usize << k;
-    let sorted = sorted_unitary_targets(targets);
-    assert_unitary_args(state.len(), targets, &sorted, mat.len());
-    let offsets = unitary_offsets(targets);
-    let num_bases = state.len() >> k;
-    let ptr = state.as_mut_ptr();
-    let mut amps = [Complex64::new(0.0, 0.0); 1 << MAX_UNITARY_QUBITS];
-    for i in 0..num_bases {
-        let mut base = i;
-        for &q in &sorted[..k] {
-            base = insert_zero_bit(base, q);
-        }
-        // SAFETY: assert_unitary_args verified state length, distinct targets in
-        // range, and mat.len() >= dim * dim; insert_zero_bit over ascending
-        // targets maps each base index to disjoint amplitudes in bounds.
-        unsafe {
-            apply_unitary_at(ptr, base, &offsets[..dim], mat, &mut amps[..dim]);
-        }
-    }
-}
-
-/// [`apply_unitary_seq`] with the base indices split across Rayon tasks.
-#[cfg(feature = "parallel")]
-#[inline(always)]
-pub(crate) fn par_apply_unitary(state: &mut [Complex64], targets: &[usize], mat: &[Complex64]) {
-    let k = targets.len();
-    let dim = 1usize << k;
-    let sorted = sorted_unitary_targets(targets);
-    assert_unitary_args(state.len(), targets, &sorted, mat.len());
-    let offsets = unitary_offsets(targets);
-    let num_bases = state.len() >> k;
-    let ptr = SendPtr(state.as_mut_ptr());
-    (0..num_bases)
-        .into_par_iter()
-        .with_min_len(MIN_PAR_ITERS)
-        .for_each(move |i| {
-            let mut amps = [Complex64::new(0.0, 0.0); 1 << MAX_UNITARY_QUBITS];
-            let mut base = i;
-            for &q in &sorted[..k] {
-                base = insert_zero_bit(base, q);
-            }
-            // SAFETY: assert_unitary_args verified state length, distinct targets in
-            // range, and mat.len() >= dim * dim; insert_zero_bit over ascending
-            // targets maps each base index to disjoint amplitudes in bounds across tasks.
-            unsafe {
-                apply_unitary_at(
-                    ptr.as_complex_ptr(),
-                    base,
-                    &offsets[..dim],
-                    mat,
-                    &mut amps[..dim],
-                );
-            }
-        });
 }
 
 /// `Rzz(theta)` phases on even and odd parity: `e^{-i theta/2}` and `e^{i theta/2}`.
@@ -1285,7 +1141,7 @@ impl StatevectorBackend {
     }
 
     #[inline(always)]
-    pub(super) fn apply_unitary(&mut self, targets: &[usize], mat: &[Complex64]) {
+    pub(crate) fn apply_raw_matrix(&mut self, targets: &[usize], mat: &[Complex64]) {
         #[cfg(test)]
         super::sweeps::tick();
         #[cfg(feature = "parallel")]
@@ -1294,6 +1150,33 @@ impl StatevectorBackend {
             return;
         }
         apply_unitary_seq(&mut self.state, targets, mat);
+    }
+
+    #[inline(always)]
+    pub(super) fn apply_unitary_data(&mut self, targets: &[usize], data: &UnitaryData) {
+        #[cfg(test)]
+        super::sweeps::tick();
+        apply_unitary_data(&mut self.state, self.num_qubits, targets, data);
+    }
+
+    #[inline(always)]
+    pub(crate) fn apply_controlled_matrix(
+        &mut self,
+        controls: &[usize],
+        control_values: &[bool],
+        targets: &[usize],
+        mat: &[Complex64],
+    ) {
+        #[cfg(test)]
+        super::sweeps::tick();
+        apply_controlled_unitary(
+            &mut self.state,
+            self.num_qubits,
+            controls,
+            control_values,
+            targets,
+            mat,
+        );
     }
 
     #[inline(always)]

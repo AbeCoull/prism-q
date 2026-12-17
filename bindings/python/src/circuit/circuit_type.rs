@@ -113,6 +113,30 @@ impl PyCircuit {
         Ok(())
     }
 
+    /// Append a `2^k x 2^k` unitary matrix on `targets`, controlled on `controls`
+    /// taking `control_values` (`True`/`1` for `|1>`, `False`/`0` for `|0>`).
+    #[pyo3(signature = (matrix, controls, targets, control_values = None))]
+    fn add_controlled_unitary(
+        &mut self,
+        matrix: &Bound<'_, PyAny>,
+        controls: Vec<usize>,
+        targets: Vec<usize>,
+        control_values: Option<Vec<bool>>,
+    ) -> PyPrismResult<()> {
+        let (flat, num_qubits) = crate::gate::extract_square_complex_matrix(matrix)?;
+        if targets.len() != num_qubits {
+            return Err(crate::error::PyPrismError(prism_q::PrismError::GateArity {
+                gate: "unitary".into(),
+                expected: num_qubits,
+                got: targets.len(),
+            }));
+        }
+        let values = control_values.unwrap_or_else(|| vec![true; controls.len()]);
+        self.0
+            .add_controlled_unitary(flat, &controls, &values, &targets)?;
+        Ok(())
+    }
+
     /// Append the Pauli rotation `exp(-i * theta * P / 2)` for the Pauli string
     /// `P` given as `(qubit, axis)` factors, where `axis` is one of `"X"`,
     /// `"Y"`, `"Z"` and identity factors are omitted.

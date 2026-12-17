@@ -329,6 +329,50 @@ impl PyCircuitBuilder {
         Ok(slf)
     }
 
+    /// Append a `2^k x 2^k` complex unitary matrix on `targets`.
+    fn unitary<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        matrix: &Bound<'_, PyAny>,
+        targets: Vec<usize>,
+    ) -> PyPrismResult<PyRefMut<'py, Self>> {
+        let (flat, num_qubits) = crate::gate::extract_square_complex_matrix(matrix)?;
+        if targets.len() != num_qubits {
+            return Err(crate::error::PyPrismError(prism_q::PrismError::GateArity {
+                gate: "unitary".into(),
+                expected: num_qubits,
+                got: targets.len(),
+            }));
+        }
+        let mut tmp = prism_q::Circuit::new(slf.inner.circuit().num_qubits, 0);
+        tmp.add_unitary(flat, &targets)?;
+        slf.inner.compose(&tmp);
+        Ok(slf)
+    }
+
+    /// Append a controlled `2^k x 2^k` unitary matrix on `targets`.
+    #[pyo3(signature = (matrix, controls, targets, control_values = None))]
+    fn controlled_unitary<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        matrix: &Bound<'_, PyAny>,
+        controls: Vec<usize>,
+        targets: Vec<usize>,
+        control_values: Option<Vec<bool>>,
+    ) -> PyPrismResult<PyRefMut<'py, Self>> {
+        let (flat, num_qubits) = crate::gate::extract_square_complex_matrix(matrix)?;
+        if targets.len() != num_qubits {
+            return Err(crate::error::PyPrismError(prism_q::PrismError::GateArity {
+                gate: "unitary".into(),
+                expected: num_qubits,
+                got: targets.len(),
+            }));
+        }
+        let values = control_values.unwrap_or_else(|| vec![true; controls.len()]);
+        let mut tmp = prism_q::Circuit::new(slf.inner.circuit().num_qubits, 0);
+        tmp.add_controlled_unitary(flat, &controls, &values, &targets)?;
+        slf.inner.compose(&tmp);
+        Ok(slf)
+    }
+
     /// Append the general rotation `U(theta, phi, lam)` of OpenQASM's `u` and
     /// `u3`, as one fused matrix.
     fn u(

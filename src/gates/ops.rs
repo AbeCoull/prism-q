@@ -831,10 +831,7 @@ impl Gate {
             }
             _ => match controlled_block(&mat, num_qubits) {
                 Some(block) => Gate::mcu(block, (num_qubits - 1) as u8),
-                None => Gate::Unitary(Box::new(UnitaryData {
-                    mat,
-                    num_qubits: num_qubits as u8,
-                })),
+                None => Gate::Unitary(Box::new(UnitaryData::from_validated(mat, num_qubits as u8))),
             },
         })
     }
@@ -878,6 +875,7 @@ impl Gate {
             }
             Gate::BatchPhase(_) | Gate::BatchRzz(_) | Gate::DiagonalBatch(_) => true,
             Gate::PauliRot(data) => data.axes.iter().all(|axis| *axis == PauliAxis::Z),
+            Gate::Unitary(data) => data.is_sparse_preserving(),
             Gate::H
             | Gate::SX
             | Gate::SXdg
@@ -887,8 +885,7 @@ impl Gate {
             | Gate::Fused2q(_)
             | Gate::Multi2q(_)
             | Gate::QftBlock { .. }
-            | Gate::MultiPauliRot(_)
-            | Gate::Unitary(_) => false,
+            | Gate::MultiPauliRot(_) => false,
         }
     }
 

@@ -22,6 +22,7 @@ mod program;
 mod pulse;
 mod qec;
 mod sampler;
+mod session;
 mod shadow;
 mod sim;
 mod spectral_dm;
@@ -50,6 +51,7 @@ use qec::{
     PyTesseractDecoder, PyUnionFindDecoder,
 };
 use sampler::PyCompiledSampler;
+use session::{PySession, PySessionCheckpoint};
 use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
 use sim::{
     PyBondReport, PyCountsResult, PyEntropyResult, PyExpectationGradient, PyExpectationJacobian,
@@ -91,6 +93,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGateTimes>()?;
     m.add_class::<PyDriftDistribution>()?;
     m.add_class::<PySimulation>()?;
+    m.add_class::<PySession>()?;
+    m.add_class::<PySessionCheckpoint>()?;
     m.add_class::<PyRunOutcome>()?;
     m.add_class::<PyShotsResult>()?;
     m.add_class::<PyCountsResult>()?;

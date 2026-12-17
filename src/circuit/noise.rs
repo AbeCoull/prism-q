@@ -90,6 +90,16 @@ pub enum NoiseChannel {
     ///
     /// [`Backend::supports_two_qubit_kraus`]: crate::backend::Backend::supports_two_qubit_kraus
     Kraus2q { kraus: Vec<[[Complex64; 4]; 4]> },
+    /// General `k`-qubit channel described by row-major `2^k x 2^k` Kraus
+    /// operators, `targets[0]` the most significant bit of both indices.
+    ///
+    /// Construct via [`NoiseChannel::kraus`], which validates trace preservation
+    /// and lowers one- and two-qubit channels to `Custom` and `Kraus2q` so
+    /// specialized kernels continue to fire.
+    Kraus {
+        num_qubits: usize,
+        kraus: Vec<Vec<Complex64>>,
+    },
     /// With probability `p`, an unleaked qubit leaves the computational subspace.
     ///
     /// A leaked qubit is a classical flag in the trajectory: gates on it do not
@@ -127,13 +137,58 @@ pub enum NoiseChannel {
     },
 }
 
+/// Widest custom Kraus channel [`NoiseChannel::kraus`] accepts, in qubits.
+pub const MAX_KRAUS_QUBITS: usize = 8;
+
 impl NoiseChannel {
+    /// Build a validated trace-preserving `num_qubits`-qubit Kraus channel from
+    /// row-major `2^k x 2^k` matrices (`targets[0]` = MSB).
+    ///
+    /// One- and two-qubit channels lower to [`NoiseChannel::Custom`] and
+    /// [`NoiseChannel::Kraus2q`] so specialized kernels remain active; wider
+    /// channels stay in [`NoiseChannel::Kraus`].
+    ///
+    /// # Errors
+    /// Returns `InvalidParameter` when `num_qubits` is outside `1..=MAX_KRAUS_QUBITS`,
+    /// `matrices` is empty, any matrix has length other than `4^num_qubits`, any entry
+    /// is non-finite, or `sum_i K_i^dagger K_i` deviates from the identity past `1e-9`.
+    pub fn kraus(matrices: Vec<Vec<Complex64>>, num_qubits: usize) -> Result<Self> {
+        validate_kraus_nq("Kraus", num_qubits, &matrices)?;
+        match num_qubits {
+            1 => {
+                let kraus = matrices
+                    .into_iter()
+                    .map(|m| [[m[0], m[1]], [m[2], m[3]]])
+                    .collect();
+                Ok(Self::Custom { kraus })
+            }
+            2 => {
+                let kraus = matrices
+                    .into_iter()
+                    .map(|m| {
+                        let mut a = [[Complex64::new(0.0, 0.0); 4]; 4];
+                        for (r, row) in a.iter_mut().enumerate() {
+                            row.copy_from_slice(&m[r * 4..r * 4 + 4]);
+                        }
+                        a
+                    })
+                    .collect();
+                Ok(Self::Kraus2q { kraus })
+            }
+            _ => Ok(Self::Kraus {
+                num_qubits,
+                kraus: matrices,
+            }),
+        }
+    }
+
     /// Number of qubits an event carrying this channel must name.
     pub fn num_qubits(&self) -> usize {
         match self {
             NoiseChannel::TwoQubitDepolarizing { .. }
             | NoiseChannel::Kraus2q { .. }
             | NoiseChannel::LeakageTransport { .. } => 2,
+            NoiseChannel::Kraus { num_qubits, .. } => *num_qubits,
             _ => 1,
         }
     }
@@ -246,6 +301,9 @@ impl NoiseChannel {
             }
             NoiseChannel::Custom { kraus } => validate_kraus_set("Custom", kraus)?,
             NoiseChannel::Kraus2q { kraus } => validate_kraus_set("Kraus2q", kraus)?,
+            NoiseChannel::Kraus { num_qubits, kraus } => {
+                validate_kraus_nq("Kraus", *num_qubits, kraus)?;
+            }
             NoiseChannel::Leakage { p }
             | NoiseChannel::Seepage { p }
             | NoiseChannel::LeakageTransport { p } => validate_probability("p", *p)?,
@@ -312,6 +370,71 @@ pub(crate) fn validate_kraus_set<const D: usize>(
                          sum of Kdagger K at ({row},{col}) is {entry}, expected {expected}"
                     ),
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate a general `num_qubits`-qubit Kraus operator set: width within
+/// `1..=MAX_KRAUS_QUBITS`, non-empty list, matching `4^k` lengths, finite entries,
+/// and `sum_i K_i^dagger K_i = I` within [`CPTP_TOLERANCE`].
+pub(crate) fn validate_kraus_nq(
+    name: &str,
+    num_qubits: usize,
+    kraus: &[Vec<Complex64>],
+) -> Result<()> {
+    let invalid = |message: String| crate::error::PrismError::InvalidParameter { message };
+    if num_qubits == 0 || num_qubits > MAX_KRAUS_QUBITS {
+        return Err(invalid(format!(
+            "{name} Kraus channel width must be between 1 and {MAX_KRAUS_QUBITS} qubits, got {num_qubits}"
+        )));
+    }
+    if kraus.is_empty() {
+        return Err(invalid(format!(
+            "{name} Kraus channel must contain at least one operator"
+        )));
+    }
+    let dim = 1usize.checked_shl(num_qubits as u32).ok_or_else(|| {
+        invalid(format!(
+            "{name} Kraus width {num_qubits} overflows dimension"
+        ))
+    })?;
+    let expected_len = dim.checked_mul(dim).ok_or_else(|| {
+        invalid(format!(
+            "{name} Kraus dimension {dim}x{dim} overflows length"
+        ))
+    })?;
+
+    for (op_idx, op) in kraus.iter().enumerate() {
+        if op.len() != expected_len {
+            return Err(invalid(format!(
+                "{name} Kraus operator {op_idx} needs {expected_len} entries ({dim}x{dim}), got {}",
+                op.len()
+            )));
+        }
+        if let Some(pos) = op.iter().position(|v| !v.is_finite()) {
+            return Err(invalid(format!(
+                "{name} Kraus operator {op_idx} entry ({},{}) must be finite",
+                pos / dim,
+                pos % dim
+            )));
+        }
+    }
+
+    let mut sum = vec![Complex64::new(0.0, 0.0); expected_len];
+    for op in kraus {
+        crate::gates::accumulate_gram_upper(op, dim, &mut sum);
+    }
+    for i in 0..dim {
+        for j in i..dim {
+            let entry = sum[i * dim + j];
+            let expected = if i == j { 1.0 } else { 0.0 };
+            if (entry.re - expected).abs() > CPTP_TOLERANCE || entry.im.abs() > CPTP_TOLERANCE {
+                return Err(invalid(format!(
+                    "{name} Kraus operators must be trace preserving: \
+                     sum of Kdagger K at ({i},{j}) is {entry}, expected {expected}"
+                )));
             }
         }
     }
@@ -727,13 +850,16 @@ impl NoiseModel {
                         ),
                     });
                 }
-                if expected_qubits == 2 && event.qubits[0] == event.qubits[1] {
-                    return Err(crate::error::PrismError::InvalidParameter {
-                        message: format!(
-                            "noise event {event_idx} after instruction {instr_idx}: two-qubit channel needs distinct targets, got qubit {} twice",
-                            event.qubits[0]
-                        ),
-                    });
+                if expected_qubits >= 2 {
+                    for (a, &qa) in event.qubits.iter().enumerate() {
+                        if event.qubits[..a].contains(&qa) {
+                            return Err(crate::error::PrismError::InvalidParameter {
+                                message: format!(
+                                    "noise event {event_idx} after instruction {instr_idx}: multi-qubit channel needs distinct targets, got qubit {qa} twice"
+                                ),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -848,6 +974,7 @@ pub(crate) fn analytical_pauli_channel(channel: &NoiseChannel) -> Option<Analyti
         }),
         NoiseChannel::Custom { .. }
         | NoiseChannel::Kraus2q { .. }
+        | NoiseChannel::Kraus { .. }
         | NoiseChannel::Leakage { .. }
         | NoiseChannel::Seepage { .. }
         | NoiseChannel::LeakageTransport { .. }

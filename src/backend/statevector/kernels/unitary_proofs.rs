@@ -150,7 +150,6 @@ mod kani_proofs {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MAX_UNITARY_QUBITS;
     use super::*;
 
     fn visit_permutations(n: usize, k: usize, cur: &mut Vec<usize>, f: &mut impl FnMut(&[usize])) {
@@ -169,7 +168,7 @@ mod tests {
 
     #[test]
     fn unitary_offsets_exhaustive_bijection_through_4q() {
-        for k in 1..=MAX_UNITARY_QUBITS {
+        for k in 1..=4 {
             for n in k..=(k + 2).min(6) {
                 let dim = 1usize << k;
                 let state_len = 1usize << n;

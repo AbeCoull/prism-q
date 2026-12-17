@@ -516,6 +516,7 @@ pub(crate) fn peel_trailing(
                     | NoiseChannel::ThermalRelaxation { .. }
                     | NoiseChannel::Custom { .. }
                     | NoiseChannel::Kraus2q { .. }
+                    | NoiseChannel::Kraus { .. }
                     | NoiseChannel::Leakage { .. }
                     | NoiseChannel::Seepage { .. }
                     | NoiseChannel::LeakageTransport { .. }

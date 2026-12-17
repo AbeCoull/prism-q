@@ -28,8 +28,8 @@ pub(crate) mod replay;
 pub(crate) mod synthesis;
 pub(crate) mod tapering;
 mod trotter;
+pub(crate) mod unitary;
 pub(crate) mod zx_teleport;
-
 pub use render::{SvgOptions, TextOptions};
 
 pub use parameter::{ParamLink, Parameters};

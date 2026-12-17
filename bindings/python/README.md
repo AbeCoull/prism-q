@@ -12,10 +12,11 @@ where the circuit allows. The result names the backend that ran.
 
 ```bash
 pip install prism-q
+pip install "prism-q[cuda12]"  # optional: installs NVRTC from PyPI for CUDA runs
 ```
 
-Wheels cover CPython 3.11 and newer on Linux (x86_64, aarch64), macOS (arm64) and
-Windows (x64). Other platforms build from the source distribution, which needs a Rust
+Wheels cover CPython 3.11 and newer on Linux (`x86_64`, `aarch64`), macOS (`arm64`) and
+Windows (`x64`). Other platforms build from the source distribution, which needs a Rust
 toolchain.
 
 ## Quick start
@@ -47,7 +48,7 @@ print(sv.dtype, sv.shape)  # complex128 (8,)
 ## Why the backend choice matters
 
 ```python
-from prism_q import CircuitBuilder, circuits, simulate
+from prism_q import CircuitBuilder, Query, circuits, simulate
 
 def backend(circuit):
     return simulate(circuit).seed(42).run().metadata.backend
@@ -59,39 +60,48 @@ ghz_t = CircuitBuilder(60).h(0)
 for q in range(59):
     ghz_t.cx(q, q + 1)
 print(backend(ghz_t.t(0).build()))  # Sparse
+
+plan = simulate(circuits.ghz(1000)).plan(Query.run())
+print(plan.backend, plan.exactness, plan.rule)
 ```
 
 A 1,000-qubit GHZ circuit is all Clifford, so a stabilizer tableau holds it. One T gate
 on a 60-qubit GHZ circuit rules out the tableau, but only two of its 2^60 basis states
-are ever nonzero, so a sparse map holds it. Selection follows structural rules and host
-memory, not timed trials, so naming a backend with
-`.backend(prism_q.BackendKind.statevector())` and its siblings can beat it on a circuit
-the rules misjudge. `metadata.reason` names the rule that fired.
+are ever nonzero, so a sparse map holds it.
+
+Selection follows structural rules, query type and host memory without timing
+alternatives. Call `.plan(...)` to inspect the route before running, read
+`metadata.reason` and `metadata.is_exact` afterward, add `.require_exact()` to reject
+approximate fallbacks past the memory cap, or override with
+`.backend(prism_q.BackendKind.statevector())` and its siblings.
 
 ## What the package covers
 
-- `CircuitBuilder`, OpenQASM 3.0 parsing and export (`Circuit.to_qasm`), and text, SVG
-  and Jupyter circuit drawing.
+- `CircuitBuilder`, OpenQASM 3.0 parsing and export (`Circuit.to_qasm`), Amazon Braket
+  OpenQASM programs (`parse_braket`), and text, heatmap, SVG and Jupyter circuit drawing.
 - Classical control on measured bits (`ClassicalCondition`, `guarded` with an else
-  branch) and measurement in a Pauli basis or of a Pauli product.
+  branch), mid-circuit reset, and measurement in a Pauli basis or of a Pauli product.
 - Circuit generators in `prism_q.circuits`: QFT, GHZ, QAOA, hardware-efficient ansatz,
   quantum volume and more.
-- Parameter sweeps without a rebuild (`Parameters`, `PreparedCircuit`), adjoint and
-  parameter-shift gradients, and reverse-mode noisy Pauli-DAG gradients (`PauliDagAd`,
-  `run_noisy_expectation_gradient`).
-- Explicit and automatic backends: statevector, stabilizer, sparse, MPS, MPO
-  (`BackendKind.mpo()`), CAMPS (`BackendKind.camps()`), tensor networks and belief
-  propagation (`BackendKind.tensor_network_bp()`), density matrix, and Pauli propagation
+- Hamiltonian evolution (`trotter`, `pauli_rotation`), parameter sweeps without a
+  rebuild (`Parameters`, `PreparedCircuit`), adjoint and parameter-shift gradients, and
+  noisy Pauli-DAG gradients (`PauliDagAd`, `run_noisy_expectation_gradient`).
+- Automatic and explicit backends: complex and real statevector, stabilizer and factored
+  stabilizer, sparse, factored, MPS, MPO (`BackendKind.mpo()`), CAMPS
+  (`BackendKind.camps()`), tensor networks and belief propagation
+  (`BackendKind.tensor_network_bp()`), density matrix, and Pauli propagation
   (`BackendKind.pauli_path()`).
-- Noise models (`NoiseModel`, `NoiseChannel`, two-qubit Kraus channels, leakage, and
-  drift), exact and sampled noisy expectations (`expectation_sampled()`), and pulse-level
-  gate compilation (`prism_q.pulse` when built with `unstable-pulse`).
+- Noise models (`NoiseModel`, `NoiseBuilder`, `DeviceCalibration`, `NoiseChannel`,
+  two-qubit Kraus channels, leakage, drift and timed idle noise), exact and sampled noisy
+  expectations (`expectation_sampled()`), and pulse compilation (`prism_q.pulse` when
+  built with `unstable-pulse`).
 - Compiled Clifford samplers (`CompiledSampler`) with streamed marginals, parities and
   correlators, plus analytic noisy marginals (`noisy_marginals_analytical`).
 - QEC programs (`QecProgram`) with detector and observable sampling, feed-forward
   corrections, built-in decoders (`UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`
-  with BP+LSD, `TesseractDecoder`), heralded erasure decoding, and Bravyi-Vargo
-  multilevel splitting (`SplittingOptions`, `estimate_logical_error_rate_splitting`).
+  with BP+LSD and Relay-BP via `relay_legs`, `TesseractDecoder`), heralded erasure
+  decoding, and Bravyi-Vargo multilevel splitting (`SplittingOptions`,
+  `estimate_logical_error_rate_splitting`).
 - NumPy output for probabilities, statevectors and QEC bit matrices. Circuits,
   parameters, noise models and QEC programs pickle, so they cross `multiprocessing`, Ray
   and Dask boundaries.
@@ -100,16 +110,18 @@ the rules misjudge. `metadata.reason` names the rule that fired.
 
 The Linux and Windows wheels include the CUDA backends; the macOS wheel does not.
 Nothing CUDA loads at import, so the package runs on the CPU anywhere. A GPU run needs an
-NVIDIA device with a system-installed CUDA 12 driver, and NVRTC, which the `cuda12` extra
-installs from PyPI:
+NVIDIA device with a CUDA 12 driver installed on the system, and NVRTC from a CUDA 12 or
+13 toolkit (the `cuda12` extra installs NVRTC 12 from PyPI):
 
 ```bash
 pip install "prism-q[cuda12]"
 ```
 
-Without a driver or NVRTC, only `GpuContext(...)` raises. `prism_q.gpu_info()` reports
-the device or why it cannot be used. MPI-distributed execution is a Rust feature and is
-not in the wheels.
+Pass `BackendKind.auto_gpu(GpuContext())` to place eligible statevector, real statevector
+and stabilizer runs on the device with host fallback, or pick `statevector_gpu`,
+`stabilizer_gpu` or `density_matrix_gpu` explicitly. Without a driver or NVRTC, only
+`GpuContext(...)` raises. `prism_q.gpu_info()` reports the device or why it cannot be
+used. Distributed MPI execution is a Rust feature and is not in the wheels.
 
 ## Bit ordering
 
@@ -126,9 +138,13 @@ Measuring `q[i]` into `c[i]`, the state with only `q[0]` set reads `"10..."`, no
 - [Choosing a backend](https://abecoull.github.io/prism-q/getting-started/choosing-a-backend.html)
 - [Capability matrix](https://abecoull.github.io/prism-q/guides/capabilities.html), for
   what runs where and declared limits
+- [OpenQASM](https://abecoull.github.io/prism-q/guides/openqasm.html),
+  [Noise models](https://abecoull.github.io/prism-q/guides/noise.html) and
+  [QEC guide](https://abecoull.github.io/prism-q/guides/qec.html)
 - [Performance](https://abecoull.github.io/prism-q/performance/index.html) and the
   [method behind them](https://abecoull.github.io/prism-q/guides/benchmarking.html)
-- [Changelog](https://github.com/AbeCoull/prism-q/blob/main/CHANGELOG.md)
+- [Compatibility and versioning](https://abecoull.github.io/prism-q/guides/compatibility.html)
+  and [Changelog](https://github.com/AbeCoull/prism-q/blob/main/CHANGELOG.md)
 
 ## Contributing
 

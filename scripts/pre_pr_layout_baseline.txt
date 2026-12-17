@@ -2,7 +2,6 @@
 # mod.rs) across src/ and bindings/python/src/, with their line counts when recorded.
 # scripts/arch_audit.py fails when a listed file grows or an unlisted file crosses
 # the budget. Lower a count, or drop a line, when a split shrinks the file.
-2226 bindings/python/src/sim.rs
 2218 src/engines/clifford_register/kernels.rs
 2091 src/circuit/openqasm/mod.rs
 2045 src/circuit/openqasm/dynamic.rs
@@ -15,7 +14,6 @@
 1901 src/backend/tensornetwork/hypercut.rs
 1868 src/backend/mpo/mod.rs
 1845 src/backend/factored_stabilizer/mod.rs
-1837 bindings/python/src/qec.rs
 1829 src/gpu/kernels/spectral.rs
 1827 src/backend/mps/u1/detect_multi.rs
 1820 src/backend/real_statevector/kernels.rs
@@ -32,14 +30,12 @@
 1672 src/circuit/replay/mod.rs
 1665 src/backend/distributed_statevector/mod.rs
 1642 src/backend/mps/mitm_contract.rs
-1636 bindings/python/src/codec.rs
 1634 src/pulse/integrate.rs
 1595 src/qec/parity_walk.rs
 1592 src/engines/compiled/propagation.rs
 1584 src/engines/clifford_register/split.rs
 1580 src/backend/factored/mod.rs
 1578 src/gpu/kernels/bts.rs
-1562 bindings/python/src/circuit.rs
 1536 src/qec/matching/mod.rs
 1533 src/engines/spectral_dm/gpu.rs
 1523 src/backend/statevector/kernels/mod.rs

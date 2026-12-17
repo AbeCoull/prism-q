@@ -30,7 +30,7 @@ mod threading;
 
 use backend::{PyBackendKind, PyStabilizerBackend};
 use braket::PyBraketProgram;
-use circuit::{PyCircuit, PyCircuitBuilder, PyClassicalCondition, PySaveSpec};
+use circuit::{PyCircuit, PyCircuitBuilder, PyClassicalCondition, PySaveSpec, PyZxTeleportReport};
 use dag_ad::{PyPauliDagAd, PyPauliDagGradient, PyPauliDagOptions};
 use error::PrismError;
 use gate::PyGate;
@@ -43,10 +43,11 @@ use noise::{
 use parameter::{PyParameters, PyPreparedAdjoint, PyPreparedCircuit};
 use program::{PyDynamicProgram, PyDynamicProgramBuilder, PyProgramSimulation};
 use qec::{
-    PyBpOsdDecoder, PyDetectorErrorModel, PyHeraldedDem, PyMatchingDecoder, PyQecBasis,
-    PyQecCircuitNoise, PyQecCompiledSampler, PyQecNoise, PyQecObservableEstimate, PyQecProgram,
-    PyQecSampleResult, PyQecTStrategy, PyRecordRef, PySplittingEstimate, PySplittingLevel,
-    PySplittingOptions, PyTesseractDecodeReport, PyTesseractDecoder, PyUnionFindDecoder,
+    PyBpOsdDecoder, PyDetectorErrorModel, PyEffectiveDistance, PyHeraldedDem, PyLeadingAsymptote,
+    PyMatchingDecoder, PyQecBasis, PyQecCircuitNoise, PyQecCompiledSampler, PyQecNoise,
+    PyQecObservableEstimate, PyQecProgram, PyQecSampleResult, PyQecTStrategy, PyRecordRef,
+    PySplittingEstimate, PySplittingLevel, PySplittingOptions, PyTesseractDecodeReport,
+    PyTesseractDecoder, PyUnionFindDecoder,
 };
 use sampler::PyCompiledSampler;
 use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
@@ -71,6 +72,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCircuit>()?;
     m.add_class::<PyCircuitBuilder>()?;
     m.add_class::<PySaveSpec>()?;
+    m.add_class::<PyZxTeleportReport>()?;
     m.add_class::<PyClassicalCondition>()?;
     m.add_class::<PyBackendKind>()?;
     m.add_class::<PyStabilizerBackend>()?;
@@ -125,6 +127,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyQecCompiledSampler>()?;
     m.add_class::<PyQecObservableEstimate>()?;
     m.add_class::<PyDetectorErrorModel>()?;
+    m.add_class::<PyEffectiveDistance>()?;
+    m.add_class::<PyLeadingAsymptote>()?;
     m.add_class::<PyHeraldedDem>()?;
     m.add_class::<PyUnionFindDecoder>()?;
     m.add_class::<PyQecCircuitNoise>()?;

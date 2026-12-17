@@ -1,8 +1,7 @@
 //! Enforces the layered module DAG under `src/` for production code.
 //!
 //! Every top level module under `src/` belongs to a numbered layer, and production
-//! code may import only from strictly lower layers (or its own module), apart
-//! from the pinned path compatibility re-export listed in `ALLOWED_UPWARD`.
+//! code may import only from strictly lower layers (or its own module).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,10 +32,7 @@ const LAYERS: &[(&str, usize)] = &[
 ];
 
 /// Pinned upward edges retained for public path compatibility: `(rel_path, target_module)`.
-const ALLOWED_UPWARD: &[(&str, &str)] = &[
-    // `pub mod prepared { pub use crate::sim::prepared::PreparedCircuit; }`
-    ("src/circuit/mod.rs", "sim"),
-];
+const ALLOWED_UPWARD: &[(&str, &str)] = &[];
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -167,7 +167,7 @@ fn pauli_engines_share_observable_statistics() {
     let seed = 42;
 
     let analytic =
-        crate::sim::homological::noisy_marginals_analytical(&circuit, &noise, seed).unwrap();
+        crate::engines::homological::noisy_marginals_analytical(&circuit, &noise, seed).unwrap();
 
     let sv_factory = |s: u64| -> Box<dyn Backend> {
         Box::new(crate::backend::statevector::StatevectorBackend::new(s))

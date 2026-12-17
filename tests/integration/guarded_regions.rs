@@ -6,9 +6,9 @@ use prism_q::circuit::{
     Circuit, ClassicalCondition, GuardedRegion, Instruction, MAX_REGION_DEPTH, SmallVec, guarded,
     openqasm, qasm_export,
 };
+use prism_q::engines::unified_pauli::{PauliAxis, PauliTerm};
 use prism_q::error::PrismError;
 use prism_q::gates::Gate;
-use prism_q::sim::unified_pauli::{PauliAxis, PauliTerm};
 use prism_q::{CircuitBuilder, simulate};
 
 use crate::common::SEED;

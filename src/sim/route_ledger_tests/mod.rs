@@ -5,10 +5,10 @@
 // asserting a route the native constant keeps out of reach.
 
 use super::*;
-pub(super) use crate::circuit::{ClassicalCondition, Parameters, PreparedCircuit, SmallVec};
-pub(super) use crate::gates::Gate;
+pub(super) use crate::circuit::{ClassicalCondition, Parameters, SmallVec};
 pub(super) use crate::sim::noise::{NoiseChannel, NoiseEvent};
 pub(super) use crate::test_support::assert_close;
+pub(super) use crate::{PreparedCircuit, gates::Gate};
 
 const SEED: u64 = 42;
 const EPS: f64 = 1e-10;

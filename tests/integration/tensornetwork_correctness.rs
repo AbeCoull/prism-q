@@ -127,8 +127,8 @@ fn tn_pauli_expectations_and_identity_match_sv() {
     use num_complex::Complex64;
     use prism_q::backend::Backend;
     use prism_q::backend::statevector::StatevectorBackend;
+    use prism_q::engines::unified_pauli::PauliTerm;
     use prism_q::gates::Gate;
-    use prism_q::sim::unified_pauli::PauliTerm;
 
     let mut circuit = Circuit::new(8, 0);
     circuit.add_gate(Gate::H, &[0]);
@@ -217,8 +217,8 @@ fn tn_pauli_expectations_and_identity_match_sv() {
 fn tn_mid_circuit_measure_reset_rdm_and_expectations_match_sv() {
     use prism_q::backend::Backend;
     use prism_q::backend::statevector::StatevectorBackend;
+    use prism_q::engines::unified_pauli::PauliTerm;
     use prism_q::gates::Gate;
-    use prism_q::sim::unified_pauli::PauliTerm;
 
     let mut circuit = Circuit::new(6, 1);
     circuit.add_gate(Gate::H, &[0]);

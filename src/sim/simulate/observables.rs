@@ -641,8 +641,8 @@ impl<'c> Simulate<'c, Seeded> {
     /// [`Simulate::observable_expectation`], so backend routing, noise, and
     /// start states behave as they do there. The constant term is held out of
     /// the square rather than cancelled inside it; see
-    /// [`PauliObservable::split_identity`]. The square carries up to `T^2`
-    /// terms over `H`'s `T`; see [`PauliObservable::square`].
+    /// splitting the identity term out first. The square carries up to `T^2`
+    /// terms over `H`'s `T` terms.
     pub fn observable_variance(self, observable: &PauliObservable) -> Result<ObservableVariance> {
         self.reject_saves("observable_variance")?;
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;

@@ -538,7 +538,7 @@ fn a_zero_rate_pair_channel_is_inert() {
     let sampler = compile_noisy(&circuit, &inert, 42).unwrap();
     assert!(!sampler.events.has_pairs());
     assert!(inert.is_pauli_only());
-    assert!(crate::sim::homological::noisy_marginals_analytical(&circuit, &inert, 42).is_ok());
+    assert!(crate::engines::homological::noisy_marginals_analytical(&circuit, &inert, 42).is_ok());
 
     let live = x_basis_pair_model(&circuit, 4, 0.2);
     let sampler = compile_noisy(&circuit, &live, 42).unwrap();

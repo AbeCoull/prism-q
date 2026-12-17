@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2};
-use prism_q::{
+use prism_q::engines::spectral_dm::{
     SpectralDmGradient, SpectralDmOptions, SpectralDmReport, SpectralDmState,
     run_spectral_dm_gradient as core_run_spectral_dm_gradient,
 };
@@ -494,7 +494,7 @@ pub fn run_spectral_dm_gradient<'py>(
             {
                 let arc = ctx.inner.clone();
                 py.detach(|| {
-                    prism_q::run_spectral_dm_gradient_with_gpu(
+                    prism_q::engines::spectral_dm::run_spectral_dm_gradient_with_gpu(
                         &circuit.0,
                         noise_model,
                         &observable,

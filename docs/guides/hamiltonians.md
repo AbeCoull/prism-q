@@ -102,7 +102,8 @@ directly in Rust for `OrbitSymmetryKind::TwinBlocks` (Dicke tensor space), `Ring
 (default 128 MiB), and `angle_tolerance` (`1e-11` rad).
 
 ```rust
-use prism_q::{CircuitBuilder, OrbitOptions, simulate_orbit};
+use prism_q::CircuitBuilder;
+use prism_q::engines::orbit::{OrbitOptions, simulate_orbit};
 
 let mut b = CircuitBuilder::new(6);
 for q in 0..6 {

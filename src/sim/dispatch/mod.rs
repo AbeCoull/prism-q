@@ -92,7 +92,7 @@ pub(super) use validate::*;
 ///    - Otherwise -> `Statevector` (with temporal-Clifford prefix split when a
 ///      long Clifford prefix precedes a non-Clifford tail)
 ///
-/// [`run_stabilizer_rank_approx`]: crate::run_stabilizer_rank_approx
+/// [`run_stabilizer_rank_approx`]: crate::sim::stabilizer_rank::run_stabilizer_rank_approx
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum BackendKind {
@@ -362,7 +362,7 @@ impl BackendKind {
     /// noise model, by evolving the mixture once and sampling the exact
     /// distribution, so its noisy terminals route around the trajectory engine
     /// rather than through it.
-    pub fn supports_noisy_per_shot(&self) -> bool {
+    pub(crate) fn supports_noisy_per_shot(&self) -> bool {
         !matches!(
             self,
             BackendKind::StabilizerRank
@@ -386,7 +386,7 @@ impl BackendKind {
     /// True for kinds that can run non-Pauli channels (damping, thermal
     /// relaxation, custom Kraus): the trajectory engine everywhere except the
     /// density matrix, which applies the channel to the mixture instead.
-    pub fn supports_general_noise(&self) -> bool {
+    pub(crate) fn supports_general_noise(&self) -> bool {
         match self {
             BackendKind::Auto
             | BackendKind::Statevector

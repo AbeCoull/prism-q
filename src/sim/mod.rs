@@ -4,11 +4,15 @@
 mod batch;
 pub mod braket;
 mod branching;
-pub use crate::engines::calibration;
+/// Device calibration tables and presets.
+pub mod calibration {
+    pub use crate::engines::calibration::*;
+}
 pub(crate) use crate::engines::clifford_register;
-pub use crate::engines::compiled;
-pub use crate::engines::cubic_phase;
-pub use crate::engines::cyclotomic;
+/// Compiled measurement and detector samplers.
+pub mod compiled {
+    pub use crate::engines::compiled::*;
+}
 mod decomposed;
 mod diagnostic;
 mod dispatch;
@@ -16,12 +20,10 @@ mod dynamic;
 mod expectation;
 mod fingerprint;
 pub mod gradient;
-pub use crate::engines::homological;
 mod initial_state;
 pub(crate) use crate::metadata;
 pub mod noise;
 pub(crate) mod observable;
-pub use crate::engines::orbit;
 mod plan;
 pub(crate) mod prepared;
 mod prepass_route;
@@ -45,13 +47,10 @@ mod shot_routes;
 pub(crate) use crate::engines::shots;
 mod simulate;
 mod specialized;
-pub use crate::engines::spectral_dm;
 pub mod stabilizer_rank;
-pub use crate::engines::supersite;
-pub use crate::engines::surrogate;
 mod terminal_sampling;
 pub(crate) use crate::engines::trajectory;
-pub use crate::engines::unified_pauli;
+pub(crate) use crate::engines::unified_pauli;
 
 #[cfg(test)]
 pub(crate) use batch::prepared_route;

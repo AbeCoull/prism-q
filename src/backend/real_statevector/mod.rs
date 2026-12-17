@@ -8,7 +8,7 @@
 //!
 //! State is a contiguous `Vec<f64>` of length `2^n` on the host (or a `2^n` `f64` device
 //! buffer when attached to a CUDA context via `with_gpu` or `with_gpu_auto`), indexed with
-//! qubit 0 as the least significant bit. Footprint is half that of [`StatevectorBackend`],
+//! qubit 0 as the least significant bit. Footprint is half that of [`StatevectorBackend`](crate::backend::statevector::StatevectorBackend),
 //! fitting one additional qubit in host RAM or VRAM and packing 2^15 amplitudes into a
 //! 256 KiB L2 tile (or 2^12 amplitudes into a 32 KiB GPU shared-memory tile).
 //!
@@ -17,8 +17,8 @@
 //! Supports all real gates natively, including `Fused`, `Fused2q`, `MultiFused`,
 //! `Multi2q`, `Cu`, `Mcu`, `Unitary`, `BatchPhase`, `DiagonalBatch`, and odd `Y`
 //! `PauliRot`. Gates with nonzero imaginary matrix entries return `BackendUnsupported`.
-//! Use [`circuit_is_real`] before running, or [`RealStatevectorBackend::promote_to_complex`]
-//! to hand off to [`StatevectorBackend`].
+//! Use [`RealStatevectorBackend::promote_to_complex`]
+//! to hand off to [`StatevectorBackend`](crate::backend::statevector::StatevectorBackend).
 //!
 //! # When to prefer this backend
 //!
@@ -56,9 +56,8 @@ use crate::limits::ResolvedLimits;
 
 pub(crate) use crate::gates::{REAL_EPS, SPECIALIZE_EPS, c_to_real, mat2_to_real, mat4_to_real};
 
-pub(crate) use snap::gate_is_structurally_real;
 use snap::*;
-pub use snap::{circuit_is_real, gate_is_real};
+pub(crate) use snap::{circuit_is_real, gate_is_structurally_real};
 
 /// Real `f64` statevector backend.
 pub struct RealStatevectorBackend {

@@ -7,9 +7,10 @@
 use crate::common::stats::assert_rate;
 use crate::qec_common;
 
+use prism_q::qec::{QecObservableReroute, run_qec_program_spd_rerouted};
 use prism_q::{
-    Gate, QecObservableReroute, QecOptions, QecProgram, QecRecordRef, QecTStrategy,
-    run_qec_program_reference, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
+    Gate, QecOptions, QecProgram, QecRecordRef, QecTStrategy, run_qec_program_reference,
+    run_qec_program_with_strategy,
 };
 use qec_common::ANALYTICAL_STRATEGIES;
 

@@ -60,7 +60,7 @@ pub mod circuit;
 pub mod circuits;
 #[cfg(feature = "distributed")]
 pub mod distributed;
-pub(crate) mod engines;
+pub mod engines;
 mod env_knobs;
 pub mod error;
 pub mod gates;
@@ -93,7 +93,7 @@ pub use backend::factored_stabilizer::FactoredStabilizerBackend;
 pub use backend::mpo::{DaoeAutocorrelatorReport, DaoeOptions, MpoBackend};
 pub use backend::mps::MpsBackend;
 pub use backend::product::ProductStateBackend;
-pub use backend::real_statevector::{RealStatevectorBackend, circuit_is_real, gate_is_real};
+pub use backend::real_statevector::RealStatevectorBackend;
 pub use backend::sparse::SparseBackend;
 pub use backend::stabilizer::StabilizerBackend;
 pub use backend::statevector::StatevectorBackend;
@@ -102,30 +102,28 @@ pub use backend::tn_bp::TensorNetworkBpBackend;
 pub use circuit::builder::CircuitBuilder;
 pub use circuit::dynamic::{DynamicProgram, DynamicProgramBuilder};
 pub use circuit::{
-    Circuit, ClassicalCondition, Instruction, ParamLink, Parameters, PreparedCircuit, SaveRecord,
-    SaveSpec, SavedValue, SvgOptions, TextOptions, TrotterOrder, ZxTeleportOptions,
-    ZxTeleportReport,
+    Circuit, ClassicalCondition, Instruction, ParamLink, Parameters, SaveRecord, SaveSpec,
+    SavedValue, SvgOptions, TextOptions, TrotterOrder, ZxTeleportOptions, ZxTeleportReport,
 };
 #[cfg(feature = "distributed-mpi")]
 pub use distributed::MpiComm;
 #[cfg(feature = "distributed")]
 pub use distributed::{DistributedContext, RankComm, SerialComm};
+pub use engines::unified_pauli::{
+    PauliAxis, PauliTerm, SpdObservableResult, SpdResult, SpdTruncation, SppObservableResult,
+    SppResult, run_spd, run_spd_with, run_spp,
+};
 pub use error::{PrismError, ResourceKind, ResourceLimit, Result};
 pub use gates::{Gate, GeneratorKind, McuData, UnitaryData};
 pub use limits::{LimitKnob, LimitSource, Limits, default_limits, set_default_limits};
 pub use qec::{
-    BpMethod, BpOsdDecoder, BpOsdOptions, CoherentBmpsOptions, CoherentLogicalChannel,
-    CoherentMultiRoundReport, CoherentSurfaceCode, CoherentSurfaceNoise, CoherentSurfaceSimulator,
-    CoherentSyndromeSamples, DetectorErrorModel, EffectiveDistance, ErrorMechanism, HeraldedDem,
-    LeadingAsymptote, MAX_COHERENT_SURFACE_DISTANCE, MAX_MAJORANA_SURFACE_DISTANCE,
-    MajoranaSplittingEstimate, MajoranaSplittingOptions, MajoranaSurfaceOracle, MatchingDecoder,
-    OsdMethod, QecBasis, QecCircuitNoise, QecCompiledRows, QecCompiledSampler, QecCorrelatedBranch,
-    QecDetectorReference, QecMeasurementRow, QecNoise, QecObservableEstimate, QecObservableReroute,
+    BpMethod, BpOsdDecoder, BpOsdOptions, DetectorErrorModel, EffectiveDistance, ErrorMechanism,
+    HeraldedDem, LeadingAsymptote, MatchingDecoder, OsdMethod, QecBasis, QecCircuitNoise,
+    QecCompiledSampler, QecCorrelatedBranch, QecDetectorReference, QecNoise, QecObservableEstimate,
     QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef, QecSampleResult, QecTStrategy,
     SplittingEstimate, SplittingLevel, SplittingOptions, TesseractDecodeReport, TesseractDecoder,
-    TesseractFallback, TesseractOptions, UnionFindDecoder, compile_qec_program_rows,
-    parse_qec_program, parse_stim_circuit, run_qec_program, run_qec_program_reference,
-    run_qec_program_spd_rerouted, run_qec_program_with_strategy,
+    TesseractFallback, TesseractOptions, UnionFindDecoder, parse_qec_program, parse_stim_circuit,
+    run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
 };
 pub use sim::calibration::{DeviceCalibration, GateCalibration, GateTimes, QubitCalibration};
 pub use sim::compiled::{
@@ -136,51 +134,19 @@ pub use sim::compiled::{
 };
 #[cfg(feature = "gpu")]
 pub use sim::compiled::{DevicePackedShots, run_shots_compiled_with_gpu};
-pub use sim::cubic_phase::{CubicPhaseOptions, CubicPhaseState, HypergraphC3};
-pub use sim::cyclotomic::{
-    CyclotomicEquivalenceReport, CyclotomicOptions, CyclotomicSupportReport,
-    check_clifford_t_equivalence, check_clifford_t_zero_support,
-};
-#[cfg(feature = "gpu")]
-pub use sim::cyclotomic::{
-    CyclotomicGpuOracle, check_clifford_t_equivalence_with_gpu,
-    check_clifford_t_zero_support_with_gpu,
-};
 pub use sim::gradient::{
     ExpectationGradient, ExpectationJacobian, ExpectationVjp, PauliDagAd, PauliDagGradient,
     PauliDagOptions, PreparedAdjoint, run_noisy_expectation_gradient,
 };
-pub use sim::homological::{ErrorChainComplex, noisy_marginals_analytical};
 pub use sim::noise::{
     DriftDistribution, GateFilter, NoiseBuilder, NoiseChannel, NoiseEvent, NoiseModel,
     NoisyCompiledSampler, ReadoutError, compile_noisy, density_matrix_expectation_values,
     run_shots_noisy,
 };
-pub use sim::orbit::{OrbitOptions, OrbitReport, OrbitState, OrbitSymmetryKind, simulate_orbit};
+pub use sim::prepared::PreparedCircuit;
 pub use sim::shadow::{ClassicalShadow, RobustShadowCalibration, ShadowEnsemble, ShadowEstimate};
-#[cfg(feature = "gpu")]
-pub use sim::spectral_dm::run_spectral_dm_gradient_with_gpu;
-pub use sim::spectral_dm::{
-    SpectralDmGradient, SpectralDmOptions, SpectralDmReport, SpectralDmState,
-    run_spectral_dm_gradient,
-};
 pub use sim::stabilizer_rank::{
-    StabRankResult, run_stabilizer_rank, run_stabilizer_rank_approx, stabilizer_inner_product,
-    stabilizer_overlap_sq,
-};
-pub use sim::supersite::{SuperSiteOptions, SuperSiteReport, SuperSiteState};
-pub use sim::surrogate::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
-#[cfg(feature = "gpu")]
-pub use sim::unified_pauli::{
-    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_observable_budgeted_gpu,
-    run_pauli_path_observable_gpu, run_spd_observable_budgeted_gpu,
-};
-pub use sim::unified_pauli::{
-    MitmOptions, MitmResult, MitmScheduleMode, PauliAxis, PauliTerm, SpdObservableResult,
-    SpdResult, SpdTruncation, SppObservableResult, SppResult, inverse_light_cone,
-    run_mitm_hamiltonian_parallel, run_mitm_observable, run_mitm_weighted_observable, run_spd,
-    run_spd_observable, run_spd_observable_budgeted, run_spd_observable_light_cone, run_spd_with,
-    run_spp, run_spp_observable,
+    StabRankResult, run_stabilizer_rank, stabilizer_inner_product, stabilizer_overlap_sq,
 };
 pub use sim::{
     BackendKind, BondReport, CountsResult, Engine, EntropyResult, Exactness, ExpectationResult,
@@ -202,8 +168,20 @@ pub mod __bench {
         SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
         sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
     };
+    pub use crate::backend::tensornetwork::expectation::{
+        scalar_expectation, scalar_expectation_capped,
+    };
+    #[cfg(feature = "distributed")]
+    pub mod loopback {
+        pub use crate::distributed::loopback::*;
+    }
     pub use crate::env_knobs::{bench_variant, bench_variant_b};
-    pub use crate::qec::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
+    pub mod cut_selection {
+        pub use crate::qec::cut_selection::*;
+    }
+    pub use crate::qec::runner::{
+        QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler,
+    };
     pub use crate::sim::stabilizer_rank::{
         CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
     };

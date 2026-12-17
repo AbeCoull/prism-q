@@ -1,11 +1,12 @@
 //! Unit tests for the trigonometric TCI surrogate.
 
+use crate::sim::prepared::PreparedCircuit;
 use num_complex::Complex64;
 
-use crate::circuit::{Circuit, Instruction, ParamLink, Parameters, PreparedCircuit};
+use crate::circuit::{Circuit, Instruction, ParamLink, Parameters};
+use crate::engines::surrogate::SurrogateOptions;
 use crate::gates::{BatchPhaseData, Gate};
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
-use crate::sim::surrogate::SurrogateOptions;
 use crate::{BackendKind, PauliAxis, PauliObservable, PauliTerm, PrismError};
 
 fn build_hea_tfim(n: usize, layers: usize) -> (Circuit, Parameters, PauliObservable) {

@@ -1,8 +1,8 @@
 //! Trigonometric tensor cross interpolation (TCI) surrogate for smooth expectation values
-//! `E(theta)` and exact analytic gradients over the parameter space of a [`PreparedCircuit`].
+//! `E(theta)` and exact analytic gradients over the parameter space of a prepared circuit.
 
 use crate::circuit::noise::{NoiseChannel, NoiseModel};
-use crate::circuit::{Circuit, Instruction, Parameters, PreparedCircuit};
+use crate::circuit::{Circuit, Instruction, Parameters};
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
 use crate::observable::{PauliObservable, validate_weighted_observable};
@@ -20,7 +20,7 @@ fn invalid(message: impl Into<String>) -> PrismError {
     }
 }
 
-/// Controls for [`PreparedCircuit::compile_surrogate`].
+/// Controls for compiling a [`TrigonometricSurrogate`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurrogateOptions {
     /// Target cross interpolation tolerance relative to `max(1, max |E|)`. Default: `1e-6`.
@@ -740,15 +740,16 @@ fn compute_param_order(template: &Circuit, params: &Parameters) -> Vec<usize> {
     order
 }
 
-/// Compile a [`TrigonometricSurrogate`] over `prepared` for `observable`.
+/// Compile a [`TrigonometricSurrogate`] over `template` for `observable` using a batched
+/// deterministic expectation oracle.
 pub(crate) fn compile_prepared_surrogate(
-    prepared: &mut PreparedCircuit,
     template: &Circuit,
     params: &Parameters,
     noise: Option<&NoiseModel>,
     observable: &PauliObservable,
     options: &SurrogateOptions,
     seed: u64,
+    mut eval_batch: impl FnMut(&[Vec<f64>]) -> Result<Vec<f64>>,
 ) -> Result<TrigonometricSurrogate> {
     validate_weighted_observable(observable.terms(), template.num_qubits)?;
     let num_slots = params.num_slots();
@@ -776,16 +777,7 @@ pub(crate) fn compile_prepared_surrogate(
             }
             orig_batch.push(orig);
         }
-        let results = prepared.observable_expectation_many(&orig_batch, observable, seed)?;
-        if results.iter().any(|r| r.std_error.is_some()) {
-            return Err(PrismError::IncompatibleBackend {
-                backend: "stochastic".to_string(),
-                reason: "trigonometric surrogate compilation requires a deterministic \
-                         expectation oracle"
-                    .to_string(),
-            });
-        }
-        Ok(results.into_iter().map(|r| r.mean).collect())
+        eval_batch(&orig_batch)
     })?;
 
     let max_n = fit.cores.iter().map(|c| c.n_phys).max().unwrap_or(1);

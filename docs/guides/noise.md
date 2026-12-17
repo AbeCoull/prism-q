@@ -230,7 +230,8 @@ measurement detects, and `noisy_marginals(noiseless)` maps noiseless record marg
 noisy ones.
 
 ```rust
-use prism_q::{CircuitBuilder, ErrorChainComplex, NoiseModel, noisy_marginals_analytical};
+use prism_q::engines::homological::{ErrorChainComplex, noisy_marginals_analytical};
+use prism_q::{CircuitBuilder, NoiseModel};
 
 let ghz = CircuitBuilder::new_with_classical(3, 3).h(0).cx(0, 1).cx(1, 2).measure_all().build();
 let noise = NoiseModel::uniform_depolarizing(&ghz, 0.01);
@@ -274,9 +275,10 @@ dense density matrix ceiling without sampling noise trajectories:
   `l2_discarded`, and `exact`.
 
 ```rust
+use prism_q::engines::spectral_dm::{SpectralDmOptions, run_spectral_dm_gradient};
 use prism_q::{
     CircuitBuilder, NoiseModel, PauliDagOptions, PauliObservable, PauliTerm,
-    SpectralDmOptions, run_noisy_expectation_gradient, run_spectral_dm_gradient,
+    run_noisy_expectation_gradient,
 };
 
 let mut b = CircuitBuilder::new(2);

@@ -28,13 +28,15 @@ use common::{
 use criterion::{BenchmarkGroup, measurement::WallTime};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 #[cfg(feature = "bench-internal")]
-use prism_q::qec::cut_selection::{InteractionGraph, cut_score, min_fill_treewidth_proxy};
+use prism_q::__bench::cut_selection::{InteractionGraph, cut_score, min_fill_treewidth_proxy};
+use prism_q::engines::unified_pauli::{
+    run_spd_observable, run_spd_observable_budgeted, run_spd_observable_light_cone,
+};
 #[cfg(feature = "bench-internal")]
 use prism_q::qec::observable_reroute::{cone_telemetry, min_cone_z_representative, xor_z_support};
 use prism_q::{
     BackendKind, Circuit, Gate, PauliTerm, QecOptions, QecProgram, QecRecordRef, QecTStrategy,
-    SpdTruncation, circuits, run_qec_program_with_strategy, run_spd_observable,
-    run_spd_observable_budgeted, run_spd_observable_light_cone, simulate,
+    SpdTruncation, circuits, run_qec_program_with_strategy, simulate,
 };
 #[cfg(feature = "bench-internal")]
 use std::collections::HashSet;

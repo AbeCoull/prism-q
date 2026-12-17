@@ -766,7 +766,7 @@ fn bench_noisy_trajectory_and_spectral_dm(c: &mut Criterion) {
 
     let mut sdm_group = c.benchmark_group("spectral_dm");
     configure_group(&mut sdm_group);
-    let opts = prism_q::SpectralDmOptions {
+    let opts = prism_q::engines::spectral_dm::SpectralDmOptions {
         max_rank: 16,
         eigen_cutoff: 1e-12,
         fuse_unitary_runs: true,
@@ -777,7 +777,8 @@ fn bench_noisy_trajectory_and_spectral_dm(c: &mut Criterion) {
         let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 5e-3);
         sdm_group.bench_function(BenchmarkId::new("hea_d3", n), |b| {
             b.iter(|| {
-                let mut state = prism_q::SpectralDmState::new(n, opts).unwrap();
+                let mut state =
+                    prism_q::engines::spectral_dm::SpectralDmState::new(n, opts).unwrap();
                 state.evolve(&circuit, Some(&noise)).unwrap();
                 black_box(state.trace())
             });
@@ -790,7 +791,8 @@ fn bench_noisy_trajectory_and_spectral_dm(c: &mut Criterion) {
         let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 5e-3);
         sdm_group.bench_function(BenchmarkId::new("hea_d2_r16", n), |b| {
             b.iter(|| {
-                let mut state = prism_q::SpectralDmState::new(n, opts).unwrap();
+                let mut state =
+                    prism_q::engines::spectral_dm::SpectralDmState::new(n, opts).unwrap();
                 state.evolve(&circuit, Some(&noise)).unwrap();
                 black_box(state.trace())
             });
@@ -812,8 +814,14 @@ fn bench_noisy_trajectory_and_spectral_dm(c: &mut Criterion) {
         sdm_group.bench_function(BenchmarkId::new("gradient", n), |b| {
             b.iter(|| {
                 black_box(
-                    prism_q::run_spectral_dm_gradient(&circuit, Some(&noise), &ham, &params, opts)
-                        .unwrap(),
+                    prism_q::engines::spectral_dm::run_spectral_dm_gradient(
+                        &circuit,
+                        Some(&noise),
+                        &ham,
+                        &params,
+                        opts,
+                    )
+                    .unwrap(),
                 )
             });
         });

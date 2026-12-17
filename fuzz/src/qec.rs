@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use prism_q::qec::compile_qec_program_rows;
 use prism_q::{
     BpOsdDecoder, DetectorErrorModel, Gate, PackedShots, QecBasis, QecCorrelatedBranch,
     QecDetectorReference, QecNoise, QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    QecTStrategy, compile_qec_program_rows, parse_qec_program, parse_stim_circuit, run_qec_program,
+    QecTStrategy, parse_qec_program, parse_stim_circuit, run_qec_program,
     run_qec_program_reference, run_qec_program_with_strategy,
 };
 

@@ -11,14 +11,16 @@ use std::sync::Arc;
 
 use num_complex::Complex64;
 use prism_q::circuit::{Circuit, Instruction, smallvec};
+use prism_q::engines::unified_pauli::run_pauli_path_observable;
+use prism_q::engines::unified_pauli::{
+    GPU_PAULI_PATH_MAX_QUBITS, run_pauli_path_observable_budgeted_gpu,
+    run_pauli_path_observable_gpu, run_spd_observable_budgeted, run_spd_observable_budgeted_gpu,
+};
 use prism_q::gates::Gate;
 use prism_q::gpu::GpuContext;
 use prism_q::sim::noise::density_matrix_expectation_values;
-use prism_q::sim::unified_pauli::run_pauli_path_observable;
 use prism_q::{
-    BackendKind, GPU_PAULI_PATH_MAX_QUBITS, NoiseChannel, NoiseEvent, NoiseModel, PauliTerm,
-    PrismError, ReadoutError, run_pauli_path_observable_budgeted_gpu,
-    run_pauli_path_observable_gpu, run_spd_observable_budgeted, run_spd_observable_budgeted_gpu,
+    BackendKind, NoiseChannel, NoiseEvent, NoiseModel, PauliTerm, PrismError, ReadoutError,
     simulate,
 };
 

@@ -51,9 +51,7 @@ LAYER_RANK: dict[str, int] = {
 }
 
 # Explicit grandfathered upward edges: (relative path, target top module, line substring).
-DAG_ALLOWLIST: set[tuple[str, str, str]] = {
-    ("src/circuit/mod.rs", "sim", "pub use crate::sim::prepared::PreparedCircuit;"),
-}
+DAG_ALLOWLIST: set[tuple[str, str, str]] = set()
 
 CRATE_REF_RE = re.compile(r"\bcrate::([a-z_][a-z0-9_]*)\b")
 PUB_MOD_RE = re.compile(r"^\s*pub\s+mod\s+([a-z_][a-z0-9_]*)\s*;")

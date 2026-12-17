@@ -218,7 +218,9 @@ fn zero_rate_readout_stays_pauli_only() {
     let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
     noise.with_readout_error(0.0, 0.0);
     assert!(noise.is_pauli_only());
-    assert!(prism_q::noisy_marginals_analytical(&circuit, &noise, 42).is_ok());
+    assert!(
+        prism_q::engines::homological::noisy_marginals_analytical(&circuit, &noise, 42).is_ok()
+    );
 
     noise.set_bit_readout_error(0, 0.0, 0.02);
     assert!(!noise.is_pauli_only());

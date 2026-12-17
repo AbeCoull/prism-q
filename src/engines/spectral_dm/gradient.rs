@@ -158,7 +158,7 @@ pub(super) fn replay_compression_forward(
 /// ```
 /// use prism_q::circuit::{Circuit, Parameters};
 /// use prism_q::gates::Gate;
-/// use prism_q::sim::spectral_dm::{SpectralDmOptions, run_spectral_dm_gradient};
+/// use prism_q::engines::spectral_dm::{SpectralDmOptions, run_spectral_dm_gradient};
 /// use prism_q::{PauliObservable, PauliTerm};
 ///
 /// let mut c = Circuit::new(2, 0);

@@ -86,7 +86,7 @@ impl QecProgram {
     /// True when any op is a leakage annotation, which routes
     /// [`run_qec_program`](super::run_qec_program) to the leakage sampler and fills
     /// [`QecSampleResult::heralds`]; with active leakage, an `EXP_VAL` op is rejected.
-    pub fn has_leakage(&self) -> bool {
+    pub(crate) fn has_leakage(&self) -> bool {
         self.ops
             .iter()
             .any(|op| matches!(op, QecOp::Noise { channel, .. } if channel.is_leakage()))

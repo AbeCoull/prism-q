@@ -1,7 +1,7 @@
 //! PyO3 bindings for trigonometric TCI surrogates over a `PreparedCircuit`.
 
 use numpy::PyArray1;
-use prism_q::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
+use prism_q::engines::surrogate::{SurrogateOptions, SurrogateReport, TrigonometricSurrogate};
 use pyo3::prelude::*;
 
 use crate::error::PyPrismResult;

@@ -4,7 +4,7 @@
 
 pub mod comm;
 #[cfg(any(test, feature = "bench-internal"))]
-pub mod loopback;
+pub(crate) mod loopback;
 
 use std::sync::Arc;
 

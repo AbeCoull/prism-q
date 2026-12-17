@@ -3,10 +3,10 @@ use super::common::{
     SEED, bench_noisy_shots, bench_run_sweep, bench_shots, configure_group, mid_measured_chain,
 };
 use criterion::{BenchmarkId, Criterion};
+#[cfg(feature = "bench-internal")]
+use prism_q::__bench::{scalar_expectation, scalar_expectation_capped};
 use prism_q::backend::Backend;
 use prism_q::backend::tensornetwork::TensorNetworkBackend;
-#[cfg(feature = "bench-internal")]
-use prism_q::backend::tensornetwork::{scalar_expectation, scalar_expectation_capped};
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::{BackendKind, Limits, PauliTerm, circuits, sim};

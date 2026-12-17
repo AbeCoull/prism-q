@@ -1,5 +1,6 @@
 use super::*;
 use crate::gates::Gate;
+use crate::sim::prepared::PreparedCircuit;
 use std::cell::Cell;
 
 fn limits() -> ResolvedLimits {
@@ -853,7 +854,7 @@ fn auto_noisy_expectations_route_damped_circuits_to_pauli_path_with_l1_certifica
 
 #[test]
 fn below_cap_cpu_auto_real_statevector_plan_execution_and_controls() {
-    use crate::circuit::{Parameters, PreparedCircuit};
+    use crate::circuit::Parameters;
     use crate::observable::PauliObservable;
 
     fn dense_real_circuit(n: usize) -> Circuit {
@@ -1319,7 +1320,7 @@ fn prepared_route_require_exact_preserves_explicit_backend_kind() {
 
 #[test]
 fn prepared_circuit_auto_does_not_lock_sparse_from_zero_template_angles() {
-    use crate::circuit::PreparedCircuit;
+    use crate::sim::prepared::PreparedCircuit;
 
     let n = 16;
     let mut builder = crate::CircuitBuilder::new(n);

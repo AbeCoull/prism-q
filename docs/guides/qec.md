@@ -529,7 +529,7 @@ codes under coherent noise:
 
 ```rust
 use num_complex::Complex64;
-use prism_q::{
+use prism_q::qec::{
     CoherentBmpsOptions, CoherentSurfaceCode, CoherentSurfaceNoise,
     CoherentSurfaceSimulator, MAX_COHERENT_SURFACE_DISTANCE,
 };

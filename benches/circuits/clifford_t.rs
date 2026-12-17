@@ -54,7 +54,7 @@ fn bench_pauli_path_noisy_expectation(c: &mut Criterion) {
         let circuit = circuits::hardware_efficient_ansatz(n, 2, SEED);
         let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, PAULI_PATH_NOISE);
         let observables = vec![vec![PauliTerm::z(0)]];
-        let probe = prism_q::sim::unified_pauli::run_pauli_path_observable(
+        let probe = prism_q::engines::unified_pauli::run_pauli_path_observable(
             &circuit,
             &noise,
             &observables[0],
@@ -264,13 +264,15 @@ fn bench_stabilizer_rank(c: &mut Criterion) {
 
         group.bench_function(BenchmarkId::new("approx_256", &id), |b| {
             b.iter(|| {
-                prism_q::run_stabilizer_rank_approx(&circuit, 256, 42).unwrap();
+                prism_q::sim::stabilizer_rank::run_stabilizer_rank_approx(&circuit, 256, 42)
+                    .unwrap();
             });
         });
 
         group.bench_function(BenchmarkId::new("approx_1024", &id), |b| {
             b.iter(|| {
-                prism_q::run_stabilizer_rank_approx(&circuit, 1024, 42).unwrap();
+                prism_q::sim::stabilizer_rank::run_stabilizer_rank_approx(&circuit, 1024, 42)
+                    .unwrap();
             });
         });
     }
@@ -533,7 +535,7 @@ fn bench_spp(c: &mut Criterion) {
 
         group.bench_function(BenchmarkId::new("spp_10k", &id), |b| {
             b.iter(|| {
-                prism_q::sim::unified_pauli::run_spp(&circuit, num_samples, 42).unwrap();
+                prism_q::engines::unified_pauli::run_spp(&circuit, num_samples, 42).unwrap();
             });
         });
     }
@@ -541,14 +543,14 @@ fn bench_spp(c: &mut Criterion) {
     let circuit_100t = random_t_insertion_circuit(20, 100, SEED);
     group.bench_function(BenchmarkId::new("spp_10k", "20q_100t"), |b| {
         b.iter(|| {
-            prism_q::sim::unified_pauli::run_spp(&circuit_100t, num_samples, 42).unwrap();
+            prism_q::engines::unified_pauli::run_spp(&circuit_100t, num_samples, 42).unwrap();
         });
     });
 
     let circuit_1000t = random_t_insertion_circuit(50, 1000, SEED);
     group.bench_function(BenchmarkId::new("spp_10k", "50q_1000t"), |b| {
         b.iter(|| {
-            prism_q::sim::unified_pauli::run_spp(&circuit_1000t, num_samples, 42).unwrap();
+            prism_q::engines::unified_pauli::run_spp(&circuit_1000t, num_samples, 42).unwrap();
         });
     });
 
@@ -562,7 +564,7 @@ fn bench_spp(c: &mut Criterion) {
     ] {
         group.bench_function(BenchmarkId::new("spp_10k", name), |b| {
             b.iter(|| {
-                prism_q::sim::unified_pauli::run_spp(circuit, num_samples, 42).unwrap();
+                prism_q::engines::unified_pauli::run_spp(circuit, num_samples, 42).unwrap();
             });
         });
     }
@@ -587,7 +589,7 @@ fn bench_coalesce_baseline(c: &mut Criterion) {
 
         group.bench_function(BenchmarkId::new("spp_10k", label), |b| {
             b.iter(|| {
-                prism_q::sim::unified_pauli::run_spp(&circuit, num_samples, 42).unwrap();
+                prism_q::engines::unified_pauli::run_spp(&circuit, num_samples, 42).unwrap();
             });
         });
     }
@@ -896,7 +898,10 @@ fn bench_spd_observable_pruning(c: &mut Criterion) {
     group.bench_function("ising2d_5x5_d3_exact", |b| {
         b.iter(|| {
             black_box(
-                prism_q::run_spd_observable_light_cone(&ising2d, &ising_obs, 0.0, 0).unwrap(),
+                prism_q::engines::unified_pauli::run_spd_observable_light_cone(
+                    &ising2d, &ising_obs, 0.0, 0,
+                )
+                .unwrap(),
             );
         });
     });
@@ -905,7 +910,12 @@ fn bench_spd_observable_pruning(c: &mut Criterion) {
     let qaoa_obs = [PauliTerm::z(10), PauliTerm::z(11)];
     group.bench_function("qaoa_3reg_20q_p2_exact", |b| {
         b.iter(|| {
-            black_box(prism_q::run_spd_observable_light_cone(&qaoa, &qaoa_obs, 0.0, 0).unwrap());
+            black_box(
+                prism_q::engines::unified_pauli::run_spd_observable_light_cone(
+                    &qaoa, &qaoa_obs, 0.0, 0,
+                )
+                .unwrap(),
+            );
         });
     });
 
@@ -913,7 +923,10 @@ fn bench_spd_observable_pruning(c: &mut Criterion) {
     let hea_obs = [PauliTerm::z(10)];
     group.bench_function("hea_20q_l4_budget4k", |b| {
         b.iter(|| {
-            black_box(prism_q::run_spd_observable_budgeted(&hea, &hea_obs, 4096).unwrap());
+            black_box(
+                prism_q::engines::unified_pauli::run_spd_observable_budgeted(&hea, &hea_obs, 4096)
+                    .unwrap(),
+            );
         });
     });
 
@@ -921,7 +934,7 @@ fn bench_spd_observable_pruning(c: &mut Criterion) {
     group.bench_function("pauli_path_ising2d_5x5_d3_exact", |b| {
         b.iter(|| {
             black_box(
-                prism_q::sim::unified_pauli::run_pauli_path_observable(
+                prism_q::engines::unified_pauli::run_pauli_path_observable(
                     &ising2d,
                     &ising_noise,
                     &ising_obs,

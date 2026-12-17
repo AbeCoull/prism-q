@@ -30,7 +30,7 @@ MUTATIONS = (
     ),
     Mutation(
         "target_order",
-        "src/circuit/fusion/mod.rs",
+        "src/circuit/fusion/passes_2q.rs",
         "        swap_qubit_order_4x4(mat)\n",
         "        *mat\n",
         "integration",
@@ -38,7 +38,7 @@ MUTATIONS = (
     ),
     Mutation(
         "parameter_replay",
-        "src/circuit/replay/mod.rs",
+        "src/circuit/replay/eval.rs",
         "        *angle = theta;\n        return true;\n",
         "        let _ = (angle, theta);\n        return true;\n",
         "integration",

@@ -27,25 +27,28 @@ the condition under `# Panics`. `debug_assert!` is used for internal invariants 
 
 ## Public API surface
 
-Top-level re-exports from `src/lib.rs`. The full generated documentation is on
+Top-level re-exports from `src/lib.rs` form the Tier 1 core surface. Specialized
+research engines live under `prism_q::engines` (Tier 2), and experimental modules
+behind a feature flag such as `prism_q::pulse` form Tier 3 (see
+[Stability Contract](./stability.md)). The full generated documentation is on
 [docs.rs](https://docs.rs/prism-q).
 
 | Area | Items |
 | --- | --- |
-| Simulation | `simulate`, `Simulate`, `Unseeded`, `Seeded`, `run_on`, `run_on_state`, `run_qasm`, `PauliObservable`, `ObservableExpectation`, `ObservableVariance`, `ExpectationResult`, `OverlapResult`, `bitstring` |
+| Simulation | `simulate`, `Simulate`, `Unseeded`, `Seeded`, `run_on`, `run_on_state`, `run_qasm`, `run_qasm_dynamic`, `PauliObservable`, `ObservableExpectation`, `ObservableVariance`, `ExpectationResult`, `OverlapResult`, `bitstring` |
 | Route inspection | `Query`, `Plan`, `PlanFallback`, `PlannedExactness`, `RejectReason`, `RouteRule`, `MemoryEstimate`, `MemoryEstimateKind` |
 | Limits | `Limits`, `LimitKnob`, `LimitSource`, `default_limits`, `set_default_limits` |
 | Dynamic programs | `DynamicProgram`, `DynamicProgramBuilder`, `simulate_program`, `SimulateProgram` |
-| Gradients | `ExpectationGradient`, returned by `Simulate::expectation_gradient`, `Simulate::expectation_gradient_shift` and `PreparedCircuit`; noisy DAG AD via `PauliDagAd`, `PauliDagGradient`, `PauliDagOptions`, `run_noisy_expectation_gradient`; spectral DM adjoint via `SpectralDmGradient`, `run_spectral_dm_gradient`, and `run_spectral_dm_gradient_with_gpu` (`gpu`) |
-| Parameters | `Parameters`, `ParamLink`, `PreparedCircuit`, `TrigonometricSurrogate`, `SurrogateOptions`, `SurrogateReport` |
-| Compiled sampling | `compile_measurements`, `compile_forward`, `compile_detector_sampler`, `compile_noisy`, `run_shots_compiled`, `run_shots_noisy`, `noisy_marginals_analytical`, `density_matrix_expectation_values`, `CompiledSampler`, `CompiledDetectorSampler`, `DetectorSampleBatch`; with `gpu`: `run_shots_compiled_with_gpu`, `DevicePackedShots` |
+| Gradients | `ExpectationGradient`, `ExpectationJacobian`, `ExpectationVjp`, returned by `Simulate::expectation_gradient`, `Simulate::expectation_gradient_shift` and `PreparedCircuit`; noisy DAG AD via `PauliDagAd`, `PauliDagGradient`, `PauliDagOptions`, `run_noisy_expectation_gradient` |
+| Parameters | `Parameters`, `ParamLink`, `PreparedCircuit` |
+| Compiled sampling | `compile_measurements`, `compile_forward`, `compile_detector_sampler`, `compile_noisy`, `run_shots_compiled`, `run_shots_noisy`, `density_matrix_expectation_values`, `CompiledSampler`, `CompiledDetectorSampler`, `DetectorSampleBatch`; with `gpu`: `run_shots_compiled_with_gpu`, `DevicePackedShots` |
 | Accumulators | `ShotAccumulator`, `HistogramAccumulator`, `MarginalsAccumulator`, `PauliExpectationAccumulator`, `CorrelatorAccumulator`, `NullAccumulator`, `PackedShots`, `ShotLayout`, `ParityStats` |
-| Noise | `NoiseModel`, `NoiseBuilder`, `NoiseChannel`, `NoiseEvent`, `GateFilter`, `ReadoutError`, `DriftDistribution`, `NoisyCompiledSampler`, `DeviceCalibration`, `QubitCalibration`, `GateCalibration`, `GateTimes`, `ErrorChainComplex` |
-| Native QEC | `parse_qec_program`, `parse_stim_circuit`, `compile_qec_program_rows`, `run_qec_program`, `run_qec_program_reference`, `run_qec_program_with_strategy`, `run_qec_program_spd_rerouted`, `QecProgram`, `QecOp`, `QecOptions`, `QecSampleResult`, `QecBasis`, `QecPauli`, `QecRecordRef`, `QecNoise`, `QecCorrelatedBranch`, `QecCircuitNoise`, `QecDetectorReference`, `QecMeasurementRow`, `QecCompiledRows`, `QecCompiledSampler`, `QecObservableEstimate`, `QecObservableReroute`, `QecTStrategy` |
-| QEC decoding and coherent QEC | `DetectorErrorModel`, `ErrorMechanism`, `HeraldedDem`, `EffectiveDistance`, `LeadingAsymptote`, `UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`, `BpOsdOptions`, `BpMethod`, `OsdMethod`, `TesseractDecoder`, `TesseractOptions`, `TesseractFallback`, `TesseractDecodeReport`, `SplittingOptions`, `SplittingEstimate`, `SplittingLevel`, `CoherentSurfaceSimulator`, `CoherentSurfaceCode`, `CoherentSurfaceNoise`, `CoherentBmpsOptions`, `CoherentLogicalChannel`, `CoherentMultiRoundReport`, `CoherentSyndromeSamples`, `MAX_COHERENT_SURFACE_DISTANCE`, `MajoranaSurfaceOracle`, `MajoranaSplittingOptions`, `MajoranaSplittingEstimate`, `MAX_MAJORANA_SURFACE_DISTANCE` |
-| Clifford+T and Pauli engines | `run_stabilizer_rank`, `run_stabilizer_rank_approx`, `stabilizer_overlap_sq`, `stabilizer_inner_product`, `StabRankResult`, `run_spp`, `run_spp_observable`, `run_spd`, `run_spd_with`, `run_spd_observable`, `run_spd_observable_budgeted`, `run_spd_observable_light_cone`, `inverse_light_cone`, `run_mitm_observable`, `run_mitm_weighted_observable`, `run_mitm_hamiltonian_parallel`, `MitmOptions`, `MitmResult`, `MitmScheduleMode`, `PauliAxis`, `PauliTerm`, `SppResult`, `SppObservableResult`, `SpdResult`, `SpdObservableResult`, `SpdTruncation` |
-| Specialized engines | `SpectralDmState`, `SpectralDmOptions`, `SpectralDmReport`, `OrbitState`, `OrbitOptions`, `OrbitReport`, `OrbitSymmetryKind`, `simulate_orbit`, `CubicPhaseState`, `CubicPhaseOptions`, `HypergraphC3`, `SuperSiteState`, `SuperSiteOptions`, `SuperSiteReport`, `DaoeOptions`, `DaoeAutocorrelatorReport`, `ZxTeleportOptions`, `ZxTeleportReport`, `circuit_is_real`, `gate_is_real` |
-| Circuits and gates | `Circuit`, `CircuitBuilder`, `TrotterOrder`, `Instruction`, `ClassicalCondition`, `SaveSpec`, `SaveRecord`, `SavedValue`, `SvgOptions`, `TextOptions`, `Gate`, `GeneratorKind`, `McuData`, `UnitaryData` |
+| Noise | `NoiseModel`, `NoiseBuilder`, `NoiseChannel`, `NoiseEvent`, `GateFilter`, `ReadoutError`, `DriftDistribution`, `NoisyCompiledSampler`, `DeviceCalibration`, `QubitCalibration`, `GateCalibration`, `GateTimes` |
+| Native QEC | `parse_qec_program`, `parse_stim_circuit`, `run_qec_program`, `run_qec_program_reference`, `run_qec_program_with_strategy`, `QecProgram`, `QecOp`, `QecOptions`, `QecSampleResult`, `QecBasis`, `QecPauli`, `QecRecordRef`, `QecNoise`, `QecCorrelatedBranch`, `QecCircuitNoise`, `QecDetectorReference`, `QecCompiledSampler`, `QecObservableEstimate`, `QecTStrategy` (row compiler helpers and coherent/Majorana surface oracles live under `prism_q::qec`) |
+| QEC decoding | `DetectorErrorModel`, `ErrorMechanism`, `HeraldedDem`, `EffectiveDistance`, `LeadingAsymptote`, `UnionFindDecoder`, `MatchingDecoder`, `BpOsdDecoder`, `BpOsdOptions`, `BpMethod`, `OsdMethod`, `TesseractDecoder`, `TesseractOptions`, `TesseractFallback`, `TesseractDecodeReport`, `SplittingOptions`, `SplittingEstimate`, `SplittingLevel` |
+| Clifford+T and Pauli core | `run_stabilizer_rank`, `stabilizer_overlap_sq`, `stabilizer_inner_product`, `StabRankResult`, `run_spp`, `run_spd`, `run_spd_with`, `PauliAxis`, `PauliTerm`, `SppResult`, `SppObservableResult`, `SpdResult`, `SpdObservableResult`, `SpdTruncation` |
+| Specialized engines (`prism_q::engines`) | `spectral_dm` (`SpectralDmState`, `SpectralDmOptions`, `SpectralDmReport`, `SpectralDmGradient`, `run_spectral_dm_gradient`), `surrogate` (`TrigonometricSurrogate`, `SurrogateOptions`, `SurrogateReport`), `homological` (`ErrorChainComplex`, `noisy_marginals_analytical`), `orbit` (`OrbitState`, `OrbitOptions`, `OrbitReport`, `OrbitSymmetryKind`, `simulate_orbit`), `cubic_phase` (`CubicPhaseState`, `CubicPhaseOptions`, `HypergraphC3`), `cyclotomic` (`CyclotomicOptions`, `check_clifford_t_equivalence`, `check_clifford_t_zero_support`, `CyclotomicGpuOracle`), `supersite` (`SuperSiteState`, `SuperSiteOptions`, `SuperSiteReport`), `unified_pauli` (MITM, light-cone, and GPU Pauli-path entry points) |
+| Circuits and gates | `Circuit`, `CircuitBuilder`, `TrotterOrder`, `Instruction`, `ClassicalCondition`, `SaveSpec`, `SaveRecord`, `SavedValue`, `SvgOptions`, `TextOptions`, `ZxTeleportOptions`, `ZxTeleportReport`, `DaoeOptions`, `DaoeAutocorrelatorReport`, `Gate`, `GeneratorKind`, `McuData`, `UnitaryData` |
 | Results and provenance | `BackendKind`, `RunOutcome`, `CountsResult`, `MarginalsResult`, `ShotsResult`, `ReducedDensityMatrix`, `EntropyResult`, `Probabilities`, `FactoredBlock`, `RunMetadata`, `BondReport`, `Engine`, `Exactness`, `Placement`, `ResolvedBackend` |
 | Errors | `PrismError`, `ResourceLimit`, `ResourceKind`, `Result` |
 | Backends | `StatevectorBackend`, `RealStatevectorBackend`, `StabilizerBackend`, `SparseBackend`, `MpsBackend`, `MpoBackend`, `CampsBackend`, `ProductStateBackend`, `TensorNetworkBackend`, `TensorNetworkBpBackend`, `FactoredBackend`, `FactoredStabilizerBackend`, `DensityMatrixBackend`; with `distributed`: `DistributedStatevectorBackend`, `DistributedContext`, `RankComm`, `SerialComm`; with `distributed-mpi`: `MpiComm` |
@@ -54,11 +57,12 @@ Top-level re-exports from `src/lib.rs`. The full generated documentation is on
 
 Not re-exported at the root but part of the documented surface: the `Backend` trait and
 `BasisSamples` at `prism_q::backend`, `run_batch` at `prism_q::sim`, `parse_dynamic` and
-the IR types under `prism_q::circuit::openqasm` and `prism_q::circuit::dynamic`, and the
-accumulator chunk size helpers (`default_chunk_size`, `optimal_chunk_size`) at
-`prism_q::sim::compiled`. `Backend` is sealed: only the crate implements it, so a new
-method is additive. Items behind the `bench-internal` feature (`bench_variant`, the sweep
-profile helpers, `QecProfiledSampler`) are benchmark tooling, not public API.
+the IR types under `prism_q::circuit::openqasm` and `prism_q::circuit::dynamic`, the
+specialized engines under `prism_q::engines`, the coherent and Majorana QEC oracles and
+row compiler under `prism_q::qec`, and the accumulator chunk size helpers
+(`default_chunk_size`, `optimal_chunk_size`) at `prism_q::sim::compiled`. `Backend` is
+sealed: only the crate implements it, so a new method is additive. Items behind the
+`bench-internal` feature (`prism_q::__bench`) are benchmark tooling, not public API.
 
 The complete item list is checked in as [`public-api.txt`](public-api.txt), generated by
 `cargo public-api` with `--features "parallel gpu distributed"`. CI regenerates it and

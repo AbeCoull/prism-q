@@ -149,6 +149,8 @@ jobs:
           bash scripts/kani.sh --check
       - name: Correctness tooling tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Architectural guardrails
+        run: python3 scripts/arch_audit.py
       # A new public Rust item needs a decision in bindings/python/parity.toml. The
       # wheel jobs run this too, but only after a full extension build.
       - name: Python parity manifest

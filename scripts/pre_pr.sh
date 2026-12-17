@@ -9,10 +9,13 @@
 #
 # Checks and what triggers them:
 #
-#   audit-layout       every run; warns, never fails. A source file over the line
-#                      budget (scripts/pre_pr_layout_baseline.txt lists the files
-#                      already over it), a new #[path] module attribute, or a `_ =>`
-#                      arm added to a match over Gate variants.
+#   audit-layout       every run; warns, never fails. A new #[path] module attribute or
+#                      a `_ =>` arm added to a match over Gate variants.
+#   audit-arch         any .rs file, scripts/arch_audit.py, or layout/bench-internal
+#                      baseline. Enforces the internal src/ module DAG, the 1,500-line
+#                      file and 600-line mod.rs ratchets across src/ and
+#                      bindings/python/src/, the bench-internal pub boundary, and
+#                      Backend trait hygiene for pub modules under src/backend/.
 #   audit-*            every run. A bench_variant switch left in src/ or benches/;
 #                      an edit to CHANGELOG.md, which git-cliff writes at release.
 #   local-hook         when .git/hooks/pre-pr-local exists, runs it with the diff
@@ -257,6 +260,17 @@ ci_env() {
     sed -n "s/^  $1: //p" .github/workflows/ci.yml | head -1
 }
 
+find_python_stdlib() {
+    local candidate
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 find_python() {
     local candidate
     for candidate in python3 python; do
@@ -311,23 +325,13 @@ audit_changelog() {
     return 1
 }
 
-LINE_BUDGET=2000
+audit_arch() {
+    "$PYTHON_STDLIB" scripts/arch_audit.py
+}
 
 # Warnings for the code organization rules, one per line. Never fails the run.
 layout_warnings() {
-    local f lines base n gate_arm baseline=scripts/pre_pr_layout_baseline.txt
-    for f in "${CHANGED[@]}"; do
-        [[ "$f" == src/*.rs && -f "$f" ]] || continue
-        lines="$(wc -l < "$f")"
-        (( lines > LINE_BUDGET )) || continue
-        base=""
-        [[ -f "$baseline" ]] && base="$(awk -v f="$f" '$2 == f { print $1 }' "$baseline")"
-        if [[ -z "$base" ]]; then
-            echo "$f: $lines lines, over the $LINE_BUDGET line budget; split it along its seams"
-        elif (( lines > base )); then
-            echo "$f: grew from $base to $lines lines, already over the $LINE_BUDGET line budget"
-        fi
-    done
+    local f n gate_arm
     # A #[path] line counts as new unless the same text was removed elsewhere (a move).
     LC_ALL=C awk -F $'\x1f' '
         $5 !~ /^[[:space:]]*#\[(cfg_attr\(.*,[[:space:]]*)?path[[:space:]]*=/ || $2 !~ /^src\/.*\.rs$/ { next }
@@ -440,7 +444,7 @@ check_parity() {
 }
 
 check_py_tools() {
-    "$PYTHON" -m unittest discover -s scripts -p 'test_correctness_tools.py'
+    "$PYTHON_STDLIB" -m unittest discover -s scripts -p 'test_*.py'
 }
 
 check_script_test() { bash "$1"; }
@@ -481,7 +485,7 @@ check_owed_mpi() {
 # Checks that never invoke Cargo can run concurrently without target directory contention.
 is_parallel_safe() {
     case "$1" in
-        local-hook|audit-bench-switch|audit-changelog|parity|py-tools|sh-syntax|test:*)
+        local-hook|audit-bench-switch|audit-changelog|audit-arch|parity|py-tools|sh-syntax|test:*)
             return 0 ;;
         *)  return 1 ;;
     esac
@@ -512,6 +516,15 @@ if [[ -n "$LOCAL_HOOK" ]]; then
     add local-hook run "every run" run_local_hook
 else
     add local-hook skip "no local pre-pr hook"
+fi
+PYTHON_STDLIB="$(find_python_stdlib)"
+ARCH_HIT="$(first_file '^src/.*\.rs$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$|^scripts/pre_pr_(layout|bench_internal)_baseline\.txt$')"
+if [[ -z "$ARCH_HIT" ]]; then
+    add audit-arch skip "no src/, bindings/python/src/, or arch audit change"
+elif [[ -z "$PYTHON_STDLIB" ]]; then
+    add audit-arch skip "no Python on PATH"
+else
+    add audit-arch run "$ARCH_HIT" audit_arch
 fi
 add audit-bench-switch run "every run" audit_bench_switch
 run_if audit-changelog "$(first_file '^CHANGELOG\.md$')" "CHANGELOG.md untouched" audit_changelog
@@ -644,8 +657,8 @@ for f in "${CHANGED[@]}"; do
 done
 
 PY_TOOLS_HIT="$(first_file '^scripts/[^/]*\.py$')"
-if [[ -n "$PY_TOOLS_HIT" && -z "$PYTHON" ]]; then
-    add py-tools skip "no Python with pytest on PATH"
+if [[ -n "$PY_TOOLS_HIT" && -z "$PYTHON_STDLIB" ]]; then
+    add py-tools skip "no Python on PATH"
 else
     run_if py-tools "$PY_TOOLS_HIT" "no Python tooling changed" check_py_tools
 fi

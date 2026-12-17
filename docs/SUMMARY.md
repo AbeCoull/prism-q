@@ -58,6 +58,8 @@
 - [QEC Decoding](./architecture/qec-decoding.md)
 - [Threading, SIMD, and Memory Layout](./architecture/threading-simd.md)
 - [Error Model and Public API](./architecture/api-surface.md)
+- [API Tiers and Pre-1.0 Stability](./architecture/stability.md)
+- [Engine and Backend Graduation](./architecture/engine-graduation.md)
 
 # Reference
 

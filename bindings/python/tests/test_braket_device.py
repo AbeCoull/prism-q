@@ -1,0 +1,222 @@
+"""Integration tests for PRISM-Q as an Amazon Braket LocalSimulator backend."""
+
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("braket.devices")
+
+import prism_q
+from braket.circuits import Circuit, FreeParameter, Gate, observables
+from braket.circuits.noise_model import GateCriteria, NoiseModel
+from braket.circuits.noises import BitFlip
+from braket.devices import LocalSimulator
+from braket.ir.openqasm import Program as OpenQASMProgram
+
+
+def test_entry_point_is_registered_and_lazy():
+    assert "prism_q" in LocalSimulator.registered_backends()
+    assert "braket" not in prism_q.__all__
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, prism_q; assert 'braket' not in sys.modules and 'prism_q.braket' not in sys.modules",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0
+
+
+def test_device_properties_reflect_prism_q_capabilities():
+    props = LocalSimulator("prism_q").properties
+    assert props.paradigm.qubitCount > 26
+    openqasm_action = props.action["braket.ir.openqasm.program"]
+    assert "bit_flip" in openqasm_action.supportedOperations
+    assert "braket_noise_bit_flip" in openqasm_action.supportedPragmas
+    assert "braket_result_type_adjoint_gradient" in openqasm_action.forbiddenPragmas
+
+
+def test_exact_results_match_braket_sv():
+    circuit = (
+        Circuit()
+        .h(0)
+        .cnot(0, 1)
+        .x(2)
+        .probability()
+        .expectation(observables.Z() @ observables.Z(), target=[0, 1])
+        .expectation(observables.Z())
+        .variance(observables.X(), target=[0])
+        .state_vector()
+        .amplitude(["001", "101"])
+        .density_matrix()
+    )
+    pq = LocalSimulator("prism_q").run(circuit, shots=0).result()
+    sv = LocalSimulator("braket_sv").run(circuit, shots=0).result()
+
+    # Targeted expectation and variance are scalars; untargeted expectation is a per-qubit list.
+    assert isinstance(pq.values[1], float)
+    assert isinstance(pq.values[2], list)
+    assert len(pq.values[2]) == 3
+    assert isinstance(pq.values[3], float)
+
+    for got, expected in zip(pq.values, sv.values, strict=True):
+        if isinstance(expected, dict):
+            assert set(got) == set(expected)
+            for key in expected:
+                assert np.allclose(got[key], expected[key])
+        else:
+            assert np.allclose(got, expected)
+
+
+def test_shots_on_bell_plus_x():
+    circuit = Circuit().h(0).cnot(0, 1).x(2)
+    result = LocalSimulator("prism_q").run(circuit, shots=2000).result()
+    counts = result.measurement_counts
+    assert set(counts) == {"001", "111"}
+    assert sum(counts.values()) == 2000
+
+
+def test_partial_and_reordered_measurements():
+    circuit = Circuit().x(0).x(2).measure([2, 0])
+    pq = LocalSimulator("prism_q").run(circuit, shots=100).result()
+    sv = LocalSimulator("braket_sv").run(circuit, shots=100).result()
+    assert dict(pq.measurement_counts) == {"11": 100}
+    assert pq.measured_qubits == [2, 0]
+    assert pq.measured_qubits == sv.measured_qubits
+
+    asymmetric = Circuit().x(2).measure([2, 0])
+    pq_asym = LocalSimulator("prism_q").run(asymmetric, shots=100).result()
+    sv_asym = LocalSimulator("braket_sv").run(asymmetric, shots=100).result()
+    assert dict(pq_asym.measurement_counts) == dict(sv_asym.measurement_counts) == {"10": 100}
+    assert pq_asym.measured_qubits == sv_asym.measured_qubits == [2, 0]
+
+
+def test_free_parameters_match_braket_sv():
+    theta = FreeParameter("theta")
+    circuit = Circuit().rx(0, theta).probability()
+    pq = LocalSimulator("prism_q").run(circuit, shots=0, inputs={"theta": math.pi / 3}).result()
+    sv = LocalSimulator("braket_sv").run(circuit, shots=0, inputs={"theta": math.pi / 3}).result()
+    assert np.allclose(pq.values[0], sv.values[0])
+
+    # Gates without a single rotation slot still resolve through OpenQASM constant folding.
+    xy_circuit = Circuit().x(0).xy(0, 1, theta).probability()
+    pq_xy = LocalSimulator("prism_q").run(xy_circuit, shots=0, inputs={"theta": math.pi / 3}).result()
+    sv_xy = LocalSimulator("braket_sv").run(xy_circuit, shots=0, inputs={"theta": math.pi / 3}).result()
+    assert np.allclose(pq_xy.values[0], sv_xy.values[0])
+
+
+def test_sampled_expectation_variance_and_sample():
+    circuit = (
+        Circuit()
+        .h(0)
+        .cnot(0, 1)
+        .expectation(observables.Z() @ observables.Z(), target=[0, 1])
+        .variance(observables.Z() @ observables.Z(), target=[0, 1])
+        .sample(observables.Z() @ observables.Z(), target=[0, 1])
+    )
+    result = LocalSimulator("prism_q").run(circuit, shots=1000).result()
+    assert np.isclose(result.values[0], 1.0)
+    assert np.isclose(result.values[1], 0.0)
+    samples = np.asarray(result.values[2])
+    assert samples.shape == (1000,)
+    assert np.allclose(samples, 1.0)
+
+
+def test_noise_channels_and_device_noise_model():
+    circuit = Circuit().h(0).cnot(0, 1).bit_flip(0, 0.1).probability()
+    pq = LocalSimulator("prism_q").run(circuit, shots=0).result()
+    dm = LocalSimulator("braket_dm").run(circuit, shots=0).result()
+    assert np.allclose(pq.values[0], [0.45, 0.05, 0.05, 0.45])
+    assert np.allclose(pq.values[0], dm.values[0])
+
+    noise_model = NoiseModel().add_noise(BitFlip(0.1), GateCriteria(Gate.X))
+    noisy_dev = LocalSimulator("prism_q", noise_model=noise_model)
+    noisy_res = noisy_dev.run(Circuit().x(0).probability(), shots=0).result()
+    assert np.allclose(noisy_res.values[0], [0.1, 0.9])
+
+
+def test_mid_circuit_measurement_branching():
+    program = OpenQASMProgram(
+        source=(
+            "OPENQASM 3.0;\n"
+            "qubit[2] q;\n"
+            "bit[2] c;\n"
+            "h q[0];\n"
+            "c[0] = measure q[0];\n"
+            "if (c[0]) { x q[1]; }\n"
+            "c[1] = measure q[1];\n"
+        )
+    )
+    pq = LocalSimulator("prism_q").run(program, shots=200).result()
+    sv = LocalSimulator("braket_sv").run(program, shots=200).result()
+    assert set(pq.measurement_counts) == {"00", "11"}
+    assert pq.measured_qubits == sv.measured_qubits == [0, 1]
+
+
+def test_clifford_circuit_beyond_statevector_limit():
+    ghz = Circuit().h(0)
+    for q in range(39):
+        ghz.cnot(q, q + 1)
+    result = LocalSimulator("prism_q").run(ghz, shots=100).result()
+    assert set(result.measurement_counts) <= {"0" * 40, "1" * 40}
+    assert sum(result.measurement_counts.values()) == 100
+
+
+def test_unmeasured_custom_register_name():
+    program = OpenQASMProgram(source="OPENQASM 3.0;\nqubit[2] r;\nx r[0];\ni r[1];\n")
+    pq = LocalSimulator("prism_q").run(program, shots=20).result()
+    sv = LocalSimulator("braket_sv").run(program, shots=20).result()
+    assert dict(pq.measurement_counts) == dict(sv.measurement_counts) == {"10": 20}
+    assert pq.measured_qubits == sv.measured_qubits == [0, 1]
+
+    partial_touch = OpenQASMProgram(source="OPENQASM 3.0;\nqubit[2] r;\nx r[0];\n")
+    pq_p = LocalSimulator("prism_q").run(partial_touch, shots=20).result()
+    sv_p = LocalSimulator("braket_sv").run(partial_touch, shots=20).result()
+    assert dict(pq_p.measurement_counts) == dict(sv_p.measurement_counts) == {"1": 20}
+    assert pq_p.measured_qubits == sv_p.measured_qubits == [0]
+
+
+def test_unsupported_and_invalid_programs_raise():
+    dev = LocalSimulator("prism_q")
+
+    with pytest.raises(ValueError):
+        dev.run(Circuit().h(0), shots=0)
+
+    with pytest.raises(NameError):
+        dev.run(
+            OpenQASMProgram(
+                source="OPENQASM 3.0;\ninput float theta;\nqubit[1] q;\nrx(theta) q[0];\n#pragma braket result probability all\n"
+            ),
+            shots=0,
+        )
+
+    with pytest.raises(prism_q.PrismError) as excinfo:
+        dev.run(
+            OpenQASMProgram(
+                source=(
+                    "OPENQASM 3.0;\n"
+                    "input float alpha;\n"
+                    "qubit[1] q;\n"
+                    "rx(alpha) q[0];\n"
+                    "#pragma braket result adjoint_gradient expectation(z(q[0])) alpha\n"
+                ),
+                inputs={"alpha": 0.5},
+            ),
+            shots=0,
+        )
+    assert excinfo.value.kind == "unsupported_construct"
+
+    with pytest.raises(prism_q.PrismError) as loop_exc:
+        dev.run(
+            OpenQASMProgram(
+                source="OPENQASM 3.0;\nqubit[1] q;\nbit c = 1;\nwhile (c) { h q[0]; c = measure q[0]; }\n"
+            ),
+            shots=10,
+        )
+    assert loop_exc.value.kind == "unsupported_construct"

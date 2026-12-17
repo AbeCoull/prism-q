@@ -13,6 +13,7 @@ where the circuit allows. The result names the backend that ran.
 ```bash
 pip install prism-q
 pip install "prism-q[cuda12]"  # optional: installs NVRTC from PyPI for CUDA runs
+pip install "prism-q[braket]"  # optional: registers LocalSimulator("prism_q") for Amazon Braket
 ```
 
 Wheels cover CPython 3.11 and newer on Linux (`x86_64`, `aarch64`), macOS (`arm64`) and
@@ -78,7 +79,8 @@ approximate fallbacks past the memory cap, or override with
 ## What the package covers
 
 - `CircuitBuilder`, OpenQASM 3.0 parsing and export (`Circuit.to_qasm`), Amazon Braket
-  OpenQASM programs (`parse_braket`), and text, heatmap, SVG and Jupyter circuit drawing.
+  OpenQASM programs (`parse_braket`) and `LocalSimulator("prism_q")` via the `braket`
+  extra, and text, heatmap, SVG and Jupyter circuit drawing.
 - Classical control on measured bits (`ClassicalCondition`, `guarded` with an else
   branch), mid-circuit reset, and measurement in a Pauli basis or of a Pauli product.
 - Circuit generators in `prism_q.circuits`: QFT, GHZ, QAOA, hardware-efficient ansatz,

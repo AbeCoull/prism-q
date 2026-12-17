@@ -103,3 +103,52 @@ rejected. The identity reads no basis, so it shares a qubit with anything. A `pr
 request reads the computational basis and takes its own unrotated pass whenever a rotation
 was applied. `state_vector`, `amplitude` and `density_matrix` report the state itself and
 are declined above zero shots, as `sample` is at zero.
+
+## Running through Braket's LocalSimulator
+
+The Python package exposes an optional `braket` extra that registers PRISM-Q under the
+`braket.simulators` entry point group as `"prism_q"`:
+
+```bash
+pip install "prism-q[braket]"
+```
+
+```python
+from braket.circuits import Circuit, observables
+from braket.devices import LocalSimulator
+
+device = LocalSimulator("prism_q")
+circuit = (
+    Circuit()
+    .h(0)
+    .cnot(0, 1)
+    .probability()
+    .expectation(observables.Z() @ observables.Z(), target=[0, 1])
+)
+result = device.run(circuit, shots=0).result()
+print(result.values)
+```
+
+`prism_q.braket` is never imported by `import prism_q`, so the base package has no
+dependency on the Braket SDK. `PrismQSimulator` advertises PRISM-Q's Braket OpenQASM
+gates, result types and all ten Braket noise channels in `device.properties`, so both
+inline noise gates and `LocalSimulator("prism_q", noise_model=...)` work. Its paradigm
+reports a 1,000-qubit ceiling to avoid capping Clifford, sparse and MPS circuits at a
+dense statevector width; dense statevector and density matrix runs remain bounded by host
+memory.
+
+Known differences and limits:
+
+- Input parameters: supplied `float` and `angle` `input` declarations are rewritten as
+  OpenQASM constants before `parse_braket` runs. That lets the OpenQASM constant folder
+  resolve free parameters inside nonlinear expressions and gates without a single rotation
+  slot (such as `xy` or `gpi`), rather than restricting inputs to affine rotation slots.
+- Shots with sampled result types: when `shots > 0` and the circuit requests result types
+  such as `expectation`, `variance` or `sample`, `BraketProgram.evaluate` and
+  `simulate(...).shots(...)` draw from two separate sampling passes. Both distributions
+  are valid, but individual shots in `result.measurements` are not paired with the
+  sampled result values.
+- Unsupported constructs: `adjoint_gradient` is declined (Braket serves it on SV1 only).
+  Mid-circuit measurements with `if`/`else` branching run as static guarded circuits,
+  while `while` loops conditioned on a measurement are declined because `parse_braket`
+  targets static circuits rather than `DynamicProgram`.

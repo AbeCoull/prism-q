@@ -140,6 +140,13 @@ jobs:
           python -m pip install --require-hashes -r .github/requirements/mypy.txt
           python -m mypy.stubtest prism_q._prism_q --allowlist bindings/python/stubtest-allowlist.txt
 
+      - name: Braket integration tests
+        if: matrix.platform.os == 'linux' && matrix.platform.target == 'x86_64'
+        shell: bash
+        run: |
+          python -m pip install --find-links dist "prism-q[braket]"
+          pytest bindings/python/tests/test_braket_device.py -q
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name != 'push'
         with:

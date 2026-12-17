@@ -408,16 +408,28 @@ const OTHER_SOURCES: &[(&str, &str)] = &[
 /// Public method names of the seeded `Simulate` builder, read from its source so a new
 /// terminal shows up without a ledger edit.
 fn simulate_terminals() -> Vec<&'static str> {
-    let source = include_str!("../simulate.rs");
-    let start = source
-        .find("impl<'c> Simulate<'c, Seeded> {")
-        .expect("seeded Simulate impl");
-    source[start..]
-        .lines()
-        .take_while(|line| *line != "}")
-        .filter_map(|line| line.strip_prefix("    pub fn "))
-        .map(|rest| &rest[..rest.find('(').expect("method signature")])
-        .collect()
+    let sources = [
+        include_str!("../simulate/mod.rs"),
+        include_str!("../simulate/terminals.rs"),
+        include_str!("../simulate/observables.rs"),
+        include_str!("../simulate/diagnostics.rs"),
+        include_str!("../simulate/gradients.rs"),
+    ];
+    let mut names = Vec::new();
+    for source in sources {
+        let Some(start) = source.find("impl<'c> Simulate<'c, Seeded> {") else {
+            continue;
+        };
+        names.extend(
+            source[start..]
+                .lines()
+                .take_while(|line| *line != "}")
+                .filter_map(|line| line.strip_prefix("    pub fn "))
+                .map(|rest| &rest[..rest.find('(').expect("method signature")]),
+        );
+    }
+    assert!(!names.is_empty(), "seeded Simulate impl");
+    names
 }
 
 fn sorted_unique(mut keys: Vec<&'static str>) -> Vec<&'static str> {

@@ -490,7 +490,7 @@ fn auto_orbit_reuses_planned_symmetry_once_across_terminals() {
     measured.measure_all();
     crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.set(0));
     let (_, meta) =
-        super::shot_routes::run_counts_with(BackendKind::Auto, &measured, 16, 42, &limits).unwrap();
+        crate::sim::run_counts_with(BackendKind::Auto, &measured, 16, 42, &limits).unwrap();
     assert_eq!(meta.backend, ResolvedBackend::OrbitQuotient);
     assert_eq!(
         crate::engines::orbit::ORBIT_SYMMETRY_DETECTIONS.with(|c| c.get()),
@@ -508,7 +508,7 @@ fn auto_sparse_shots_reuses_probe_state_without_reexecuting() {
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     super::shot_routes::NATIVE_SHOT_SOURCE_EXECUTIONS.with(|c| c.set(0));
     let (auto_counts, meta) =
-        super::shot_routes::run_counts_with(BackendKind::Auto, &circuit, 32, 42, &limits).unwrap();
+        crate::sim::run_counts_with(BackendKind::Auto, &circuit, 32, 42, &limits).unwrap();
     assert_eq!(meta.backend, ResolvedBackend::Sparse);
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
     assert_eq!(
@@ -517,14 +517,13 @@ fn auto_sparse_shots_reuses_probe_state_without_reexecuting() {
     );
 
     let (sparse_counts, _) =
-        super::shot_routes::run_counts_with(BackendKind::Sparse, &circuit, 32, 42, &limits)
-            .unwrap();
+        crate::sim::run_counts_with(BackendKind::Sparse, &circuit, 32, 42, &limits).unwrap();
     assert_eq!(auto_counts, sparse_counts);
 
     let auto_shots =
-        super::shot_routes::run_shots_with(BackendKind::Auto, &circuit, 16, 42, &limits).unwrap();
+        crate::sim::run_shots_with(BackendKind::Auto, &circuit, 16, 42, &limits).unwrap();
     let sparse_shots =
-        super::shot_routes::run_shots_with(BackendKind::Sparse, &circuit, 16, 42, &limits).unwrap();
+        crate::sim::run_shots_with(BackendKind::Sparse, &circuit, 16, 42, &limits).unwrap();
     assert_eq!(auto_shots.shots, sparse_shots.shots);
 }
 
@@ -545,7 +544,7 @@ fn below_cap_sparse_routes_terminal_and_mid_circuit_circuits_without_perturbing_
     super::dispatch::SPARSE_PROBES.with(|c| c.set(0));
     super::shot_routes::NATIVE_SHOT_SOURCE_EXECUTIONS.with(|c| c.set(0));
     let (auto_counts, meta) =
-        super::shot_routes::run_counts_with(BackendKind::Auto, &w24, 32, 42, &cap_limits).unwrap();
+        crate::sim::run_counts_with(BackendKind::Auto, &w24, 32, 42, &cap_limits).unwrap();
     assert_eq!(meta.backend, ResolvedBackend::Sparse);
     assert_eq!(super::dispatch::SPARSE_PROBES.with(|c| c.get()), 1);
     assert_eq!(
@@ -553,8 +552,7 @@ fn below_cap_sparse_routes_terminal_and_mid_circuit_circuits_without_perturbing_
         0
     );
     let (sparse_counts, _) =
-        super::shot_routes::run_counts_with(BackendKind::Sparse, &w24, 32, 42, &cap_limits)
-            .unwrap();
+        crate::sim::run_counts_with(BackendKind::Sparse, &w24, 32, 42, &cap_limits).unwrap();
     assert_eq!(auto_counts, sparse_counts);
 
     // Below-cap exact 2^B sparse walk (24q, k=8): zero probes needed for both terminal and mid-circuit.

@@ -1317,7 +1317,7 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
-    let mut rng = ChaCha8Rng::seed_from_u64(0xC401_F64);
+    let mut rng = ChaCha8Rng::seed_from_u64(0x0C40_1F64);
     let rows = 128usize;
     let cols = 48usize;
 
@@ -1435,6 +1435,76 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
             diff_l / ref_l < 1e-13,
             "left product err {:.3e} at min_scale={min_scale}",
             diff_l / ref_l
+        );
+    }
+
+    // Direct 1-pass CholeskyQR1 test (near-isometry -> ResultInL1 + zero-copy r <-> l1 swap),
+    // plus k == 1 edge case (4096 x 1).
+    let mut near_iso = vec![0.0f64; rows * cols];
+    for c in 0..cols {
+        near_iso[c * cols + c] = 2.5;
+        for r in 0..rows {
+            near_iso[r * cols + c] += (rng.random::<f64>() - 0.5) * 1e-4;
+        }
+    }
+    assert!(qr.try_cholesky_qr_right(&near_iso, rows, cols));
+    let mut r_rhs_1p = vec![0.0f64; cols * 20];
+    absorb_upper_right(&mut r_rhs_1p, &qr.r[..cols * cols], &rhs, cols, 20);
+    let mut qr_rhs_1p = vec![0.0f64; rows * 20];
+    crate::backend::gemm::gemm_nn_f64(
+        &mut qr_rhs_1p,
+        &qr.q[..rows * cols],
+        &r_rhs_1p,
+        rows,
+        cols,
+        20,
+    );
+    let mut a_rhs_1p = vec![0.0f64; rows * 20];
+    crate::backend::gemm::gemm_nn_f64(&mut a_rhs_1p, &near_iso, &rhs, rows, cols, 20);
+    let diff_1p: f64 = qr_rhs_1p
+        .iter()
+        .zip(&a_rhs_1p)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let ref_1p: f64 = a_rhs_1p.iter().map(|y| y * y).sum::<f64>().sqrt();
+    assert!(
+        diff_1p / ref_1p < 1e-13,
+        "1-pass product err {:.3e}",
+        diff_1p / ref_1p
+    );
+    let col1: Vec<f64> = (0..4096).map(|i| (i as f64 + 1.0).sin()).collect();
+    assert!(qr.try_cholesky_qr_right(&col1, 4096, 1));
+    assert_eq!(qr.rank, 1);
+
+    // Adversarial equal-diagonal, strongly off-diagonal matrix (Kahan-style) at both
+    // unit scale and tiny scale (1e-85, where unscaled ||G1||_F^2 would underflow to 0).
+    for scale in [1.0, 1e-85] {
+        let mut kahan_like = vec![0.0f64; rows * cols];
+        for c in 0..cols {
+            kahan_like[c * cols + c] = scale;
+            for r in 0..c {
+                kahan_like[r * cols + c] = -0.35 * scale;
+            }
+        }
+        assert!(
+            qr.try_cholesky_qr_right(&kahan_like, rows, cols),
+            "kahan-like matrix (scale={scale:.0e}) should succeed via Pass 2 / sCholQR3"
+        );
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = 0.0f64;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1] * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { 1.0 } else { 0.0 };
+                max_orth = max_orth.max((sum - target).abs());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "kahan-like matrix (scale={scale:.0e}) orth err {max_orth:.3e}"
         );
     }
 

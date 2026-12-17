@@ -26,10 +26,6 @@ pub(crate) struct ThinQr<T: TensorScalar> {
     #[cfg(feature = "parallel")]
     chol_l2: Vec<T>,
     #[cfg(feature = "parallel")]
-    chol_l3: Vec<T>,
-    #[cfg(feature = "parallel")]
-    chol_g_save: Vec<T>,
-    #[cfg(feature = "parallel")]
     faer_scratch: Option<faer::dyn_stack::MemBuffer>,
     pub(crate) rank: usize,
     /// Squared weight the last [`ThinQr::factorize`] left with dropped columns,
@@ -52,10 +48,6 @@ impl<T: TensorScalar> Default for ThinQr<T> {
             chol_l1: Vec::new(),
             #[cfg(feature = "parallel")]
             chol_l2: Vec::new(),
-            #[cfg(feature = "parallel")]
-            chol_l3: Vec::new(),
-            #[cfg(feature = "parallel")]
-            chol_g_save: Vec::new(),
             #[cfg(feature = "parallel")]
             faer_scratch: None,
             rank: 0,
@@ -94,49 +86,108 @@ fn gram_trace<T: TensorScalar>(g_col_major: &[T], n: usize) -> Option<f64> {
     trace.is_finite().then_some(trace)
 }
 
-/// Trace and Frobenius norm of a Hermitian/symmetric lower-triangular column-major Gram matrix `g`.
+/// Scale-safe trace and Frobenius norm of a Hermitian/symmetric lower-triangular
+/// column-major Gram matrix `g`. Scales by `1 / max(diag(g))` before squaring so
+/// `||A||` down to `~1e-153` and up to `~1e+153` never underflow/overflow `||G||_F`.
 #[cfg(feature = "parallel")]
-fn gram_trace_and_frob<T: TensorScalar>(g_col_major: &[T], n: usize) -> Option<(f64, f64)> {
+fn gram_trace_and_frob_scaled<T: TensorScalar>(g_col_major: &[T], n: usize) -> Option<(f64, f64)> {
     let mut trace = 0.0f64;
-    let mut frob_sq = 0.0f64;
+    let mut max_d = 0.0f64;
     for j in 0..n {
         let d = g_col_major[j * n + j].real();
         if !d.is_finite() || d < 0.0 {
             return None;
         }
         trace += d;
-        frob_sq += d * d;
+        max_d = max_d.max(d);
+    }
+    if !trace.is_finite() || max_d <= 0.0 {
+        return None;
+    }
+    let inv_max = 1.0 / max_d;
+    if !inv_max.is_finite() {
+        return None;
+    }
+    let inv_max_t = T::from_real(inv_max);
+    let mut frob_scaled_sq = 0.0f64;
+    for j in 0..n {
+        let d_scaled = g_col_major[j * n + j].real() * inv_max;
+        frob_scaled_sq += d_scaled * d_scaled;
         for i in (j + 1)..n {
-            let v = g_col_major[j * n + i].norm_sqr();
-            if !v.is_finite() {
-                return None;
-            }
-            frob_sq += 2.0 * v;
+            let v = (g_col_major[j * n + i] * inv_max_t).norm_sqr();
+            frob_scaled_sq += 2.0 * v;
         }
     }
-    (trace.is_finite() && frob_sq.is_finite()).then_some((trace, frob_sq.sqrt()))
+    let frob = frob_scaled_sq.sqrt() * max_d;
+    frob.is_finite().then_some((trace, frob))
 }
 
-/// Frobenius distance `||G - I||_F` for a Hermitian/symmetric lower-triangular Gram matrix `g`.
+/// Checks `||G - I||_F^2 <= tol_sq` for a Hermitian/symmetric lower-triangular
+/// column-major Gram matrix `g`, checking diagonals first (`O(k)`) and aborting
+/// early per column (also rejecting `NaN`/`Inf` in the single comparison).
 #[cfg(feature = "parallel")]
-fn gram_dist_to_identity_frob<T: TensorScalar>(g_col_major: &[T], n: usize) -> Option<f64> {
+fn gram_within_identity_tol<T: TensorScalar>(g_col_major: &[T], n: usize, tol_sq: f64) -> bool {
     let mut dist_sq = 0.0f64;
     for j in 0..n {
-        let d = g_col_major[j * n + j].real();
-        if !d.is_finite() {
-            return None;
-        }
-        let diff = d - 1.0;
+        let diff = g_col_major[j * n + j].real() - 1.0;
         dist_sq += diff * diff;
+    }
+    if !dist_sq.is_finite() || dist_sq > tol_sq {
+        return false;
+    }
+    for j in 0..n {
+        let col_start = j * n;
         for i in (j + 1)..n {
-            let v = g_col_major[j * n + i].norm_sqr();
-            if !v.is_finite() {
-                return None;
-            }
-            dist_sq += 2.0 * v;
+            dist_sq += 2.0 * g_col_major[col_start + i].norm_sqr();
+        }
+        if !dist_sq.is_finite() || dist_sq > tol_sq {
+            return false;
         }
     }
-    dist_sq.is_finite().then_some(dist_sq.sqrt())
+    true
+}
+
+/// Scale-safe check `||G / (tr(G)/n) - I||_F^2 <= tol_sq` for a Hermitian/symmetric
+/// lower-triangular Gram matrix `g`, certifying `kappa_2(A) <= sqrt((1+tol)/(1-tol))`
+/// (Yamamoto et al., ETNA 2015) before admitting the 1-pass CholeskyQR shortcut.
+#[cfg(feature = "parallel")]
+fn gram_scaled_within_identity_tol<T: TensorScalar>(
+    g_col_major: &[T],
+    n: usize,
+    tol_sq: f64,
+) -> bool {
+    if n == 0 {
+        return false;
+    }
+    let Some(trace) = gram_trace(g_col_major, n) else {
+        return false;
+    };
+    if trace <= 0.0 {
+        return false;
+    }
+    let inv_scale = n as f64 / trace;
+    if !inv_scale.is_finite() {
+        return false;
+    }
+    let inv_scale_t = T::from_real(inv_scale);
+    let mut dist_sq = 0.0f64;
+    for j in 0..n {
+        let diff = g_col_major[j * n + j].real() * inv_scale - 1.0;
+        dist_sq += diff * diff;
+    }
+    if !dist_sq.is_finite() || dist_sq > tol_sq {
+        return false;
+    }
+    for j in 0..n {
+        let col_start = j * n;
+        for i in (j + 1)..n {
+            dist_sq += 2.0 * (g_col_major[col_start + i] * inv_scale_t).norm_sqr();
+        }
+        if !dist_sq.is_finite() || dist_sq > tol_sq {
+            return false;
+        }
+    }
+    true
 }
 
 impl<T: TensorScalar> ThinQr<T> {
@@ -267,6 +318,7 @@ impl<T: TensorScalar> ThinQr<T> {
 
         const U_F64: f64 = f64::EPSILON * 0.5; // 2^-53
         const ORTHO_GUARD_TOL: f64 = 0.1;
+        const ORTHO_GUARD_TOL_SQ: f64 = ORTHO_GUARD_TOL * ORTHO_GUARD_TOL;
 
         if m < k || k == 0 || m * k < CHOL_QR_MIN_ELEMS {
             return false;
@@ -274,7 +326,6 @@ impl<T: TensorScalar> ThinQr<T> {
         let work = m * k * k;
         let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         let req = cholesky_in_place_scratch::<T>(k, par, Default::default());
-        let stack = ensure_mem_stack(&mut self.faer_scratch, req);
 
         #[inline]
         fn view_ref<T>(buf: &[T], k: usize, m: usize, row_major: bool) -> MatRef<'_, T> {
@@ -297,88 +348,179 @@ impl<T: TensorScalar> ThinQr<T> {
         let len = m * k;
         let a_slice = &a_row[..len];
 
-        // Form G1 = M * M^H (lower triangle) once and save a copy in case we need sCholQR3.
-        let l1 = scratch_slice(&mut self.chol_l1, kk);
-        let a_mat = view_ref(a_slice, k, m, row_major);
-        tri_matmul(
-            MatMut::from_column_major_slice_mut(l1, k, k),
-            BlockStructure::TriangularLower,
-            Accum::Replace,
-            a_mat,
-            BlockStructure::Rectangular,
-            a_mat.adjoint(),
-            BlockStructure::Rectangular,
-            T::ONE,
-            par,
-        );
-        let Some((g1_trace, g1_frob)) = gram_trace_and_frob(l1, k) else {
-            return false;
-        };
-        if g1_trace <= 0.0 {
-            return false;
+        // Outcome of the core factorization before optional zero-copy `self.r <-> self.chol_l1` swap.
+        enum Done {
+            Failed,
+            ResultInR,
+            ResultInL1,
         }
-        let g_save = scratch_slice(&mut self.chol_g_save, kk);
-        g_save.copy_from_slice(l1);
 
-        let q = scratch_slice(&mut self.q, len);
-        let l2 = scratch_slice(&mut self.chol_l2, kk);
-        let r_out = scratch_slice(&mut self.r, kk);
+        let done = {
+            let stack = ensure_mem_stack(&mut self.faer_scratch, req);
 
-        // --- Fast path: unshifted CholeskyQR1 / CholeskyQR2 (kappa <= ~1e6) ---
-        let unshifted_ok = cholesky_in_place(
-            MatMut::from_column_major_slice_mut(l1, k, k),
-            Default::default(),
-            par,
-            stack,
-            Default::default(),
-        )
-        .is_ok();
-        if unshifted_ok
-            && let Some(ratio) = chol_diag_ratio(l1, k)
-            && ratio >= CHOL_QR_MIN_DIAG_RATIO
-        {
-            q.copy_from_slice(a_slice);
-            solve_lower_triangular_in_place(
-                MatRef::from_column_major_slice(l1, k, k),
-                view_mut(q, k, m, row_major),
-                par,
-            );
-            if ratio >= CHOL_QR_SINGLE_PASS_RATIO {
-                r_out.copy_from_slice(l1);
-                self.rank = k;
-                #[cfg(test)]
-                {
-                    self.discarded = 0.0;
-                }
-                return true;
-            }
-            let q_mat = view_ref(q, k, m, row_major);
+            // Form G1 = M * M^H (lower triangle) into `self.r` (unused until return) and copy to `l1`,
+            // avoiding any extra scratch buffer beyond `chol_l1` and `chol_l2`.
+            let r_out = scratch_slice(&mut self.r, kk);
+            let a_mat = view_ref(a_slice, k, m, row_major);
             tri_matmul(
-                MatMut::from_column_major_slice_mut(l2, k, k),
+                MatMut::from_column_major_slice_mut(r_out, k, k),
                 BlockStructure::TriangularLower,
                 Accum::Replace,
-                q_mat,
+                a_mat,
                 BlockStructure::Rectangular,
-                q_mat.adjoint(),
+                a_mat.adjoint(),
                 BlockStructure::Rectangular,
                 T::ONE,
                 par,
             );
-            if gram_dist_to_identity_frob(l2, k).is_some_and(|d| d <= ORTHO_GUARD_TOL)
-                && cholesky_in_place(
+            let l1 = scratch_slice(&mut self.chol_l1, kk);
+            l1.copy_from_slice(r_out);
+
+            let q = scratch_slice(&mut self.q, len);
+            let l2 = scratch_slice(&mut self.chol_l2, kk);
+
+            // --- Fast path: unshifted CholeskyQR1 / CholeskyQR2 (kappa <= ~1e6) ---
+            let unshifted_ok = cholesky_in_place(
+                MatMut::from_column_major_slice_mut(l1, k, k),
+                Default::default(),
+                par,
+                stack,
+                Default::default(),
+            )
+            .is_ok();
+            let mut fast_done = Done::Failed;
+            if unshifted_ok
+                && let Some(ratio) = chol_diag_ratio(l1, k)
+                && ratio >= CHOL_QR_MIN_DIAG_RATIO
+            {
+                q.copy_from_slice(a_slice);
+                solve_lower_triangular_in_place(
+                    MatRef::from_column_major_slice(l1, k, k),
+                    view_mut(q, k, m, row_major),
+                    par,
+                );
+                if ratio >= CHOL_QR_SINGLE_PASS_RATIO
+                    && gram_scaled_within_identity_tol(r_out, k, ORTHO_GUARD_TOL_SQ)
+                {
+                    fast_done = Done::ResultInL1;
+                } else {
+                    let q_mat = view_ref(q, k, m, row_major);
+                    tri_matmul(
+                        MatMut::from_column_major_slice_mut(l2, k, k),
+                        BlockStructure::TriangularLower,
+                        Accum::Replace,
+                        q_mat,
+                        BlockStructure::Rectangular,
+                        q_mat.adjoint(),
+                        BlockStructure::Rectangular,
+                        T::ONE,
+                        par,
+                    );
+                    if gram_within_identity_tol(l2, k, ORTHO_GUARD_TOL_SQ)
+                        && cholesky_in_place(
+                            MatMut::from_column_major_slice_mut(l2, k, k),
+                            Default::default(),
+                            par,
+                            stack,
+                            Default::default(),
+                        )
+                        .is_ok()
+                    {
+                        solve_lower_triangular_in_place(
+                            MatRef::from_column_major_slice(l2, k, k),
+                            view_mut(q, k, m, row_major),
+                            par,
+                        );
+                        tri_matmul(
+                            MatMut::from_column_major_slice_mut(r_out, k, k),
+                            BlockStructure::TriangularLower,
+                            Accum::Replace,
+                            MatRef::from_column_major_slice(l1, k, k),
+                            BlockStructure::TriangularLower,
+                            MatRef::from_column_major_slice(l2, k, k),
+                            BlockStructure::TriangularLower,
+                            T::ONE,
+                            par,
+                        );
+                        fast_done = Done::ResultInR;
+                    }
+                }
+            }
+
+            if !matches!(fast_done, Done::Failed) {
+                fast_done
+            } else {
+                // --- Ill-conditioned path: Shifted CholeskyQR3 (1e6 < kappa <= ~1e14) ---
+                // Fukaya et al. (SISC 2020) shift (11 for real, 16 with complex margin):
+                // s = c * (m * k + k * (k + 1)) * u * min(tr(G1), ||G1||_F).
+                let Some((g1_trace, g1_frob)) = gram_trace_and_frob_scaled(r_out, k) else {
+                    return false;
+                };
+                let shift_coeff = if T::IS_COMPLEX { 16.0 } else { 11.0 };
+                let shift =
+                    shift_coeff * ((m * k + k * (k + 1)) as f64) * U_F64 * g1_trace.min(g1_frob);
+                if !shift.is_finite() || shift <= 0.0 {
+                    return false;
+                }
+                l1.copy_from_slice(r_out);
+                for i in 0..k {
+                    l1[i * k + i].sub_real(-shift);
+                }
+                if cholesky_in_place(
+                    MatMut::from_column_major_slice_mut(l1, k, k),
+                    Default::default(),
+                    par,
+                    stack,
+                    Default::default(),
+                )
+                .is_err()
+                {
+                    return false;
+                }
+                q.copy_from_slice(a_slice);
+                solve_lower_triangular_in_place(
+                    MatRef::from_column_major_slice(l1, k, k),
+                    view_mut(q, k, m, row_major),
+                    par,
+                );
+
+                // Pass 2 (unshifted): G2 = Q1 * Q1^H. Diagonal trace guard tr(G2) <= 1.1 * k.
+                {
+                    let q_mat = view_ref(q, k, m, row_major);
+                    tri_matmul(
+                        MatMut::from_column_major_slice_mut(l2, k, k),
+                        BlockStructure::TriangularLower,
+                        Accum::Replace,
+                        q_mat,
+                        BlockStructure::Rectangular,
+                        q_mat.adjoint(),
+                        BlockStructure::Rectangular,
+                        T::ONE,
+                        par,
+                    );
+                }
+                if gram_trace(l2, k).is_none_or(|tr| tr > 1.1 * k as f64) {
+                    return false;
+                }
+                if cholesky_in_place(
                     MatMut::from_column_major_slice_mut(l2, k, k),
                     Default::default(),
                     par,
                     stack,
                     Default::default(),
                 )
-                .is_ok()
-            {
+                .is_err()
+                    || chol_diag_ratio(l2, k).is_none_or(|r2| r2 < 1e-8)
+                {
+                    return false;
+                }
                 solve_lower_triangular_in_place(
                     MatRef::from_column_major_slice(l2, k, k),
                     view_mut(q, k, m, row_major),
                     par,
                 );
+
+                // Fold L12 = L1 * L2 into dead r_out (G1) so l1 and l2 are free for Pass 3.
                 tri_matmul(
                     MatMut::from_column_major_slice_mut(r_out, k, k),
                     BlockStructure::TriangularLower,
@@ -390,142 +532,65 @@ impl<T: TensorScalar> ThinQr<T> {
                     T::ONE,
                     par,
                 );
-                self.rank = k;
-                #[cfg(test)]
+
+                // Pass 3 (unshifted): G3 = Q2 * Q2^H into reused l2. Guard ||G3 - I||_F <= 0.1
+                // catches every rank-deficient / silent-noise failure and guarantees O(u)
+                // orthogonality and backward stability of R = L1 * L2 * L3.
                 {
-                    self.discarded = 0.0;
+                    let q_mat = view_ref(q, k, m, row_major);
+                    tri_matmul(
+                        MatMut::from_column_major_slice_mut(l2, k, k),
+                        BlockStructure::TriangularLower,
+                        Accum::Replace,
+                        q_mat,
+                        BlockStructure::Rectangular,
+                        q_mat.adjoint(),
+                        BlockStructure::Rectangular,
+                        T::ONE,
+                        par,
+                    );
                 }
-                return true;
+                if !gram_within_identity_tol(l2, k, ORTHO_GUARD_TOL_SQ) {
+                    return false;
+                }
+                if cholesky_in_place(
+                    MatMut::from_column_major_slice_mut(l2, k, k),
+                    Default::default(),
+                    par,
+                    stack,
+                    Default::default(),
+                )
+                .is_err()
+                {
+                    return false;
+                }
+                solve_lower_triangular_in_place(
+                    MatRef::from_column_major_slice(l2, k, k),
+                    view_mut(q, k, m, row_major),
+                    par,
+                );
+
+                // R = (L1 * L2) * L3 into dead l1, then swap into self.r below (zero copy).
+                tri_matmul(
+                    MatMut::from_column_major_slice_mut(l1, k, k),
+                    BlockStructure::TriangularLower,
+                    Accum::Replace,
+                    MatRef::from_column_major_slice(r_out, k, k),
+                    BlockStructure::TriangularLower,
+                    MatRef::from_column_major_slice(l2, k, k),
+                    BlockStructure::TriangularLower,
+                    T::ONE,
+                    par,
+                );
+                Done::ResultInL1
             }
-        }
+        };
 
-        // --- Ill-conditioned path: Shifted CholeskyQR3 (1e6 < kappa <= ~1e14) ---
-        // Fukaya et al. (SISC 2020) shift (11 for real, 16 with complex margin):
-        // s = c * (m * k + k * (k + 1)) * u * min(tr(G1), ||G1||_F).
-        l1.copy_from_slice(g_save);
-        let shift_coeff = if T::IS_COMPLEX { 16.0 } else { 11.0 };
-        let shift = shift_coeff * ((m * k + k * (k + 1)) as f64) * U_F64 * g1_trace.min(g1_frob);
-        if !shift.is_finite() || shift <= 0.0 {
-            return false;
+        match done {
+            Done::Failed => return false,
+            Done::ResultInR => {}
+            Done::ResultInL1 => std::mem::swap(&mut self.r, &mut self.chol_l1),
         }
-        for i in 0..k {
-            l1[i * k + i].sub_real(-shift);
-        }
-        if cholesky_in_place(
-            MatMut::from_column_major_slice_mut(l1, k, k),
-            Default::default(),
-            par,
-            stack,
-            Default::default(),
-        )
-        .is_err()
-        {
-            return false;
-        }
-        q.copy_from_slice(a_slice);
-        solve_lower_triangular_in_place(
-            MatRef::from_column_major_slice(l1, k, k),
-            view_mut(q, k, m, row_major),
-            par,
-        );
-
-        // Pass 2 (unshifted): G2 = Q1 * Q1^H. Diagonal trace guard tr(G2) <= 1.1 * k.
-        {
-            let q_mat = view_ref(q, k, m, row_major);
-            tri_matmul(
-                MatMut::from_column_major_slice_mut(l2, k, k),
-                BlockStructure::TriangularLower,
-                Accum::Replace,
-                q_mat,
-                BlockStructure::Rectangular,
-                q_mat.adjoint(),
-                BlockStructure::Rectangular,
-                T::ONE,
-                par,
-            );
-        }
-        if gram_trace(l2, k).is_none_or(|tr| tr > 1.1 * k as f64) {
-            return false;
-        }
-        if cholesky_in_place(
-            MatMut::from_column_major_slice_mut(l2, k, k),
-            Default::default(),
-            par,
-            stack,
-            Default::default(),
-        )
-        .is_err()
-            || chol_diag_ratio(l2, k).is_none_or(|r2| r2 < 1e-8)
-        {
-            return false;
-        }
-        solve_lower_triangular_in_place(
-            MatRef::from_column_major_slice(l2, k, k),
-            view_mut(q, k, m, row_major),
-            par,
-        );
-
-        // Pass 3 (unshifted): G3 = Q2 * Q2^H. Guard ||G3 - I||_F <= 0.1 catches
-        // every rank-deficient / silent-noise failure and guarantees O(u) orthogonality
-        // and backward stability of R = L1 * L2 * L3.
-        let l3 = scratch_slice(&mut self.chol_l3, kk);
-        {
-            let q_mat = view_ref(q, k, m, row_major);
-            tri_matmul(
-                MatMut::from_column_major_slice_mut(l3, k, k),
-                BlockStructure::TriangularLower,
-                Accum::Replace,
-                q_mat,
-                BlockStructure::Rectangular,
-                q_mat.adjoint(),
-                BlockStructure::Rectangular,
-                T::ONE,
-                par,
-            );
-        }
-        if gram_dist_to_identity_frob(l3, k).is_none_or(|d| d > ORTHO_GUARD_TOL) {
-            return false;
-        }
-        if cholesky_in_place(
-            MatMut::from_column_major_slice_mut(l3, k, k),
-            Default::default(),
-            par,
-            stack,
-            Default::default(),
-        )
-        .is_err()
-        {
-            return false;
-        }
-        solve_lower_triangular_in_place(
-            MatRef::from_column_major_slice(l3, k, k),
-            view_mut(q, k, m, row_major),
-            par,
-        );
-
-        // R = L1 * L2 * L3 (reuse g_save as temporary L1 * L2 buffer).
-        tri_matmul(
-            MatMut::from_column_major_slice_mut(g_save, k, k),
-            BlockStructure::TriangularLower,
-            Accum::Replace,
-            MatRef::from_column_major_slice(l1, k, k),
-            BlockStructure::TriangularLower,
-            MatRef::from_column_major_slice(l2, k, k),
-            BlockStructure::TriangularLower,
-            T::ONE,
-            par,
-        );
-        tri_matmul(
-            MatMut::from_column_major_slice_mut(r_out, k, k),
-            BlockStructure::TriangularLower,
-            Accum::Replace,
-            MatRef::from_column_major_slice(g_save, k, k),
-            BlockStructure::TriangularLower,
-            MatRef::from_column_major_slice(l3, k, k),
-            BlockStructure::TriangularLower,
-            T::ONE,
-            par,
-        );
 
         self.rank = k;
         #[cfg(test)]

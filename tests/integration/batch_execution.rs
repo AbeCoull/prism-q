@@ -244,8 +244,10 @@ fn a_failing_circuit_in_a_split_batch_matches_the_sequential_loop() {
     assert_eq!(err.to_string(), sequential);
 }
 
-// From 14 to 16 qubits a batch splits across workers whose kernels parallelize
-// too, so the nested joins must leave every result as a solo run gives it.
+// From 15 to 16 qubits a split batch keeps inner kernels serial while a solo
+// run parallelizes them. Unitary circuits match bitwise; the measured 16-qubit
+// circuit matches classical bits bitwise and probabilities within EPS because
+// parallel collapse reductions vary in the last ulp.
 #[cfg(feature = "parallel")]
 #[test]
 #[cfg_attr(miri, ignore)]
@@ -267,17 +269,21 @@ fn a_split_batch_at_15_and_16_qubits_matches_a_sequential_loop_bitwise() {
         .unwrap()
         .install(|| run_batch(&circuits, BackendKind::Statevector, SEED))
         .unwrap();
+    let batch_1t = prism_q::ThreadPool::with_threads(1)
+        .unwrap()
+        .install(|| run_batch(&circuits, BackendKind::Statevector, SEED))
+        .unwrap();
     for (i, circuit) in circuits.iter().enumerate() {
+        assert_bitwise(&batch[i], &batch_1t[i], &format!("circuit {i} 1t"));
         let solo = simulate(circuit)
             .backend(BackendKind::Statevector)
             .seed(SEED)
             .run()
             .unwrap();
-        assert_eq!(batch[i].classical_bits, solo.classical_bits, "circuit {i}");
-        assert_eq!(
-            batch[i].probabilities.as_ref().map(|p| p.to_vec()),
-            solo.probabilities.as_ref().map(|p| p.to_vec()),
-            "circuit {i}"
-        );
+        if i == 3 {
+            assert_same(&batch[i], &solo, &format!("circuit {i}"));
+        } else {
+            assert_bitwise(&batch[i], &solo, &format!("circuit {i}"));
+        }
     }
 }

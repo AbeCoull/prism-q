@@ -1,7 +1,10 @@
 use super::*;
+use crate::backend::Backend;
 pub(super) use crate::backend::insert_zero_bit;
 pub(super) use crate::circuit::Circuit;
+use crate::circuit::Instruction;
 pub(super) use crate::circuit::replay::Tracer;
+use crate::gates::Gate;
 pub(super) use crate::sim;
 pub(super) use crate::test_support::{assert_amps_close, assert_probs_close};
 

@@ -1,21 +1,29 @@
 use std::cmp::Reverse;
 
 use super::expectation::{FUSED_PLAN_TOTAL, ScalarExpectationNetwork};
+use super::expectation::{for_each_gate_tensor, observable_axes, pauli_tensor};
 use super::plan::{
     PLANNER_CALLS, RESTART_PEAK_THRESHOLD, TensorMeta, contract_meta, contraction_result_size,
     plan_pairs, plan_with_restarts,
 };
+use super::slice::{CachedPlan, ContractionLimits, contract_cached};
 use super::slice::{
     SLICE_SEARCHES, cached_plan, choose_slices, contract_slices, contract_within, kept_rank,
     pin_axes, preflight_peak, replay_plan, split_bond,
 };
+use super::tensor::{contract, transpose};
 use super::*;
 use crate::backend::Backend;
+use crate::backend::BasisSamples;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::Circuit;
+use crate::circuit::Instruction;
 use crate::gates::{Gate, MultiFusedData};
 use crate::limits::LimitSource;
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::test_support::assert_probs_close;
+use num_complex::Complex64;
+use smallvec::SmallVec;
 
 const EPS: f64 = 1e-10;
 

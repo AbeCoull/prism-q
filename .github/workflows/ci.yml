@@ -121,6 +121,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
@@ -150,7 +151,9 @@ jobs:
       - name: Correctness tooling tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Architectural guardrails
-        run: python3 scripts/arch_audit.py
+        env:
+          ARCH_AUDIT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+        run: python3 scripts/arch_audit.py --base "$ARCH_AUDIT_BASE"
       # A new public Rust item needs a decision in bindings/python/parity.toml. The
       # wheel jobs run this too, but only after a full extension build.
       - name: Python parity manifest

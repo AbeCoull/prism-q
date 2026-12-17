@@ -1,4 +1,7 @@
 use super::*;
+use crate::backend::Backend;
+use crate::circuit::Instruction;
+use crate::gates::Gate;
 
 // ---- High-qubit parallel correctness tests ----
 //
@@ -557,6 +560,7 @@ fn measurement_reads_match_independent_reference_at_every_target() {
 #[cfg(feature = "parallel")]
 #[test]
 fn collapse_and_reset_match_independent_reference_at_every_target() {
+    use crate::backend::Backend;
     use crate::circuit::Instruction;
 
     let n = 16usize;

@@ -11,7 +11,7 @@
 #
 #   audit-layout       every run; warns, never fails. A new #[path] module attribute or
 #                      a `_ =>` arm added to a match over Gate variants.
-#   audit-arch         any .rs file, scripts/arch_audit.py, or layout/bench-internal
+#   audit-arch         any .rs file or scripts/arch_audit.py
 #                      baseline. Enforces the internal src/ module DAG, the 1,500-line
 #                      file and 600-line mod.rs ratchets across src/ and
 #                      bindings/python/src/, the bench-internal pub boundary, and
@@ -326,7 +326,7 @@ audit_changelog() {
 }
 
 audit_arch() {
-    "$PYTHON_STDLIB" scripts/arch_audit.py
+    "$PYTHON_STDLIB" scripts/arch_audit.py --base "$BASE"
 }
 
 # Warnings for the code organization rules, one per line. Never fails the run.
@@ -518,7 +518,7 @@ else
     add local-hook skip "no local pre-pr hook"
 fi
 PYTHON_STDLIB="$(find_python_stdlib)"
-ARCH_HIT="$(first_file '^src/.*\.rs$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$|^scripts/pre_pr_(layout|bench_internal)_baseline\.txt$')"
+ARCH_HIT="$(first_file '^src/.*\.rs$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$')"
 if [[ -z "$ARCH_HIT" ]]; then
     add audit-arch skip "no src/, bindings/python/src/, or arch audit change"
 elif [[ -z "$PYTHON_STDLIB" ]]; then

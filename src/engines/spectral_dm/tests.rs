@@ -3,7 +3,12 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::*;
+use crate::circuit::Circuit;
 use crate::circuit::parameter::{ParamLink, Parameters};
+use crate::engines::noise::{NoiseEvent, NoiseModel};
+use crate::engines::unified_pauli::PauliTerm;
+use crate::gates::Gate;
+use crate::observable::PauliObservable;
 use crate::sim::gradient::run_expectation_gradient;
 use crate::sim::noise::{
     GateFilter, NoiseBuilder, NoiseChannel, density_matrix_expectation_values,

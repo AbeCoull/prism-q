@@ -65,7 +65,10 @@ Notes:
   stabilizer, density matrix, and spectral density-matrix adjoint gradient have device
   kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension, and every
   other backend runs on CPU. The density matrix runs on the device only when selected
-  explicitly (`BackendKind::DensityMatrixGpu`). See the [GPU Backend](./gpu.md) guide.
+  explicitly (`BackendKind::DensityMatrixGpu`). Exact noisy density-matrix requests of at
+  least 8 qubits starting from `|0...0>` with one-qubit and two-qubit gates use the
+  internal real Pauli transfer matrix path automatically on both CPU and CUDA. See the
+  [GPU Backend](./gpu.md) guide.
 - **Distributed**: the optional `distributed` and `distributed-mpi` features. The
   statevector splits the state across MPI ranks with exact results, gates, measurement,
   reset and multi-shot sampling included, without gathering the dense state. Noisy shots

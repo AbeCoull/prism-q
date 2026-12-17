@@ -1,5 +1,6 @@
 //! CPU kernels for the real Pauli-transfer matrix (PTM) density-matrix engine.
 
+#[cfg(test)]
 use num_complex::Complex64;
 
 use super::ops::PtmOp;
@@ -47,6 +48,7 @@ pub(crate) fn init_zero_cpu(state: &mut [f64], n: usize) {
 }
 
 /// Purity `Tr(rho^2) = sum_P c_P^2`.
+#[cfg(test)]
 pub(crate) fn purity_cpu(state: &[f64]) -> f64 {
     #[cfg(feature = "parallel")]
     if state.len() >= (1usize << 16) && !crate::backend::serial_kernels() {
@@ -92,6 +94,7 @@ pub(crate) fn probabilities_cpu(state: &[f64], n: usize) -> Vec<f64> {
     probs
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn interleave_ket_bra(row: usize, col: usize, n: usize) -> usize {
     let mut out = 0usize;
@@ -104,6 +107,7 @@ fn interleave_ket_bra(row: usize, col: usize, n: usize) -> usize {
 }
 
 /// Convert row-major `rho[(r << n) | c]` into real orthonormal Pauli coordinates in `O(n * 4^n)`.
+#[cfg(test)]
 pub(crate) fn density_matrix_to_ptm(rho: &[Complex64], n: usize) -> Vec<f64> {
     let len = 1usize << (2 * n);
     let d = 1usize << n;
@@ -136,6 +140,7 @@ pub(crate) fn density_matrix_to_ptm(rho: &[Complex64], n: usize) -> Vec<f64> {
 }
 
 /// Convert real orthonormal Pauli coordinates back to row-major `rho[(r << n) | c]` in `O(n * 4^n)`.
+#[cfg(test)]
 pub(crate) fn ptm_to_density_matrix(state: &[f64], n: usize) -> Vec<Complex64> {
     let len = 1usize << (2 * n);
     let d = 1usize << n;

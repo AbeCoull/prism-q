@@ -1308,3 +1308,148 @@ fn mpo_pauli_expectations_batch_matches_density_matrix() {
     );
     assert!(mpo.pauli_expectations(&[vec![PauliTerm::z(n)]]).is_err());
 }
+
+#[cfg(feature = "parallel")]
+#[test]
+fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
+    use crate::backend::tensor_linalg::{ThinQr, absorb_lower_left, absorb_upper_right};
+    use rand::RngExt;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(0xC401_F64);
+    let rows = 128usize;
+    let cols = 48usize;
+
+    let make_graded = |rng: &mut ChaCha8Rng, min_scale: f64| -> Vec<f64> {
+        let mut a = vec![0.0f64; rows * cols];
+        for c in 0..cols {
+            let t = c as f64 / (cols - 1) as f64;
+            let s = min_scale.powf(t);
+            for r in 0..rows {
+                a[r * cols + c] = (rng.random::<f64>() - 0.5) * s;
+            }
+        }
+        a
+    };
+
+    let mut qr = ThinQr::<f64>::default();
+    let rhs: Vec<f64> = (0..cols * 20).map(|_| rng.random::<f64>() - 0.5).collect();
+    let lhs: Vec<f64> = (0..20 * cols).map(|_| rng.random::<f64>() - 0.5).collect();
+
+    for min_scale in [0.9, 1e-4, 1e-9, 1e-12] {
+        let a_right = make_graded(&mut rng, min_scale);
+        assert!(
+            qr.try_cholesky_qr_right(&a_right, rows, cols),
+            "right min_scale={min_scale} should succeed via CholeskyQR2/sCholQR3"
+        );
+        let mut max_orth = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = 0.0f64;
+                for r in 0..rows {
+                    sum += qr.q[r * cols + c1] * qr.q[r * cols + c2];
+                }
+                let target = if c1 == c2 { 1.0 } else { 0.0 };
+                max_orth = max_orth.max((sum - target).abs());
+            }
+        }
+        assert!(
+            max_orth < 1e-13,
+            "right orth err {max_orth:.3e} at min_scale={min_scale}"
+        );
+
+        let mut r_rhs = vec![0.0f64; cols * 20];
+        absorb_upper_right(&mut r_rhs, &qr.r[..cols * cols], &rhs, cols, 20);
+        let mut qr_rhs = vec![0.0f64; rows * 20];
+        crate::backend::gemm::gemm_nn_f64(
+            &mut qr_rhs,
+            &qr.q[..rows * cols],
+            &r_rhs,
+            rows,
+            cols,
+            20,
+        );
+        let mut a_rhs = vec![0.0f64; rows * 20];
+        crate::backend::gemm::gemm_nn_f64(&mut a_rhs, &a_right, &rhs, rows, cols, 20);
+        let diff_r: f64 = qr_rhs
+            .iter()
+            .zip(&a_rhs)
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let ref_r: f64 = a_rhs.iter().map(|y| y * y).sum::<f64>().sqrt();
+        assert!(
+            diff_r / ref_r < 1e-13,
+            "right product err {:.3e} at min_scale={min_scale}",
+            diff_r / ref_r
+        );
+
+        let mut a_left = vec![0.0f64; cols * rows];
+        for r in 0..rows {
+            for c in 0..cols {
+                a_left[c * rows + r] = a_right[r * cols + c];
+            }
+        }
+        assert!(
+            qr.try_cholesky_qr_left(&a_left, cols, rows),
+            "left min_scale={min_scale} should succeed via CholeskyQR2/sCholQR3"
+        );
+        let mut max_orth_l = 0.0f64;
+        for c1 in 0..cols {
+            for c2 in 0..cols {
+                let mut sum = 0.0f64;
+                for r in 0..rows {
+                    sum += qr.q[c1 * rows + r] * qr.q[c2 * rows + r];
+                }
+                let target = if c1 == c2 { 1.0 } else { 0.0 };
+                max_orth_l = max_orth_l.max((sum - target).abs());
+            }
+        }
+        assert!(
+            max_orth_l < 1e-13,
+            "left orth err {max_orth_l:.3e} at min_scale={min_scale}"
+        );
+
+        let mut lhs_l = vec![0.0f64; 20 * cols];
+        absorb_lower_left(&mut lhs_l, &lhs, &qr.r[..cols * cols], 20, cols);
+        let mut lhs_lq = vec![0.0f64; 20 * rows];
+        crate::backend::gemm::gemm_nn_f64(
+            &mut lhs_lq,
+            &lhs_l,
+            &qr.q[..cols * rows],
+            20,
+            cols,
+            rows,
+        );
+        let mut lhs_a = vec![0.0f64; 20 * rows];
+        crate::backend::gemm::gemm_nn_f64(&mut lhs_a, &lhs, &a_left, 20, cols, rows);
+        let diff_l: f64 = lhs_lq
+            .iter()
+            .zip(&lhs_a)
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let ref_l: f64 = lhs_a.iter().map(|y| y * y).sum::<f64>().sqrt();
+        assert!(
+            diff_l / ref_l < 1e-13,
+            "left product err {:.3e} at min_scale={min_scale}",
+            diff_l / ref_l
+        );
+    }
+
+    // Near-dependent (kappa ~ 1e16), exact rank-deficient, and zero matrices must fall back.
+    let mut near_dep = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        near_dep[r * cols + (cols - 1)] = near_dep[r * cols] + near_dep[r * cols + 1] * 1e-16;
+    }
+    assert!(!qr.try_cholesky_qr_right(&near_dep, rows, cols));
+    let mut rank_def = make_graded(&mut rng, 0.5);
+    for r in 0..rows {
+        rank_def[r * cols + (cols - 1)] = rank_def[r * cols] + rank_def[r * cols + 1];
+    }
+    assert!(!qr.try_cholesky_qr_right(&rank_def, rows, cols));
+    let zero_mat = vec![0.0f64; rows * cols];
+    assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
+    assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));
+}

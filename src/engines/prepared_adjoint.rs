@@ -48,10 +48,19 @@ use crate::gpu::kernels::adjoint as ak;
 use crate::gpu::{GpuBuffer, GpuContext};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{PauliObservable, validate_weighted_observable};
-use crate::sim::BackendKind;
 
 #[cfg(feature = "gpu")]
 const GPU_PREFIX_HEADROOM_BYTES: usize = 64 * 1024 * 1024;
+
+/// Execution target selected by `PreparedCircuit::prepare_adjoint`.
+pub(crate) enum PreparedAdjointTarget {
+    Cpu,
+    #[cfg(feature = "gpu")]
+    Gpu {
+        context: Arc<GpuContext>,
+        soft: bool,
+    },
+}
 
 /// A parameterized circuit and Hamiltonian compiled once for repeated adjoint gradient
 /// evaluations across parameter bindings.
@@ -65,8 +74,6 @@ pub struct PreparedAdjoint {
     /// Active simulation width used for parallel batch splitting decisions.
     #[cfg(feature = "parallel")]
     split_qubits: usize,
-    #[cfg(feature = "parallel")]
-    kind: BackendKind,
     inner: PreparedAdjointInner,
     #[cfg(feature = "parallel")]
     workers: Vec<PreparedAdjoint>,
@@ -539,36 +546,17 @@ fn build_prepared_sweep<T>(
     (sweep, prefix_kept, cotile)
 }
 
-fn validate_kind_for_prepared_adjoint(kind: &BackendKind) -> Result<()> {
-    let allowed = match kind {
-        BackendKind::Statevector => true,
-        #[cfg(feature = "gpu")]
-        BackendKind::StatevectorGpu { .. } => true,
-        _ => kind.is_auto(),
-    };
-    if !allowed {
-        return Err(PrismError::IncompatibleBackend {
-            backend: format!("{kind:?}"),
-            reason: "prepared adjoint gradients run on Auto, Statevector, AutoGpu, or \
-                     StatevectorGpu"
-                .into(),
-        });
-    }
-    Ok(())
-}
-
 impl PreparedAdjoint {
     pub(crate) fn build(
         template: &Circuit,
         params: &Parameters,
         observable: &PauliObservable,
-        kind: &BackendKind,
+        target: PreparedAdjointTarget,
         limits_opt: Option<&Limits>,
         initial_state: Option<&[Complex64]>,
     ) -> Result<Self> {
         let limits = ResolvedLimits::resolve(limits_opt);
         validate_weighted_observable(observable.terms(), template.num_qubits)?;
-        validate_kind_for_prepared_adjoint(kind)?;
         validate_adjoint_circuit(template, params, &limits)?;
         if let Some(amps) = initial_state {
             crate::backend::validate_initial_amplitudes(amps)?;
@@ -587,7 +575,7 @@ impl PreparedAdjoint {
         }
         if template.save_count() != 0 {
             return Err(PrismError::IncompatibleBackend {
-                backend: format!("{kind:?}"),
+                backend: "Statevector".into(),
                 reason: "adjoint gradients do not support mid-circuit saves".into(),
             });
         }
@@ -600,16 +588,16 @@ impl PreparedAdjoint {
 
         // Check GPU path first when requested.
         #[cfg(feature = "gpu")]
-        let gpu_ctx: Option<(Arc<GpuContext>, bool)> = match kind {
-            BackendKind::StatevectorGpu { context } => Some((context.clone(), false)),
-            BackendKind::AutoGpu { context } => Some((context.clone(), true)),
-            _ => None,
+        let gpu_ctx: Option<(Arc<GpuContext>, bool)> = match target {
+            PreparedAdjointTarget::Gpu { context, soft } => Some((context, soft)),
+            PreparedAdjointTarget::Cpu => None,
         };
+        #[cfg(not(feature = "gpu"))]
+        let _ = target;
 
         // Bipartite U(1) subspace fast path (CPU / Auto / AutoGpu fallback, |0...0> start).
         #[cfg(feature = "gpu")]
-        let try_subspace =
-            initial_state.is_none() && !matches!(kind, BackendKind::StatevectorGpu { .. });
+        let try_subspace = initial_state.is_none() && !matches!(gpu_ctx, Some((_, false)));
         #[cfg(not(feature = "gpu"))]
         let try_subspace = initial_state.is_none();
         if try_subspace && can_run_subspace_adjoint(&probed, observable.terms(), params, &limits) {
@@ -617,8 +605,6 @@ impl PreparedAdjoint {
                 num_slots: params.num_slots(),
                 #[cfg(feature = "parallel")]
                 split_qubits: template.num_qubits,
-                #[cfg(feature = "parallel")]
-                kind: kind.clone(),
                 inner: PreparedAdjointInner::Subspace(Box::new(SubspaceAdjointState {
                     params: params.clone(),
                     bound: template.clone(),
@@ -700,8 +686,6 @@ impl PreparedAdjoint {
                     num_slots: params.num_slots(),
                     #[cfg(feature = "parallel")]
                     split_qubits: n,
-                    #[cfg(feature = "parallel")]
-                    kind: kind.clone(),
                     inner,
                     #[cfg(feature = "parallel")]
                     workers: Vec::new(),
@@ -751,8 +735,6 @@ impl PreparedAdjoint {
             num_slots: params.num_slots(),
             #[cfg(feature = "parallel")]
             split_qubits: n,
-            #[cfg(feature = "parallel")]
-            kind: kind.clone(),
             inner,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
@@ -835,7 +817,6 @@ impl PreparedAdjoint {
         {
             let can_split = bindings.len() > 1
                 && self.split_qubits < crate::platform::PARALLEL_THRESHOLD_QUBITS
-                && crate::sim::runs_split_across_workers(&self.kind, self.split_qubits)
                 && matches!(
                     self.inner,
                     PreparedAdjointInner::CpuComplex(_)
@@ -895,7 +876,6 @@ impl PreparedAdjoint {
         Self {
             num_slots: self.num_slots,
             split_qubits: self.split_qubits,
-            kind: self.kind.clone(),
             inner,
             workers: Vec::new(),
         }

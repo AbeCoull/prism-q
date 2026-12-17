@@ -205,6 +205,8 @@ const LEDGER: &[Entry] = &[
     elsewhere("classical_shadows", "classical_shadows_trajectory", DmOracle,
         "tests/shadow_noisy_and_robust.rs", "noisy_trajectory_shadows_match_exact_density_matrix"),
     here("expectation_gradient", "adjoint_gradient", Sv, "gradients_match_finite_differences"),
+    here("expectation_vjp", "adjoint_gradient", Sv, "gradients_match_finite_differences"),
+    here("expectation_jacobian", "adjoint_gradient", Sv, "gradients_match_finite_differences"),
     here("expectation_gradient_shift", "shift_gradient", Sv, "gradients_match_finite_differences"),
 
     here("PreparedCircuit", "PreparedValues::Held", Sv, "prepared_routes_match_the_unfused_statevector"),

@@ -520,6 +520,20 @@ fn gradients_match_finite_differences() {
     assert!((adjoint.value - energy(&values)).abs() < EPS);
     assert_close("adjoint", &adjoint.gradient, &want, 1e-6);
 
+    let vjp = simulate(&circuit)
+        .seed(SEED)
+        .expectation_vjp(std::slice::from_ref(&hamiltonian), &[1.0], &params)
+        .unwrap();
+    assert!((vjp.values[0] - energy(&values)).abs() < EPS);
+    assert_close("vjp", &vjp.gradient, &want, 1e-6);
+
+    let jacobian = simulate(&circuit)
+        .seed(SEED)
+        .expectation_jacobian(std::slice::from_ref(&hamiltonian), &params)
+        .unwrap();
+    assert!((jacobian.values[0] - energy(&values)).abs() < EPS);
+    assert_close("jacobian", &jacobian.jacobian[0], &want, 1e-6);
+
     let shift = simulate(&circuit)
         .backend(BackendKind::Mps { max_bond_dim: 64 })
         .seed(SEED)

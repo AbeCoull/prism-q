@@ -627,11 +627,39 @@ impl PreparedCircuit {
                     .into(),
             });
         }
+        let target = match &self.kind {
+            BackendKind::Statevector => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Cpu
+            }
+            #[cfg(feature = "gpu")]
+            BackendKind::StatevectorGpu { context } => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Gpu {
+                    context: context.clone(),
+                    soft: false,
+                }
+            }
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { context } => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Gpu {
+                    context: context.clone(),
+                    soft: true,
+                }
+            }
+            kind if kind.is_auto() => crate::engines::prepared_adjoint::PreparedAdjointTarget::Cpu,
+            kind => {
+                return Err(crate::error::PrismError::IncompatibleBackend {
+                    backend: format!("{kind:?}"),
+                    reason: "prepared adjoint gradients run on Auto, Statevector, AutoGpu, or \
+                             StatevectorGpu"
+                        .into(),
+                });
+            }
+        };
         PreparedAdjoint::build(
             &self.template,
             &self.params,
             observable,
-            &self.kind,
+            target,
             self.limits.as_ref(),
             self.initial_state.as_deref(),
         )
@@ -679,14 +707,7 @@ impl PreparedCircuit {
             .as_ref()
             .is_some_and(|cached| cached.terms.as_slice() == observable.terms());
         if !hit {
-            let adjoint = PreparedAdjoint::build(
-                &self.template,
-                &self.params,
-                observable,
-                &self.kind,
-                self.limits.as_ref(),
-                self.initial_state.as_deref(),
-            )?;
+            let adjoint = self.prepare_adjoint(observable)?;
             self.cached_adjoint = Some(CachedAdjoint {
                 terms: observable.terms().to_vec(),
                 adjoint,

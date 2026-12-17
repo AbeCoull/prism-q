@@ -1,627 +1,9 @@
-//! Per-terminal request routing and planned exactness shared by execution and [Simulate::plan].
+//! Expectation, sampled-expectation, diagnostic, adjoint, and shadow request routing.
 
 use super::*;
+use crate::sim::*;
 
-/// Request facts shared by execution and [`Simulate::plan`].
-#[derive(Clone, Copy)]
-pub(super) struct RouteRequest<'c> {
-    pub(super) circuit: &'c Circuit,
-    pub(super) kind: &'c BackendKind,
-    pub(super) noise_model: Option<&'c noise::NoiseModel>,
-    pub(super) shadow_noise: Option<&'c noise::NoiseBuilder>,
-    pub(super) initial_state: Option<StartState<'c>>,
-    pub(super) limits: &'c ResolvedLimits,
-}
-
-pub(super) fn approximation_name(kind: &BackendKind, backend: ResolvedBackend) -> String {
-    if backend == ResolvedBackend::TensorNetwork
-        && matches!(kind, BackendKind::TensorNetworkBounded { .. })
-    {
-        "TensorNetworkBounded".into()
-    } else {
-        format!("{backend:?}")
-    }
-}
-
-pub(super) fn backend_planned_exactness(
-    backend: &BackendPlan,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> PlannedExactness {
-    match backend {
-        BackendPlan::Mps {
-            max_bond_dim,
-            exact,
-        } if !exact && !circuit.is_sparse_friendly() => {
-            let exact_auto = kind.is_auto()
-                && circuit.num_qubits <= limits.statevector_qubits.value
-                && dispatch::exact_mps_bond_bound(circuit, *max_bond_dim)
-                    .is_some_and(|b| b <= *max_bond_dim);
-            if exact_auto {
-                PlannedExactness::Exact
-            } else {
-                PlannedExactness::Approximate {
-                    bound_reported: true,
-                }
-            }
-        }
-        BackendPlan::Mpo { .. } if !circuit.is_sparse_friendly() => PlannedExactness::Approximate {
-            bound_reported: false,
-        },
-        BackendPlan::Camps { .. }
-            if !(circuit.is_clifford_only() || circuit.is_sparse_friendly()) =>
-        {
-            PlannedExactness::Approximate {
-                bound_reported: true,
-            }
-        }
-        BackendPlan::TensorNetwork { tolerance: Some(_) } => PlannedExactness::Approximate {
-            bound_reported: true,
-        },
-        BackendPlan::TensorNetworkBp { .. } if !circuit.is_sparse_friendly() => {
-            PlannedExactness::Approximate {
-                bound_reported: false,
-            }
-        }
-        _ => PlannedExactness::Exact,
-    }
-}
-
-fn spd_truncation_exactness(truncation: SpdTruncation) -> PlannedExactness {
-    if truncation.can_discard() {
-        PlannedExactness::Approximate {
-            bound_reported: false,
-        }
-    } else {
-        PlannedExactness::Exact
-    }
-}
-
-fn mpo_planned_exactness(
-    max_bond_dim: usize,
-    req: RouteRequest<'_>,
-) -> (ResolvedBackend, PlannedExactness) {
-    (
-        ResolvedBackend::Mpo,
-        backend_planned_exactness(
-            &BackendPlan::Mpo { max_bond_dim },
-            req.kind,
-            req.circuit,
-            req.limits,
-        ),
-    )
-}
-
-fn tn_bp_planned_exactness(
-    max_bond_dim: usize,
-    req: RouteRequest<'_>,
-) -> (ResolvedBackend, PlannedExactness) {
-    (
-        ResolvedBackend::TensorNetworkBp,
-        backend_planned_exactness(
-            &BackendPlan::TensorNetworkBp { max_bond_dim },
-            req.kind,
-            req.circuit,
-            req.limits,
-        ),
-    )
-}
-
-fn stabilizer_rank_shot_exactness(
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    let exactness = if stabilizer_rank::validate_shots_circuit(circuit).is_ok()
-        && stabilizer_rank::register_units_per_shot(circuit).is_none()
-        && stabilizer_rank::would_use_fastnorm(circuit, limits)
-    {
-        PlannedExactness::Approximate {
-            bound_reported: false,
-        }
-    } else {
-        PlannedExactness::Exact
-    };
-    (ResolvedBackend::StabilizerRank, exactness)
-}
-
-pub(super) fn execution_planned_exactness(
-    route: &ExecutionPlan,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    match route {
-        ExecutionPlan::Backend(backend) => (
-            backend.resolved(),
-            backend_planned_exactness(backend, kind, circuit, limits),
-        ),
-        ExecutionPlan::StabilizerRank => (ResolvedBackend::StabilizerRank, PlannedExactness::Exact),
-        ExecutionPlan::StochasticPauli { num_samples } => (
-            ResolvedBackend::StochasticPauli,
-            PlannedExactness::Estimated {
-                samples: *num_samples,
-            },
-        ),
-        ExecutionPlan::DeterministicPauli { truncation } => (
-            ResolvedBackend::DeterministicPauli,
-            spd_truncation_exactness(*truncation),
-        ),
-        ExecutionPlan::PauliPath => (ResolvedBackend::PauliPath, PlannedExactness::Exact),
-    }
-}
-
-pub(super) fn probability_route_exactness(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    #[cfg(feature = "distributed")]
-    if kind.distributed_target().is_some() {
-        return execution_planned_exactness(
-            &resolve(kind, circuit, false, limits),
-            kind,
-            circuit,
-            limits,
-        );
-    }
-    match plan_probability_route(kind, circuit, limits) {
-        ProbabilityRoute::FactoredStabilizer => {
-            (ResolvedBackend::FactoredStabilizer, PlannedExactness::Exact)
-        }
-        ProbabilityRoute::Decomposed(components) => {
-            let mut exactness = PlannedExactness::Exact;
-            for (block, _, _) in circuit.partition_subcircuits(&components) {
-                let (_, child) = probability_route_exactness(kind, &block, limits);
-                if child != PlannedExactness::Exact {
-                    exactness = child;
-                }
-            }
-            (ResolvedBackend::Decomposed, exactness)
-        }
-        ProbabilityRoute::TemporalClifford {
-            has_partial_independence,
-        } => {
-            if plan_temporal_clifford(kind, circuit, limits).is_some() {
-                (ResolvedBackend::Statevector, PlannedExactness::Exact)
-            } else {
-                execution_planned_exactness(
-                    &resolve(kind, circuit, has_partial_independence, limits),
-                    kind,
-                    circuit,
-                    limits,
-                )
-            }
-        }
-        ProbabilityRoute::Direct {
-            has_partial_independence,
-        } => execution_planned_exactness(
-            &resolve(kind, circuit, has_partial_independence, limits),
-            kind,
-            circuit,
-            limits,
-        ),
-    }
-}
-
-pub(super) fn reject_if_inexact(
-    require_exact: bool,
-    kind: &BackendKind,
-    exactness: impl FnOnce() -> (ResolvedBackend, PlannedExactness),
-) -> Result<()> {
-    if !require_exact {
-        return Ok(());
-    }
-    let (backend, exactness) = exactness();
-    if exactness == PlannedExactness::Exact {
-        return Ok(());
-    }
-    let name = approximation_name(kind, backend);
-    reject_predicted_route(Some(name.as_str()))
-}
-
-pub(super) fn require_exact_expectation(
-    route: &ExpectationRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> Result<()> {
-    reject_if_inexact(true, kind, || {
-        expectation_route_exactness(route, kind, circuit, limits)
-    })
-}
-
-pub(super) fn require_exact_marginal(
-    route: &MarginalRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> Result<()> {
-    reject_if_inexact(true, kind, || {
-        marginal_route_exactness(route, kind, circuit, limits)
-    })
-}
-
-fn common_observable_route_exactness(
-    route: &CommonObservableRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    match route {
-        CommonObservableRoute::Stochastic(samples) => (
-            ResolvedBackend::StochasticPauli,
-            PlannedExactness::Estimated { samples: *samples },
-        ),
-        CommonObservableRoute::Deterministic(truncation) => (
-            ResolvedBackend::DeterministicPauli,
-            spd_truncation_exactness(*truncation),
-        ),
-        CommonObservableRoute::Register(_) | CommonObservableRoute::TeleportedRegister(_) => {
-            (ResolvedBackend::StabilizerRank, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::HypergraphC3(_) => {
-            (ResolvedBackend::CubicPhase, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::OrbitQuotient(_) => {
-            (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::Subspace(_) => {
-            (ResolvedBackend::Statevector, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::SparseProbed(_) => {
-            (ResolvedBackend::Sparse, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::TeleportedClifford(_) => {
-            (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::Tensor(_, _) => {
-            (ResolvedBackend::TensorNetwork, PlannedExactness::Exact)
-        }
-        CommonObservableRoute::Native(backend) => (
-            backend.resolved(),
-            backend_planned_exactness(backend, kind, circuit, limits),
-        ),
-    }
-}
-
-fn expectation_route_exactness(
-    route: &ExpectationRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    match route {
-        ExpectationRoute::Common(common) => {
-            common_observable_route_exactness(common, kind, circuit, limits)
-        }
-        ExpectationRoute::Statevector => (ResolvedBackend::Statevector, PlannedExactness::Exact),
-        ExpectationRoute::Tapered(tr) => {
-            expectation_route_exactness(&tr.inner, kind, &tr.tapered.circuit, limits)
-        }
-    }
-}
-
-fn marginal_route_exactness(
-    route: &MarginalRoute,
-    kind: &BackendKind,
-    circuit: &Circuit,
-    limits: &ResolvedLimits,
-) -> (ResolvedBackend, PlannedExactness) {
-    match route {
-        MarginalRoute::Common(common) => {
-            common_observable_route_exactness(common, kind, circuit, limits)
-        }
-        MarginalRoute::Spd { .. } => (ResolvedBackend::DeterministicPauli, PlannedExactness::Exact),
-        MarginalRoute::Probabilities => probability_route_exactness(kind, circuit, limits),
-    }
-}
-
-fn decide_initial_state(
-    kind: &BackendKind,
-    circuit: &Circuit,
-    state: StartState<'_>,
-    limits: &ResolvedLimits,
-    terminal_only_shots: bool,
-) -> Result<BackendPlan> {
-    if terminal_only_shots && circuit.has_terminal_measurements_only() && !circuit.has_resets() {
-        validate_explicit_backend(kind, &circuit.without_measurements(), limits)?;
-    } else {
-        validate_explicit_backend(kind, circuit, limits)?;
-    }
-    check_initial_state_len(state, circuit.num_qubits)?;
-    match state {
-        StartState::Amplitudes(a) => crate::backend::validate_initial_amplitudes(a)?,
-        StartState::DensityMatrix(rho) => {
-            crate::backend::validate_initial_density_matrix(rho)?;
-        }
-    }
-    initial_state_plan(kind, circuit.num_qubits, state, limits)
-}
-
-pub(super) enum RunDecision {
-    NoisyMpo { max_bond_dim: usize },
-    ExactMixture,
-    InitialState(BackendPlan),
-    Standard,
-}
-
-impl RunDecision {
-    pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
-        match self {
-            RunDecision::NoisyMpo { max_bond_dim } => mpo_planned_exactness(*max_bond_dim, req),
-            RunDecision::ExactMixture => (ResolvedBackend::DensityMatrix, PlannedExactness::Exact),
-            RunDecision::InitialState(backend) => (
-                backend.resolved(),
-                backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
-            ),
-            RunDecision::Standard => probability_route_exactness(req.kind, req.circuit, req.limits),
-        }
-    }
-}
-
-pub(super) fn decide_run(req: RouteRequest<'_>) -> Result<RunDecision> {
-    if let Some(model) = req.noise_model {
-        model.validate_for(req.circuit)?;
-        if let BackendKind::Mpo { max_bond_dim } = *req.kind {
-            reject_mpo_initial_state(req.initial_state)?;
-            reject_readout_at(req.circuit, model, "a single run")?;
-            model.ensure_memoryless("mpo")?;
-            return Ok(RunDecision::NoisyMpo { max_bond_dim });
-        }
-        require_exact_mixture(req.kind, "a single run")?;
-        reject_readout_at(req.circuit, model, "a single run")?;
-        noise::validate_mixture_inputs(req.circuit, Some(model), req.initial_state)?;
-        return Ok(RunDecision::ExactMixture);
-    }
-    if let Some(state) = req.initial_state {
-        return Ok(RunDecision::InitialState(decide_initial_state(
-            req.kind,
-            req.circuit,
-            state,
-            req.limits,
-            false,
-        )?));
-    }
-    validate_explicit_backend(req.kind, req.circuit, req.limits)?;
-    Ok(RunDecision::Standard)
-}
-
-pub(super) enum ShotDecision {
-    NoisyMpo {
-        max_bond_dim: usize,
-    },
-    #[cfg(feature = "distributed")]
-    NoisyDistributed,
-    Noisy(NoisyRoute),
-    InitialState(BackendPlan),
-    #[cfg(feature = "distributed")]
-    Distributed(BackendPlan),
-    Standard {
-        folded: Option<Circuit>,
-        route: ShotRoute,
-        probe: Option<Box<crate::backend::sparse::SparseBackend>>,
-    },
-}
-
-impl ShotDecision {
-    pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
-        match self {
-            ShotDecision::NoisyMpo { max_bond_dim } => mpo_planned_exactness(*max_bond_dim, req),
-            #[cfg(feature = "distributed")]
-            ShotDecision::NoisyDistributed => {
-                (ResolvedBackend::Distributed, PlannedExactness::Exact)
-            }
-            ShotDecision::Noisy(NoisyRoute::Mixture) => {
-                (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
-            }
-            ShotDecision::Noisy(NoisyRoute::Compiled(_)) => {
-                (ResolvedBackend::CompiledStabilizer, PlannedExactness::Exact)
-            }
-            ShotDecision::Noisy(NoisyRoute::Trajectory(backend)) => (
-                backend.resolved(),
-                backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
-            ),
-            ShotDecision::InitialState(backend) => (
-                backend.resolved(),
-                backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
-            ),
-            #[cfg(feature = "distributed")]
-            ShotDecision::Distributed(backend) => (
-                backend.resolved(),
-                backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
-            ),
-            ShotDecision::Standard { folded, route, .. } => {
-                let circuit = folded.as_ref().unwrap_or(req.circuit);
-                match route {
-                    ShotRoute::Compiled(_)
-                    | ShotRoute::Guarded(_)
-                    | ShotRoute::TeleportedCompiled(_) => {
-                        (ResolvedBackend::CompiledStabilizer, PlannedExactness::Exact)
-                    }
-                    ShotRoute::OrbitQuotient(_, _) => {
-                        (ResolvedBackend::OrbitQuotient, PlannedExactness::Exact)
-                    }
-                    ShotRoute::Subspace(_, _) => {
-                        (ResolvedBackend::Statevector, PlannedExactness::Exact)
-                    }
-                    ShotRoute::TeleportedRegister(rewritten) => {
-                        stabilizer_rank_shot_exactness(rewritten, req.limits)
-                    }
-                    ShotRoute::StabilizerRank => {
-                        stabilizer_rank_shot_exactness(circuit, req.limits)
-                    }
-                    ShotRoute::TerminalStatevector(_) => {
-                        (ResolvedBackend::Statevector, PlannedExactness::Exact)
-                    }
-                    ShotRoute::Native(backend, _) => (
-                        backend.resolved(),
-                        backend_planned_exactness(backend, req.kind, circuit, req.limits),
-                    ),
-                    ShotRoute::TerminalProbabilities(terminal) => {
-                        probability_route_exactness(req.kind, &terminal.circuit, req.limits)
-                    }
-                    ShotRoute::PerShot => {
-                        let temporal =
-                            has_temporal_clifford_opportunity(req.kind, circuit, req.limits);
-                        let rewritten = if temporal {
-                            None
-                        } else {
-                            parity_rewrite(req.kind, circuit)
-                        };
-                        let target = rewritten.as_ref().unwrap_or(circuit);
-                        let (mut backend, exactness) =
-                            probability_route_exactness(req.kind, target, req.limits);
-                        if !temporal
-                            && backend == ResolvedBackend::FactoredStabilizer
-                            && analyze_independence(target).0.is_some()
-                        {
-                            backend = ResolvedBackend::Decomposed;
-                        }
-                        (backend, exactness)
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn decide_shots_request(
-    req: RouteRequest<'_>,
-    num_shots: usize,
-    terminal: &str,
-) -> Result<ShotDecision> {
-    if let Some(model) = req.noise_model {
-        if req.initial_state.is_some() {
-            return Err(reject_initial_state(
-                req.kind,
-                terminal,
-                "noisy trajectory replay starts every shot from |0...0>; read the exact mixture \
-                 with `run`, `marginals`, or `expectation_values` on the density-matrix backend",
-            ));
-        }
-        #[cfg(feature = "distributed")]
-        if req.kind.distributed_target().is_some() {
-            return Ok(ShotDecision::NoisyDistributed);
-        }
-        if let BackendKind::Mpo { max_bond_dim } = *req.kind {
-            model.validate_for(req.circuit)?;
-            model.ensure_memoryless("mpo")?;
-            return Ok(ShotDecision::NoisyMpo { max_bond_dim });
-        }
-        return decide_noisy(req.kind, req.circuit, model, req.limits).map(ShotDecision::Noisy);
-    }
-    if let Some(state) = req.initial_state {
-        return Ok(ShotDecision::InitialState(decide_initial_state(
-            req.kind,
-            req.circuit,
-            state,
-            req.limits,
-            true,
-        )?));
-    }
-    #[cfg(feature = "distributed")]
-    if req.kind.distributed_target().is_some() {
-        return Ok(ShotDecision::Distributed(resolve_backend(
-            req.kind,
-            req.circuit,
-            false,
-            req.limits,
-        )));
-    }
-    let folded = match req.circuit.fold_static_guards() {
-        std::borrow::Cow::Borrowed(_) => None,
-        std::borrow::Cow::Owned(c) => Some(c),
-    };
-    let target = folded.as_ref().unwrap_or(req.circuit);
-    let (route, probe) = decide_shots_with_probe(req.kind, target, num_shots, req.limits)?;
-    Ok(ShotDecision::Standard {
-        folded,
-        route,
-        probe: probe.map(Box::new),
-    })
-}
-
-pub(super) enum MarginalDecision {
-    PauliPath { epsilon: f64, max_terms: usize },
-    NoisyMpo { max_bond_dim: usize },
-    NoisyTensorNetworkBp { max_bond_dim: usize },
-    ExactMixture,
-    InitialState(BackendPlan),
-    Standard(MarginalRoute),
-}
-
-impl MarginalDecision {
-    pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
-        match self {
-            MarginalDecision::PauliPath { epsilon, max_terms } => (
-                ResolvedBackend::PauliPath,
-                spd_truncation_exactness(SpdTruncation::Threshold {
-                    epsilon: *epsilon,
-                    max_terms: *max_terms,
-                }),
-            ),
-            MarginalDecision::NoisyMpo { max_bond_dim } => {
-                mpo_planned_exactness(*max_bond_dim, req)
-            }
-            MarginalDecision::NoisyTensorNetworkBp { max_bond_dim } => {
-                tn_bp_planned_exactness(*max_bond_dim, req)
-            }
-            MarginalDecision::ExactMixture => {
-                (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
-            }
-            MarginalDecision::InitialState(backend) => (
-                backend.resolved(),
-                backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
-            ),
-            MarginalDecision::Standard(route) => {
-                marginal_route_exactness(route, req.kind, req.circuit, req.limits)
-            }
-        }
-    }
-}
-
-pub(super) fn decide_marginals_request(req: RouteRequest<'_>) -> Result<MarginalDecision> {
-    if let BackendKind::PauliPath { epsilon, max_terms } = *req.kind {
-        if let Some(model) = req.noise_model {
-            model.validate_for(req.circuit)?;
-            reject_readout_at(req.circuit, model, "marginals")?;
-        }
-        reject_pauli_path_initial_state(req.initial_state)?;
-        return Ok(MarginalDecision::PauliPath { epsilon, max_terms });
-    }
-    if let Some(model) = req.noise_model {
-        model.validate_for(req.circuit)?;
-        if let BackendKind::Mpo { max_bond_dim } = *req.kind {
-            reject_mpo_initial_state(req.initial_state)?;
-            reject_readout_at(req.circuit, model, "marginals")?;
-            model.ensure_memoryless("mpo")?;
-            return Ok(MarginalDecision::NoisyMpo { max_bond_dim });
-        }
-        if let BackendKind::TensorNetworkBp { max_bond_dim } = *req.kind {
-            reject_tn_bp_initial_state(req.initial_state)?;
-            reject_readout_at(req.circuit, model, "marginals")?;
-            model.ensure_memoryless("tn_bp")?;
-            return Ok(MarginalDecision::NoisyTensorNetworkBp { max_bond_dim });
-        }
-        require_exact_mixture(req.kind, "marginals")?;
-        reject_readout_at(req.circuit, model, "marginals")?;
-        noise::validate_mixture_inputs(req.circuit, Some(model), req.initial_state)?;
-        return Ok(MarginalDecision::ExactMixture);
-    }
-    if let Some(state) = req.initial_state {
-        return Ok(MarginalDecision::InitialState(decide_initial_state(
-            req.kind,
-            req.circuit,
-            state,
-            req.limits,
-            false,
-        )?));
-    }
-    decide_marginals(req.kind, req.circuit, req.limits).map(MarginalDecision::Standard)
-}
-
-pub(super) enum ExpectationDecision {
+pub(in crate::sim) enum ExpectationDecision {
     PauliPath { epsilon: f64, max_terms: usize },
     NoisyMpo { max_bond_dim: usize },
     NoisyTensorNetworkBp { max_bond_dim: usize },
@@ -634,7 +16,10 @@ pub(super) enum ExpectationDecision {
 }
 
 impl ExpectationDecision {
-    pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
+    pub(in crate::sim) fn exactness(
+        &self,
+        req: RouteRequest<'_>,
+    ) -> (ResolvedBackend, PlannedExactness) {
         match self {
             ExpectationDecision::PauliPath { epsilon, max_terms } => (
                 ResolvedBackend::PauliPath,
@@ -672,7 +57,7 @@ impl ExpectationDecision {
     }
 }
 
-pub(super) fn decide_expectation_request<'a>(
+pub(in crate::sim) fn decide_expectation_request<'a>(
     req: RouteRequest<'_>,
     observables: impl FnOnce() -> std::borrow::Cow<'a, [Vec<PauliTerm>]>,
     num_observables: usize,
@@ -744,7 +129,7 @@ pub(super) fn decide_expectation_request<'a>(
     Ok(ExpectationDecision::Standard(route))
 }
 
-pub(super) enum SampledExpectationDecision<'c> {
+pub(in crate::sim) enum SampledExpectationDecision<'c> {
     AutoPauliPath {
         noise_model: &'c NoiseModel,
         trajectories: usize,
@@ -756,7 +141,7 @@ pub(super) enum SampledExpectationDecision<'c> {
     },
 }
 
-pub(super) fn decide_sampled_expectation_request<'c>(
+pub(in crate::sim) fn decide_sampled_expectation_request<'c>(
     req: RouteRequest<'c>,
     num_observables: usize,
     trajectories: usize,
@@ -851,14 +236,17 @@ pub(super) fn decide_sampled_expectation_request<'c>(
     })
 }
 
-pub(super) enum DiagnosticDecision {
+pub(in crate::sim) enum DiagnosticDecision {
     NoisyMpo { max_bond_dim: usize },
     ExactMixture,
     Backend(BackendPlan, RouteRule),
 }
 
 impl DiagnosticDecision {
-    pub(super) fn exactness(&self, req: RouteRequest<'_>) -> (ResolvedBackend, PlannedExactness) {
+    pub(in crate::sim) fn exactness(
+        &self,
+        req: RouteRequest<'_>,
+    ) -> (ResolvedBackend, PlannedExactness) {
         match self {
             DiagnosticDecision::NoisyMpo { max_bond_dim } => {
                 mpo_planned_exactness(*max_bond_dim, req)
@@ -874,7 +262,7 @@ impl DiagnosticDecision {
     }
 }
 
-pub(super) fn decide_diagnostic_request(
+pub(in crate::sim) fn decide_diagnostic_request(
     req: RouteRequest<'_>,
     diagnostic: Diagnostic,
 ) -> Result<DiagnosticDecision> {
@@ -943,7 +331,7 @@ pub(super) fn decide_diagnostic_request(
     Ok(DiagnosticDecision::Backend(plan, rule))
 }
 
-pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result<()> {
+pub(in crate::sim) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result<()> {
     if req.noise_model.is_some() {
         return Err(PrismError::IncompatibleBackend {
             backend: format!("{:?}", req.kind),
@@ -1004,7 +392,7 @@ pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result
     Ok(())
 }
 
-pub(super) enum ShadowBackendChoice {
+pub(in crate::sim) enum ShadowBackendChoice {
     Statevector { accel: dispatch::Accel },
     RealStatevector,
     Mps { max_bond_dim: usize },
@@ -1014,7 +402,7 @@ pub(super) enum ShadowBackendChoice {
 }
 
 impl ShadowBackendChoice {
-    pub(super) fn resolved(&self) -> ResolvedBackend {
+    pub(in crate::sim) fn resolved(&self) -> ResolvedBackend {
         match self {
             ShadowBackendChoice::Statevector { .. } => ResolvedBackend::Statevector,
             ShadowBackendChoice::RealStatevector => ResolvedBackend::RealStatevector,
@@ -1025,7 +413,7 @@ impl ShadowBackendChoice {
         }
     }
 
-    pub(super) fn placement(&self) -> Placement {
+    pub(in crate::sim) fn placement(&self) -> Placement {
         match self {
             #[cfg(feature = "gpu")]
             ShadowBackendChoice::Statevector {
@@ -1042,7 +430,7 @@ impl ShadowBackendChoice {
     }
 }
 
-pub(super) enum ShadowDecision {
+pub(in crate::sim) enum ShadowDecision {
     ExactMixture {
         #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
         accel: dispatch::Accel,
@@ -1059,7 +447,7 @@ pub(super) enum ShadowDecision {
 }
 
 impl ShadowDecision {
-    pub(super) fn resolved(&self) -> ResolvedBackend {
+    pub(in crate::sim) fn resolved(&self) -> ResolvedBackend {
         match self {
             ShadowDecision::ExactMixture { .. } => ResolvedBackend::DensityMatrix,
             ShadowDecision::NoisyTrajectory { choice, .. }
@@ -1067,7 +455,7 @@ impl ShadowDecision {
         }
     }
 
-    pub(super) fn rule(&self) -> RouteRule {
+    pub(in crate::sim) fn rule(&self) -> RouteRule {
         match self {
             ShadowDecision::ExactMixture { rule, .. }
             | ShadowDecision::NoisyTrajectory { rule, .. }
@@ -1075,7 +463,7 @@ impl ShadowDecision {
         }
     }
 
-    pub(super) fn placement(&self) -> Placement {
+    pub(in crate::sim) fn placement(&self) -> Placement {
         match self {
             #[cfg(feature = "gpu")]
             ShadowDecision::ExactMixture {
@@ -1129,7 +517,7 @@ fn validate_shadow_noise_model(model: &noise::NoiseModel, circuit: &Circuit) -> 
     model.validate()
 }
 
-pub(super) fn decide_shadow_request(
+pub(in crate::sim) fn decide_shadow_request(
     req: RouteRequest<'_>,
     ensemble: &crate::engines::shadow::ShadowEnsemble,
     num_snapshots: usize,

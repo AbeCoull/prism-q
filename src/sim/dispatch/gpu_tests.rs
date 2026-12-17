@@ -2,6 +2,7 @@ use super::*;
 
 mod gpu_crossover_tests {
     use super::*;
+    use crate::RunOutcome;
     use crate::gates::Gate;
 
     fn stub_kind() -> BackendKind {

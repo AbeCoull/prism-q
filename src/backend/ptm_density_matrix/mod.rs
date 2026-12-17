@@ -29,9 +29,12 @@
 #[cfg(feature = "gpu")]
 use std::sync::Arc;
 
+#[cfg(test)]
 use num_complex::Complex64;
 
+#[cfg(test)]
 use crate::circuit::Circuit;
+#[cfg(test)]
 use crate::circuit::noise::NoiseModel;
 use crate::error::{PrismError, Result};
 #[cfg(feature = "gpu")]
@@ -45,16 +48,15 @@ pub(crate) mod tile;
 #[cfg(test)]
 mod tests;
 
-use ops::{
-    PtmOp, lower_circuit_to_ptm, observable_to_ptm_index, ptm_1q_from_kraus,
-    ptm_2q_depolarizing_alpha, ptm_2q_from_kraus,
-};
+use ops::{PtmOp, observable_to_ptm_index};
+#[cfg(test)]
+use ops::{lower_circuit_to_ptm, ptm_1q_from_kraus, ptm_2q_depolarizing_alpha, ptm_2q_from_kraus};
 use tile::{PTM_CPU_MAX_COEFS, PTM_CPU_MAX_OPS, PTM_CPU_TILE_Q, plan_ptm_tiles};
 #[cfg(feature = "gpu")]
 use tile::{PTM_GPU_MAX_COEFS, PTM_GPU_MAX_OPS, PTM_GPU_TILE_Q};
 
 /// Exact real-valued Pauli-transfer matrix density-matrix engine.
-pub struct PtmDensityMatrixBackend {
+pub(crate) struct PtmDensityMatrixBackend {
     num_qubits: usize,
     state: Vec<f64>,
     #[cfg(feature = "gpu")]
@@ -63,6 +65,7 @@ pub struct PtmDensityMatrixBackend {
     gpu_state: Option<GpuBuffer<f64>>,
 }
 
+#[cfg(test)]
 impl Default for PtmDensityMatrixBackend {
     fn default() -> Self {
         Self::new()
@@ -71,7 +74,7 @@ impl Default for PtmDensityMatrixBackend {
 
 impl PtmDensityMatrixBackend {
     /// Construct a host-resident PTM density-matrix engine.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             num_qubits: 0,
             state: Vec::new(),
@@ -84,24 +87,9 @@ impl PtmDensityMatrixBackend {
 
     /// Bind this engine to the CUDA device in `context`.
     #[cfg(feature = "gpu")]
-    pub fn with_gpu(mut self, context: Arc<GpuContext>) -> Self {
+    pub(crate) fn with_gpu(mut self, context: Arc<GpuContext>) -> Self {
         self.gpu_context = Some(context);
         self
-    }
-
-    pub fn num_qubits(&self) -> usize {
-        self.num_qubits
-    }
-
-    pub fn is_gpu_resident(&self) -> bool {
-        #[cfg(feature = "gpu")]
-        {
-            self.gpu_state.is_some()
-        }
-        #[cfg(not(feature = "gpu"))]
-        {
-            false
-        }
     }
 
     fn require_initialized(&self) -> Result<()> {
@@ -133,7 +121,7 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Initialize the `n`-qubit mixture to `|0...0><0...0|`.
-    pub fn init(&mut self, num_qubits: usize) -> Result<()> {
+    pub(crate) fn init(&mut self, num_qubits: usize) -> Result<()> {
         if num_qubits == 0 || num_qubits > 24 {
             return Err(PrismError::InvalidParameter {
                 message: format!("PTM density matrix requires 1..=24 qubits, got {num_qubits}"),
@@ -169,7 +157,12 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Load an arbitrary `2^n x 2^n` row-major complex density matrix into the PTM basis.
-    pub fn init_from_density_matrix(&mut self, rho: &[Complex64], num_qubits: usize) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn init_from_density_matrix(
+        &mut self,
+        rho: &[Complex64],
+        num_qubits: usize,
+    ) -> Result<()> {
         if num_qubits == 0 || num_qubits > 24 {
             return Err(PrismError::InvalidParameter {
                 message: format!("PTM density matrix requires 1..=24 qubits, got {num_qubits}"),
@@ -244,7 +237,8 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Evolve the initialized mixture through `circuit` and optional `noise`.
-    pub fn evolve(&mut self, circuit: &Circuit, noise: Option<&NoiseModel>) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn evolve(&mut self, circuit: &Circuit, noise: Option<&NoiseModel>) -> Result<()> {
         self.require_initialized()?;
         if circuit.num_qubits != self.num_qubits {
             return Err(PrismError::InvalidParameter {
@@ -259,7 +253,12 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Apply a general one-qubit Kraus channel to `qubit`.
-    pub fn apply_1q_kraus(&mut self, qubit: usize, kraus: &[[[Complex64; 2]; 2]]) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn apply_1q_kraus(
+        &mut self,
+        qubit: usize,
+        kraus: &[[[Complex64; 2]; 2]],
+    ) -> Result<()> {
         self.require_initialized()?;
         if qubit >= self.num_qubits {
             return Err(PrismError::InvalidQubit {
@@ -277,7 +276,8 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Apply a general two-qubit Kraus channel to `(q0, q1)`.
-    pub fn apply_2q_kraus(
+    #[cfg(test)]
+    pub(crate) fn apply_2q_kraus(
         &mut self,
         q0: usize,
         q1: usize,
@@ -304,7 +304,8 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Apply symmetric two-qubit depolarizing noise of strength `p` to `(q0, q1)`.
-    pub fn apply_2q_depolarizing(&mut self, q0: usize, q1: usize, p: f64) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn apply_2q_depolarizing(&mut self, q0: usize, q1: usize, p: f64) -> Result<()> {
         self.require_initialized()?;
         if q0 >= self.num_qubits || q1 >= self.num_qubits || q0 == q1 {
             return Err(PrismError::InvalidQubit {
@@ -325,7 +326,8 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Purity `Tr(rho^2) = sum_P c_P^2`.
-    pub fn purity(&self) -> Result<f64> {
+    #[cfg(test)]
+    pub(crate) fn purity(&self) -> Result<f64> {
         self.require_initialized()?;
         #[cfg(feature = "gpu")]
         if let Some(ctx) = self.gpu_context.as_ref() {
@@ -336,7 +338,7 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Exact computational-basis probabilities via fast Walsh-Hadamard transform over `{I, Z}^n`.
-    pub fn probabilities(&self) -> Result<Vec<f64>> {
+    pub(crate) fn probabilities(&self) -> Result<Vec<f64>> {
         self.require_initialized()?;
         #[cfg(feature = "gpu")]
         if let Some(ctx) = self.gpu_context.as_ref() {
@@ -349,7 +351,7 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Exact `Tr(rho P_k)` for each joint Pauli observable in `O(1)` per observable.
-    pub fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
+    pub(crate) fn pauli_expectations(&self, observables: &[Vec<PauliTerm>]) -> Result<Vec<f64>> {
         self.require_initialized()?;
         let scale = 2.0_f64.powf(0.5 * self.num_qubits as f64);
         let indices: Vec<usize> = observables
@@ -369,7 +371,8 @@ impl PtmDensityMatrixBackend {
     }
 
     /// Export the computational-basis `4^n` complex density matrix via inverse Pauli butterfly.
-    pub fn density_matrix(&self) -> Result<Vec<Complex64>> {
+    #[cfg(test)]
+    pub(crate) fn density_matrix(&self) -> Result<Vec<Complex64>> {
         self.require_initialized()?;
         #[cfg(feature = "gpu")]
         if let Some(ctx) = self.gpu_context.as_ref() {

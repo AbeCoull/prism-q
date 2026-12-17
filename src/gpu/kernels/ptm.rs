@@ -1,14 +1,18 @@
 //! CUDA kernel launchers for the real Pauli-transfer matrix (PTM) density-matrix engine.
 
-use cudarc::driver::{DevicePtr, LaunchConfig, PushKernelArg};
+#[cfg(test)]
+use cudarc::driver::LaunchConfig;
+use cudarc::driver::{DevicePtr, PushKernelArg};
 
 use crate::error::Result;
 
 use super::super::GpuContext;
 use super::super::memory::GpuBuffer;
+#[cfg(test)]
+use super::ensure_capacity;
 use super::{
-    ensure_capacity, ensure_exact, ensure_scratch, grid_for, launch_counted, linear_cfg,
-    require_i32, require_u32, stream_and_fn,
+    ensure_exact, ensure_scratch, grid_for, launch_counted, linear_cfg, require_i32, require_u32,
+    stream_and_fn,
 };
 
 const BLOCK_SIZE: u32 = 256;
@@ -68,6 +72,7 @@ pub(crate) fn init_zero(ctx: &GpuContext, buffer: &mut GpuBuffer<f64>, n: usize)
 }
 
 /// Purity `Tr(rho^2) = sum c_P^2` over the device `4^n` real buffer.
+#[cfg(test)]
 pub(crate) fn norm_sqr(ctx: &GpuContext, buffer: &GpuBuffer<f64>, n: usize) -> Result<f64> {
     let len: u64 = 1u64 << (2 * n);
     let elems_per_block = 2u64 * u64::from(BLOCK_SIZE);

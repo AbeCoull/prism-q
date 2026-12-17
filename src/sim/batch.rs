@@ -385,6 +385,7 @@ impl PreparedTerminalShots {
             kind,
             circuit: &route_circuit,
             noise_model: None,
+            shadow_noise: None,
             initial_state: None,
             limits: &limits,
         };

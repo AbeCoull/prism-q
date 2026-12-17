@@ -4,6 +4,7 @@
 use num_complex::Complex64;
 
 use super::{DensityMatrixBackend, matrix_1q};
+use crate::circuit::Instruction;
 use crate::gates::{Gate, mat_mul_4x4};
 
 /// Compile a one-qubit Kraus set into the 4x4 superoperator acting on the
@@ -109,6 +110,11 @@ const MIN_FOLDED_MAPS_SMALL: usize = 3;
 /// Last-level cache assumed when the OS reports none: the 8 MB L3 the floors above were
 /// measured against.
 const ASSUMED_LLC_BYTES: usize = 8 << 20;
+
+/// Whether an `num_qubits` density-matrix buffer exceeds the host last-level cache.
+pub(crate) fn past_llc(num_qubits: usize) -> bool {
+    min_folded_maps(num_qubits) == MIN_FOLDED_MAPS_PAST_CACHE
+}
 
 /// The fold floor for an `num_qubits` buffer on this host, see
 /// [`MIN_FOLDED_MAPS_PAST_CACHE`].
@@ -311,10 +317,50 @@ impl DeferredSuperoperators {
         true
     }
 
-    /// Sweep every pending map into the buffer. On CPU buffers past the last
-    /// level cache, pairs of pending single-qubit maps are folded via Kronecker
-    /// product into one 16x16 sweep to halve memory traffic.
+    /// Remove and return `qubit`'s pending one-qubit block superoperator, if any.
+    pub(crate) fn take_pending(&mut self, qubit: usize) -> Option<[[Complex64; 4]; 4]> {
+        self.pending[qubit].take()
+    }
+
+    /// Move every pending one-qubit block superoperator into `out` as a
+    /// `Gate::Fused2q` instruction on `(q + n, q)` of the embedded `2n` buffer.
+    pub(crate) fn drain_pending_into(&mut self, n: usize, out: &mut Vec<Instruction>) {
+        for (qubit, pending) in self.pending.iter_mut().enumerate() {
+            if let Some(s) = pending.take() {
+                out.push(Instruction::Gate {
+                    gate: Gate::Fused2q(Box::new(s)),
+                    targets: smallvec::smallvec![qubit + n, qubit],
+                });
+            }
+        }
+    }
+
+    /// Sweep every pending map into the buffer. When enough maps are pending,
+    /// batches them through the tiled `2n`-qubit scheduler on GPU or CPU;
+    /// otherwise pairs pending CPU maps past L3 into 16x16 sweeps.
     pub(crate) fn flush(&mut self, dm: &mut DensityMatrixBackend) {
+        let count = self.pending.iter().filter(|p| p.is_some()).count();
+        if count == 0 {
+            return;
+        }
+        #[cfg(feature = "gpu")]
+        if dm.sv.is_gpu_resident() && count >= 2 && crate::gpu::tiles::enabled(2 * dm.num_qubits) {
+            let mut ops = Vec::with_capacity(count);
+            self.drain_pending_into(dm.num_qubits, &mut ops);
+            super::helpers::launched(dm.sv.apply_tiled_gpu(&ops));
+            return;
+        }
+        if !dm.sv.is_gpu_resident()
+            && count >= 3
+            && crate::backend::statevector::schedule::enabled(2 * dm.num_qubits)
+        {
+            let mut ops = Vec::with_capacity(count);
+            self.drain_pending_into(dm.num_qubits, &mut ops);
+            dm.sv
+                .apply_scheduled(&ops)
+                .expect("host scheduled superoperator flush is infallible");
+            return;
+        }
         if self.min_maps == MIN_FOLDED_MAPS_PAST_CACHE && !dm.sv.is_gpu_resident() {
             let mut held: Option<(usize, [[Complex64; 4]; 4])> = None;
             for (qubit, pending) in self.pending.iter_mut().enumerate() {

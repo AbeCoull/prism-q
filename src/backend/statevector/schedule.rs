@@ -424,12 +424,19 @@ pub(crate) fn enabled(n: usize) -> bool {
 }
 
 impl super::StatevectorBackend {
+    pub(crate) fn apply_scheduled(
+        &mut self,
+        instructions: &[Instruction],
+    ) -> crate::error::Result<()> {
+        self.apply_schedule_for(instructions, None)
+    }
+
     #[cfg(test)]
     pub(super) fn apply_schedule(
         &mut self,
         instructions: &[Instruction],
     ) -> crate::error::Result<()> {
-        self.apply_schedule_for(instructions, None)
+        self.apply_scheduled(instructions)
     }
 
     pub(crate) fn apply_doubled_schedule(

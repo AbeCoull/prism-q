@@ -1,23 +1,32 @@
 //! A circuit held across many parameter bindings, reusing the fusion plan its
 //! structure implies.
 
+use num_complex::Complex64;
+
 use crate::circuit::Circuit;
 use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
 use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{Parameters, angle_mut};
 use crate::circuit::replay::FusionPlan;
-use crate::error::Result;
+use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
     ObservableExpectation, PauliObservable, validate_observables, validate_weighted_observable,
 };
 use crate::pauli::PauliTerm;
-use crate::sim::gradient::{self, ExpectationGradient};
+use crate::sim::gradient::{
+    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint,
+};
 use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
-    BackendKind, CountsResult, ExpectationResult, PreparedRoute, RunOutcome, ShotsResult, Simulate,
-    Unseeded, prepared_route_with_params, simulate,
+    BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
+    ShotsResult, Simulate, Unseeded, prepared_route_with_params, simulate,
 };
+
+struct CachedAdjoint {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    adjoint: PreparedAdjoint,
+}
 
 /// A parameter template plus the fusion and dispatch work its structure
 /// implies, held across bindings.
@@ -38,42 +47,46 @@ pub struct PreparedCircuit {
     /// A request's own limits, when it set them; `None` runs under the process default.
     limits: Option<Limits>,
     noise: Option<NoiseModel>,
+    initial_state: Option<Vec<Complex64>>,
     plan: Option<FusionPlan>,
     route: Option<PreparedRoute>,
+    terminal_shots: Option<PreparedTerminalShots>,
     skeleton: Circuit,
     bound: Circuit,
     fused: Circuit,
     /// Set when `fused` last held a fallback stream rather than the skeleton,
     /// so the next replay restores the recorded structure before patching it.
     fused_off_plan: bool,
+    /// Cached adjoint handle reused across repeated `expectation_gradient` calls with the
+    /// same Hamiltonian.
+    cached_adjoint: Option<CachedAdjoint>,
+    /// Persistent worker copies reused across parallel batch calls.
+    #[cfg(feature = "parallel")]
+    workers: Vec<PreparedCircuit>,
 }
 
 impl Clone for PreparedCircuit {
     fn clone(&self) -> Self {
-        let route = self
-            .noise
-            .is_none()
-            .then(|| {
-                prepared_route_with_params(
-                    &self.kind,
-                    &self.template,
-                    Some(&self.params),
-                    self.limits.as_ref(),
-                )
-            })
-            .flatten();
         Self {
             template: self.template.clone(),
             params: self.params.clone(),
             kind: self.kind.clone(),
             limits: self.limits,
             noise: self.noise.clone(),
+            initial_state: self.initial_state.clone(),
             plan: self.plan.clone(),
-            route,
+            route: self.route.as_ref().map(PreparedRoute::clone_shell),
+            terminal_shots: self
+                .terminal_shots
+                .as_ref()
+                .map(PreparedTerminalShots::clone_shell),
             skeleton: self.skeleton.clone(),
             bound: self.bound.clone(),
             fused: self.fused.clone(),
             fused_off_plan: self.fused_off_plan,
+            cached_adjoint: None,
+            #[cfg(feature = "parallel")]
+            workers: Vec::new(),
         }
     }
 }
@@ -119,6 +132,8 @@ impl PreparedCircuit {
         params.validate(&template)?;
         ResolvedLimits::resolve(limits.as_ref()).validate()?;
         let route = prepared_route_with_params(&kind, &template, Some(&params), limits.as_ref());
+        let terminal_shots =
+            PreparedTerminalShots::capture(&kind, &template, &params, limits.as_ref());
         let (skeleton, plan) = FusionPlan::capture_with_params(
             &template,
             &params,
@@ -127,7 +142,16 @@ impl PreparedCircuit {
             uses_statevector_batching(route.as_ref()),
         );
         Ok(Self::assemble(
-            template, params, kind, limits, None, route, plan, skeleton,
+            template,
+            params,
+            kind,
+            limits,
+            None,
+            None,
+            route,
+            terminal_shots,
+            plan,
+            skeleton,
         ))
     }
 
@@ -140,6 +164,38 @@ impl PreparedCircuit {
         model.validate_for(&self.template)?;
         self.noise = Some(model);
         self.route = None;
+        self.terminal_shots = None;
+        self.cached_adjoint = None;
+        #[cfg(feature = "parallel")]
+        self.workers.clear();
+        Ok(self)
+    }
+
+    /// Start every binding from `amplitudes` instead of `|0...0>`.
+    ///
+    /// # Errors
+    /// Rejects an amplitude slice whose length differs from `2^num_qubits`, contains
+    /// non-finite entries, or is not unit-normalized.
+    pub fn initial_state(mut self, amplitudes: &[Complex64]) -> Result<Self> {
+        let want = (self.template.num_qubits < usize::BITS as usize)
+            .then(|| 1usize << self.template.num_qubits);
+        if want != Some(amplitudes.len()) {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "start state has {} amplitudes, but a {}-qubit circuit needs 2^{}",
+                    amplitudes.len(),
+                    self.template.num_qubits,
+                    self.template.num_qubits
+                ),
+            });
+        }
+        crate::backend::validate_initial_amplitudes(amplitudes)?;
+        self.initial_state = Some(amplitudes.to_vec());
+        self.route = None;
+        self.terminal_shots = None;
+        self.cached_adjoint = None;
+        #[cfg(feature = "parallel")]
+        self.workers.clear();
         Ok(self)
     }
 
@@ -150,7 +206,9 @@ impl PreparedCircuit {
         kind: BackendKind,
         limits: Option<Limits>,
         noise: Option<NoiseModel>,
+        initial_state: Option<Vec<Complex64>>,
         route: Option<PreparedRoute>,
+        terminal_shots: Option<PreparedTerminalShots>,
         plan: Option<FusionPlan>,
         skeleton: Circuit,
     ) -> Self {
@@ -162,12 +220,17 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             plan,
             route,
+            terminal_shots,
             skeleton,
             bound,
             fused,
             fused_off_plan: false,
+            cached_adjoint: None,
+            #[cfg(feature = "parallel")]
+            workers: Vec::new(),
         }
     }
 
@@ -242,6 +305,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -250,9 +314,15 @@ impl PreparedCircuit {
         let circuit = if fused { &*fused_circuit } else { &*bound };
         match route {
             Some(route) => route.run(circuit, seed),
-            None => request(circuit, kind, *limits, noise.as_ref())
-                .seed(seed)
-                .run(),
+            None => request(
+                circuit,
+                kind,
+                *limits,
+                noise.as_ref(),
+                initial_state.as_deref(),
+            )
+            .seed(seed)
+            .run(),
         }
     }
 
@@ -263,10 +333,22 @@ impl PreparedCircuit {
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
     /// terminal reports.
     pub fn shots(&mut self, values: &[f64], num_shots: usize, seed: u64) -> Result<ShotsResult> {
-        self.bind(values)?;
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .shots(num_shots)
+        self.params.check_values(values)?;
+        if let Some(terminal) = self.terminal_shots.as_mut()
+            && let Some(result) = terminal.shots(values, num_shots, seed)
+        {
+            return result;
+        }
+        self.params.write_angles(&mut self.bound, values);
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .shots(num_shots)
     }
 
     /// Bind `values` and count distinct measurement outcomes across `num_shots`,
@@ -281,10 +363,22 @@ impl PreparedCircuit {
         num_shots: usize,
         seed: u64,
     ) -> Result<CountsResult> {
-        self.bind(values)?;
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .sample_counts(num_shots)
+        self.params.check_values(values)?;
+        if let Some(terminal) = self.terminal_shots.as_mut()
+            && let Some(result) = terminal.sample_counts(values, num_shots, seed)
+        {
+            return result;
+        }
+        self.params.write_angles(&mut self.bound, values);
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .sample_counts(num_shots)
     }
 
     /// Bind `values` and estimate Pauli expectation values across `trajectories`
@@ -304,9 +398,15 @@ impl PreparedCircuit {
     ) -> Result<ExpectationResult> {
         validate_observables(observables, self.template.num_qubits)?;
         self.bind(values)?;
-        request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-            .seed(seed)
-            .expectation_values_sampled(observables, trajectories)
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .expectation_values_sampled(observables, trajectories)
     }
 
     /// Bind `values` and compute `⟨ψ|P|ψ⟩` for each joint Pauli observable, as
@@ -340,6 +440,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -351,7 +452,14 @@ impl PreparedCircuit {
         }) {
             return result;
         }
-        let mut simulation = request(bound, kind, *limits, noise.as_ref()).seed(seed);
+        let mut simulation = request(
+            bound,
+            kind,
+            *limits,
+            noise.as_ref(),
+            initial_state.as_deref(),
+        )
+        .seed(seed);
         if require_exact {
             simulation = simulation.require_exact();
         }
@@ -377,6 +485,7 @@ impl PreparedCircuit {
             kind,
             limits,
             noise,
+            initial_state,
             route,
             bound,
             fused: fused_circuit,
@@ -385,13 +494,19 @@ impl PreparedCircuit {
         let applied = if fused { &*fused_circuit } else { &*bound };
         if let Some(result) = route
             .as_mut()
-            .and_then(|route| route.observable_expectation(applied, observable, seed))
+            .and_then(|route| route.observable_expectation(bound, applied, observable, seed))
         {
             return result;
         }
-        request(bound, kind, *limits, noise.as_ref())
-            .seed(seed)
-            .observable_expectation(observable)
+        request(
+            bound,
+            kind,
+            *limits,
+            noise.as_ref(),
+            initial_state.as_deref(),
+        )
+        .seed(seed)
+        .observable_expectation(observable)
     }
 
     /// [`run`](Self::run) on each binding in order, under one seed.
@@ -494,10 +609,69 @@ impl PreparedCircuit {
         })
     }
 
+    /// Precompile a reusable reverse-mode adjoint gradient handle for `observable`.
+    ///
+    /// Keeps statevector buffers, any frozen non-trainable prefix state, forward and
+    /// backward fusion plans, and Hamiltonian operator tables resident across bindings.
+    ///
+    /// # Errors
+    /// Rejects noisy circuits, saves, non-unitary circuits, `QftBlock`, out of range
+    /// observable qubits, or backends without a statevector adjoint route.
+    pub fn prepare_adjoint(&self, observable: &PauliObservable) -> Result<PreparedAdjoint> {
+        if self.noise.is_some() {
+            return Err(crate::error::PrismError::IncompatibleBackend {
+                backend: format!("{:?}", self.kind),
+                reason: "the adjoint method backpropagates through a pure state, so no backend \
+                         has a noisy adjoint path; drop the noise model, or take \
+                         `expectation_gradient_shift` on the density-matrix backend"
+                    .into(),
+            });
+        }
+        let target = match &self.kind {
+            BackendKind::Statevector => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Cpu
+            }
+            #[cfg(feature = "gpu")]
+            BackendKind::StatevectorGpu { context } => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Gpu {
+                    context: context.clone(),
+                    soft: false,
+                }
+            }
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { context } => {
+                crate::engines::prepared_adjoint::PreparedAdjointTarget::Gpu {
+                    context: context.clone(),
+                    soft: true,
+                }
+            }
+            kind if kind.is_auto() => crate::engines::prepared_adjoint::PreparedAdjointTarget::Cpu,
+            kind => {
+                return Err(crate::error::PrismError::IncompatibleBackend {
+                    backend: format!("{kind:?}"),
+                    reason: "prepared adjoint gradients run on Auto, Statevector, AutoGpu, or \
+                             StatevectorGpu"
+                        .into(),
+                });
+            }
+        };
+        PreparedAdjoint::build(
+            &self.template,
+            &self.params,
+            observable,
+            target,
+            self.limits.as_ref(),
+            self.initial_state.as_deref(),
+        )
+    }
+
     /// Bind `values` and compute `⟨H⟩` and its exact gradient by the adjoint method, as
     /// [`Simulate::expectation_gradient`](crate::sim::Simulate::expectation_gradient)
-    /// does on the bound circuit with the held parameters. The forward pass applies the
-    /// replayed fusion plan where the statevector fuses as the held route does.
+    /// does on the bound circuit with the held parameters.
+    ///
+    /// Reuses a cached [`PreparedAdjoint`] across repeated calls with the same observable,
+    /// keeping state buffers, any frozen prefix state, fusion plans, and Hamiltonian tables
+    /// resident.
     ///
     /// # Errors
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
@@ -509,32 +683,82 @@ impl PreparedCircuit {
         seed: u64,
     ) -> Result<ExpectationGradient> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
-        if self.noise.is_some()
-            || self.template.save_count() != 0
-            || !(matches!(self.kind, BackendKind::Auto | BackendKind::Statevector))
-        {
+        let supports_prepared = match &self.kind {
+            BackendKind::Auto | BackendKind::Statevector => true,
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { .. } | BackendKind::StatevectorGpu { .. } => true,
+            _ => false,
+        };
+        if self.noise.is_some() || self.template.save_count() != 0 || !supports_prepared {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-                .seed(seed)
-                .expectation_gradient(observable, &self.params);
+            return request(
+                &self.bound,
+                &self.kind,
+                self.limits,
+                self.noise.as_ref(),
+                self.initial_state.as_deref(),
+            )
+            .seed(seed)
+            .expectation_gradient(observable, &self.params);
         }
-        let reuse = fusion_state_qubits(self.route.as_ref(), &self.template)
-            == self.template.num_qubits
-            && fusion_profile(self.route.as_ref()) == FusionProfile::Host
-            && uses_statevector_batching(self.route.as_ref());
-        if reuse {
-            self.bind_fused(values)?;
-        } else {
-            self.bind(values)?;
+        self.params.check_values(values)?;
+        let hit = self
+            .cached_adjoint
+            .as_ref()
+            .is_some_and(|cached| cached.terms.as_slice() == observable.terms());
+        if !hit {
+            let adjoint = self.prepare_adjoint(observable)?;
+            self.cached_adjoint = Some(CachedAdjoint {
+                terms: observable.terms().to_vec(),
+                adjoint,
+            });
         }
-        gradient::expectation_gradient_within(
+        self.cached_adjoint
+            .as_mut()
+            .expect("cached adjoint populated above")
+            .adjoint
+            .evaluate(values)
+    }
+
+    /// Bind `values` and compute `<O_k>` and the vector-Jacobian product
+    /// `sum_k cotangents[k] * d<O_k>/dtheta` in one forward pass and one backward sweep.
+    pub fn expectation_vjp(
+        &mut self,
+        values: &[f64],
+        observables: &[PauliObservable],
+        cotangents: &[f64],
+        seed: u64,
+    ) -> Result<ExpectationVjp> {
+        self.bind(values)?;
+        request(
             &self.bound,
-            observable.terms(),
-            &self.params,
-            seed,
-            &ResolvedLimits::resolve(self.limits.as_ref()),
-            reuse.then_some(&self.fused),
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
         )
+        .seed(seed)
+        .expectation_vjp(observables, cotangents, &self.params)
+    }
+
+    /// Bind `values` and compute `<O_k>` and the full Jacobian `d<O_k>/dtheta` across
+    /// `observables` from one shared forward pass.
+    pub fn expectation_jacobian(
+        &mut self,
+        values: &[f64],
+        observables: &[PauliObservable],
+        seed: u64,
+    ) -> Result<ExpectationJacobian> {
+        self.bind(values)?;
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
+        )
+        .seed(seed)
+        .expectation_jacobian(observables, &self.params)
     }
 
     /// Bind `values` and compute `⟨H⟩` and its gradient by the parameter-shift rule, as
@@ -664,11 +888,17 @@ impl PreparedCircuit {
         split: bool,
     ) -> Result<ExpectationGradient> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
-        if self.noise.is_some() || self.template.save_count() != 0 {
+        if self.noise.is_some() || self.initial_state.is_some() || self.template.save_count() != 0 {
             self.bind(values)?;
-            return request(&self.bound, &self.kind, self.limits, self.noise.as_ref())
-                .seed(seed)
-                .expectation_gradient_shift(observable, &self.params);
+            return request(
+                &self.bound,
+                &self.kind,
+                self.limits,
+                self.noise.as_ref(),
+                self.initial_state.as_deref(),
+            )
+            .seed(seed)
+            .expectation_gradient_shift(observable, &self.params);
         }
         self.params.check_values(values)?;
         let links = self.params.links().to_vec();
@@ -766,54 +996,52 @@ impl PreparedCircuit {
         if split && items.len() > 1 {
             use rayon::prelude::*;
             use std::sync::atomic::{AtomicUsize, Ordering};
-            let Self {
-                template,
-                params,
-                kind,
-                limits,
-                noise,
-                plan,
-                skeleton,
-                ..
-            } = &*self;
-            // Each worker claims the next unclaimed item until none remain, so it
-            // builds its copy once. `map_init` builds one per split of the range,
-            // which for a short list is nearly one per item.
+            let num_workers = rayon::current_num_threads().max(1).min(items.len());
+            if self.workers.len() < num_workers {
+                let Self {
+                    template,
+                    params,
+                    kind,
+                    limits,
+                    noise,
+                    initial_state,
+                    route,
+                    terminal_shots,
+                    plan,
+                    skeleton,
+                    workers,
+                    ..
+                } = self;
+                workers.reserve(num_workers - workers.len());
+                while workers.len() < num_workers {
+                    workers.push(Self::assemble(
+                        template.clone(),
+                        params.clone(),
+                        kind.clone(),
+                        *limits,
+                        noise.clone(),
+                        initial_state.clone(),
+                        route.as_ref().map(PreparedRoute::clone_shell),
+                        terminal_shots
+                            .as_ref()
+                            .map(PreparedTerminalShots::clone_shell),
+                        plan.clone(),
+                        skeleton.clone(),
+                    ));
+                }
+            }
             let next = AtomicUsize::new(0);
-            let claimed: Vec<Vec<(usize, Result<T>)>> = (0..rayon::current_num_threads())
-                .into_par_iter()
-                .map(|_| {
-                    let mut worker = None;
+            let claimed: Vec<Vec<(usize, Result<T>)>> = self.workers[..num_workers]
+                .par_iter_mut()
+                .map(|worker| {
                     let mut claimed = Vec::new();
                     loop {
                         let k = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(k) else {
                             return claimed;
                         };
-                        let worker = worker.get_or_insert_with(|| {
-                            let route = noise
-                                .is_none()
-                                .then(|| {
-                                    prepared_route_with_params(
-                                        kind,
-                                        template,
-                                        Some(params),
-                                        limits.as_ref(),
-                                    )
-                                })
-                                .flatten();
-                            Self::assemble(
-                                template.clone(),
-                                params.clone(),
-                                kind.clone(),
-                                *limits,
-                                noise.clone(),
-                                route,
-                                plan.clone(),
-                                skeleton.clone(),
-                            )
-                        });
-                        claimed.push((k, eval(worker, item)));
+                        let res = crate::backend::with_serial_kernels(|| eval(worker, item));
+                        claimed.push((k, res));
                     }
                 })
                 .collect();
@@ -845,6 +1073,7 @@ fn request<'c>(
     kind: &BackendKind,
     limits: Option<Limits>,
     noise: Option<&'c NoiseModel>,
+    initial_state: Option<&'c [Complex64]>,
 ) -> Simulate<'c, Unseeded> {
     let mut sim = simulate(circuit).backend(kind.clone());
     if let Some(limits) = limits {
@@ -852,6 +1081,9 @@ fn request<'c>(
     }
     if let Some(model) = noise {
         sim = sim.noise(model);
+    }
+    if let Some(state) = initial_state {
+        sim = sim.initial_state(state);
     }
     sim
 }

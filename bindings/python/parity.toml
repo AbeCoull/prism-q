@@ -18,12 +18,15 @@
 types = [
   # Entry points and builders
   "Simulate", "SimulateProgram", "CircuitBuilder", "Circuit", "BackendKind",
-  "Parameters", "PreparedCircuit", "PauliObservable", "TrotterOrder", "CompiledSampler",
+  "Parameters", "PreparedCircuit", "PreparedAdjoint", "PauliObservable", "TrotterOrder", "CompiledSampler",
   "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan",
   # Results
   "RunOutcome", "ShotsResult", "CountsResult", "MarginalsResult", "ExpectationResult",
   "ObservableExpectation", "ObservableVariance", "OverlapResult", "EntropyResult",
   "ReducedDensityMatrix", "RunMetadata", "BondReport", "ExpectationGradient",
+  "ExpectationVjp", "ExpectationJacobian",
+  "SurrogateOptions", "SurrogateReport", "TrigonometricSurrogate",
+  "SpectralDmOptions", "SpectralDmReport", "SpectralDmGradient", "SpectralDmState",
   "PauliDagOptions", "PauliDagGradient", "PauliDagAd",
   # Classical shadows
   "ShadowEnsemble", "ShadowEstimate", "ClassicalShadow", "RobustShadowCalibration",
@@ -132,8 +135,8 @@ exclude = [
 "run_shots_compiled" = "Simulation.shots"
 "run_shots_compiled_with_gpu" = { rust_only = "Python selects BackendKind.stabilizer_gpu(context) for device shots" }
 "run_shots_noisy" = "Simulation.shots"
-"run_spectral_dm_gradient" = { rust_only = "low-rank spectral density-matrix adjoint gradient engine" }
-"run_spectral_dm_gradient_with_gpu" = { rust_only = "GPU low-rank spectral density-matrix adjoint gradient engine" }
+"run_spectral_dm_gradient" = "run_spectral_dm_gradient"
+"run_spectral_dm_gradient_with_gpu" = "run_spectral_dm_gradient"
 "run_spd" = "BackendKind.deterministic_pauli"
 "run_spd_observable" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli()" }
 "run_spd_observable_budgeted" = { rust_only = "same engine through Simulation.expectation with BackendKind.deterministic_pauli_budget()" }
@@ -185,6 +188,8 @@ exclude = [
 "Simulate::entanglement_entropy" = "Simulation.entanglement_entropy"
 "Simulate::expectation_gradient" = "Simulation.expectation_gradient"
 "Simulate::expectation_gradient_shift" = "Simulation.expectation_gradient_shift"
+"Simulate::expectation_jacobian" = "Simulation.expectation_jacobian"
+"Simulate::expectation_vjp" = "Simulation.expectation_vjp"
 "Simulate::expectation_values" = "Simulation.expectation"
 "Simulate::expectation_values_reported" = "Simulation.expectation"
 "Simulate::expectation_values_sampled" = "Simulation.expectation_sampled"
@@ -345,7 +350,7 @@ exclude = [
 "Parameters::from_links" = { rust_only = "Python builds with Parameters(num_slots) and link()" }
 "Parameters::is_empty" = "Parameters.is_empty"
 "Parameters::link" = "Parameters.link"
-"Parameters::link_affine" = { rust_only = "affine links come from parse_qasm_parametric; Python builds identity links with link()" }
+"Parameters::link_affine" = "Parameters.link_affine"
 "Parameters::links" = "Parameters.links"
 "Parameters::name_of" = "Parameters.name_of"
 "Parameters::new" = "Parameters"
@@ -358,20 +363,24 @@ exclude = [
 "Parameters::with_names" = "Parameters.with_names"
 "PreparedCircuit::bind" = "PreparedCircuit.bind"
 "PreparedCircuit::bind_fused" = { rust_only = "returns the fused circuit the engine replays" }
-"PreparedCircuit::compile_surrogate" = { rust_only = "trigonometric TCI surrogate compiler for Rust variational loops" }
+"PreparedCircuit::compile_surrogate" = "PreparedCircuit.compile_surrogate"
 "PreparedCircuit::expectation_gradient" = "PreparedCircuit.expectation_gradient"
 "PreparedCircuit::expectation_gradient_many" = "PreparedCircuit.expectation_gradient_many"
 "PreparedCircuit::expectation_gradient_shift" = "PreparedCircuit.expectation_gradient_shift"
 "PreparedCircuit::expectation_gradient_shift_many" = "PreparedCircuit.expectation_gradient_shift_many"
+"PreparedCircuit::expectation_jacobian" = "PreparedCircuit.expectation_jacobian"
 "PreparedCircuit::expectation_values" = "PreparedCircuit.expectation"
 "PreparedCircuit::expectation_values_many" = "PreparedCircuit.expectation_many"
 "PreparedCircuit::expectation_values_sampled" = "PreparedCircuit.expectation_sampled"
 "PreparedCircuit::expectation_values_sampled_many" = "PreparedCircuit.expectation_sampled_many"
+"PreparedCircuit::expectation_vjp" = "PreparedCircuit.expectation_vjp"
+"PreparedCircuit::initial_state" = "PreparedCircuit.initial_state"
 "PreparedCircuit::new" = "PreparedCircuit"
 "PreparedCircuit::noise" = "PreparedCircuit.noise"
 "PreparedCircuit::observable_expectation" = "PreparedCircuit.expectation"
 "PreparedCircuit::observable_expectation_many" = "PreparedCircuit.expectation_many"
 "PreparedCircuit::parameters" = "PreparedCircuit.parameters"
+"PreparedCircuit::prepare_adjoint" = "PreparedCircuit.prepare_adjoint"
 "PreparedCircuit::reuses_fusion_plan" = "PreparedCircuit.reuses_fusion_plan"
 "PreparedCircuit::run" = "PreparedCircuit.run"
 "PreparedCircuit::run_many" = "PreparedCircuit.run_many"
@@ -382,6 +391,12 @@ exclude = [
 "PreparedCircuit::template" = "PreparedCircuit.template"
 "PreparedCircuit::with_backend" = "PreparedCircuit"
 "PreparedCircuit::with_limits" = "PreparedCircuit"
+"PreparedAdjoint::evaluate" = "PreparedAdjoint.evaluate"
+"PreparedAdjoint::evaluate_into" = { rust_only = "in-place buffer write; Python evaluate returns an ExpectationGradient" }
+"PreparedAdjoint::evaluate_many" = "PreparedAdjoint.evaluate_many"
+"PreparedAdjoint::has_cached_prefix" = "PreparedAdjoint.has_cached_prefix"
+"PreparedAdjoint::is_real" = "PreparedAdjoint.is_real"
+"PreparedAdjoint::num_params" = "PreparedAdjoint.num_params"
 
 # PauliObservable and CompiledSampler
 "PauliObservable::add_term" = "PauliObservable.add_term"
@@ -506,6 +521,71 @@ exclude = [
 "BondReport::saturated" = "BondReport.saturated"
 "ExpectationGradient::gradient" = "ExpectationGradient.gradient"
 "ExpectationGradient::value" = "ExpectationGradient.value"
+"ExpectationVjp::gradient" = "ExpectationVjp.gradient"
+"ExpectationVjp::values" = "ExpectationVjp.values"
+"ExpectationJacobian::jacobian" = "ExpectationJacobian.jacobian"
+"ExpectationJacobian::values" = "ExpectationJacobian.values"
+"SurrogateOptions::allow_unconverged" = "SurrogateOptions.allow_unconverged"
+"SurrogateOptions::degrees" = "SurrogateOptions.degrees"
+"SurrogateOptions::max_bond_dim" = "SurrogateOptions.max_bond_dim"
+"SurrogateOptions::max_degree_per_param" = "SurrogateOptions.max_degree_per_param"
+"SurrogateOptions::max_oracle_calls" = "SurrogateOptions.max_oracle_calls"
+"SurrogateOptions::max_sweeps" = "SurrogateOptions.max_sweeps"
+"SurrogateOptions::tolerance" = "SurrogateOptions.tolerance"
+"SurrogateOptions::with_allow_unconverged" = "SurrogateOptions.with_allow_unconverged"
+"SurrogateOptions::with_degrees" = "SurrogateOptions.with_degrees"
+"SurrogateOptions::with_max_bond_dim" = "SurrogateOptions.with_max_bond_dim"
+"SurrogateOptions::with_max_degree_per_param" = "SurrogateOptions.with_max_degree_per_param"
+"SurrogateOptions::with_max_oracle_calls" = "SurrogateOptions.with_max_oracle_calls"
+"SurrogateOptions::with_max_sweeps" = "SurrogateOptions.with_max_sweeps"
+"SurrogateOptions::with_tolerance" = "SurrogateOptions.with_tolerance"
+"SurrogateReport::converged" = "SurrogateReport.converged"
+"SurrogateReport::grid_dims" = "SurrogateReport.grid_dims"
+"SurrogateReport::max_bond_dim" = "SurrogateReport.max_bond_dim"
+"SurrogateReport::num_params" = "SurrogateReport.num_params"
+"SurrogateReport::oracle_calls" = "SurrogateReport.oracle_calls"
+"SurrogateReport::param_order" = "SurrogateReport.param_order"
+"SurrogateReport::residual" = "SurrogateReport.residual"
+"SurrogateReport::sweeps" = "SurrogateReport.sweeps"
+"TrigonometricSurrogate::eval" = "TrigonometricSurrogate.eval"
+"TrigonometricSurrogate::eval_and_grad" = "TrigonometricSurrogate.eval_and_grad"
+"TrigonometricSurrogate::eval_and_grad_into" = { rust_only = "in-place buffer write; Python eval_and_grad returns a fresh NumPy array" }
+"TrigonometricSurrogate::eval_many" = "TrigonometricSurrogate.eval_many"
+"TrigonometricSurrogate::num_params" = "TrigonometricSurrogate.num_params"
+"TrigonometricSurrogate::report" = "TrigonometricSurrogate.report"
+"SpectralDmOptions::eigen_cutoff" = "SpectralDmOptions.eigen_cutoff"
+"SpectralDmOptions::fuse_unitary_runs" = "SpectralDmOptions.fuse_unitary_runs"
+"SpectralDmOptions::max_rank" = "SpectralDmOptions.max_rank"
+"SpectralDmReport::compression_steps" = "SpectralDmReport.compression_steps"
+"SpectralDmReport::discarded_trace" = "SpectralDmReport.discarded_trace"
+"SpectralDmReport::max_rank_seen" = "SpectralDmReport.max_rank_seen"
+"SpectralDmReport::purity" = "SpectralDmReport.purity"
+"SpectralDmReport::rank" = "SpectralDmReport.rank"
+"SpectralDmReport::trace" = "SpectralDmReport.trace"
+"SpectralDmGradient::gradient" = "SpectralDmGradient.gradient"
+"SpectralDmGradient::report" = "SpectralDmGradient.report"
+"SpectralDmGradient::value" = "SpectralDmGradient.value"
+"SpectralDmState::apply_1q_kraus" = "SpectralDmState.apply_1q_kraus"
+"SpectralDmState::apply_2q_kraus" = "SpectralDmState.apply_2q_kraus"
+"SpectralDmState::apply_channel" = "SpectralDmState.apply_channel"
+"SpectralDmState::apply_gate" = "SpectralDmState.apply_gate"
+"SpectralDmState::apply_reset" = "SpectralDmState.apply_reset"
+"SpectralDmState::discarded_trace" = "SpectralDmState.discarded_trace"
+"SpectralDmState::evolve" = "SpectralDmState.evolve"
+"SpectralDmState::export_density_matrix" = "SpectralDmState.export_density_matrix"
+"SpectralDmState::from_pure_state" = "SpectralDmState.from_pure_state"
+"SpectralDmState::from_pure_state_with_gpu" = "SpectralDmState.from_pure_state"
+"SpectralDmState::new" = "SpectralDmState"
+"SpectralDmState::new_with_gpu" = "SpectralDmState"
+"SpectralDmState::num_qubits" = "SpectralDmState.num_qubits"
+"SpectralDmState::observable_expectation" = "SpectralDmState.observable_expectation"
+"SpectralDmState::pauli_expectation" = "SpectralDmState.pauli_expectation"
+"SpectralDmState::pauli_expectations" = "SpectralDmState.pauli_expectations"
+"SpectralDmState::probabilities" = "SpectralDmState.probabilities"
+"SpectralDmState::purity" = "SpectralDmState.purity"
+"SpectralDmState::rank" = "SpectralDmState.rank"
+"SpectralDmState::report" = "SpectralDmState.report"
+"SpectralDmState::trace" = "SpectralDmState.trace"
 "PauliDagOptions::max_terms" = "PauliDagOptions.max_terms"
 "PauliDagOptions::prune_threshold" = "PauliDagOptions.prune_threshold"
 "PauliDagOptions::new" = "PauliDagOptions"

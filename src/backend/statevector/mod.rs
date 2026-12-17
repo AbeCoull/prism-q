@@ -242,6 +242,13 @@ impl StatevectorBackend {
         self.classical_bits = vec![false; num_classical_bits];
         self.pending_norm = 1.0;
         self.measure_defer = None;
+        if let Some(existing) = self.gpu_state.as_mut()
+            && existing.num_qubits() == num_qubits
+        {
+            existing.reset_all_zeros()?;
+            return Ok(());
+        }
+        self.gpu_state = None;
         self.gpu_state = Some(GpuState::alloc_zeros(ctx, num_qubits)?);
         Ok(())
     }
@@ -595,6 +602,71 @@ impl StatevectorBackend {
     /// for a properly normalized copy.
     pub fn state_vector(&self) -> &[Complex64] {
         &self.state
+    }
+
+    /// Ensure the host state buffer is sized for `num_qubits` and return it for in-place
+    /// overwrite, reusing the existing allocation when the width matches.
+    pub(crate) fn ensure_host_state_mut(
+        &mut self,
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<&mut [Complex64]> {
+        #[cfg(feature = "parallel")]
+        crate::backend::init_thread_pool();
+        crate::backend::check_state_allocation(
+            "statevector",
+            num_qubits,
+            self.limits.statevector_qubits,
+            LimitKnob::StatevectorQubits,
+        )?;
+        self.pending_norm = 1.0;
+        crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu_state = None;
+            self.measure_defer = None;
+        }
+        let dim = 1usize << num_qubits;
+        if self.state.len() != dim {
+            self.num_qubits = 0;
+            self.state.clear();
+            crate::backend::reserve_dense_output(
+                &mut self.state,
+                dim,
+                "Statevector",
+                "host state buffer",
+            )?;
+            self.state.resize(dim, Complex64::new(0.0, 0.0));
+        }
+        self.num_qubits = num_qubits;
+        Ok(&mut self.state)
+    }
+
+    /// Copy `src` into this backend's host state buffer in place, reusing its allocation.
+    pub(crate) fn load_host_state_in_place(
+        &mut self,
+        src: &[Complex64],
+        num_qubits: usize,
+        num_classical_bits: usize,
+    ) -> Result<()> {
+        let dst = self.ensure_host_state_mut(num_qubits, num_classical_bits)?;
+        debug_assert_eq!(dst.len(), src.len());
+        #[cfg(feature = "parallel")]
+        if num_qubits >= PARALLEL_INIT_QUBITS {
+            dst.par_chunks_mut(INIT_ZERO_CHUNK)
+                .zip(src.par_chunks(INIT_ZERO_CHUNK))
+                .for_each(|(d, s)| d.copy_from_slice(s));
+            return Ok(());
+        }
+        dst.copy_from_slice(src);
+        Ok(())
+    }
+
+    /// Borrow the underlying host amplitude slice mutably, flushing any deferred
+    /// measurement norm first.
+    pub(crate) fn state_vector_mut(&mut self) -> &mut [Complex64] {
+        self.fold_pending_norm();
+        &mut self.state
     }
 
     pub(crate) fn probability_scale(&self) -> f64 {

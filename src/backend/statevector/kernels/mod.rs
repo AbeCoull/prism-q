@@ -15,7 +15,7 @@ mod tiling;
 mod unitary_proofs;
 
 pub(crate) use batch_tables::*;
-use pauli_rot::*;
+pub(crate) use pauli_rot::TiledPauliRot;
 pub(crate) use qft::*;
 pub(crate) use tiling::*;
 

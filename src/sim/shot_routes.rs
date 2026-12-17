@@ -92,6 +92,129 @@ pub(super) fn prepare_terminal_statevector_backend(
     Ok((backend, meas_map, expected_device))
 }
 
+pub(super) fn sample_counts_from_sv_backend(
+    backend: &StatevectorBackend,
+    meas_map: &[(usize, usize)],
+    bits: usize,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<HashMap<Vec<u64>, u64>> {
+    if backend.is_gpu_resident() {
+        let walked = if meas_map.is_empty() || backend.walks_on_device(num_shots) {
+            sample_counts_from_walk(meas_map, bits, num_shots, seed, |sorted| {
+                backend.sample_sorted_on_device(sorted)
+            })?
+        } else {
+            None
+        };
+        match walked {
+            Some(counts) => Ok(counts),
+            None => {
+                let probs = backend.probabilities()?;
+                Ok(sample_counts_from_probs(
+                    &probs, meas_map, bits, num_shots, seed, limits,
+                ))
+            }
+        }
+    } else {
+        Ok(sample_counts_from_state(
+            backend.state_vector(),
+            backend.probability_scale(),
+            meas_map,
+            bits,
+            num_shots,
+            seed,
+            limits,
+        ))
+    }
+}
+
+pub(super) fn sample_shots_from_sv_backend(
+    backend: &StatevectorBackend,
+    meas_map: &[(usize, usize)],
+    bits: usize,
+    num_shots: usize,
+    seed: u64,
+) -> Result<ShotsResult> {
+    let shots = if backend.is_gpu_resident() {
+        let walked = if meas_map.is_empty() || backend.walks_on_device(num_shots) {
+            sample_shots_from_walk(meas_map, bits, num_shots, seed, |sorted| {
+                backend.sample_sorted_on_device(sorted)
+            })?
+        } else {
+            None
+        };
+        match walked {
+            Some(shots) => shots,
+            None => {
+                let probs = backend.probabilities()?;
+                sample_shots_from_probs(&probs, meas_map, bits, num_shots, seed)
+            }
+        }
+    } else {
+        sample_shots_from_state(
+            backend.state_vector(),
+            backend.probability_scale(),
+            meas_map,
+            bits,
+            num_shots,
+            seed,
+        )
+    };
+    Ok(ShotsResult::from_shots(shots, bits))
+}
+
+pub(super) fn sample_counts_from_real_sv_backend(
+    rsv: &crate::backend::real_statevector::RealStatevectorBackend,
+    meas_map: &[(usize, usize)],
+    bits: usize,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<HashMap<Vec<u64>, u64>> {
+    if rsv.is_gpu_resident() {
+        let walked = if meas_map.is_empty() || rsv.walks_on_device(num_shots) {
+            sample_counts_from_walk(meas_map, bits, num_shots, seed, |sorted| {
+                rsv.sample_sorted_on_device(sorted)
+            })?
+        } else {
+            None
+        };
+        match walked {
+            Some(counts) => Ok(counts),
+            None => {
+                let probs = rsv.probabilities()?;
+                Ok(sample_counts_from_probs(
+                    &probs, meas_map, bits, num_shots, seed, limits,
+                ))
+            }
+        }
+    } else {
+        Ok(sample_counts_from_real_state(
+            rsv.real_state_vector(),
+            meas_map,
+            bits,
+            num_shots,
+            seed,
+            limits,
+        ))
+    }
+}
+
+pub(super) fn sample_shots_from_real_sv_backend(
+    rsv: &crate::backend::real_statevector::RealStatevectorBackend,
+    meas_map: &[(usize, usize)],
+    bits: usize,
+    num_shots: usize,
+    seed: u64,
+) -> ShotsResult {
+    ShotsResult::from_shots(
+        sample_shots_from_real_state(rsv.real_state_vector(), meas_map, bits, num_shots, seed),
+        bits,
+    )
+}
+
 /// A source that answers every measurement in a circuit from a single state,
 /// in the precedence [`prepare_shot_source`] applies. Shots and counts both
 /// consume it, so the two cannot disagree about which shortcut applies.
@@ -413,34 +536,7 @@ pub(super) fn run_counts_for_route(
         }
         ShotSource::TerminalStatevector {
             backend, meas_map, ..
-        } => {
-            if backend.is_gpu_resident() {
-                let walked = if meas_map.is_empty() || backend.walks_on_device(num_shots) {
-                    sample_counts_from_walk(&meas_map, bits, num_shots, seed, |sorted| {
-                        backend.sample_sorted_on_device(sorted)
-                    })?
-                } else {
-                    None
-                };
-                match walked {
-                    Some(counts) => counts,
-                    None => {
-                        let probs = backend.probabilities()?;
-                        sample_counts_from_probs(&probs, &meas_map, bits, num_shots, seed, limits)
-                    }
-                }
-            } else {
-                sample_counts_from_state(
-                    backend.state_vector(),
-                    backend.probability_scale(),
-                    &meas_map,
-                    bits,
-                    num_shots,
-                    seed,
-                    limits,
-                )
-            }
-        }
+        } => sample_counts_from_sv_backend(&backend, &meas_map, bits, num_shots, seed, limits)?,
         ShotSource::Native {
             mut backend,
             expected_device,
@@ -448,33 +544,7 @@ pub(super) fn run_counts_for_route(
         } => {
             if let crate::backend::BackendRef::RealStatevector(rsv) = backend.backend_ref() {
                 metadata = native_metadata(&*backend, expected_device);
-                if rsv.is_gpu_resident() {
-                    let walked = if meas_map.is_empty() || rsv.walks_on_device(num_shots) {
-                        sample_counts_from_walk(&meas_map, bits, num_shots, seed, |sorted| {
-                            rsv.sample_sorted_on_device(sorted)
-                        })?
-                    } else {
-                        None
-                    };
-                    match walked {
-                        Some(counts) => counts,
-                        None => {
-                            let probs = backend.probabilities()?;
-                            sample_counts_from_probs(
-                                &probs, &meas_map, bits, num_shots, seed, limits,
-                            )
-                        }
-                    }
-                } else {
-                    sample_counts_from_real_state(
-                        rsv.real_state_vector(),
-                        &meas_map,
-                        bits,
-                        num_shots,
-                        seed,
-                        limits,
-                    )
-                }
+                sample_counts_from_real_sv_backend(rsv, &meas_map, bits, num_shots, seed, limits)?
             } else {
                 let samples = backend.sample_basis_states(num_shots, seed)?;
                 metadata = native_metadata(&*backend, expected_device);
@@ -713,34 +783,7 @@ pub(super) fn run_shots_for_route(
         }
         ShotSource::TerminalStatevector {
             backend, meas_map, ..
-        } => {
-            let shots = if backend.is_gpu_resident() {
-                let walked = if meas_map.is_empty() || backend.walks_on_device(num_shots) {
-                    sample_shots_from_walk(&meas_map, bits, num_shots, seed, |sorted| {
-                        backend.sample_sorted_on_device(sorted)
-                    })?
-                } else {
-                    None
-                };
-                match walked {
-                    Some(shots) => shots,
-                    None => {
-                        let probs = backend.probabilities()?;
-                        sample_shots_from_probs(&probs, &meas_map, bits, num_shots, seed)
-                    }
-                }
-            } else {
-                sample_shots_from_state(
-                    backend.state_vector(),
-                    backend.probability_scale(),
-                    &meas_map,
-                    bits,
-                    num_shots,
-                    seed,
-                )
-            };
-            ShotsResult::from_shots(shots, bits)
-        }
+        } => sample_shots_from_sv_backend(&backend, &meas_map, bits, num_shots, seed)?,
         ShotSource::Native {
             mut backend,
             expected_device,
@@ -750,16 +793,7 @@ pub(super) fn run_shots_for_route(
                 && !rsv.is_gpu_resident()
             {
                 metadata = native_metadata(&*backend, expected_device);
-                ShotsResult::from_shots(
-                    sample_shots_from_real_state(
-                        rsv.real_state_vector(),
-                        &meas_map,
-                        bits,
-                        num_shots,
-                        seed,
-                    ),
-                    bits,
-                )
+                sample_shots_from_real_sv_backend(rsv, &meas_map, bits, num_shots, seed)
             } else {
                 let samples = backend.sample_basis_states(num_shots, seed)?;
                 metadata = native_metadata(&*backend, expected_device);

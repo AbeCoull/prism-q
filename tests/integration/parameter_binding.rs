@@ -1890,3 +1890,137 @@ fn hygiene_noisy_entropy_and_centralized_observable_validation() {
         assert!(matches!(err, PrismError::InvalidQubit { index: 9, .. }));
     }
 }
+
+#[test]
+fn prepared_terminal_shots_and_counts_match_simulate_across_bindings() {
+    use prism_q::simulate;
+
+    let mut template = circuits::hardware_efficient_ansatz(12, 2, SEED);
+    let params = Parameters::all_rotations(&template);
+    template.num_classical_bits = 12;
+    for q in 0..12 {
+        template.add_measure(q, q);
+    }
+
+    let points = vec![
+        angles(params.num_slots(), 9101),
+        vec![0.0; params.num_slots()],
+        angles(params.num_slots(), 9102),
+    ];
+    for kind in [BackendKind::Auto, BackendKind::Statevector] {
+        let mut prepared =
+            PreparedCircuit::with_backend(template.clone(), params.clone(), kind.clone()).unwrap();
+        for (idx, pt) in points.iter().enumerate() {
+            let bound = params.bind(&template, pt).unwrap();
+            let got_shots = prepared.shots(pt, 32, SEED + idx as u64).unwrap();
+            let exp_shots = simulate(&bound)
+                .backend(kind.clone())
+                .seed(SEED + idx as u64)
+                .shots(32)
+                .unwrap();
+            assert_eq!(got_shots.shots, exp_shots.shots, "kind={kind:?} idx={idx}");
+            assert_eq!(
+                got_shots.metadata.backend, exp_shots.metadata.backend,
+                "kind={kind:?} idx={idx}"
+            );
+
+            let got_counts = prepared.sample_counts(pt, 64, SEED + idx as u64).unwrap();
+            let exp_counts = simulate(&bound)
+                .backend(kind.clone())
+                .seed(SEED + idx as u64)
+                .sample_counts(64)
+                .unwrap();
+            assert_eq!(
+                got_counts.counts, exp_counts.counts,
+                "kind={kind:?} idx={idx}"
+            );
+            assert_eq!(
+                got_counts.metadata.backend, exp_counts.metadata.backend,
+                "kind={kind:?} idx={idx}"
+            );
+        }
+
+        // Batch calls reuse persistent workers and match single-point results.
+        let batch_shots = prepared.shots_many(&points, 16, SEED).unwrap();
+        let batch_counts = prepared.sample_counts_many(&points, 16, SEED).unwrap();
+        for ((pt, got_s), got_c) in points.iter().zip(&batch_shots).zip(&batch_counts) {
+            let exp_s = prepared.shots(pt, 16, SEED).unwrap();
+            let exp_c = prepared.sample_counts(pt, 16, SEED).unwrap();
+            assert_eq!(got_s.shots, exp_s.shots);
+            assert_eq!(got_c.counts, exp_c.counts);
+        }
+    }
+}
+
+#[test]
+fn prepared_real_statevector_auto_observable_reuses_held_route() {
+    use prism_q::{ResolvedBackend, simulate};
+
+    let n = 20;
+    let mut b = CircuitBuilder::new(n);
+    let mut slot = 0usize;
+    for layer in 0..5 {
+        for q in 0..n {
+            b.ry(0.2 + 0.01 * layer as f64, q).param(slot);
+            slot += 1;
+        }
+        for q in 0..n {
+            b.cx(q, (q + 2 * layer + 1) % n);
+        }
+    }
+    let (template, params) = b.build_parametric();
+    let observable = PauliObservable::from_terms([
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(n - 1)]),
+        (-0.5, vec![PauliTerm::x(5)]),
+    ])
+    .unwrap();
+
+    let mut prepared = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
+    for seed_off in 0..2u64 {
+        let pt = angles(params.num_slots(), 9200 + seed_off);
+        let bound = params.bind(&template, &pt).unwrap();
+        let got = prepared
+            .observable_expectation(&pt, &observable, SEED)
+            .unwrap();
+        let expected = simulate(&bound)
+            .seed(SEED)
+            .observable_expectation(&observable)
+            .unwrap();
+        assert_eq!(got.metadata.backend, ResolvedBackend::RealStatevector);
+        assert_eq!(got.metadata.backend, expected.metadata.backend);
+        assert!(
+            (got.mean - expected.mean).abs() < 1e-12,
+            "mean mismatch: {} vs {}",
+            got.mean,
+            expected.mean
+        );
+    }
+}
+
+#[test]
+fn prepared_worker_pool_persists_across_repeated_15q_and_16q_batches() {
+    for n in [15usize, 16] {
+        let template = circuits::hardware_efficient_ansatz(n, 1, SEED);
+        let params = Parameters::all_rotations(&template);
+        let observable = energy(n);
+        let mut prepared = PreparedCircuit::new(template, params.clone()).unwrap();
+        let batch_a: Vec<Vec<f64>> = (0..4)
+            .map(|i| angles(params.num_slots(), 9300 + i))
+            .collect();
+        let batch_b: Vec<Vec<f64>> = (0..3)
+            .map(|i| angles(params.num_slots(), 9400 + i))
+            .collect();
+
+        for batch in [&batch_a, &batch_b] {
+            let got = prepared
+                .observable_expectation_many(batch, &observable, SEED)
+                .unwrap();
+            for (pt, res) in batch.iter().zip(&got) {
+                let single = prepared
+                    .observable_expectation(pt, &observable, SEED)
+                    .unwrap();
+                assert!((res.mean - single.mean).abs() < 1e-12);
+            }
+        }
+    }
+}

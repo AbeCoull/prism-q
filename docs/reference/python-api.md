@@ -55,6 +55,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `run_qec_program_with_strategy` | `QecProgram.run` |
 | `run_shots_compiled` | `Simulation.shots` |
 | `run_shots_noisy` | `Simulation.shots` |
+| `run_spectral_dm_gradient` | `run_spectral_dm_gradient` |
+| `run_spectral_dm_gradient_with_gpu` | `run_spectral_dm_gradient` |
 | `run_spd` | `BackendKind.deterministic_pauli` |
 | `run_spd_with` | `BackendKind.deterministic_pauli_budget` |
 | `run_spp` | `BackendKind.stochastic_pauli` |

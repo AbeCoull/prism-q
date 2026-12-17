@@ -9,10 +9,11 @@ use std::sync::OnceLock;
 use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::{
-    BackendKind, BondReport, Circuit, CountsResult, Exactness, ExpectationGradient, Limits,
-    MarginalsResult, NoiseModel, ObservableExpectation, PauliAxis, PauliObservable, PauliTerm,
-    Placement, Probabilities, ReducedDensityMatrix, RunMetadata, RunOutcome, SaveRecord,
-    SavedValue, Seeded, ShotsResult, Simulate, simulate as core_simulate,
+    BackendKind, BondReport, Circuit, CountsResult, Exactness, ExpectationGradient,
+    ExpectationJacobian, ExpectationVjp, Limits, MarginalsResult, NoiseModel,
+    ObservableExpectation, PauliAxis, PauliObservable, PauliTerm, Placement, Probabilities,
+    ReducedDensityMatrix, RunMetadata, RunOutcome, SaveRecord, SavedValue, Seeded, ShotsResult,
+    Simulate, simulate as core_simulate,
 };
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError};
 use pyo3::prelude::*;
@@ -25,8 +26,8 @@ use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
 use crate::noise::{PyNoiseBuilder, PyNoiseModel};
 use crate::numpy_util::{
-    bool_matrix, complex_array, complex_matrix, f64_array, f64_array_readonly, u64_array,
-    u64_matrix,
+    bool_matrix, complex_array, complex_matrix, f64_array, f64_array_readonly, f64_matrix,
+    u64_array, u64_matrix,
 };
 use crate::parameter::PyParameters;
 use crate::pickle::{Reduced, reduce};
@@ -111,7 +112,7 @@ impl PySimulation {
     /// be `2 ** num_qubits` and the vector must be normalized. A start state
     /// runs on the statevector (dense, GPU, or distributed) or density-matrix
     /// backend only. `.shots()` and `.sample_counts()` reject one with a noise
-    /// model attached, and `.expectation_gradient()` rejects one outright.
+    /// model attached.
     fn initial_state(
         mut slf: PyRefMut<'_, Self>,
         amplitudes: Vec<Complex64>,
@@ -263,6 +264,47 @@ impl PySimulation {
         let params = &parameters.0;
         let result = py.detach(|| self.core(None).expectation_gradient(&observable, params))?;
         Ok(PyExpectationGradient::from(result))
+    }
+
+    /// Compute `<O_k>` for each observable and the vector-Jacobian product
+    /// `sum_k cotangents[k] * d<O_k>/dtheta` in one forward pass and one backward sweep.
+    #[pyo3(signature = (observables, cotangents, parameters))]
+    fn expectation_vjp<'py>(
+        &self,
+        py: Python<'py>,
+        observables: Vec<Hamiltonian<'py>>,
+        cotangents: Vec<f64>,
+        parameters: &PyParameters,
+    ) -> PyPrismResult<PyExpectationVjp> {
+        if self.noise.is_some() {
+            return Err(invalid("expectation_vjp() does not support noise"));
+        }
+        let parsed = parse_hamiltonians(observables, self.circuit.num_qubits)?;
+        let params = &parameters.0;
+        let result = py.detach(|| {
+            self.core(None)
+                .expectation_vjp(&parsed, &cotangents, params)
+        })?;
+        Ok(PyExpectationVjp::from(result))
+    }
+
+    /// Compute `<O_k>` and the full Jacobian `d<O_k>/dtheta` across `observables`
+    /// from one shared forward pass.
+    #[pyo3(signature = (observables, parameters))]
+    fn expectation_jacobian<'py>(
+        &self,
+        py: Python<'py>,
+        observables: Vec<Hamiltonian<'py>>,
+        parameters: &PyParameters,
+    ) -> PyPrismResult<PyExpectationJacobian> {
+        if self.noise.is_some() {
+            return Err(invalid("expectation_jacobian() does not support noise"));
+        }
+        let parsed = parse_hamiltonians(observables, self.circuit.num_qubits)?;
+        let params = &parameters.0;
+        let num_params = params.num_slots();
+        let result = py.detach(|| self.core(None).expectation_jacobian(&parsed, params))?;
+        Ok(PyExpectationJacobian::from_result(result, num_params))
     }
 
     /// Same gradient by the parameter-shift rule: two extra circuit runs per
@@ -547,7 +589,7 @@ impl<'py> FromPyObject<'_, 'py> for PauliString {
 }
 
 impl PauliString {
-    fn terms(&self) -> PyPrismResult<Vec<PauliTerm>> {
+    pub(crate) fn terms(&self) -> PyPrismResult<Vec<PauliTerm>> {
         match self {
             Self::Factors(factors) => parse_pauli_string(factors),
             Self::Text(text) => parse_pauli_text(text),
@@ -689,6 +731,18 @@ impl Hamiltonian<'_> {
             Self::Terms(terms) => Ok(Cow::Owned(build_observable(terms)?)),
         }
     }
+}
+
+pub(crate) fn parse_hamiltonians(
+    observables: Vec<Hamiltonian<'_>>,
+    num_qubits: usize,
+) -> PyPrismResult<Vec<PauliObservable>> {
+    let mut out = Vec::with_capacity(observables.len());
+    for h in observables {
+        h.check_width(num_qubits)?;
+        out.push(h.observable()?.into_owned());
+    }
+    Ok(out)
 }
 
 /// Weighted Pauli sum parsed once, for reuse across expectation calls.
@@ -1437,6 +1491,138 @@ impl PyExpectationGradient {
             "ExpectationGradient(value={}, num_slots={})",
             self.value,
             self.gradient.len()
+        )
+    }
+}
+
+/// Expectation values `<O_k>` and the vector-Jacobian product `sum_k cotangents[k] * d<O_k>/dtheta`.
+/// Unpacks as `values, gradient`.
+#[pyclass(name = "ExpectationVjp", module = "prism_q", frozen)]
+pub struct PyExpectationVjp {
+    values: Vec<f64>,
+    gradient: Vec<f64>,
+}
+
+impl From<ExpectationVjp> for PyExpectationVjp {
+    fn from(result: ExpectationVjp) -> Self {
+        Self {
+            values: result.values,
+            gradient: result.gradient,
+        }
+    }
+}
+
+#[pymethods]
+impl PyExpectationVjp {
+    #[getter]
+    fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        f64_array(py, self.values.clone())
+    }
+
+    #[getter]
+    fn gradient<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        f64_array(py, self.gradient.clone())
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        (self.values(py), self.gradient(py))
+            .into_pyobject(py)?
+            .try_iter()
+    }
+
+    fn __len__(&self) -> usize {
+        2
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, index: Index<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match index {
+            Index::Int(0 | -2) => Ok(self.values(py).into_any()),
+            Index::Int(1 | -1) => Ok(self.gradient(py).into_any()),
+            Index::Int(_) => Err(PyIndexError::new_err(
+                "ExpectationVjp index out of range; it holds (values, gradient)",
+            )),
+            Index::Slice(slice) => {
+                let pair = PyTuple::new(
+                    py,
+                    [self.values(py).into_any(), self.gradient(py).into_any()],
+                )?;
+                pair.as_any().get_item(slice)
+            }
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ExpectationVjp(num_observables={}, num_slots={})",
+            self.values.len(),
+            self.gradient.len()
+        )
+    }
+}
+
+/// Expectation values `<O_k>` and the Jacobian matrix `d<O_k>/dtheta`.
+/// Unpacks as `values, jacobian`.
+#[pyclass(name = "ExpectationJacobian", module = "prism_q", frozen)]
+pub struct PyExpectationJacobian {
+    values: Vec<f64>,
+    jacobian: Vec<Vec<f64>>,
+    num_params: usize,
+}
+
+impl PyExpectationJacobian {
+    pub(crate) fn from_result(result: ExpectationJacobian, num_params: usize) -> Self {
+        Self {
+            values: result.values,
+            jacobian: result.jacobian,
+            num_params,
+        }
+    }
+}
+
+#[pymethods]
+impl PyExpectationJacobian {
+    #[getter]
+    fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        f64_array(py, self.values.clone())
+    }
+
+    #[getter]
+    fn jacobian<'py>(&self, py: Python<'py>) -> PyPrismResult<Bound<'py, PyArray2<f64>>> {
+        let rows = self.jacobian.len();
+        let cols = self.jacobian.first().map_or(self.num_params, Vec::len);
+        let flat: Vec<f64> = self.jacobian.iter().flatten().copied().collect();
+        f64_matrix(py, rows, cols, flat)
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        let jac = self.jacobian(py)?;
+        (self.values(py), jac).into_pyobject(py)?.try_iter()
+    }
+
+    fn __len__(&self) -> usize {
+        2
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, index: Index<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match index {
+            Index::Int(0 | -2) => Ok(self.values(py).into_any()),
+            Index::Int(1 | -1) => Ok(self.jacobian(py)?.into_any()),
+            Index::Int(_) => Err(PyIndexError::new_err(
+                "ExpectationJacobian index out of range; it holds (values, jacobian)",
+            )),
+            Index::Slice(slice) => {
+                let jac = self.jacobian(py)?;
+                let pair = PyTuple::new(py, [self.values(py).into_any(), jac.into_any()])?;
+                pair.as_any().get_item(slice)
+            }
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ExpectationJacobian(num_observables={}, num_slots={})",
+            self.values.len(),
+            self.num_params
         )
     }
 }

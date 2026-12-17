@@ -603,13 +603,21 @@ pub(super) fn inspect<S>(
                     RouteRule::ExplicitBackend,
                 ));
             }
-            let subspace = crate::engines::subspace::can_run_subspace_adjoint(
-                req.circuit,
-                hamiltonian.terms(),
-                parameters,
-                limits,
-            );
-            let tapered_grad = if !subspace {
+            let has_initial_state = req.initial_state.is_some();
+            let initial_real = match req.initial_state {
+                Some(StartState::Amplitudes(amps)) => {
+                    crate::engines::adjoint_gradient::initial_state_is_real(Some(amps))
+                }
+                _ => true,
+            };
+            let subspace = !has_initial_state
+                && crate::engines::subspace::can_run_subspace_adjoint(
+                    req.circuit,
+                    hamiltonian.terms(),
+                    parameters,
+                    limits,
+                );
+            let tapered_grad = if !has_initial_state && !subspace {
                 crate::engines::adjoint_gradient::try_taper_adjoint(
                     req.circuit,
                     hamiltonian.terms(),
@@ -624,7 +632,9 @@ pub(super) fn inspect<S>(
                 None => (req.circuit, hamiltonian.terms()),
             };
             let n = eff_circuit.num_qubits;
-            let real = !subspace && gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
+            let real = !subspace
+                && initial_real
+                && gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
             let rule = if req.kind.is_auto() {
                 RouteRule::Default
             } else {
@@ -642,7 +652,8 @@ pub(super) fn inspect<S>(
                 && n >= crate::gpu::min_qubits()
             {
                 let soft = matches!(req.kind, BackendKind::AutoGpu { .. });
-                let gpu_real = gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
+                let gpu_real =
+                    initial_real && gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
                 let gpu_resolved = if gpu_real {
                     ResolvedBackend::RealStatevector
                 } else {

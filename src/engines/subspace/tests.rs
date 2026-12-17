@@ -712,8 +712,16 @@ fn above_cap_30q_xy_qaoa_and_32q_hubbard_run_exact() {
     assert!((total_particles - 4.0).abs() < 1e-12);
 
     let params30 = Parameters::all_rotations(&c30);
-    let g30 = expectation_gradient_within(&c30, h30.terms(), &params30, TEST_SEED, &resolved, None)
-        .unwrap();
+    let g30 = expectation_gradient_within(
+        &c30,
+        h30.terms(),
+        &params30,
+        TEST_SEED,
+        &resolved,
+        None,
+        None,
+    )
+    .unwrap();
     assert!((g30.value - res30.mean).abs() < 1e-12);
     assert_eq!(g30.gradient.len(), params30.num_slots());
     assert!(g30.gradient.iter().all(|v| v.is_finite()));
@@ -748,8 +756,16 @@ fn above_cap_30q_xy_qaoa_and_32q_hubbard_run_exact() {
     assert_eq!(gp32.backend, ResolvedBackend::Statevector);
     assert!(gp32.would_fail.is_none());
 
-    let g32 = expectation_gradient_within(&c32, h32.terms(), &params32, TEST_SEED, &resolved, None)
-        .unwrap();
+    let g32 = expectation_gradient_within(
+        &c32,
+        h32.terms(),
+        &params32,
+        TEST_SEED,
+        &resolved,
+        None,
+        None,
+    )
+    .unwrap();
     assert!((g32.value - res32.mean).abs() < 1e-12);
     assert!(g32.gradient.iter().all(|v| v.is_finite()));
 }

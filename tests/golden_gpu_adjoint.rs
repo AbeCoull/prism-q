@@ -14,7 +14,9 @@ use prism_q::circuit::{Circuit, ParamLink, Parameters};
 use prism_q::gates::Gate;
 use prism_q::gpu::GpuContext;
 use prism_q::sim::gradient::run_expectation_gradient;
-use prism_q::{BackendKind, PauliObservable, PauliTerm, PrismError, circuits, simulate};
+use prism_q::{
+    BackendKind, PauliObservable, PauliTerm, PreparedCircuit, PrismError, circuits, simulate,
+};
 
 const EPS_GRAD: f64 = 1e-11;
 const SEED: u64 = 42;
@@ -438,4 +440,182 @@ fn complex_gpu_tiled_jw_adjoint_and_variance_match_cpu() {
         gpu_var.variance,
         cpu_var.variance
     );
+}
+
+#[test]
+fn prepared_adjoint_start_state_vjp_and_jacobian_match_cpu() {
+    let Some(ctx) = ctx() else { return };
+    let n = 14;
+
+    let complex_circ = circuits::hardware_efficient_ansatz(n, 2, SEED);
+    let complex_params = Parameters::all_rotations(&complex_circ);
+    let real_circ = build_hea_real(n, 2, SEED + 3);
+    let real_params = Parameters::all_rotations(&real_circ);
+
+    let obs_a = PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.5, vec![PauliTerm::x(2), PauliTerm::x(5)]),
+        (0.3, vec![PauliTerm::y(3), PauliTerm::y(9)]),
+    ])
+    .unwrap();
+    let obs_b = PauliObservable::from_terms([
+        (-0.4, vec![PauliTerm::z(4), PauliTerm::z(13)]),
+        (0.25, vec![]),
+    ])
+    .unwrap();
+    let obs_zero = PauliObservable::from_terms([(0.0, vec![PauliTerm::z(0)])]).unwrap();
+
+    // 1. Reusable PreparedAdjoint on GPU (complex and real) across two parameter sets.
+    for (circ, params, label) in [
+        (&complex_circ, &complex_params, "complex"),
+        (&real_circ, &real_params, "real"),
+    ] {
+        let mut gpu_prep = PreparedCircuit::with_backend(
+            circ.clone(),
+            params.clone(),
+            BackendKind::StatevectorGpu {
+                context: ctx.clone(),
+            },
+        )
+        .unwrap()
+        .prepare_adjoint(&obs_a)
+        .unwrap();
+        let mut cpu_prep =
+            PreparedCircuit::with_backend(circ.clone(), params.clone(), BackendKind::Statevector)
+                .unwrap()
+                .prepare_adjoint(&obs_a)
+                .unwrap();
+
+        for step in 0..2 {
+            let values: Vec<f64> = (0..params.num_slots())
+                .map(|i| 0.17 * (i as f64 + 1.0) + 0.31 * step as f64)
+                .collect();
+            let g = gpu_prep.evaluate(&values).unwrap();
+            let c = cpu_prep.evaluate(&values).unwrap();
+            assert!(
+                (g.value - c.value).abs() < EPS_GRAD,
+                "{label} prepared step {step} value mismatch: gpu={} cpu={}",
+                g.value,
+                c.value
+            );
+            for (k, (&gv, &cv)) in g.gradient.iter().zip(&c.gradient).enumerate() {
+                assert!(
+                    (gv - cv).abs() < EPS_GRAD,
+                    "{label} prepared step {step} grad[{k}] mismatch: gpu={gv} cpu={cv}"
+                );
+            }
+        }
+    }
+
+    // 2. Pure initial_state adjoint on GPU (real and complex start states).
+    let dim = 1usize << n;
+    let inv_norm = 1.0 / (dim as f64).sqrt();
+    let real_start: Vec<Complex64> = (0..dim)
+        .map(|i| {
+            let sign = if (i.count_ones() & 1) == 0 { 1.0 } else { -1.0 };
+            Complex64::new(sign * inv_norm, 0.0)
+        })
+        .collect();
+    let mut complex_start = vec![Complex64::new(0.0, 0.0); dim];
+    for (i, amp) in complex_start.iter_mut().enumerate() {
+        let angle = 0.07 * (i % 37) as f64;
+        *amp = Complex64::from_polar(inv_norm, angle);
+    }
+
+    for (circ, params, start, label) in [
+        (&real_circ, &real_params, &real_start, "real_start"),
+        (
+            &complex_circ,
+            &complex_params,
+            &complex_start,
+            "complex_start",
+        ),
+    ] {
+        let cpu = simulate(circ)
+            .backend(BackendKind::Statevector)
+            .initial_state(start)
+            .seed(SEED)
+            .expectation_gradient(&obs_a, params)
+            .unwrap();
+        let gpu = simulate(circ)
+            .backend(BackendKind::StatevectorGpu {
+                context: ctx.clone(),
+            })
+            .initial_state(start)
+            .seed(SEED)
+            .expectation_gradient(&obs_a, params)
+            .unwrap();
+        assert!(
+            (gpu.value - cpu.value).abs() < EPS_GRAD,
+            "{label} value mismatch: gpu={} cpu={}",
+            gpu.value,
+            cpu.value
+        );
+        for (k, (&gv, &cv)) in gpu.gradient.iter().zip(&cpu.gradient).enumerate() {
+            assert!(
+                (gv - cv).abs() < EPS_GRAD,
+                "{label} grad[{k}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+    }
+
+    // 3. Multi-observable VJP and Jacobian on GPU (complex and real, plus zero edge cases).
+    let observables = [obs_a, obs_b, obs_zero];
+    let cotangents = [1.5, -0.75, 0.0];
+    for (circ, params, label) in [
+        (&complex_circ, &complex_params, "complex"),
+        (&real_circ, &real_params, "real"),
+    ] {
+        let cpu_vjp = simulate(circ)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .expectation_vjp(&observables, &cotangents, params)
+            .unwrap();
+        let gpu_vjp = simulate(circ)
+            .backend(BackendKind::StatevectorGpu {
+                context: ctx.clone(),
+            })
+            .seed(SEED)
+            .expectation_vjp(&observables, &cotangents, params)
+            .unwrap();
+        for (i, (&gv, &cv)) in gpu_vjp.values.iter().zip(&cpu_vjp.values).enumerate() {
+            assert!(
+                (gv - cv).abs() < EPS_GRAD,
+                "{label} vjp val[{i}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+        for (k, (&gv, &cv)) in gpu_vjp.gradient.iter().zip(&cpu_vjp.gradient).enumerate() {
+            assert!(
+                (gv - cv).abs() < EPS_GRAD,
+                "{label} vjp grad[{k}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+
+        let cpu_jac = simulate(circ)
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .expectation_jacobian(&observables, params)
+            .unwrap();
+        let gpu_jac = simulate(circ)
+            .backend(BackendKind::StatevectorGpu {
+                context: ctx.clone(),
+            })
+            .seed(SEED)
+            .expectation_jacobian(&observables, params)
+            .unwrap();
+        for (i, (&gv, &cv)) in gpu_jac.values.iter().zip(&cpu_jac.values).enumerate() {
+            assert!(
+                (gv - cv).abs() < EPS_GRAD,
+                "{label} jac val[{i}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+        for (row, (gr, cr)) in gpu_jac.jacobian.iter().zip(&cpu_jac.jacobian).enumerate() {
+            for (k, (&gv, &cv)) in gr.iter().zip(cr.iter()).enumerate() {
+                assert!(
+                    (gv - cv).abs() < EPS_GRAD,
+                    "{label} jac[{row}][{k}] mismatch: gpu={gv} cpu={cv}"
+                );
+            }
+        }
+    }
 }

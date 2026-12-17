@@ -953,13 +953,20 @@ pub(super) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -> Result
                 .into(),
         });
     }
-    if req.initial_state.is_some() {
-        return Err(reject_initial_state(
-            req.kind,
-            "the adjoint gradient",
-            "the backward pass reconstructs the input register by inverting the circuit from \
-             |0...0>, so a start state would have to be inverted with it",
-        ));
+    if let Some(state) = req.initial_state {
+        match state {
+            StartState::Amplitudes(_) => {
+                check_initial_state_len(state, req.circuit.num_qubits)?;
+            }
+            StartState::DensityMatrix(_) => {
+                return Err(reject_initial_state(
+                    req.kind,
+                    "the adjoint gradient",
+                    "adjoint backpropagation requires a pure state; pass initial_state \
+                     amplitudes or use expectation_gradient_shift on DensityMatrix",
+                ));
+            }
+        }
     }
     require_unitary_circuit(req.kind, req.circuit, "adjoint gradients require")?;
     let allowed = match req.kind {

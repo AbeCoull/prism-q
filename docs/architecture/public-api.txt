@@ -1639,15 +1639,19 @@ pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_jacobian(&mut self, &[f64], &[prism_q::PauliObservable], u64) -> prism_q::error::Result<prism_q::ExpectationJacobian>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::expectation_vjp(&mut self, &[f64], &[prism_q::PauliObservable], &[f64], u64) -> prism_q::error::Result<prism_q::ExpectationVjp>
+pub fn prism_q::PreparedCircuit::initial_state(self, &[num_complex::Complex64]) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::prepare_adjoint(&self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::PreparedAdjoint>
 pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
 pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
@@ -1805,15 +1809,19 @@ pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_jacobian(&mut self, &[f64], &[prism_q::PauliObservable], u64) -> prism_q::error::Result<prism_q::ExpectationJacobian>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::expectation_vjp(&mut self, &[f64], &[prism_q::PauliObservable], &[f64], u64) -> prism_q::error::Result<prism_q::ExpectationVjp>
+pub fn prism_q::PreparedCircuit::initial_state(self, &[num_complex::Complex64]) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::prepare_adjoint(&self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::PreparedAdjoint>
 pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
 pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
@@ -3040,6 +3048,12 @@ pub mod prism_q::sim::gradient
 pub struct prism_q::sim::gradient::ExpectationGradient
 pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
 pub prism_q::sim::gradient::ExpectationGradient::value: f64
+pub struct prism_q::sim::gradient::ExpectationJacobian
+pub prism_q::sim::gradient::ExpectationJacobian::jacobian: alloc::vec::Vec<alloc::vec::Vec<f64>>
+pub prism_q::sim::gradient::ExpectationJacobian::values: alloc::vec::Vec<f64>
+pub struct prism_q::sim::gradient::ExpectationVjp
+pub prism_q::sim::gradient::ExpectationVjp::gradient: alloc::vec::Vec<f64>
+pub prism_q::sim::gradient::ExpectationVjp::values: alloc::vec::Vec<f64>
 pub struct prism_q::sim::gradient::PauliDagAd
 impl prism_q::PauliDagAd
 pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
@@ -3066,6 +3080,14 @@ pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
 pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
 impl core::default::Default for prism_q::PauliDagOptions
 pub fn prism_q::PauliDagOptions::default() -> Self
+pub struct prism_q::sim::gradient::PreparedAdjoint
+impl prism_q::PreparedAdjoint
+pub fn prism_q::PreparedAdjoint::evaluate(&mut self, &[f64]) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedAdjoint::evaluate_into(&mut self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::PreparedAdjoint::evaluate_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedAdjoint::has_cached_prefix(&self) -> bool
+pub fn prism_q::PreparedAdjoint::is_real(&self) -> bool
+pub fn prism_q::PreparedAdjoint::num_params(&self) -> usize
 pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
@@ -3904,9 +3926,11 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_jacobian(self, &[prism_q::PauliObservable], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationJacobian>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>
@@ -5057,12 +5081,18 @@ pub fn prism_q::ErrorMechanism::suggested_decomposition(&self) -> &[(alloc::vec:
 pub struct prism_q::ExpectationGradient
 pub prism_q::ExpectationGradient::gradient: alloc::vec::Vec<f64>
 pub prism_q::ExpectationGradient::value: f64
+pub struct prism_q::ExpectationJacobian
+pub prism_q::ExpectationJacobian::jacobian: alloc::vec::Vec<alloc::vec::Vec<f64>>
+pub prism_q::ExpectationJacobian::values: alloc::vec::Vec<f64>
 pub struct prism_q::ExpectationResult
 pub prism_q::ExpectationResult::metadata: prism_q::RunMetadata
 pub prism_q::ExpectationResult::std_errors: core::option::Option<alloc::vec::Vec<f64>>
 pub prism_q::ExpectationResult::values: alloc::vec::Vec<f64>
 impl prism_q::ExpectationResult
 pub fn prism_q::ExpectationResult::into_values(self) -> alloc::vec::Vec<f64>
+pub struct prism_q::ExpectationVjp
+pub prism_q::ExpectationVjp::gradient: alloc::vec::Vec<f64>
+pub prism_q::ExpectationVjp::values: alloc::vec::Vec<f64>
 pub struct prism_q::FactoredBackend
 impl prism_q::backend::factored::FactoredBackend
 pub fn prism_q::backend::factored::FactoredBackend::new(u64) -> Self
@@ -5675,6 +5705,14 @@ pub prism_q::PlanFallback::exactness: prism_q::PlannedExactness
 pub prism_q::PlanFallback::placement: prism_q::Placement
 pub prism_q::PlanFallback::rule: prism_q::RouteRule
 pub prism_q::PlanFallback::would_fail: core::option::Option<prism_q::error::PrismError>
+pub struct prism_q::PreparedAdjoint
+impl prism_q::PreparedAdjoint
+pub fn prism_q::PreparedAdjoint::evaluate(&mut self, &[f64]) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::PreparedAdjoint::evaluate_into(&mut self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::PreparedAdjoint::evaluate_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedAdjoint::has_cached_prefix(&self) -> bool
+pub fn prism_q::PreparedAdjoint::is_real(&self) -> bool
+pub fn prism_q::PreparedAdjoint::num_params(&self) -> usize
 pub struct prism_q::PreparedCircuit
 impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
@@ -5684,15 +5722,19 @@ pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
+pub fn prism_q::PreparedCircuit::expectation_jacobian(&mut self, &[f64], &[prism_q::PauliObservable], u64) -> prism_q::error::Result<prism_q::ExpectationJacobian>
 pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
+pub fn prism_q::PreparedCircuit::expectation_vjp(&mut self, &[f64], &[prism_q::PauliObservable], &[f64], u64) -> prism_q::error::Result<prism_q::ExpectationVjp>
+pub fn prism_q::PreparedCircuit::initial_state(self, &[num_complex::Complex64]) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
 pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
 pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
+pub fn prism_q::PreparedCircuit::prepare_adjoint(&self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::PreparedAdjoint>
 pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
 pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
@@ -6045,9 +6087,11 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_jacobian(self, &[prism_q::PauliObservable], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationJacobian>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>

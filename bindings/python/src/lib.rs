@@ -24,6 +24,8 @@ mod qec;
 mod sampler;
 mod shadow;
 mod sim;
+mod spectral_dm;
+mod surrogate;
 mod threading;
 
 use backend::{PyBackendKind, PyStabilizerBackend};
@@ -38,7 +40,7 @@ use noise::{
     PyDeviceCalibration, PyDriftDistribution, PyErrorChainComplex, PyGateFilter, PyGateTimes,
     PyNoiseBuilder, PyNoiseChannel, PyNoiseModel,
 };
-use parameter::{PyParameters, PyPreparedCircuit};
+use parameter::{PyParameters, PyPreparedAdjoint, PyPreparedCircuit};
 use program::{PyDynamicProgram, PyDynamicProgramBuilder, PyProgramSimulation};
 use qec::{
     PyBpOsdDecoder, PyDetectorErrorModel, PyHeraldedDem, PyMatchingDecoder, PyQecBasis,
@@ -49,11 +51,15 @@ use qec::{
 use sampler::PyCompiledSampler;
 use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
 use sim::{
-    PyBondReport, PyCountsResult, PyEntropyResult, PyExpectationGradient, PyExpectationResult,
-    PyMarginalsResult, PyObservableExpectation, PyObservableVariance, PyOverlapResult,
-    PyPauliObservable, PyReducedDensityMatrix, PyRunMetadata, PyRunOutcome, PyShotsResult,
-    PySimulation,
+    PyBondReport, PyCountsResult, PyEntropyResult, PyExpectationGradient, PyExpectationJacobian,
+    PyExpectationResult, PyExpectationVjp, PyMarginalsResult, PyObservableExpectation,
+    PyObservableVariance, PyOverlapResult, PyPauliObservable, PyReducedDensityMatrix,
+    PyRunMetadata, PyRunOutcome, PyShotsResult, PySimulation,
 };
+use spectral_dm::{
+    PySpectralDmGradient, PySpectralDmOptions, PySpectralDmReport, PySpectralDmState,
+};
+use surrogate::{PySurrogateOptions, PySurrogateReport, PyTrigonometricSurrogate};
 use threading::PyThreadPool;
 
 #[pymodule]
@@ -70,6 +76,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStabilizerBackend>()?;
     m.add_class::<PyParameters>()?;
     m.add_class::<PyPreparedCircuit>()?;
+    m.add_class::<PyPreparedAdjoint>()?;
     m.add_class::<PyGpuContext>()?;
     m.add_class::<PyGpuInfo>()?;
     m.add_class::<crate::distributed::PyDistributedContext>()?;
@@ -93,6 +100,15 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyObservableVariance>()?;
     m.add_class::<PyEntropyResult>()?;
     m.add_class::<PyExpectationGradient>()?;
+    m.add_class::<PyExpectationVjp>()?;
+    m.add_class::<PyExpectationJacobian>()?;
+    m.add_class::<PySurrogateOptions>()?;
+    m.add_class::<PySurrogateReport>()?;
+    m.add_class::<PyTrigonometricSurrogate>()?;
+    m.add_class::<PySpectralDmOptions>()?;
+    m.add_class::<PySpectralDmReport>()?;
+    m.add_class::<PySpectralDmGradient>()?;
+    m.add_class::<PySpectralDmState>()?;
     m.add_class::<PyPauliDagOptions>()?;
     m.add_class::<PyPauliDagGradient>()?;
     m.add_class::<PyPauliDagAd>()?;
@@ -147,6 +163,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(noise::noisy_marginals_analytical, m)?)?;
     m.add_function(wrap_pyfunction!(dag_ad::run_noisy_expectation_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(shadow::stabilizer_overlap_sq, m)?)?;
+    m.add_function(wrap_pyfunction!(spectral_dm::run_spectral_dm_gradient, m)?)?;
 
     circuit::register_circuits(m)?;
     pulse::register_pulse(m)?;

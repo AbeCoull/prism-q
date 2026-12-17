@@ -312,19 +312,34 @@ fn noisy_shots_decline_a_start_state() {
 }
 
 #[test]
-fn the_adjoint_gradient_declines_a_start_state() {
+fn the_adjoint_gradient_accepts_a_pure_start_state_and_declines_a_mixture() {
     let mut circuit = Circuit::new(1, 0);
-    circuit.add_gate(Gate::Rz(0.3), &[0]);
+    circuit.add_gate(Gate::Rx(0.3), &[0]);
     let params = Parameters::from_links(vec![ParamLink::new(0, 0)], 1);
+    let obs = prism_q::PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
 
-    let err = simulate(&circuit)
+    let adj = simulate(&circuit)
         .initial_state(&tilted())
         .seed(SEED)
-        .expectation_gradient(
-            &prism_q::PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap(),
-            &params,
-        )
-        .expect_err("the adjoint pass initializes its own state");
+        .expectation_gradient(&obs, &params)
+        .expect("adjoint accepts a pure start state");
+    let shift = simulate(&circuit)
+        .initial_state(&tilted())
+        .seed(SEED)
+        .expectation_gradient_shift(&obs, &params)
+        .expect("shift accepts a pure start state");
+    assert_close(adj.value, shift.value, "start-state adjoint value");
+    assert_close(
+        adj.gradient[0],
+        shift.gradient[0],
+        "start-state adjoint gradient",
+    );
+
+    let err = simulate(&circuit)
+        .initial_density_matrix(&mixed())
+        .seed(SEED)
+        .expectation_gradient(&obs, &params)
+        .expect_err("adjoint declines a mixed density-matrix start state");
     assert!(
         matches!(err, PrismError::IncompatibleBackend { .. }),
         "expected IncompatibleBackend, got {err:?}"

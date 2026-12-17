@@ -3,12 +3,8 @@
 # scripts/arch_audit.py fails when a listed file grows or an unlisted file crosses
 # the budget. Lower a count, or drop a line, when a split shrinks the file.
 2218 src/engines/clifford_register/kernels.rs
-2091 src/circuit/openqasm/mod.rs
-2045 src/circuit/openqasm/dynamic.rs
 1997 src/backend/tensornetwork/slice.rs
 1965 src/backend/sparse/state.rs
-1965 src/circuit/render/svg.rs
-1912 src/circuit/fusion/mod.rs
 1907 src/backend/real_statevector/mod.rs
 1906 src/backend/statevector/mod.rs
 1901 src/backend/tensornetwork/hypercut.rs
@@ -27,7 +23,6 @@
 1728 src/backend/mps/u1/tebd.rs
 1686 src/engines/prepared_adjoint.rs
 1676 src/circuit/openqasm/syntax/expr.rs
-1672 src/circuit/replay/mod.rs
 1665 src/backend/distributed_statevector/mod.rs
 1642 src/backend/mps/mitm_contract.rs
 1634 src/pulse/integrate.rs

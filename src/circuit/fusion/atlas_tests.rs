@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use super::*;
 use crate::backend::Backend;
 use crate::backend::statevector::{StatevectorBackend, sweeps};
+use num_complex::Complex64;
 
 fn matrix_json<const N: usize>(matrix: &[[Complex64; N]; N]) -> String {
     let rows: Vec<_> = matrix

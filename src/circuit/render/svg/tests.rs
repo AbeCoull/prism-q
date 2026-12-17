@@ -1,5 +1,6 @@
 use super::*;
 use crate::circuit::builder::CircuitBuilder;
+use crate::gates::Gate;
 
 #[test]
 fn empty_circuit_svg() {

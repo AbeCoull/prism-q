@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::{Backend, statevector::StatevectorBackend};
+use crate::circuit::Instruction;
 use crate::circuit::fusion::phase::fuse_controlled_phases;
 use crate::circuit::fusion::{FusionProfile, fuse_diagonal_batch};
 use crate::circuit::parameter::{Parameters, angle_mut};

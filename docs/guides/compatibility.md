@@ -28,7 +28,8 @@ signals a break to every caret requirement, and the release tooling resolves a b
 change to a minor bump rather than 1.0.0.
 
 A version promises the surface tabulated in [API surface](../architecture/api-surface.md)
-and the Python package. Which backend `Auto` picks for a circuit, where the fusion
+and the Python package, organized under the four tiers in
+[API Tiers and Pre-1.0 Stability](../architecture/stability.md). Which backend `Auto` picks for a circuit, where the fusion
 thresholds sit, how fast a kernel runs and what the benchmark rows are named are
 implementation, and they move without a bump. Public enums are `#[non_exhaustive]` apart
 from a few that mirror a closed set, which that page names, so a new variant is additive

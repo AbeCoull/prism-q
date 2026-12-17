@@ -101,6 +101,12 @@ check gate-script scripts/pre_pr.sh \
     "test:pre_pr_plan=run sh-syntax=run clippy=skip"
 check bench-ci-script scripts/bench_ci.sh \
     "test:bench_ci=run test:pre_pr_plan=-"
+check arch-audit-script scripts/arch_audit.py \
+    "audit-arch=run py-tools=run clippy=skip"
+check arch-audit-rust src/sim/dispatch.rs \
+    "audit-arch=run check-gpu-dist=run"
+check arch-audit-docs docs/x.md \
+    "audit-arch=skip"
 check gpu-run-owed src/gpu/kernels/x.rs \
     "check-gpu-dist=run owed-gpu=run" --run-owed
 check mpi-run-owed src/distributed/comm.rs \

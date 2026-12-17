@@ -73,6 +73,8 @@ flamegraph output showing where time went. If no hot paths were touched, write "
 ## Architecture or design changes
 
 - [ ] `docs/architecture/` updated if the change is structural
+- [ ] New backend or engine meets the promotion stage in `docs/architecture/engine-graduation.md`
+- [ ] Parallel sibling branches from a shared base were built and tested as a combined tree
 - [ ] Design or research notes added where required for new subsystems
 
 ## Breaking changes

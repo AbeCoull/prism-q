@@ -1,0 +1,376 @@
+//! Centralized routing and heuristic thresholds for `src/sim/`.
+//!
+//! Every `#[cfg(prism_lowered_thresholds)]` override lives in [`DEFAULT`] so the
+//! lowered-threshold test lane and native builds share one typed configuration with
+//! zero runtime overhead.
+
+/// Compile-time routing, crossover, and sampling heuristic thresholds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RouteThresholds {
+    pub(crate) mps_gate_cut_overhead: f64,
+    pub(crate) max_auto_mid_circuit_branch_t: usize,
+    pub(crate) min_qubits_for_spd_auto: usize,
+    pub(crate) auto_spd_amplitudes_per_term: usize,
+    pub(crate) min_factored_stabilizer_qubits: usize,
+    pub(crate) min_block_for_factored_stab: usize,
+    pub(crate) auto_noisy_exact_mps_max_bond: usize,
+    pub(crate) auto_sparse_max_support: usize,
+    pub(crate) auto_sparse_high_mps_cost: f64,
+    pub(crate) auto_sparse_max_scaled_support: usize,
+    pub(crate) min_below_cap_sparse_qubits: usize,
+    pub(crate) small_sparse_support_cap: usize,
+    pub(crate) small_sparse_log2_bound: usize,
+    pub(crate) min_below_cap_exact_mps_qubits: usize,
+    pub(crate) auto_exact_mps_max_bond: usize,
+    pub(crate) min_auto_pauli_path_qubits: usize,
+    pub(crate) max_auto_pauli_path_observables: usize,
+    pub(crate) auto_pauli_path_min_damping_ratio: f64,
+    pub(crate) auto_pauli_path_min_damping_per_qubit: f64,
+    pub(crate) auto_pauli_path_max_terms: usize,
+    pub(crate) auto_pauli_path_analytic_l1_tol: f64,
+    pub(crate) min_decomposition_qubits: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) min_qubits_for_parallel_splits: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) max_parallel_split_depth: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) run_split_qubits: usize,
+    pub(crate) min_auto_clifford_register_qubits: usize,
+    pub(crate) max_pair_masks_per_group: usize,
+    pub(crate) min_ptm_cpu_qubits: usize,
+    #[cfg(feature = "gpu")]
+    pub(crate) min_ptm_gpu_qubits: usize,
+    pub(crate) tensor_route_min_qubits: usize,
+    pub(crate) tensor_route_mps_cost_per_observable: f64,
+    pub(crate) tensor_route_mps_blocks_per_observable: usize,
+    pub(crate) tensor_route_mps_blocks_per_cone_gate: usize,
+    pub(crate) tensor_plan_mps_cost_per_observable: f64,
+    pub(crate) tensor_element_mps_cost: f64,
+    pub(crate) register_pass_statevector_amplitudes: f64,
+    pub(crate) min_auto_register_expectation_qubits: usize,
+    pub(crate) max_register_subset_qubits: usize,
+    pub(crate) min_below_cap_hypergraph_qubits: usize,
+    pub(crate) enforce_below_cap_hypergraph_obs_cap: bool,
+    pub(crate) min_below_cap_orbit_qubits: usize,
+    pub(crate) below_cap_orbit_max_dim: usize,
+    pub(crate) below_cap_orbit_min_compression: usize,
+    pub(crate) zx_auto_max_ops: usize,
+    pub(crate) zx_auto_max_edge_ops: usize,
+    pub(crate) zx_auto_max_verts: usize,
+    pub(crate) zx_auto_max_instructions: usize,
+    pub(crate) zx_auto_angle_tol: f64,
+    pub(crate) min_below_cap_cpu_real_qubits: usize,
+    pub(crate) max_dense_count_bins: usize,
+    pub(crate) searched_cdf_max_len: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) stabilizer_small_shot_serial_qubits: usize,
+}
+
+impl RouteThresholds {
+    /// Production thresholds calibrated on host benchmarks.
+    pub(crate) const NATIVE: Self = Self {
+        mps_gate_cut_overhead: 256.0,
+        max_auto_mid_circuit_branch_t: 6,
+        min_qubits_for_spd_auto: 12,
+        auto_spd_amplitudes_per_term: 64,
+        min_factored_stabilizer_qubits: 16,
+        min_block_for_factored_stab: 2,
+        auto_noisy_exact_mps_max_bond: 16,
+        auto_sparse_max_support: 128,
+        auto_sparse_high_mps_cost: 5e4,
+        auto_sparse_max_scaled_support: 16_384,
+        min_below_cap_sparse_qubits: 16,
+        small_sparse_support_cap: 256,
+        small_sparse_log2_bound: 8,
+        min_below_cap_exact_mps_qubits: 20,
+        auto_exact_mps_max_bond: 16,
+        min_auto_pauli_path_qubits: 10,
+        max_auto_pauli_path_observables: 64,
+        auto_pauli_path_min_damping_ratio: 0.04,
+        auto_pauli_path_min_damping_per_qubit: 0.4,
+        auto_pauli_path_max_terms: 4_096,
+        auto_pauli_path_analytic_l1_tol: 1e-3,
+        min_decomposition_qubits: 8,
+        #[cfg(feature = "parallel")]
+        min_qubits_for_parallel_splits: 10,
+        #[cfg(feature = "parallel")]
+        max_parallel_split_depth: 12,
+        #[cfg(feature = "parallel")]
+        run_split_qubits: {
+            #[cfg(miri)]
+            {
+                crate::backend::PARALLEL_THRESHOLD_QUBITS
+            }
+            #[cfg(not(miri))]
+            {
+                17
+            }
+        },
+        min_auto_clifford_register_qubits: 16,
+        max_pair_masks_per_group: 20,
+        min_ptm_cpu_qubits: 8,
+        #[cfg(feature = "gpu")]
+        min_ptm_gpu_qubits: 8,
+        tensor_route_min_qubits: 18,
+        tensor_route_mps_cost_per_observable: 18e3,
+        tensor_route_mps_blocks_per_observable: 24,
+        tensor_route_mps_blocks_per_cone_gate: 1,
+        tensor_plan_mps_cost_per_observable: 4_000.0,
+        tensor_element_mps_cost: 0.5,
+        register_pass_statevector_amplitudes: 8.0,
+        min_auto_register_expectation_qubits: 12,
+        max_register_subset_qubits: 10,
+        min_below_cap_hypergraph_qubits: 14,
+        enforce_below_cap_hypergraph_obs_cap: true,
+        min_below_cap_orbit_qubits: 18,
+        below_cap_orbit_max_dim: 16_384,
+        below_cap_orbit_min_compression: 64,
+        zx_auto_max_ops: 2_000,
+        zx_auto_max_edge_ops: 50_000,
+        zx_auto_max_verts: 4_000,
+        zx_auto_max_instructions: 2_000,
+        zx_auto_angle_tol: 1e-12,
+        min_below_cap_cpu_real_qubits: 20,
+        max_dense_count_bins: 1 << 20,
+        searched_cdf_max_len: 1 << 15,
+        #[cfg(feature = "parallel")]
+        stabilizer_small_shot_serial_qubits: 2048,
+    };
+
+    /// Lowered crossover thresholds used under `--cfg prism_lowered_thresholds` so
+    /// small-width correctness suites exercise every routed engine.
+    #[cfg(any(prism_lowered_thresholds, test))]
+    pub(crate) const LOWERED: Self = Self {
+        min_factored_stabilizer_qubits: 6,
+        min_auto_clifford_register_qubits: 4,
+        tensor_route_min_qubits: 4,
+        register_pass_statevector_amplitudes: 1.0,
+        min_auto_register_expectation_qubits: 4,
+        min_below_cap_hypergraph_qubits: 4,
+        enforce_below_cap_hypergraph_obs_cap: false,
+        min_below_cap_orbit_qubits: 4,
+        below_cap_orbit_min_compression: 2,
+        min_below_cap_cpu_real_qubits: 4,
+        max_dense_count_bins: 1 << 4,
+        ..Self::NATIVE
+    };
+}
+
+/// Active routing thresholds for the current build configuration.
+#[cfg(not(prism_lowered_thresholds))]
+pub(crate) const DEFAULT: RouteThresholds = RouteThresholds::NATIVE;
+
+/// Active routing thresholds for the current build configuration.
+#[cfg(prism_lowered_thresholds)]
+pub(crate) const DEFAULT: RouteThresholds = RouteThresholds::LOWERED;
+
+/// Fixed cost of one gate at one cut in `mps_apply_cost` units, standing for the
+/// per-gate work (tensor reshapes, gauge moves, allocation) a small bond does not
+/// amortize. Fit on 85 circuits at 32 to 64 qubits: about 4 us per gate cut against
+/// about 15 ns per unit of bond cubed.
+/// Bracketed by `auto/expectation_above_cap` (`hea_l2/64` against `su4_brick_d6/64`).
+pub(crate) const MPS_GATE_CUT_OVERHEAD: f64 = DEFAULT.mps_gate_cut_overhead;
+
+/// Most T gates, guarded ones included, at which `Auto` samples a circuit past the
+/// statevector cap on the stabilizer-rank branches when its measurements stay in place.
+/// Bracketed by `auto/clifford_t_price` (`rank_mid/mid_32q_t6_16shots` and `rank_mid/mid_32q_t8_4shots` on the branches, `auto_mid/guarded_s_32q_t{6,8}` on the route `Auto` takes).
+pub(crate) const MAX_AUTO_MID_CIRCUIT_BRANCH_T: usize = DEFAULT.max_auto_mid_circuit_branch_t;
+
+/// Bracketed by `auto/crossover` (`spd_10q_8t`, `spd_12q_8t` and `spd_16q_8t` rows).
+pub(crate) const MIN_QUBITS_FOR_SPD_AUTO: usize = DEFAULT.min_qubits_for_spd_auto;
+
+/// Statevector amplitude updates one SPD term step is priced at when `Auto` answers
+/// marginals.
+/// Bracketed by `auto/crossover` (`spd_wide_*` rows).
+pub(crate) const AUTO_SPD_AMPLITUDES_PER_TERM: usize = DEFAULT.auto_spd_amplitudes_per_term;
+
+/// Bracketed by `auto/crossover` (`fstab_*` rows).
+pub(crate) const MIN_FACTORED_STABILIZER_QUBITS: usize = DEFAULT.min_factored_stabilizer_qubits;
+
+/// No bench row brackets this yet.
+pub(crate) const MIN_BLOCK_FOR_FACTORED_STAB: usize = DEFAULT.min_block_for_factored_stab;
+
+/// Maximum exact MPS bond dimension for automatic Pauli noise trajectory routing at
+/// widths where host statevector trajectories stop splitting across workers.
+pub(crate) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = DEFAULT.auto_noisy_exact_mps_max_bond;
+
+/// Entry bound under which `Auto` takes the sparse map over the MPS past the
+/// statevector cap.
+/// Bracketed by `auto/sparse_support_shots` (`wide_k6/64` against `wide_k12/64`).
+pub(crate) const AUTO_SPARSE_MAX_SUPPORT: usize = DEFAULT.auto_sparse_max_support;
+
+/// MPS work estimate above which `Auto` scales the sparse support probe cap past
+/// [`AUTO_SPARSE_MAX_SUPPORT`].
+pub(crate) const AUTO_SPARSE_HIGH_MPS_COST: f64 = DEFAULT.auto_sparse_high_mps_cost;
+
+/// Upper bound on the sparse support probe cap scaled by MPS cost.
+pub(crate) const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = DEFAULT.auto_sparse_max_scaled_support;
+
+/// Minimum qubit count for below-cap automatic routing to the sparse backend.
+pub(crate) const MIN_BELOW_CAP_SPARSE_QUBITS: usize = DEFAULT.min_below_cap_sparse_qubits;
+
+/// Active basis-state cap for the fixed-capacity dry-run sparse probe and exact
+/// branching-gate sparse routing below the statevector cap.
+pub(crate) const SMALL_SPARSE_SUPPORT_CAP: usize = DEFAULT.small_sparse_support_cap;
+
+/// `log2(SMALL_SPARSE_SUPPORT_CAP)`: branching-gate count below which active support
+/// cannot exceed [`SMALL_SPARSE_SUPPORT_CAP`] along any measurement branch.
+pub(crate) const SMALL_SPARSE_LOG2_BOUND: usize = DEFAULT.small_sparse_log2_bound;
+
+/// Minimum qubit count for below-cap exact nearest-neighbor MPS routing.
+pub(crate) const MIN_BELOW_CAP_EXACT_MPS_QUBITS: usize = DEFAULT.min_below_cap_exact_mps_qubits;
+
+/// Maximum exact 1D MPS bond dimension routed below the statevector cap.
+pub(crate) const AUTO_EXACT_MPS_MAX_BOND: usize = DEFAULT.auto_exact_mps_max_bond;
+
+/// Minimum qubit count for automatic noisy expectation routing to `PauliPath`.
+pub(crate) const MIN_AUTO_PAULI_PATH_QUBITS: usize = DEFAULT.min_auto_pauli_path_qubits;
+
+/// Maximum observable count per call routed automatically to `PauliPath`.
+pub(crate) const MAX_AUTO_PAULI_PATH_OBSERVABLES: usize = DEFAULT.max_auto_pauli_path_observables;
+
+/// Minimum ratio of total channel damping to non-Clifford rotations for automatic
+/// noisy `PauliPath` routing.
+pub(crate) const AUTO_PAULI_PATH_MIN_DAMPING_RATIO: f64 = DEFAULT.auto_pauli_path_min_damping_ratio;
+
+/// Minimum average damping per qubit for automatic noisy `PauliPath` routing.
+pub(crate) const AUTO_PAULI_PATH_MIN_DAMPING_PER_QUBIT: f64 =
+    DEFAULT.auto_pauli_path_min_damping_per_qubit;
+
+/// Per-observable term budget for automatic budgeted `PauliPath` routing.
+pub(crate) const AUTO_PAULI_PATH_MAX_TERMS: usize = DEFAULT.auto_pauli_path_max_terms;
+
+/// Target L1 truncation error bound for automatic analytic noisy `PauliPath`.
+pub(crate) const AUTO_PAULI_PATH_ANALYTIC_L1_TOL: f64 = DEFAULT.auto_pauli_path_analytic_l1_tol;
+
+/// Width from which independent-subsystem decomposition runs.
+pub(crate) const MIN_DECOMPOSITION_QUBITS: usize = DEFAULT.min_decomposition_qubits;
+
+/// Width from which the two branches of a split may run on separate workers.
+#[cfg(feature = "parallel")]
+pub(crate) const MIN_QUBITS_FOR_PARALLEL_SPLITS: usize = DEFAULT.min_qubits_for_parallel_splits;
+
+/// Splits that may hand their two branches to separate workers, counted from the root.
+#[cfg(feature = "parallel")]
+pub(crate) const MAX_PARALLEL_SPLIT_DEPTH: usize = DEFAULT.max_parallel_split_depth;
+
+/// Width below which separate runs split across Rayon workers.
+/// Bracketed by `batch/hea_l2_sweep` (`run_batch/16` and `run_batch/18` against `loop`).
+#[cfg(all(feature = "parallel", not(miri)))]
+pub(crate) const RUN_SPLIT_QUBITS: usize = DEFAULT.run_split_qubits;
+#[cfg(all(feature = "parallel", miri))]
+pub(crate) const RUN_SPLIT_QUBITS: usize = DEFAULT.run_split_qubits;
+
+/// Narrowest register `Auto` samples through the Clifford register rather than the
+/// statevector.
+/// No bench row brackets this yet.
+pub(crate) const MIN_AUTO_CLIFFORD_REGISTER_QUBITS: usize =
+    DEFAULT.min_auto_clifford_register_qubits;
+
+/// Pair-expansion budget per commuting group.
+/// Bracketed by `expectation/pauli_sum_grouped` (`grouped/16`, `grouped/20`).
+pub(crate) const MAX_PAIR_MASKS_PER_GROUP: usize = DEFAULT.max_pair_masks_per_group;
+
+/// Width from which CPU noisy exact density-matrix queries route to the PTM path.
+pub(crate) const MIN_PTM_CPU_QUBITS: usize = DEFAULT.min_ptm_cpu_qubits;
+
+/// Width from which GPU noisy exact density-matrix queries route to the PTM path.
+#[cfg(feature = "gpu")]
+pub(crate) const MIN_PTM_GPU_QUBITS: usize = DEFAULT.min_ptm_gpu_qubits;
+
+/// Width from which an `Auto` expectation terminal tries the scalar tensor path first.
+/// Bracketed by `expectation/pauli_sum` (`16` against `18` and `20`).
+pub(crate) const TENSOR_ROUTE_MIN_QUBITS: usize = DEFAULT.tensor_route_min_qubits;
+
+/// MPS work per observable, in `mps_apply_cost` units, from which an `Auto` expectation
+/// above the statevector cap plans the scalar tensor route before running MPS.
+/// Bracketed by `auto/expectation_above_cap` (`su4_brick_d4/64` and `brickwork_d8_local/64` against `brickwork_d8_local/128`).
+pub(crate) const TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE: f64 =
+    DEFAULT.tensor_route_mps_cost_per_observable;
+
+/// Block-start cuts per observable from which the same route also weighs circuits under
+/// the estimate floor.
+pub(crate) const TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE: usize =
+    DEFAULT.tensor_route_mps_blocks_per_observable;
+
+/// Block-start cuts per entangling gate in the observables' light cones required before
+/// the dry run.
+pub(crate) const TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE: usize =
+    DEFAULT.tensor_route_mps_blocks_per_cone_gate;
+
+/// Fixed `mps_apply_cost` units per observable for scalar tensor planning (`plan_pairs`).
+pub(crate) const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 =
+    DEFAULT.tensor_plan_mps_cost_per_observable;
+
+/// `mps_apply_cost` units one planned tensor-network element costs.
+/// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
+pub(crate) const TENSOR_ELEMENT_MPS_COST: f64 = DEFAULT.tensor_element_mps_cost;
+
+/// Ratio of statevector amplitudes to Clifford register units used to decide register vs
+/// dense sampling.
+/// Bracketed by `auto/clifford_t_price` (register side only).
+pub(crate) const REGISTER_PASS_STATEVECTOR_AMPLITUDES: f64 =
+    DEFAULT.register_pass_statevector_amplitudes;
+
+/// Width from which `Auto` tries Clifford register expectation evaluation.
+pub(crate) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize =
+    DEFAULT.min_auto_register_expectation_qubits;
+
+/// Maximum subset width for Clifford register subset probability readout.
+pub(crate) const MAX_REGISTER_SUBSET_QUBITS: usize = DEFAULT.max_register_subset_qubits;
+
+/// Minimum width for `HypergraphC3` routing below the statevector cap.
+pub(crate) const MIN_BELOW_CAP_HYPERGRAPH_QUBITS: usize = DEFAULT.min_below_cap_hypergraph_qubits;
+
+/// Minimum width for `DickeEngine` (`TwinBlocks`) orbit routing below the statevector cap.
+pub(crate) const MIN_BELOW_CAP_ORBIT_QUBITS: usize = DEFAULT.min_below_cap_orbit_qubits;
+
+/// Reduced dimension ceiling for `TwinBlocks` routing below the statevector cap.
+pub(crate) const BELOW_CAP_ORBIT_MAX_DIM: usize = DEFAULT.below_cap_orbit_max_dim;
+
+/// Minimum compression factor `2^n / reduced_dim` for `TwinBlocks` routing below the cap.
+pub(crate) const BELOW_CAP_ORBIT_MIN_COMPRESSION: usize = DEFAULT.below_cap_orbit_min_compression;
+
+/// Deterministic budget caps for automatic ZX phase teleportation.
+pub(crate) const ZX_AUTO_MAX_OPS: usize = DEFAULT.zx_auto_max_ops;
+pub(crate) const ZX_AUTO_MAX_EDGE_OPS: usize = DEFAULT.zx_auto_max_edge_ops;
+pub(crate) const ZX_AUTO_MAX_VERTS: usize = DEFAULT.zx_auto_max_verts;
+pub(crate) const ZX_AUTO_MAX_INSTRUCTIONS: usize = DEFAULT.zx_auto_max_instructions;
+pub(crate) const ZX_AUTO_ANGLE_TOL: f64 = DEFAULT.zx_auto_angle_tol;
+
+/// Minimum qubit count for CPU `Auto` promotion to `RealStatevectorBackend` below the
+/// statevector cap.
+/// Bracketed by `auto/real_below_cap` (promoted side only).
+pub(crate) const MIN_BELOW_CAP_CPU_REAL_QUBITS: usize = DEFAULT.min_below_cap_cpu_real_qubits;
+
+/// Maximum number of bins for dense count aggregation before falling back to sparse maps.
+pub(crate) const MAX_DENSE_COUNT_BINS: usize = DEFAULT.max_dense_count_bins;
+
+/// CDF length cutoff switching from searched CDF draws to sorted-merge draws.
+pub(crate) const SEARCHED_CDF_MAX_LEN: usize = DEFAULT.searched_cdf_max_len;
+
+/// Width cutoff below which small-shot stabilizer batches stay serial.
+#[cfg(feature = "parallel")]
+pub(crate) const STABILIZER_SMALL_SHOT_SERIAL_QUBITS: usize =
+    DEFAULT.stabilizer_small_shot_serial_qubits;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowered_thresholds_do_not_exceed_native() {
+        let n = RouteThresholds::NATIVE;
+        let l = RouteThresholds::LOWERED;
+        assert!(l.min_factored_stabilizer_qubits <= n.min_factored_stabilizer_qubits);
+        assert!(l.min_auto_clifford_register_qubits <= n.min_auto_clifford_register_qubits);
+        assert!(l.tensor_route_min_qubits <= n.tensor_route_min_qubits);
+        assert!(l.register_pass_statevector_amplitudes <= n.register_pass_statevector_amplitudes);
+        assert!(l.min_auto_register_expectation_qubits <= n.min_auto_register_expectation_qubits);
+        assert!(l.min_below_cap_hypergraph_qubits <= n.min_below_cap_hypergraph_qubits);
+        assert!(l.min_below_cap_orbit_qubits <= n.min_below_cap_orbit_qubits);
+        assert!(l.below_cap_orbit_min_compression <= n.below_cap_orbit_min_compression);
+        assert!(l.min_below_cap_cpu_real_qubits <= n.min_below_cap_cpu_real_qubits);
+        assert!(l.max_dense_count_bins <= n.max_dense_count_bins);
+    }
+}

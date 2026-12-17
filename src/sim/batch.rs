@@ -867,10 +867,8 @@ pub(super) fn shots_split_across_workers(
             .all(|&(family, width)| state_splits_across_workers(family, width))
 }
 
-/// Width from which a small shot count prefers inner row parallelism over leaving most
-/// workers idle behind [`crate::backend::with_serial_kernels`].
 #[cfg(feature = "parallel")]
-const STABILIZER_SMALL_SHOT_SERIAL_QUBITS: usize = 2048;
+use super::thresholds::STABILIZER_SMALL_SHOT_SERIAL_QUBITS;
 
 /// Whether host stabilizer shots should split across Rayon workers under
 /// [`crate::backend::with_serial_kernels`], keeping tableau memory per worker within

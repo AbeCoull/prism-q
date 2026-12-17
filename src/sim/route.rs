@@ -1,5 +1,12 @@
 //! Shared route decisions and prepared contraction plans.
 
+pub(crate) use super::thresholds::MIN_AUTO_REGISTER_EXPECTATION_QUBITS;
+pub(super) use super::thresholds::{
+    MAX_REGISTER_SUBSET_QUBITS, REGISTER_PASS_STATEVECTOR_AMPLITUDES, TENSOR_ELEMENT_MPS_COST,
+    TENSOR_PLAN_MPS_COST_PER_OBSERVABLE, TENSOR_ROUTE_MIN_QUBITS,
+    TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE, TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE,
+    TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE,
+};
 use super::*;
 use clifford_register::RegisterExpectations;
 
@@ -81,15 +88,6 @@ pub(super) fn terminal_statevector_candidate(
     }
 }
 
-/// Width from which an `Auto` expectation terminal tries the scalar tensor
-/// path first. Below it the statevector run takes a few milliseconds and the
-/// bounded dry run that decides the route would cost as much as the run.
-/// Bracketed by `expectation/pauli_sum` (`16` against `18` and `20`).
-#[cfg(not(prism_lowered_thresholds))]
-pub(super) const TENSOR_ROUTE_MIN_QUBITS: usize = 18;
-#[cfg(prism_lowered_thresholds)]
-pub(super) const TENSOR_ROUTE_MIN_QUBITS: usize = 4;
-
 /// The scalar tensor route for an `Auto` expectation terminal under the
 /// statevector cap: `None` below [`TENSOR_ROUTE_MIN_QUBITS`], on a circuit the
 /// scalar network cannot hold, or when any observable's bounded greedy plan
@@ -117,42 +115,6 @@ pub(super) fn decide_tensor_expectations(
     };
     Some(Ok(planned.with_limits(limits)))
 }
-
-/// MPS work per observable, in [`mps_apply_cost`] units, from which an `Auto`
-/// expectation above the statevector cap plans the scalar tensor route before
-/// running MPS, about 5 ms of MPS time per observable on one thread. Eight local
-/// observables on a four-layer brickwork stay under it at any width, and on an
-/// eight-layer one up to 64 qubits.
-/// Bracketed by `auto/expectation_above_cap` (`su4_brick_d4/64` and `brickwork_d8_local/64` against `brickwork_d8_local/128`).
-const TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE: f64 = 18e3;
-
-/// Block-start cuts per observable from which the same route also weighs circuits under
-/// the estimate floor. At small bonds each block costs the MPS run about 12 us on
-/// one thread, which the estimate's cube term does not see, while a shallow cone keeps
-/// the contraction near 1.3 ms for eight observables at any width.
-/// Bracketed by `auto/expectation_above_cap` (`rcs_d4/64` and `su4_brick_d4/64` at 15.75
-/// against `rcs_d4/128` at 31.75).
-const TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE: usize = 24;
-
-/// Block-start cuts per entangling gate in the observables' light cones that a circuit
-/// let through on [`TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE`] alone must reach before the
-/// dry run. The MPS run pays for every block and the contraction for the cones, and on
-/// four-layer brickworks the speedup tracks about 0.75 times this ratio; a ladder or a
-/// deep brickwork, whose cones spread across the chain, would decline in the planner
-/// after 1 to 4 ms of dry run.
-/// Bracketed by `auto/expectation_above_cap` (`rcs_d4/128` against `brickwork_d8_local/64`).
-const TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE: usize = 1;
-
-/// Fixed [`mps_apply_cost`] units per observable for scalar tensor planning
-/// (`plan_pairs`), subtracted from `mps_cost` before converting the remaining
-/// MPS budget into planned element budget.
-const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 = 4_000.0;
-
-/// [`mps_apply_cost`] units one planned tensor-network element costs: 60 to
-/// 140 ns per element contracted against 50 to 70 ns per unit on brickwork
-/// circuits, both on one thread.
-/// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
-const TENSOR_ELEMENT_MPS_COST: f64 = 0.5;
 
 /// The scalar tensor route for an `Auto` expectation above the statevector cap,
 /// where the alternative is the MPS `Auto` resolves to rather than a dense run.
@@ -230,18 +192,6 @@ pub(super) fn decide_tensor_over_mps(
     };
     decide_tensor_over_mps_for_plan(circuit, observables, &plan, limits)
 }
-
-/// Statevector instruction-amplitudes that one register amplitude costs per pass over
-/// the Clifford register. With AVX2/NEON and Rayon parallelism on the dense register
-/// kernels, `stabilizer_rank/stab_rank_scrambled/24q_24t` runs at about 0.19 ns per
-/// register amplitude pass against 0.025 ns per instruction-amplitude on
-/// `stabilizer_rank/statevector_probs/24q_24t`, a ratio near 7.5 (down from 13 to 24
-/// when the dense register ran serially).
-/// Bracketed by `auto/clifford_t_price` (register side only).
-#[cfg(not(prism_lowered_thresholds))]
-pub(super) const REGISTER_PASS_STATEVECTOR_AMPLITUDES: f64 = 8.0;
-#[cfg(prism_lowered_thresholds)]
-pub(super) const REGISTER_PASS_STATEVECTOR_AMPLITUDES: f64 = 1.0;
 
 #[cfg(test)]
 thread_local! {
@@ -354,18 +304,6 @@ fn register_wins(
     REGISTER_DRY_RUNS.with(|runs| runs.set(runs.get() + 1));
     split().is_some_and(|work| REGISTER_PASS_STATEVECTOR_AMPLITUDES * work < dense)
 }
-
-/// Narrowest circuit whose `Auto` expectation values and marginals the product-gauge
-/// register may take under the statevector cap; below it the dense run takes microseconds.
-/// No bench row brackets this yet.
-#[cfg(not(prism_lowered_thresholds))]
-pub(crate) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 12;
-#[cfg(prism_lowered_thresholds)]
-pub(crate) const MIN_AUTO_REGISTER_EXPECTATION_QUBITS: usize = 4;
-
-/// Most qubits whose joint distribution `Auto` reads off the product-gauge register, as
-/// the Walsh transform of one expectation value per subset.
-const MAX_REGISTER_SUBSET_QUBITS: usize = 10;
 
 /// The product-gauge register plan for `Auto` expectation values of `observables` on a
 /// unitary Clifford+T circuit holding a T gate. Above the statevector cap any exact plan is

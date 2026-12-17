@@ -32,14 +32,11 @@ use crate::distributed::DistributedContext;
 
 use super::StartState;
 use super::metadata::ResolvedBackend;
+pub(super) use super::thresholds::{
+    AUTO_NOISY_EXACT_MPS_MAX_BOND, AUTO_SPARSE_HIGH_MPS_COST, AUTO_SPARSE_MAX_SCALED_SUPPORT,
+    AUTO_SPARSE_MAX_SUPPORT, AUTO_SPD_AMPLITUDES_PER_TERM, MPS_GATE_CUT_OVERHEAD,
+};
 use super::{RunOutcome, try_backend_probabilities};
-
-/// Fixed cost of one gate at one cut in [`mps_apply_cost`] units, standing for
-/// the per-gate work (tensor reshapes, gauge moves, allocation) a small bond does
-/// not amortize. Fit on 85 circuits at 32 to 64 qubits: about 4 us per gate-cut
-/// against about 15 ns per unit of bond cubed.
-/// Bracketed by `auto/expectation_above_cap` (`hea_l2/64` against `su4_brick_d6/64`).
-const MPS_GATE_CUT_OVERHEAD: f64 = 256.0;
 
 /// Estimate the work an MPS capped at `max_bond` spends applying `circuit`, in
 /// units of one bond dimension cubed.
@@ -134,36 +131,6 @@ pub(super) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64, usize)
     (cost, block_cuts)
 }
 
-/// Most T gates, guarded ones included, at which `Auto` samples a circuit past the
-/// statevector cap on the stabilizer-rank branches when its measurements stay in place.
-/// Each T doubles the branches, and each measurement takes `B (B + 1)` MPS inner products
-/// at `B` branches: 22 ms a shot at 6 T and 1.7 s at 8 T on 32 qubits.
-/// Bracketed by `auto/clifford_t_price` (`rank_mid/mid_32q_t6_16shots` and `rank_mid/mid_32q_t8_4shots` on the branches, `auto_mid/guarded_s_32q_t{6,8}` on the route `Auto` takes).
-pub(super) const MAX_AUTO_MID_CIRCUIT_BRANCH_T: usize = 6;
-
-/// Bracketed by `auto/crossover` (`spd_10q_8t`, `spd_12q_8t` and `spd_16q_8t` rows).
-pub(super) const MIN_QUBITS_FOR_SPD_AUTO: usize = 12;
-
-/// Statevector amplitude updates one SPD term step is priced at when `Auto`
-/// answers marginals. A term step measured 100 to 300 ns against about 1.4 ns
-/// per amplitude update; 64 leans toward the Pauli route so a circuit it wins
-/// stays on it.
-/// Bracketed by `auto/crossover` (`spd_wide_*` rows).
-pub(super) const AUTO_SPD_AMPLITUDES_PER_TERM: usize = 64;
-
-/// Bracketed by `auto/crossover` (`fstab_*` rows).
-#[cfg(not(prism_lowered_thresholds))]
-pub(super) const MIN_FACTORED_STABILIZER_QUBITS: usize = 16;
-#[cfg(prism_lowered_thresholds)]
-pub(super) const MIN_FACTORED_STABILIZER_QUBITS: usize = 6;
-
-/// No bench row brackets this yet.
-pub(super) const MIN_BLOCK_FOR_FACTORED_STAB: usize = 2;
-
-/// Maximum exact MPS bond dimension for automatic Pauli noise trajectory routing at
-/// widths where host statevector trajectories stop splitting across workers.
-pub(super) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = 16;
-
 /// Exact upper bound on the MPS bond dimension reached by `circuit` (and by any Pauli
 /// trajectory of it, since local Pauli errors never increase Schmidt rank), returning
 /// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
@@ -211,20 +178,6 @@ pub(super) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option
     }
     Some(max_seen)
 }
-
-/// Entry bound under which `Auto` takes the sparse map over the MPS past the
-/// statevector cap. A sparse gate costs about 8 ns per entry and an MPS gate at
-/// bond 2 about 2 us, so on a circuit that barely entangles the two tie near 256.
-/// Bracketed by `auto/sparse_support_shots` (`wide_k6/64` against `wide_k12/64`).
-const AUTO_SPARSE_MAX_SUPPORT: usize = 128;
-
-/// MPS work estimate above which `Auto` scales the sparse support probe cap past
-/// [`AUTO_SPARSE_MAX_SUPPORT`], keeping small bond circuits like `wide_k12/64` on MPS
-/// while letting long range sparse walks avoid MPS bond saturation.
-const AUTO_SPARSE_HIGH_MPS_COST: f64 = 5e4;
-
-/// Upper bound on the sparse support probe cap scaled by MPS cost.
-const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = 16_384;
 
 pub(super) fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {
     let (mps_cost, _) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);

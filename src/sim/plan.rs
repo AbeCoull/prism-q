@@ -219,64 +219,7 @@ impl<SeedState> Simulate<'_, SeedState> {
                 reason: "require_exact declines a route that may approximate its result".into(),
             });
         }
-        for (kind, backend) in [
-            (BackendKind::ProductState, ResolvedBackend::ProductState),
-            (BackendKind::Stabilizer, ResolvedBackend::Stabilizer),
-            (BackendKind::DensityMatrix, ResolvedBackend::DensityMatrix),
-            (BackendKind::Statevector, ResolvedBackend::Statevector),
-            (BackendKind::Sparse, ResolvedBackend::Sparse),
-            (BackendKind::Factored, ResolvedBackend::Factored),
-            (
-                BackendKind::FactoredStabilizer,
-                ResolvedBackend::FactoredStabilizer,
-            ),
-            (
-                BackendKind::Mps {
-                    max_bond_dim: limits.auto_mps_bond_dim.value,
-                },
-                ResolvedBackend::Mps,
-            ),
-            (
-                BackendKind::Mpo {
-                    max_bond_dim: limits.auto_mps_bond_dim.value,
-                },
-                ResolvedBackend::Mpo,
-            ),
-            (
-                BackendKind::Camps {
-                    max_bond_dim: limits.auto_mps_bond_dim.value,
-                },
-                ResolvedBackend::Camps,
-            ),
-            (BackendKind::TensorNetwork, ResolvedBackend::TensorNetwork),
-            (
-                BackendKind::TensorNetworkBp {
-                    max_bond_dim: limits.auto_mps_bond_dim.value,
-                },
-                ResolvedBackend::TensorNetworkBp,
-            ),
-            (
-                BackendKind::StochasticPauli { num_samples: 1000 },
-                ResolvedBackend::StochasticPauli,
-            ),
-            (
-                BackendKind::DeterministicPauli {
-                    truncation: SpdTruncation::Threshold {
-                        epsilon: 0.0,
-                        max_terms: 0,
-                    },
-                },
-                ResolvedBackend::DeterministicPauli,
-            ),
-            (
-                BackendKind::PauliPath {
-                    epsilon: 0.0,
-                    max_terms: 0,
-                },
-                ResolvedBackend::PauliPath,
-            ),
-            (BackendKind::StabilizerRank, ResolvedBackend::StabilizerRank),
-        ] {
+        for (kind, backend) in registry::explicit_plan_alternatives(&limits) {
             if let Err(error) = validate_explicit_backend(&kind, self.circuit, &limits) {
                 plan.alternatives.push((backend, RejectReason { error }));
             }

@@ -14,14 +14,10 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use super::shots::{build_cdf, sample_from_cdf};
+use super::thresholds::{MAX_DENSE_COUNT_BINS, SEARCHED_CDF_MAX_LEN};
 use crate::backend::simd::pack_masked_bits;
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
-
-#[cfg(not(prism_lowered_thresholds))]
-const MAX_DENSE_COUNT_BINS: usize = 1 << 20;
-#[cfg(prism_lowered_thresholds)]
-const MAX_DENSE_COUNT_BINS: usize = 1 << 4;
 
 #[derive(Clone)]
 struct CompactMeasurementMap {
@@ -248,11 +244,6 @@ fn sample_counts_from_outcome_distribution(
     }
     searched_cdf_counts(probs, (0..num_shots).map(|_| rng.random()), map, m_words)
 }
-
-/// Outcome tables up to this length keep a searched CDF when the shots outnumber
-/// them: a 256 KiB table stays cache resident, where sorting the uniforms for
-/// [`merged_cdf_hits`] can cost more than the searches it replaces.
-const SEARCHED_CDF_MAX_LEN: usize = 1 << 15;
 
 fn searched_cdf_counts(
     probs: &[f64],

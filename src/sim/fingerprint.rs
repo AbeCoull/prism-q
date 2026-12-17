@@ -9,41 +9,12 @@ use crate::limits::ResolvedLimits;
 use crate::sim::noise::{AnalyticalPauliChannel, NoiseModel, analytical_pauli_channel};
 use crate::sim::unified_pauli::{PauliAxis, validate_pauli_circuit};
 
-/// Minimum qubit count for below-cap automatic routing to the sparse backend.
-pub(super) const MIN_BELOW_CAP_SPARSE_QUBITS: usize = 16;
-
-/// Active basis-state cap for the fixed-capacity dry-run sparse probe and exact
-/// branching-gate sparse routing below the statevector cap.
-pub(super) const SMALL_SPARSE_SUPPORT_CAP: usize = 256;
-
-/// `log2(SMALL_SPARSE_SUPPORT_CAP)`: branching-gate count below which active support
-/// cannot exceed [`SMALL_SPARSE_SUPPORT_CAP`] along any measurement branch.
-pub(super) const SMALL_SPARSE_LOG2_BOUND: usize = 8;
-
-/// Minimum qubit count for below-cap exact nearest-neighbor MPS routing.
-pub(super) const MIN_BELOW_CAP_EXACT_MPS_QUBITS: usize = 20;
-
-/// Maximum exact 1D MPS bond dimension routed below the statevector cap.
-pub(super) const AUTO_EXACT_MPS_MAX_BOND: usize = 16;
-
-/// Minimum qubit count for automatic noisy expectation routing to `PauliPath`.
-pub(super) const MIN_AUTO_PAULI_PATH_QUBITS: usize = 10;
-
-/// Maximum observable count per call routed automatically to `PauliPath`.
-pub(super) const MAX_AUTO_PAULI_PATH_OBSERVABLES: usize = 64;
-
-/// Minimum ratio of total channel damping to non-Clifford rotations for automatic
-/// noisy `PauliPath` routing.
-pub(super) const AUTO_PAULI_PATH_MIN_DAMPING_RATIO: f64 = 0.04;
-
-/// Minimum average damping per qubit for automatic noisy `PauliPath` routing.
-pub(super) const AUTO_PAULI_PATH_MIN_DAMPING_PER_QUBIT: f64 = 0.4;
-
-/// Per-observable term budget for automatic budgeted `PauliPath` routing.
-pub(super) const AUTO_PAULI_PATH_MAX_TERMS: usize = 4_096;
-
-/// Target L1 truncation error bound for automatic analytic noisy `PauliPath`.
-pub(super) const AUTO_PAULI_PATH_ANALYTIC_L1_TOL: f64 = 1e-3;
+pub(super) use super::thresholds::{
+    AUTO_EXACT_MPS_MAX_BOND, AUTO_PAULI_PATH_ANALYTIC_L1_TOL, AUTO_PAULI_PATH_MAX_TERMS,
+    AUTO_PAULI_PATH_MIN_DAMPING_PER_QUBIT, AUTO_PAULI_PATH_MIN_DAMPING_RATIO,
+    MAX_AUTO_PAULI_PATH_OBSERVABLES, MIN_AUTO_PAULI_PATH_QUBITS, MIN_BELOW_CAP_EXACT_MPS_QUBITS,
+    MIN_BELOW_CAP_SPARSE_QUBITS, SMALL_SPARSE_LOG2_BOUND, SMALL_SPARSE_SUPPORT_CAP,
+};
 
 const TABLE_SLOTS: usize = 512;
 const TABLE_MASK: usize = TABLE_SLOTS - 1;

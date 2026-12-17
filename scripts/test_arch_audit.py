@@ -2,6 +2,7 @@
 """Unit tests for scripts/arch_audit.py."""
 
 import pathlib
+import subprocess
 import tempfile
 import unittest
 
@@ -12,6 +13,19 @@ def write(root: pathlib.Path, rel: str, content: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
+
+
+def init_git_repo(root: pathlib.Path) -> str:
+    """Initialize a git repo, commit current files, and return the commit SHA."""
+    run = lambda *args: subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+    )
+    run("init", "-q")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    run("add", "-A")
+    run("commit", "-q", "-m", "base")
+    return run("rev-parse", "HEAD").stdout.strip()
 
 
 class ArchAuditTests(unittest.TestCase):
@@ -32,38 +46,34 @@ class ArchAuditTests(unittest.TestCase):
             self.assertIn("src/backend/bad.rs:1", errs[0])
             self.assertIn("`backend` (L4) -> `sim` (L6)", errs[0])
 
-    def test_layout_enforces_file_and_mod_budgets_with_baseline(self) -> None:
+    def test_layout_ratchet_against_git_base_without_baseline_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            write(
-                root,
-                "scripts/pre_pr_layout_baseline.txt",
-                "700 src/foo/mod.rs\n1600 bindings/python/src/big.rs\n",
-            )
             write(root, "src/foo/mod.rs", "\n" * 700)
+            write(root, "bindings/python/src/big.rs", "\n" * 1600)
+            base_sha = init_git_repo(root)
+
+            # Unchanged grandfathered files pass; growing one or adding a new over-budget file fails.
             write(root, "bindings/python/src/big.rs", "\n" * 1601)
             write(root, "src/bar/mod.rs", "\n" * 601)
             write(root, "src/bar/tests.rs", "\n" * 2500)
 
-            errs = arch_audit.check_layout(root)
+            errs = arch_audit.check_layout(root, base_sha=base_sha)
             self.assertEqual(len(errs), 2)
             joined = "\n".join(errs)
             self.assertIn("bindings/python/src/big.rs: grew from 1600 to 1601", joined)
             self.assertIn("src/bar/mod.rs: 601 lines, over the 600-line mod.rs budget", joined)
 
-    def test_bench_internal_blocks_new_pub_outside_lib(self) -> None:
+    def test_bench_internal_ratchet_against_git_base(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            write(
-                root,
-                "scripts/pre_pr_bench_internal_baseline.txt",
-                "1 src/qec/mod.rs\n",
-            )
             write(
                 root,
                 "src/qec/mod.rs",
                 '#[cfg(feature = "bench-internal")]\npub mod cut_selection;\n',
             )
+            base_sha = init_git_repo(root)
+
             write(
                 root,
                 "src/sim/leak.rs",
@@ -75,7 +85,7 @@ class ArchAuditTests(unittest.TestCase):
                 '#[cfg(feature = "bench-internal")]\npub(crate) fn internal_hook() {}\n',
             )
 
-            errs = arch_audit.check_bench_internal(root)
+            errs = arch_audit.check_bench_internal(root, base_sha=base_sha)
             self.assertEqual(len(errs), 1)
             self.assertIn("src/sim/leak.rs", errs[0])
 

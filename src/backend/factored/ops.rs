@@ -1,0 +1,855 @@
+//! Substate merge, split, gate application, measurement, and sampling for [`FactoredBackend`].
+
+use num_complex::Complex64;
+use rand::RngExt;
+use smallvec::{SmallVec, smallvec};
+
+use crate::backend::{Backend, measurement_inv_norm};
+use crate::backend::{schmidt, simd};
+use crate::error::Result;
+use crate::gates::{DiagEntry, Gate};
+use crate::pauli::{PauliAxis, PauliTerm};
+
+#[cfg(feature = "parallel")]
+use crate::backend::PARALLEL_THRESHOLD_QUBITS;
+#[cfg(feature = "parallel")]
+use crate::backend::statevector::kernels::apply_fused_2q;
+use crate::backend::statevector::kernels::{
+    apply_batch_phase_slice, apply_batch_rzz_slice, apply_cu, apply_cu_phase, apply_cx, apply_cz,
+    apply_diagonal, apply_diagonal_batch_slice, apply_mcu, apply_mcu_phase, apply_multi_2q_slice,
+    apply_parity2q, apply_swap, apply_unitary_seq, rzz_phases,
+};
+#[cfg(feature = "parallel")]
+use crate::backend::statevector::kernels::{
+    apply_multi_1q_par, apply_single_gate_par, par_apply_unitary,
+};
+
+use super::kernels::*;
+
+use super::*;
+
+/// Apply a fused 2q gate to one sub-state, keeping the general `PreparedGate2q` sweep below
+/// the parallel threshold: the statevector kernel's adjacent pair path costs more per call
+/// on the small sub-states a factored run grows through.
+#[inline(always)]
+pub(super) fn apply_fused_2q_substate(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    q0: usize,
+    q1: usize,
+    mat: &[[Complex64; 4]; 4],
+) {
+    #[cfg(feature = "parallel")]
+    if num_qubits >= PARALLEL_THRESHOLD_QUBITS {
+        apply_fused_2q(state, num_qubits, q0, q1, mat);
+        return;
+    }
+    simd::PreparedGate2q::new(mat).apply_full(state, num_qubits, q0, q1);
+}
+
+impl FactoredBackend {
+    #[inline(always)]
+    pub(super) fn local_qubit(sub: &SubState, global: usize) -> usize {
+        sub.qubits.iter().position(|&q| q == global).unwrap()
+    }
+
+    /// Ensure all target qubits reside in the same sub-state, merging as needed.
+    /// Returns the sub-state index containing all targets, or the memory-budget
+    /// error when a merge would need a dense block over the statevector cap.
+    pub(super) fn ensure_same_substate(&mut self, targets: &[usize]) -> Result<usize> {
+        let first_ss = self.qubit_to_substate[targets[0]];
+        let mut need_merge: SmallVec<[usize; 4]> = SmallVec::new();
+
+        for &q in &targets[1..] {
+            let ss = self.qubit_to_substate[q];
+            if ss != first_ss && !need_merge.contains(&ss) {
+                need_merge.push(ss);
+            }
+        }
+
+        if need_merge.is_empty() {
+            return Ok(first_ss);
+        }
+
+        let total_width: usize = self.substates[first_ss].as_ref().unwrap().qubits.len()
+            + need_merge
+                .iter()
+                .map(|&ss| self.substates[ss].as_ref().unwrap().qubits.len())
+                .sum::<usize>();
+
+        if total_width >= MIN_SPLIT_QUBITS {
+            let mut disconnected_any = false;
+            if self.substates[first_ss].as_ref().unwrap().maybe_separable {
+                self.disconnect_substate(first_ss);
+                disconnected_any = true;
+            }
+            for &ss in &need_merge {
+                if self.substates[ss].as_ref().unwrap().maybe_separable {
+                    self.disconnect_substate(ss);
+                    disconnected_any = true;
+                }
+            }
+            if disconnected_any {
+                let first_ss = self.qubit_to_substate[targets[0]];
+                let mut refined: SmallVec<[usize; 4]> = SmallVec::new();
+                for &q in &targets[1..] {
+                    let ss = self.qubit_to_substate[q];
+                    if ss != first_ss && !refined.contains(&ss) {
+                        refined.push(ss);
+                    }
+                }
+                for other_ss in refined {
+                    self.merge_substates(first_ss, other_ss)?;
+                }
+                return Ok(first_ss);
+            }
+        }
+
+        for other_ss in need_merge {
+            self.merge_substates(first_ss, other_ss)?;
+        }
+
+        Ok(first_ss)
+    }
+
+    /// Reject a merge whose dense block would exceed the statevector budget.
+    /// The transient peak also holds both source blocks, but they are bounded
+    /// by prior merges through this same gate, so the merged width carries the
+    /// contract.
+    pub(super) fn check_merge_allocation(&self, total_n: usize) -> Result<()> {
+        if total_n >= usize::BITS as usize {
+            return Err(crate::error::PrismError::ResourceLimit(Box::new(
+                crate::error::ResourceLimit {
+                    backend: "factored".to_string(),
+                    operation: "the dense block of merged sub-states".to_string(),
+                    resource: crate::error::ResourceKind::Qubits,
+                    required: total_n as u128,
+                    limit: usize::BITS as u128 - 1,
+                    env_var: None,
+                    knob: None,
+                    limit_source: crate::limits::LimitSource::Detected,
+                },
+            )));
+        }
+        let cap = self.limits.factored_merge_qubits;
+        if total_n > cap.value {
+            return Err(crate::limits::resource_limit_error(
+                "factored",
+                "the dense block of merged sub-states",
+                crate::error::ResourceKind::Qubits,
+                total_n as u128,
+                cap.value as u128,
+                crate::limits::LimitKnob::FactoredMergeQubits,
+                cap.source,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Merge sub-state `src_idx` into `dst_idx` via tensor product.
+    ///
+    /// Both sub-states maintain `qubits` sorted ascending. The merged sub-state
+    /// also has sorted qubits. When one set of qubits is wholly less than the
+    /// other, the kernel reduces to a SIMD-friendly Kronecker product with a
+    /// contiguous inner loop. The interleaved case falls back to scalar scatter.
+    pub(super) fn merge_substates(&mut self, dst_idx: usize, src_idx: usize) -> Result<()> {
+        let dst_n = self.substates[dst_idx].as_ref().unwrap().qubits.len();
+        let src_n = self.substates[src_idx].as_ref().unwrap().qubits.len();
+        let total_n = dst_n + src_n;
+        self.check_merge_allocation(total_n)?;
+
+        // A sub-state a split shrank keeps its capacity, so a qubit merging
+        // back in grows it in place instead of allocating the product.
+        let wide_idx = if src_n > dst_n { src_idx } else { dst_idx };
+        let wide = &self.substates[wide_idx].as_ref().unwrap().state;
+        if dst_n.min(src_n) == 1 && wide.capacity() >= wide.len() << 1 {
+            let mut src = self.substates[src_idx].take().unwrap();
+            let dst = self.substates[dst_idx].as_mut().unwrap();
+            if src_n > dst_n {
+                std::mem::swap(dst, &mut src);
+            }
+            let q = src.qubits[0];
+            let pos = dst.qubits.partition_point(|&g| g < q);
+            insert_qubit(&mut dst.state, pos, [src.state[0], src.state[1]]);
+            dst.qubits.insert(pos, q);
+            dst.maybe_separable |= src.maybe_separable;
+            for &g in &dst.qubits {
+                self.qubit_to_substate[g] = dst_idx;
+            }
+            return Ok(());
+        }
+
+        let src = self.substates[src_idx].take().unwrap();
+        let dst = self.substates[dst_idx].as_ref().unwrap();
+        let total_dim = 1usize << total_n;
+
+        let mut merged_qubits: SmallVec<[usize; 8]> = SmallVec::with_capacity(total_n);
+        let mut dst_bit_positions: SmallVec<[usize; 8]> = SmallVec::new();
+        let mut src_bit_positions: SmallVec<[usize; 8]> = SmallVec::new();
+
+        let (mut di, mut si) = (0, 0);
+        while di < dst_n || si < src_n {
+            if di < dst_n && (si >= src_n || dst.qubits[di] < src.qubits[si]) {
+                dst_bit_positions.push(merged_qubits.len());
+                merged_qubits.push(dst.qubits[di]);
+                di += 1;
+            } else {
+                src_bit_positions.push(merged_qubits.len());
+                merged_qubits.push(src.qubits[si]);
+                si += 1;
+            }
+        }
+
+        let dst_low = dst_n > 0 && (src_n == 0 || dst.qubits[dst_n - 1] < src.qubits[0]);
+        let src_low = src_n > 0 && (dst_n == 0 || src.qubits[src_n - 1] < dst.qubits[0]);
+
+        let merged_state = if dst_low {
+            kron_low_high(&dst.state, &src.state, dst_n, src_n)
+        } else if src_low {
+            kron_low_high(&src.state, &dst.state, src_n, dst_n)
+        } else {
+            kron_scatter(
+                &dst.state,
+                &src.state,
+                &dst_bit_positions,
+                &src_bit_positions,
+                total_dim,
+            )
+        };
+
+        let dst = self.substates[dst_idx].as_mut().unwrap();
+        dst.state = merged_state;
+        dst.qubits = merged_qubits;
+        dst.maybe_separable |= src.maybe_separable;
+
+        for &q in &src.qubits {
+            self.qubit_to_substate[q] = dst_idx;
+        }
+        Ok(())
+    }
+
+    /// Exchange two qubits across different sub-states without merging them,
+    /// keeping each sub-state's qubit list sorted ascending. Same-block swaps
+    /// run the statevector swap kernel in place.
+    pub(super) fn apply_swap_gate(&mut self, q0: usize, q1: usize) {
+        if q0 == q1 {
+            return;
+        }
+        let ss0 = self.qubit_to_substate[q0];
+        let ss1 = self.qubit_to_substate[q1];
+        if ss0 == ss1 {
+            let sub = self.substates[ss0].as_mut().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            apply_swap(&mut sub.state, sub.qubits.len(), lq0, lq1);
+            return;
+        }
+
+        fn replace_and_sort_qubit(sub: &mut SubState, old_q: usize, new_q: usize) {
+            let old_pos = FactoredBackend::local_qubit(sub, old_q);
+            sub.qubits.remove(old_pos);
+            let new_pos = sub.qubits.partition_point(|&g| g < new_q);
+            sub.qubits.insert(new_pos, new_q);
+            let n = sub.qubits.len();
+            move_local_qubit(&mut sub.state, n, old_pos, new_pos);
+        }
+
+        replace_and_sort_qubit(self.substates[ss0].as_mut().unwrap(), q0, q1);
+        replace_and_sort_qubit(self.substates[ss1].as_mut().unwrap(), q1, q0);
+        self.qubit_to_substate[q0] = ss1;
+        self.qubit_to_substate[q1] = ss0;
+    }
+
+    /// Central gate dispatch: translates global qubit indices to local and
+    /// applies the sequential or Rayon kernel on the sub-state slice; the
+    /// parallel path engages at `PARALLEL_THRESHOLD_QUBITS`.
+    #[inline(always)]
+    pub(super) fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        if matches!(gate, Gate::Swap) {
+            self.apply_swap_gate(targets[0], targets[1]);
+            return Ok(());
+        }
+        if let Gate::MultiFused(data) = gate {
+            self.apply_multi_fused(&data.gates);
+            return Ok(());
+        }
+        if let Gate::Multi2q(data) = gate {
+            return self.apply_multi_2q(&data.gates);
+        }
+        if let Gate::BatchRzz(data) = gate {
+            return self.apply_batch_rzz(&data.edges);
+        }
+        if let Gate::DiagonalBatch(data) = gate {
+            return self.apply_diagonal_batch(&data.entries);
+        }
+        if let Gate::BatchPhase(data) = gate {
+            if data.phases.is_empty() {
+                return Ok(());
+            }
+            let mut all_qubits: SmallVec<[usize; 16]> = SmallVec::new();
+            all_qubits.extend_from_slice(targets);
+            for &(q, _) in &data.phases {
+                if !all_qubits.contains(&q) {
+                    all_qubits.push(q);
+                }
+            }
+            let ss_idx = self.ensure_same_substate(&all_qubits)?;
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            let local_ctrl = Self::local_qubit(sub, targets[0]);
+            if n < MIN_LUT_QUBITS {
+                for &(gq, ph) in &data.phases {
+                    let lq = Self::local_qubit(sub, gq);
+                    apply_cu_phase(&mut sub.state, n, local_ctrl, lq, ph);
+                }
+            } else {
+                let local_phases: SmallVec<[(usize, Complex64); 8]> = data
+                    .phases
+                    .iter()
+                    .map(|&(gq, ph)| (Self::local_qubit(sub, gq), ph))
+                    .collect();
+                apply_batch_phase_slice(
+                    &mut sub.state,
+                    n,
+                    &mut self.batch_tables,
+                    local_ctrl,
+                    &local_phases,
+                );
+            }
+            return Ok(());
+        }
+        if matches!(
+            gate,
+            Gate::QftBlock { .. } | Gate::PauliRot(_) | Gate::MultiPauliRot(_)
+        ) {
+            return Err(crate::error::PrismError::BackendUnsupported {
+                backend: "factored".to_string(),
+                operation: format!("unexpanded `{}` gate", gate.name()),
+            });
+        }
+
+        // All remaining gates require targets in the same sub-state.
+        let ss_idx = self.ensure_same_substate(targets)?;
+
+        #[cfg(feature = "parallel")]
+        let par = {
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            sub.qubits.len() >= PARALLEL_THRESHOLD_QUBITS
+        };
+
+        match gate {
+            Gate::Rzz(theta) => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let q0 = Self::local_qubit(sub, targets[0]);
+                let q1 = Self::local_qubit(sub, targets[1]);
+                let (same, diff) = rzz_phases(*theta);
+                apply_parity2q(&mut sub.state, sub.qubits.len(), q0, q1, same, diff);
+            }
+            Gate::Cx => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let ctrl = Self::local_qubit(sub, targets[0]);
+                let tgt = Self::local_qubit(sub, targets[1]);
+                apply_cx(&mut sub.state, sub.qubits.len(), ctrl, tgt);
+            }
+            Gate::Cz => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let q0 = Self::local_qubit(sub, targets[0]);
+                let q1 = Self::local_qubit(sub, targets[1]);
+                apply_cz(&mut sub.state, sub.qubits.len(), q0, q1);
+            }
+            Gate::Cu(mat) => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let ctrl = Self::local_qubit(sub, targets[0]);
+                let tgt = Self::local_qubit(sub, targets[1]);
+                if let Some(phase) = gate.controlled_phase() {
+                    apply_cu_phase(&mut sub.state, sub.qubits.len(), ctrl, tgt, phase);
+                } else {
+                    apply_cu(&mut sub.state, sub.qubits.len(), ctrl, tgt, **mat);
+                }
+            }
+            Gate::Mcu(data) => {
+                let nc = data.num_controls as usize;
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let local_ctrls: SmallVec<[usize; 4]> = targets[..nc]
+                    .iter()
+                    .map(|&q| Self::local_qubit(sub, q))
+                    .collect();
+                let local_tgt = Self::local_qubit(sub, targets[nc]);
+                if let Some(phase) = gate.controlled_phase() {
+                    apply_mcu_phase(
+                        &mut sub.state,
+                        sub.qubits.len(),
+                        &local_ctrls,
+                        local_tgt,
+                        phase,
+                    );
+                } else {
+                    apply_mcu(
+                        &mut sub.state,
+                        sub.qubits.len(),
+                        &local_ctrls,
+                        local_tgt,
+                        data.mat,
+                    );
+                }
+            }
+            Gate::Unitary(data) => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let local: SmallVec<[usize; 4]> =
+                    targets.iter().map(|&q| Self::local_qubit(sub, q)).collect();
+                seq_or_par!(
+                    par,
+                    apply_unitary_seq(&mut sub.state, &local, data.matrix()),
+                    par_apply_unitary(&mut sub.state, &local, data.matrix())
+                );
+            }
+            Gate::Fused2q(mat) => {
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let q0 = Self::local_qubit(sub, targets[0]);
+                let q1 = Self::local_qubit(sub, targets[1]);
+                apply_fused_2q_substate(&mut sub.state, sub.qubits.len(), q0, q1, mat);
+            }
+            Gate::Id
+            | Gate::X
+            | Gate::Y
+            | Gate::Z
+            | Gate::H
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::SX
+            | Gate::SXdg
+            | Gate::Rx(_)
+            | Gate::Ry(_)
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Fused(_) => {
+                let mat = gate.matrix_2x2();
+                let sub = self.substates[ss_idx].as_mut().unwrap();
+                let local = Self::local_qubit(sub, targets[0]);
+                if gate.is_diagonal_1q() {
+                    apply_diagonal(
+                        &mut sub.state,
+                        sub.qubits.len(),
+                        local,
+                        mat[0][0],
+                        mat[1][1],
+                    );
+                } else {
+                    seq_or_par!(
+                        par,
+                        simd::PreparedGate1q::new(&mat)
+                            .apply_full_sequential(&mut sub.state, local),
+                        apply_single_gate_par(&mut sub.state, local, &mat)
+                    );
+                }
+            }
+            Gate::Swap
+            | Gate::MultiFused(_)
+            | Gate::Multi2q(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+            | Gate::BatchPhase(_)
+            | Gate::QftBlock { .. }
+            | Gate::PauliRot(_)
+            | Gate::MultiPauliRot(_) => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Partition `Multi2q` gates by sub-state in circuit order, merging only when
+    /// a gate bridges two sub-states and flushing pending gates on each sub-state
+    /// through `apply_multi_2q_slice`.
+    pub(super) fn apply_multi_2q(
+        &mut self,
+        gates: &[(usize, usize, [[Complex64; 4]; 4])],
+    ) -> Result<()> {
+        type Local2qList = SmallVec<[(usize, usize, [[Complex64; 4]; 4]); 8]>;
+        let mut pending: SmallVec<[(usize, Local2qList); 8]> = SmallVec::new();
+
+        let flush_one = |substates: &mut [Option<SubState>],
+                         pending: &mut SmallVec<[(usize, Local2qList); 8]>,
+                         ss_idx: usize| {
+            if let Some(pos) = pending.iter().position(|(idx, _)| *idx == ss_idx) {
+                let (_, local_gates) = pending.swap_remove(pos);
+                if !local_gates.is_empty() {
+                    let sub = substates[ss_idx].as_mut().unwrap();
+                    let n = sub.qubits.len();
+                    if local_gates.len() == 1 {
+                        let (lq0, lq1, ref mat) = local_gates[0];
+                        apply_fused_2q_substate(&mut sub.state, n, lq0, lq1, mat);
+                    } else {
+                        apply_multi_2q_slice(&mut sub.state, n, &local_gates);
+                    }
+                }
+            }
+        };
+
+        for &(q0, q1, mat) in gates {
+            let ss0 = self.qubit_to_substate[q0];
+            let ss1 = self.qubit_to_substate[q1];
+            let ss_idx = if ss0 == ss1 {
+                ss0
+            } else {
+                flush_one(&mut self.substates, &mut pending, ss0);
+                flush_one(&mut self.substates, &mut pending, ss1);
+                self.ensure_same_substate(&[q0, q1])?
+            };
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            if let Some(entry) = pending.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                entry.1.push((lq0, lq1, mat));
+            } else {
+                pending.push((ss_idx, smallvec![(lq0, lq1, mat)]));
+            }
+        }
+
+        for (ss_idx, local_gates) in pending {
+            if local_gates.is_empty() {
+                continue;
+            }
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_gates.len() == 1 {
+                let (lq0, lq1, ref mat) = local_gates[0];
+                apply_fused_2q_substate(&mut sub.state, n, lq0, lq1, mat);
+            } else {
+                apply_multi_2q_slice(&mut sub.state, n, &local_gates);
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply batched `Rzz` edges, merging only pairs connected by an edge and
+    /// routing each component's subset through `apply_batch_rzz_slice`.
+    pub(super) fn apply_batch_rzz(&mut self, edges: &[(usize, usize, f64)]) -> Result<()> {
+        for &(q0, q1, _) in edges {
+            self.ensure_same_substate(&[q0, q1])?;
+        }
+        type LocalRzzList = SmallVec<[(usize, usize, f64); 8]>;
+        let mut groups: SmallVec<[(usize, LocalRzzList); 8]> = SmallVec::new();
+        for &(q0, q1, theta) in edges {
+            let ss_idx = self.qubit_to_substate[q0];
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            let lq0 = Self::local_qubit(sub, q0);
+            let lq1 = Self::local_qubit(sub, q1);
+            if let Some(entry) = groups.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                entry.1.push((lq0, lq1, theta));
+            } else {
+                groups.push((ss_idx, smallvec![(lq0, lq1, theta)]));
+            }
+        }
+        for (ss_idx, local_edges) in groups {
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_edges.len() == 1 || n < MIN_LUT_QUBITS {
+                for &(lq0, lq1, theta) in &local_edges {
+                    let (same, diff) = rzz_phases(theta);
+                    apply_parity2q(&mut sub.state, n, lq0, lq1, same, diff);
+                }
+            } else {
+                apply_batch_rzz_slice(&mut sub.state, n, &mut self.batch_tables, &local_edges);
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply batched diagonal entries, merging only pairs coupled by two-qubit
+    /// entries and routing each component's subset through
+    /// `apply_diagonal_batch_slice`.
+    pub(super) fn apply_diagonal_batch(&mut self, entries: &[DiagEntry]) -> Result<()> {
+        for entry in entries {
+            match entry {
+                DiagEntry::Phase1q { .. } => {}
+                DiagEntry::Phase2q { q0, q1, .. } | DiagEntry::Parity2q { q0, q1, .. } => {
+                    self.ensure_same_substate(&[*q0, *q1])?;
+                }
+            }
+        }
+        type LocalDiagList = SmallVec<[DiagEntry; 8]>;
+        let mut groups: SmallVec<[(usize, LocalDiagList); 8]> = SmallVec::new();
+        for entry in entries {
+            let (ss_idx, local_entry) = match *entry {
+                DiagEntry::Phase1q { qubit, d0, d1 } => {
+                    let ss_idx = self.qubit_to_substate[qubit];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq = Self::local_qubit(sub, qubit);
+                    (ss_idx, DiagEntry::Phase1q { qubit: lq, d0, d1 })
+                }
+                DiagEntry::Phase2q { q0, q1, phase } => {
+                    let ss_idx = self.qubit_to_substate[q0];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq0 = Self::local_qubit(sub, q0);
+                    let lq1 = Self::local_qubit(sub, q1);
+                    (
+                        ss_idx,
+                        DiagEntry::Phase2q {
+                            q0: lq0,
+                            q1: lq1,
+                            phase,
+                        },
+                    )
+                }
+                DiagEntry::Parity2q { q0, q1, same, diff } => {
+                    let ss_idx = self.qubit_to_substate[q0];
+                    let sub = self.substates[ss_idx].as_ref().unwrap();
+                    let lq0 = Self::local_qubit(sub, q0);
+                    let lq1 = Self::local_qubit(sub, q1);
+                    (
+                        ss_idx,
+                        DiagEntry::Parity2q {
+                            q0: lq0,
+                            q1: lq1,
+                            same,
+                            diff,
+                        },
+                    )
+                }
+            };
+            if let Some(group) = groups.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                group.1.push(local_entry);
+            } else {
+                groups.push((ss_idx, smallvec![local_entry]));
+            }
+        }
+        for (ss_idx, local_entries) in groups {
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            let n = sub.qubits.len();
+            if local_entries.len() == 1 || n < MIN_LUT_QUBITS {
+                for entry in local_entries {
+                    match entry {
+                        DiagEntry::Phase1q { qubit, d0, d1 } => {
+                            apply_diagonal(&mut sub.state, n, qubit, d0, d1);
+                        }
+                        DiagEntry::Phase2q { q0, q1, phase } => {
+                            apply_cu_phase(&mut sub.state, n, q0, q1, phase);
+                        }
+                        DiagEntry::Parity2q { q0, q1, same, diff } => {
+                            apply_parity2q(&mut sub.state, n, q0, q1, same, diff);
+                        }
+                    }
+                }
+            } else {
+                apply_diagonal_batch_slice(
+                    &mut sub.state,
+                    n,
+                    &mut self.batch_tables,
+                    &local_entries,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply MultiFused gates grouped by sub-state, no merging needed.
+    pub(super) fn apply_multi_fused(&mut self, gates: &[(usize, [[Complex64; 2]; 2])]) {
+        let mut groups: SmallVec<[(usize, GateList); 8]> = SmallVec::new();
+
+        for &(global_q, mat) in gates {
+            let ss_idx = self.qubit_to_substate[global_q];
+            let sub = self.substates[ss_idx].as_ref().unwrap();
+            let local = Self::local_qubit(sub, global_q);
+
+            if let Some(entry) = groups.iter_mut().find(|(idx, _)| *idx == ss_idx) {
+                entry.1.push((local, mat));
+            } else {
+                groups.push((ss_idx, smallvec![(local, mat)]));
+            }
+        }
+
+        for (ss_idx, gate_list) in groups {
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+
+            #[cfg(feature = "parallel")]
+            if sub.qubits.len() >= PARALLEL_THRESHOLD_QUBITS {
+                apply_multi_1q_par(&mut sub.state, &gate_list);
+                continue;
+            }
+
+            for &(local_tgt, mat) in &gate_list {
+                let prepared = simd::PreparedGate1q::new(&mat);
+                prepared.apply_full_sequential(&mut sub.state, local_tgt);
+            }
+        }
+    }
+
+    pub(super) fn apply_reset(&mut self, qubit: usize) {
+        self.collapse(qubit, true);
+    }
+
+    pub(super) fn apply_measure(&mut self, qubit: usize, classical_bit: usize) {
+        self.classical_bits[classical_bit] = self.collapse(qubit, false);
+    }
+
+    /// Project `qubit` onto a sampled outcome and return it. A reset then
+    /// rotates the qubit to `|0>`.
+    ///
+    /// The collapsed qubit is exactly product with the rest of its sub-state.
+    /// From [`MIN_SPLIT_QUBITS`] up, the outcome branch becomes the shrunken
+    /// sub-state and the qubit takes a free slot as a basis state; below it
+    /// the sub-state collapses in place, which costs less than the split and
+    /// the merge that usually follows.
+    pub(super) fn collapse(&mut self, qubit: usize, reset: bool) -> bool {
+        let (outcome, _) = self.collapse_inner(qubit, reset, true);
+        outcome
+    }
+
+    pub(super) fn collapse_inner(
+        &mut self,
+        qubit: usize,
+        reset: bool,
+        disconnect_now: bool,
+    ) -> (bool, Option<usize>) {
+        let ss_idx = self.qubit_to_substate[qubit];
+        let sub = self.substates[ss_idx].as_mut().unwrap();
+        let local = Self::local_qubit(sub, qubit);
+
+        let prob_one = branch_norm_sqr(&sub.state, local);
+        let outcome = self.rng.random::<f64>() < prob_one;
+        let inv_norm = measurement_inv_norm(outcome, prob_one);
+        let lands_on_one = outcome && !reset;
+
+        if sub.qubits.len() < MIN_SPLIT_QUBITS {
+            collapse_in_place(&mut sub.state, local, outcome, lands_on_one, inv_norm);
+            if sub.qubits.len() > 1 {
+                sub.maybe_separable = true;
+            }
+            return (outcome, None);
+        }
+
+        extract_branch(&mut sub.state, local, outcome, inv_norm);
+        sub.qubits.remove(local);
+
+        let zero = Complex64::new(0.0, 0.0);
+        let mut basis = vec![zero; 2];
+        basis[lands_on_one as usize] = Complex64::new(1.0, 0.0);
+        // `init` made one slot per qubit, and a sub-state of two or more qubits
+        // leaves fewer live sub-states than that.
+        let slot = self.substates.iter().position(Option::is_none).unwrap();
+        self.substates[slot] = Some(SubState {
+            state: basis,
+            qubits: smallvec![qubit],
+            maybe_separable: false,
+        });
+        self.qubit_to_substate[qubit] = slot;
+        if disconnect_now {
+            self.disconnect_substate(ss_idx);
+            (outcome, None)
+        } else {
+            (outcome, Some(ss_idx))
+        }
+    }
+
+    /// Factor `substates[ss_idx]` into its product-disconnected components when
+    /// a collapse or rank-1 jump leaves multiple independent pieces behind.
+    pub(super) fn disconnect_substate(&mut self, ss_idx: usize) {
+        let Some((pivot, components)) = ({
+            let sub = self.substates[ss_idx].as_mut().unwrap();
+            sub.maybe_separable = false;
+            find_product_components(&sub.state, sub.qubits.len())
+        }) else {
+            return;
+        };
+
+        let sub = self.substates[ss_idx].take().unwrap();
+        let states = extract_component_states(&sub.state, pivot, &components);
+
+        for (comp_idx, (local_qs, comp_state)) in components.into_iter().zip(states).enumerate() {
+            let global_qs: SmallVec<[usize; 8]> =
+                local_qs.iter().map(|&lq| sub.qubits[lq]).collect();
+            let slot = if comp_idx == 0 {
+                ss_idx
+            } else {
+                self.substates.iter().position(Option::is_none).unwrap()
+            };
+            for &g in &global_qs {
+                self.qubit_to_substate[g] = slot;
+            }
+            self.substates[slot] = Some(SubState {
+                state: comp_state,
+                qubits: global_qs,
+                maybe_separable: false,
+            });
+        }
+    }
+
+    /// Append observable `index`'s masks, in local qubit coordinates, to the
+    /// groups of the sub-states it touches, one entry per sub-state. Rejects
+    /// out-of-range qubits and duplicate factors; `seen` comes back cleared.
+    pub(super) fn push_substate_pauli_masks(
+        &self,
+        index: usize,
+        observable: &[PauliTerm],
+        seen: &mut [bool],
+        groups: &mut [MaskGroup],
+    ) -> Result<()> {
+        for term in observable {
+            if term.qubit >= self.num_qubits {
+                return Err(crate::error::PrismError::InvalidQubit {
+                    index: term.qubit,
+                    register_size: self.num_qubits,
+                });
+            }
+            if seen[term.qubit] {
+                return Err(crate::error::PrismError::InvalidParameter {
+                    message: format!(
+                        "joint Pauli observable has duplicate factor on qubit {}",
+                        term.qubit
+                    ),
+                });
+            }
+            seen[term.qubit] = true;
+
+            let ss = self.qubit_to_substate[term.qubit];
+            let sub = self.substates[ss].as_ref().unwrap();
+            let bit = 1usize << Self::local_qubit(sub, term.qubit);
+            let group = &mut groups[ss];
+            if group.last().is_none_or(|&(owner, _)| owner != index) {
+                group.push((index, (0, 0, 0)));
+            }
+            let entry = &mut group.last_mut().unwrap().1;
+            match term.axis {
+                PauliAxis::X => entry.0 |= bit,
+                PauliAxis::Z => entry.1 |= bit,
+                PauliAxis::Y => {
+                    entry.0 |= bit;
+                    entry.1 |= bit;
+                    entry.2 += 1;
+                }
+            }
+        }
+        for term in observable {
+            seen[term.qubit] = false;
+        }
+        Ok(())
+    }
+
+    /// Schmidt spectrum of each sub-state the cut at `subsystem` splits, one
+    /// thin SVD over that block's own amplitudes. A block wholly on one side
+    /// is a product factor across the cut and contributes no spectrum.
+    pub(super) fn straddling_spectra(&self, subsystem: &[usize]) -> Result<Vec<Vec<f64>>> {
+        let mut inside = vec![false; self.num_qubits];
+        for &q in subsystem {
+            inside[q] = true;
+        }
+        let mut spectra = Vec::new();
+        for sub in self.substates.iter().flatten() {
+            let local: SmallVec<[usize; 8]> = (0..sub.qubits.len())
+                .filter(|&i| inside[sub.qubits[i]])
+                .collect();
+            if local.is_empty() || local.len() == sub.qubits.len() {
+                continue;
+            }
+            spectra.push(schmidt::dense_schmidt_values(
+                self.name(),
+                &sub.state,
+                sub.qubits.len(),
+                &local,
+                &self.limits,
+            )?);
+        }
+        Ok(spectra)
+    }
+}

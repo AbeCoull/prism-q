@@ -1,4 +1,7 @@
 use super::*;
+use crate::backend::Backend;
+use crate::circuit::Instruction;
+use crate::gates::Gate;
 
 // The density-matrix registers batch only in runs of this length. On a state
 // past the tile, the in-place tile takes target `t` and not `t + 1`, and a run

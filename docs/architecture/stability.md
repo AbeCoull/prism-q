@@ -35,8 +35,7 @@ accumulating between releases:
 
 - **DAG enforcement**: no upward imports across the `src/` module layers.
 - **File size ratchets**: new non-test files stay within 1,500 lines, and `mod.rs` files
-  stay within 600 lines (existing files above the budget are tracked in
-  `scripts/pre_pr_layout_baseline.txt` and may not grow).
+  stay within 600 lines (existing files above the budget in the base branch may not grow).
 - **Benchmark hook boundary**: new `bench-internal` hooks stay `pub(crate)` and re-export
   through `src/lib.rs::__bench`.
 - **Backend hygiene**: every `pub mod` under `src/backend/` implements `Backend`.

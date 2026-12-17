@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Architectural guardrails for PRISM-Q.
 
-Checks four zero-runtime-cost invariants:
-  1. dag: no upward `crate::` references across the internal `src/` layer DAG.
-  2. layout: non-test Rust files in `src/` and `bindings/python/src/` stay within
-     1,500 lines (`mod.rs` files within 600 lines) or do not grow past their
-     recorded count in `scripts/pre_pr_layout_baseline.txt`.
-  3. bench-internal: no new `pub` items gated on `feature = "bench-internal"`
-     outside `src/lib.rs` beyond `scripts/pre_pr_bench_internal_baseline.txt`.
-  4. backend-hygiene: every `pub mod <name>;` in `src/backend/mod.rs` implements
-     the `Backend` trait.
+Enforces four repository-wide structural invariants without checked-in baseline
+files (ratchet checks compare against a git base ref such as `origin/main`):
+  1. Strict internal module DAG across `src/` layers (no upward imports).
+  2. Layout budget: new non-test files stay <= 1,500 lines (<= 600 for `mod.rs`),
+     and existing files already over budget in the base ref must not grow.
+  3. Benchmark hook boundary: `#[cfg(... feature = "bench-internal" ...)] pub`
+     items outside `src/lib.rs` must not increase relative to the base ref.
+  4. Backend hygiene: every `pub mod <name>;` in `src/backend/mod.rs` must
+     implement the `Backend` trait.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import re
+import subprocess
 import sys
 from collections import Counter
 
@@ -68,27 +69,77 @@ def is_test_path(rel_posix: str) -> bool:
     return (
         name == "tests.rs"
         or name.endswith("_tests.rs")
-        or "tests" in parts[:-1]
+        or name.endswith("_proofs.rs")
         or name == "test_support.rs"
+        or "tests" in parts[:-1]
     )
 
 
-def strip_block_comments_and_strings(line: str) -> str:
-    # Remove line comments; sufficient for import/module scanning.
-    idx = line.find("//")
-    if idx != -1:
-        line = line[:idx]
-    return re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+def strip_cfg_test_tail(lines: list[str]) -> list[tuple[int, str]]:
+    """Return `(lineno, line)` pairs for non-test production code only.
+
+    Drops `#[cfg(test)]` items (including `mod tests { ... }` blocks and single
+    items) and strips `//` line comments so doc-comment links are not treated as
+    code imports.
+    """
+    out: list[tuple[int, str]] = []
+    skip_cfg_test = False
+    brace_depth = 0
+    in_skipped_block = False
+
+    for lineno, raw in enumerate(lines, start=1):
+        code = raw.split("//", 1)[0]
+        stripped = code.strip()
+
+        if in_skipped_block:
+            brace_depth += code.count("{") - code.count("}")
+            if brace_depth <= 0:
+                in_skipped_block = False
+                brace_depth = 0
+            continue
+
+        if skip_cfg_test:
+            if not stripped or stripped.startswith("#["):
+                continue
+            if "{" in code:
+                brace_depth = code.count("{") - code.count("}")
+                if brace_depth > 0:
+                    in_skipped_block = True
+                skip_cfg_test = False
+                continue
+            if ";" in code:
+                skip_cfg_test = False
+            continue
+
+        if re.match(r"^#\[cfg\([^)]*\btest\b[^)]*\)\]", stripped):
+            if "{" in code:
+                brace_depth = code.count("{") - code.count("}")
+                if brace_depth > 0:
+                    in_skipped_block = True
+            elif ";" not in code:
+                skip_cfg_test = True
+            continue
+
+        out.append((lineno, code))
+    return out
+
+
+def top_module_of(rel_posix: str) -> str | None:
+    parts = rel_posix.split("/")
+    if len(parts) < 2 or parts[0] != "src":
+        return None
+    if len(parts) == 2:
+        name = parts[1]
+        if name in ("lib.rs", "main.rs"):
+            return None
+        return name[:-3] if name.endswith(".rs") else name
+    return parts[1]
 
 
 def check_dag(root: pathlib.Path, files: list[str] | None = None) -> list[str]:
     errors: list[str] = []
     if files is not None:
-        candidates = [
-            root / f
-            for f in files
-            if f.startswith("src/") and f.endswith(".rs") and (root / f).is_file()
-        ]
+        candidates = [root / f for f in files if f.startswith("src/") and f.endswith(".rs") and (root / f).is_file()]
     else:
         candidates = sorted((root / "src").rglob("*.rs"))
 
@@ -96,79 +147,115 @@ def check_dag(root: pathlib.Path, files: list[str] | None = None) -> list[str]:
         rel = path.relative_to(root).as_posix()
         if is_test_path(rel):
             continue
-        sub = path.relative_to(root / "src")
-        top = sub.parts[0].removesuffix(".rs")
-        if top not in LAYER_RANK:
+        src_mod = top_module_of(rel)
+        if src_mod is None or src_mod not in LAYER_RANK:
             continue
-        src_rank = LAYER_RANK[top]
-
-        in_test_section = False
-        for lineno, raw in enumerate(
-            path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1
-        ):
-            stripped = raw.strip()
-            if stripped.startswith("#[cfg(test)]") or stripped.startswith(
-                "#[cfg(any(kani, test))]"
-            ):
-                in_test_section = True
-            if in_test_section:
-                continue
-            code = strip_block_comments_and_strings(raw)
-            if not code.strip():
-                continue
+        src_rank = LAYER_RANK[src_mod]
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for lineno, code in strip_cfg_test_tail(text.splitlines()):
             for match in CRATE_REF_RE.finditer(code):
-                target = match.group(1)
-                if target not in LAYER_RANK:
+                dst_mod = match.group(1)
+                if dst_mod not in LAYER_RANK:
                     continue
-                if LAYER_RANK[target] > src_rank:
+                dst_rank = LAYER_RANK[dst_mod]
+                if dst_rank > src_rank:
                     if any(
-                        rel == a_rel and target == a_tgt and a_sub in stripped
-                        for a_rel, a_tgt, a_sub in DAG_ALLOWLIST
+                        allow_rel == rel and allow_dst == dst_mod and substr in code
+                        for allow_rel, allow_dst, substr in DAG_ALLOWLIST
                     ):
                         continue
                     errors.append(
-                        f"{rel}:{lineno}: upward DAG import `{top}` (L{src_rank}) -> "
-                        f"`{target}` (L{LAYER_RANK[target]}): {stripped[:90]}"
+                        f"{rel}:{lineno}: upward layer import `{src_mod}` (L{src_rank}) -> "
+                        f"`{dst_mod}` (L{dst_rank}): `{code.strip()}`"
                     )
     return errors
 
 
-def load_count_baseline(path: pathlib.Path) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    if not path.is_file():
-        return counts
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+def _git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        check=False,
+    )
+
+
+def resolve_base_ref(root: pathlib.Path, base: str | None) -> str | None:
+    """Resolve a git commit SHA to compare ratchets against, or None if unavailable."""
+    if _git(root, "rev-parse", "--git-dir").returncode != 0:
+        return None
+
+    if base:
+        mb = _git(root, "merge-base", base, "HEAD")
+        if mb.returncode == 0 and mb.stdout.strip():
+            return mb.stdout.decode().strip()
+        rev = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
+        if rev.returncode == 0 and rev.stdout.strip():
+            return rev.stdout.decode().strip()
+        return None
+
+    head = _git(root, "rev-parse", "--verify", "HEAD")
+    if head.returncode != 0:
+        return None
+    head_sha = head.stdout.decode().strip()
+
+    origin_main = _git(root, "rev-parse", "--verify", "origin/main^{commit}")
+    if origin_main.returncode == 0:
+        om_sha = origin_main.stdout.decode().strip()
+        if om_sha != head_sha:
+            mb = _git(root, "merge-base", "origin/main", "HEAD")
+            if mb.returncode == 0 and mb.stdout.strip():
+                return mb.stdout.decode().strip()
+
+    parent = _git(root, "rev-parse", "--verify", "HEAD~1^{commit}")
+    if parent.returncode == 0 and parent.stdout.strip():
+        return parent.stdout.decode().strip()
+    return None
+
+
+def read_base_files(root: pathlib.Path, base_sha: str, rels: list[str]) -> dict[str, str | None]:
+    """Read `rels` from `base_sha` in a single `git cat-file --batch` call."""
+    if not rels:
+        return {}
+    query = "".join(f"{base_sha}:{rel}\n" for rel in rels).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input=query,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {rel: None for rel in rels}
+
+    out: dict[str, str | None] = {}
+    buf = proc.stdout
+    pos = 0
+    for rel in rels:
+        nl = buf.find(b"\n", pos)
+        if nl == -1:
+            out[rel] = None
+            break
+        header = buf[pos:nl].decode("utf-8", errors="replace")
+        pos = nl + 1
+        if header.endswith(" missing"):
+            out[rel] = None
             continue
-        parts = line.split(None, 1)
-        if len(parts) == 2 and parts[0].isdigit():
-            counts[parts[1].strip()] = int(parts[0])
-    return counts
+        parts = header.split()
+        size = int(parts[-1])
+        content = buf[pos : pos + size].decode("utf-8", errors="ignore")
+        pos += size + 1  # trailing newline emitted by cat-file --batch
+        out[rel] = content
+    return out
 
 
-def layout_budget_for(rel: str) -> int:
-    return MOD_LINE_BUDGET if rel.endswith("/mod.rs") else FILE_LINE_BUDGET
+def layout_budget_for(rel_posix: str) -> int:
+    return MOD_LINE_BUDGET if rel_posix.endswith("/mod.rs") else FILE_LINE_BUDGET
 
 
-def scan_layout_over_budget(root: pathlib.Path) -> dict[str, int]:
-    result: dict[str, int] = {}
-    for base in ("src", "bindings/python/src"):
-        base_dir = root / base
-        if not base_dir.is_dir():
-            continue
-        for path in sorted(base_dir.rglob("*.rs")):
-            rel = path.relative_to(root).as_posix()
-            if is_test_path(rel):
-                continue
-            lines = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
-            if lines > layout_budget_for(rel):
-                result[rel] = lines
-    return result
-
-
-def check_layout(root: pathlib.Path, files: list[str] | None = None) -> list[str]:
-    baseline = load_count_baseline(root / "scripts/pre_pr_layout_baseline.txt")
+def check_layout(
+    root: pathlib.Path,
+    files: list[str] | None = None,
+    base_sha: str | None = None,
+) -> list[str]:
     errors: list[str] = []
 
     if files is not None:
@@ -186,31 +273,57 @@ def check_layout(root: pathlib.Path, files: list[str] | None = None) -> list[str
             if base_dir.is_dir():
                 candidates.extend(sorted(base_dir.rglob("*.rs")))
 
+    over_budget: list[tuple[str, int, int]] = []
     for path in candidates:
         rel = path.relative_to(root).as_posix()
         if is_test_path(rel):
             continue
         budget = layout_budget_for(rel)
         lines = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
-        if lines <= budget:
-            continue
-        base = baseline.get(rel)
+        if lines > budget:
+            over_budget.append((rel, lines, budget))
+
+    if not over_budget:
+        return errors
+
+    base_contents = (
+        read_base_files(root, base_sha, [rel for rel, _, _ in over_budget])
+        if base_sha is not None
+        else {}
+    )
+
+    for rel, lines, budget in over_budget:
         kind = "mod.rs" if rel.endswith("/mod.rs") else "source file"
-        if base is None:
+        base_text = base_contents.get(rel)
+        if base_sha is None:
+            # No git history available (e.g. non-git directory): enforce strict budgets.
             errors.append(
                 f"{rel}: {lines} lines, over the {budget}-line {kind} budget; "
                 "split it along its seams"
             )
-        elif lines > base:
+            continue
+        if base_text is None:
             errors.append(
-                f"{rel}: grew from {base} to {lines} lines (budget {budget}); "
-                "do not grow files over the layout baseline"
+                f"{rel}: {lines} lines, over the {budget}-line {kind} budget; "
+                "split it along its seams"
+            )
+            continue
+        base_lines = len(base_text.splitlines())
+        if base_lines <= budget:
+            errors.append(
+                f"{rel}: grew from {base_lines} to {lines} lines, crossing the "
+                f"{budget}-line {kind} budget; split it along its seams"
+            )
+        elif lines > base_lines:
+            errors.append(
+                f"{rel}: grew from {base_lines} to {lines} lines (budget {budget}); "
+                "do not grow files already over the layout budget"
             )
     return errors
 
 
-def count_bench_internal_pub(path: pathlib.Path) -> int:
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+def count_bench_internal_pub_text(text: str) -> int:
+    lines = text.splitlines()
     count = 0
     for i, line in enumerate(lines):
         if 'feature = "bench-internal"' not in line:
@@ -226,20 +339,11 @@ def count_bench_internal_pub(path: pathlib.Path) -> int:
     return count
 
 
-def scan_bench_internal_pub(root: pathlib.Path) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for path in sorted((root / "src").rglob("*.rs")):
-        rel = path.relative_to(root).as_posix()
-        if rel == "src/lib.rs" or is_test_path(rel):
-            continue
-        n = count_bench_internal_pub(path)
-        if n > 0:
-            counts[rel] = n
-    return counts
-
-
-def check_bench_internal(root: pathlib.Path, files: list[str] | None = None) -> list[str]:
-    baseline = load_count_baseline(root / "scripts/pre_pr_bench_internal_baseline.txt")
+def check_bench_internal(
+    root: pathlib.Path,
+    files: list[str] | None = None,
+    base_sha: str | None = None,
+) -> list[str]:
     errors: list[str] = []
 
     if files is not None:
@@ -258,16 +362,31 @@ def check_bench_internal(root: pathlib.Path, files: list[str] | None = None) -> 
             if p.relative_to(root).as_posix() != "src/lib.rs"
         ]
 
+    nonzero: list[tuple[str, int]] = []
     for path in candidates:
         rel = path.relative_to(root).as_posix()
         if is_test_path(rel):
             continue
-        count = count_bench_internal_pub(path)
-        allowed = baseline.get(rel, 0)
+        count = count_bench_internal_pub_text(path.read_text(encoding="utf-8", errors="ignore"))
+        if count > 0:
+            nonzero.append((rel, count))
+
+    if not nonzero:
+        return errors
+
+    base_contents = (
+        read_base_files(root, base_sha, [rel for rel, _ in nonzero])
+        if base_sha is not None
+        else {}
+    )
+
+    for rel, count in nonzero:
+        base_text = base_contents.get(rel)
+        allowed = count_bench_internal_pub_text(base_text) if base_text is not None else 0
         if count > allowed:
             errors.append(
                 f"{rel}: {count} `bench-internal` pub item(s) outside `crate::__bench` "
-                f"(baseline {allowed}); keep benchmark hooks `pub(crate)` and re-export "
+                f"(base {allowed}); keep benchmark hooks `pub(crate)` and re-export "
                 "from `src/lib.rs::__bench`"
             )
     return errors
@@ -308,35 +427,6 @@ def check_backend_hygiene(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def write_baselines(root: pathlib.Path) -> None:
-    layout = scan_layout_over_budget(root)
-    layout_path = root / "scripts/pre_pr_layout_baseline.txt"
-    layout_header = [
-        "# Non-test source files already over the layout budget (1,500 lines; 600 lines for",
-        "# mod.rs) across src/ and bindings/python/src/, with their line counts when recorded.",
-        "# scripts/arch_audit.py fails when a listed file grows or an unlisted file crosses",
-        "# the budget. Lower a count, or drop a line, when a split shrinks the file.",
-    ]
-    layout_lines = layout_header + [
-        f"{count} {rel}" for rel, count in sorted(layout.items(), key=lambda kv: (-kv[1], kv[0]))
-    ]
-    layout_path.write_text("\n".join(layout_lines) + "\n", encoding="utf-8")
-
-    bi = scan_bench_internal_pub(root)
-    bi_path = root / "scripts/pre_pr_bench_internal_baseline.txt"
-    bi_header = [
-        "# Existing `#[cfg(... feature = \"bench-internal\" ...)] pub` items outside",
-        "# `src/lib.rs::__bench`, counted per file. New benchmark hooks must stay",
-        "# `pub(crate)` and re-export through `src/lib.rs::__bench`. Lower or remove",
-        "# a line as sites are consolidated.",
-    ]
-    bi_lines = bi_header + [
-        f"{count} {rel}" for rel, count in sorted(bi.items(), key=lambda kv: (-kv[1], kv[0]))
-    ]
-    bi_path.write_text("\n".join(bi_lines) + "\n", encoding="utf-8")
-    print(f"Wrote {len(layout)} layout entries and {len(bi)} bench-internal entries.")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PRISM-Q architectural guardrails")
     parser.add_argument(
@@ -344,6 +434,10 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         default=pathlib.Path(__file__).resolve().parent.parent,
         help="Repository root directory",
+    )
+    parser.add_argument(
+        "--base",
+        help="Git base ref for layout and bench-internal ratchets (default: origin/main or HEAD~1)",
     )
     parser.add_argument(
         "--check",
@@ -356,17 +450,9 @@ def main(argv: list[str] | None = None) -> int:
         nargs="*",
         help="Optional list of repo-relative files to scope dag/layout/bench-internal checks",
     )
-    parser.add_argument(
-        "--write-baselines",
-        action="store_true",
-        help="Regenerate layout and bench-internal baseline files from the current tree",
-    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-
-    if args.write_baselines:
-        write_baselines(root)
-        return 0
+    base_sha = resolve_base_ref(root, args.base)
 
     checks = args.check or ["dag", "layout", "bench-internal", "backend-hygiene"]
     all_errors: list[str] = []
@@ -376,9 +462,9 @@ def main(argv: list[str] | None = None) -> int:
         if chk == "dag":
             errs = check_dag(root, args.files)
         elif chk == "layout":
-            errs = check_layout(root, args.files)
+            errs = check_layout(root, args.files, base_sha=base_sha)
         elif chk == "bench-internal":
-            errs = check_bench_internal(root, args.files)
+            errs = check_bench_internal(root, args.files, base_sha=base_sha)
         elif chk == "backend-hygiene":
             errs = check_backend_hygiene(root)
         else:

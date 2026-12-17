@@ -43,8 +43,10 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `compile_noisy` | `CompiledSampler` |
 | `default_limits` | `default_limits` |
 | `density_matrix_expectation_values` | `Simulation.expectation` |
+| `engines::homological::noisy_marginals_analytical` | `noisy_marginals_analytical` |
+| `engines::spectral_dm::run_spectral_dm_gradient` | `run_spectral_dm_gradient` |
+| `engines::spectral_dm::run_spectral_dm_gradient_with_gpu` | `run_spectral_dm_gradient` |
 | `gpu::is_available` | `GpuContext.is_available` |
-| `noisy_marginals_analytical` | `noisy_marginals_analytical` |
 | `parse_qec_program` | `QecProgram.from_text` |
 | `parse_stim_circuit` | `QecProgram.from_stim` |
 | `run_noisy_expectation_gradient` | `run_noisy_expectation_gradient` |
@@ -55,8 +57,6 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `run_qec_program_with_strategy` | `QecProgram.run` |
 | `run_shots_compiled` | `Simulation.shots` |
 | `run_shots_noisy` | `Simulation.shots` |
-| `run_spectral_dm_gradient` | `run_spectral_dm_gradient` |
-| `run_spectral_dm_gradient_with_gpu` | `run_spectral_dm_gradient` |
 | `run_spd` | `BackendKind.deterministic_pauli` |
 | `run_spd_with` | `BackendKind.deterministic_pauli_budget` |
 | `run_spp` | `BackendKind.stochastic_pauli` |
@@ -70,7 +70,6 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `sim::run_batch` | `run_batch` |
 | `sim::run_expectation_values` | `Simulation.expectation` |
 | `sim::run_observable_expectation` | `Simulation.expectation` |
-| `sim::unified_pauli::run_pauli_path_observable` | `BackendKind.pauli_path` |
 | `simulate` | `simulate` |
 | `simulate_program` | `simulate_program` |
 | `stabilizer_overlap_sq` | `stabilizer_overlap_sq` |

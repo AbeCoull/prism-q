@@ -5,9 +5,10 @@ use std::sync::Mutex;
 
 use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
+use prism_q::engines::surrogate::SurrogateOptions;
 use prism_q::{
     BackendKind, Circuit, ExpectationGradient, Instruction, Parameters, PreparedAdjoint,
-    PreparedCircuit, RunOutcome, SurrogateOptions,
+    PreparedCircuit, RunOutcome,
 };
 use pyo3::prelude::*;
 

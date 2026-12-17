@@ -1745,8 +1745,8 @@ fn dm_batch_phase_through_apply_matches_the_unfused_cphase() {
 // density matrix completely.
 #[test]
 fn fused_gate_and_channel_matches_sequential_application() {
+    use prism_q::engines::unified_pauli::PauliTerm;
     use prism_q::sim::noise::{NoiseModel, density_matrix_expectation_values};
-    use prism_q::sim::unified_pauli::PauliTerm;
 
     let gamma = 0.17;
     let n = 4;

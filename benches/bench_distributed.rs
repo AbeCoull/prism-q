@@ -12,11 +12,11 @@ use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
 use num_complex::Complex64;
+use prism_q::__bench::loopback::run_ranks;
 use prism_q::DistributedStatevectorBackend;
 use prism_q::backend::Backend;
 use prism_q::circuit::{Circuit, Instruction, fusion::fuse_circuit};
 use prism_q::circuits;
-use prism_q::distributed::loopback::run_ranks;
 use prism_q::gates::{Gate, Multi2qData};
 use prism_q::{
     NoiseChannel, NoiseEvent, NoiseModel, Parameters, PauliObservable, PauliTerm, simulate,

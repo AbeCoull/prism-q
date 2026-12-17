@@ -31,7 +31,7 @@
 //! Measurement, reset, and classical conditionals are supported. Measurement
 //! probabilities gather one scalar per rank and sum in rank order. Each rank uses the
 //! same seeded RNG, so ranks agree without exchanging the draw. Reset runs one
-//! trajectory of the reset channel, as [`Backend::reset`] specifies: sample the
+//! trajectory of the reset channel, as [`Backend::reset`](crate::backend::Backend::reset) specifies: sample the
 //! outcome, collapse onto it, and apply X when it is 1.
 //!
 //! Per-qubit probabilities, Pauli expectation values, and reduced density
@@ -113,7 +113,7 @@
 //! dense state or probability vector on any rank; communication scales with
 //! the rank count and shot count, never with the state size. See
 //! [`DistributedStatevectorBackend::sample_state_indices`] for the algorithm,
-//! which [`Backend::sample_basis_states`] exposes at the trait level. Circuits
+//! which [`Backend::sample_basis_states`](crate::backend::Backend::sample_basis_states) exposes at the trait level. Circuits
 //! with mid-circuit measurements fall back to one lockstep run per shot.
 //!
 //! Noisy shots run as trajectories in shot order on every rank, one backend

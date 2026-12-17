@@ -491,7 +491,7 @@ fn bench_mitm_mps_spd(c: &mut Criterion) {
     let mut ising = Circuit::new(n, 0);
     ising.add_trotter(&ising_hamiltonian(n), 0.35, 8, TrotterOrder::First);
     let obs = [PauliTerm::z(n / 2)];
-    let opts = prism_q::MitmOptions {
+    let opts = prism_q::engines::unified_pauli::MitmOptions {
         mps_max_bond_dim: 128,
         spd_truncation: prism_q::SpdTruncation::Budget { max_terms: 16_384 },
         ..Default::default()
@@ -499,8 +499,12 @@ fn bench_mitm_mps_spd(c: &mut Criterion) {
 
     group.bench_function(BenchmarkId::new("tfim_30q_s8", "mitm_online"), |b| {
         b.iter(|| {
-            let res =
-                prism_q::run_mitm_observable(black_box(&ising), black_box(&obs), opts).unwrap();
+            let res = prism_q::engines::unified_pauli::run_mitm_observable(
+                black_box(&ising),
+                black_box(&obs),
+                opts,
+            )
+            .unwrap();
             black_box(res.value)
         });
     });

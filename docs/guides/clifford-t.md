@@ -258,7 +258,8 @@ backward on SPD, and contracts the two at a meeting slice:
 MPS truncation angle.
 
 ```rust
-use prism_q::{CircuitBuilder, MitmOptions, PauliTerm, run_mitm_observable};
+use prism_q::engines::unified_pauli::{MitmOptions, run_mitm_observable};
+use prism_q::{CircuitBuilder, PauliTerm};
 
 let circuit = CircuitBuilder::new(4)
     .h(0)
@@ -292,10 +293,8 @@ when a circuit matches their routing predicates):
   Pauli expectations via hypergraph Arf-Gauss reduction.
 
 ```rust
-use prism_q::{
-    CircuitBuilder, CubicPhaseOptions, CubicPhaseState, HypergraphC3, PauliTerm,
-    ZxTeleportOptions,
-};
+use prism_q::engines::cubic_phase::{CubicPhaseOptions, CubicPhaseState, HypergraphC3};
+use prism_q::{CircuitBuilder, PauliTerm, ZxTeleportOptions};
 
 let circuit = CircuitBuilder::new(3).h(0).h(1).h(2).ccx(0, 1, 2).build();
 let state = CubicPhaseState::from_circuit(&circuit, CubicPhaseOptions::default())?;

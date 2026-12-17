@@ -953,7 +953,12 @@ fn bench_analytical_marginals(c: &mut Criterion) {
             let circuit = build(n);
             let noise = NoiseModel::uniform_depolarizing(&circuit, 0.001);
             group.bench_with_input(BenchmarkId::new(label, n), &n, |b, _| {
-                b.iter(|| prism_q::noisy_marginals_analytical(&circuit, &noise, SEED).unwrap());
+                b.iter(|| {
+                    prism_q::engines::homological::noisy_marginals_analytical(
+                        &circuit, &noise, SEED,
+                    )
+                    .unwrap()
+                });
             });
         }
     }

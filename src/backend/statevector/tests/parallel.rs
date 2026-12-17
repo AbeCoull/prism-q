@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::Backend;
+#[cfg(feature = "parallel")]
 use crate::circuit::Instruction;
 use crate::gates::Gate;
 
@@ -561,6 +562,7 @@ fn measurement_reads_match_independent_reference_at_every_target() {
 #[test]
 fn collapse_and_reset_match_independent_reference_at_every_target() {
     use crate::backend::Backend;
+    #[cfg(feature = "parallel")]
     use crate::circuit::Instruction;
 
     let n = 16usize;

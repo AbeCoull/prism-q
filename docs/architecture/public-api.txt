@@ -106,12 +106,13 @@ pub struct prism_q::backend::distributed_statevector::DistributedStatevectorBack
 impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::exchange_amplitudes(&self) -> u64
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::exchange_messages(&self) -> u64
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::sample_state_indices(&mut self, usize, u64) -> prism_q::error::Result<alloc::vec::Vec<u64>>
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::is_on_gpu(&self) -> bool
+impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -199,6 +200,7 @@ pub struct prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 impl prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::export_tableau(&self) -> (alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
+impl prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::new(u64) -> Self
 impl prism_q::backend::Backend for prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
@@ -259,9 +261,10 @@ pub fn prism_q::DaoeOptions::default() -> Self
 pub struct prism_q::backend::mpo::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
@@ -412,6 +415,7 @@ pub mod prism_q::backend::real_statevector
 pub struct prism_q::backend::real_statevector::RealStatevectorBackend
 impl prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> Self
+impl prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
@@ -457,8 +461,6 @@ pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_paul
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::supports_two_qubit_kraus(&self) -> bool
-pub fn prism_q::backend::real_statevector::circuit_is_real(&prism_q::circuit::Circuit) -> bool
-pub fn prism_q::backend::real_statevector::gate_is_real(&prism_q::gates::Gate) -> bool
 pub mod prism_q::backend::sparse
 pub struct prism_q::backend::sparse::SparseBackend
 impl prism_q::backend::sparse::SparseBackend
@@ -567,8 +569,10 @@ pub mod prism_q::backend::statevector
 pub struct prism_q::backend::statevector::StatevectorBackend
 impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::init_from_state(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
-pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self
 pub fn prism_q::backend::statevector::StatevectorBackend::state_vector(&self) -> &[num_complex::Complex64]
+impl prism_q::backend::statevector::StatevectorBackend
+pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self
+impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::backend::statevector::StatevectorBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::statevector::StatevectorBackend
@@ -1629,41 +1633,6 @@ pub fn prism_q::circuit::parameter::Parameters::unread_slots(&self) -> alloc::ve
 pub fn prism_q::circuit::parameter::Parameters::validate(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
 pub fn prism_q::circuit::parameter::Parameters::values(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::circuit::parameter::Parameters::with_names<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
-pub mod prism_q::circuit::prepared
-pub struct prism_q::circuit::prepared::PreparedCircuit
-impl prism_q::PreparedCircuit
-pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
-pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_jacobian(&mut self, &[f64], &[prism_q::PauliObservable], u64) -> prism_q::error::Result<prism_q::ExpectationJacobian>
-pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
-pub fn prism_q::PreparedCircuit::expectation_vjp(&mut self, &[f64], &[prism_q::PauliObservable], &[f64], u64) -> prism_q::error::Result<prism_q::ExpectationVjp>
-pub fn prism_q::PreparedCircuit::initial_state(self, &[num_complex::Complex64]) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
-pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
-pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::PreparedCircuit::prepare_adjoint(&self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::PreparedAdjoint>
-pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
-pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
-pub fn prism_q::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
-pub fn prism_q::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
-pub fn prism_q::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
-pub fn prism_q::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
-impl core::clone::Clone for prism_q::PreparedCircuit
-pub fn prism_q::PreparedCircuit::clone(&self) -> Self
 pub mod prism_q::circuit::qasm_export
 pub fn prism_q::circuit::qasm_export::to_qasm3(&prism_q::circuit::Circuit) -> prism_q::error::Result<alloc::string::String>
 #[non_exhaustive] pub enum prism_q::circuit::ClassicalCondition
@@ -1800,40 +1769,6 @@ pub fn prism_q::circuit::parameter::Parameters::unread_slots(&self) -> alloc::ve
 pub fn prism_q::circuit::parameter::Parameters::validate(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
 pub fn prism_q::circuit::parameter::Parameters::values(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::circuit::parameter::Parameters::with_names<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
-pub struct prism_q::circuit::PreparedCircuit
-impl prism_q::PreparedCircuit
-pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
-pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
-pub fn prism_q::PreparedCircuit::expectation_gradient_shift_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
-pub fn prism_q::PreparedCircuit::expectation_jacobian(&mut self, &[f64], &[prism_q::PauliObservable], u64) -> prism_q::error::Result<prism_q::ExpectationJacobian>
-pub fn prism_q::PreparedCircuit::expectation_values(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::PreparedCircuit::expectation_values_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], u64) -> prism_q::error::Result<alloc::vec::Vec<alloc::vec::Vec<f64>>>
-pub fn prism_q::PreparedCircuit::expectation_values_sampled(&mut self, &[f64], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::PreparedCircuit::expectation_values_sampled_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &[alloc::vec::Vec<prism_q::PauliTerm>], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationResult>>
-pub fn prism_q::PreparedCircuit::expectation_vjp(&mut self, &[f64], &[prism_q::PauliObservable], &[f64], u64) -> prism_q::error::Result<prism_q::ExpectationVjp>
-pub fn prism_q::PreparedCircuit::initial_state(self, &[num_complex::Complex64]) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::new(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::noise(self, prism_q::NoiseModel) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::observable_expectation(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ObservableExpectation>
-pub fn prism_q::PreparedCircuit::observable_expectation_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ObservableExpectation>>
-pub fn prism_q::PreparedCircuit::parameters(&self) -> &prism_q::circuit::parameter::Parameters
-pub fn prism_q::PreparedCircuit::prepare_adjoint(&self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::PreparedAdjoint>
-pub fn prism_q::PreparedCircuit::reuses_fusion_plan(&self) -> bool
-pub fn prism_q::PreparedCircuit::run(&mut self, &[f64], u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::PreparedCircuit::run_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::RunOutcome>>
-pub fn prism_q::PreparedCircuit::sample_counts(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::sim::CountsResult>
-pub fn prism_q::PreparedCircuit::sample_counts_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::CountsResult>>
-pub fn prism_q::PreparedCircuit::shots(&mut self, &[f64], usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub fn prism_q::PreparedCircuit::shots_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], usize, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ShotsResult>>
-pub fn prism_q::PreparedCircuit::template(&self) -> &prism_q::circuit::Circuit
-pub fn prism_q::PreparedCircuit::with_backend(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind) -> prism_q::error::Result<Self>
-pub fn prism_q::PreparedCircuit::with_limits(prism_q::circuit::Circuit, prism_q::circuit::parameter::Parameters, prism_q::BackendKind, prism_q::Limits) -> prism_q::error::Result<Self>
-impl core::clone::Clone for prism_q::PreparedCircuit
-pub fn prism_q::PreparedCircuit::clone(&self) -> Self
 pub struct prism_q::circuit::SaveRecord
 pub prism_q::circuit::SaveRecord::label: alloc::string::String
 pub prism_q::circuit::SaveRecord::value: prism_q::circuit::SavedValue
@@ -2018,6 +1953,402 @@ pub fn prism_q::distributed::cuda_aware_enabled() -> bool
 pub fn prism_q::distributed::exchange_chunk() -> usize
 pub fn prism_q::distributed::min_local_qubits() -> usize
 pub fn prism_q::distributed::relabel_enabled() -> bool
+pub mod prism_q::engines
+pub mod prism_q::engines::cubic_phase
+pub struct prism_q::engines::cubic_phase::CubicPhaseOptions
+pub prism_q::engines::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize
+pub prism_q::engines::cubic_phase::CubicPhaseOptions::max_rank: usize
+impl core::default::Default for prism_q::engines::cubic_phase::CubicPhaseOptions
+pub fn prism_q::engines::cubic_phase::CubicPhaseOptions::default() -> Self
+pub struct prism_q::engines::cubic_phase::CubicPhaseState
+impl prism_q::engines::cubic_phase::CubicPhaseState
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_ccx(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_ccz(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_ch_xy(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_cs(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_cs_pow(&mut self, usize, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_csdg(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_cx(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_cz(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_h(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_s(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_sdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_swap(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_sx(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_sxdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_t(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_t_pow(&mut self, usize, u8) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_tdg(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_x(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_y(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::apply_z(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::compact(&mut self)
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::from_circuit(&prism_q::circuit::Circuit, prism_q::engines::cubic_phase::CubicPhaseOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::max_cubic_terms(&self) -> usize
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::max_rank(&self) -> usize
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::num_qubits(&self) -> usize
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::error::Result<()>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::rank(&self) -> usize
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::engines::cubic_phase::CubicPhaseState::zero_state(usize, prism_q::engines::cubic_phase::CubicPhaseOptions) -> Self
+pub struct prism_q::engines::cubic_phase::HypergraphC3
+impl prism_q::engines::cubic_phase::HypergraphC3
+pub fn prism_q::engines::cubic_phase::HypergraphC3::add_ccz(&mut self, usize, usize, usize)
+pub fn prism_q::engines::cubic_phase::HypergraphC3::add_cz(&mut self, usize, usize)
+pub fn prism_q::engines::cubic_phase::HypergraphC3::add_phase_s(&mut self, usize, u8)
+pub fn prism_q::engines::cubic_phase::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::cubic_phase::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::cubic_phase::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
+pub fn prism_q::engines::cubic_phase::HypergraphC3::new(usize) -> Self
+pub fn prism_q::engines::cubic_phase::HypergraphC3::num_qubits(&self) -> usize
+pub mod prism_q::engines::cyclotomic
+pub struct prism_q::engines::cyclotomic::CyclotomicEquivalenceReport
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::equivalent: bool
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::exact_phase: bool
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::first_mismatch_basis: core::option::Option<u64>
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::gpu_tiles: usize
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::mismatch_count: u64
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::num_primes: usize
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::num_qubits: usize
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::probes_run: usize
+pub prism_q::engines::cyclotomic::CyclotomicEquivalenceReport::used_gpu: bool
+pub struct prism_q::engines::cyclotomic::CyclotomicGpuOracle
+impl prism_q::engines::cyclotomic::CyclotomicGpuOracle
+pub fn prism_q::engines::cyclotomic::CyclotomicGpuOracle::check_equivalence(&mut self, &prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::engines::cyclotomic::CyclotomicOptions) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicEquivalenceReport>
+pub fn prism_q::engines::cyclotomic::CyclotomicGpuOracle::check_zero_support(&mut self, &prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::engines::cyclotomic::CyclotomicOptions) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicSupportReport>
+pub fn prism_q::engines::cyclotomic::CyclotomicGpuOracle::new(usize, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::cyclotomic::CyclotomicGpuOracle::num_qubits(&self) -> usize
+pub struct prism_q::engines::cyclotomic::CyclotomicOptions
+pub prism_q::engines::cyclotomic::CyclotomicOptions::ignore_global_phase: bool
+pub prism_q::engines::cyclotomic::CyclotomicOptions::num_primes: usize
+pub prism_q::engines::cyclotomic::CyclotomicOptions::probe_inputs: usize
+pub prism_q::engines::cyclotomic::CyclotomicOptions::probe_seed: u64
+impl prism_q::engines::cyclotomic::CyclotomicOptions
+pub fn prism_q::engines::cyclotomic::CyclotomicOptions::with_ignore_global_phase(self, bool) -> Self
+pub fn prism_q::engines::cyclotomic::CyclotomicOptions::with_num_primes(self, usize) -> Self
+pub fn prism_q::engines::cyclotomic::CyclotomicOptions::with_probe_inputs(self, usize) -> Self
+pub fn prism_q::engines::cyclotomic::CyclotomicOptions::with_probe_seed(self, u64) -> Self
+impl core::default::Default for prism_q::engines::cyclotomic::CyclotomicOptions
+pub fn prism_q::engines::cyclotomic::CyclotomicOptions::default() -> Self
+pub struct prism_q::engines::cyclotomic::CyclotomicSupportReport
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::first_forbidden_basis: core::option::Option<u64>
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::forbidden_leak_count: u64
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::gpu_tiles: usize
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::num_primes: usize
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::num_qubits: usize
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::queried_nonzero: alloc::vec::Vec<bool>
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::support_count: u64
+pub prism_q::engines::cyclotomic::CyclotomicSupportReport::used_gpu: bool
+pub fn prism_q::engines::cyclotomic::check_clifford_t_equivalence(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::engines::cyclotomic::CyclotomicOptions) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicEquivalenceReport>
+pub fn prism_q::engines::cyclotomic::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::engines::cyclotomic::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicEquivalenceReport>
+pub fn prism_q::engines::cyclotomic::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::engines::cyclotomic::CyclotomicOptions) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicSupportReport>
+pub fn prism_q::engines::cyclotomic::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::engines::cyclotomic::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicSupportReport>
+pub mod prism_q::engines::homological
+pub struct prism_q::engines::homological::ErrorChainComplex
+impl prism_q::engines::homological::ErrorChainComplex
+pub fn prism_q::engines::homological::ErrorChainComplex::boundary_dim(&self) -> usize
+pub fn prism_q::engines::homological::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::homological::ErrorChainComplex::homology_dim(&self) -> usize
+pub fn prism_q::engines::homological::ErrorChainComplex::noisy_marginals(&self, &[f64]) -> alloc::vec::Vec<f64>
+pub fn prism_q::engines::homological::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub mod prism_q::engines::orbit
+#[non_exhaustive] pub enum prism_q::engines::orbit::OrbitSymmetryKind
+pub prism_q::engines::orbit::OrbitSymmetryKind::Ring
+pub prism_q::engines::orbit::OrbitSymmetryKind::Ring::num_qubits: usize
+pub prism_q::engines::orbit::OrbitSymmetryKind::Ring::z2_flip: bool
+pub prism_q::engines::orbit::OrbitSymmetryKind::Torus
+pub prism_q::engines::orbit::OrbitSymmetryKind::Torus::lx: usize
+pub prism_q::engines::orbit::OrbitSymmetryKind::Torus::ly: usize
+pub prism_q::engines::orbit::OrbitSymmetryKind::Torus::z2_flip: bool
+pub prism_q::engines::orbit::OrbitSymmetryKind::TwinBlocks
+pub prism_q::engines::orbit::OrbitSymmetryKind::TwinBlocks::block_sizes: alloc::vec::Vec<usize>
+pub struct prism_q::engines::orbit::OrbitOptions
+pub prism_q::engines::orbit::OrbitOptions::angle_tolerance: f64
+pub prism_q::engines::orbit::OrbitOptions::max_csr_bytes: usize
+pub prism_q::engines::orbit::OrbitOptions::max_dimension: usize
+impl prism_q::engines::orbit::OrbitOptions
+pub fn prism_q::engines::orbit::OrbitOptions::with_angle_tolerance(self, f64) -> Self
+pub fn prism_q::engines::orbit::OrbitOptions::with_max_csr_bytes(self, usize) -> Self
+pub fn prism_q::engines::orbit::OrbitOptions::with_max_dimension(self, usize) -> Self
+impl core::default::Default for prism_q::engines::orbit::OrbitOptions
+pub fn prism_q::engines::orbit::OrbitOptions::default() -> Self
+pub struct prism_q::engines::orbit::OrbitReport
+pub prism_q::engines::orbit::OrbitReport::cached_csr: bool
+pub prism_q::engines::orbit::OrbitReport::compression_ratio: f64
+pub prism_q::engines::orbit::OrbitReport::reduced_dim: usize
+pub prism_q::engines::orbit::OrbitReport::symmetry: prism_q::engines::orbit::OrbitSymmetryKind
+pub struct prism_q::engines::orbit::OrbitState
+impl prism_q::engines::orbit::OrbitState
+pub fn prism_q::engines::orbit::OrbitState::expect_z(&self, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::orbit::OrbitState::expect_zz(&self, usize, usize) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::orbit::OrbitState::norm_sqr(&self) -> f64
+pub fn prism_q::engines::orbit::OrbitState::num_qubits(&self) -> usize
+pub fn prism_q::engines::orbit::OrbitState::report(&self) -> &prism_q::engines::orbit::OrbitReport
+pub fn prism_q::engines::orbit::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub fn prism_q::engines::orbit::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::engines::orbit::OrbitOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::engines::orbit::OrbitOptions) -> prism_q::error::Result<prism_q::engines::orbit::OrbitState>
+pub mod prism_q::engines::spectral_dm
+pub struct prism_q::engines::spectral_dm::SpectralDmGradient
+pub prism_q::engines::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::engines::spectral_dm::SpectralDmGradient::report: prism_q::engines::spectral_dm::SpectralDmReport
+pub prism_q::engines::spectral_dm::SpectralDmGradient::value: f64
+pub struct prism_q::engines::spectral_dm::SpectralDmOptions
+pub prism_q::engines::spectral_dm::SpectralDmOptions::eigen_cutoff: f64
+pub prism_q::engines::spectral_dm::SpectralDmOptions::fuse_unitary_runs: bool
+pub prism_q::engines::spectral_dm::SpectralDmOptions::max_rank: usize
+impl core::default::Default for prism_q::engines::spectral_dm::SpectralDmOptions
+pub fn prism_q::engines::spectral_dm::SpectralDmOptions::default() -> Self
+pub struct prism_q::engines::spectral_dm::SpectralDmReport
+pub prism_q::engines::spectral_dm::SpectralDmReport::compression_steps: usize
+pub prism_q::engines::spectral_dm::SpectralDmReport::discarded_trace: f64
+pub prism_q::engines::spectral_dm::SpectralDmReport::max_rank_seen: usize
+pub prism_q::engines::spectral_dm::SpectralDmReport::purity: f64
+pub prism_q::engines::spectral_dm::SpectralDmReport::rank: usize
+pub prism_q::engines::spectral_dm::SpectralDmReport::trace: f64
+pub struct prism_q::engines::spectral_dm::SpectralDmState
+impl prism_q::engines::spectral_dm::SpectralDmState
+pub fn prism_q::engines::spectral_dm::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::discarded_trace(&self) -> f64
+pub fn prism_q::engines::spectral_dm::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::num_qubits(&self) -> usize
+pub fn prism_q::engines::spectral_dm::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::purity(&self) -> f64
+pub fn prism_q::engines::spectral_dm::SpectralDmState::rank(&self) -> usize
+pub fn prism_q::engines::spectral_dm::SpectralDmState::report(&self) -> prism_q::engines::spectral_dm::SpectralDmReport
+pub fn prism_q::engines::spectral_dm::SpectralDmState::trace(&self) -> f64
+impl prism_q::engines::spectral_dm::SpectralDmState
+pub fn prism_q::engines::spectral_dm::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::engines::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::from_pure_state_with_gpu(usize, &[num_complex::Complex64], prism_q::engines::spectral_dm::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::new(usize, prism_q::engines::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::spectral_dm::SpectralDmState::new_with_gpu(usize, prism_q::engines::spectral_dm::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::engines::spectral_dm::SpectralDmOptions) -> prism_q::error::Result<prism_q::engines::spectral_dm::SpectralDmGradient>
+pub fn prism_q::engines::spectral_dm::run_spectral_dm_gradient_with_gpu(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::engines::spectral_dm::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::engines::spectral_dm::SpectralDmGradient>
+pub mod prism_q::engines::supersite
+pub struct prism_q::engines::supersite::SuperSiteOptions
+pub prism_q::engines::supersite::SuperSiteOptions::max_bond_dim: usize
+pub prism_q::engines::supersite::SuperSiteOptions::max_memory_bytes: core::option::Option<usize>
+pub prism_q::engines::supersite::SuperSiteOptions::svd_epsilon: f64
+impl prism_q::engines::supersite::SuperSiteOptions
+pub fn prism_q::engines::supersite::SuperSiteOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::engines::supersite::SuperSiteOptions::with_max_memory_bytes(self, core::option::Option<usize>) -> Self
+pub fn prism_q::engines::supersite::SuperSiteOptions::with_svd_epsilon(self, f64) -> Self
+impl core::default::Default for prism_q::engines::supersite::SuperSiteOptions
+pub fn prism_q::engines::supersite::SuperSiteOptions::default() -> Self
+pub struct prism_q::engines::supersite::SuperSiteReport
+pub prism_q::engines::supersite::SuperSiteReport::fidelity_lower_bound: f64
+pub prism_q::engines::supersite::SuperSiteReport::num_patches: usize
+pub prism_q::engines::supersite::SuperSiteReport::num_qubits: usize
+pub prism_q::engines::supersite::SuperSiteReport::peak_bond_dim: usize
+pub prism_q::engines::supersite::SuperSiteReport::resting_bytes: usize
+pub prism_q::engines::supersite::SuperSiteReport::truncation_discarded: f64
+pub struct prism_q::engines::supersite::SuperSiteState
+impl prism_q::engines::supersite::SuperSiteState
+pub fn prism_q::engines::supersite::SuperSiteState::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
+pub fn prism_q::engines::supersite::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::engines::supersite::SuperSiteState::fidelity_lower_bound(&self) -> f64
+pub fn prism_q::engines::supersite::SuperSiteState::new(&[usize], prism_q::engines::supersite::SuperSiteOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::supersite::SuperSiteState::num_patches(&self) -> usize
+pub fn prism_q::engines::supersite::SuperSiteState::num_qubits(&self) -> usize
+pub fn prism_q::engines::supersite::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::supersite::SuperSiteState::report(&self) -> prism_q::engines::supersite::SuperSiteReport
+pub fn prism_q::engines::supersite::SuperSiteState::truncation_discarded(&self) -> f64
+impl core::fmt::Debug for prism_q::engines::supersite::SuperSiteState
+pub fn prism_q::engines::supersite::SuperSiteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub mod prism_q::engines::surrogate
+pub struct prism_q::engines::surrogate::SurrogateOptions
+pub prism_q::engines::surrogate::SurrogateOptions::allow_unconverged: bool
+pub prism_q::engines::surrogate::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>
+pub prism_q::engines::surrogate::SurrogateOptions::max_bond_dim: usize
+pub prism_q::engines::surrogate::SurrogateOptions::max_degree_per_param: usize
+pub prism_q::engines::surrogate::SurrogateOptions::max_oracle_calls: usize
+pub prism_q::engines::surrogate::SurrogateOptions::max_sweeps: usize
+pub prism_q::engines::surrogate::SurrogateOptions::tolerance: f64
+impl prism_q::engines::surrogate::SurrogateOptions
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_allow_unconverged(self, bool) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_degrees(self, alloc::vec::Vec<usize>) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_max_bond_dim(self, usize) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_max_degree_per_param(self, usize) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_max_oracle_calls(self, usize) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_max_sweeps(self, usize) -> Self
+pub fn prism_q::engines::surrogate::SurrogateOptions::with_tolerance(self, f64) -> Self
+impl core::default::Default for prism_q::engines::surrogate::SurrogateOptions
+pub fn prism_q::engines::surrogate::SurrogateOptions::default() -> Self
+pub struct prism_q::engines::surrogate::SurrogateReport
+pub prism_q::engines::surrogate::SurrogateReport::converged: bool
+pub prism_q::engines::surrogate::SurrogateReport::grid_dims: alloc::vec::Vec<usize>
+pub prism_q::engines::surrogate::SurrogateReport::max_bond_dim: usize
+pub prism_q::engines::surrogate::SurrogateReport::num_params: usize
+pub prism_q::engines::surrogate::SurrogateReport::oracle_calls: usize
+pub prism_q::engines::surrogate::SurrogateReport::param_order: alloc::vec::Vec<usize>
+pub prism_q::engines::surrogate::SurrogateReport::residual: f64
+pub prism_q::engines::surrogate::SurrogateReport::sweeps: usize
+pub struct prism_q::engines::surrogate::TrigonometricSurrogate
+impl prism_q::engines::surrogate::TrigonometricSurrogate
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::eval(&self, &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::eval_and_grad_into(&self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::eval_many<V: core::convert::AsRef<[f64]>>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::num_params(&self) -> usize
+pub fn prism_q::engines::surrogate::TrigonometricSurrogate::report(&self) -> &prism_q::engines::surrogate::SurrogateReport
+pub mod prism_q::engines::unified_pauli
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
+pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)
+pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedLayer(usize)
+pub prism_q::engines::unified_pauli::MitmScheduleMode::OnlinePingPong
+pub enum prism_q::engines::unified_pauli::PauliAxis
+pub prism_q::engines::unified_pauli::PauliAxis::X
+pub prism_q::engines::unified_pauli::PauliAxis::Y
+pub prism_q::engines::unified_pauli::PauliAxis::Z
+impl prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from_letter(char) -> core::option::Option<Self>
+pub fn prism_q::PauliAxis::letter(self) -> char
+impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
+pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
+pub enum prism_q::engines::unified_pauli::PauliInitialState
+pub prism_q::engines::unified_pauli::PauliInitialState::ComputationalBasis(alloc::vec::Vec<u64>)
+pub prism_q::engines::unified_pauli::PauliInitialState::ProductBloch(alloc::vec::Vec<[f64; 3]>)
+pub prism_q::engines::unified_pauli::PauliInitialState::Zero
+impl prism_q::engines::unified_pauli::PauliInitialState
+pub fn prism_q::engines::unified_pauli::PauliInitialState::from_basis_bits(&[bool]) -> Self
+pub fn prism_q::engines::unified_pauli::PauliInitialState::from_basis_index(usize, u64) -> Self
+pub fn prism_q::engines::unified_pauli::PauliInitialState::from_bloch_vectors(alloc::vec::Vec<[f64; 3]>) -> Self
+pub fn prism_q::engines::unified_pauli::PauliInitialState::from_product_qubits(&[[num_complex::Complex64; 2]]) -> prism_q::error::Result<Self>
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::SpdTruncation
+pub prism_q::engines::unified_pauli::SpdTruncation::Budget
+pub prism_q::engines::unified_pauli::SpdTruncation::Budget::max_terms: usize
+pub prism_q::engines::unified_pauli::SpdTruncation::Threshold
+pub prism_q::engines::unified_pauli::SpdTruncation::Threshold::epsilon: f64
+pub prism_q::engines::unified_pauli::SpdTruncation::Threshold::max_terms: usize
+pub struct prism_q::engines::unified_pauli::MitmOptions
+pub prism_q::engines::unified_pauli::MitmOptions::enable_light_cone: bool
+pub prism_q::engines::unified_pauli::MitmOptions::mps_max_bond_dim: usize
+pub prism_q::engines::unified_pauli::MitmOptions::mps_svd_epsilon: f64
+pub prism_q::engines::unified_pauli::MitmOptions::schedule: prism_q::engines::unified_pauli::MitmScheduleMode
+pub prism_q::engines::unified_pauli::MitmOptions::seed: u64
+pub prism_q::engines::unified_pauli::MitmOptions::spd_truncation: prism_q::SpdTruncation
+pub prism_q::engines::unified_pauli::MitmOptions::staircase_support_fraction: f64
+pub prism_q::engines::unified_pauli::MitmOptions::target_error: f64
+impl core::default::Default for prism_q::engines::unified_pauli::MitmOptions
+pub fn prism_q::engines::unified_pauli::MitmOptions::default() -> Self
+pub struct prism_q::engines::unified_pauli::MitmResult
+pub prism_q::engines::unified_pauli::MitmResult::backward_layers: usize
+pub prism_q::engines::unified_pauli::MitmResult::backward_support_qubits: usize
+pub prism_q::engines::unified_pauli::MitmResult::certified_error_bound: f64
+pub prism_q::engines::unified_pauli::MitmResult::forward_layers: usize
+pub prism_q::engines::unified_pauli::MitmResult::mps_error_term: f64
+pub prism_q::engines::unified_pauli::MitmResult::mps_peak_bond_dim: usize
+pub prism_q::engines::unified_pauli::MitmResult::mps_truncation_angle: f64
+pub prism_q::engines::unified_pauli::MitmResult::spd_discarded_l1: f64
+pub prism_q::engines::unified_pauli::MitmResult::spd_discarded_l2: f64
+pub prism_q::engines::unified_pauli::MitmResult::spd_meeting_terms: usize
+pub prism_q::engines::unified_pauli::MitmResult::spd_peak_terms: usize
+pub prism_q::engines::unified_pauli::MitmResult::total_layers: usize
+pub prism_q::engines::unified_pauli::MitmResult::value: f64
+pub struct prism_q::engines::unified_pauli::PauliDagAd
+impl prism_q::PauliDagAd
+pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
+pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
+pub fn prism_q::PauliDagAd::l1_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::l2_discarded(&self) -> f64
+pub fn prism_q::PauliDagAd::num_params(&self) -> usize
+pub fn prism_q::PauliDagAd::peak_terms(&self) -> usize
+pub struct prism_q::engines::unified_pauli::PauliDagGradient
+pub prism_q::engines::unified_pauli::PauliDagGradient::exact: bool
+pub prism_q::engines::unified_pauli::PauliDagGradient::gradient: alloc::vec::Vec<f64>
+pub prism_q::engines::unified_pauli::PauliDagGradient::l1_discarded: f64
+pub prism_q::engines::unified_pauli::PauliDagGradient::l2_discarded: f64
+pub prism_q::engines::unified_pauli::PauliDagGradient::peak_terms: usize
+pub prism_q::engines::unified_pauli::PauliDagGradient::value: f64
+pub struct prism_q::engines::unified_pauli::PauliDagOptions
+pub prism_q::engines::unified_pauli::PauliDagOptions::max_terms: usize
+pub prism_q::engines::unified_pauli::PauliDagOptions::prune_threshold: f64
+impl prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::new() -> Self
+pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
+impl core::default::Default for prism_q::PauliDagOptions
+pub fn prism_q::PauliDagOptions::default() -> Self
+pub struct prism_q::engines::unified_pauli::PauliPathMarginalsResult
+pub prism_q::engines::unified_pauli::PauliPathMarginalsResult::marginals: alloc::vec::Vec<(f64, f64)>
+pub prism_q::engines::unified_pauli::PauliPathMarginalsResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::PauliPathMarginalsResult::total_discarded: f64
+pub struct prism_q::engines::unified_pauli::PauliPathResult
+pub prism_q::engines::unified_pauli::PauliPathResult::mean: f64
+pub prism_q::engines::unified_pauli::PauliPathResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::PauliPathResult::total_discarded: f64
+pub struct prism_q::engines::unified_pauli::PauliPathSubsetResult
+pub prism_q::engines::unified_pauli::PauliPathSubsetResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::PauliPathSubsetResult::probabilities: alloc::vec::Vec<f64>
+pub prism_q::engines::unified_pauli::PauliPathSubsetResult::total_discarded: f64
+pub struct prism_q::engines::unified_pauli::PauliTerm
+pub prism_q::engines::unified_pauli::PauliTerm::axis: prism_q::PauliAxis
+pub prism_q::engines::unified_pauli::PauliTerm::qubit: usize
+impl prism_q::PauliTerm
+pub fn prism_q::PauliTerm::new(usize, prism_q::PauliAxis) -> Self
+pub fn prism_q::PauliTerm::x(usize) -> Self
+pub fn prism_q::PauliTerm::y(usize) -> Self
+pub fn prism_q::PauliTerm::z(usize) -> Self
+pub struct prism_q::engines::unified_pauli::SpdObservableResult
+pub prism_q::engines::unified_pauli::SpdObservableResult::mean: f64
+pub prism_q::engines::unified_pauli::SpdObservableResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::SpdObservableResult::t_count: usize
+pub prism_q::engines::unified_pauli::SpdObservableResult::total_discarded: f64
+pub struct prism_q::engines::unified_pauli::SpdResult
+pub prism_q::engines::unified_pauli::SpdResult::expectations: alloc::vec::Vec<f64>
+pub prism_q::engines::unified_pauli::SpdResult::max_terms: usize
+pub prism_q::engines::unified_pauli::SpdResult::t_count: usize
+pub prism_q::engines::unified_pauli::SpdResult::total_discarded: f64
+pub struct prism_q::engines::unified_pauli::SppObservableResult
+pub prism_q::engines::unified_pauli::SppObservableResult::mean: f64
+pub prism_q::engines::unified_pauli::SppObservableResult::nonzero_fraction: f64
+pub prism_q::engines::unified_pauli::SppObservableResult::num_samples: usize
+pub prism_q::engines::unified_pauli::SppObservableResult::std_error: f64
+pub prism_q::engines::unified_pauli::SppObservableResult::t_count: usize
+pub prism_q::engines::unified_pauli::SppObservableResult::variance: f64
+pub struct prism_q::engines::unified_pauli::SppResult
+pub prism_q::engines::unified_pauli::SppResult::expectations: alloc::vec::Vec<f64>
+pub prism_q::engines::unified_pauli::SppResult::nonzero_fraction: f64
+pub prism_q::engines::unified_pauli::SppResult::num_samples: usize
+pub prism_q::engines::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
+pub prism_q::engines::unified_pauli::SppResult::t_count: usize
+pub const prism_q::engines::unified_pauli::GPU_PAULI_PATH_MAX_QUBITS: usize
+pub fn prism_q::engines::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
+pub fn prism_q::engines::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::engines::unified_pauli::MitmOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::MitmResult>
+pub fn prism_q::engines::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::MitmOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::MitmResult>
+pub fn prism_q::engines::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::engines::unified_pauli::MitmOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::MitmResult>
+pub fn prism_q::engines::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_marginals(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathMarginalsResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_marginals_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathMarginalsResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_budgeted(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_from_state(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::engines::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_with(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observable_with_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathResult>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observables_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::engines::unified_pauli::PauliPathResult>>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_observables_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], prism_q::SpdTruncation) -> prism_q::error::Result<alloc::vec::Vec<prism_q::engines::unified_pauli::PauliPathResult>>
+pub fn prism_q::engines::unified_pauli::run_pauli_path_subset_probabilities(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[usize], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::engines::unified_pauli::PauliPathSubsetResult>
+pub fn prism_q::engines::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
+pub fn prism_q::engines::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spd_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::engines::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
+pub fn prism_q::engines::unified_pauli::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
+pub fn prism_q::engines::unified_pauli::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
+pub fn prism_q::engines::unified_pauli::run_spp_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::engines::unified_pauli::PauliInitialState, usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub mod prism_q::error
 #[non_exhaustive] pub enum prism_q::error::PrismError
 pub prism_q::error::PrismError::BackendUnsupported
@@ -2325,7 +2656,6 @@ pub prism_q::qec::QecNoise::XError(f64)
 pub prism_q::qec::QecNoise::YError(f64)
 pub prism_q::qec::QecNoise::ZError(f64)
 impl prism_q::qec::QecNoise
-pub fn prism_q::qec::QecNoise::is_leakage(&self) -> bool
 pub fn prism_q::qec::QecNoise::name(&self) -> &'static str
 pub fn prism_q::qec::QecNoise::probability(&self) -> f64
 #[non_exhaustive] pub enum prism_q::qec::QecOp
@@ -2515,25 +2845,25 @@ pub prism_q::qec::MajoranaSplittingOptions::seed: u64
 pub prism_q::qec::MajoranaSplittingOptions::theta_top: f64
 pub prism_q::qec::MajoranaSplittingOptions::thin: usize
 pub prism_q::qec::MajoranaSplittingOptions::top_level_steps: usize
-impl prism_q::MajoranaSplittingOptions
-pub fn prism_q::MajoranaSplittingOptions::with_burn_steps(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_num_walkers(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_sample_steps(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_seed(self, u64) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_theta_top(self, f64) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_thin(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_top_level_steps(self, usize) -> Self
-impl core::default::Default for prism_q::MajoranaSplittingOptions
-pub fn prism_q::MajoranaSplittingOptions::default() -> Self
+impl prism_q::qec::MajoranaSplittingOptions
+pub fn prism_q::qec::MajoranaSplittingOptions::with_burn_steps(self, usize) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_num_walkers(self, usize) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_sample_steps(self, usize) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_seed(self, u64) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_theta_top(self, f64) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_thin(self, usize) -> Self
+pub fn prism_q::qec::MajoranaSplittingOptions::with_top_level_steps(self, usize) -> Self
+impl core::default::Default for prism_q::qec::MajoranaSplittingOptions
+pub fn prism_q::qec::MajoranaSplittingOptions::default() -> Self
 pub struct prism_q::qec::MajoranaSurfaceOracle
-impl prism_q::MajoranaSurfaceOracle
-pub fn prism_q::MajoranaSurfaceOracle::distance(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::estimate_logical_error_rate_splitting(&self, f64, &prism_q::MajoranaSplittingOptions) -> prism_q::error::Result<prism_q::MajoranaSplittingEstimate>
-pub fn prism_q::MajoranaSurfaceOracle::new(usize) -> prism_q::error::Result<Self>
-pub fn prism_q::MajoranaSurfaceOracle::num_qubits(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::num_x_stabilizers(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::syndrome_amplitude(&self, &[bool], f64) -> prism_q::error::Result<num_complex::Complex64>
-pub fn prism_q::MajoranaSurfaceOracle::syndrome_probability(&self, &[bool], f64) -> prism_q::error::Result<f64>
+impl prism_q::qec::MajoranaSurfaceOracle
+pub fn prism_q::qec::MajoranaSurfaceOracle::distance(&self) -> usize
+pub fn prism_q::qec::MajoranaSurfaceOracle::estimate_logical_error_rate_splitting(&self, f64, &prism_q::qec::MajoranaSplittingOptions) -> prism_q::error::Result<prism_q::qec::MajoranaSplittingEstimate>
+pub fn prism_q::qec::MajoranaSurfaceOracle::new(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::MajoranaSurfaceOracle::num_qubits(&self) -> usize
+pub fn prism_q::qec::MajoranaSurfaceOracle::num_x_stabilizers(&self) -> usize
+pub fn prism_q::qec::MajoranaSurfaceOracle::syndrome_amplitude(&self, &[bool], f64) -> prism_q::error::Result<num_complex::Complex64>
+pub fn prism_q::qec::MajoranaSurfaceOracle::syndrome_probability(&self, &[bool], f64) -> prism_q::error::Result<f64>
 pub struct prism_q::qec::MatchingDecoder
 impl prism_q::MatchingDecoder
 pub fn prism_q::MatchingDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -2556,23 +2886,23 @@ pub prism_q::qec::QecCircuitNoise::before_round_data_depolarization: f64
 impl prism_q::QecCircuitNoise
 pub fn prism_q::QecCircuitNoise::uniform(f64) -> Self
 pub struct prism_q::qec::QecCompiledRows
-impl prism_q::QecCompiledRows
-pub fn prism_q::QecCompiledRows::detector_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::QecCompiledRows::measurement_mask_bytes(&self) -> usize
-pub fn prism_q::QecCompiledRows::measurement_rows(&self) -> &[prism_q::QecMeasurementRow]
-pub fn prism_q::QecCompiledRows::num_detectors(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_measurements(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_observables(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_postselections(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_qubits(&self) -> usize
-pub fn prism_q::QecCompiledRows::observable_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::QecCompiledRows::packed_row_words(&self) -> usize
-pub fn prism_q::QecCompiledRows::postselection_expected(&self) -> &[bool]
-pub fn prism_q::QecCompiledRows::postselection_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::postselection_predicates(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&[usize], bool)> + '_
-pub fn prism_q::QecCompiledRows::postselection_rows(&self) -> &[alloc::vec::Vec<usize>]
+impl prism_q::qec::QecCompiledRows
+pub fn prism_q::qec::QecCompiledRows::detector_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::qec::QecCompiledRows::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::qec::QecCompiledRows::measurement_mask_bytes(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::measurement_rows(&self) -> &[prism_q::qec::QecMeasurementRow]
+pub fn prism_q::qec::QecCompiledRows::num_detectors(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::num_measurements(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::num_observables(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::num_postselections(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::num_qubits(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::observable_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::qec::QecCompiledRows::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::qec::QecCompiledRows::packed_row_words(&self) -> usize
+pub fn prism_q::qec::QecCompiledRows::postselection_expected(&self) -> &[bool]
+pub fn prism_q::qec::QecCompiledRows::postselection_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::qec::QecCompiledRows::postselection_predicates(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&[usize], bool)> + '_
+pub fn prism_q::qec::QecCompiledRows::postselection_rows(&self) -> &[alloc::vec::Vec<usize>]
 pub struct prism_q::qec::QecCompiledSampler
 impl prism_q::QecCompiledSampler
 pub fn prism_q::QecCompiledSampler::num_detectors(&self) -> usize
@@ -2583,15 +2913,15 @@ pub struct prism_q::qec::QecCorrelatedBranch
 pub prism_q::qec::QecCorrelatedBranch::probability: f64
 pub prism_q::qec::QecCorrelatedBranch::terms: alloc::vec::Vec<prism_q::qec::QecPauli>
 pub struct prism_q::qec::QecMeasurementRow
-impl prism_q::QecMeasurementRow
-pub fn prism_q::QecMeasurementRow::from_terms(usize, &[prism_q::qec::QecPauli]) -> prism_q::error::Result<Self>
-pub fn prism_q::QecMeasurementRow::num_qubits(&self) -> usize
-pub fn prism_q::QecMeasurementRow::pauli_at(&self, usize) -> core::option::Option<prism_q::qec::QecBasis>
-pub fn prism_q::QecMeasurementRow::single(usize, prism_q::qec::QecBasis, usize) -> prism_q::error::Result<Self>
-pub fn prism_q::QecMeasurementRow::terms(&self) -> alloc::vec::Vec<prism_q::qec::QecPauli>
-pub fn prism_q::QecMeasurementRow::weight(&self) -> usize
-pub fn prism_q::QecMeasurementRow::x_mask(&self) -> &[u64]
-pub fn prism_q::QecMeasurementRow::z_mask(&self) -> &[u64]
+impl prism_q::qec::QecMeasurementRow
+pub fn prism_q::qec::QecMeasurementRow::from_terms(usize, &[prism_q::qec::QecPauli]) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::QecMeasurementRow::num_qubits(&self) -> usize
+pub fn prism_q::qec::QecMeasurementRow::pauli_at(&self, usize) -> core::option::Option<prism_q::qec::QecBasis>
+pub fn prism_q::qec::QecMeasurementRow::single(usize, prism_q::qec::QecBasis, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::QecMeasurementRow::terms(&self) -> alloc::vec::Vec<prism_q::qec::QecPauli>
+pub fn prism_q::qec::QecMeasurementRow::weight(&self) -> usize
+pub fn prism_q::qec::QecMeasurementRow::x_mask(&self) -> &[u64]
+pub fn prism_q::qec::QecMeasurementRow::z_mask(&self) -> &[u64]
 pub struct prism_q::qec::QecObservableEstimate
 pub prism_q::qec::QecObservableEstimate::mean: f64
 pub prism_q::qec::QecObservableEstimate::num_shots: usize
@@ -2633,7 +2963,6 @@ pub fn prism_q::qec::QecProgram::feedforward(&mut self, &[prism_q::qec::QecRecor
 pub fn prism_q::qec::QecProgram::from_ops(usize, prism_q::qec::QecOptions, alloc::vec::Vec<prism_q::qec::QecOp>) -> prism_q::error::Result<Self>
 pub fn prism_q::qec::QecProgram::from_stim(&str) -> prism_q::error::Result<Self>
 pub fn prism_q::qec::QecProgram::from_text(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::qec::QecProgram::has_leakage(&self) -> bool
 pub fn prism_q::qec::QecProgram::measure(&mut self, prism_q::qec::QecBasis, usize) -> prism_q::error::Result<usize>
 pub fn prism_q::qec::QecProgram::measure_pauli_product(&mut self, &[prism_q::qec::QecPauli]) -> prism_q::error::Result<usize>
 pub fn prism_q::qec::QecProgram::measure_x(&mut self, usize) -> prism_q::error::Result<usize>
@@ -2764,12 +3093,12 @@ pub fn prism_q::UnionFindDecoder::num_heralds(&self) -> usize
 pub fn prism_q::UnionFindDecoder::num_observables(&self) -> usize
 pub const prism_q::qec::MAX_COHERENT_SURFACE_DISTANCE: usize
 pub const prism_q::qec::MAX_MAJORANA_SURFACE_DISTANCE: usize
-pub fn prism_q::qec::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
+pub fn prism_q::qec::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::qec::QecCompiledRows>
 pub fn prism_q::qec::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::qec::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::qec::run_qec_program(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::qec::run_qec_program_reference(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
-pub fn prism_q::qec::run_qec_program_spd_rerouted(&prism_q::qec::QecProgram, &[prism_q::QecObservableReroute]) -> prism_q::error::Result<prism_q::QecSampleResult>
+pub fn prism_q::qec::run_qec_program_spd_rerouted(&prism_q::qec::QecProgram, &[prism_q::qec::QecObservableReroute]) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::qec::run_qec_program_with_strategy(&prism_q::qec::QecProgram, prism_q::QecTStrategy) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub mod prism_q::sim
 pub mod prism_q::sim::braket
@@ -2783,33 +3112,33 @@ pub prism_q::sim::braket::ResultValue::StateVector(alloc::vec::Vec<num_complex::
 pub prism_q::sim::braket::ResultValue::Variance(alloc::vec::Vec<f64>)
 pub mod prism_q::sim::calibration
 pub mod prism_q::sim::calibration::presets
-pub fn prism_q::sim::calibration::presets::neutral_atom(usize) -> prism_q::DeviceCalibration
-pub fn prism_q::sim::calibration::presets::superconducting_transmon(usize) -> prism_q::DeviceCalibration
-pub fn prism_q::sim::calibration::presets::trapped_ion(usize) -> prism_q::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::neutral_atom(usize) -> prism_q::sim::calibration::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::superconducting_transmon(usize) -> prism_q::sim::calibration::DeviceCalibration
+pub fn prism_q::sim::calibration::presets::trapped_ion(usize) -> prism_q::sim::calibration::DeviceCalibration
 pub struct prism_q::sim::calibration::DeviceCalibration
-impl prism_q::DeviceCalibration
-pub fn prism_q::DeviceCalibration::gate1q(&self) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate2q(&self) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate_times(&self) -> prism_q::GateTimes
-pub fn prism_q::DeviceCalibration::new(alloc::vec::Vec<prism_q::QubitCalibration>, prism_q::GateCalibration, prism_q::GateCalibration) -> prism_q::error::Result<Self>
-pub fn prism_q::DeviceCalibration::num_qubits(&self) -> usize
-pub fn prism_q::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::DeviceCalibration::qubit(&self, usize) -> &prism_q::QubitCalibration
-pub fn prism_q::DeviceCalibration::qubits(&self) -> &[prism_q::QubitCalibration]
-pub fn prism_q::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::DeviceCalibration::with_pair(self, usize, usize, prism_q::GateCalibration) -> prism_q::error::Result<Self>
+impl prism_q::sim::calibration::DeviceCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate1q(&self) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate2q(&self) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate_times(&self) -> prism_q::sim::calibration::GateTimes
+pub fn prism_q::sim::calibration::DeviceCalibration::new(alloc::vec::Vec<prism_q::sim::calibration::QubitCalibration>, prism_q::sim::calibration::GateCalibration, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
+pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
+pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::sim::calibration::GateCalibration
 pub prism_q::sim::calibration::GateCalibration::error: f64
 pub prism_q::sim::calibration::GateCalibration::time: f64
 pub struct prism_q::sim::calibration::GateTimes
-impl prism_q::GateTimes
-pub fn prism_q::GateTimes::new(f64, f64) -> Self
-pub fn prism_q::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
-pub fn prism_q::GateTimes::with_measure(self, f64) -> Self
-pub fn prism_q::GateTimes::with_pair(self, usize, usize, f64) -> Self
-pub fn prism_q::GateTimes::with_reset(self, f64) -> Self
+impl prism_q::sim::calibration::GateTimes
+pub fn prism_q::sim::calibration::GateTimes::new(f64, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_measure(self, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_pair(self, usize, usize, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_reset(self, f64) -> Self
 pub struct prism_q::sim::calibration::QubitCalibration
 pub prism_q::sim::calibration::QubitCalibration::p01: f64
 pub prism_q::sim::calibration::QubitCalibration::p10: f64
@@ -2820,40 +3149,40 @@ pub mod prism_q::sim::compiled
 pub prism_q::sim::compiled::ShotLayout::MeasMajor
 pub prism_q::sim::compiled::ShotLayout::ShotMajor
 pub struct prism_q::sim::compiled::CompiledDetectorSampler
-impl prism_q::CompiledDetectorSampler
-pub fn prism_q::CompiledDetectorSampler::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::CompiledDetectorSampler::num_detectors(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::num_measurements(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::num_observables(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::CompiledDetectorSampler::rank(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::sample_detector_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledDetectorSampler::sample_detectors_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A) -> prism_q::error::Result<()>
-pub fn prism_q::CompiledDetectorSampler::sample_detectors_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_measurements_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_observables_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_packed(&mut self, usize) -> prism_q::error::Result<prism_q::DetectorSampleBatch>
-pub fn prism_q::CompiledDetectorSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::sim::compiled::CompiledDetectorSampler
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_detectors(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_measurements(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_observables(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::rank(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detector_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detectors_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A) -> prism_q::error::Result<()>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detectors_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_measurements_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_observables_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_packed(&mut self, usize) -> prism_q::error::Result<prism_q::sim::compiled::DetectorSampleBatch>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub struct prism_q::sim::compiled::CompiledSampler
-impl prism_q::CompiledSampler
-pub fn prism_q::CompiledSampler::exact_counts(&self) -> core::option::Option<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledSampler::num_measurements(&self) -> usize
-pub fn prism_q::CompiledSampler::parity_report(&self) -> alloc::string::String
-pub fn prism_q::CompiledSampler::parity_stats(&self) -> core::option::Option<prism_q::ParityStats>
-pub fn prism_q::CompiledSampler::rank(&self) -> usize
-pub fn prism_q::CompiledSampler::sample(&mut self) -> alloc::vec::Vec<bool>
-pub fn prism_q::CompiledSampler::sample_bulk(&mut self, usize) -> alloc::vec::Vec<alloc::vec::Vec<bool>>
-pub fn prism_q::CompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
-pub fn prism_q::CompiledSampler::sample_bulk_packed_device(&mut self, usize) -> prism_q::error::Result<prism_q::DevicePackedShots>
-pub fn prism_q::CompiledSampler::sample_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A)
-pub fn prism_q::CompiledSampler::sample_chunked_with_size<A: prism_q::ShotAccumulator>(&mut self, usize, usize, &mut A)
-pub fn prism_q::CompiledSampler::sample_counts(&mut self, usize) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
-pub fn prism_q::CompiledSampler::sample_detection_events(&mut self, &[(usize, usize)], usize) -> prism_q::PackedShots
-pub fn prism_q::CompiledSampler::sample_marginals(&mut self, usize) -> alloc::vec::Vec<f64>
-pub fn prism_q::CompiledSampler::try_sample_bulk_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledSampler::try_sample_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledSampler::try_sample_marginals(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::CompiledSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::sim::compiled::CompiledSampler
+pub fn prism_q::sim::compiled::CompiledSampler::exact_counts(&self) -> core::option::Option<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledSampler::num_measurements(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledSampler::parity_report(&self) -> alloc::string::String
+pub fn prism_q::sim::compiled::CompiledSampler::parity_stats(&self) -> core::option::Option<prism_q::ParityStats>
+pub fn prism_q::sim::compiled::CompiledSampler::rank(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledSampler::sample(&mut self) -> alloc::vec::Vec<bool>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk(&mut self, usize) -> alloc::vec::Vec<alloc::vec::Vec<bool>>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk_packed_device(&mut self, usize) -> prism_q::error::Result<prism_q::DevicePackedShots>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A)
+pub fn prism_q::sim::compiled::CompiledSampler::sample_chunked_with_size<A: prism_q::ShotAccumulator>(&mut self, usize, usize, &mut A)
+pub fn prism_q::sim::compiled::CompiledSampler::sample_counts(&mut self, usize) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_detection_events(&mut self, &[(usize, usize)], usize) -> prism_q::PackedShots
+pub fn prism_q::sim::compiled::CompiledSampler::sample_marginals(&mut self, usize) -> alloc::vec::Vec<f64>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_bulk_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_marginals(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::compiled::CompiledSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub struct prism_q::sim::compiled::CorrelatorAccumulator
 impl prism_q::CorrelatorAccumulator
 pub fn prism_q::CorrelatorAccumulator::correlators(&self) -> alloc::vec::Vec<f64>
@@ -2948,102 +3277,13 @@ impl prism_q::ShotAccumulator for prism_q::NullAccumulator
 pub fn prism_q::NullAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 impl prism_q::ShotAccumulator for prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::accumulate(&mut self, &prism_q::PackedShots)
-pub fn prism_q::sim::compiled::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::CompiledDetectorSampler>
-pub fn prism_q::sim::compiled::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::CompiledSampler>
-pub fn prism_q::sim::compiled::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::CompiledSampler>
+pub fn prism_q::sim::compiled::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledDetectorSampler>
+pub fn prism_q::sim::compiled::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
+pub fn prism_q::sim::compiled::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
 pub fn prism_q::sim::compiled::default_chunk_size(usize) -> usize
 pub fn prism_q::sim::compiled::optimal_chunk_size(usize, usize) -> usize
 pub fn prism_q::sim::compiled::run_shots_compiled(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::compiled::run_shots_compiled_with_gpu(&prism_q::circuit::Circuit, usize, u64, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::ShotsResult>
-pub mod prism_q::sim::cubic_phase
-pub struct prism_q::sim::cubic_phase::CubicPhaseOptions
-pub prism_q::sim::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize
-pub prism_q::sim::cubic_phase::CubicPhaseOptions::max_rank: usize
-impl core::default::Default for prism_q::CubicPhaseOptions
-pub fn prism_q::CubicPhaseOptions::default() -> Self
-pub struct prism_q::sim::cubic_phase::CubicPhaseState
-impl prism_q::CubicPhaseState
-pub fn prism_q::CubicPhaseState::apply_ccx(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_ccz(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_ch_xy(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cs(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cs_pow(&mut self, usize, usize, u8) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_csdg(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cx(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cz(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_h(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_s(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_swap(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sx(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sxdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_t(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_t_pow(&mut self, usize, u8) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_tdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_x(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_y(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_z(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::compact(&mut self)
-pub fn prism_q::CubicPhaseState::from_circuit(&prism_q::circuit::Circuit, prism_q::CubicPhaseOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::CubicPhaseState::max_cubic_terms(&self) -> usize
-pub fn prism_q::CubicPhaseState::max_rank(&self) -> usize
-pub fn prism_q::CubicPhaseState::num_qubits(&self) -> usize
-pub fn prism_q::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::rank(&self) -> usize
-pub fn prism_q::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::CubicPhaseState::zero_state(usize, prism_q::CubicPhaseOptions) -> Self
-pub struct prism_q::sim::cubic_phase::HypergraphC3
-impl prism_q::HypergraphC3
-pub fn prism_q::HypergraphC3::add_ccz(&mut self, usize, usize, usize)
-pub fn prism_q::HypergraphC3::add_cz(&mut self, usize, usize)
-pub fn prism_q::HypergraphC3::add_phase_s(&mut self, usize, u8)
-pub fn prism_q::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
-pub fn prism_q::HypergraphC3::new(usize) -> Self
-pub fn prism_q::HypergraphC3::num_qubits(&self) -> usize
-pub mod prism_q::sim::cyclotomic
-pub struct prism_q::sim::cyclotomic::CyclotomicEquivalenceReport
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::equivalent: bool
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::exact_phase: bool
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::first_mismatch_basis: core::option::Option<u64>
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::gpu_tiles: usize
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::mismatch_count: u64
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::num_primes: usize
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::num_qubits: usize
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::probes_run: usize
-pub prism_q::sim::cyclotomic::CyclotomicEquivalenceReport::used_gpu: bool
-pub struct prism_q::sim::cyclotomic::CyclotomicGpuOracle
-impl prism_q::CyclotomicGpuOracle
-pub fn prism_q::CyclotomicGpuOracle::check_equivalence(&mut self, &prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::CyclotomicGpuOracle::check_zero_support(&mut self, &prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
-pub fn prism_q::CyclotomicGpuOracle::new(usize, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::CyclotomicGpuOracle::num_qubits(&self) -> usize
-pub struct prism_q::sim::cyclotomic::CyclotomicOptions
-pub prism_q::sim::cyclotomic::CyclotomicOptions::ignore_global_phase: bool
-pub prism_q::sim::cyclotomic::CyclotomicOptions::num_primes: usize
-pub prism_q::sim::cyclotomic::CyclotomicOptions::probe_inputs: usize
-pub prism_q::sim::cyclotomic::CyclotomicOptions::probe_seed: u64
-impl prism_q::CyclotomicOptions
-pub fn prism_q::CyclotomicOptions::with_ignore_global_phase(self, bool) -> Self
-pub fn prism_q::CyclotomicOptions::with_num_primes(self, usize) -> Self
-pub fn prism_q::CyclotomicOptions::with_probe_inputs(self, usize) -> Self
-pub fn prism_q::CyclotomicOptions::with_probe_seed(self, u64) -> Self
-impl core::default::Default for prism_q::CyclotomicOptions
-pub fn prism_q::CyclotomicOptions::default() -> Self
-pub struct prism_q::sim::cyclotomic::CyclotomicSupportReport
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::first_forbidden_basis: core::option::Option<u64>
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::forbidden_leak_count: u64
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::gpu_tiles: usize
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::num_primes: usize
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::num_qubits: usize
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::queried_nonzero: alloc::vec::Vec<bool>
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::support_count: u64
-pub prism_q::sim::cyclotomic::CyclotomicSupportReport::used_gpu: bool
-pub fn prism_q::sim::cyclotomic::check_clifford_t_equivalence(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::sim::cyclotomic::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::sim::cyclotomic::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
-pub fn prism_q::sim::cyclotomic::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
 pub mod prism_q::sim::gradient
 pub struct prism_q::sim::gradient::ExpectationGradient
 pub prism_q::sim::gradient::ExpectationGradient::gradient: alloc::vec::Vec<f64>
@@ -3091,14 +3331,6 @@ pub fn prism_q::PreparedAdjoint::num_params(&self) -> usize
 pub fn prism_q::sim::gradient::run_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_expectation_gradient_shift(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::sim::gradient::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
-pub mod prism_q::sim::homological
-pub struct prism_q::sim::homological::ErrorChainComplex
-impl prism_q::ErrorChainComplex
-pub fn prism_q::ErrorChainComplex::boundary_dim(&self) -> usize
-pub fn prism_q::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<Self>
-pub fn prism_q::ErrorChainComplex::homology_dim(&self) -> usize
-pub fn prism_q::ErrorChainComplex::noisy_marginals(&self, &[f64]) -> alloc::vec::Vec<f64>
-pub fn prism_q::sim::homological::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub mod prism_q::sim::noise
 pub mod prism_q::sim::noise::builder
 pub struct prism_q::sim::noise::builder::DriftDistribution
@@ -3131,7 +3363,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 #[non_exhaustive] pub enum prism_q::sim::noise::NoiseChannel
@@ -3202,7 +3434,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::sim::noise::NoiseEvent
@@ -3242,42 +3474,6 @@ pub prism_q::sim::noise::ReadoutError::p10: f64
 pub fn prism_q::sim::noise::compile_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
 pub fn prism_q::sim::noise::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::sim::noise::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
-pub mod prism_q::sim::orbit
-#[non_exhaustive] pub enum prism_q::sim::orbit::OrbitSymmetryKind
-pub prism_q::sim::orbit::OrbitSymmetryKind::Ring
-pub prism_q::sim::orbit::OrbitSymmetryKind::Ring::num_qubits: usize
-pub prism_q::sim::orbit::OrbitSymmetryKind::Ring::z2_flip: bool
-pub prism_q::sim::orbit::OrbitSymmetryKind::Torus
-pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::lx: usize
-pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::ly: usize
-pub prism_q::sim::orbit::OrbitSymmetryKind::Torus::z2_flip: bool
-pub prism_q::sim::orbit::OrbitSymmetryKind::TwinBlocks
-pub prism_q::sim::orbit::OrbitSymmetryKind::TwinBlocks::block_sizes: alloc::vec::Vec<usize>
-pub struct prism_q::sim::orbit::OrbitOptions
-pub prism_q::sim::orbit::OrbitOptions::angle_tolerance: f64
-pub prism_q::sim::orbit::OrbitOptions::max_csr_bytes: usize
-pub prism_q::sim::orbit::OrbitOptions::max_dimension: usize
-impl prism_q::OrbitOptions
-pub fn prism_q::OrbitOptions::with_angle_tolerance(self, f64) -> Self
-pub fn prism_q::OrbitOptions::with_max_csr_bytes(self, usize) -> Self
-pub fn prism_q::OrbitOptions::with_max_dimension(self, usize) -> Self
-impl core::default::Default for prism_q::OrbitOptions
-pub fn prism_q::OrbitOptions::default() -> Self
-pub struct prism_q::sim::orbit::OrbitReport
-pub prism_q::sim::orbit::OrbitReport::cached_csr: bool
-pub prism_q::sim::orbit::OrbitReport::compression_ratio: f64
-pub prism_q::sim::orbit::OrbitReport::reduced_dim: usize
-pub prism_q::sim::orbit::OrbitReport::symmetry: prism_q::OrbitSymmetryKind
-pub struct prism_q::sim::orbit::OrbitState
-impl prism_q::OrbitState
-pub fn prism_q::OrbitState::expect_z(&self, usize) -> prism_q::error::Result<f64>
-pub fn prism_q::OrbitState::expect_zz(&self, usize, usize) -> prism_q::error::Result<f64>
-pub fn prism_q::OrbitState::norm_sqr(&self) -> f64
-pub fn prism_q::OrbitState::num_qubits(&self) -> usize
-pub fn prism_q::OrbitState::report(&self) -> &prism_q::OrbitReport
-pub fn prism_q::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
-pub fn prism_q::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::sim::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<prism_q::OrbitState>
 pub mod prism_q::sim::shadow
 #[non_exhaustive] pub enum prism_q::sim::shadow::ShadowEnsemble
 pub prism_q::sim::shadow::ShadowEnsemble::DerandomizedPauli
@@ -3336,49 +3532,6 @@ pub prism_q::sim::shadow::ShadowEstimate::median_of_means: f64
 pub prism_q::sim::shadow::ShadowEstimate::num_batches: usize
 pub prism_q::sim::shadow::ShadowEstimate::shadow_norm_bound: f64
 pub prism_q::sim::shadow::ShadowEstimate::std_error: f64
-pub mod prism_q::sim::spectral_dm
-pub struct prism_q::sim::spectral_dm::SpectralDmGradient
-pub prism_q::sim::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
-pub prism_q::sim::spectral_dm::SpectralDmGradient::report: prism_q::SpectralDmReport
-pub prism_q::sim::spectral_dm::SpectralDmGradient::value: f64
-pub struct prism_q::sim::spectral_dm::SpectralDmOptions
-pub prism_q::sim::spectral_dm::SpectralDmOptions::eigen_cutoff: f64
-pub prism_q::sim::spectral_dm::SpectralDmOptions::fuse_unitary_runs: bool
-pub prism_q::sim::spectral_dm::SpectralDmOptions::max_rank: usize
-impl core::default::Default for prism_q::SpectralDmOptions
-pub fn prism_q::SpectralDmOptions::default() -> Self
-pub struct prism_q::sim::spectral_dm::SpectralDmReport
-pub prism_q::sim::spectral_dm::SpectralDmReport::compression_steps: usize
-pub prism_q::sim::spectral_dm::SpectralDmReport::discarded_trace: f64
-pub prism_q::sim::spectral_dm::SpectralDmReport::max_rank_seen: usize
-pub prism_q::sim::spectral_dm::SpectralDmReport::purity: f64
-pub prism_q::sim::spectral_dm::SpectralDmReport::rank: usize
-pub prism_q::sim::spectral_dm::SpectralDmReport::trace: f64
-pub struct prism_q::sim::spectral_dm::SpectralDmState
-impl prism_q::SpectralDmState
-pub fn prism_q::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::from_pure_state_with_gpu(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::new_with_gpu(usize, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
-pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::SpectralDmState::purity(&self) -> f64
-pub fn prism_q::SpectralDmState::rank(&self) -> usize
-pub fn prism_q::SpectralDmState::report(&self) -> prism_q::SpectralDmReport
-pub fn prism_q::SpectralDmState::trace(&self) -> f64
-pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
-pub fn prism_q::sim::spectral_dm::run_spectral_dm_gradient_with_gpu(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub mod prism_q::sim::stabilizer_rank
 pub struct prism_q::sim::stabilizer_rank::StabRankResult
 pub prism_q::sim::stabilizer_rank::StabRankResult::discarded_weight: f64
@@ -3394,224 +3547,6 @@ pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_approx(&prism_q::circu
 pub fn prism_q::sim::stabilizer_rank::run_stabilizer_rank_shots(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::sim::stabilizer_rank::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64
-pub mod prism_q::sim::supersite
-pub struct prism_q::sim::supersite::SuperSiteOptions
-pub prism_q::sim::supersite::SuperSiteOptions::max_bond_dim: usize
-pub prism_q::sim::supersite::SuperSiteOptions::max_memory_bytes: core::option::Option<usize>
-pub prism_q::sim::supersite::SuperSiteOptions::svd_epsilon: f64
-impl prism_q::SuperSiteOptions
-pub fn prism_q::SuperSiteOptions::with_max_bond_dim(self, usize) -> Self
-pub fn prism_q::SuperSiteOptions::with_max_memory_bytes(self, core::option::Option<usize>) -> Self
-pub fn prism_q::SuperSiteOptions::with_svd_epsilon(self, f64) -> Self
-impl core::default::Default for prism_q::SuperSiteOptions
-pub fn prism_q::SuperSiteOptions::default() -> Self
-pub struct prism_q::sim::supersite::SuperSiteReport
-pub prism_q::sim::supersite::SuperSiteReport::fidelity_lower_bound: f64
-pub prism_q::sim::supersite::SuperSiteReport::num_patches: usize
-pub prism_q::sim::supersite::SuperSiteReport::num_qubits: usize
-pub prism_q::sim::supersite::SuperSiteReport::peak_bond_dim: usize
-pub prism_q::sim::supersite::SuperSiteReport::resting_bytes: usize
-pub prism_q::sim::supersite::SuperSiteReport::truncation_discarded: f64
-pub struct prism_q::sim::supersite::SuperSiteState
-impl prism_q::SuperSiteState
-pub fn prism_q::SuperSiteState::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
-pub fn prism_q::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::SuperSiteState::fidelity_lower_bound(&self) -> f64
-pub fn prism_q::SuperSiteState::new(&[usize], prism_q::SuperSiteOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SuperSiteState::num_patches(&self) -> usize
-pub fn prism_q::SuperSiteState::num_qubits(&self) -> usize
-pub fn prism_q::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::SuperSiteState::report(&self) -> prism_q::SuperSiteReport
-pub fn prism_q::SuperSiteState::truncation_discarded(&self) -> f64
-impl core::fmt::Debug for prism_q::SuperSiteState
-pub fn prism_q::SuperSiteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub mod prism_q::sim::surrogate
-pub struct prism_q::sim::surrogate::SurrogateOptions
-pub prism_q::sim::surrogate::SurrogateOptions::allow_unconverged: bool
-pub prism_q::sim::surrogate::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>
-pub prism_q::sim::surrogate::SurrogateOptions::max_bond_dim: usize
-pub prism_q::sim::surrogate::SurrogateOptions::max_degree_per_param: usize
-pub prism_q::sim::surrogate::SurrogateOptions::max_oracle_calls: usize
-pub prism_q::sim::surrogate::SurrogateOptions::max_sweeps: usize
-pub prism_q::sim::surrogate::SurrogateOptions::tolerance: f64
-impl prism_q::SurrogateOptions
-pub fn prism_q::SurrogateOptions::with_allow_unconverged(self, bool) -> Self
-pub fn prism_q::SurrogateOptions::with_degrees(self, alloc::vec::Vec<usize>) -> Self
-pub fn prism_q::SurrogateOptions::with_max_bond_dim(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_degree_per_param(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_oracle_calls(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_sweeps(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_tolerance(self, f64) -> Self
-impl core::default::Default for prism_q::SurrogateOptions
-pub fn prism_q::SurrogateOptions::default() -> Self
-pub struct prism_q::sim::surrogate::SurrogateReport
-pub prism_q::sim::surrogate::SurrogateReport::converged: bool
-pub prism_q::sim::surrogate::SurrogateReport::grid_dims: alloc::vec::Vec<usize>
-pub prism_q::sim::surrogate::SurrogateReport::max_bond_dim: usize
-pub prism_q::sim::surrogate::SurrogateReport::num_params: usize
-pub prism_q::sim::surrogate::SurrogateReport::oracle_calls: usize
-pub prism_q::sim::surrogate::SurrogateReport::param_order: alloc::vec::Vec<usize>
-pub prism_q::sim::surrogate::SurrogateReport::residual: f64
-pub prism_q::sim::surrogate::SurrogateReport::sweeps: usize
-pub struct prism_q::sim::surrogate::TrigonometricSurrogate
-impl prism_q::TrigonometricSurrogate
-pub fn prism_q::TrigonometricSurrogate::eval(&self, &[f64]) -> prism_q::error::Result<f64>
-pub fn prism_q::TrigonometricSurrogate::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
-pub fn prism_q::TrigonometricSurrogate::eval_and_grad_into(&self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
-pub fn prism_q::TrigonometricSurrogate::eval_many<V: core::convert::AsRef<[f64]>>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::TrigonometricSurrogate::num_params(&self) -> usize
-pub fn prism_q::TrigonometricSurrogate::report(&self) -> &prism_q::SurrogateReport
-pub mod prism_q::sim::unified_pauli
-#[non_exhaustive] pub enum prism_q::sim::unified_pauli::MitmScheduleMode
-pub prism_q::sim::unified_pauli::MitmScheduleMode::FixedFraction(f64)
-pub prism_q::sim::unified_pauli::MitmScheduleMode::FixedLayer(usize)
-pub prism_q::sim::unified_pauli::MitmScheduleMode::OnlinePingPong
-pub enum prism_q::sim::unified_pauli::PauliAxis
-pub prism_q::sim::unified_pauli::PauliAxis::X
-pub prism_q::sim::unified_pauli::PauliAxis::Y
-pub prism_q::sim::unified_pauli::PauliAxis::Z
-impl prism_q::PauliAxis
-pub fn prism_q::PauliAxis::from_letter(char) -> core::option::Option<Self>
-pub fn prism_q::PauliAxis::letter(self) -> char
-impl core::convert::From<prism_q::qec::QecBasis> for prism_q::PauliAxis
-pub fn prism_q::PauliAxis::from(prism_q::qec::QecBasis) -> Self
-pub enum prism_q::sim::unified_pauli::PauliInitialState
-pub prism_q::sim::unified_pauli::PauliInitialState::ComputationalBasis(alloc::vec::Vec<u64>)
-pub prism_q::sim::unified_pauli::PauliInitialState::ProductBloch(alloc::vec::Vec<[f64; 3]>)
-pub prism_q::sim::unified_pauli::PauliInitialState::Zero
-impl prism_q::sim::unified_pauli::PauliInitialState
-pub fn prism_q::sim::unified_pauli::PauliInitialState::from_basis_bits(&[bool]) -> Self
-pub fn prism_q::sim::unified_pauli::PauliInitialState::from_basis_index(usize, u64) -> Self
-pub fn prism_q::sim::unified_pauli::PauliInitialState::from_bloch_vectors(alloc::vec::Vec<[f64; 3]>) -> Self
-pub fn prism_q::sim::unified_pauli::PauliInitialState::from_product_qubits(&[[num_complex::Complex64; 2]]) -> prism_q::error::Result<Self>
-#[non_exhaustive] pub enum prism_q::sim::unified_pauli::SpdTruncation
-pub prism_q::sim::unified_pauli::SpdTruncation::Budget
-pub prism_q::sim::unified_pauli::SpdTruncation::Budget::max_terms: usize
-pub prism_q::sim::unified_pauli::SpdTruncation::Threshold
-pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::epsilon: f64
-pub prism_q::sim::unified_pauli::SpdTruncation::Threshold::max_terms: usize
-pub struct prism_q::sim::unified_pauli::MitmOptions
-pub prism_q::sim::unified_pauli::MitmOptions::enable_light_cone: bool
-pub prism_q::sim::unified_pauli::MitmOptions::mps_max_bond_dim: usize
-pub prism_q::sim::unified_pauli::MitmOptions::mps_svd_epsilon: f64
-pub prism_q::sim::unified_pauli::MitmOptions::schedule: prism_q::MitmScheduleMode
-pub prism_q::sim::unified_pauli::MitmOptions::seed: u64
-pub prism_q::sim::unified_pauli::MitmOptions::spd_truncation: prism_q::SpdTruncation
-pub prism_q::sim::unified_pauli::MitmOptions::staircase_support_fraction: f64
-pub prism_q::sim::unified_pauli::MitmOptions::target_error: f64
-impl core::default::Default for prism_q::MitmOptions
-pub fn prism_q::MitmOptions::default() -> Self
-pub struct prism_q::sim::unified_pauli::MitmResult
-pub prism_q::sim::unified_pauli::MitmResult::backward_layers: usize
-pub prism_q::sim::unified_pauli::MitmResult::backward_support_qubits: usize
-pub prism_q::sim::unified_pauli::MitmResult::certified_error_bound: f64
-pub prism_q::sim::unified_pauli::MitmResult::forward_layers: usize
-pub prism_q::sim::unified_pauli::MitmResult::mps_error_term: f64
-pub prism_q::sim::unified_pauli::MitmResult::mps_peak_bond_dim: usize
-pub prism_q::sim::unified_pauli::MitmResult::mps_truncation_angle: f64
-pub prism_q::sim::unified_pauli::MitmResult::spd_discarded_l1: f64
-pub prism_q::sim::unified_pauli::MitmResult::spd_discarded_l2: f64
-pub prism_q::sim::unified_pauli::MitmResult::spd_meeting_terms: usize
-pub prism_q::sim::unified_pauli::MitmResult::spd_peak_terms: usize
-pub prism_q::sim::unified_pauli::MitmResult::total_layers: usize
-pub prism_q::sim::unified_pauli::MitmResult::value: f64
-pub struct prism_q::sim::unified_pauli::PauliDagAd
-impl prism_q::PauliDagAd
-pub fn prism_q::PauliDagAd::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliDagOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::PauliDagAd::evaluate(&self, &[f64]) -> prism_q::error::Result<prism_q::PauliDagGradient>
-pub fn prism_q::PauliDagAd::evaluate_at_template(&self) -> prism_q::PauliDagGradient
-pub fn prism_q::PauliDagAd::is_exact(&self) -> bool
-pub fn prism_q::PauliDagAd::l1_discarded(&self) -> f64
-pub fn prism_q::PauliDagAd::l2_discarded(&self) -> f64
-pub fn prism_q::PauliDagAd::num_params(&self) -> usize
-pub fn prism_q::PauliDagAd::peak_terms(&self) -> usize
-pub struct prism_q::sim::unified_pauli::PauliDagGradient
-pub prism_q::sim::unified_pauli::PauliDagGradient::exact: bool
-pub prism_q::sim::unified_pauli::PauliDagGradient::gradient: alloc::vec::Vec<f64>
-pub prism_q::sim::unified_pauli::PauliDagGradient::l1_discarded: f64
-pub prism_q::sim::unified_pauli::PauliDagGradient::l2_discarded: f64
-pub prism_q::sim::unified_pauli::PauliDagGradient::peak_terms: usize
-pub prism_q::sim::unified_pauli::PauliDagGradient::value: f64
-pub struct prism_q::sim::unified_pauli::PauliDagOptions
-pub prism_q::sim::unified_pauli::PauliDagOptions::max_terms: usize
-pub prism_q::sim::unified_pauli::PauliDagOptions::prune_threshold: f64
-impl prism_q::PauliDagOptions
-pub fn prism_q::PauliDagOptions::new() -> Self
-pub fn prism_q::PauliDagOptions::with_max_terms(self, usize) -> Self
-pub fn prism_q::PauliDagOptions::with_prune_threshold(self, f64) -> Self
-impl core::default::Default for prism_q::PauliDagOptions
-pub fn prism_q::PauliDagOptions::default() -> Self
-pub struct prism_q::sim::unified_pauli::PauliPathMarginalsResult
-pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::marginals: alloc::vec::Vec<(f64, f64)>
-pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::peak_terms: usize
-pub prism_q::sim::unified_pauli::PauliPathMarginalsResult::total_discarded: f64
-pub struct prism_q::sim::unified_pauli::PauliPathResult
-pub prism_q::sim::unified_pauli::PauliPathResult::mean: f64
-pub prism_q::sim::unified_pauli::PauliPathResult::peak_terms: usize
-pub prism_q::sim::unified_pauli::PauliPathResult::total_discarded: f64
-pub struct prism_q::sim::unified_pauli::PauliPathSubsetResult
-pub prism_q::sim::unified_pauli::PauliPathSubsetResult::peak_terms: usize
-pub prism_q::sim::unified_pauli::PauliPathSubsetResult::probabilities: alloc::vec::Vec<f64>
-pub prism_q::sim::unified_pauli::PauliPathSubsetResult::total_discarded: f64
-pub struct prism_q::sim::unified_pauli::PauliTerm
-pub prism_q::sim::unified_pauli::PauliTerm::axis: prism_q::PauliAxis
-pub prism_q::sim::unified_pauli::PauliTerm::qubit: usize
-impl prism_q::PauliTerm
-pub fn prism_q::PauliTerm::new(usize, prism_q::PauliAxis) -> Self
-pub fn prism_q::PauliTerm::x(usize) -> Self
-pub fn prism_q::PauliTerm::y(usize) -> Self
-pub fn prism_q::PauliTerm::z(usize) -> Self
-pub struct prism_q::sim::unified_pauli::SpdObservableResult
-pub prism_q::sim::unified_pauli::SpdObservableResult::mean: f64
-pub prism_q::sim::unified_pauli::SpdObservableResult::peak_terms: usize
-pub prism_q::sim::unified_pauli::SpdObservableResult::t_count: usize
-pub prism_q::sim::unified_pauli::SpdObservableResult::total_discarded: f64
-pub struct prism_q::sim::unified_pauli::SpdResult
-pub prism_q::sim::unified_pauli::SpdResult::expectations: alloc::vec::Vec<f64>
-pub prism_q::sim::unified_pauli::SpdResult::max_terms: usize
-pub prism_q::sim::unified_pauli::SpdResult::t_count: usize
-pub prism_q::sim::unified_pauli::SpdResult::total_discarded: f64
-pub struct prism_q::sim::unified_pauli::SppObservableResult
-pub prism_q::sim::unified_pauli::SppObservableResult::mean: f64
-pub prism_q::sim::unified_pauli::SppObservableResult::nonzero_fraction: f64
-pub prism_q::sim::unified_pauli::SppObservableResult::num_samples: usize
-pub prism_q::sim::unified_pauli::SppObservableResult::std_error: f64
-pub prism_q::sim::unified_pauli::SppObservableResult::t_count: usize
-pub prism_q::sim::unified_pauli::SppObservableResult::variance: f64
-pub struct prism_q::sim::unified_pauli::SppResult
-pub prism_q::sim::unified_pauli::SppResult::expectations: alloc::vec::Vec<f64>
-pub prism_q::sim::unified_pauli::SppResult::nonzero_fraction: f64
-pub prism_q::sim::unified_pauli::SppResult::num_samples: usize
-pub prism_q::sim::unified_pauli::SppResult::std_errors: alloc::vec::Vec<f64>
-pub prism_q::sim::unified_pauli::SppResult::t_count: usize
-pub const prism_q::sim::unified_pauli::GPU_PAULI_PATH_MAX_QUBITS: usize
-pub fn prism_q::sim::unified_pauli::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
-pub fn prism_q::sim::unified_pauli::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::sim::unified_pauli::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::sim::unified_pauli::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::sim::unified_pauli::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_marginals(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathMarginalsResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_marginals_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathMarginalsResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_budgeted(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_from_state(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_with(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observable_with_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observables_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::unified_pauli::PauliPathResult>>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_observables_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[alloc::vec::Vec<prism_q::PauliTerm>], prism_q::SpdTruncation) -> prism_q::error::Result<alloc::vec::Vec<prism_q::sim::unified_pauli::PauliPathResult>>
-pub fn prism_q::sim::unified_pauli::run_pauli_path_subset_probabilities(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[usize], &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathSubsetResult>
-pub fn prism_q::sim::unified_pauli::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::sim::unified_pauli::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
-pub fn prism_q::sim::unified_pauli::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
-pub fn prism_q::sim::unified_pauli::run_spp_observable_from_state(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], &prism_q::sim::unified_pauli::PauliInitialState, usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 #[non_exhaustive] pub enum prism_q::sim::BackendKind
 pub prism_q::sim::BackendKind::Auto
 pub prism_q::sim::BackendKind::AutoGpu
@@ -3653,9 +3588,6 @@ pub prism_q::sim::BackendKind::TensorNetworkBounded
 pub prism_q::sim::BackendKind::TensorNetworkBounded::tolerance: f64
 pub prism_q::sim::BackendKind::TensorNetworkBp
 pub prism_q::sim::BackendKind::TensorNetworkBp::max_bond_dim: usize
-impl prism_q::BackendKind
-pub fn prism_q::BackendKind::supports_general_noise(&self) -> bool
-pub fn prism_q::BackendKind::supports_noisy_per_shot(&self) -> bool
 #[non_exhaustive] pub enum prism_q::sim::Engine
 pub prism_q::sim::Engine::CompiledSampler
 pub prism_q::sim::Engine::FrameSampler
@@ -3829,8 +3761,6 @@ pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::In
 pub fn prism_q::PauliObservable::new() -> Self
 pub fn prism_q::PauliObservable::num_groups(&self) -> usize
 pub fn prism_q::PauliObservable::num_terms(&self) -> usize
-pub fn prism_q::PauliObservable::split_identity(&self) -> (f64, prism_q::PauliObservable)
-pub fn prism_q::PauliObservable::square(&self) -> prism_q::PauliObservable
 pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::PauliTerm>)]
 impl core::ops::arith::Add for prism_q::PauliObservable
 pub type prism_q::PauliObservable::Output = prism_q::PauliObservable
@@ -3924,19 +3854,22 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[pr
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::ShadowEnsemble, usize) -> prism_q::error::Result<prism_q::ClassicalShadow>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::overlap(self, prism_q::Simulate<'_, prism_q::Seeded>) -> prism_q::error::Result<prism_q::sim::OverlapResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::reduced_density_matrix(self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_jacobian(self, &[prism_q::PauliObservable], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationJacobian>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::overlap(self, prism_q::Simulate<'_, prism_q::Seeded>) -> prism_q::error::Result<prism_q::sim::OverlapResult>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::probabilities_of(self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::reduced_density_matrix(self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::run(self) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::sample_counts(self, usize) -> prism_q::error::Result<prism_q::sim::CountsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::shots(self, usize) -> prism_q::error::Result<prism_q::ShotsResult>
@@ -4014,9 +3947,6 @@ pub prism_q::BackendKind::TensorNetworkBounded
 pub prism_q::BackendKind::TensorNetworkBounded::tolerance: f64
 pub prism_q::BackendKind::TensorNetworkBp
 pub prism_q::BackendKind::TensorNetworkBp::max_bond_dim: usize
-impl prism_q::BackendKind
-pub fn prism_q::BackendKind::supports_general_noise(&self) -> bool
-pub fn prism_q::BackendKind::supports_noisy_per_shot(&self) -> bool
 pub enum prism_q::BpMethod
 pub prism_q::BpMethod::MinSum
 pub prism_q::BpMethod::MinSum::scaling: f64
@@ -4039,15 +3969,6 @@ impl prism_q::ClassicalCondition
 pub fn prism_q::ClassicalCondition::evaluate(&self, &[bool]) -> bool
 pub fn prism_q::ClassicalCondition::negate(&self) -> prism_q::ClassicalCondition
 pub fn prism_q::ClassicalCondition::validate_bits(&self, usize) -> prism_q::error::Result<()>
-pub enum prism_q::CoherentSurfaceNoise
-pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz
-pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz::gamma: f64
-pub prism_q::CoherentSurfaceNoise::AmplitudeDampingRz::rz: f64
-pub prism_q::CoherentSurfaceNoise::Unitary
-pub prism_q::CoherentSurfaceNoise::Unitary::rx: f64
-pub prism_q::CoherentSurfaceNoise::Unitary::ry: f64
-pub prism_q::CoherentSurfaceNoise::Unitary::rz: f64
-pub prism_q::CoherentSurfaceNoise::UnitaryMatrix([[num_complex::Complex64; 2]; 2])
 #[non_exhaustive] pub enum prism_q::Engine
 pub prism_q::Engine::CompiledSampler
 pub prism_q::Engine::FrameSampler
@@ -4160,10 +4081,6 @@ pub prism_q::LimitSource::Request
 pub prism_q::MemoryEstimateKind::Exact
 pub prism_q::MemoryEstimateKind::Unknown
 pub prism_q::MemoryEstimateKind::UpperBound
-#[non_exhaustive] pub enum prism_q::MitmScheduleMode
-pub prism_q::MitmScheduleMode::FixedFraction(f64)
-pub prism_q::MitmScheduleMode::FixedLayer(usize)
-pub prism_q::MitmScheduleMode::OnlinePingPong
 #[non_exhaustive] pub enum prism_q::NoiseChannel
 pub prism_q::NoiseChannel::AmplitudeDamping
 pub prism_q::NoiseChannel::AmplitudeDamping::gamma: f64
@@ -4202,16 +4119,6 @@ pub fn prism_q::NoiseChannel::is_pauli(&self) -> bool
 pub fn prism_q::NoiseChannel::num_qubits(&self) -> usize
 pub fn prism_q::NoiseChannel::pauli_pair_rate(&self) -> core::option::Option<f64>
 pub fn prism_q::NoiseChannel::validate(&self) -> prism_q::error::Result<()>
-#[non_exhaustive] pub enum prism_q::OrbitSymmetryKind
-pub prism_q::OrbitSymmetryKind::Ring
-pub prism_q::OrbitSymmetryKind::Ring::num_qubits: usize
-pub prism_q::OrbitSymmetryKind::Ring::z2_flip: bool
-pub prism_q::OrbitSymmetryKind::Torus
-pub prism_q::OrbitSymmetryKind::Torus::lx: usize
-pub prism_q::OrbitSymmetryKind::Torus::ly: usize
-pub prism_q::OrbitSymmetryKind::Torus::z2_flip: bool
-pub prism_q::OrbitSymmetryKind::TwinBlocks
-pub prism_q::OrbitSymmetryKind::TwinBlocks::block_sizes: alloc::vec::Vec<usize>
 pub enum prism_q::OsdMethod
 pub prism_q::OsdMethod::CombinationSweep
 pub prism_q::OsdMethod::CombinationSweep::order: usize
@@ -4305,7 +4212,6 @@ pub prism_q::QecNoise::XError(f64)
 pub prism_q::QecNoise::YError(f64)
 pub prism_q::QecNoise::ZError(f64)
 impl prism_q::qec::QecNoise
-pub fn prism_q::qec::QecNoise::is_leakage(&self) -> bool
 pub fn prism_q::qec::QecNoise::name(&self) -> &'static str
 pub fn prism_q::qec::QecNoise::probability(&self) -> f64
 #[non_exhaustive] pub enum prism_q::QecOp
@@ -4695,78 +4601,41 @@ pub fn prism_q::ClassicalShadow::estimate_purity(&self, &[usize], usize) -> pris
 pub fn prism_q::ClassicalShadow::estimate_renyi2_entropy(&self, &[usize], usize) -> prism_q::error::Result<prism_q::ShadowEstimate>
 impl prism_q::ClassicalShadow
 pub fn prism_q::ClassicalShadow::estimate_reduced_density_matrix(&self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
-pub struct prism_q::CoherentBmpsOptions
-pub prism_q::CoherentBmpsOptions::max_bond_dim: usize
-pub prism_q::CoherentBmpsOptions::mh_burn_in: usize
-pub prism_q::CoherentBmpsOptions::seed: u64
-pub prism_q::CoherentBmpsOptions::svd_cutoff: f64
-impl core::default::Default for prism_q::qec::coherent_bmps::CoherentBmpsOptions
-pub fn prism_q::qec::coherent_bmps::CoherentBmpsOptions::default() -> Self
-pub struct prism_q::CoherentLogicalChannel
-pub prism_q::CoherentLogicalChannel::kraus: core::option::Option<[[num_complex::Complex64; 2]; 2]>
-pub prism_q::CoherentLogicalChannel::logical_density: [[num_complex::Complex64; 2]; 2]
-pub prism_q::CoherentLogicalChannel::syndrome_probability: f64
-pub struct prism_q::CoherentMultiRoundReport
-pub prism_q::CoherentMultiRoundReport::coherent_infidelity_by_round: alloc::vec::Vec<f64>
-pub prism_q::CoherentMultiRoundReport::effective_sample_size: f64
-pub prism_q::CoherentMultiRoundReport::rounds: usize
-pub prism_q::CoherentMultiRoundReport::shots: usize
-pub prism_q::CoherentMultiRoundReport::twirled_infidelity_by_round: alloc::vec::Vec<f64>
-pub struct prism_q::CoherentSurfaceCode
-impl prism_q::qec::coherent_bmps::CoherentSurfaceCode
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::build_matching_decoder(&self, bool, f64) -> prism_q::error::Result<prism_q::MatchingDecoder>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::distance(&self) -> usize
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::new(usize) -> prism_q::error::Result<Self>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_qubits(&self) -> usize
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_x_stabilizers(&self) -> usize
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceCode::num_z_stabilizers(&self) -> usize
-pub struct prism_q::CoherentSurfaceSimulator
-impl prism_q::qec::coherent_bmps::CoherentSurfaceSimulator
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::code(&self) -> &prism_q::qec::coherent_bmps::CoherentSurfaceCode
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::logical_channel(&self, &[bool], &[bool], &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentLogicalChannel>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::new(prism_q::qec::coherent_bmps::CoherentSurfaceCode, prism_q::qec::coherent_bmps::CoherentSurfaceNoise, prism_q::qec::coherent_bmps::CoherentBmpsOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::options(&self) -> prism_q::qec::coherent_bmps::CoherentBmpsOptions
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::pauli_twirl_syndrome_probability(&self, &[bool], &[bool]) -> prism_q::error::Result<f64>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::sample_syndromes_mh(&self, &[[num_complex::Complex64; 2]; 2], usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentSyndromeSamples>
-pub fn prism_q::qec::coherent_bmps::CoherentSurfaceSimulator::simulate_memory_rounds(&self, &[[num_complex::Complex64; 2]; 2], [f64; 3], usize, usize) -> prism_q::error::Result<prism_q::qec::coherent_bmps::CoherentMultiRoundReport>
-pub struct prism_q::CoherentSyndromeSamples
-pub prism_q::CoherentSyndromeSamples::acceptance_rate: f64
-pub prism_q::CoherentSyndromeSamples::syndromes: alloc::vec::Vec<(alloc::vec::Vec<bool>, alloc::vec::Vec<bool>)>
 pub struct prism_q::CompiledDetectorSampler
-impl prism_q::CompiledDetectorSampler
-pub fn prism_q::CompiledDetectorSampler::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::CompiledDetectorSampler::num_detectors(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::num_measurements(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::num_observables(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::CompiledDetectorSampler::rank(&self) -> usize
-pub fn prism_q::CompiledDetectorSampler::sample_detector_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledDetectorSampler::sample_detectors_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A) -> prism_q::error::Result<()>
-pub fn prism_q::CompiledDetectorSampler::sample_detectors_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_measurements_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_observables_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledDetectorSampler::sample_packed(&mut self, usize) -> prism_q::error::Result<prism_q::DetectorSampleBatch>
-pub fn prism_q::CompiledDetectorSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::sim::compiled::CompiledDetectorSampler
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_detectors(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_measurements(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::num_observables(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::rank(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detector_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detectors_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A) -> prism_q::error::Result<()>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_detectors_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_measurements_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_observables_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::sample_packed(&mut self, usize) -> prism_q::error::Result<prism_q::sim::compiled::DetectorSampleBatch>
+pub fn prism_q::sim::compiled::CompiledDetectorSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub struct prism_q::CompiledSampler
-impl prism_q::CompiledSampler
-pub fn prism_q::CompiledSampler::exact_counts(&self) -> core::option::Option<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledSampler::num_measurements(&self) -> usize
-pub fn prism_q::CompiledSampler::parity_report(&self) -> alloc::string::String
-pub fn prism_q::CompiledSampler::parity_stats(&self) -> core::option::Option<prism_q::ParityStats>
-pub fn prism_q::CompiledSampler::rank(&self) -> usize
-pub fn prism_q::CompiledSampler::sample(&mut self) -> alloc::vec::Vec<bool>
-pub fn prism_q::CompiledSampler::sample_bulk(&mut self, usize) -> alloc::vec::Vec<alloc::vec::Vec<bool>>
-pub fn prism_q::CompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
-pub fn prism_q::CompiledSampler::sample_bulk_packed_device(&mut self, usize) -> prism_q::error::Result<prism_q::DevicePackedShots>
-pub fn prism_q::CompiledSampler::sample_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A)
-pub fn prism_q::CompiledSampler::sample_chunked_with_size<A: prism_q::ShotAccumulator>(&mut self, usize, usize, &mut A)
-pub fn prism_q::CompiledSampler::sample_counts(&mut self, usize) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
-pub fn prism_q::CompiledSampler::sample_detection_events(&mut self, &[(usize, usize)], usize) -> prism_q::PackedShots
-pub fn prism_q::CompiledSampler::sample_marginals(&mut self, usize) -> alloc::vec::Vec<f64>
-pub fn prism_q::CompiledSampler::try_sample_bulk_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::CompiledSampler::try_sample_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
-pub fn prism_q::CompiledSampler::try_sample_marginals(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::CompiledSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
+impl prism_q::sim::compiled::CompiledSampler
+pub fn prism_q::sim::compiled::CompiledSampler::exact_counts(&self) -> core::option::Option<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledSampler::num_measurements(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledSampler::parity_report(&self) -> alloc::string::String
+pub fn prism_q::sim::compiled::CompiledSampler::parity_stats(&self) -> core::option::Option<prism_q::ParityStats>
+pub fn prism_q::sim::compiled::CompiledSampler::rank(&self) -> usize
+pub fn prism_q::sim::compiled::CompiledSampler::sample(&mut self) -> alloc::vec::Vec<bool>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk(&mut self, usize) -> alloc::vec::Vec<alloc::vec::Vec<bool>>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk_packed(&mut self, usize) -> prism_q::PackedShots
+pub fn prism_q::sim::compiled::CompiledSampler::sample_bulk_packed_device(&mut self, usize) -> prism_q::error::Result<prism_q::DevicePackedShots>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_chunked<A: prism_q::ShotAccumulator>(&mut self, usize, &mut A)
+pub fn prism_q::sim::compiled::CompiledSampler::sample_chunked_with_size<A: prism_q::ShotAccumulator>(&mut self, usize, usize, &mut A)
+pub fn prism_q::sim::compiled::CompiledSampler::sample_counts(&mut self, usize) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
+pub fn prism_q::sim::compiled::CompiledSampler::sample_detection_events(&mut self, &[(usize, usize)], usize) -> prism_q::PackedShots
+pub fn prism_q::sim::compiled::CompiledSampler::sample_marginals(&mut self, usize) -> alloc::vec::Vec<f64>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_bulk_packed(&mut self, usize) -> prism_q::error::Result<prism_q::PackedShots>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_counts(&mut self, usize) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
+pub fn prism_q::sim::compiled::CompiledSampler::try_sample_marginals(&mut self, usize) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::sim::compiled::CompiledSampler::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub struct prism_q::CorrelatorAccumulator
 impl prism_q::CorrelatorAccumulator
 pub fn prism_q::CorrelatorAccumulator::correlators(&self) -> alloc::vec::Vec<f64>
@@ -4780,79 +4649,6 @@ pub prism_q::CountsResult::metadata: prism_q::RunMetadata
 pub prism_q::CountsResult::num_classical_bits: usize
 impl prism_q::sim::CountsResult
 pub fn prism_q::sim::CountsResult::into_counts(self) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
-pub struct prism_q::CubicPhaseOptions
-pub prism_q::CubicPhaseOptions::max_cubic_terms: usize
-pub prism_q::CubicPhaseOptions::max_rank: usize
-impl core::default::Default for prism_q::CubicPhaseOptions
-pub fn prism_q::CubicPhaseOptions::default() -> Self
-pub struct prism_q::CubicPhaseState
-impl prism_q::CubicPhaseState
-pub fn prism_q::CubicPhaseState::apply_ccx(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_ccz(&mut self, usize, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_ch_xy(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cs(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cs_pow(&mut self, usize, usize, u8) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_csdg(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cx(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_cz(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_h(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_s(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_swap(&mut self, usize, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sx(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_sxdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_t(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_t_pow(&mut self, usize, u8) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_tdg(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_x(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_y(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::apply_z(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::compact(&mut self)
-pub fn prism_q::CubicPhaseState::from_circuit(&prism_q::circuit::Circuit, prism_q::CubicPhaseOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::CubicPhaseState::max_cubic_terms(&self) -> usize
-pub fn prism_q::CubicPhaseState::max_rank(&self) -> usize
-pub fn prism_q::CubicPhaseState::num_qubits(&self) -> usize
-pub fn prism_q::CubicPhaseState::project_z(&mut self, usize, bool) -> prism_q::error::Result<()>
-pub fn prism_q::CubicPhaseState::rank(&self) -> usize
-pub fn prism_q::CubicPhaseState::to_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::CubicPhaseState::zero_state(usize, prism_q::CubicPhaseOptions) -> Self
-pub struct prism_q::CyclotomicEquivalenceReport
-pub prism_q::CyclotomicEquivalenceReport::equivalent: bool
-pub prism_q::CyclotomicEquivalenceReport::exact_phase: bool
-pub prism_q::CyclotomicEquivalenceReport::first_mismatch_basis: core::option::Option<u64>
-pub prism_q::CyclotomicEquivalenceReport::gpu_tiles: usize
-pub prism_q::CyclotomicEquivalenceReport::mismatch_count: u64
-pub prism_q::CyclotomicEquivalenceReport::num_primes: usize
-pub prism_q::CyclotomicEquivalenceReport::num_qubits: usize
-pub prism_q::CyclotomicEquivalenceReport::probes_run: usize
-pub prism_q::CyclotomicEquivalenceReport::used_gpu: bool
-pub struct prism_q::CyclotomicGpuOracle
-impl prism_q::CyclotomicGpuOracle
-pub fn prism_q::CyclotomicGpuOracle::check_equivalence(&mut self, &prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::CyclotomicGpuOracle::check_zero_support(&mut self, &prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
-pub fn prism_q::CyclotomicGpuOracle::new(usize, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::CyclotomicGpuOracle::num_qubits(&self) -> usize
-pub struct prism_q::CyclotomicOptions
-pub prism_q::CyclotomicOptions::ignore_global_phase: bool
-pub prism_q::CyclotomicOptions::num_primes: usize
-pub prism_q::CyclotomicOptions::probe_inputs: usize
-pub prism_q::CyclotomicOptions::probe_seed: u64
-impl prism_q::CyclotomicOptions
-pub fn prism_q::CyclotomicOptions::with_ignore_global_phase(self, bool) -> Self
-pub fn prism_q::CyclotomicOptions::with_num_primes(self, usize) -> Self
-pub fn prism_q::CyclotomicOptions::with_probe_inputs(self, usize) -> Self
-pub fn prism_q::CyclotomicOptions::with_probe_seed(self, u64) -> Self
-impl core::default::Default for prism_q::CyclotomicOptions
-pub fn prism_q::CyclotomicOptions::default() -> Self
-pub struct prism_q::CyclotomicSupportReport
-pub prism_q::CyclotomicSupportReport::first_forbidden_basis: core::option::Option<u64>
-pub prism_q::CyclotomicSupportReport::forbidden_leak_count: u64
-pub prism_q::CyclotomicSupportReport::gpu_tiles: usize
-pub prism_q::CyclotomicSupportReport::num_primes: usize
-pub prism_q::CyclotomicSupportReport::num_qubits: usize
-pub prism_q::CyclotomicSupportReport::queried_nonzero: alloc::vec::Vec<bool>
-pub prism_q::CyclotomicSupportReport::support_count: u64
-pub prism_q::CyclotomicSupportReport::used_gpu: bool
 pub struct prism_q::DaoeAutocorrelatorReport
 pub prism_q::DaoeAutocorrelatorReport::echo_warning: bool
 pub prism_q::DaoeAutocorrelatorReport::final_relative_diff: core::option::Option<f64>
@@ -4936,19 +4732,19 @@ pub prism_q::DetectorSampleBatch::detectors: prism_q::PackedShots
 pub prism_q::DetectorSampleBatch::measurements: prism_q::PackedShots
 pub prism_q::DetectorSampleBatch::observables: prism_q::PackedShots
 pub struct prism_q::DeviceCalibration
-impl prism_q::DeviceCalibration
-pub fn prism_q::DeviceCalibration::gate1q(&self) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate2q(&self) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::GateCalibration
-pub fn prism_q::DeviceCalibration::gate_times(&self) -> prism_q::GateTimes
-pub fn prism_q::DeviceCalibration::new(alloc::vec::Vec<prism_q::QubitCalibration>, prism_q::GateCalibration, prism_q::GateCalibration) -> prism_q::error::Result<Self>
-pub fn prism_q::DeviceCalibration::num_qubits(&self) -> usize
-pub fn prism_q::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::DeviceCalibration::qubit(&self, usize) -> &prism_q::QubitCalibration
-pub fn prism_q::DeviceCalibration::qubits(&self) -> &[prism_q::QubitCalibration]
-pub fn prism_q::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
-pub fn prism_q::DeviceCalibration::with_pair(self, usize, usize, prism_q::GateCalibration) -> prism_q::error::Result<Self>
+impl prism_q::sim::calibration::DeviceCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate1q(&self) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate2q(&self) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate2q_on(&self, usize, usize) -> &prism_q::sim::calibration::GateCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::gate_times(&self) -> prism_q::sim::calibration::GateTimes
+pub fn prism_q::sim::calibration::DeviceCalibration::new(alloc::vec::Vec<prism_q::sim::calibration::QubitCalibration>, prism_q::sim::calibration::GateCalibration, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::calibration::DeviceCalibration::num_qubits(&self) -> usize
+pub fn prism_q::sim::calibration::DeviceCalibration::parse(&str) -> prism_q::error::Result<Self>
+pub fn prism_q::sim::calibration::DeviceCalibration::qubit(&self, usize) -> &prism_q::sim::calibration::QubitCalibration
+pub fn prism_q::sim::calibration::DeviceCalibration::qubits(&self) -> &[prism_q::sim::calibration::QubitCalibration]
+pub fn prism_q::sim::calibration::DeviceCalibration::to_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::to_scheduled_noise_model(&self, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::NoiseModel>
+pub fn prism_q::sim::calibration::DeviceCalibration::with_pair(self, usize, usize, prism_q::sim::calibration::GateCalibration) -> prism_q::error::Result<Self>
 pub struct prism_q::DevicePackedShots
 impl prism_q::DevicePackedShots
 pub fn prism_q::DevicePackedShots::counts(&self) -> prism_q::error::Result<std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>>
@@ -4972,12 +4768,13 @@ pub struct prism_q::DistributedStatevectorBackend
 impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::exchange_amplitudes(&self) -> u64
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::exchange_messages(&self) -> u64
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::sample_state_indices(&mut self, usize, u64) -> prism_q::error::Result<alloc::vec::Vec<u64>>
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
-pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::is_on_gpu(&self) -> bool
+impl prism_q::backend::distributed_statevector::DistributedStatevectorBackend
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::new(alloc::sync::Arc<prism_q::distributed::DistributedContext>, u64) -> Self
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::set_relabel(&mut self, bool)
+pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::distributed_statevector::DistributedStatevectorBackend
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
 pub fn prism_q::backend::distributed_statevector::DistributedStatevectorBackend::apply_1q_matrix(&mut self, usize, &[[num_complex::Complex64; 2]; 2]) -> prism_q::error::Result<()>
@@ -5066,12 +4863,6 @@ pub prism_q::EntropyResult::entropy: f64
 pub prism_q::EntropyResult::metadata: prism_q::RunMetadata
 pub prism_q::EntropyResult::schmidt_values: core::option::Option<alloc::vec::Vec<f64>>
 pub prism_q::EntropyResult::subsystem: alloc::vec::Vec<usize>
-pub struct prism_q::ErrorChainComplex
-impl prism_q::ErrorChainComplex
-pub fn prism_q::ErrorChainComplex::boundary_dim(&self) -> usize
-pub fn prism_q::ErrorChainComplex::build(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<Self>
-pub fn prism_q::ErrorChainComplex::homology_dim(&self) -> usize
-pub fn prism_q::ErrorChainComplex::noisy_marginals(&self, &[f64]) -> alloc::vec::Vec<f64>
 pub struct prism_q::ErrorMechanism
 impl prism_q::ErrorMechanism
 pub fn prism_q::ErrorMechanism::detectors(&self) -> &[usize]
@@ -5142,6 +4933,7 @@ pub struct prism_q::FactoredStabilizerBackend
 impl prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::export_tableau(&self) -> (alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
+impl prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::new(u64) -> Self
 impl prism_q::backend::Backend for prism_q::backend::factored_stabilizer::FactoredStabilizerBackend
 pub fn prism_q::backend::factored_stabilizer::FactoredStabilizerBackend::apply(&mut self, &prism_q::circuit::Instruction) -> prism_q::error::Result<()>
@@ -5193,12 +4985,12 @@ pub fn prism_q::sim::noise::builder::GateFilter::named(self, impl core::convert:
 pub fn prism_q::sim::noise::builder::GateFilter::on_qubits(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub fn prism_q::sim::noise::builder::GateFilter::on_targets(self, impl core::iter::traits::collect::IntoIterator<Item = usize>) -> Self
 pub struct prism_q::GateTimes
-impl prism_q::GateTimes
-pub fn prism_q::GateTimes::new(f64, f64) -> Self
-pub fn prism_q::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
-pub fn prism_q::GateTimes::with_measure(self, f64) -> Self
-pub fn prism_q::GateTimes::with_pair(self, usize, usize, f64) -> Self
-pub fn prism_q::GateTimes::with_reset(self, f64) -> Self
+impl prism_q::sim::calibration::GateTimes
+pub fn prism_q::sim::calibration::GateTimes::new(f64, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_gate(self, impl core::convert::Into<alloc::string::String>, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_measure(self, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_pair(self, usize, usize, f64) -> Self
+pub fn prism_q::sim::calibration::GateTimes::with_reset(self, f64) -> Self
 pub struct prism_q::HeraldedDem
 impl prism_q::HeraldedDem
 pub fn prism_q::HeraldedDem::background_probabilities(&self) -> &[f64]
@@ -5221,16 +5013,6 @@ impl core::default::Default for prism_q::HistogramAccumulator
 pub fn prism_q::HistogramAccumulator::default() -> Self
 impl prism_q::ShotAccumulator for prism_q::HistogramAccumulator
 pub fn prism_q::HistogramAccumulator::accumulate(&mut self, &prism_q::PackedShots)
-pub struct prism_q::HypergraphC3
-impl prism_q::HypergraphC3
-pub fn prism_q::HypergraphC3::add_ccz(&mut self, usize, usize, usize)
-pub fn prism_q::HypergraphC3::add_cz(&mut self, usize, usize)
-pub fn prism_q::HypergraphC3::add_phase_s(&mut self, usize, u8)
-pub fn prism_q::HypergraphC3::expect_observable(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::HypergraphC3::expect_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::HypergraphC3::from_circuit(&prism_q::circuit::Circuit) -> core::option::Option<Self>
-pub fn prism_q::HypergraphC3::new(usize) -> Self
-pub fn prism_q::HypergraphC3::num_qubits(&self) -> usize
 pub struct prism_q::LeadingAsymptote
 pub prism_q::LeadingAsymptote::chains_evaluated: usize
 pub prism_q::LeadingAsymptote::coefficient: f64
@@ -5270,42 +5052,6 @@ pub fn prism_q::Limits::max_tn_slices(self, usize) -> Self
 pub fn prism_q::Limits::memory_budget_bytes(self, u64) -> Self
 pub fn prism_q::Limits::min_fidelity_estimate(self, f64) -> Self
 pub fn prism_q::Limits::new() -> Self
-pub struct prism_q::MajoranaSplittingEstimate
-pub prism_q::MajoranaSplittingEstimate::log10_error_rate: f64
-pub prism_q::MajoranaSplittingEstimate::logical_error_rate: f64
-pub prism_q::MajoranaSplittingEstimate::mean_acceptance: f64
-pub prism_q::MajoranaSplittingEstimate::num_levels: usize
-pub prism_q::MajoranaSplittingEstimate::relative_error: f64
-pub prism_q::MajoranaSplittingEstimate::residual_logical_angle: f64
-pub prism_q::MajoranaSplittingEstimate::standard_error: f64
-pub struct prism_q::MajoranaSplittingOptions
-pub prism_q::MajoranaSplittingOptions::burn_steps: usize
-pub prism_q::MajoranaSplittingOptions::num_walkers: usize
-pub prism_q::MajoranaSplittingOptions::refactor_period: usize
-pub prism_q::MajoranaSplittingOptions::sample_steps: usize
-pub prism_q::MajoranaSplittingOptions::seed: u64
-pub prism_q::MajoranaSplittingOptions::theta_top: f64
-pub prism_q::MajoranaSplittingOptions::thin: usize
-pub prism_q::MajoranaSplittingOptions::top_level_steps: usize
-impl prism_q::MajoranaSplittingOptions
-pub fn prism_q::MajoranaSplittingOptions::with_burn_steps(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_num_walkers(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_sample_steps(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_seed(self, u64) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_theta_top(self, f64) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_thin(self, usize) -> Self
-pub fn prism_q::MajoranaSplittingOptions::with_top_level_steps(self, usize) -> Self
-impl core::default::Default for prism_q::MajoranaSplittingOptions
-pub fn prism_q::MajoranaSplittingOptions::default() -> Self
-pub struct prism_q::MajoranaSurfaceOracle
-impl prism_q::MajoranaSurfaceOracle
-pub fn prism_q::MajoranaSurfaceOracle::distance(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::estimate_logical_error_rate_splitting(&self, f64, &prism_q::MajoranaSplittingOptions) -> prism_q::error::Result<prism_q::MajoranaSplittingEstimate>
-pub fn prism_q::MajoranaSurfaceOracle::new(usize) -> prism_q::error::Result<Self>
-pub fn prism_q::MajoranaSurfaceOracle::num_qubits(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::num_x_stabilizers(&self) -> usize
-pub fn prism_q::MajoranaSurfaceOracle::syndrome_amplitude(&self, &[bool], f64) -> prism_q::error::Result<num_complex::Complex64>
-pub fn prism_q::MajoranaSurfaceOracle::syndrome_probability(&self, &[bool], f64) -> prism_q::error::Result<f64>
 pub struct prism_q::MarginalsAccumulator
 impl prism_q::MarginalsAccumulator
 pub fn prism_q::MarginalsAccumulator::marginals(&self) -> alloc::vec::Vec<f64>
@@ -5340,37 +5086,13 @@ pub fn prism_q::gates::McuData::num_controls(&self) -> u8
 pub struct prism_q::MemoryEstimate
 pub prism_q::MemoryEstimate::bytes: core::option::Option<u128>
 pub prism_q::MemoryEstimate::kind: prism_q::MemoryEstimateKind
-pub struct prism_q::MitmOptions
-pub prism_q::MitmOptions::enable_light_cone: bool
-pub prism_q::MitmOptions::mps_max_bond_dim: usize
-pub prism_q::MitmOptions::mps_svd_epsilon: f64
-pub prism_q::MitmOptions::schedule: prism_q::MitmScheduleMode
-pub prism_q::MitmOptions::seed: u64
-pub prism_q::MitmOptions::spd_truncation: prism_q::SpdTruncation
-pub prism_q::MitmOptions::staircase_support_fraction: f64
-pub prism_q::MitmOptions::target_error: f64
-impl core::default::Default for prism_q::MitmOptions
-pub fn prism_q::MitmOptions::default() -> Self
-pub struct prism_q::MitmResult
-pub prism_q::MitmResult::backward_layers: usize
-pub prism_q::MitmResult::backward_support_qubits: usize
-pub prism_q::MitmResult::certified_error_bound: f64
-pub prism_q::MitmResult::forward_layers: usize
-pub prism_q::MitmResult::mps_error_term: f64
-pub prism_q::MitmResult::mps_peak_bond_dim: usize
-pub prism_q::MitmResult::mps_truncation_angle: f64
-pub prism_q::MitmResult::spd_discarded_l1: f64
-pub prism_q::MitmResult::spd_discarded_l2: f64
-pub prism_q::MitmResult::spd_meeting_terms: usize
-pub prism_q::MitmResult::spd_peak_terms: usize
-pub prism_q::MitmResult::total_layers: usize
-pub prism_q::MitmResult::value: f64
 pub struct prism_q::MpoBackend
 impl prism_q::backend::mpo::MpoBackend
 pub fn prism_q::backend::mpo::MpoBackend::apply_noise_channel(&mut self, &prism_q::NoiseChannel, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::evolve_with_noise(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
 pub fn prism_q::backend::mpo::MpoBackend::marginals(&self) -> alloc::vec::Vec<(f64, f64)>
+impl prism_q::backend::mpo::MpoBackend
+pub fn prism_q::backend::mpo::MpoBackend::current_max_bond_dim(&self) -> usize
 pub fn prism_q::backend::mpo::MpoBackend::new(u64, usize) -> Self
 pub fn prism_q::backend::mpo::MpoBackend::purity(&self) -> f64
 pub fn prism_q::backend::mpo::MpoBackend::set_svd_epsilon(&mut self, f64)
@@ -5488,7 +5210,7 @@ pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift(self, pri
 pub fn prism_q::sim::noise::builder::NoiseBuilder::over_rotation_drift_per_qubit(self, prism_q::sim::noise::builder::GateFilter, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::quasi_static_detuning(self, prism_q::sim::noise::builder::DriftDistribution) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::readout_error(self, usize, f64, f64) -> Self
-pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::GateTimes) -> Self
+pub fn prism_q::sim::noise::builder::NoiseBuilder::schedule(self, prism_q::sim::calibration::GateTimes) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::scheduled_idle(self, impl core::iter::traits::collect::IntoIterator<Item = (f64, f64)>) -> Self
 pub fn prism_q::sim::noise::builder::NoiseBuilder::uniform_readout_error(self, f64, f64) -> Self
 pub struct prism_q::NoiseEvent
@@ -5540,30 +5262,6 @@ pub struct prism_q::ObservableVariance
 pub prism_q::ObservableVariance::mean: f64
 pub prism_q::ObservableVariance::metadata: prism_q::RunMetadata
 pub prism_q::ObservableVariance::variance: f64
-pub struct prism_q::OrbitOptions
-pub prism_q::OrbitOptions::angle_tolerance: f64
-pub prism_q::OrbitOptions::max_csr_bytes: usize
-pub prism_q::OrbitOptions::max_dimension: usize
-impl prism_q::OrbitOptions
-pub fn prism_q::OrbitOptions::with_angle_tolerance(self, f64) -> Self
-pub fn prism_q::OrbitOptions::with_max_csr_bytes(self, usize) -> Self
-pub fn prism_q::OrbitOptions::with_max_dimension(self, usize) -> Self
-impl core::default::Default for prism_q::OrbitOptions
-pub fn prism_q::OrbitOptions::default() -> Self
-pub struct prism_q::OrbitReport
-pub prism_q::OrbitReport::cached_csr: bool
-pub prism_q::OrbitReport::compression_ratio: f64
-pub prism_q::OrbitReport::reduced_dim: usize
-pub prism_q::OrbitReport::symmetry: prism_q::OrbitSymmetryKind
-pub struct prism_q::OrbitState
-impl prism_q::OrbitState
-pub fn prism_q::OrbitState::expect_z(&self, usize) -> prism_q::error::Result<f64>
-pub fn prism_q::OrbitState::expect_zz(&self, usize, usize) -> prism_q::error::Result<f64>
-pub fn prism_q::OrbitState::norm_sqr(&self) -> f64
-pub fn prism_q::OrbitState::num_qubits(&self) -> usize
-pub fn prism_q::OrbitState::report(&self) -> &prism_q::OrbitReport
-pub fn prism_q::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
-pub fn prism_q::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<Self>
 pub struct prism_q::OverlapResult
 pub prism_q::OverlapResult::fidelity: f64
 pub prism_q::OverlapResult::left: prism_q::RunMetadata
@@ -5664,8 +5362,6 @@ pub fn prism_q::PauliObservable::from_terms(impl core::iter::traits::collect::In
 pub fn prism_q::PauliObservable::new() -> Self
 pub fn prism_q::PauliObservable::num_groups(&self) -> usize
 pub fn prism_q::PauliObservable::num_terms(&self) -> usize
-pub fn prism_q::PauliObservable::split_identity(&self) -> (f64, prism_q::PauliObservable)
-pub fn prism_q::PauliObservable::square(&self) -> prism_q::PauliObservable
 pub fn prism_q::PauliObservable::terms(&self) -> &[(f64, alloc::vec::Vec<prism_q::PauliTerm>)]
 impl core::ops::arith::Add for prism_q::PauliObservable
 pub type prism_q::PauliObservable::Output = prism_q::PauliObservable
@@ -5717,7 +5413,7 @@ pub struct prism_q::PreparedCircuit
 impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
-pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::TrigonometricSurrogate>
+pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::engines::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::engines::surrogate::TrigonometricSurrogate>
 pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>
 pub fn prism_q::PreparedCircuit::expectation_gradient_shift(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
@@ -5796,24 +5492,6 @@ pub prism_q::QecCircuitNoise::before_measure_flip_probability: f64
 pub prism_q::QecCircuitNoise::before_round_data_depolarization: f64
 impl prism_q::QecCircuitNoise
 pub fn prism_q::QecCircuitNoise::uniform(f64) -> Self
-pub struct prism_q::QecCompiledRows
-impl prism_q::QecCompiledRows
-pub fn prism_q::QecCompiledRows::detector_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::detector_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::QecCompiledRows::measurement_mask_bytes(&self) -> usize
-pub fn prism_q::QecCompiledRows::measurement_rows(&self) -> &[prism_q::QecMeasurementRow]
-pub fn prism_q::QecCompiledRows::num_detectors(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_measurements(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_observables(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_postselections(&self) -> usize
-pub fn prism_q::QecCompiledRows::num_qubits(&self) -> usize
-pub fn prism_q::QecCompiledRows::observable_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::observable_rows(&self) -> &[alloc::vec::Vec<usize>]
-pub fn prism_q::QecCompiledRows::packed_row_words(&self) -> usize
-pub fn prism_q::QecCompiledRows::postselection_expected(&self) -> &[bool]
-pub fn prism_q::QecCompiledRows::postselection_parities(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
-pub fn prism_q::QecCompiledRows::postselection_predicates(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&[usize], bool)> + '_
-pub fn prism_q::QecCompiledRows::postselection_rows(&self) -> &[alloc::vec::Vec<usize>]
 pub struct prism_q::QecCompiledSampler
 impl prism_q::QecCompiledSampler
 pub fn prism_q::QecCompiledSampler::num_detectors(&self) -> usize
@@ -5823,23 +5501,10 @@ pub fn prism_q::QecCompiledSampler::sample(&mut self, usize, core::option::Optio
 pub struct prism_q::QecCorrelatedBranch
 pub prism_q::QecCorrelatedBranch::probability: f64
 pub prism_q::QecCorrelatedBranch::terms: alloc::vec::Vec<prism_q::qec::QecPauli>
-pub struct prism_q::QecMeasurementRow
-impl prism_q::QecMeasurementRow
-pub fn prism_q::QecMeasurementRow::from_terms(usize, &[prism_q::qec::QecPauli]) -> prism_q::error::Result<Self>
-pub fn prism_q::QecMeasurementRow::num_qubits(&self) -> usize
-pub fn prism_q::QecMeasurementRow::pauli_at(&self, usize) -> core::option::Option<prism_q::qec::QecBasis>
-pub fn prism_q::QecMeasurementRow::single(usize, prism_q::qec::QecBasis, usize) -> prism_q::error::Result<Self>
-pub fn prism_q::QecMeasurementRow::terms(&self) -> alloc::vec::Vec<prism_q::qec::QecPauli>
-pub fn prism_q::QecMeasurementRow::weight(&self) -> usize
-pub fn prism_q::QecMeasurementRow::x_mask(&self) -> &[u64]
-pub fn prism_q::QecMeasurementRow::z_mask(&self) -> &[u64]
 pub struct prism_q::QecObservableEstimate
 pub prism_q::QecObservableEstimate::mean: f64
 pub prism_q::QecObservableEstimate::num_shots: usize
 pub prism_q::QecObservableEstimate::variance: f64
-pub struct prism_q::QecObservableReroute
-pub prism_q::QecObservableReroute::observable: usize
-pub prism_q::QecObservableReroute::stabilizers: alloc::vec::Vec<alloc::vec::Vec<usize>>
 pub struct prism_q::QecOptions
 pub prism_q::QecOptions::chunk_size: core::option::Option<usize>
 pub prism_q::QecOptions::detector_reference: prism_q::qec::QecDetectorReference
@@ -5874,7 +5539,6 @@ pub fn prism_q::qec::QecProgram::feedforward(&mut self, &[prism_q::qec::QecRecor
 pub fn prism_q::qec::QecProgram::from_ops(usize, prism_q::qec::QecOptions, alloc::vec::Vec<prism_q::qec::QecOp>) -> prism_q::error::Result<Self>
 pub fn prism_q::qec::QecProgram::from_stim(&str) -> prism_q::error::Result<Self>
 pub fn prism_q::qec::QecProgram::from_text(&str) -> prism_q::error::Result<Self>
-pub fn prism_q::qec::QecProgram::has_leakage(&self) -> bool
 pub fn prism_q::qec::QecProgram::measure(&mut self, prism_q::qec::QecBasis, usize) -> prism_q::error::Result<usize>
 pub fn prism_q::qec::QecProgram::measure_pauli_product(&mut self, &[prism_q::qec::QecPauli]) -> prism_q::error::Result<usize>
 pub fn prism_q::qec::QecProgram::measure_x(&mut self, usize) -> prism_q::error::Result<usize>
@@ -5937,6 +5601,7 @@ pub prism_q::ReadoutError::p10: f64
 pub struct prism_q::RealStatevectorBackend
 impl prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::new(u64) -> Self
+impl prism_q::backend::real_statevector::RealStatevectorBackend
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::promote_to_complex(&self) -> prism_q::error::Result<prism_q::backend::statevector::StatevectorBackend>
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::real_state_vector(&self) -> &[f64]
 pub fn prism_q::backend::real_statevector::RealStatevectorBackend::run_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
@@ -6085,19 +5750,22 @@ pub fn prism_q::Simulate<'c, prism_q::Seeded>::braket_results_sampled(self, &[pr
 impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::classical_shadows(self, prism_q::ShadowEnsemble, usize) -> prism_q::error::Result<prism_q::ClassicalShadow>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::entanglement_entropy(self, &[usize]) -> prism_q::error::Result<prism_q::sim::EntropyResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::overlap(self, prism_q::Simulate<'_, prism_q::Seeded>) -> prism_q::error::Result<prism_q::sim::OverlapResult>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::reduced_density_matrix(self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_gradient_shift(self, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_jacobian(self, &[prism_q::PauliObservable], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationJacobian>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_reported(self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<prism_q::ExpectationResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_values_sampled(self, &[alloc::vec::Vec<prism_q::PauliTerm>], usize) -> prism_q::error::Result<prism_q::ExpectationResult>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::expectation_vjp(self, &[prism_q::PauliObservable], &[f64], &prism_q::circuit::parameter::Parameters) -> prism_q::error::Result<prism_q::ExpectationVjp>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_expectation(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::ObservableExpectation>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::observable_variance(self, &prism_q::PauliObservable) -> prism_q::error::Result<prism_q::sim::ObservableVariance>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::overlap(self, prism_q::Simulate<'_, prism_q::Seeded>) -> prism_q::error::Result<prism_q::sim::OverlapResult>
+impl<'c> prism_q::Simulate<'c, prism_q::Seeded>
+pub fn prism_q::Simulate<'c, prism_q::Seeded>::marginals(self) -> prism_q::error::Result<prism_q::sim::MarginalsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::probabilities_of(self, &[usize]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::Simulate<'c, prism_q::Seeded>::reduced_density_matrix(self, &[usize]) -> prism_q::error::Result<prism_q::sim::ReducedDensityMatrix>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::run(self) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::sample_counts(self, usize) -> prism_q::error::Result<prism_q::sim::CountsResult>
 pub fn prism_q::Simulate<'c, prism_q::Seeded>::shots(self, usize) -> prism_q::error::Result<prism_q::ShotsResult>
@@ -6170,46 +5838,6 @@ pub prism_q::SpdResult::expectations: alloc::vec::Vec<f64>
 pub prism_q::SpdResult::max_terms: usize
 pub prism_q::SpdResult::t_count: usize
 pub prism_q::SpdResult::total_discarded: f64
-pub struct prism_q::SpectralDmGradient
-pub prism_q::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
-pub prism_q::SpectralDmGradient::report: prism_q::SpectralDmReport
-pub prism_q::SpectralDmGradient::value: f64
-pub struct prism_q::SpectralDmOptions
-pub prism_q::SpectralDmOptions::eigen_cutoff: f64
-pub prism_q::SpectralDmOptions::fuse_unitary_runs: bool
-pub prism_q::SpectralDmOptions::max_rank: usize
-impl core::default::Default for prism_q::SpectralDmOptions
-pub fn prism_q::SpectralDmOptions::default() -> Self
-pub struct prism_q::SpectralDmReport
-pub prism_q::SpectralDmReport::compression_steps: usize
-pub prism_q::SpectralDmReport::discarded_trace: f64
-pub prism_q::SpectralDmReport::max_rank_seen: usize
-pub prism_q::SpectralDmReport::purity: f64
-pub prism_q::SpectralDmReport::rank: usize
-pub prism_q::SpectralDmReport::trace: f64
-pub struct prism_q::SpectralDmState
-impl prism_q::SpectralDmState
-pub fn prism_q::SpectralDmState::apply_1q_kraus(&mut self, usize, &[[[num_complex::Complex64; 2]; 2]]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_2q_kraus(&mut self, usize, usize, &[[[num_complex::Complex64; 4]; 4]]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_channel(&mut self, &[usize], &prism_q::NoiseChannel) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_gate(&mut self, &prism_q::gates::Gate, &[usize]) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::apply_reset(&mut self, usize) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::discarded_trace(&self) -> f64
-pub fn prism_q::SpectralDmState::evolve(&mut self, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<()>
-pub fn prism_q::SpectralDmState::export_density_matrix(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::SpectralDmState::from_pure_state(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::from_pure_state_with_gpu(usize, &[num_complex::Complex64], prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::new(usize, prism_q::SpectralDmOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::new_with_gpu(usize, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
-pub fn prism_q::SpectralDmState::num_qubits(&self) -> usize
-pub fn prism_q::SpectralDmState::observable_expectation(&self, &prism_q::PauliObservable) -> prism_q::error::Result<f64>
-pub fn prism_q::SpectralDmState::pauli_expectation(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::SpectralDmState::pauli_expectations(&self, &[alloc::vec::Vec<prism_q::PauliTerm>]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::SpectralDmState::probabilities(&self) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::SpectralDmState::purity(&self) -> f64
-pub fn prism_q::SpectralDmState::rank(&self) -> usize
-pub fn prism_q::SpectralDmState::report(&self) -> prism_q::SpectralDmReport
-pub fn prism_q::SpectralDmState::trace(&self) -> f64
 pub struct prism_q::SplittingEstimate
 pub prism_q::SplittingEstimate::levels: alloc::vec::Vec<prism_q::SplittingLevel>
 pub prism_q::SplittingEstimate::log10_error_rate: f64
@@ -6322,8 +5950,10 @@ pub fn prism_q::backend::stabilizer::StabilizerBackend::supports_two_qubit_kraus
 pub struct prism_q::StatevectorBackend
 impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::init_from_state(&mut self, alloc::vec::Vec<num_complex::Complex64>, usize) -> prism_q::error::Result<()>
-pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self
 pub fn prism_q::backend::statevector::StatevectorBackend::state_vector(&self) -> &[num_complex::Complex64]
+impl prism_q::backend::statevector::StatevectorBackend
+pub fn prism_q::backend::statevector::StatevectorBackend::new(u64) -> Self
+impl prism_q::backend::statevector::StatevectorBackend
 pub fn prism_q::backend::statevector::StatevectorBackend::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::backend::statevector::StatevectorBackend::with_gpu_auto(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 impl prism_q::backend::Backend for prism_q::backend::statevector::StatevectorBackend
@@ -6365,63 +5995,6 @@ pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_expecta
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_pauli_rotation(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_qft_block(&self) -> bool
 pub fn prism_q::backend::statevector::StatevectorBackend::supports_two_qubit_kraus(&self) -> bool
-pub struct prism_q::SuperSiteOptions
-pub prism_q::SuperSiteOptions::max_bond_dim: usize
-pub prism_q::SuperSiteOptions::max_memory_bytes: core::option::Option<usize>
-pub prism_q::SuperSiteOptions::svd_epsilon: f64
-impl prism_q::SuperSiteOptions
-pub fn prism_q::SuperSiteOptions::with_max_bond_dim(self, usize) -> Self
-pub fn prism_q::SuperSiteOptions::with_max_memory_bytes(self, core::option::Option<usize>) -> Self
-pub fn prism_q::SuperSiteOptions::with_svd_epsilon(self, f64) -> Self
-impl core::default::Default for prism_q::SuperSiteOptions
-pub fn prism_q::SuperSiteOptions::default() -> Self
-pub struct prism_q::SuperSiteReport
-pub prism_q::SuperSiteReport::fidelity_lower_bound: f64
-pub prism_q::SuperSiteReport::num_patches: usize
-pub prism_q::SuperSiteReport::num_qubits: usize
-pub prism_q::SuperSiteReport::peak_bond_dim: usize
-pub prism_q::SuperSiteReport::resting_bytes: usize
-pub prism_q::SuperSiteReport::truncation_discarded: f64
-pub struct prism_q::SuperSiteState
-impl prism_q::SuperSiteState
-pub fn prism_q::SuperSiteState::apply_circuit(&mut self, &prism_q::circuit::Circuit) -> prism_q::error::Result<()>
-pub fn prism_q::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
-pub fn prism_q::SuperSiteState::fidelity_lower_bound(&self) -> f64
-pub fn prism_q::SuperSiteState::new(&[usize], prism_q::SuperSiteOptions) -> prism_q::error::Result<Self>
-pub fn prism_q::SuperSiteState::num_patches(&self) -> usize
-pub fn prism_q::SuperSiteState::num_qubits(&self) -> usize
-pub fn prism_q::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>
-pub fn prism_q::SuperSiteState::report(&self) -> prism_q::SuperSiteReport
-pub fn prism_q::SuperSiteState::truncation_discarded(&self) -> f64
-impl core::fmt::Debug for prism_q::SuperSiteState
-pub fn prism_q::SuperSiteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct prism_q::SurrogateOptions
-pub prism_q::SurrogateOptions::allow_unconverged: bool
-pub prism_q::SurrogateOptions::degrees: core::option::Option<alloc::vec::Vec<usize>>
-pub prism_q::SurrogateOptions::max_bond_dim: usize
-pub prism_q::SurrogateOptions::max_degree_per_param: usize
-pub prism_q::SurrogateOptions::max_oracle_calls: usize
-pub prism_q::SurrogateOptions::max_sweeps: usize
-pub prism_q::SurrogateOptions::tolerance: f64
-impl prism_q::SurrogateOptions
-pub fn prism_q::SurrogateOptions::with_allow_unconverged(self, bool) -> Self
-pub fn prism_q::SurrogateOptions::with_degrees(self, alloc::vec::Vec<usize>) -> Self
-pub fn prism_q::SurrogateOptions::with_max_bond_dim(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_degree_per_param(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_oracle_calls(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_max_sweeps(self, usize) -> Self
-pub fn prism_q::SurrogateOptions::with_tolerance(self, f64) -> Self
-impl core::default::Default for prism_q::SurrogateOptions
-pub fn prism_q::SurrogateOptions::default() -> Self
-pub struct prism_q::SurrogateReport
-pub prism_q::SurrogateReport::converged: bool
-pub prism_q::SurrogateReport::grid_dims: alloc::vec::Vec<usize>
-pub prism_q::SurrogateReport::max_bond_dim: usize
-pub prism_q::SurrogateReport::num_params: usize
-pub prism_q::SurrogateReport::oracle_calls: usize
-pub prism_q::SurrogateReport::param_order: alloc::vec::Vec<usize>
-pub prism_q::SurrogateReport::residual: f64
-pub prism_q::SurrogateReport::sweeps: usize
 pub struct prism_q::SvgOptions
 pub prism_q::SvgOptions::animate: bool
 pub prism_q::SvgOptions::auto_theme: bool
@@ -6592,14 +6165,6 @@ impl prism_q::threading::ThreadPool
 pub fn prism_q::threading::ThreadPool::install<T: core::marker::Send>(&self, impl core::ops::function::FnOnce() -> T + core::marker::Send) -> T
 pub fn prism_q::threading::ThreadPool::num_threads(&self) -> usize
 pub fn prism_q::threading::ThreadPool::with_threads(usize) -> prism_q::error::Result<Self>
-pub struct prism_q::TrigonometricSurrogate
-impl prism_q::TrigonometricSurrogate
-pub fn prism_q::TrigonometricSurrogate::eval(&self, &[f64]) -> prism_q::error::Result<f64>
-pub fn prism_q::TrigonometricSurrogate::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
-pub fn prism_q::TrigonometricSurrogate::eval_and_grad_into(&self, &[f64], &mut [f64]) -> prism_q::error::Result<f64>
-pub fn prism_q::TrigonometricSurrogate::eval_many<V: core::convert::AsRef<[f64]>>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::TrigonometricSurrogate::num_params(&self) -> usize
-pub fn prism_q::TrigonometricSurrogate::report(&self) -> &prism_q::SurrogateReport
 pub struct prism_q::UnionFindDecoder
 impl prism_q::UnionFindDecoder
 pub fn prism_q::UnionFindDecoder::decode_packed(&self, &prism_q::PackedShots) -> prism_q::error::Result<prism_q::PackedShots>
@@ -6636,9 +6201,6 @@ pub prism_q::ZxTeleportReport::non_clifford_before: usize
 pub prism_q::ZxTeleportReport::t_count_after: usize
 pub prism_q::ZxTeleportReport::t_count_before: usize
 pub prism_q::ZxTeleportReport::teleports: usize
-pub const prism_q::GPU_PAULI_PATH_MAX_QUBITS: usize
-pub const prism_q::MAX_COHERENT_SURFACE_DISTANCE: usize
-pub const prism_q::MAX_MAJORANA_SURFACE_DISTANCE: usize
 pub trait prism_q::RankComm: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn prism_q::RankComm::allgather_c64(&self, &[num_complex::Complex64]) -> alloc::vec::Vec<num_complex::Complex64>
 pub fn prism_q::RankComm::allgather_f64(&self, &[f64]) -> alloc::vec::Vec<f64>
@@ -6678,55 +6240,31 @@ pub fn prism_q::NullAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 impl prism_q::ShotAccumulator for prism_q::PauliExpectationAccumulator
 pub fn prism_q::PauliExpectationAccumulator::accumulate(&mut self, &prism_q::PackedShots)
 pub fn prism_q::bitstring(&[u64], usize) -> alloc::string::String
-pub fn prism_q::check_clifford_t_equivalence(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicEquivalenceReport>
-pub fn prism_q::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
-pub fn prism_q::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::CyclotomicSupportReport>
-pub fn prism_q::circuit_is_real(&prism_q::circuit::Circuit) -> bool
-pub fn prism_q::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::CompiledDetectorSampler>
-pub fn prism_q::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::CompiledSampler>
-pub fn prism_q::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::CompiledSampler>
+pub fn prism_q::compile_detector_sampler(&prism_q::circuit::Circuit, alloc::vec::Vec<alloc::vec::Vec<usize>>, alloc::vec::Vec<alloc::vec::Vec<usize>>, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledDetectorSampler>
+pub fn prism_q::compile_forward(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
+pub fn prism_q::compile_measurements(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::compiled::CompiledSampler>
 pub fn prism_q::compile_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<prism_q::sim::noise::NoisyCompiledSampler>
-pub fn prism_q::compile_qec_program_rows(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecCompiledRows>
 pub fn prism_q::default_limits() -> prism_q::Limits
 pub fn prism_q::density_matrix_expectation_values(&prism_q::circuit::Circuit, &[alloc::vec::Vec<prism_q::PauliTerm>], core::option::Option<&prism_q::NoiseModel>, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
-pub fn prism_q::gate_is_real(&prism_q::gates::Gate) -> bool
-pub fn prism_q::inverse_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> alloc::vec::Vec<bool>
-pub fn prism_q::noisy_marginals_analytical(&prism_q::circuit::Circuit, &prism_q::NoiseModel, u64) -> prism_q::error::Result<alloc::vec::Vec<f64>>
 pub fn prism_q::parse_qec_program(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
 pub fn prism_q::parse_stim_circuit(&str) -> prism_q::error::Result<prism_q::qec::QecProgram>
-pub fn prism_q::run_mitm_hamiltonian_parallel(&prism_q::circuit::Circuit, &prism_q::PauliObservable, usize, prism_q::SpdTruncation, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::run_mitm_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
-pub fn prism_q::run_mitm_weighted_observable(&prism_q::circuit::Circuit, &prism_q::PauliObservable, prism_q::MitmOptions) -> prism_q::error::Result<prism_q::MitmResult>
 pub fn prism_q::run_noisy_expectation_gradient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::NoiseModel, &prism_q::PauliDagOptions) -> prism_q::error::Result<prism_q::PauliDagGradient>
 pub fn prism_q::run_on(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_on_state(&mut dyn prism_q::backend::Backend, &prism_q::circuit::Circuit, &[num_complex::Complex64]) -> prism_q::error::Result<prism_q::sim::RunOutcome>
-pub fn prism_q::run_pauli_path_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
-pub fn prism_q::run_pauli_path_observable_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::sim::unified_pauli::PauliPathResult>
 pub fn prism_q::run_qasm(&str, u64) -> prism_q::error::Result<prism_q::sim::RunOutcome>
 pub fn prism_q::run_qasm_dynamic(&str, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_qec_program(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_qec_program_reference(&prism_q::qec::QecProgram) -> prism_q::error::Result<prism_q::QecSampleResult>
-pub fn prism_q::run_qec_program_spd_rerouted(&prism_q::qec::QecProgram, &[prism_q::QecObservableReroute]) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_qec_program_with_strategy(&prism_q::qec::QecProgram, prism_q::QecTStrategy) -> prism_q::error::Result<prism_q::QecSampleResult>
 pub fn prism_q::run_shots_compiled(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_shots_compiled_with_gpu(&prism_q::circuit::Circuit, usize, u64, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_shots_noisy(&prism_q::circuit::Circuit, &prism_q::NoiseModel, usize, u64) -> prism_q::error::Result<prism_q::ShotsResult>
 pub fn prism_q::run_spd(&prism_q::circuit::Circuit, f64, usize) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::run_spd_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::run_spd_observable_budgeted(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::run_spd_observable_budgeted_gpu(&alloc::sync::Arc<prism_q::gpu::GpuContext>, &prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
-pub fn prism_q::run_spd_observable_light_cone(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], f64, usize) -> prism_q::error::Result<prism_q::SpdObservableResult>
 pub fn prism_q::run_spd_with(&prism_q::circuit::Circuit, &prism_q::SpdTruncation) -> prism_q::error::Result<prism_q::SpdResult>
-pub fn prism_q::run_spectral_dm_gradient(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions) -> prism_q::error::Result<prism_q::SpectralDmGradient>
-pub fn prism_q::run_spectral_dm_gradient_with_gpu(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, prism_q::SpectralDmOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::SpectralDmGradient>
 pub fn prism_q::run_spp(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::SppResult>
-pub fn prism_q::run_spp_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], usize, u64) -> prism_q::error::Result<prism_q::SppObservableResult>
 pub fn prism_q::run_stabilizer_rank(&prism_q::circuit::Circuit, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>
-pub fn prism_q::run_stabilizer_rank_approx(&prism_q::circuit::Circuit, usize, u64) -> prism_q::error::Result<prism_q::sim::stabilizer_rank::StabRankResult>
 pub fn prism_q::set_default_limits(prism_q::Limits)
 pub fn prism_q::simulate(&prism_q::circuit::Circuit) -> prism_q::Simulate<'_, prism_q::Unseeded>
-pub fn prism_q::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::OrbitOptions) -> prism_q::error::Result<prism_q::OrbitState>
 pub fn prism_q::simulate_program(&prism_q::circuit::dynamic::DynamicProgram) -> prism_q::SimulateProgram<'_, prism_q::Unseeded>
 pub fn prism_q::stabilizer_inner_product(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> prism_q::error::Result<num_complex::Complex64>
 pub fn prism_q::stabilizer_overlap_sq(&prism_q::backend::stabilizer::StabilizerBackend, &prism_q::backend::stabilizer::StabilizerBackend, usize) -> f64

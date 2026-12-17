@@ -108,7 +108,7 @@ use crate::limits::ResolvedLimits;
 use rayon::prelude::*;
 
 mod backend_impl;
-mod expectation;
+pub(crate) mod expectation;
 mod hypercut;
 mod ops;
 mod plan;
@@ -121,8 +121,6 @@ pub(crate) use expectation::{
     AUTO_EXPECTATION_PEAK_BOUND, BoundedExpectations, cone_entangling_gates,
     expectation_zero_state, plan_bounded_expectations, plan_expectations,
 };
-#[cfg(feature = "bench-internal")]
-pub use expectation::{scalar_expectation, scalar_expectation_capped};
 #[doc(hidden)]
 pub use slice::last_slice_count;
 

@@ -14,11 +14,12 @@
 //! `Rzz`, `P`, and `PauliRot` for both: those are the `Gate` variants carrying
 //! a rotation angle, so the shift rule reaches no gate the adjoint rejects.
 
+use crate::circuit::Circuit;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_mut, angle_of};
-use crate::circuit::{Circuit, PreparedCircuit};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
+use crate::sim::prepared::PreparedCircuit;
 
 #[cfg(feature = "distributed")]
 pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_distributed;

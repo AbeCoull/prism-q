@@ -2,10 +2,11 @@
 
 use num_complex::Complex64;
 use numpy::PyArray1;
+use prism_q::engines::homological::ErrorChainComplex;
 use prism_q::sim::calibration::presets;
 use prism_q::{
-    DeviceCalibration, DriftDistribution, ErrorChainComplex, GateFilter, GateTimes, NoiseBuilder,
-    NoiseChannel, NoiseEvent, NoiseModel, PauliAxis,
+    DeviceCalibration, DriftDistribution, GateFilter, GateTimes, NoiseBuilder, NoiseChannel,
+    NoiseEvent, NoiseModel, PauliAxis,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
@@ -680,7 +681,9 @@ pub fn noisy_marginals_analytical<'py>(
 ) -> PyPrismResult<Bound<'py, PyArray1<f64>>> {
     let circuit = circuit.inner();
     noise.inner.validate_for(circuit)?;
-    let marginals = py.detach(|| prism_q::noisy_marginals_analytical(circuit, &noise.inner, 0))?;
+    let marginals = py.detach(|| {
+        prism_q::engines::homological::noisy_marginals_analytical(circuit, &noise.inner, 0)
+    })?;
     Ok(f64_array(py, marginals))
 }
 

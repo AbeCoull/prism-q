@@ -2,10 +2,11 @@
 //! coset representative the search picks, and that a rerouted light cone
 //! carries the same expectation as the unrestricted one.
 
+use prism_q::engines::unified_pauli::{run_spd_observable, run_spd_observable_light_cone};
 use prism_q::qec::observable_reroute::{
     ObservableRerouteResult, min_cone_z_representative, xor_z_support,
 };
-use prism_q::{Circuit, Gate, PauliTerm, run_spd_observable, run_spd_observable_light_cone};
+use prism_q::{Circuit, Gate, PauliTerm};
 use std::collections::HashSet;
 
 fn z_terms(support: &[usize]) -> Vec<PauliTerm> {

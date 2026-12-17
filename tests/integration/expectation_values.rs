@@ -858,7 +858,8 @@ fn branching_ladder(rotations: usize) -> Circuit {
 
 #[test]
 fn budgeted_spd_is_reachable_from_the_builder() {
-    use prism_q::{PrismError, run_spd_observable_budgeted};
+    use prism_q::PrismError;
+    use prism_q::engines::unified_pauli::run_spd_observable_budgeted;
 
     let observables = [vec![PauliTerm::z(0)]];
     let grows = branching_ladder(21);

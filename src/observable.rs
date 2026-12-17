@@ -103,7 +103,7 @@ impl PauliObservable {
     /// `Var(H + cI) = Var(H)`, so a variance squares the traceless part rather
     /// than the whole sum: at a large `c` the constant dominates both `<H^2>`
     /// and `<H>^2` and the difference loses the spread it was meant to report.
-    pub fn split_identity(&self) -> (f64, PauliObservable) {
+    pub(crate) fn split_identity(&self) -> (f64, PauliObservable) {
         let mut offset = 0.0;
         let mut rest = PauliObservable::new();
         for (coefficient, string) in &self.terms {
@@ -130,7 +130,7 @@ impl PauliObservable {
     /// rather than a molecular Hamiltonian.
     ///
     /// [`Simulate::observable_variance`]: crate::sim::Simulate::observable_variance
-    pub fn square(&self) -> PauliObservable {
+    pub(crate) fn square(&self) -> PauliObservable {
         let mut accumulated: BTreeMap<Vec<PauliTerm>, f64> = BTreeMap::new();
         for (left, left_string) in &self.terms {
             for (right, right_string) in &self.terms {

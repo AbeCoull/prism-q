@@ -91,7 +91,7 @@ pub(super) fn gate_is_real_impl<const STRUCTURAL: bool>(gate: &Gate) -> bool {
 }
 
 /// Return true if `gate` has a real matrix in the computational basis (up to `1e-13`).
-pub fn gate_is_real(gate: &Gate) -> bool {
+pub(crate) fn gate_is_real(gate: &Gate) -> bool {
     gate_is_real_impl::<false>(gate)
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn gate_is_structurally_real(gate: &Gate) -> bool {
 
 /// Return true if every gate in `circuit` (including inside conditionals and regions) is
 /// strictly real in the computational basis.
-pub fn circuit_is_real(circuit: &Circuit) -> bool {
+pub(crate) fn circuit_is_real(circuit: &Circuit) -> bool {
     instructions_are_real(&circuit.instructions)
 }
 

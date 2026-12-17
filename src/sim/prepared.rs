@@ -8,6 +8,9 @@ use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
 use crate::circuit::noise::NoiseModel;
 use crate::circuit::parameter::{Parameters, angle_mut};
 use crate::circuit::replay::FusionPlan;
+use crate::engines::surrogate::{
+    SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate,
+};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
@@ -17,7 +20,6 @@ use crate::pauli::PauliTerm;
 use crate::sim::gradient::{
     self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint,
 };
-use crate::sim::surrogate::{SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate};
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
     ShotsResult, Simulate, Unseeded, prepared_route_with_params, simulate,
@@ -795,9 +797,8 @@ impl PreparedCircuit {
     ///
     /// # Examples
     /// ```
-    /// use prism_q::{
-    ///     CircuitBuilder, PauliObservable, PauliTerm, PreparedCircuit, SurrogateOptions,
-    /// };
+    /// use prism_q::engines::surrogate::SurrogateOptions;
+    /// use prism_q::{CircuitBuilder, PauliObservable, PauliTerm, PreparedCircuit};
     ///
     /// let mut b = CircuitBuilder::new(2);
     /// b.ry(0.0, 0).param(0).ry(0.0, 1).param(1).cx(0, 1);
@@ -829,13 +830,24 @@ impl PreparedCircuit {
         let params = self.params.clone();
         let noise = self.noise.clone();
         compile_prepared_surrogate(
-            self,
             &template,
             &params,
             noise.as_ref(),
             observable,
             options,
             seed,
+            |orig_batch| {
+                let results = self.observable_expectation_many(orig_batch, observable, seed)?;
+                if results.iter().any(|r| r.std_error.is_some()) {
+                    return Err(crate::error::PrismError::IncompatibleBackend {
+                        backend: "stochastic".to_string(),
+                        reason: "trigonometric surrogate compilation requires a deterministic \
+                                 expectation oracle"
+                            .to_string(),
+                    });
+                }
+                Ok(results.into_iter().map(|r| r.mean).collect())
+            },
         )
     }
 

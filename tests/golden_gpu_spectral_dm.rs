@@ -11,15 +11,15 @@ use std::sync::Arc;
 
 use num_complex::Complex64;
 use prism_q::circuit::{Circuit, Instruction, ParamLink, Parameters, smallvec};
+use prism_q::engines::spectral_dm::{
+    SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient, run_spectral_dm_gradient_with_gpu,
+};
 use prism_q::gates::{
     BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Gate, McuData, Multi2qData,
     MultiFusedData,
 };
 use prism_q::gpu::{GpuContext, cublas_available};
 use prism_q::sim::noise::density_matrix_expectation_values;
-use prism_q::sim::spectral_dm::{
-    SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient, run_spectral_dm_gradient_with_gpu,
-};
 use prism_q::{
     BackendKind, GateFilter, NoiseBuilder, NoiseChannel, NoiseEvent, NoiseModel, PauliObservable,
     PauliTerm, PrismError, ResourceKind, SaveSpec, SavedValue, circuits, simulate,

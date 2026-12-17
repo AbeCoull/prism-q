@@ -8,8 +8,8 @@ use prism_q::PrismError;
 use prism_q::circuit::Instruction;
 use prism_q::circuit::braket::{ObservableFactor, ResultSpec, Targets};
 use prism_q::circuit::openqasm::{self, Dialect};
+use prism_q::engines::unified_pauli::PauliAxis;
 use prism_q::gates::Gate;
-use prism_q::sim::unified_pauli::PauliAxis;
 
 use common::{SEED, SV_EPS};
 

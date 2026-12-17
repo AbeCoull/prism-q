@@ -1589,7 +1589,7 @@ fn spectral_hea_circuit(n: usize, depth: usize) -> Circuit {
 }
 
 fn bench_gpu_spectral_dm(c: &mut Criterion) {
-    use prism_q::sim::spectral_dm::{
+    use prism_q::engines::spectral_dm::{
         SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient_with_gpu,
     };
     use prism_q::{GateFilter, NoiseBuilder, Parameters, PauliObservable};
@@ -1759,13 +1759,15 @@ fn bench_gpu_cyclotomic(c: &mut Criterion) {
     let Some(ctx) = shared_ctx() else { return };
     let mut group = c.benchmark_group("gpu/cyclotomic");
     let sizes: &[usize] = if is_fast() { &[24] } else { &[24, 26, 28] };
-    let opts = prism_q::CyclotomicOptions::default();
+    let opts = prism_q::engines::cyclotomic::CyclotomicOptions::default();
 
     for &n in sizes {
         let circuit = cyclotomic_clifford_t_circuit(n, 16, SEED);
         configure_width(&mut group, n);
         {
-            if let Ok(mut oracle) = prism_q::CyclotomicGpuOracle::new(n, ctx.clone()) {
+            if let Ok(mut oracle) =
+                prism_q::engines::cyclotomic::CyclotomicGpuOracle::new(n, ctx.clone())
+            {
                 group.bench_function(BenchmarkId::new("fp_d16", n), |b| {
                     b.iter(|| {
                         black_box(
@@ -1800,7 +1802,9 @@ fn bench_gpu_cyclotomic(c: &mut Criterion) {
     if !is_fast() && ctx.vram_available().unwrap_or(0) >= 9 * (1usize << 30) {
         let n = 31;
         let circuit = cyclotomic_clifford_t_circuit(n, 8, SEED);
-        if let Ok(mut oracle) = prism_q::CyclotomicGpuOracle::new(n, ctx.clone()) {
+        if let Ok(mut oracle) =
+            prism_q::engines::cyclotomic::CyclotomicGpuOracle::new(n, ctx.clone())
+        {
             group.sample_size(10);
             group.sampling_mode(SamplingMode::Flat);
             group.warm_up_time(Duration::from_millis(200));
@@ -1952,7 +1956,7 @@ fn bench_gpu_pauli_path(c: &mut Criterion) {
     for &b_cap in budgets_50 {
         group.bench_function(BenchmarkId::new("ising_50q_d8_noisy_gpu", b_cap), |b| {
             b.iter(|| {
-                let res = prism_q::run_pauli_path_observable_budgeted_gpu(
+                let res = prism_q::engines::unified_pauli::run_pauli_path_observable_budgeted_gpu(
                     &ctx,
                     black_box(&circ_50),
                     black_box(&noise_50),
@@ -1965,7 +1969,7 @@ fn bench_gpu_pauli_path(c: &mut Criterion) {
         });
         group.bench_function(BenchmarkId::new("ising_50q_d8_spd_gpu", b_cap), |b| {
             b.iter(|| {
-                let res = prism_q::run_spd_observable_budgeted_gpu(
+                let res = prism_q::engines::unified_pauli::run_spd_observable_budgeted_gpu(
                     &ctx,
                     black_box(&circ_50),
                     black_box(&obs_50),
@@ -1978,7 +1982,7 @@ fn bench_gpu_pauli_path(c: &mut Criterion) {
         if b_cap <= 262_144 {
             group.bench_function(BenchmarkId::new("ising_50q_d8_spd_cpu", b_cap), |b| {
                 b.iter(|| {
-                    let res = prism_q::run_spd_observable_budgeted(
+                    let res = prism_q::engines::unified_pauli::run_spd_observable_budgeted(
                         black_box(&circ_50),
                         black_box(&obs_50),
                         b_cap,
@@ -2000,7 +2004,7 @@ fn bench_gpu_pauli_path(c: &mut Criterion) {
     for &b_cap in budgets_127 {
         group.bench_function(BenchmarkId::new("heavy_hex_127q_d10_gpu", b_cap), |b| {
             b.iter(|| {
-                let res = prism_q::run_pauli_path_observable_budgeted_gpu(
+                let res = prism_q::engines::unified_pauli::run_pauli_path_observable_budgeted_gpu(
                     &ctx,
                     black_box(&circ_127),
                     black_box(&noise_127),

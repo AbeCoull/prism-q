@@ -3,10 +3,10 @@
 //! correlated-error chains, and heralded erasure, each checked against a hand-derived
 //! outcome on the compiled (stabilizer) and reference runners.
 
+use prism_q::qec::compile_qec_program_rows;
 use prism_q::{
     Gate, PackedShots, QecBasis, QecDetectorReference, QecOp, QecOptions, QecPauli, QecProgram,
-    QecSampleResult, compile_qec_program_rows, parse_qec_program, run_qec_program,
-    run_qec_program_reference,
+    QecSampleResult, parse_qec_program, run_qec_program, run_qec_program_reference,
 };
 
 use crate::common::SEED;

@@ -3,11 +3,11 @@
 //! reference runners on Clifford programs.
 
 use prism_q::circuit::openqasm;
+use prism_q::qec::compile_qec_program_rows;
 use prism_q::{
     Gate, PackedShots, PrismError, QecBasis, QecCircuitNoise, QecDetectorReference, QecNoise,
     QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef, QecSampleResult, ShotLayout,
-    compile_qec_program_rows, parse_qec_program, parse_stim_circuit, run_qec_program,
-    run_qec_program_reference,
+    parse_qec_program, parse_stim_circuit, run_qec_program, run_qec_program_reference,
 };
 
 use crate::common::stats::fnv1a;

@@ -9,11 +9,12 @@ use crate::common;
 use common::SEED;
 use common::stats::assert_rate;
 use prism_q::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec};
+use prism_q::engines::homological::noisy_marginals_analytical;
 use prism_q::gates::Gate;
 use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 use prism_q::{
     BackendKind, Engine, PauliTerm, ResolvedBackend, compile_noisy,
-    density_matrix_expectation_values, noisy_marginals_analytical, run_shots_noisy, simulate,
+    density_matrix_expectation_values, run_shots_noisy, simulate,
 };
 
 const SHOTS: usize = 20_000;

@@ -351,7 +351,9 @@ fn routes_without_a_per_shot_state_decline_a_noisy_guard_by_name() {
     ));
     conditional.add_measure(1, 0);
     let noise = NoiseModel::uniform_depolarizing(&conditional, 0.01);
-    let Err(err) = prism_q::ErrorChainComplex::build(&conditional, &noise, SEED) else {
+    let Err(err) =
+        prism_q::engines::homological::ErrorChainComplex::build(&conditional, &noise, SEED)
+    else {
         panic!("a linear propagation has no branch to skip");
     };
     assert!(

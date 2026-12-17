@@ -827,6 +827,6 @@ fn the_row_compiler_rejects_feedforward() {
             }],
         )
         .unwrap();
-    let err = prism_q::compile_qec_program_rows(&program).expect_err("no row representation");
+    let err = prism_q::qec::compile_qec_program_rows(&program).expect_err("no row representation");
     assert!(format!("{err}").contains("FEEDFORWARD"), "{err}");
 }

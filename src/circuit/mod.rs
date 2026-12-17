@@ -16,10 +16,6 @@ pub mod parameter;
 pub(crate) mod parity_ancilla;
 mod pauli_lowering;
 pub(crate) mod prepass;
-/// Prepared parameterized circuits, re-exported for path compatibility.
-pub mod prepared {
-    pub use crate::sim::prepared::PreparedCircuit;
-}
 /// OpenQASM 3.0 export from a [`Circuit`].
 pub mod qasm_export {
     pub use super::openqasm::export::to_qasm3;
@@ -42,7 +38,6 @@ pub(crate) use pauli_lowering::{
     GateSink, append_axis_to_z_rotation, append_parity_rotations, append_z_to_axis_rotation,
     pauli_rotation_gate, pauli_rotation_lowering,
 };
-pub use prepared::PreparedCircuit;
 pub use qft_recognition::{
     QftTextbookStep, expand_qft_blocks, qft_textbook_steps, recognize_qft_blocks,
 };

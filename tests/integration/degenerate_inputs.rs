@@ -7,8 +7,8 @@
 use crate::common;
 
 use common::SEED;
+use prism_q::engines::unified_pauli::SpdTruncation;
 use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
-use prism_q::sim::unified_pauli::SpdTruncation;
 use prism_q::{BackendKind, Circuit, Gate, PauliObservable, PauliTerm, Result, simulate};
 
 const EPS: f64 = 1e-10;

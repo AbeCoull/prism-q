@@ -24,7 +24,7 @@ mod compiled;
 /// Treewidth-aware cut-selection heuristics, benchmark-only: the dispatcher follows a
 /// fixed SPD -> CAMPS -> tensor-network ladder and does not use them.
 #[cfg(feature = "bench-internal")]
-pub mod cut_selection;
+pub(crate) mod cut_selection;
 mod decoder;
 mod dem;
 mod dem_text;
@@ -42,7 +42,7 @@ mod reference;
 mod reference_runner;
 mod result;
 mod rows;
-mod runner;
+pub(crate) mod runner;
 mod splitting;
 mod t_sampler;
 mod tesseract;
@@ -70,8 +70,6 @@ pub use reference_runner::run_qec_program_reference;
 pub use result::{QecObservableEstimate, QecSampleResult};
 pub use rows::{QecCompiledRows, QecMeasurementRow, compile_qec_program_rows};
 pub use runner::run_qec_program;
-#[cfg(feature = "bench-internal")]
-pub use runner::{QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler};
 pub use splitting::{SplittingEstimate, SplittingLevel, SplittingOptions};
 pub use t_sampler::{
     QecObservableReroute, QecTStrategy, run_qec_program_spd_rerouted, run_qec_program_with_strategy,
@@ -261,7 +259,7 @@ impl QecNoise {
     }
 
     /// True for the channels that carry a leak flag between annotations.
-    pub fn is_leakage(&self) -> bool {
+    pub(crate) fn is_leakage(&self) -> bool {
         matches!(self, Self::Leak(_) | Self::Seep(_) | Self::LeakTransport(_))
     }
 

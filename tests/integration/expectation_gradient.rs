@@ -257,7 +257,10 @@ fn out_of_cone_gates_inside_the_sweep_are_dropped_exactly() {
         PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)]), (0.5, vec![PauliTerm::z(1)])])
             .unwrap();
 
-    let cone = prism_q::inverse_light_cone(&c, &[PauliTerm::z(0), PauliTerm::z(1)]);
+    let cone = prism_q::engines::unified_pauli::inverse_light_cone(
+        &c,
+        &[PauliTerm::z(0), PauliTerm::z(1)],
+    );
     assert_eq!(
         cone,
         [

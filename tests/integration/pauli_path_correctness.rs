@@ -7,7 +7,7 @@
 //! claimed to sit inside its own discarded mass.
 
 use num_complex::Complex64;
-use prism_q::sim::unified_pauli::{run_pauli_path_observable, run_spp_observable};
+use prism_q::engines::unified_pauli::{run_pauli_path_observable, run_spp_observable};
 use prism_q::{
     BackendKind, Circuit, Gate, Instruction, NoiseChannel, NoiseEvent, NoiseModel, PauliTerm,
     circuits, sim,

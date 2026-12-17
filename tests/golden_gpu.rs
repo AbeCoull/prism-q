@@ -5740,11 +5740,11 @@ fn cyclotomic_clifford_t_fixture(n: usize, depth: usize, seed: u64) -> prism_q::
 
 #[test]
 fn cyclotomic_gpu_matches_host_small_and_tiled_widths() {
-    use prism_q::{
-        CircuitBuilder, CyclotomicOptions, PauliTerm, check_clifford_t_equivalence,
-        check_clifford_t_equivalence_with_gpu, check_clifford_t_zero_support,
-        check_clifford_t_zero_support_with_gpu,
+    use prism_q::engines::cyclotomic::{
+        CyclotomicOptions, check_clifford_t_equivalence, check_clifford_t_equivalence_with_gpu,
+        check_clifford_t_zero_support, check_clifford_t_zero_support_with_gpu,
     };
+    use prism_q::{CircuitBuilder, PauliTerm};
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
     let Some(f) = Fixture::try_new() else { return };
@@ -5857,7 +5857,7 @@ fn cyclotomic_gpu_matches_host_small_and_tiled_widths() {
 
 #[test]
 fn cyclotomic_gpu_31q_vram_fit_and_equivalence() {
-    use prism_q::{CyclotomicOptions, check_clifford_t_equivalence_with_gpu};
+    use prism_q::engines::cyclotomic::{CyclotomicOptions, check_clifford_t_equivalence_with_gpu};
 
     let Some(f) = Fixture::try_new() else { return };
     let free = f.ctx.vram_available().unwrap_or(0);

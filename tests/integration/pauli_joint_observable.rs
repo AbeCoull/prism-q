@@ -4,11 +4,11 @@ use crate::common;
 
 use common::SEED;
 use prism_q::circuit::Circuit;
-use prism_q::gates::Gate;
-use prism_q::{
-    BackendKind, PauliAxis, PauliTerm, run_spd_observable, run_spd_observable_budgeted,
-    run_spp_observable, simulate,
+use prism_q::engines::unified_pauli::{
+    run_spd_observable, run_spd_observable_budgeted, run_spp_observable,
 };
+use prism_q::gates::Gate;
+use prism_q::{BackendKind, PauliAxis, PauliTerm, simulate};
 
 #[test]
 fn spp_recovers_single_qubit_z_expectation_on_h_t_h_circuit() {
@@ -517,7 +517,9 @@ fn light_cone_spd_matches_full_spd_on_rzz_circuits() {
         vec![PauliTerm::z(1), PauliTerm::x(3)],
     ] {
         let full = run_spd_observable(&circuit, &obs, 0.0, 0).unwrap();
-        let cone = prism_q::run_spd_observable_light_cone(&circuit, &obs, 0.0, 0).unwrap();
+        let cone =
+            prism_q::engines::unified_pauli::run_spd_observable_light_cone(&circuit, &obs, 0.0, 0)
+                .unwrap();
         assert!(
             (full.mean - cone.mean).abs() < 1e-12,
             "full {:.15} vs cone {:.15} for {obs:?}",

@@ -153,8 +153,9 @@ pub use sim::{
     FactoredBlock, MarginalsResult, MemoryEstimate, MemoryEstimateKind, ObservableExpectation,
     ObservableVariance, OverlapResult, PauliObservable, Placement, Plan, PlanFallback,
     PlannedExactness, Probabilities, Query, ReducedDensityMatrix, RejectReason, ResolvedBackend,
-    RouteRule, RunMetadata, RunOutcome, Seeded, ShotsResult, Simulate, SimulateProgram, Unseeded,
-    bitstring, run_on, run_on_state, run_qasm, run_qasm_dynamic, simulate, simulate_program,
+    RouteRule, RunMetadata, RunOutcome, Seeded, Session, SessionCheckpoint, ShotsResult, Simulate,
+    SimulateProgram, Unseeded, bitstring, run_on, run_on_state, run_qasm, run_qasm_dynamic,
+    simulate, simulate_program,
 };
 #[cfg(feature = "parallel")]
 pub use threading::ThreadPool;

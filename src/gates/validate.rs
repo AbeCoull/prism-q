@@ -7,6 +7,24 @@ use super::data::DiagEntry;
 use super::diagonal::count_unique_diag_qubits;
 use super::{Gate, IDENTITY_EPS, MAX_UNITARY_QUBITS, UNITARY_EPS};
 
+/// Accumulate the upper triangle (`j >= i`) of `mat^dagger * mat` into `gram`
+/// in row-outer order so reads from `mat` are sequential and zero entries are skipped.
+pub(crate) fn accumulate_gram_upper(mat: &[Complex64], dim: usize, gram: &mut [Complex64]) {
+    for row in 0..dim {
+        let r = &mat[row * dim..(row + 1) * dim];
+        for i in 0..dim {
+            let ci = r[i].conj();
+            if ci.re == 0.0 && ci.im == 0.0 {
+                continue;
+            }
+            let g_row = &mut gram[i * dim..(i + 1) * dim];
+            for j in i..dim {
+                g_row[j] += ci * r[j];
+            }
+        }
+    }
+}
+
 /// Reject a matrix [`Gate::unitary`] cannot carry: a width outside
 /// `1..=MAX_UNITARY_QUBITS`, a length other than `4^k`, a non-finite entry,
 /// or a deviation of `U^dagger U` from the identity past `UNITARY_EPS`.
@@ -20,11 +38,19 @@ pub(super) fn check_unitary_matrix(
             "a unitary needs between 1 and {MAX_UNITARY_QUBITS} qubits, got {num_qubits}"
         )));
     }
-    let dim = 1usize << num_qubits;
-    if mat.len() != dim * dim {
+    let dim = 1usize.checked_shl(num_qubits as u32).ok_or_else(|| {
+        invalid(format!(
+            "unitary width {num_qubits} overflows dimension arithmetic"
+        ))
+    })?;
+    let expected_len = dim.checked_mul(dim).ok_or_else(|| {
+        invalid(format!(
+            "unitary dimension {dim}x{dim} overflows matrix length arithmetic"
+        ))
+    })?;
+    if mat.len() != expected_len {
         return Err(invalid(format!(
-            "a {num_qubits}-qubit unitary needs {} entries ({dim}x{dim}), got {}",
-            dim * dim,
+            "a {num_qubits}-qubit unitary needs {expected_len} entries ({dim}x{dim}), got {}",
             mat.len()
         )));
     }
@@ -35,15 +61,16 @@ pub(super) fn check_unitary_matrix(
             index % dim
         )));
     }
+
+    let mut gram = vec![Complex64::new(0.0, 0.0); expected_len];
+    accumulate_gram_upper(mat, dim, &mut gram);
+
     let mut worst = (0.0f64, 0usize, 0usize);
     for i in 0..dim {
-        for j in 0..dim {
-            let mut dot = Complex64::new(0.0, 0.0);
-            for row in 0..dim {
-                dot += mat[row * dim + i].conj() * mat[row * dim + j];
-            }
+        for j in i..dim {
+            let mut dot = gram[i * dim + j];
             if i == j {
-                dot -= Complex64::new(1.0, 0.0);
+                dot.re -= 1.0;
             }
             let deviation = dot.norm();
             if deviation > worst.0 {

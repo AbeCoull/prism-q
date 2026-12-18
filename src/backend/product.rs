@@ -47,6 +47,7 @@ use crate::limits::ResolvedLimits;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Per-qubit O(n) backend for non-entangling circuits.
+#[derive(Clone)]
 pub struct ProductStateBackend {
     num_qubits: usize,
     qubits: Vec<[Complex64; 2]>,
@@ -73,6 +74,97 @@ impl ProductStateBackend {
 
     pub(crate) fn qubit_amplitudes(&self) -> &[[Complex64; 2]] {
         &self.qubits
+    }
+
+    pub(crate) fn project_qubit(
+        &mut self,
+        qubit: usize,
+        outcome: bool,
+        normalize: bool,
+    ) -> Result<f64> {
+        if qubit >= self.num_qubits {
+            return Err(PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        let [alpha, beta] = self.qubits[qubit];
+        let prob = if outcome {
+            beta.norm_sqr()
+        } else {
+            alpha.norm_sqr()
+        };
+        if !prob.is_finite() || prob <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "impossible postselection: qubit {qubit} has probability {prob:.3e} for outcome {}",
+                    usize::from(outcome)
+                ),
+            });
+        }
+        let inv = if normalize { 1.0 / prob.sqrt() } else { 1.0 };
+        self.qubits[qubit] = if outcome {
+            [Complex64::new(0.0, 0.0), beta * inv]
+        } else {
+            [alpha * inv, Complex64::new(0.0, 0.0)]
+        };
+        Ok(prob)
+    }
+
+    pub(crate) fn measure_qubit(&mut self, qubit: usize) -> Result<bool> {
+        if qubit >= self.num_qubits {
+            return Err(PrismError::InvalidQubit {
+                index: qubit,
+                register_size: self.num_qubits,
+            });
+        }
+        let [alpha, beta] = self.qubits[qubit];
+        let prob_one = beta.norm_sqr().clamp(0.0, 1.0);
+        let outcome = self.rng.random::<f64>() < prob_one;
+        if outcome {
+            let norm = prob_one.clamp(NORM_CLAMP_MIN, 1.0).sqrt();
+            self.qubits[qubit] = [Complex64::new(0.0, 0.0), beta / norm];
+        } else {
+            let norm = (1.0 - prob_one).clamp(NORM_CLAMP_MIN, 1.0).sqrt();
+            self.qubits[qubit] = [alpha / norm, Complex64::new(0.0, 0.0)];
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn normalize_state(&mut self) -> Result<f64> {
+        let mut norm_sq = 1.0;
+        for &[a, b] in &self.qubits {
+            norm_sq *= a.norm_sqr() + b.norm_sqr();
+        }
+        if !norm_sq.is_finite() || norm_sq <= crate::backend::validate::PROJECT_ZERO_EPS {
+            return Err(PrismError::InvalidParameter {
+                message: format!("cannot normalize product state with squared norm {norm_sq:.3e}"),
+            });
+        }
+        for slot in &mut self.qubits {
+            let n2 = slot[0].norm_sqr() + slot[1].norm_sqr();
+            let inv = 1.0 / n2.sqrt();
+            slot[0] *= inv;
+            slot[1] *= inv;
+        }
+        Ok(norm_sq)
+    }
+
+    pub(crate) fn memory_usage_bytes(&self) -> usize {
+        self.qubits.capacity() * std::mem::size_of::<[Complex64; 2]>()
+            + self.classical_bits.capacity() * std::mem::size_of::<bool>()
+    }
+
+    pub(crate) fn rng(&self) -> &ChaCha8Rng {
+        &self.rng
+    }
+
+    pub(crate) fn rng_mut(&mut self) -> &mut ChaCha8Rng {
+        &mut self.rng
+    }
+
+    pub(crate) fn set_rng(&mut self, rng: ChaCha8Rng) {
+        self.rng = rng;
     }
 
     #[inline(always)]

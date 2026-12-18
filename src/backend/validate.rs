@@ -18,8 +18,87 @@ pub(crate) fn insert_zero_bit(val: usize, bit_pos: usize) -> usize {
     (hi << (bit_pos + 1)) | lo
 }
 
+/// Insert zero bits at every position in `sorted` (ascending order).
+#[inline(always)]
+pub(crate) fn insert_zero_bits(mut val: usize, sorted: &[usize]) -> usize {
+    for &q in sorted {
+        val = insert_zero_bit(val, q);
+    }
+    val
+}
+
+/// Validate that every qubit index in `qubits` is within `0..num_qubits` and distinct.
+pub(crate) fn validate_distinct_qubits(
+    label: &str,
+    qubits: &[usize],
+    num_qubits: usize,
+) -> Result<()> {
+    for (i, &q) in qubits.iter().enumerate() {
+        if q >= num_qubits {
+            return Err(crate::error::PrismError::InvalidQubit {
+                index: q,
+                register_size: num_qubits,
+            });
+        }
+        if qubits[..i].contains(&q) {
+            return Err(crate::error::PrismError::InvalidParameter {
+                message: format!("{label} targets must be distinct, got qubit {q} twice"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate target indices and matrix dimensions for an arbitrary-width Kraus call,
+/// returning `(dim, mat_len)` where `dim = 2^k` and `mat_len = 4^k`.
+pub(crate) fn validate_kraus_call(
+    label: &str,
+    targets: &[usize],
+    kraus: &[Vec<Complex64>],
+    num_qubits: usize,
+) -> Result<(usize, usize)> {
+    use crate::error::PrismError;
+    let k = targets.len();
+    if k == 0 {
+        return Err(PrismError::InvalidParameter {
+            message: format!("{label} requires at least one target qubit"),
+        });
+    }
+    if kraus.is_empty() {
+        return Err(PrismError::InvalidParameter {
+            message: format!("{label} must contain at least one operator"),
+        });
+    }
+    validate_distinct_qubits(label, targets, num_qubits)?;
+    let dim = 1usize
+        .checked_shl(k as u32)
+        .ok_or_else(|| PrismError::InvalidParameter {
+            message: format!("{label} width {k} overflows dimension"),
+        })?;
+    let mat_len = dim
+        .checked_mul(dim)
+        .ok_or_else(|| PrismError::InvalidParameter {
+            message: format!("{label} matrix dimension {dim}x{dim} overflows length"),
+        })?;
+    for (idx, op) in kraus.iter().enumerate() {
+        if op.len() != mat_len {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "{label} operator {idx} needs {mat_len} entries ({dim}x{dim}), got {}",
+                    op.len()
+                ),
+            });
+        }
+    }
+    Ok((dim, mat_len))
+}
+
 /// Tolerance on `| ||psi||^2 - 1 |` for a caller-supplied start state.
 pub(crate) const INITIAL_STATE_NORM_EPS: f64 = 1e-9;
+
+/// Minimum probability accepted by postselection (`project_qubit`).
+/// Outcomes at or below this floor are rejected as impossible without mutating state.
+pub(crate) const PROJECT_ZERO_EPS: f64 = 1e-15;
 
 /// Reject a start state that is not a normalized amplitude vector over a whole
 /// number of qubits.

@@ -222,10 +222,7 @@ fn one_of_each_variant() -> Vec<Gate> {
         Gate::MultiPauliRot(Box::new(MultiPauliRotData {
             rotations: vec![(0b011, 0, 0.3), (0, 0b110, 0.2)],
         })),
-        Gate::Unitary(Box::new(UnitaryData {
-            mat: dft,
-            num_qubits: 3,
-        })),
+        Gate::Unitary(Box::new(UnitaryData::from_validated(dft, 3))),
     ]
 }
 
@@ -881,7 +878,7 @@ fn unitary_recognizes_the_named_two_qubit_gates() {
 
 #[test]
 fn unitary_lowers_an_identity_blocked_matrix_to_mcu() {
-    for k in 3..=MAX_UNITARY_QUBITS {
+    for k in 3..=6 {
         let gate = Gate::unitary(controlled(&Gate::X.matrix_2x2(), k), k).unwrap();
         let Gate::Mcu(data) = &gate else {
             panic!("expected Mcu at k = {k}, got {gate:?}");
@@ -893,7 +890,7 @@ fn unitary_lowers_an_identity_blocked_matrix_to_mcu() {
 
 #[test]
 fn unitary_keeps_a_dense_wide_matrix() {
-    for k in 3..=MAX_UNITARY_QUBITS {
+    for k in 3..=6 {
         let gate = Gate::unitary(dft(k), k).unwrap();
         assert!(matches!(gate, Gate::Unitary(_)), "{gate:?}");
         assert_eq!(gate.num_qubits(), k);
@@ -918,7 +915,7 @@ fn unitary_rejects_a_matrix_that_is_not_unitary() {
         .to_string();
     assert!(err.contains("not finite"), "{err}");
 
-    let err = Gate::unitary(vec![Complex64::new(0.0, 0.0); 1 << 12], 6)
+    let err = Gate::unitary(Vec::new(), MAX_UNITARY_QUBITS + 1)
         .unwrap_err()
         .to_string();
     assert!(err.contains("between 1 and"), "{err}");

@@ -121,8 +121,9 @@ pub(crate) fn kraus_1q(channel: &NoiseChannel) -> Vec<[[Complex64; 2]; 2]> {
         NoiseChannel::Custom { kraus } => kraus.clone(),
         NoiseChannel::TwoQubitDepolarizing { .. }
         | NoiseChannel::Kraus2q { .. }
+        | NoiseChannel::Kraus { .. }
         | NoiseChannel::LeakageTransport { .. } => {
-            unreachable!("two-qubit channels have no single-qubit Kraus lowering")
+            unreachable!("multi-qubit channels have no single-qubit Kraus lowering")
         }
         NoiseChannel::QuasiStatic { weights, .. } if weights.is_empty() => vec![id],
         NoiseChannel::Leakage { .. }
@@ -141,6 +142,10 @@ pub(crate) fn apply_noise_event_dm(dm: &mut DensityMatrixBackend, event: &NoiseE
         }
         NoiseChannel::Kraus2q { kraus } => {
             dm.apply_2q_kraus(event.qubits[0], event.qubits[1], kraus);
+        }
+        NoiseChannel::Kraus { kraus, .. } => {
+            dm.apply_nq_kraus(&event.qubits, kraus)
+                .expect("validated Kraus event targets are in bounds");
         }
         other => {
             let kraus = kraus_1q(other);

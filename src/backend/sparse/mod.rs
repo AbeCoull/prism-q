@@ -38,8 +38,8 @@
 //! - Small qubit counts where dense statevector is faster due to HashMap overhead.
 
 mod key;
+mod session_ops;
 mod state;
-
 use std::f64::consts::FRAC_PI_4;
 
 use num_complex::Complex64;

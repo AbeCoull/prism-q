@@ -431,6 +431,16 @@ pub(super) fn apply_noise_event(
         PreparedChannel::Unitary1q(matrix) => backend.apply_1q_matrix(qubit, matrix),
         PreparedChannel::Custom(kraus) => apply_custom_kraus(backend, qubit, kraus, rng),
         PreparedChannel::Kraus2q(kraus) => apply_custom_kraus_2q(backend, event.qubits, kraus, rng),
+        PreparedChannel::KrausNq(kraus) => {
+            if let Some(res) = backend.apply_kraus_nq(&kraus.targets, &kraus.ops, rng) {
+                res
+            } else {
+                Err(crate::error::PrismError::BackendUnsupported {
+                    backend: backend.name().into(),
+                    operation: format!("{}-qubit Kraus trajectory", kraus.targets.len()),
+                })
+            }
+        }
         PreparedChannel::QuasiStatic { weights, .. } if weights.is_empty() => Ok(()),
         PreparedChannel::Leakage(_)
         | PreparedChannel::Seepage(_)

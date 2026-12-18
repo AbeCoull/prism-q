@@ -79,6 +79,10 @@ pub(super) fn resolve_channel_kraus<'a>(
             targets[1],
             Cow::Borrowed(kraus),
         )),
+        NoiseChannel::Kraus { num_qubits, .. } => Err(PrismError::BackendUnsupported {
+            backend: "spectral_dm".into(),
+            operation: format!("{num_qubits}-qubit Kraus channel"),
+        }),
         NoiseChannel::Leakage { .. }
         | NoiseChannel::Seepage { .. }
         | NoiseChannel::LeakageTransport { .. }

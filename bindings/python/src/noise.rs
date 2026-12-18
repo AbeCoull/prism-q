@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::circuit::PyCircuit;
 use crate::codec::{self, Kind, Reader, Writer};
 use crate::error::{PyPrismResult, invalid};
-use crate::gate::{extract_2x2, extract_4x4};
+use crate::gate::{extract_2x2, extract_4x4, extract_square_complex_matrix};
 use crate::numpy_util::f64_array;
 use crate::pickle::{Reduced, reduce};
 
@@ -103,6 +103,35 @@ impl PyNoiseChannel {
         Ok(Self(NoiseChannel::Kraus2q { kraus: mats }))
     }
 
+    /// General `k`-qubit trace-preserving channel from a list of `2^k x 2^k`
+    /// complex Kraus operators, indexed with the first target qubit as MSB.
+    ///
+    /// One- and two-qubit sets lower to the specialized `custom` and `custom_2q`
+    /// forms; wider sets execute natively on density-matrix and trajectory paths.
+    #[staticmethod]
+    fn kraus(matrices: Vec<Bound<'_, PyAny>>) -> PyPrismResult<Self> {
+        if matrices.is_empty() {
+            return Err(invalid("kraus channel requires at least one operator"));
+        }
+        let mut flat_ops = Vec::with_capacity(matrices.len());
+        let mut expected_qubits: Option<usize> = None;
+        for mat in &matrices {
+            let (flat, k) = extract_square_complex_matrix(mat)?;
+            if let Some(prev) = expected_qubits {
+                if k != prev {
+                    return Err(invalid(format!(
+                        "all Kraus operators must have the same width, got {prev} and {k} qubits"
+                    )));
+                }
+            } else {
+                expected_qubits = Some(k);
+            }
+            flat_ops.push(flat);
+        }
+        let k = expected_qubits.unwrap();
+        Ok(Self(NoiseChannel::kraus(flat_ops, k)?))
+    }
+
     /// Number of target qubits an event carrying this channel names.
     #[getter]
     fn num_qubits(&self) -> usize {
@@ -161,6 +190,12 @@ impl PyNoiseChannel {
             }
             NoiseChannel::Kraus2q { kraus } => {
                 format!("NoiseChannel.custom_2q({} operators)", kraus.len())
+            }
+            NoiseChannel::Kraus { num_qubits, kraus } => {
+                format!(
+                    "NoiseChannel.kraus({num_qubits}q, {} operators)",
+                    kraus.len()
+                )
             }
             other => format!("NoiseChannel({other:?})"),
         }

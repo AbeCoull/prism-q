@@ -17,7 +17,7 @@
 # Every member of these types is tracked.
 types = [
   # Entry points and builders
-  "Simulate", "SimulateProgram", "CircuitBuilder", "Circuit", "BackendKind",
+  "Simulate", "SimulateProgram", "Session", "SessionCheckpoint", "CircuitBuilder", "Circuit", "BackendKind",
   "Parameters", "PreparedCircuit", "PreparedAdjoint", "PauliObservable", "TrotterOrder", "CompiledSampler",
   "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan",
   # Results
@@ -203,6 +203,7 @@ exclude = [
 "CircuitBuilder::circuit" = { rust_only = "borrow of the circuit in progress; Python's build() returns a copy and keeps the builder" }
 "CircuitBuilder::compose" = "CircuitBuilder.compose"
 "CircuitBuilder::conditional" = "CircuitBuilder.conditional"
+"CircuitBuilder::controlled_unitary" = "CircuitBuilder.controlled_unitary"
 "CircuitBuilder::cphase" = "CircuitBuilder.cphase"
 "CircuitBuilder::crx" = "CircuitBuilder.crx"
 "CircuitBuilder::cry" = "CircuitBuilder.cry"
@@ -247,19 +248,21 @@ exclude = [
 "CircuitBuilder::t" = "CircuitBuilder.t"
 "CircuitBuilder::tdg" = "CircuitBuilder.tdg"
 "CircuitBuilder::u" = "CircuitBuilder.u"
+"CircuitBuilder::unitary" = "CircuitBuilder.unitary"
 "CircuitBuilder::x" = "CircuitBuilder.x"
 "CircuitBuilder::y" = "CircuitBuilder.y"
 "CircuitBuilder::z" = "CircuitBuilder.z"
 
 # Circuit
 "Circuit::add_barrier" = "Circuit.add_barrier"
+"Circuit::add_controlled_unitary" = "Circuit.add_controlled_unitary"
 "Circuit::add_gate" = "Circuit.add_gate"
 "Circuit::add_measure" = "Circuit.add_measure"
 "Circuit::add_pauli_rotation" = "Circuit.add_pauli_rotation"
 "Circuit::add_trotter" = "Circuit.add_trotter"
 "Circuit::add_reset" = "Circuit.add_reset"
 "Circuit::add_save" = "Circuit.add_save"
-"Circuit::add_unitary" = { rust_only = "Python builds the gate with Gate.unitary and appends it with add_gate" }
+"Circuit::add_unitary" = "Circuit.add_unitary"
 "Circuit::compose" = "Circuit.compose"
 "Circuit::depth" = "Circuit.depth"
 "Circuit::draw" = "Circuit.draw"
@@ -846,7 +849,9 @@ exclude = [
 "NoiseChannel::AmplitudeDamping" = "NoiseChannel.amplitude_damping"
 "NoiseChannel::Custom" = "NoiseChannel.custom"
 "NoiseChannel::Depolarizing" = "NoiseChannel.depolarizing"
+"NoiseChannel::Kraus" = "NoiseChannel.kraus"
 "NoiseChannel::Kraus2q" = "NoiseChannel.custom_2q"
+"NoiseChannel::kraus" = "NoiseChannel.kraus"
 "NoiseChannel::Leakage" = "NoiseChannel.leakage"
 "NoiseChannel::LeakageTransport" = "NoiseChannel.leakage_transport"
 "NoiseChannel::Pauli" = "NoiseChannel.pauli"
@@ -861,6 +866,46 @@ exclude = [
 "NoiseChannel::num_qubits" = "NoiseChannel.num_qubits"
 "NoiseChannel::pauli_pair_rate" = { rust_only = "sampler classification" }
 "NoiseChannel::validate" = { rust_only = "run by NoiseModel.validate" }
+
+# Persistent sessions and checkpoints
+"Session::apply_channel" = "Session.apply_channel"
+"Session::apply_channel_trajectory" = "Session.apply_channel_trajectory"
+"Session::apply_circuit" = "Session.apply_circuit"
+"Session::apply_controlled_unitary" = "Session.apply_controlled_unitary"
+"Session::apply_gate" = "Session.apply_gate"
+"Session::apply_unitary" = "Session.apply_unitary"
+"Session::backend" = "Session.backend"
+"Session::checkpoint" = "Session.checkpoint"
+"Session::classical_results" = "Session.classical_results"
+"Session::density_matrix" = "Session.density_matrix"
+"Session::expectation" = "Session.expectation"
+"Session::fork" = "Session.fork"
+"Session::from_checkpoint" = "Session.from_checkpoint"
+"Session::is_normalized" = "Session.is_normalized"
+"Session::measure" = "Session.measure"
+"Session::measure_into" = "Session.measure"
+"Session::measure_qubits" = "Session.measure_qubits"
+"Session::memory_usage" = "Session.memory_usage"
+"Session::new" = "Session"
+"Session::normalize" = "Session.normalize"
+"Session::num_classical_bits" = "Session.num_classical_bits"
+"Session::num_qubits" = "Session.num_qubits"
+"Session::probabilities" = "Session.probabilities"
+"Session::project" = "Session.project"
+"Session::reseed" = "Session.reseed"
+"Session::reset" = "Session.reset"
+"Session::reset_all" = "Session.reset_all"
+"Session::restore" = "Session.restore"
+"Session::restore_with_rng" = "Session.restore"
+"Session::sample" = "Session.sample"
+"Session::sample_counts" = "Session.sample_counts"
+"Session::state_vector" = "Session.state_vector"
+"Session::with_limits" = "Session"
+"SessionCheckpoint::backend" = "SessionCheckpoint.backend"
+"SessionCheckpoint::is_normalized" = "SessionCheckpoint.is_normalized"
+"SessionCheckpoint::memory_usage" = "SessionCheckpoint.memory_usage"
+"SessionCheckpoint::num_classical_bits" = "SessionCheckpoint.num_classical_bits"
+"SessionCheckpoint::num_qubits" = "SessionCheckpoint.num_qubits"
 "GateFilter::all" = "GateFilter.all"
 "GateFilter::arity" = "GateFilter.arity"
 "GateFilter::named" = "GateFilter.named"

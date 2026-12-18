@@ -73,6 +73,14 @@ pub(crate) fn write_channel(w: &mut Writer, channel: &NoiseChannel) -> PyPrismRe
                 w.f64(weight);
             }
         }
+        NoiseChannel::Kraus { num_qubits, kraus } => {
+            w.u8(12);
+            w.usize(*num_qubits);
+            w.usize(kraus.len());
+            for mat in kraus {
+                w.c64s(mat.iter().copied());
+            }
+        }
         other => {
             return Err(invalid(format!(
                 "noise channel {other:?} has no pickle encoding"
@@ -141,6 +149,15 @@ pub(crate) fn read_channel(r: &mut Reader<'_>) -> PyPrismResult<NoiseChannel> {
                     .map(|_| Ok((r.usize()?, r.f64()?)))
                     .collect::<PyPrismResult<_>>()?,
             }
+        }
+        12 => {
+            let num_qubits = r.usize()?;
+            let len = r.len(16)?;
+            let mut kraus = Vec::with_capacity(len);
+            for _ in 0..len {
+                kraus.push(r.c64s()?);
+            }
+            NoiseChannel::kraus(kraus, num_qubits)?
         }
         other => return Err(bad_tag("noise channel", other)),
     })

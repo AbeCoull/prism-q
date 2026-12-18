@@ -126,10 +126,19 @@ impl PreparedEvent {
     pub(super) fn with_sources(event: &NoiseEvent, sources: &[usize]) -> Self {
         let q0 = event.qubits[0];
         Self {
-            channel: PreparedChannel::with_sources(&event.channel, sources),
+            channel: PreparedChannel::with_sources_and_targets(
+                &event.channel,
+                sources,
+                &event.qubits,
+            ),
             qubits: [q0, event.qubits.get(1).copied().unwrap_or(q0)],
         }
     }
+}
+
+pub(crate) struct KrausNq {
+    pub(crate) targets: Box<[usize]>,
+    pub(crate) ops: Vec<Vec<Complex64>>,
 }
 
 /// A [`NoiseChannel`] with what its draws read precomputed.
@@ -151,6 +160,7 @@ pub(crate) enum PreparedChannel {
     Unitary1q(Box<[[Complex64; 2]; 2]>),
     Custom(Box<[Kraus1q]>),
     Kraus2q(Box<[Kraus2q]>),
+    KrausNq(Box<KrausNq>),
     Leakage(f64),
     Seepage(f64),
     LeakageTransport(f64),
@@ -163,10 +173,14 @@ pub(crate) enum PreparedChannel {
 impl PreparedChannel {
     #[cfg(any(test, feature = "bench-internal"))]
     pub(super) fn new(channel: &NoiseChannel) -> Self {
-        Self::with_sources(channel, &[])
+        Self::with_sources_and_targets(channel, &[], &[])
     }
 
-    fn with_sources(channel: &NoiseChannel, sources: &[usize]) -> Self {
+    fn with_sources_and_targets(
+        channel: &NoiseChannel,
+        sources: &[usize],
+        targets: &[usize],
+    ) -> Self {
         match channel {
             NoiseChannel::Pauli { px, py, pz } => Self::Pauli(PauliThresholds::new(*px, *py, *pz)),
             NoiseChannel::Depolarizing { p } => {
@@ -216,6 +230,10 @@ impl PreparedChannel {
                     })
                     .collect(),
             ),
+            NoiseChannel::Kraus { kraus, .. } => Self::KrausNq(Box::new(KrausNq {
+                targets: targets.into(),
+                ops: kraus.clone(),
+            })),
             NoiseChannel::Leakage { p } => Self::Leakage(*p),
             NoiseChannel::Seepage { p } => Self::Seepage(*p),
             NoiseChannel::LeakageTransport { p } => Self::LeakageTransport(*p),

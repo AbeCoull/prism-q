@@ -5,6 +5,70 @@ use crate::pauli::PauliAxis;
 use num_complex::Complex64;
 use smallvec::SmallVec;
 
+/// Structural fast-path classification cached on [`UnitaryData`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum UnitaryStructure {
+    Dense,
+    Diagonal(Vec<Complex64>),
+    /// Permutation with phases: output row `r` reads `phase * input[src]`.
+    Permutation(Vec<(usize, Complex64)>),
+}
+
+impl UnitaryStructure {
+    pub(crate) fn classify(mat: &[Complex64], dim: usize) -> Self {
+        let eps = super::IDENTITY_EPS;
+        let mut is_diag = true;
+        let mut is_perm = true;
+        let mut perm = Vec::with_capacity(dim);
+
+        for row in 0..dim {
+            let row_slice = &mat[row * dim..(row + 1) * dim];
+            let mut nonzero_col: Option<(usize, Complex64)> = None;
+            for (col, &val) in row_slice.iter().enumerate() {
+                if val.norm_sqr() > eps * eps {
+                    if col != row {
+                        is_diag = false;
+                    }
+                    if nonzero_col.is_some() {
+                        is_perm = false;
+                        break;
+                    }
+                    nonzero_col = Some((col, val));
+                }
+            }
+            if !is_perm {
+                break;
+            }
+            match nonzero_col {
+                Some(pair) => perm.push(pair),
+                None => {
+                    is_perm = false;
+                    break;
+                }
+            }
+        }
+
+        if is_diag {
+            let diag = (0..dim).map(|i| mat[i * dim + i]).collect();
+            return Self::Diagonal(diag);
+        }
+        if is_perm {
+            let mut seen = vec![false; dim];
+            if perm.iter().all(|&(col, _)| {
+                if seen[col] {
+                    false
+                } else {
+                    seen[col] = true;
+                    true
+                }
+            }) {
+                return Self::Permutation(perm);
+            }
+        }
+        Self::Dense
+    }
+}
+
 /// Data for a dense multi-qubit unitary.
 ///
 /// Fields are private: the kernels read `num_qubits` and the matrix length as
@@ -14,9 +78,20 @@ use smallvec::SmallVec;
 pub struct UnitaryData {
     pub(super) mat: Vec<Complex64>,
     pub(super) num_qubits: u8,
+    pub(super) structure: UnitaryStructure,
 }
 
 impl UnitaryData {
+    pub(super) fn from_validated(mat: Vec<Complex64>, num_qubits: u8) -> Self {
+        let dim = 1usize << num_qubits;
+        let structure = UnitaryStructure::classify(&mat, dim);
+        Self {
+            mat,
+            num_qubits,
+            structure,
+        }
+    }
+
     /// Row-major `2^k x 2^k` entries, `targets[0]` the most significant index
     /// bit.
     pub fn matrix(&self) -> &[Complex64] {
@@ -27,6 +102,14 @@ impl UnitaryData {
         self.num_qubits as usize
     }
 
+    pub(crate) fn structure(&self) -> &UnitaryStructure {
+        &self.structure
+    }
+
+    pub(crate) fn is_sparse_preserving(&self) -> bool {
+        !matches!(self.structure, UnitaryStructure::Dense)
+    }
+
     pub(super) fn adjoint(&self) -> UnitaryData {
         let dim = 1usize << self.num_qubits;
         let mut mat = vec![Complex64::new(0.0, 0.0); dim * dim];
@@ -35,16 +118,40 @@ impl UnitaryData {
                 mat[row * dim + column] = self.mat[column * dim + row].conj();
             }
         }
+        let structure = match &self.structure {
+            UnitaryStructure::Dense => UnitaryStructure::Dense,
+            UnitaryStructure::Diagonal(diag) => {
+                UnitaryStructure::Diagonal(diag.iter().map(Complex64::conj).collect())
+            }
+            UnitaryStructure::Permutation(perm) => {
+                let mut inv = vec![(0usize, Complex64::new(0.0, 0.0)); dim];
+                for (row, &(col, phase)) in perm.iter().enumerate() {
+                    inv[col] = (row, phase.conj());
+                }
+                UnitaryStructure::Permutation(inv)
+            }
+        };
         UnitaryData {
             mat,
             num_qubits: self.num_qubits,
+            structure,
         }
     }
 
     pub(crate) fn conjugated(&self) -> UnitaryData {
+        let structure = match &self.structure {
+            UnitaryStructure::Dense => UnitaryStructure::Dense,
+            UnitaryStructure::Diagonal(diag) => {
+                UnitaryStructure::Diagonal(diag.iter().map(Complex64::conj).collect())
+            }
+            UnitaryStructure::Permutation(perm) => UnitaryStructure::Permutation(
+                perm.iter().map(|&(col, p)| (col, p.conj())).collect(),
+            ),
+        };
         UnitaryData {
             mat: self.mat.iter().map(Complex64::conj).collect(),
             num_qubits: self.num_qubits,
+            structure,
         }
     }
 }

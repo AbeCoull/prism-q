@@ -38,6 +38,7 @@
 - [Clifford+T Simulation](./guides/clifford-t.md)
 - [Hamiltonian Evolution](./guides/hamiltonians.md)
 - [Noise Models](./guides/noise.md)
+- [Persistent Sessions and Checkpointing](./guides/sessions.md)
 - [Quantum Error Correction](./guides/qec.md)
 - [GPU Backend](./guides/gpu.md)
 - [Distributed Statevector and MPI](./guides/distributed.md)

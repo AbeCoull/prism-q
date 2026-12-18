@@ -73,8 +73,9 @@ use crate::pauli::PauliTerm;
 
 mod channels;
 mod helpers;
+mod kraus_nq;
+mod native;
 mod superop;
-
 use superop::block_superoperator;
 pub(crate) use superop::{DeferredSuperoperators, MIN_DEFERRED_QUBITS, PairChannel, past_llc};
 
@@ -86,7 +87,6 @@ use helpers::{
     conjugate_2x2, conjugate_4x4, conjugate_gate, diagonal_batch_entries, ket_register_gate,
     matrix_1q, ordered_runs, project_tile, reset_fold_pair,
 };
-
 /// Exact density-matrix simulator. See the module docs for the state layout.
 pub struct DensityMatrixBackend {
     pub(super) num_qubits: usize,

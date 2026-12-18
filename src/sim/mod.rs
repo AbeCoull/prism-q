@@ -42,6 +42,7 @@ pub use plan::{
 use prepass_route::*;
 use request_route::*;
 use route::*;
+pub mod session;
 pub mod shadow;
 mod shot_routes;
 pub(crate) use crate::engines::shots;
@@ -87,6 +88,7 @@ pub(crate) use observable::{
     validate_observables, validate_weighted_observable,
 };
 pub use probability::{FactoredBlock, Probabilities, ProbabilitiesIter};
+pub use session::{Session, SessionCheckpoint};
 pub(crate) use shot_routes::per_shot::run_shots_with_noise;
 pub(crate) use shot_routes::supports_compiled_measurement_sampling;
 pub(crate) use shot_routes::terminal::{run_counts_with, run_shots_with};

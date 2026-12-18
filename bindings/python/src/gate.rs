@@ -199,10 +199,56 @@ impl PyGate {
     }
 }
 
-/// Extract a row-major `2^k x 2^k` complex matrix from a nested sequence or 2-D ndarray.
+/// Extract a row-major `2^k x 2^k` complex matrix from a 2-D NumPy array
+/// (`complex128` or `float64`) or nested Python sequence.
 pub(crate) fn extract_square_complex_matrix(
     matrix: &Bound<'_, PyAny>,
 ) -> PyPrismResult<(Vec<Complex64>, usize)> {
+    use numpy::PyReadonlyArray2;
+
+    if let Ok(arr) = matrix.extract::<PyReadonlyArray2<'_, Complex64>>() {
+        let view = arr.as_array();
+        let shape = view.shape();
+        let dim = shape[0];
+        if shape[1] != dim || !dim.is_power_of_two() {
+            return Err(invalid(format!(
+                "matrix must be square with a power of two side, got {}x{}",
+                shape[0], shape[1]
+            )));
+        }
+        let flat = if let Some(slice) = view.as_slice() {
+            // `ArrayView::as_slice` returns `Some` only for standard (C/row-major) layout.
+            slice.to_vec()
+        } else {
+            let mut out = Vec::with_capacity(dim * dim);
+            for r in 0..dim {
+                for c in 0..dim {
+                    out.push(view[[r, c]]);
+                }
+            }
+            out
+        };
+        return Ok((flat, dim.trailing_zeros() as usize));
+    }
+    if let Ok(arr) = matrix.extract::<PyReadonlyArray2<'_, f64>>() {
+        let view = arr.as_array();
+        let shape = view.shape();
+        let dim = shape[0];
+        if shape[1] != dim || !dim.is_power_of_two() {
+            return Err(invalid(format!(
+                "matrix must be square with a power of two side, got {}x{}",
+                shape[0], shape[1]
+            )));
+        }
+        let mut flat = Vec::with_capacity(dim * dim);
+        for r in 0..dim {
+            for c in 0..dim {
+                flat.push(Complex64::new(view[[r, c]], 0.0));
+            }
+        }
+        return Ok((flat, dim.trailing_zeros() as usize));
+    }
+
     let rows: Vec<Vec<Complex64>> = matrix
         .extract()
         .map_err(|_| invalid("expected a square complex matrix (nested sequence or ndarray)"))?;

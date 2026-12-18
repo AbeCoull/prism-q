@@ -65,9 +65,9 @@ mod gpu;
 pub(crate) mod kernels;
 pub(crate) mod overlap;
 pub mod random_clifford;
+mod session_ops;
 #[cfg(test)]
 mod tests;
-
 use kernels::{MIN_WORDS_FOR_BATCH, rowmul_words};
 
 #[cfg(feature = "gpu")]

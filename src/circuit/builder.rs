@@ -283,6 +283,35 @@ impl CircuitBuilder {
         self
     }
 
+    /// Append a dense `2^k x 2^k` unitary matrix on `targets`.
+    ///
+    /// # Panics
+    /// Panics if `mat` fails unitary validation or any target is invalid.
+    pub fn unitary(&mut self, mat: Vec<Complex64>, targets: &[usize]) -> &mut Self {
+        self.circuit
+            .add_unitary(mat, targets)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self
+    }
+
+    /// Append a controlled `2^k x 2^k` unitary matrix on `targets` gated on
+    /// `controls` matching `control_values`.
+    ///
+    /// # Panics
+    /// Panics if the matrix, controls, or targets fail validation.
+    pub fn controlled_unitary(
+        &mut self,
+        mat: Vec<Complex64>,
+        controls: &[usize],
+        control_values: &[bool],
+        targets: &[usize],
+    ) -> &mut Self {
+        self.circuit
+            .add_controlled_unitary(mat, controls, control_values, targets)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self
+    }
+
     pub fn measure(&mut self, qubit: usize, classical_bit: usize) -> &mut Self {
         self.circuit.add_measure(qubit, classical_bit);
         self

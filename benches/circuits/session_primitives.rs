@@ -98,7 +98,9 @@ pub fn register(c: &mut Criterion) {
     for k in [3usize, 4, 5, 6, 7, 8] {
         let gate = Gate::unitary(random_unitary(k, 0xDEAD_BEEF + k as u64), k).unwrap();
         let contig: Vec<usize> = (0..k).rev().collect();
-        let noncontig: Vec<usize> = (0..k).map(|i| (i * 2) % 14).collect();
+        let noncontig: Vec<usize> = (0..k)
+            .map(|i| if i < 7 { i * 2 } else { (i - 7) * 2 + 1 })
+            .collect();
 
         let mut s = Session::new(14, BackendKind::Statevector, 42).unwrap();
         s.apply_circuit(&layered_circuit(14, 2, 0xDEAD_BEEF))

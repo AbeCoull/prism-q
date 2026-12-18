@@ -1,9 +1,9 @@
 [package]
 name = "prism-q-tools"
 version = "0.0.0"
-edition = "2024"
-rust-version = "1.89.0"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 publish = false
 
 [package.metadata.release]
@@ -11,10 +11,10 @@ release = false
 
 [dependencies]
 prism-q = { path = "..", default-features = false }
-num-complex = "0.4"
-rand = "0.10"
-rand_chacha = "0.10"
-rayon = { version = "1.12", optional = true }
+num-complex.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+rayon = { workspace = true, optional = true }
 
 [features]
 default = ["parallel"]

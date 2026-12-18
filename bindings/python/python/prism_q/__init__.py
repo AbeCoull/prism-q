@@ -114,8 +114,8 @@ from ._prism_q import (
     stabilizer_overlap_sq,
 )
 
-_sys.modules[__name__ + ".circuits"] = circuits
-_sys.modules[__name__ + ".pulse"] = pulse
+_sys.modules[__name__ + ".circuits"] = circuits  # ty: ignore[invalid-assignment]
+_sys.modules[__name__ + ".pulse"] = pulse  # ty: ignore[invalid-assignment]
 
 __all__ = [
     "__version__",

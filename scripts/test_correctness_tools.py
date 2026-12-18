@@ -162,6 +162,7 @@ class KaniWiringTests(unittest.TestCase):
         ):
             m = re.search(rf"emit {key} '([^']+)'", ci)
             self.assertIsNotNone(m, f"missing changes filter for {key}")
+            assert m is not None
             filter_for_job[job] = re.compile(m.group(1))
 
         found = 0
@@ -184,6 +185,7 @@ class KaniWiringTests(unittest.TestCase):
                     if is_macro:
                         continue
                     self.assertIsNotNone(fn_name, f"unparsed #[kani::proof] in {rel}:{idx + 1}")
+                    assert fn_name is not None
                     harnesses.append(fn_name)
                 else:
                     m = re.match(r"^\s*(rowmul_words_(?:avx2|neon)_[A-Za-z0-9_]+):\s*\d+,", line)

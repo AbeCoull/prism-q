@@ -4,6 +4,7 @@ updates:
     directories:
       - /
       - /.github/actions/setup-rust
+      - /.github/actions/setup-uv
     schedule:
       interval: weekly
     cooldown:

@@ -1,12 +1,12 @@
 [package]
 name = "prism-q-py"
 version = "0.40.0"
-edition = "2024"
-rust-version = "1.89.0"
-authors = ["A. Coull"]
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
 description = "Python bindings for PRISM-Q, a performance-first quantum circuit simulator"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/AbeCoull/prism-q"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [package.metadata.release]
@@ -37,5 +37,5 @@ unstable-pulse = ["prism-q/unstable-pulse"]
 prism-q = { path = "../..", default-features = false, features = ["parallel"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311", "num-complex"] }
 numpy = "0.30"
-num-complex = "0.4"
-smallvec = "1"
+num-complex.workspace = true
+smallvec.workspace = true

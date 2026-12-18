@@ -1,0 +1,12 @@
+name: Set up uv
+description: >-
+  Install the pinned uv binary with caching disabled so pull request runs do not
+  crowd main out of the repository cache quota and release builds stay cache-free.
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.14.0"
+        enable-cache: false

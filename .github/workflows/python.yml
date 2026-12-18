@@ -10,6 +10,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/python.yml"
+      - ".github/actions/setup-uv/**"
       - ".github/requirements/**"
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/python.yml"
+      - ".github/actions/setup-uv/**"
       - ".github/requirements/**"
   workflow_dispatch:
 
@@ -64,7 +66,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only HEAD^1 HEAD)"
-          if grep -Eq '^(bindings/python/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|README\.md$|\.github/workflows/python\.yml$|\.github/requirements/)' <<< "$changed"; then
+          if grep -Eq '^(bindings/python/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|README\.md$|\.github/workflows/python\.yml$|\.github/actions/setup-uv/|\.github/requirements/)' <<< "$changed"; then
             echo "platforms=$full" >> "$GITHUB_OUTPUT"
           else
             echo "platforms=$pr_linux" >> "$GITHUB_OUTPUT"
@@ -89,6 +91,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
 
       - id: toolchain
         shell: bash
@@ -120,8 +123,8 @@ jobs:
           PLAT_OS: ${{ matrix.platform.os }}
           PLAT_TARGET: ${{ matrix.platform.target }}
         run: |
-          python -m pip install --require-hashes -r .github/requirements/test.txt
-          python -m pip install --no-index --find-links dist prism-q
+          uv pip install --system --require-hashes -r .github/requirements/test.txt
+          uv pip install --system --no-index --no-deps --find-links dist prism-q
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$PLAT_OS" == "linux" && "$PLAT_TARGET" == "aarch64" ]]; then
             pytest -q bindings/python/tests/test_core.py bindings/python/tests/test_backends.py bindings/python/tests/test_qec.py bindings/python/tests/test_exports.py
           else
@@ -137,14 +140,15 @@ jobs:
         if: matrix.platform.os == 'linux' && matrix.platform.target == 'x86_64'
         shell: bash
         run: |
-          python -m pip install --require-hashes -r .github/requirements/mypy.txt
+          uv pip install --system --require-hashes -r .github/requirements/mypy.txt
           python -m mypy.stubtest prism_q._prism_q --allowlist bindings/python/stubtest-allowlist.txt
 
       - name: Braket integration tests
         if: matrix.platform.os == 'linux' && matrix.platform.target == 'x86_64'
         shell: bash
         run: |
-          python -m pip install --find-links dist "prism-q[braket]"
+          wheel=(dist/prism_q-*.whl)
+          uv pip install --system "${wheel[0]}[braket]"
           pytest bindings/python/tests/test_braket_device.py -q
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -166,35 +170,25 @@ jobs:
         with:
           name: wheels-linux-x86_64
           path: dist
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-      - name: Test ABI3 wheel on Python 3.11
+      - uses: $/.github/actions/setup-uv
+      - name: Test ABI3 wheel across Python versions
         run: |
-          python -m venv "$RUNNER_TEMP/venv-311"
-          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
-          "$RUNNER_TEMP/venv-311/bin/pip" install --quiet --no-index --find-links dist prism-q
-          "$RUNNER_TEMP/venv-311/bin/pytest" bindings/python/tests -q
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        if: github.event_name != 'pull_request'
-        with:
-          python-version: "3.13"
-      - name: Test ABI3 wheel on Python 3.13
-        if: github.event_name != 'pull_request'
-        run: |
-          python -m venv "$RUNNER_TEMP/venv-313"
-          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
-          "$RUNNER_TEMP/venv-313/bin/pip" install --quiet --no-index --find-links dist prism-q
-          "$RUNNER_TEMP/venv-313/bin/pytest" bindings/python/tests -q
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: Test ABI3 wheel on Python 3.14
-        run: |
-          python -m venv "$RUNNER_TEMP/venv-314"
-          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
-          "$RUNNER_TEMP/venv-314/bin/pip" install --quiet --no-index --find-links dist prism-q
-          "$RUNNER_TEMP/venv-314/bin/pytest" bindings/python/tests -q
+          test_abi3() {
+            local ver="$1" req="$2"
+            local venv="$RUNNER_TEMP/venv-${ver//./}"
+            echo "::group::Python $ver"
+            uv venv --python "$ver" "$venv"
+            uv pip install --python "$venv/bin/python" --quiet --require-hashes -r ".github/requirements/$req"
+            uv pip install --python "$venv/bin/python" --quiet --no-index --no-deps --find-links dist prism-q
+            "$venv/bin/pytest" bindings/python/tests -q
+            echo "::endgroup::"
+          }
+          test_abi3 3.11 test-py311.txt
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            test_abi3 3.13 test.txt
+            test_abi3 3.14 test.txt
+          fi
+          test_abi3 3.15 test.txt
 
   sdist:
     name: sdist
@@ -207,9 +201,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
       - name: Decide whether sdist build validation is needed
         id: scope
         run: |
@@ -218,7 +210,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only HEAD^1 HEAD)"
-          if grep -Eq '^(Cargo\.(toml|lock)$|src/lib\.rs$|bindings/python/(Cargo\.toml|pyproject\.toml)$|README\.md$|\.github/workflows/python\.yml$|\.github/requirements/)' <<< "$changed"; then
+          if grep -Eq '^(Cargo\.(toml|lock)$|src/lib\.rs$|bindings/python/(Cargo\.toml|pyproject\.toml)$|README\.md$|\.github/workflows/python\.yml$|\.github/actions/setup-uv/|\.github/requirements/)' <<< "$changed"; then
             echo "validate=true" >> "$GITHUB_OUTPUT"
           else
             echo "validate=false" >> "$GITHUB_OUTPUT"
@@ -231,8 +223,8 @@ jobs:
       # PyPI renders the README from this metadata and rejects markup it cannot render.
       - name: Check package metadata
         run: |
-          python -m venv "$RUNNER_TEMP/twine-venv"
-          "$RUNNER_TEMP/twine-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/twine.txt
+          uv venv --python 3.12 "$RUNNER_TEMP/twine-venv"
+          uv pip install --python "$RUNNER_TEMP/twine-venv/bin/python" --quiet --require-hashes -r .github/requirements/twine.txt
           "$RUNNER_TEMP/twine-venv/bin/twine" check --strict dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -250,12 +242,14 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             rust-toolchain.toml
+            .github/actions/setup-uv
             .github/requirements/maturin.txt
             .github/requirements/test.txt
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
       - id: toolchain
         shell: bash
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
@@ -269,11 +263,11 @@ jobs:
       - name: Install and test outside the checkout
         working-directory: ${{ runner.temp }}
         run: |
-          python -m pip install --require-hashes \
+          uv pip install --system --require-hashes \
             -r "$GITHUB_WORKSPACE/.github/requirements/maturin.txt" \
             -r "$GITHUB_WORKSPACE/.github/requirements/test.txt"
-          python -m pip install --no-build-isolation --no-deps \
-            --config-settings="build-args=--profile ci-release" \
+          uv pip install --system --no-build-isolation --no-deps \
+            --config-setting="build-args=--profile ci-release" \
             "$RUNNER_TEMP"/sdist/*.tar.gz
           python - <<'PY'
           import numpy as np

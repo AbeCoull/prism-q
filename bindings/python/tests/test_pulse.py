@@ -3,7 +3,6 @@ import math
 import numpy as np
 import pytest
 
-import prism_q
 from prism_q import (
     BackendKind,
     CircuitBuilder,

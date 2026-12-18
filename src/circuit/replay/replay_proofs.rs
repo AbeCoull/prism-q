@@ -1,0 +1,191 @@
+//! Kani proofs and unit tests for parameter replay provenance, step ranges, and angle writes.
+
+use super::eval::write_angle;
+use super::plan_build::{angle_source, push_steps, step_slice};
+use super::tracer::{Place, Step, Tracer};
+use crate::circuit::Instruction;
+use crate::gates::{BatchRzzData, Gate};
+
+fn check_step_and_place_algebra(src: u32, high: bool, swapped: bool) {
+    let m1 = Step::M1 { src };
+    let e1 = Step::E1 { src, high };
+    let m2 = Step::M2 { src, swapped };
+
+    assert_eq!(m1.clone().orient(false), m1);
+    assert_eq!(e1.clone().orient(false), e1);
+    assert_eq!(m2.clone().orient(false), m2);
+
+    // Double orientation is identity
+    assert_eq!(e1.clone().orient(true).orient(true), e1);
+    assert_eq!(m2.clone().orient(true).orient(true), m2);
+
+    // Place identities
+    assert_eq!(Place::Plain.apply(m1.clone()), m1);
+    assert_eq!(Place::Swapped.apply(Place::Swapped.apply(m2.clone())), m2);
+    assert_eq!(
+        Place::Swapped.apply(Place::Low.apply(m1.clone())),
+        Place::High.apply(m1)
+    );
+}
+
+fn check_push_steps_and_angle_source(src0: u32, src1: u32) {
+    let mut pool = Vec::new();
+    let payload0 = [Step::M1 { src: src0 }];
+    let r0 = push_steps(&mut pool, &payload0);
+    assert_eq!(r0.range.start, 0);
+    assert_eq!(r0.range.end, 1);
+    assert_eq!(step_slice(&pool, &r0.range), &payload0);
+    assert_eq!(angle_source(&payload0), Some(src0));
+
+    let payload1 = [
+        Step::M1 { src: src0 },
+        Step::E1 {
+            src: src1,
+            high: true,
+        },
+    ];
+    let r1 = push_steps(&mut pool, &payload1);
+    assert_eq!(r1.range.start, 1);
+    assert_eq!(r1.range.end, 3);
+    assert_eq!(step_slice(&pool, &r1.range), &payload1);
+    assert_eq!(angle_source(&payload1), None);
+}
+
+fn check_tracer_off_and_discard(template_len: usize) {
+    let mut off = Tracer::off();
+    off.begin();
+    off.keep(0);
+    off.discard();
+    assert!(!off.on);
+    assert!(!off.bailed);
+    assert!(off.input.is_empty());
+
+    let mut circuit = crate::circuit::Circuit::new(2, 0);
+    for _ in 0..template_len {
+        circuit.add_gate(Gate::Rz(0.25), &[0]);
+    }
+    let constants = vec![false; template_len];
+    let mut tracer = Tracer::tracking_with_constants(&circuit, constants);
+    let before_len = tracer.input.len();
+    let before_guards = tracer.guards.len();
+    let before_guard_steps = tracer.guard_steps.len();
+
+    tracer.begin();
+    if template_len > 0 {
+        tracer.keep(0);
+    }
+    tracer.bail();
+    tracer.discard();
+
+    assert_eq!(tracer.input.len(), before_len);
+    assert!(tracer.output.is_empty());
+    assert_eq!(tracer.guards.len(), before_guards);
+    assert_eq!(tracer.guard_steps.len(), before_guard_steps);
+    assert!(!tracer.bailed);
+}
+
+fn check_write_angle_bounds(entry: usize, gate_kind: u8) {
+    let theta = 1.25f64;
+    let mut inst = match gate_kind % 5 {
+        0 => Instruction::Gate {
+            gate: Gate::Rx(0.0),
+            targets: smallvec::smallvec![0],
+        },
+        1 => Instruction::Gate {
+            gate: Gate::Rz(0.0),
+            targets: smallvec::smallvec![0],
+        },
+        2 => Instruction::Gate {
+            gate: Gate::Rzz(0.0),
+            targets: smallvec::smallvec![0, 1],
+        },
+        3 => Instruction::Gate {
+            gate: Gate::H,
+            targets: smallvec::smallvec![0],
+        },
+        _ => Instruction::Gate {
+            gate: Gate::BatchRzz(Box::new(BatchRzzData {
+                edges: vec![(0, 1, 0.0), (1, 2, 0.0)],
+            })),
+            targets: smallvec::smallvec![0, 1, 2],
+        },
+    };
+    let ok = write_angle(&mut inst, entry, theta);
+    match gate_kind % 5 {
+        0..=2 => {
+            assert!(ok);
+            if let Instruction::Gate { gate, .. } = &inst {
+                assert_eq!(gate.angle().map(f64::to_bits), Some(theta.to_bits()));
+            }
+        }
+        3 => assert!(!ok),
+        _ => {
+            assert_eq!(ok, entry < 2);
+            if ok
+                && let Instruction::Gate {
+                    gate: Gate::BatchRzz(d),
+                    ..
+                } = &inst
+            {
+                assert_eq!(d.edges[entry].2.to_bits(), theta.to_bits());
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn replay_step_orient_and_place_algebra() {
+        check_step_and_place_algebra(kani::any(), kani::any(), kani::any());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn replay_push_steps_range_roundtrip() {
+        check_push_steps_and_angle_source(kani::any(), kani::any());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn replay_tracer_discard_restores_state() {
+        let len: usize = kani::any();
+        kani::assume(len <= 3);
+        check_tracer_off_and_discard(len);
+    }
+
+    #[kani::proof]
+    fn replay_write_angle_bounds_and_roundtrip() {
+        let entry: usize = kani::any();
+        let gate_kind: u8 = kani::any();
+        kani::assume(entry <= 4);
+        check_write_angle_bounds(entry, gate_kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_proof_invariants() {
+        for src in [0u32, 1, 7, 42] {
+            for high in [false, true] {
+                for swapped in [false, true] {
+                    check_step_and_place_algebra(src, high, swapped);
+                }
+            }
+            check_push_steps_and_angle_source(src, src + 1);
+        }
+        for len in 0..=4 {
+            check_tracer_off_and_discard(len);
+        }
+        for gate_kind in 0..5u8 {
+            for entry in 0..=4 {
+                check_write_angle_bounds(entry, gate_kind);
+            }
+        }
+    }
+}

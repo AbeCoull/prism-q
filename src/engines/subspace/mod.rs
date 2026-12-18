@@ -5,6 +5,8 @@ mod bipartite;
 mod bipartite_helpers;
 mod detect;
 mod half_split;
+#[cfg(any(kani, test))]
+mod index_proofs;
 mod kernels;
 #[cfg(test)]
 mod tests;

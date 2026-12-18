@@ -543,3 +543,188 @@ pub(crate) fn finish_expectations(
         })
         .collect()
 }
+
+#[cfg(any(kani, test))]
+mod observable_proofs {
+    use super::{QwcGroup, multiply_pauli_axes, multiply_pauli_strings};
+    use crate::pauli::{PauliAxis, PauliTerm};
+
+    fn axis_from_u8(v: u8) -> PauliAxis {
+        match v % 3 {
+            0 => PauliAxis::X,
+            1 => PauliAxis::Y,
+            _ => PauliAxis::Z,
+        }
+    }
+
+    fn check_axis_group_laws(a: PauliAxis, b: PauliAxis, c: PauliAxis) {
+        assert_eq!(PauliAxis::from_letter(a.letter()), Some(a));
+        assert_eq!(multiply_pauli_axes(a, a), None);
+
+        let ab = multiply_pauli_axes(a, b);
+        let ba = multiply_pauli_axes(b, a);
+        if a == b {
+            assert_eq!(ab, None);
+            assert_eq!(ba, None);
+        } else {
+            let (p_ab, ax_ab) = ab.unwrap();
+            let (p_ba, ax_ba) = ba.unwrap();
+            assert_eq!(ax_ab, ax_ba);
+            assert_eq!((p_ab + p_ba) % 4, 0);
+            assert_ne!(ax_ab, a);
+            assert_ne!(ax_ab, b);
+        }
+
+        // Associativity of (a * b) * c == a * (b * c) in the single-qubit Pauli group
+        let mul_opt = |x: (u32, Option<PauliAxis>), y: PauliAxis| -> (u32, Option<PauliAxis>) {
+            match x.1 {
+                None => (x.0 % 4, Some(y)),
+                Some(ax) => match multiply_pauli_axes(ax, y) {
+                    None => (x.0 % 4, None),
+                    Some((p, r)) => ((x.0 + p) % 4, Some(r)),
+                },
+            }
+        };
+        let lhs = mul_opt(mul_opt((0, Some(a)), b), c);
+        let bc = match multiply_pauli_axes(b, c) {
+            None => (0, None),
+            Some((p, r)) => (p, Some(r)),
+        };
+        let rhs = match bc.1 {
+            None => (bc.0 % 4, Some(a)),
+            Some(ax) => match multiply_pauli_axes(a, ax) {
+                None => (bc.0 % 4, None),
+                Some((p, r)) => ((bc.0 + p) % 4, Some(r)),
+            },
+        };
+        assert_eq!(lhs, rhs);
+    }
+
+    fn check_pauli_string_mul(left: &[PauliTerm], right: &[PauliTerm]) {
+        let (p_self, prod_self) = multiply_pauli_strings(left, left);
+        assert_eq!(p_self % 4, 0);
+        assert!(prod_self.is_empty());
+
+        let (p_ab, prod_ab) = multiply_pauli_strings(left, right);
+        let (p_ba, prod_ba) = multiply_pauli_strings(right, left);
+        assert_eq!(prod_ab, prod_ba);
+        for w in prod_ab.windows(2) {
+            assert!(w[0].qubit < w[1].qubit);
+        }
+        let mut anti = 0usize;
+        for a in left {
+            for b in right {
+                if a.qubit == b.qubit && a.axis != b.axis {
+                    anti += 1;
+                }
+            }
+        }
+        if anti.is_multiple_of(2) {
+            assert_eq!(p_ab % 4, p_ba % 4);
+        } else {
+            assert_eq!(p_ab % 4, (p_ba + 2) % 4);
+        }
+    }
+
+    fn check_qwc_group_sound(tx1: u64, tz1: u64, tx2: u64, tz2: u64) {
+        let mut group = QwcGroup {
+            term_indices: Vec::new(),
+            axis_x: vec![0u64],
+            axis_z: vec![0u64],
+        };
+        assert!(group.accepts(&[tx1], &[tz1]));
+        group.absorb(0, &[tx1], &[tz1]);
+        assert!(group.accepts(&[tx1], &[tz1]));
+
+        let accepted = group.accepts(&[tx2], &[tz2]);
+        // Qubit-wise commutation: on every qubit where both terms act, their (x, z) axes match
+        let shared = (tx1 | tz1) & (tx2 | tz2);
+        let qwc = (((tx1 ^ tx2) | (tz1 ^ tz2)) & shared) == 0;
+        assert_eq!(accepted, qwc);
+
+        if accepted {
+            group.absorb(1, &[tx2], &[tz2]);
+            assert!(group.accepts(&[tx1], &[tz1]));
+            assert!(group.accepts(&[tx2], &[tz2]));
+            let (x_mask, y_mask) = group.rotation_masks();
+            assert_eq!(x_mask & y_mask, 0);
+            assert_eq!((x_mask | y_mask) == 0, group.is_z_only());
+        }
+    }
+
+    #[cfg(kani)]
+    mod proofs {
+        use super::*;
+
+        #[kani::proof]
+        fn pauli_axis_multiplication_group_laws() {
+            let a = axis_from_u8(kani::any());
+            let b = axis_from_u8(kani::any());
+            let c = axis_from_u8(kani::any());
+            check_axis_group_laws(a, b, c);
+        }
+
+        #[kani::proof]
+        #[kani::unwind(6)]
+        fn pauli_string_mul_sorted_self_inverse_and_commutation() {
+            let q0: usize = kani::any();
+            let q1: usize = kani::any();
+            let r0: usize = kani::any();
+            let r1: usize = kani::any();
+            kani::assume(q0 < q1 && q1 < 8);
+            kani::assume(r0 < r1 && r1 < 8);
+
+            let left = [
+                PauliTerm::new(q0, axis_from_u8(kani::any())),
+                PauliTerm::new(q1, axis_from_u8(kani::any())),
+            ];
+            let right = [
+                PauliTerm::new(r0, axis_from_u8(kani::any())),
+                PauliTerm::new(r1, axis_from_u8(kani::any())),
+            ];
+            check_pauli_string_mul(&left, &right);
+        }
+
+        #[kani::proof]
+        #[kani::unwind(4)]
+        fn qwc_group_accepts_and_rotation_masks_sound() {
+            check_qwc_group_sound(kani::any(), kani::any(), kani::any(), kani::any());
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use rand::{RngExt, SeedableRng};
+        use rand_chacha::ChaCha8Rng;
+
+        #[test]
+        fn observable_algebra_proof_invariants() {
+            let axes = [PauliAxis::X, PauliAxis::Y, PauliAxis::Z];
+            for a in axes {
+                for b in axes {
+                    for c in axes {
+                        check_axis_group_laws(a, b, c);
+                    }
+                }
+            }
+            let mut rng = ChaCha8Rng::seed_from_u64(42);
+            for _ in 0..128 {
+                let q0 = rng.random_range(0..4);
+                let q1 = rng.random_range(q0 + 1..8);
+                let r0 = rng.random_range(0..4);
+                let r1 = rng.random_range(r0 + 1..8);
+                let left = [
+                    PauliTerm::new(q0, axis_from_u8(rng.random())),
+                    PauliTerm::new(q1, axis_from_u8(rng.random())),
+                ];
+                let right = [
+                    PauliTerm::new(r0, axis_from_u8(rng.random())),
+                    PauliTerm::new(r1, axis_from_u8(rng.random())),
+                ];
+                check_pauli_string_mul(&left, &right);
+                check_qwc_group_sound(rng.random(), rng.random(), rng.random(), rng.random());
+            }
+        }
+    }
+}

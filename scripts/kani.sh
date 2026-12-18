@@ -40,6 +40,10 @@ if [[ "${1:-}" == --check ]]; then
     kani_simd_re="$(tr -d '\r' < .github/workflows/ci.yml | sed -nE "s/.*emit kani_simd '([^']+)'.*/\1/p")"
     kani_index_re="$(tr -d '\r' < .github/workflows/ci.yml | sed -nE "s/.*emit kani_index '([^']+)'.*/\1/p")"
     kani_neon_re="$(tr -d '\r' < .github/workflows/ci.yml | sed -nE "s/.*emit kani_neon '([^']+)'.*/\1/p")"
+    if [[ -z "$kani_simd_re" || -z "$kani_index_re" || -z "$kani_neon_re" ]]; then
+        echo "kani.sh: failed to extract changes filter regexes from .github/workflows/ci.yml" >&2
+        exit 2
+    fi
 
     missing=0
     while IFS='|' read -r file fn_name; do
@@ -69,11 +73,13 @@ if [[ "${1:-}" == --check ]]; then
         done
     done < <(
         awk '
+            FNR == 1 { want = 0 }
+            /^[[:space:]]*\/\// { next }
             /#\[kani::proof\]/ { want = 1; next }
-            want && /^[[:space:]]*fn[[:space:]]+\$/ { want = 0; next }
-            want && /^[[:space:]]*fn[[:space:]]+[A-Za-z0-9_]+/ {
+            want && /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(unsafe[[:space:]]+)?fn[[:space:]]+\$/ { want = 0; next }
+            want && /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(unsafe[[:space:]]+)?fn[[:space:]]+[A-Za-z0-9_]+/ {
                 line = $0
-                sub(/^[[:space:]]*fn[[:space:]]+/, "", line)
+                sub(/^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(unsafe[[:space:]]+)?fn[[:space:]]+/, "", line)
                 sub(/[^A-Za-z0-9_].*/, "", line)
                 print FILENAME "|" line
                 want = 0

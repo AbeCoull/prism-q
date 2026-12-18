@@ -51,8 +51,9 @@ pub(in crate::sim) fn inspect<S>(
                 "expectation values",
             )?;
             if !should_run_prepass_upfront(req)
-                && is_prepass_target_expectation_decision(&decision, req)
-                && let Some(prepass) = try_prepass_expectations(req, observables, false)
+                && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
+                && let Some(prepass) =
+                    try_prepass_expectations_for_mode(req, observables, false, mode)
             {
                 return project_prepass_expectation(req, prepass);
             }
@@ -73,8 +74,8 @@ pub(in crate::sim) fn inspect<S>(
                 "observable expectation",
             )?;
             if !should_run_prepass_upfront(req)
-                && is_prepass_target_expectation_decision(&decision, req)
-                && let Some(prepass) = try_prepass_expectations(req, &obs_vecs, true)
+                && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
+                && let Some(prepass) = try_prepass_expectations_for_mode(req, &obs_vecs, true, mode)
             {
                 return project_prepass_observable(req, prepass, observable);
             }
@@ -195,6 +196,7 @@ pub(in crate::sim) fn inspect<S>(
             #[cfg(feature = "gpu")]
             if let BackendKind::StatevectorGpu { context } | BackendKind::AutoGpu { context } =
                 req.kind
+                && !(subspace && matches!(req.kind, BackendKind::AutoGpu { .. }))
                 && n >= crate::gpu::min_qubits()
             {
                 let soft = matches!(req.kind, BackendKind::AutoGpu { .. });

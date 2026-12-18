@@ -47,10 +47,14 @@ pub(in crate::sim) fn decide_tensor_over_mps_for_plan(
     plan: &BackendPlan,
     limits: &ResolvedLimits,
 ) -> Option<Result<crate::backend::tensornetwork::BoundedExpectations>> {
-    if observables.is_empty() || !matches!(plan, BackendPlan::Mps { .. }) {
+    let BackendPlan::Mps { max_bond_dim, .. } = plan else {
+        return None;
+    };
+    if observables.is_empty() {
         return None;
     }
-    let (mps_cost, block_cuts) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);
+    let eff_bond = (*max_bond_dim).min(limits.auto_mps_bond_dim.value);
+    let (mps_cost, block_cuts) = mps_apply_cost(circuit, eff_bond);
     let over_cost = mps_cost >= TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE * observables.len() as f64;
     if !over_cost && block_cuts < TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE * observables.len() {
         return None;

@@ -78,6 +78,18 @@ pub(crate) fn expectation_gradient_with_gpu(
         crate::backend::validate_initial_amplitudes(amps)?;
     }
 
+    if soft
+        && initial_state.is_none()
+        && let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
+            circuit,
+            hamiltonian,
+            params,
+            limits,
+        )?
+    {
+        return Ok(grad);
+    }
+
     let tapered_owned = if initial_state.is_none() {
         super::adjoint_gradient::try_taper_adjoint(circuit, hamiltonian, params, limits)
     } else {
@@ -861,6 +873,36 @@ fn run_real_gpu_backward(
     Ok(())
 }
 
+struct TaperedMultiAdjoint {
+    circuit: Circuit,
+    observables: Vec<PauliObservable>,
+    params: Parameters,
+}
+
+fn try_taper_adjoint_observables(
+    circuit: &Circuit,
+    observables: &[PauliObservable],
+    params: &Parameters,
+    limits: &ResolvedLimits,
+) -> Option<TaperedMultiAdjoint> {
+    let (tapered, t_params) = crate::circuit::tapering::taper_circuit(
+        circuit,
+        Some(params),
+        None,
+        crate::circuit::tapering::TaperOptions::for_statevector(limits.statevector_qubits.value),
+    )?;
+    let t_params = t_params?;
+    let t_obs = observables
+        .iter()
+        .map(|obs| tapered.taper_observable(obs))
+        .collect();
+    Some(TaperedMultiAdjoint {
+        circuit: tapered.circuit,
+        observables: t_obs,
+        params: t_params,
+    })
+}
+
 /// GPU multi-observable VJP: one forward pass and one backward sweep on device.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn expectation_vjp_with_gpu(
@@ -888,6 +930,16 @@ pub(crate) fn expectation_vjp_with_gpu(
             gradient: vec![0.0; params.num_slots()],
         });
     }
+
+    let tapered_owned = if initial_state.is_none() {
+        try_taper_adjoint_observables(circuit, observables, params, limits)
+    } else {
+        None
+    };
+    let (circuit, observables, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.observables.as_slice(), &t.params),
+        None => (circuit, observables, params),
+    };
 
     let n = circuit.num_qubits;
     if n < crate::gpu::min_qubits() {
@@ -1043,6 +1095,16 @@ pub(crate) fn expectation_jacobian_with_gpu(
             jacobian: Vec::new(),
         });
     }
+
+    let tapered_owned = if initial_state.is_none() {
+        try_taper_adjoint_observables(circuit, observables, params, limits)
+    } else {
+        None
+    };
+    let (circuit, observables, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.observables.as_slice(), &t.params),
+        None => (circuit, observables, params),
+    };
 
     let n = circuit.num_qubits;
     if n < crate::gpu::min_qubits() {

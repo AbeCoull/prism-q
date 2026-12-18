@@ -2144,6 +2144,120 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
         }
     }
 
+    {
+        // One-shot AutoGpu expectation_gradient on a U(1)-conserving 24q 3x4 Hubbard circuit.
+        let (rows, cols, n_up, n_dn, depth) = (3usize, 4usize, 4usize, 4usize, 4usize);
+        let sites = rows * cols;
+        let n = 2 * sites;
+        let mut circ = Circuit::new(n, 0);
+        for i in 0..n_up {
+            circ.add_gate(Gate::X, &[i]);
+        }
+        for i in 0..n_dn {
+            circ.add_gate(Gate::X, &[sites + i]);
+        }
+        let mut edges = Vec::new();
+        for r in 0..rows {
+            for col in 0..cols {
+                let s = r * cols + col;
+                if col + 1 < cols {
+                    edges.push((s, s + 1));
+                }
+                if r + 1 < rows {
+                    edges.push((s, s + cols));
+                }
+            }
+        }
+        let mut state = SEED ^ 0x517C_C1B7_2722_0A95;
+        let mut next_angle = |lo: f64, hi: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+            lo + (hi - lo) * u
+        };
+        for _ in 0..depth {
+            for &(a, b) in &edges {
+                let t_up = next_angle(-0.4, 0.4);
+                circ.add_pauli_rotation(t_up, &[PauliTerm::x(a), PauliTerm::x(b)]);
+                circ.add_pauli_rotation(t_up, &[PauliTerm::y(a), PauliTerm::y(b)]);
+                let t_dn = next_angle(-0.4, 0.4);
+                circ.add_pauli_rotation(t_dn, &[PauliTerm::x(sites + a), PauliTerm::x(sites + b)]);
+                circ.add_pauli_rotation(t_dn, &[PauliTerm::y(sites + a), PauliTerm::y(sites + b)]);
+            }
+            for s in 0..sites {
+                circ.add_gate(Gate::Rzz(next_angle(-0.5, 0.5)), &[s, sites + s]);
+                circ.add_gate(Gate::Rz(next_angle(-0.3, 0.3)), &[s]);
+            }
+        }
+        let mut ham = PauliObservable::new();
+        for &(a, b) in &edges {
+            ham.add_term(-0.5, vec![PauliTerm::x(a), PauliTerm::x(b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::y(a), PauliTerm::y(b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::x(sites + a), PauliTerm::x(sites + b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::y(sites + a), PauliTerm::y(sites + b)])
+                .unwrap();
+        }
+        for s in 0..sites {
+            ham.add_term(0.75, vec![PauliTerm::z(s), PauliTerm::z(sites + s)])
+                .unwrap();
+        }
+        let params = Parameters::all_rotations(&circ);
+        group.bench_function(BenchmarkId::new("auto_gpu_hubbard_4up4dn", n), |b| {
+            b.iter(|| {
+                let g = prism_q::simulate(black_box(&circ))
+                    .gpu_auto(ctx.clone())
+                    .seed(42)
+                    .expectation_gradient(black_box(&ham), black_box(&params))
+                    .unwrap();
+                black_box(g.gradient)
+            });
+        });
+
+        // One-shot AutoGpu expectation_gradient on a U(1)-conserving 24q XY-QAOA circuit (k=4).
+        let mut xy_circ = Circuit::new(n, 0);
+        for i in 0..4usize {
+            xy_circ.add_gate(Gate::X, &[(i * n) / 4]);
+        }
+        let ring: Vec<(usize, usize)> = (0..n).map(|q| (q, (q + 1) % n)).collect();
+        for _ in 0..4usize {
+            for &(a, b) in &ring {
+                xy_circ.add_gate(Gate::Rzz(next_angle(-0.4, 0.4)), &[a, b]);
+            }
+            for &(a, b) in &ring {
+                let beta = next_angle(-0.35, 0.35);
+                xy_circ.add_pauli_rotation(beta, &[PauliTerm::x(a), PauliTerm::x(b)]);
+                xy_circ.add_pauli_rotation(beta, &[PauliTerm::y(a), PauliTerm::y(b)]);
+            }
+        }
+        let mut xy_ham = PauliObservable::new();
+        for &(a, b) in &ring {
+            xy_ham
+                .add_term(0.5, vec![PauliTerm::z(a), PauliTerm::z(b)])
+                .unwrap();
+            xy_ham
+                .add_term(-0.25, vec![PauliTerm::x(a), PauliTerm::x(b)])
+                .unwrap();
+            xy_ham
+                .add_term(-0.25, vec![PauliTerm::y(a), PauliTerm::y(b)])
+                .unwrap();
+        }
+        let xy_params = Parameters::all_rotations(&xy_circ);
+        group.bench_function(BenchmarkId::new("auto_gpu_xy_qaoa_k4", n), |b| {
+            b.iter(|| {
+                let g = prism_q::simulate(black_box(&xy_circ))
+                    .gpu_auto(ctx.clone())
+                    .seed(42)
+                    .expectation_gradient(black_box(&xy_ham), black_box(&xy_params))
+                    .unwrap();
+                black_box(g.gradient)
+            });
+        });
+    }
+
     group.finish();
 }
 

@@ -56,8 +56,8 @@ impl<'c> Simulate<'c, Seeded> {
             "expectation values",
         )?;
         if !should_run_prepass_upfront(req)
-            && is_prepass_target_expectation_decision(&decision, req)
-            && let Some(prepass) = try_prepass_expectations(req, observables, false)
+            && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
+            && let Some(prepass) = try_prepass_expectations_for_mode(req, observables, false, mode)
         {
             return self.execute_prepass_expectation_values(
                 req,
@@ -380,10 +380,10 @@ impl<'c> Simulate<'c, Seeded> {
             "observable expectation",
         )?;
         if !should_run_prepass_upfront(req)
-            && is_prepass_target_expectation_decision(&decision, req)
+            && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
         {
             let vecs = materialized.as_deref().unwrap();
-            if let Some(prepass) = try_prepass_expectations(req, vecs, true) {
+            if let Some(prepass) = try_prepass_expectations_for_mode(req, vecs, true, mode) {
                 return self.execute_prepass_observable(
                     req,
                     prepass,

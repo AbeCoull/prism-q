@@ -1361,3 +1361,92 @@ fn prepared_circuit_auto_does_not_lock_sparse_from_zero_template_angles() {
         assert!((g - w).abs() < 1e-10, "{g} vs {w}");
     }
 }
+
+#[test]
+fn tfim_32q_4steps_skips_tn_dry_run_and_clusters_on_exact_1d_mps() {
+    let n = 32;
+    let angle = 0.2;
+    let mut tfim = Circuit::new(n, 0);
+    for _ in 0..4 {
+        for parity in [0, 1] {
+            for i in (parity..n - 1).step_by(2) {
+                tfim.add_gate(Gate::Rzz(angle), &[i, i + 1]);
+            }
+        }
+        for q in 0..n {
+            tfim.add_gate(Gate::Rx(angle), &[q]);
+        }
+    }
+    let observables: Vec<Vec<PauliTerm>> = [2, 14, 20, 23]
+        .into_iter()
+        .map(|q| vec![PauliTerm::z(q)])
+        .chain(
+            [2, 5, 16, 19]
+                .into_iter()
+                .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)]),
+        )
+        .collect();
+    let limits = crate::Limits::new().max_statevector_qubits(24);
+    let resolved = ResolvedLimits::resolve(Some(&limits));
+
+    // Must decline TN before planning.
+    assert!(
+        decide_tensor_over_mps(&tfim, &observables, &resolved).is_none(),
+        "32q 4-step TFIM with 8 local observables must decline TN over MPS"
+    );
+
+    // Plan and execution must both take clustered exact Statevector rather than MPS.
+    let plan = simulate(&tfim)
+        .limits(limits)
+        .plan(crate::sim::Query::Expectation(&observables))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::Statevector);
+    assert_eq!(plan.exactness, crate::sim::PlannedExactness::Exact);
+
+    let got = simulate(&tfim)
+        .limits(limits)
+        .seed(42)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    assert_eq!(got.metadata.backend, ResolvedBackend::Statevector);
+
+    let want = simulate(&tfim)
+        .backend(BackendKind::Mps { max_bond_dim: 256 })
+        .seed(42)
+        .expectation_values(&observables)
+        .unwrap();
+    for (g, w) in got.values.iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "tfim 32q mismatch: {g} vs {w}");
+    }
+}
+
+#[test]
+fn exact_1d_mps_declines_clustering_when_cones_exceed_max_sv_qubits() {
+    // Depth-8 32q brickwork has exact 1D MPS bond 16, but interior Z cones reach 16q (> 14q).
+    let n = 32;
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..8 {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.3 + 0.01 * q as f64), &[q]);
+            c.add_gate(Gate::Rz(0.2 + 0.02 * layer as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let observables: Vec<Vec<PauliTerm>> = [2, 14, 20, 23]
+        .into_iter()
+        .map(|q| vec![PauliTerm::z(q)])
+        .chain(
+            [2, 5, 16, 19]
+                .into_iter()
+                .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)]),
+        )
+        .collect();
+    let limits = crate::Limits::new().max_statevector_qubits(24);
+    let plan = simulate(&c)
+        .limits(limits)
+        .plan(crate::sim::Query::Expectation(&observables))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::Mps);
+}

@@ -301,6 +301,33 @@ fn bench_auto_expectation_above_cap(c: &mut Criterion) {
             z_and_adjacent_zz(32),
         ),
         (
+            "tfim_s4/32",
+            {
+                let angle = 0.2;
+                let mut c = Circuit::new(32, 0);
+                for _ in 0..4 {
+                    for parity in [0, 1] {
+                        for i in (parity..31).step_by(2) {
+                            c.add_gate(Gate::Rzz(angle), &[i, i + 1]);
+                        }
+                    }
+                    for q in 0..32 {
+                        c.add_gate(Gate::Rx(angle), &[q]);
+                    }
+                }
+                c
+            },
+            [2, 14, 20, 23]
+                .into_iter()
+                .map(|q| vec![PauliTerm::z(q)])
+                .chain(
+                    [2, 5, 16, 19]
+                        .into_iter()
+                        .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)]),
+                )
+                .collect(),
+        ),
+        (
             "tfim_s4/128",
             {
                 let angle = 0.2;

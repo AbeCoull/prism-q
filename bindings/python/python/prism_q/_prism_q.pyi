@@ -817,7 +817,7 @@ class Session:
         cls,
         num_qubits: int,
         backend: str | BackendKind | None = None,
-        seed: int = 42,
+        seed: int = ...,
         limits: Optional[Limits] = None,
     ) -> Self: ...
     @staticmethod

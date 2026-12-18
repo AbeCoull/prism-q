@@ -619,3 +619,92 @@ fn prepared_adjoint_start_state_vjp_and_jacobian_match_cpu() {
         }
     }
 }
+
+#[test]
+fn prepared_adjoint_gpu_tiled_complex_and_real_static_indices_match_cpu() {
+    let Some(ctx) = ctx() else { return };
+    let n = 14;
+
+    // 1. Complex GPU PreparedAdjoint with 300-term JW Hamiltonian (cached PackedTiledComplexOp).
+    let complex_circ = circuits::hardware_efficient_ansatz(n, 2, SEED + 5);
+    let complex_params = Parameters::all_rotations(&complex_circ);
+    let jw_ham =
+        PauliObservable::from_terms(circuits::jordan_wigner_hamiltonian(n, 300, 0xDEAD_BEEF))
+            .unwrap();
+    let mut complex_prep = PreparedCircuit::with_backend(
+        complex_circ.clone(),
+        complex_params.clone(),
+        BackendKind::StatevectorGpu {
+            context: ctx.clone(),
+        },
+    )
+    .unwrap()
+    .prepare_adjoint(&jw_ham)
+    .unwrap();
+
+    for step in 0..3 {
+        let vals: Vec<f64> = (0..complex_params.num_slots())
+            .map(|k| 0.17 * (step + 1) as f64 + 0.031 * k as f64)
+            .collect();
+        let gpu = complex_prep.evaluate(&vals).unwrap();
+        let bound = complex_params.bind(&complex_circ, &vals).unwrap();
+        let cpu = run_expectation_gradient(&bound, &jw_ham, &complex_params, SEED).unwrap();
+        assert!(
+            (gpu.value - cpu.value).abs() < 1e-10,
+            "tiled complex step {step} val mismatch: gpu={} cpu={}",
+            gpu.value,
+            cpu.value
+        );
+        for (k, (&gv, &cv)) in gpu.gradient.iter().zip(&cpu.gradient).enumerate() {
+            assert!(
+                (gv - cv).abs() < 1e-10,
+                "tiled complex step {step} grad[{k}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+    }
+
+    // 2. Real GPU PreparedAdjoint with 4 layers (multi-tile static d_op_indices with non-zero offsets).
+    let real_circ = build_hea_real(n, 4, SEED + 9);
+    let real_params = Parameters::all_rotations(&real_circ);
+    let mut ising = PauliObservable::new();
+    for q in 0..n {
+        ising.add_term(0.4, vec![PauliTerm::z(q)]).unwrap();
+    }
+    for q in 0..n - 1 {
+        ising
+            .add_term(-0.7, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+            .unwrap();
+    }
+    let mut real_prep = PreparedCircuit::with_backend(
+        real_circ.clone(),
+        real_params.clone(),
+        BackendKind::StatevectorGpu {
+            context: ctx.clone(),
+        },
+    )
+    .unwrap()
+    .prepare_adjoint(&ising)
+    .unwrap();
+    assert!(real_prep.is_real());
+
+    for step in 0..3 {
+        let vals: Vec<f64> = (0..real_params.num_slots())
+            .map(|k| -0.23 * (step + 1) as f64 + 0.029 * k as f64)
+            .collect();
+        let gpu = real_prep.evaluate(&vals).unwrap();
+        let bound = real_params.bind(&real_circ, &vals).unwrap();
+        let cpu = run_expectation_gradient(&bound, &ising, &real_params, SEED).unwrap();
+        assert!(
+            (gpu.value - cpu.value).abs() < EPS_GRAD,
+            "real static indices step {step} val mismatch: gpu={} cpu={}",
+            gpu.value,
+            cpu.value
+        );
+        for (k, (&gv, &cv)) in gpu.gradient.iter().zip(&cpu.gradient).enumerate() {
+            assert!(
+                (gv - cv).abs() < EPS_GRAD,
+                "real static indices step {step} grad[{k}] mismatch: gpu={gv} cpu={cv}"
+            );
+        }
+    }
+}

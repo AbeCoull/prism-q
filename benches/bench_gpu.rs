@@ -2254,6 +2254,61 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
                     black_box(g.gradient)
                 });
             });
+
+            let points: Vec<Vec<f64>> = (0..5)
+                .map(|k| {
+                    (0..hea_params.num_slots())
+                        .map(|j| 0.13 * (k + 1) as f64 + 0.017 * j as f64)
+                        .collect()
+                })
+                .collect();
+            let mut prepared = prism_q::PreparedCircuit::with_backend(
+                hea.clone(),
+                hea_params.clone(),
+                BackendKind::StatevectorGpu {
+                    context: ctx.clone(),
+                },
+            )
+            .unwrap()
+            .prepare_adjoint(&jw_ham)
+            .unwrap();
+            group.bench_function(BenchmarkId::new("prepared_jw_3000_gpu", n), |b| {
+                b.iter(|| {
+                    for vals in &points {
+                        black_box(prepared.evaluate(black_box(vals)).unwrap().gradient);
+                    }
+                });
+            });
+        }
+
+        let real_circ = hea_real_circuit(n, 5);
+        let real_params = Parameters::all_rotations(&real_circ);
+        let real_ham = ising_hamiltonian(n);
+        if ctx.fits_real_statevector(n + 1).unwrap_or(false) {
+            let points: Vec<Vec<f64>> = (0..10)
+                .map(|k| {
+                    (0..real_params.num_slots())
+                        .map(|j| -0.19 * (k + 1) as f64 + 0.023 * j as f64)
+                        .collect()
+                })
+                .collect();
+            let mut prepared = prism_q::PreparedCircuit::with_backend(
+                real_circ,
+                real_params.clone(),
+                BackendKind::StatevectorGpu {
+                    context: ctx.clone(),
+                },
+            )
+            .unwrap()
+            .prepare_adjoint(&real_ham)
+            .unwrap();
+            group.bench_function(BenchmarkId::new("prepared_hea_real_l5_gpu", n), |b| {
+                b.iter(|| {
+                    for vals in &points {
+                        black_box(prepared.evaluate(black_box(vals)).unwrap().gradient);
+                    }
+                });
+            });
         }
     }
 

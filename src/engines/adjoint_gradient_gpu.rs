@@ -315,6 +315,106 @@ fn build_complex_lambda_gpu(
     )
 }
 
+pub(crate) enum GpuComplexHam {
+    Empty,
+    Groups {
+        packed: Box<PackedTermGroups>,
+        d_ti: GpuBuffer<f64>,
+        num_groups: usize,
+    },
+    Tiled {
+        packed: Box<ak::PackedTiledComplexOp>,
+    },
+}
+
+impl GpuComplexHam {
+    pub(crate) fn build(
+        ctx: &Arc<GpuContext>,
+        dim: usize,
+        masked: &[(f64, usize, usize, u32)],
+    ) -> Result<Self> {
+        if masked.is_empty() {
+            return Ok(Self::Empty);
+        }
+        if dim >= ak::MIN_GPU_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+            let raw_terms: Vec<(u64, u64, f64, f64)> = masked
+                .iter()
+                .map(|&(coeff, xmask, zmask, num_y)| {
+                    let factor = crate::observable::i_pow(num_y) * coeff;
+                    (xmask as u64, zmask as u64, factor.re, factor.im)
+                })
+                .collect();
+            return Ok(
+                match ak::PackedTiledComplexOp::upload(ctx, dim, &raw_terms)? {
+                    Some(packed) => Self::Tiled {
+                        packed: Box::new(packed),
+                    },
+                    None => Self::Empty,
+                },
+            );
+        }
+        let groups = group_terms_by_xmask(masked);
+        if groups.is_empty() {
+            return Ok(Self::Empty);
+        }
+        let mut term_im = Vec::new();
+        let packed = upload_term_groups(ctx, &groups, |factor| {
+            term_im.push(factor.im);
+            factor.re
+        })?;
+        let d_ti = GpuBuffer::from_host(ctx.device(), &term_im)?;
+        Ok(Self::Groups {
+            packed: Box::new(packed),
+            d_ti,
+            num_groups: groups.len(),
+        })
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        ctx: &Arc<GpuContext>,
+        phi: &StatevectorBackend,
+        lambda: &mut StatevectorBackend,
+        dim: usize,
+    ) -> Result<f64> {
+        match self {
+            Self::Empty => {
+                lambda
+                    .gpu_buffer_mut()
+                    .expect("lambda lives on GPU")
+                    .zero(ctx.device())?;
+                Ok(0.0)
+            }
+            Self::Tiled { packed } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                let (_, val, _) = packed.launch(ctx, phi_buf, Some(lam_buf), dim)?;
+                Ok(val)
+            }
+            Self::Groups {
+                packed,
+                d_ti,
+                num_groups,
+            } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                ak::launch_complex_build_lambda_and_value(
+                    ctx,
+                    phi_buf,
+                    lam_buf,
+                    dim,
+                    &packed.d_gx,
+                    &packed.d_go,
+                    &packed.d_tz,
+                    &packed.d_tr,
+                    d_ti,
+                    *num_groups,
+                )
+            }
+        }
+    }
+}
+
 fn build_real_lambda_gpu(
     ctx: &GpuContext,
     phi: &RealStatevectorBackend,
@@ -895,6 +995,21 @@ fn expectation_gradient_real_gpu(
     Ok(ExpectationGradient { value, gradient })
 }
 
+pub(crate) fn pack_real_tile_op_indices(steps: &[RealTileStep]) -> (Vec<u32>, Vec<usize>) {
+    let mut flat = Vec::new();
+    let mut offsets = Vec::with_capacity(steps.len());
+    for step in steps {
+        match step {
+            RealTileStep::Tile { op_indices, .. } => {
+                offsets.push(flat.len());
+                flat.extend_from_slice(op_indices);
+            }
+            RealTileStep::Global { .. } => offsets.push(0),
+        }
+    }
+    (flat, offsets)
+}
+
 fn run_real_gpu_backward(
     ctx: &Arc<GpuContext>,
     circuit: &Circuit,
@@ -906,16 +1021,26 @@ fn run_real_gpu_backward(
     let n = circuit.num_qubits;
     let dim = 1usize << n;
     let steps = plan_real_reverse_tiles(circuit, setup.sweep, &setup.trainable, n);
+    let (flat_op_indices, op_indices_offsets) = pack_real_tile_op_indices(&steps);
+    let any_tile_grads = !flat_op_indices.is_empty();
 
     let dev = ctx.device();
     let max_warps = ak::RADJ_MAX_PERSISTENT_BLOCKS * 8;
-    let mut d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, max_warps * RADJ_MAX_TILE_GRADS)?;
+    let partials_len = if any_tile_grads {
+        max_warps * RADJ_MAX_TILE_GRADS
+    } else {
+        1
+    };
+    let mut d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, partials_len)?;
     let mut d_grad_out = GpuBuffer::<f64>::alloc_zeros(dev, setup.sweep.len().max(1))?;
-    let mut d_op_indices = GpuBuffer::<u32>::alloc_zeros(dev, RADJ_MAX_TILE_GRADS)?;
+    let d_op_indices = if flat_op_indices.is_empty() {
+        GpuBuffer::<u32>::alloc_zeros(dev, 1)?
+    } else {
+        GpuBuffer::<u32>::from_host(dev, &flat_op_indices)?
+    };
     let mut host_global_im: Vec<(usize, f64)> = Vec::new();
-    let mut any_tile_grads = false;
 
-    for step in &steps {
+    for (step, &op_indices_offset) in steps.iter().zip(&op_indices_offsets) {
         match step {
             RealTileStep::Tile {
                 ops,
@@ -923,10 +1048,6 @@ fn run_real_gpu_backward(
                 op_indices,
                 ..
             } => {
-                if !op_indices.is_empty() {
-                    d_op_indices.copy_prefix_from_host(dev, op_indices)?;
-                    any_tile_grads = true;
-                }
                 let phi_buf = phi.gpu_buffer_mut().expect("phi lives on GPU");
                 let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
                 ak::launch_real_adjoint_reverse_tile(
@@ -939,6 +1060,7 @@ fn run_real_gpu_backward(
                     ops,
                     &mut d_grad_partials,
                     &d_op_indices,
+                    op_indices_offset,
                     &mut d_grad_out,
                 )?;
             }

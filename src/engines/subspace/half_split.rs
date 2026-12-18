@@ -76,6 +76,12 @@ impl HalfSplitSubspaceSv {
         Self::allocate(plan)
     }
 
+    pub(super) fn reset_to_initial(&mut self, initial_mask: u64, initial_phase: Complex64) {
+        self.state.fill(Complex64::new(0.0, 0.0));
+        let init_idx = self.basis_to_flat_index(initial_mask);
+        self.state[init_idx] = initial_phase;
+    }
+
     fn allocate(plan: &SubspacePlan) -> Result<Self> {
         debug_assert_eq!(plan.sectors.len(), 1);
         let spec = &plan.sectors[0];

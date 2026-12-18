@@ -17,9 +17,10 @@ def write(root: pathlib.Path, rel: str, content: str) -> None:
 
 def init_git_repo(root: pathlib.Path) -> str:
     """Initialize a git repo, commit current files, and return the commit SHA."""
-    run = lambda *args: subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
-    )
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        )
     run("init", "-q")
     run("config", "user.email", "test@example.com")
     run("config", "user.name", "Test")

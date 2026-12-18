@@ -10,7 +10,6 @@ namespace, so its blocks import what they use, as a reader copying them would.
 import re
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 import prism_q

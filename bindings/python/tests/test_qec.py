@@ -12,7 +12,7 @@ def _repetition_round():
         qp.reset(QecBasis.Z, q)
     qp.push_gate(prism_q.Gate.x(), [0])
     r0 = qp.measure_pauli_product([(QecBasis.Z, 0), (QecBasis.Z, 1)])
-    r1 = qp.measure_pauli_product([(QecBasis.Z, 1), (QecBasis.Z, 2)])
+    qp.measure_pauli_product([(QecBasis.Z, 1), (QecBasis.Z, 2)])
     qp.detector([QecRecordRef.absolute(r0)])
     qp.detector_lookback([1])
     m0 = qp.measure_z(0)

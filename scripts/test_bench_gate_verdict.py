@@ -12,7 +12,7 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-import bench_gate_verdict as verdict
+import bench_gate_verdict as verdict  # noqa: E402
 
 ROWS = """\
 w/1 wall -

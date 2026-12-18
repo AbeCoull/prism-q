@@ -1,14 +1,14 @@
 [package]
 name = "prism-q"
 version = "0.40.0"
-edition = "2024"
-rust-version = "1.89.0"
-authors = ["A. Coull"]
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
 description = "Quantum circuit simulator that picks a stabilizer, statevector, sparse, MPS or factored representation from each circuit. OpenQASM 3.0, SIMD kernels, optional CUDA and MPI, QEC tooling, Python bindings."
-license = "MIT OR Apache-2.0"
+license.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/prism-q"
-repository = "https://github.com/AbeCoull/prism-q"
+repository.workspace = true
 homepage = "https://abecoull.github.io/prism-q/"
 keywords = ["quantum", "quantum-computing", "simulator", "openqasm", "qec"]
 categories = ["science", "science::quantum-computing", "simulation", "mathematics"]
@@ -38,13 +38,27 @@ default-members = ["."]
 exclude = ["fuzz"]
 resolver = "3"
 
-[dependencies]
+[workspace.package]
+edition = "2024"
+rust-version = "1.89.0"
+authors = ["A. Coull"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AbeCoull/prism-q"
+
+[workspace.dependencies]
 num-complex = "0.4"
 rand = "0.10"
 rand_chacha = "0.10"
+rayon = "1.12"
 smallvec = "1"
+
+[dependencies]
+num-complex.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+smallvec.workspace = true
 thiserror = "2"
-rayon = { version = "1.12", optional = true }
+rayon = { workspace = true, optional = true }
 faer = { version = "0.24", optional = true, default-features = false, features = ["std", "rayon", "linalg"] }
 cudarc = { version = "0.19", optional = true, default-features = false, features = ["cuda-12040", "dynamic-loading", "driver", "nvrtc", "std"] }
 libloading = { version = "0.9", optional = true }

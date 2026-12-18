@@ -136,6 +136,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
       - name: Verify release bump level and breaking title checks
         run: |
           bash scripts/release_bump_level_test.sh
@@ -156,11 +157,15 @@ jobs:
         run: python3 scripts/arch_audit.py --base "$ARCH_AUDIT_BASE"
       # A new public Rust item needs a decision in bindings/python/parity.toml. The
       # wheel jobs run this too, but only after a full extension build.
-      - name: Python parity manifest
+      - name: Python parity, lint, and type check
         run: |
-          python -m venv "$RUNNER_TEMP/parity-venv"
-          "$RUNNER_TEMP/parity-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/pytest.txt
-          "$RUNNER_TEMP/parity-venv/bin/pytest" -q bindings/python/tests/test_parity.py -k "not resolves"
+          uv venv "$RUNNER_TEMP/py-venv"
+          uv pip install --python "$RUNNER_TEMP/py-venv/bin/python" --quiet --require-hashes \
+            -r .github/requirements/test.txt \
+            -r .github/requirements/lint.txt
+          "$RUNNER_TEMP/py-venv/bin/pytest" -q bindings/python/tests/test_parity.py -k "not resolves"
+          "$RUNNER_TEMP/py-venv/bin/ruff" check --config bindings/python/pyproject.toml bindings/python scripts
+          "$RUNNER_TEMP/py-venv/bin/ty" check --project bindings/python --python "$RUNNER_TEMP/py-venv/bin/python" --extra-search-path bindings/python/python --extra-search-path scripts bindings/python/python scripts
 
   check:
     name: Lint & Test
@@ -428,9 +433,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
       - uses: $/.github/actions/setup-rust
         with:
           components: clippy
@@ -449,8 +452,8 @@ jobs:
 
       - name: Python pulse tests
         run: |
-          python -m venv "$RUNNER_TEMP/pulse-venv"
-          "$RUNNER_TEMP/pulse-venv/bin/pip" install --quiet --require-hashes -r .github/requirements/test.txt
+          uv venv --python 3.12 "$RUNNER_TEMP/pulse-venv"
+          uv pip install --python "$RUNNER_TEMP/pulse-venv/bin/python" --quiet --require-hashes -r .github/requirements/test.txt
           PYO3_PYTHON="$RUNNER_TEMP/pulse-venv/bin/python" cargo build --locked -p prism-q-py --features unstable-pulse
           mkdir -p "$RUNNER_TEMP/pulse-pkg"
           cp -r bindings/python/python/prism_q "$RUNNER_TEMP/pulse-pkg/prism_q"
@@ -485,6 +488,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+      - uses: $/.github/actions/setup-uv
       - uses: $/.github/actions/setup-rust
         with:
           components: clippy
@@ -513,12 +517,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r .github/requirements/maturin.txt -r .github/requirements/test.txt
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --require-hashes -r .github/requirements/maturin.txt -r .github/requirements/test.txt
           if [[ "$MPI4PY_CACHED" != "true" ]]; then
             mkdir -p "$HOME/.cache/mpi4py-wheels"
             "$RUNNER_TEMP/venv/bin/pip" wheel --require-hashes --no-binary mpi4py -r .github/requirements/mpi4py.txt -w "$HOME/.cache/mpi4py-wheels"
           fi
-          "$RUNNER_TEMP/venv/bin/pip" install --no-index --find-links "$HOME/.cache/mpi4py-wheels" mpi4py
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --no-index --no-deps --find-links "$HOME/.cache/mpi4py-wheels" mpi4py
 
       - name: Compile and lint workspace against Open MPI
         run: >-

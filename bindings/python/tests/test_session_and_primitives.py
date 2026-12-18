@@ -82,9 +82,6 @@ def test_arbitrary_width_unitaries_python_numpy_reference():
         expected = _ref_apply_unitary_sv(base, targets, u)
 
         # Gate.unitary + Circuit.add_gate
-        c1 = pq.Circuit(n)
-        for q in range(n):
-            pass
         c_gate = prep.compose(pq.Circuit(n))
         gate = pq.Gate.unitary(u)
         c_gate.add_gate(gate, targets)

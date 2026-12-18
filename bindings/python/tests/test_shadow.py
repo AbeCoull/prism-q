@@ -1,5 +1,4 @@
 import math
-import pytest
 
 import prism_q as pq
 

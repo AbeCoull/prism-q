@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Audit docs/atlas lockfile
         working-directory: docs/atlas
         run: npm audit --audit-level=high
@@ -73,9 +73,15 @@ jobs:
           no-deps: true
           require-hashes: true
           inputs: >-
-            .github/requirements/pytest.txt
             .github/requirements/test.txt
             .github/requirements/mypy.txt
+            .github/requirements/lint.txt
             .github/requirements/twine.txt
             .github/requirements/maturin.txt
             .github/requirements/mpi4py.txt
+      - name: Audit Python 3.11 test requirements
+        uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
+        with:
+          no-deps: true
+          require-hashes: true
+          inputs: .github/requirements/test-py311.txt

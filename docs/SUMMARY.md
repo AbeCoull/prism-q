@@ -30,6 +30,7 @@
   - [Advanced State Handling](./guides/python-state.md)
   - [Errors, Typing and Names](./guides/python-names.md)
 - [Capability and Support Matrix](./guides/capabilities.md)
+- [Circuit Feasibility Analysis](./guides/circuit-analysis.md)
 - [Performance and SIMD](./guides/performance.md)
 - [Benchmark Methodology](./guides/benchmarking.md)
 - [OpenQASM Support](./guides/openqasm.md)

@@ -241,7 +241,7 @@ const DEFAULT_QEC_REFERENCE_QUBITS: usize = 20;
 
 /// Bytes per stored sparse entry: the worst-case peak across the double-buffered
 /// maps (24 payload bytes, table slot overhead, and load-factor headroom on both).
-const SPARSE_ENTRY_BYTES: u64 = 64;
+pub(crate) const SPARSE_ENTRY_BYTES: u64 = 64;
 
 impl ResolvedLimits {
     /// Environment and detection overlaid with the process default.
@@ -500,7 +500,7 @@ fn dense_qubits_for_budget(budget_bytes: u64, bytes_per_basis_state: u64) -> usi
 
 /// Words a stabilizer tableau of `n` qubits occupies: `2n + 1` rows of
 /// `2 * ceil(n / 64)` words each.
-fn stabilizer_tableau_words(n: u128) -> u128 {
+pub(crate) fn stabilizer_tableau_words(n: u128) -> u128 {
     (2 * n + 1) * 2 * n.div_ceil(64)
 }
 

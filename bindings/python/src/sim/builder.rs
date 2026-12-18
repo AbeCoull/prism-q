@@ -175,6 +175,18 @@ impl PySimulation {
         Ok(crate::plan::PyPlan(plan))
     }
 
+    /// Analyze circuit feasibility, structure, resources, and recommendations
+    /// without consuming the request or executing its circuit.
+    #[pyo3(signature = (query = None, *, detailed = false))]
+    fn analyze(
+        &self,
+        py: Python<'_>,
+        query: Option<&crate::plan::PyQuery>,
+        detailed: bool,
+    ) -> PyPrismResult<crate::analyze::PyAnalysisReport> {
+        self.analyze_inner(py, query, crate::analyze::run_options(detailed))
+    }
+
     /// Run once and return classical bits plus the probability distribution.
     fn run(&self, py: Python<'_>) -> PyPrismResult<PyRunOutcome> {
         let owned_noise = self.owned_noise(py);
@@ -541,6 +553,42 @@ impl PySimulation {
 }
 
 impl PySimulation {
+    pub(crate) fn analyze_inner(
+        &self,
+        py: Python<'_>,
+        query: Option<&crate::plan::PyQuery>,
+        options: prism_q::AnalysisOptions,
+    ) -> PyPrismResult<crate::analyze::PyAnalysisReport> {
+        let owned_noise = self.owned_noise(py);
+        let owned_shadow_noise = self.owned_shadow_noise(py);
+        let too_wide =
+            query.and_then(|q| check_text_width(q.text_width(), self.circuit.num_qubits).err());
+        let empty = PauliObservable::new();
+        let planned = match (query, &too_wide) {
+            (Some(q), Some(_)) => q.as_query_without_terms(&empty),
+            (Some(q), None) => q.as_query(),
+            (None, _) => crate::analyze::default_query(),
+        };
+        let mut report = py.detach(|| {
+            let mut sim = self.core(owned_noise.as_ref());
+            if let Some(builder) = owned_shadow_noise.as_ref() {
+                sim = sim.shadow_noise(builder);
+            }
+            sim.analyze_with(planned, options)
+        })?;
+        if let Some(error) = too_wide {
+            let msg = error.0.to_string();
+            report.plan.would_fail = Some(error.0);
+            report.feasibility.status = prism_q::Feasibility::Infeasible;
+            report.feasibility.reasons = vec![prism_q::FeasibilityReason {
+                code: prism_q::FeasibilityReasonCode::IncompatibleBackend,
+                message: msg,
+            }];
+            report.recommendations.clear();
+        }
+        Ok(crate::analyze::PyAnalysisReport(report))
+    }
+
     /// Rebuild the core request from the stored options, with `noise` the copy
     /// `owned_noise` took.
     fn core<'a>(&'a self, noise: Option<&'a NoiseModel>) -> Simulate<'a, Seeded> {

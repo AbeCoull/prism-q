@@ -9,6 +9,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 <!-- parity-table:start -->
 | Rust | Python |
 |------|--------|
+| `analyze` | `analyze` |
+| `analyze_detailed` | `analyze` |
 | `backend::stabilizer::random_clifford::random_clifford_circuit` | `circuits.random_clifford` |
 | `backend::stabilizer::random_clifford::random_clifford_tableau` | `StabilizerBackend.random_clifford` |
 | `circuit::guarded` | `CircuitBuilder.guarded` |

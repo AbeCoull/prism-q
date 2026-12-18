@@ -3,6 +3,7 @@
 
 use pyo3::prelude::*;
 
+mod analyze;
 mod backend;
 mod braket;
 mod circuit;
@@ -151,6 +152,13 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLimits>()?;
     m.add_class::<plan::PyPlan>()?;
     m.add_class::<plan::PyQuery>()?;
+    m.add_class::<analyze::PyAnalysisReport>()?;
+    m.add_class::<analyze::PyFeasibilityAssessment>()?;
+    m.add_class::<analyze::PyCircuitStructure>()?;
+    m.add_class::<analyze::PyResourceReport>()?;
+    m.add_class::<analyze::PyBackendResourceEstimate>()?;
+    m.add_class::<analyze::PyBackendCandidate>()?;
+    m.add_class::<analyze::PyRecommendation>()?;
     m.add_class::<PyShadowEnsemble>()?;
     m.add_class::<PyShadowEstimate>()?;
     m.add_class::<PyRobustShadowCalibration>()?;
@@ -162,6 +170,7 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(program::parse_qasm_dynamic, m)?)?;
     m.add_function(wrap_pyfunction!(program::run_qasm_dynamic, m)?)?;
     m.add_function(wrap_pyfunction!(program::simulate_program, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze::analyze, m)?)?;
     m.add_function(wrap_pyfunction!(sim::simulate, m)?)?;
     m.add_function(wrap_pyfunction!(sim::run_qasm, m)?)?;
     m.add_function(wrap_pyfunction!(sim::run_batch, m)?)?;

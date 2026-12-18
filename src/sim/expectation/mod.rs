@@ -6,7 +6,8 @@ mod pauli_engines;
 use super::*;
 pub(super) use grouped::{
     analytic_expectations, expectation_values_statevector, grouped_expectation_on_state,
-    grouped_expectation_statevector, operator_variance_statevector,
+    grouped_expectation_statevector, observable_expectation_real_statevector,
+    operator_variance_real_statevector, operator_variance_statevector,
 };
 #[cfg(feature = "distributed")]
 pub(super) use grouped::{grouped_expectation_distributed, operator_variance_distributed};
@@ -444,6 +445,14 @@ pub(super) fn execute_observable(
     }
     if let ExpectationRoute::Common(CommonObservableRoute::Subspace(plan)) = route {
         return specialized::execute_subspace_observable(&plan, observable);
+    }
+    if let ExpectationRoute::Common(CommonObservableRoute::Native(BackendPlan::RealStatevector {
+        accel,
+    })) = route
+    {
+        return observable_expectation_real_statevector(
+            kind, &accel, circuit, observable, seed, limits,
+        );
     }
     if let ExpectationRoute::Tapered(tr) = route {
         let tapered_obs = tr.tapered.taper_observable(observable);

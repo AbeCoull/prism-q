@@ -214,6 +214,7 @@ impl GpuDevice {
                         | "apply_multi_fused_tiled"
                         | "spectral_oz16_crt_recomb_chunk"
                         | "adjoint_complex_tiled_operator"
+                        | "adjoint_real_tiled_operator"
                 )
             {
                 let _ = func.set_attribute(

@@ -113,6 +113,14 @@ impl SubspaceState {
         }
     }
 
+    fn norm_sqr(&self) -> f64 {
+        let slice = match self {
+            Self::Bipartite(sv) => sv.state_slice(),
+            Self::HalfSplit(sv) => sv.state_slice(),
+        };
+        slice.iter().map(|z| z.norm_sqr()).sum()
+    }
+
     #[cfg(test)]
     fn to_dense_state(&self) -> Vec<Complex64> {
         match self {
@@ -140,6 +148,41 @@ impl SubspaceEngine {
             num_qubits: plan.num_qubits,
             inner,
         })
+    }
+
+    /// Compute `(<T>, <T^2>)` in one forward evolution and one projected Hamiltonian
+    /// application when `traceless` preserves the conserved subspace; returns `Ok(None)`
+    /// if any term leaks out of the subspace so callers fall back to `T^2`.
+    pub(crate) fn operator_moments(
+        plan: &SubspacePlan,
+        traceless: &PauliObservable,
+    ) -> Result<Option<(f64, f64)>> {
+        let mut masked = Vec::with_capacity(traceless.terms().len());
+        for (coeff, terms) in traceless.terms() {
+            let (xm, zm, ny) = pauli_masks(terms, plan.num_qubits)?;
+            masked.push((*coeff, xm as u64, zm as u64, ny));
+        }
+        let sector_masks: smallvec::SmallVec<[u64; 8]> = plan
+            .sectors
+            .iter()
+            .map(|s| s.qubits.iter().fold(0u64, |acc, &q| acc | (1u64 << q)))
+            .collect();
+        if !adjoint::terms_preserve_subspace(&masked, plan.fixed_mask, &sector_masks) {
+            return Ok(None);
+        }
+        let mut phi = SubspaceState::new(plan)?;
+        for op in &plan.ops {
+            phi.apply_op(op);
+        }
+        let mut lambda = SubspaceState::new_zero(plan)?;
+        let s1 = phi.apply_hamiltonian_projected(&masked, &mut lambda);
+        let s0 = phi.norm_sqr();
+        let s2 = lambda.norm_sqr();
+        if s0 == 0.0 {
+            Ok(Some((0.0, 0.0)))
+        } else {
+            Ok(Some((s1 / s0, s2 / s0)))
+        }
     }
 
     /// Evaluate exact `<psi | P | psi>` for each Pauli observable without densifying.

@@ -420,6 +420,99 @@ impl RealStatevectorBackend {
         Ok(out)
     }
 
+    pub(super) fn operator_moments_gpu(
+        &self,
+        table: &crate::observable::OperatorTable,
+    ) -> Result<(f64, f64)> {
+        let state = self.gpu_state.as_ref().expect("gpu state active");
+        let dim = 1usize << state.num_qubits();
+        if dim < crate::gpu::kernels::adjoint::MIN_GPU_REAL_TILED_DIM {
+            let host = state.download_amplitudes()?;
+            return Ok(Self::operator_moments_host(&host, table));
+        }
+
+        let mut real_terms: Vec<(u64, u64, f64)> = Vec::with_capacity(table.zs.len());
+        let mut imag_terms: Vec<(u64, u64, f64)> = Vec::new();
+        for (g, &xmask) in table.xs.iter().enumerate() {
+            for t in table.offsets[g]..table.offsets[g + 1] {
+                let c = table.coefficients[t];
+                let zm = table.zs[t] as u64;
+                if c.re != 0.0 {
+                    real_terms.push((xmask as u64, zm, c.re));
+                }
+                if c.im != 0.0 {
+                    imag_terms.push((xmask as u64, zm, c.im));
+                }
+            }
+        }
+        if real_terms.is_empty() && imag_terms.is_empty() {
+            return Ok((0.0, 0.0));
+        }
+        let ctx = state.context();
+        let (s0, s1, s2_re) = if real_terms.is_empty() {
+            (0.0, 0.0, 0.0)
+        } else {
+            crate::gpu::kernels::adjoint::launch_real_tiled_operator(
+                ctx,
+                state.buffer(),
+                None,
+                dim,
+                &real_terms,
+            )?
+        };
+        let (s0_im, _, s2_im) = if imag_terms.is_empty() {
+            (0.0, 0.0, 0.0)
+        } else {
+            crate::gpu::kernels::adjoint::launch_real_tiled_operator(
+                ctx,
+                state.buffer(),
+                None,
+                dim,
+                &imag_terms,
+            )?
+        };
+        let norm_sq = if real_terms.is_empty() { s0_im } else { s0 };
+        if norm_sq == 0.0 {
+            Ok((0.0, 0.0))
+        } else {
+            Ok((s1 / norm_sq, (s2_re + s2_im) / norm_sq))
+        }
+    }
+
+    pub(super) fn observable_expectation_gpu(
+        &self,
+        terms: &[(f64, Vec<PauliTerm>)],
+    ) -> Result<f64> {
+        let mut even_terms: Vec<(u64, u64, f64)> = Vec::with_capacity(terms.len());
+        for (coeff, factors) in terms {
+            let (xm, zm, ny) = pauli_masks(factors, self.num_qubits)?;
+            if *coeff != 0.0 && ny.is_multiple_of(2) {
+                let sign = if (ny & 3) == 2 { -1.0 } else { 1.0 };
+                even_terms.push((xm as u64, zm as u64, *coeff * sign));
+            }
+        }
+        if even_terms.is_empty() {
+            return Ok(0.0);
+        }
+        let state = self.gpu_state.as_ref().expect("gpu state active");
+        let dim = 1usize << state.num_qubits();
+        if dim >= crate::gpu::kernels::adjoint::MIN_GPU_REAL_TILED_DIM
+            && even_terms.len() >= crate::gpu::kernels::adjoint::MIN_GPU_TILED_TERMS
+        {
+            let (s0, s1, _) = crate::gpu::kernels::adjoint::launch_real_tiled_operator(
+                state.context(),
+                state.buffer(),
+                None,
+                dim,
+                &even_terms,
+            )?;
+            return Ok(if s0 == 0.0 { 0.0 } else { s1 / s0 });
+        }
+        let raw_obs: Vec<Vec<PauliTerm>> = terms.iter().map(|(_, f)| f.clone()).collect();
+        let vals = self.pauli_expectations_gpu(&raw_obs)?;
+        Ok(terms.iter().zip(vals).map(|((c, _), v)| c * v).sum())
+    }
+
     pub(super) fn export_statevector_gpu(&self) -> Result<Vec<Complex64>> {
         let dim = dense_statevector_len(
             self.name(),

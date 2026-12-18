@@ -27,7 +27,7 @@ use super::thresholds::MIN_PTM_GPU_QUBITS;
 
 #[cfg(test)]
 thread_local! {
-    static PTM_ROUTED_EXECUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::sim) static PTM_ROUTED_EXECUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -460,4 +460,49 @@ pub(crate) fn dm_expectation_values(
         .map(|obs| crate::observable::pauli_masks(obs, circuit.num_qubits))
         .collect::<Result<Vec<_>>>()?;
     Ok(dm.expectations_pauli(&masks))
+}
+
+/// Single-pass `(Tr(rho T), Tr(rho T^2))` for `observable_variance` when the noisy circuit
+/// evolves on `PtmDensityMatrixBackend`; returns `Ok(None)` when PTM does not apply.
+pub(crate) fn try_ptm_operator_variance(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    initial_state: Option<crate::sim::StartState<'_>>,
+    observable: &crate::observable::PauliObservable,
+    limits: &ResolvedLimits,
+) -> Result<Option<crate::sim::ObservableVariance>> {
+    limits.validate()?;
+    if circuit
+        .instructions
+        .iter()
+        .any(|inst| matches!(inst, Instruction::Measure { .. }))
+    {
+        return Err(crate::error::PrismError::IncompatibleBackend {
+            backend: "density_matrix".into(),
+            reason: "density-matrix expectation values require a circuit without \
+                     measurements, since the evolution skips them and a measured qubit would \
+                     report its pre-measurement value; remove the measurements"
+                .into(),
+        });
+    }
+    let Some(ptm) = try_evolve_ptm_density_matrix(kind, circuit, noise, initial_state, limits)?
+    else {
+        return Ok(None);
+    };
+    let (offset, traceless) = observable.split_identity();
+    let (first, second) = ptm.operator_moments(traceless.terms())?;
+    #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+    let mut metadata =
+        crate::metadata::RunMetadata::exact(crate::metadata::ResolvedBackend::DensityMatrix)
+            .with_reason(crate::metadata::RouteRule::ExactMixture);
+    #[cfg(feature = "gpu")]
+    if ptm.is_gpu() {
+        metadata.placement = crate::metadata::Placement::Device;
+    }
+    Ok(Some(crate::sim::ObservableVariance {
+        variance: second - first * first,
+        mean: first + offset,
+        metadata,
+    }))
 }

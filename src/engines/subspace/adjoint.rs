@@ -20,7 +20,7 @@ type PauliGroupTerms = SmallVec<[(f64, u64, u32); 8]>;
 
 /// True when a weighted sum of Pauli strings maps the conserved subspace back into itself
 /// (zero leakage out of any active or fixed sector).
-fn terms_preserve_subspace(
+pub(super) fn terms_preserve_subspace(
     terms: &[(f64, u64, u64, u32)],
     fixed_mask: u64,
     sector_masks: &[u64],

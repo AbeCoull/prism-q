@@ -527,6 +527,21 @@ pub(super) fn execute_subspace_observable(
     ))
 }
 
+pub(super) fn try_execute_subspace_variance(
+    plan: &SubspacePlan,
+    observable: &PauliObservable,
+) -> Result<Option<crate::ObservableVariance>> {
+    let (offset, traceless) = observable.split_identity();
+    let Some((first, second)) = SubspaceEngine::operator_moments(plan, &traceless)? else {
+        return Ok(None);
+    };
+    Ok(Some(crate::ObservableVariance {
+        variance: second - first * first,
+        mean: first + offset,
+        metadata: RunMetadata::exact(ResolvedBackend::Statevector).with_reason(RouteRule::Default),
+    }))
+}
+
 pub(super) fn execute_subspace_marginals(plan: &SubspacePlan) -> Result<MarginalsResult> {
     let state = SubspaceEngine::simulate(plan)?;
     Ok(MarginalsResult {

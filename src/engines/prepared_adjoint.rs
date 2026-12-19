@@ -36,7 +36,7 @@ use crate::engines::adjoint_gradient::{
 };
 #[cfg(feature = "gpu")]
 use crate::engines::adjoint_gradient_gpu::{
-    PackedTermGroups, RADJ_MAX_TILE_GRADS, RealTileStep, adjoint_gpu_required_bytes,
+    GpuRealHam, PackedTermGroups, RADJ_MAX_TILE_GRADS, RealTileStep, adjoint_gpu_required_bytes,
     plan_real_reverse_tiles, upload_term_groups,
 };
 use crate::engines::subspace::{can_run_subspace_adjoint, try_subspace_adjoint_gradient};
@@ -368,15 +368,6 @@ struct GpuComplexState {
     prefix_fallback: Option<Circuit>,
     phi: StatevectorBackend,
     lambda: StatevectorBackend,
-}
-
-#[cfg(feature = "gpu")]
-enum GpuRealHam {
-    Empty,
-    Groups {
-        packed: Box<PackedTermGroups>,
-        num_groups: usize,
-    },
 }
 
 #[cfg(feature = "gpu")]
@@ -1158,16 +1149,7 @@ fn build_gpu_real_state(
     let mut phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
     let mut lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
 
-    let groups = group_real_terms_by_xmask(masked);
-    let ham = if groups.is_empty() {
-        GpuRealHam::Empty
-    } else {
-        let packed = upload_term_groups(&ctx, &groups, |&factor| factor)?;
-        GpuRealHam::Groups {
-            packed: Box::new(packed),
-            num_groups: groups.len(),
-        }
-    };
+    let ham = GpuRealHam::build(&ctx, dim, masked)?;
 
     let real_init: Option<Vec<f64>> = initial_state.map(|amps| amps.iter().map(|z| z.re).collect());
     match &real_init {
@@ -1225,7 +1207,7 @@ fn build_gpu_real_state(
             if let Some(ref fused) = fused_prefix {
                 phi.apply_instructions(&fused.instructions)?;
             }
-            constant_value = Some(apply_gpu_real_ham(&ctx, &ham, &phi, &mut lambda, dim)?);
+            constant_value = Some(ham.apply(&ctx, &phi, &mut lambda, dim)?);
             phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
             lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
         } else {
@@ -1247,7 +1229,7 @@ fn build_gpu_real_state(
             }
         }
     } else if setup.is_none() {
-        constant_value = Some(apply_gpu_real_ham(&ctx, &ham, &phi, &mut lambda, dim)?);
+        constant_value = Some(ham.apply(&ctx, &phi, &mut lambda, dim)?);
         phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
         lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
     }
@@ -1470,40 +1452,6 @@ fn apply_gpu_complex_ham(
 }
 
 #[cfg(feature = "gpu")]
-fn apply_gpu_real_ham(
-    ctx: &Arc<GpuContext>,
-    ham: &GpuRealHam,
-    phi: &RealStatevectorBackend,
-    lambda: &mut RealStatevectorBackend,
-    dim: usize,
-) -> Result<f64> {
-    match ham {
-        GpuRealHam::Empty => {
-            lambda
-                .gpu_buffer_mut()
-                .expect("lambda lives on GPU")
-                .zero(ctx.device())?;
-            Ok(0.0)
-        }
-        GpuRealHam::Groups { packed, num_groups } => {
-            let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
-            let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
-            ak::launch_real_build_lambda_and_value(
-                ctx,
-                phi_buf,
-                lam_buf,
-                dim,
-                &packed.d_gx,
-                &packed.d_go,
-                &packed.d_tz,
-                &packed.d_tr,
-                *num_groups,
-            )
-        }
-    }
-}
-
-#[cfg(feature = "gpu")]
 fn eval_gpu_complex(
     state: &mut GpuComplexState,
     values: &[f64],
@@ -1595,7 +1543,9 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
         state.phi.apply_instructions(&fused.instructions)?;
     }
 
-    let value = apply_gpu_real_ham(&state.ctx, &state.ham, &state.phi, &mut state.lambda, dim)?;
+    let value = state
+        .ham
+        .apply(&state.ctx, &state.phi, &mut state.lambda, dim)?;
     let Some(setup) = state.setup.as_ref() else {
         return Ok(value);
     };

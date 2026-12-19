@@ -1370,3 +1370,167 @@ fn real_gpu_native_sampling_matches_cpu_and_handles_zero_norm() {
     let zero_shots = gpu.sample_basis_states(0, 99).unwrap();
     assert_eq!(zero_shots.num_shots(), 0);
 }
+
+#[test]
+fn real_gpu_tiled_wht_moments_expectation_and_adjoint_match_cpu() {
+    use prism_q::{BackendKind, Parameters, PauliObservable, PreparedCircuit, simulate};
+
+    let Some(ctx) = gpu_device::context() else {
+        return;
+    };
+
+    // 18q crosses GPU real threshold (>= 18) and L = 11 tile length (2^11 = 2048).
+    let n = 18usize;
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(0.17 + 0.05 * ((q + 3 * layer) as f64)), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+
+    // 250-term even-Y JW Hamiltonian exercises adjoint_real_tiled_operator (>= 64 terms).
+    let raw_jw = prism_q::circuits::jordan_wigner_hamiltonian(n, 250, 0xDEAD_BEEF);
+    let even_terms: Vec<(f64, Vec<PauliTerm>)> = raw_jw
+        .into_iter()
+        .filter(|(_, factors)| {
+            factors
+                .iter()
+                .filter(|t| matches!(t.axis, prism_q::PauliAxis::Y))
+                .count()
+                % 2
+                == 0
+        })
+        .collect();
+    assert!(even_terms.len() >= 64);
+    let even_ham = PauliObservable::from_terms(even_terms.clone()).unwrap();
+
+    // Also add odd-Y terms to verify two-pass real GPU operator_moments parity.
+    let mut mixed_terms = even_terms;
+    mixed_terms.push((0.63, vec![PauliTerm::y(0)]));
+    mixed_terms.push((
+        -0.47,
+        vec![PauliTerm::y(3), PauliTerm::x(9), PauliTerm::z(15)],
+    ));
+    mixed_terms.push((0.25, Vec::new()));
+    let mixed_ham = PauliObservable::from_terms(mixed_terms).unwrap();
+
+    let cpu_exp = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&even_ham)
+        .unwrap();
+    let gpu_exp = simulate(&c)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .observable_expectation(&even_ham)
+        .unwrap();
+    assert!((cpu_exp.mean - gpu_exp.mean).abs() < 1e-11);
+
+    let cpu_var = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_variance(&mixed_ham)
+        .unwrap();
+    let gpu_var = simulate(&c)
+        .gpu_auto(ctx.clone())
+        .seed(42)
+        .observable_variance(&mixed_ham)
+        .unwrap();
+    assert!((cpu_var.mean - gpu_var.mean).abs() < 1e-11);
+    assert!((cpu_var.variance - gpu_var.variance).abs() < 1e-10);
+
+    // One-shot GPU real adjoint and PreparedAdjoint::GpuReal with >= 64 terms.
+    let params = Parameters::all_rotations(&c);
+    let cpu_grad = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_gradient(&even_ham, &params)
+        .unwrap();
+    let gpu_grad = simulate(&c)
+        .gpu(ctx.clone())
+        .seed(42)
+        .expectation_gradient(&even_ham, &params)
+        .unwrap();
+    assert!((cpu_grad.value - gpu_grad.value).abs() < 1e-11);
+    for (i, (&a, &b)) in cpu_grad.gradient.iter().zip(&gpu_grad.gradient).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-10,
+            "gpu real tiled grad[{i}]: {a} vs {b}"
+        );
+    }
+
+    let mut prep = PreparedCircuit::with_backend(
+        c.clone(),
+        params.clone(),
+        BackendKind::StatevectorGpu {
+            context: ctx.clone(),
+        },
+    )
+    .unwrap()
+    .prepare_adjoint(&even_ham)
+    .unwrap();
+    let angles = params.values(&c).unwrap();
+    let prep_grad = prep.evaluate(&angles).unwrap();
+    assert!((cpu_grad.value - prep_grad.value).abs() < 1e-11);
+    for (i, (&a, &b)) in cpu_grad
+        .gradient
+        .iter()
+        .zip(&prep_grad.gradient)
+        .enumerate()
+    {
+        assert!(
+            (a - b).abs() < 1e-10,
+            "prepared gpu real tiled grad[{i}]: {a} vs {b}"
+        );
+    }
+
+    // GPU PTM single-pass observable_variance on an 8q noisy circuit.
+    let mut dm_c = Circuit::new(8, 0);
+    for q in 0..8 {
+        dm_c.add_gate(Gate::Ry(0.29 + 0.04 * q as f64), &[q]);
+        dm_c.add_gate(Gate::Rz(0.13 + 0.03 * q as f64), &[q]);
+    }
+    for q in 0..7 {
+        dm_c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut after_gate = vec![Vec::new(); dm_c.instructions.len()];
+    for (idx, inst) in dm_c.instructions.iter().enumerate() {
+        if let prism_q::Instruction::Gate { targets, .. } = inst
+            && targets.len() == 1
+        {
+            after_gate[idx].push(prism_q::NoiseEvent {
+                channel: prism_q::NoiseChannel::Depolarizing { p: 0.025 },
+                qubits: vec![targets[0]].into(),
+            });
+        }
+    }
+    let noise = prism_q::NoiseModel {
+        after_gate,
+        readout: Vec::new(),
+    };
+    let dm_ham = PauliObservable::from_terms([
+        (0.2, Vec::new()),
+        (0.8, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.5, vec![PauliTerm::x(1), PauliTerm::x(2)]),
+        (0.4, vec![PauliTerm::y(0), PauliTerm::y(3)]),
+        (-0.3, vec![PauliTerm::z(2), PauliTerm::x(4)]),
+    ])
+    .unwrap();
+    let cpu_dm_var = simulate(&dm_c)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .observable_variance(&dm_ham)
+        .unwrap();
+    let gpu_dm_var = simulate(&dm_c)
+        .backend(BackendKind::DensityMatrixGpu { context: ctx })
+        .noise(&noise)
+        .seed(42)
+        .observable_variance(&dm_ham)
+        .unwrap();
+    assert!((cpu_dm_var.mean - gpu_dm_var.mean).abs() < 1e-12);
+    assert!((cpu_dm_var.variance - gpu_dm_var.variance).abs() < 1e-11);
+}

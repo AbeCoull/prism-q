@@ -322,6 +322,31 @@ fn build_real_lambda_gpu(
     dim: usize,
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<f64> {
+    if masked.is_empty() {
+        lambda
+            .gpu_buffer_mut()
+            .expect("lambda lives on GPU")
+            .zero(ctx.device())?;
+        return Ok(0.0);
+    }
+    if dim >= ak::MIN_GPU_REAL_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+        let raw_terms: Vec<(u64, u64, f64)> = masked
+            .iter()
+            .filter_map(|&(coeff, xmask, zmask, num_y)| {
+                if coeff == 0.0 {
+                    return None;
+                }
+                debug_assert!(num_y.is_multiple_of(2));
+                let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+                Some((xmask as u64, zmask as u64, coeff * sign))
+            })
+            .collect();
+        let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+        let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+        let (_, val, _) =
+            ak::launch_real_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, &raw_terms)?;
+        return Ok(val);
+    }
     let groups = group_real_terms_by_xmask(masked);
     if groups.is_empty() {
         lambda
@@ -344,6 +369,96 @@ fn build_real_lambda_gpu(
         &packed.d_tr,
         groups.len(),
     )
+}
+
+pub(crate) enum GpuRealHam {
+    Empty,
+    Groups {
+        packed: Box<PackedTermGroups>,
+        num_groups: usize,
+    },
+    Tiled {
+        raw_terms: Vec<(u64, u64, f64)>,
+    },
+}
+
+impl GpuRealHam {
+    pub(crate) fn build(
+        ctx: &Arc<GpuContext>,
+        dim: usize,
+        masked: &[(f64, usize, usize, u32)],
+    ) -> Result<Self> {
+        if masked.is_empty() {
+            return Ok(Self::Empty);
+        }
+        if dim >= ak::MIN_GPU_REAL_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+            let raw_terms: Vec<(u64, u64, f64)> = masked
+                .iter()
+                .filter_map(|&(coeff, xmask, zmask, num_y)| {
+                    if coeff == 0.0 {
+                        return None;
+                    }
+                    debug_assert!(num_y.is_multiple_of(2));
+                    let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+                    Some((xmask as u64, zmask as u64, coeff * sign))
+                })
+                .collect();
+            return Ok(if raw_terms.is_empty() {
+                Self::Empty
+            } else {
+                Self::Tiled { raw_terms }
+            });
+        }
+        let groups = group_real_terms_by_xmask(masked);
+        if groups.is_empty() {
+            return Ok(Self::Empty);
+        }
+        let packed = upload_term_groups(ctx, &groups, |&factor| factor)?;
+        Ok(Self::Groups {
+            packed: Box::new(packed),
+            num_groups: groups.len(),
+        })
+    }
+
+    pub(crate) fn apply(
+        &self,
+        ctx: &Arc<GpuContext>,
+        phi: &RealStatevectorBackend,
+        lambda: &mut RealStatevectorBackend,
+        dim: usize,
+    ) -> Result<f64> {
+        match self {
+            Self::Empty => {
+                lambda
+                    .gpu_buffer_mut()
+                    .expect("lambda lives on GPU")
+                    .zero(ctx.device())?;
+                Ok(0.0)
+            }
+            Self::Tiled { raw_terms } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                let (_, val, _) =
+                    ak::launch_real_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, raw_terms)?;
+                Ok(val)
+            }
+            Self::Groups { packed, num_groups } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                ak::launch_real_build_lambda_and_value(
+                    ctx,
+                    phi_buf,
+                    lam_buf,
+                    dim,
+                    &packed.d_gx,
+                    &packed.d_go,
+                    &packed.d_tz,
+                    &packed.d_tr,
+                    *num_groups,
+                )
+            }
+        }
+    }
 }
 
 pub(crate) enum RealTileStep {

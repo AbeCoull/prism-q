@@ -1450,3 +1450,195 @@ fn exact_1d_mps_declines_clustering_when_cones_exceed_max_sv_qubits() {
         .unwrap();
     assert_eq!(plan.backend, ResolvedBackend::Mps);
 }
+
+#[test]
+fn observable_variance_native_real_subspace_and_ptm_match_references() {
+    use crate::backend::real_statevector::RealStatevectorBackend;
+    use crate::circuit::noise::NoiseModel;
+    use crate::observable::{OperatorTable, PauliObservable};
+
+    // 1. RealStatevector operator_moments (including odd-Y terms whose H|psi> is imaginary)
+    // and tiled pauli_expectations on a 10q real circuit with 250+ JW terms.
+    let n = 10usize;
+    let mut real_c = Circuit::new(n, 0);
+    for layer in 0..2 {
+        for q in 0..n {
+            real_c.add_gate(Gate::Ry(0.19 + 0.07 * ((q + layer) as f64)), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            real_c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let mut jw_terms = crate::circuits::jordan_wigner_hamiltonian(n, 250, 0xDEAD_BEEF);
+    // Append explicit odd-Y terms so both even-Y and odd-Y moment halves are exercised.
+    jw_terms.push((0.73, vec![PauliTerm::y(0)]));
+    jw_terms.push((
+        -0.41,
+        vec![PauliTerm::y(2), PauliTerm::x(5), PauliTerm::z(7)],
+    ));
+    jw_terms.push((0.25, Vec::new()));
+    let jw_obs = PauliObservable::from_terms(jw_terms).unwrap();
+
+    let mut rsv = RealStatevectorBackend::new(42);
+    execute(&mut rsv, &real_c, &SimOptions::classical_only()).unwrap();
+    let (offset, traceless) = jw_obs.split_identity();
+    let table_terms: Vec<(f64, (usize, usize, u32))> = traceless
+        .terms()
+        .iter()
+        .map(|(c, f)| (*c, crate::observable::pauli_masks(f, n).unwrap()))
+        .collect();
+    let table = OperatorTable::new(&table_terms);
+    let (r_m1, r_m2) = rsv.operator_moments(&table).unwrap();
+    let sv_var = simulate(&real_c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_variance(&jw_obs)
+        .unwrap();
+    assert!(((r_m1 + offset) - sv_var.mean).abs() < 1e-11);
+    assert!(((r_m2 - r_m1 * r_m1) - sv_var.variance).abs() < 1e-10);
+
+    let r_exp = rsv.observable_expectation_weighted(jw_obs.terms()).unwrap();
+    assert!((r_exp - sv_var.mean).abs() < 1e-11);
+
+    let raw_obs: Vec<Vec<PauliTerm>> = jw_obs.terms().iter().map(|(_, f)| f.clone()).collect();
+    let r_paulis = rsv.pauli_expectations(&raw_obs).unwrap();
+    let sv_paulis = simulate(&real_c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&raw_obs)
+        .unwrap();
+    for (i, (&a, &b)) in r_paulis.iter().zip(&sv_paulis).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-11,
+            "real pauli_expectations[{i}]: {a} vs {b}"
+        );
+    }
+
+    // 2. Subspace observable_variance: both subspace-preserving and subspace-leaking Hamiltonians.
+    let mut xy = Circuit::new(14, 0);
+    for q in [0, 5, 10] {
+        xy.add_gate(Gate::X, &[q]);
+    }
+    for q in 0..14 {
+        let next = (q + 1) % 14;
+        xy.add_gate(Gate::Rzz(0.21 + 0.01 * q as f64), &[q, next]);
+        xy.add_pauli_rotation(0.17, &[PauliTerm::x(q), PauliTerm::x(next)]);
+        xy.add_pauli_rotation(0.17, &[PauliTerm::y(q), PauliTerm::y(next)]);
+    }
+    let mut sub_ham = PauliObservable::new();
+    sub_ham.add_term(0.5, Vec::new()).unwrap();
+    for q in 0..14 {
+        let next = (q + 1) % 14;
+        sub_ham
+            .add_term(0.4, vec![PauliTerm::z(q), PauliTerm::z(next)])
+            .unwrap();
+        sub_ham
+            .add_term(-0.25, vec![PauliTerm::x(q), PauliTerm::x(next)])
+            .unwrap();
+        sub_ham
+            .add_term(-0.25, vec![PauliTerm::y(q), PauliTerm::y(next)])
+            .unwrap();
+    }
+    let sub_auto = simulate(&xy)
+        .seed(42)
+        .observable_variance(&sub_ham)
+        .unwrap();
+    let sub_sv = simulate(&xy)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_variance(&sub_ham)
+        .unwrap();
+    assert!((sub_auto.mean - sub_sv.mean).abs() < 1e-11);
+    assert!((sub_auto.variance - sub_sv.variance).abs() < 1e-10);
+
+    // Subspace-leaking observable (single X_0) must still yield exact variance via fallback.
+    let leak_ham =
+        PauliObservable::from_terms([(0.6, vec![PauliTerm::x(0)]), (0.4, vec![PauliTerm::z(1)])])
+            .unwrap();
+    let leak_auto = simulate(&xy)
+        .seed(42)
+        .observable_variance(&leak_ham)
+        .unwrap();
+    let leak_sv = simulate(&xy)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_variance(&leak_ham)
+        .unwrap();
+    assert!((leak_auto.mean - leak_sv.mean).abs() < 1e-11);
+    assert!((leak_auto.variance - leak_sv.variance).abs() < 1e-10);
+
+    // 3. PtmDensityMatrix single-pass observable_variance on an 8q noisy circuit.
+    let mut dm_c = Circuit::new(8, 0);
+    for q in 0..8 {
+        dm_c.add_gate(Gate::Ry(0.31 + 0.05 * q as f64), &[q]);
+        dm_c.add_gate(Gate::Rz(0.17 + 0.04 * q as f64), &[q]);
+    }
+    for q in 0..7 {
+        dm_c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let noise = NoiseModel::uniform_depolarizing(&dm_c, 0.03);
+    let dm_ham = PauliObservable::from_terms([
+        (0.3, Vec::new()),
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.5, vec![PauliTerm::x(1), PauliTerm::x(2)]),
+        (0.4, vec![PauliTerm::y(0), PauliTerm::y(3)]),
+        (
+            -0.35,
+            vec![PauliTerm::z(2), PauliTerm::x(4), PauliTerm::y(5)],
+        ),
+        (0.25, vec![PauliTerm::x(0), PauliTerm::z(1)]),
+    ])
+    .unwrap();
+
+    super::noise::PTM_ROUTED_EXECUTIONS.with(|c| c.set(0));
+    let ptm_var = simulate(&dm_c)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(42)
+        .observable_variance(&dm_ham)
+        .unwrap();
+    assert_eq!(
+        super::noise::PTM_ROUTED_EXECUTIONS.with(|c| c.get()),
+        1,
+        "PTM observable_variance must evolve the noisy circuit once"
+    );
+
+    // Cross-check against direct complex DensityMatrixBackend evolution + traceless.square().
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &dm_c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let (dm_off, dm_tr) = dm_ham.split_identity();
+    let tr_masks: Vec<(usize, usize, u32)> = dm_tr
+        .terms()
+        .iter()
+        .map(|(_, f)| crate::observable::pauli_masks(f, 8).unwrap())
+        .collect();
+    let tr_vals = dm.expectations_pauli(&tr_masks);
+    let ref_centered: f64 = dm_tr
+        .terms()
+        .iter()
+        .zip(tr_vals)
+        .map(|((c, _), v)| c * v)
+        .sum();
+    let sq = dm_tr.square();
+    let sq_masks: Vec<(usize, usize, u32)> = sq
+        .terms()
+        .iter()
+        .map(|(_, f)| crate::observable::pauli_masks(f, 8).unwrap())
+        .collect();
+    let sq_vals = dm.expectations_pauli(&sq_masks);
+    let ref_second: f64 = sq
+        .terms()
+        .iter()
+        .zip(sq_vals)
+        .map(|((c, _), v)| c * v)
+        .sum();
+    assert!((ptm_var.mean - (ref_centered + dm_off)).abs() < 1e-12);
+    assert!((ptm_var.variance - (ref_second - ref_centered * ref_centered)).abs() < 1e-11);
+}

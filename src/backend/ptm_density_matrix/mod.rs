@@ -92,6 +92,11 @@ impl PtmDensityMatrixBackend {
         self
     }
 
+    #[cfg(feature = "gpu")]
+    pub(crate) fn is_gpu(&self) -> bool {
+        self.gpu_state.is_some()
+    }
+
     fn require_initialized(&self) -> Result<()> {
         if self.num_qubits == 0 {
             return Err(PrismError::InvalidParameter {
@@ -368,6 +373,97 @@ impl PtmDensityMatrixBackend {
         }
 
         Ok(indices.into_iter().map(|i| self.state[i] * scale).collect())
+    }
+
+    /// Exact `(Tr(rho T), Tr(rho T^2))` for a traceless weighted Pauli sum `T` from the
+    /// evolved PTM mixture in one pass, avoiding a second circuit evolution and `PauliObservable::square`.
+    pub(crate) fn operator_moments(
+        &self,
+        traceless: &[(f64, Vec<PauliTerm>)],
+    ) -> Result<(f64, f64)> {
+        self.require_initialized()?;
+        if traceless.is_empty() {
+            return Ok((0.0, 0.0));
+        }
+        let scale = 2.0_f64.powf(0.5 * self.num_qubits as f64);
+        let mut parsed: Vec<(f64, usize, usize, u32, usize)> = Vec::with_capacity(traceless.len());
+        for (coeff, terms) in traceless {
+            let (xm, zm, ny) = crate::observable::pauli_masks(terms, self.num_qubits)?;
+            if *coeff == 0.0 {
+                continue;
+            }
+            let ptm_idx = observable_to_ptm_index(terms, self.num_qubits)?;
+            parsed.push((*coeff, xm, zm, ny, ptm_idx));
+        }
+        if parsed.is_empty() {
+            return Ok((0.0, 0.0));
+        }
+
+        #[cfg(feature = "gpu")]
+        if let Some(ctx) = self.gpu_context.as_ref() {
+            let mut weights_first: crate::hash::FxHashMap<usize, f64> =
+                crate::hash::FxHashMap::default();
+            let mut weights_second: crate::hash::FxHashMap<usize, f64> =
+                crate::hash::FxHashMap::default();
+            let mut diag_sq = 0.0f64;
+            for (a, &(ca, xa, za, nya, idxa)) in parsed.iter().enumerate() {
+                *weights_first.entry(idxa).or_insert(0.0) += ca;
+                diag_sq += ca * ca;
+                for &(cb, xb, zb, nyb, idxb) in &parsed[a + 1..] {
+                    if (((xa & zb) ^ (za & xb)).count_ones() & 1) != 0 {
+                        continue;
+                    }
+                    let nyc = ((xa ^ xb) & (za ^ zb)).count_ones();
+                    let exp = (nya + nyb + 2 * (za & xb).count_ones()).wrapping_sub(nyc);
+                    let sign = if (exp & 3) == 2 { -1.0 } else { 1.0 };
+                    *weights_second.entry(idxa ^ idxb).or_insert(0.0) += 2.0 * ca * cb * sign;
+                }
+            }
+            *weights_second.entry(0).or_insert(0.0) += diag_sq;
+
+            let mut unique_indices: Vec<usize> =
+                Vec::with_capacity(weights_first.len() + weights_second.len());
+            let mut index_pos: crate::hash::FxHashMap<usize, usize> =
+                crate::hash::FxHashMap::default();
+            for &idx in weights_first.keys().chain(weights_second.keys()) {
+                index_pos.entry(idx).or_insert_with(|| {
+                    let pos = unique_indices.len();
+                    unique_indices.push(idx);
+                    pos
+                });
+            }
+            let u64_indices: Vec<u64> = unique_indices.iter().map(|&i| i as u64).collect();
+            let buf = self.gpu_state.as_ref().unwrap();
+            let gathered = pk::gather_indices(ctx, buf, &u64_indices)?;
+            let mut first = 0.0f64;
+            for (idx, w) in weights_first {
+                first += w * gathered[index_pos[&idx]];
+            }
+            let mut second = 0.0f64;
+            for (idx, w) in weights_second {
+                second += w * gathered[index_pos[&idx]];
+            }
+            return Ok((first * scale, second * scale));
+        }
+
+        let mut first = 0.0f64;
+        let mut diag_sq = 0.0f64;
+        let mut off_sq = 0.0f64;
+        for (a, &(ca, xa, za, nya, idxa)) in parsed.iter().enumerate() {
+            first += ca * self.state[idxa];
+            diag_sq += ca * ca;
+            for &(cb, xb, zb, nyb, idxb) in &parsed[a + 1..] {
+                if (((xa & zb) ^ (za & xb)).count_ones() & 1) != 0 {
+                    continue;
+                }
+                let nyc = ((xa ^ xb) & (za ^ zb)).count_ones();
+                let exp = (nya + nyb + 2 * (za & xb).count_ones()).wrapping_sub(nyc);
+                let sign = if (exp & 3) == 2 { -1.0 } else { 1.0 };
+                off_sq += (2.0 * ca * cb * sign) * self.state[idxa ^ idxb];
+            }
+        }
+        let second = diag_sq * self.state[0] + off_sq;
+        Ok((first * scale, second * scale))
     }
 
     /// Export the computational-basis `4^n` complex density matrix via inverse Pauli butterfly.

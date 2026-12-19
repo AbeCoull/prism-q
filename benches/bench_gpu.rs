@@ -1239,6 +1239,93 @@ fn bench_gpu_observable_and_export(c: &mut Criterion) {
                 )
             });
         });
+        let mut real_circuit = Circuit::new(n, 0);
+        for layer in 0..5 {
+            for q in 0..n {
+                real_circuit.add_gate(Gate::Ry(0.19 + 0.07 * ((q + layer) as f64)), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                real_circuit.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+            for q in (layer..n).step_by(3) {
+                real_circuit.add_gate(Gate::Cx, &[q, (q + 5) % n]);
+            }
+        }
+        for q in 0..n {
+            real_circuit.add_gate(Gate::Ry(0.31 + 0.05 * (q as f64)), &[q]);
+        }
+        let even_jw_terms: Vec<(f64, Vec<PauliTerm>)> =
+            circuits::jordan_wigner_hamiltonian(n, 3000, SEED)
+                .into_iter()
+                .filter(|(_, factors)| {
+                    factors
+                        .iter()
+                        .filter(|t| matches!(t.axis, prism_q::PauliAxis::Y))
+                        .count()
+                        .is_multiple_of(2)
+                })
+                .collect();
+        let even_jw_obs = PauliObservable::from_terms(even_jw_terms).unwrap();
+        let auto_gpu = BackendKind::AutoGpu {
+            context: ctx.clone(),
+        };
+        let mut heis_obs = PauliObservable::new();
+        for q in 0..n - 1 {
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::x(q), PauliTerm::x(q + 1)])
+                .unwrap();
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::y(q), PauliTerm::y(q + 1)])
+                .unwrap();
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+                .unwrap();
+        }
+        group.bench_with_input(
+            BenchmarkId::new("real_heisenberg", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_variance(&heis_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_variance(&even_jw_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000_exp", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_expectation(&even_jw_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
         group.finish();
     }
 
@@ -2137,6 +2224,32 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
                         })
                         .seed(42)
                         .expectation_gradient(black_box(&jw_ham), black_box(&hea_params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+            let real_hea = hea_real_circuit(n, 2);
+            let real_params = Parameters::all_rotations(&real_hea);
+            let even_jw_terms: Vec<(f64, Vec<PauliTerm>)> =
+                circuits::jordan_wigner_hamiltonian(n, 3000, SEED)
+                    .into_iter()
+                    .filter(|(_, factors)| {
+                        factors
+                            .iter()
+                            .filter(|t| matches!(t.axis, prism_q::PauliAxis::Y))
+                            .count()
+                            .is_multiple_of(2)
+                    })
+                    .collect();
+            let even_jw_ham = PauliObservable::from_terms(even_jw_terms).unwrap();
+            group.bench_function(BenchmarkId::new("real_jw_3000_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&real_hea))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&even_jw_ham), black_box(&real_params))
                         .unwrap();
                     black_box(g.gradient)
                 });

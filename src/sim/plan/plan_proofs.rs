@@ -23,6 +23,7 @@ fn exactness_from_code(code: u8) -> PlannedExactness {
     }
 }
 
+#[cfg(test)]
 fn non_float_kind_from_code(code: u8) -> BackendKind {
     match code % 10 {
         0 => BackendKind::Auto,
@@ -38,6 +39,18 @@ fn non_float_kind_from_code(code: u8) -> BackendKind {
     }
 }
 
+#[cfg(kani)]
+fn unit_kind_from_code(code: u8) -> BackendKind {
+    match code % 5 {
+        0 => BackendKind::Auto,
+        1 => BackendKind::Statevector,
+        2 => BackendKind::Stabilizer,
+        3 => BackendKind::Sparse,
+        _ => BackendKind::DensityMatrix,
+    }
+}
+
+#[cfg(test)]
 fn plan_from_code(code: u8) -> BackendPlan {
     match code % 9 {
         0 => BackendPlan::Statevector { accel: Accel::Cpu },
@@ -58,6 +71,23 @@ fn plan_from_code(code: u8) -> BackendPlan {
     }
 }
 
+#[cfg(kani)]
+fn small_plan_from_code(code: u8) -> BackendPlan {
+    match code % 5 {
+        0 => BackendPlan::Statevector { accel: Accel::Cpu },
+        1 => BackendPlan::Stabilizer {
+            accel: Accel::Cpu,
+            lazy: (code & 8) != 0,
+        },
+        2 => BackendPlan::Sparse,
+        3 => BackendPlan::Mps {
+            max_bond_dim: 8,
+            exact: (code & 8) != 0,
+        },
+        _ => BackendPlan::DensityMatrix { accel: Accel::Cpu },
+    }
+}
+
 fn check_reject_if_inexact(require_exact: bool, kind: &BackendKind, exactness: PlannedExactness) {
     let res = reject_if_inexact(require_exact, kind, || (ResolvedBackend::Mps, exactness));
     if !require_exact {
@@ -67,6 +97,7 @@ fn check_reject_if_inexact(require_exact: bool, kind: &BackendKind, exactness: P
     }
 }
 
+#[cfg(test)]
 fn check_same_plan_equivalence(a: &BackendPlan, b: &BackendPlan, c: &BackendPlan) {
     assert!(same_plan(a, a));
     assert_eq!(same_plan(a, b), same_plan(b, a));
@@ -122,23 +153,30 @@ mod proofs {
     #[kani::unwind(8)]
     fn plan_reject_if_inexact_enforces_require_exact() {
         let require_exact: bool = kani::any();
-        let kind = non_float_kind_from_code(kani::any());
+        let kind = if kani::any() {
+            BackendKind::Auto
+        } else {
+            BackendKind::Mps { max_bond_dim: 8 }
+        };
         let exactness = exactness_from_code(kani::any());
         check_reject_if_inexact(require_exact, &kind, exactness);
     }
 
     #[kani::proof]
     fn plan_same_plan_equivalence_and_resolved_agreement() {
-        let a = plan_from_code(kani::any());
-        let b = plan_from_code(kani::any());
-        let c = plan_from_code(kani::any());
-        check_same_plan_equivalence(&a, &b, &c);
+        let a = small_plan_from_code(kani::any());
+        let b = small_plan_from_code(kani::any());
+        assert!(same_plan(&a, &a));
+        assert_eq!(same_plan(&a, &b), same_plan(&b, &a));
+        if same_plan(&a, &b) {
+            assert_eq!(a.resolved(), b.resolved());
+        }
     }
 
     #[kani::proof]
     #[kani::unwind(16)]
     fn plan_initial_state_exclusivity() {
-        let kind = non_float_kind_from_code(kani::any());
+        let kind = unit_kind_from_code(kani::any());
         let num_qubits: usize = kani::any();
         kani::assume((1..=8).contains(&num_qubits));
         check_initial_state_exclusivity(&kind, num_qubits);

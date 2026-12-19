@@ -15,11 +15,6 @@ on:
       - '.github/actions/setup-rust/**'
       - '.github/requirements/**'
       - '.github/workflows/validation.yml'
-  schedule:
-    # Nightly standard validation at 03:00 UTC
-    - cron: '0 3 * * *'
-    # Weekly sharded extended validation on Sunday at 05:00 UTC
-    - cron: '0 5 * * 0'
   workflow_dispatch:
     inputs:
       profile:
@@ -74,7 +69,7 @@ jobs:
 
   plan:
     name: Plan Validation Matrix
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke')
+    if: github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -82,26 +77,14 @@ jobs:
     steps:
       - id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
           INPUT_PROFILE: ${{ inputs.profile }}
         run: |
           python3 - <<'PY'
           import json
           import os
 
-          event = os.environ["EVENT_NAME"]
-          schedule = os.environ.get("EVENT_SCHEDULE", "")
-          input_profile = os.environ.get("INPUT_PROFILE", "")
-
-          if event == "schedule":
-              if schedule == "0 5 * * 0":
-                  profile, total = "extended", 4
-              else:
-                  profile, total = "standard", 2
-          else:
-              profile = input_profile or "standard"
-              total = 4 if profile in ("extended", "release") else 2
+          profile = os.environ.get("INPUT_PROFILE", "") or "standard"
+          total = 4 if profile in ("extended", "release") else 2
 
           entries = [
               {
@@ -161,10 +144,10 @@ jobs:
           name: validation-smoke
           path: validation_results/
 
-  validate-scheduled:
+  validate-dispatch:
     name: Differential Validation (${{ matrix.profile }} shard ${{ matrix.shard }})
     needs: [plan]
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke')
+    if: github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -187,7 +170,7 @@ jobs:
           command: build
           args: --locked --profile ci-release --manifest-path bindings/python/Cargo.toml --out dist
           manylinux: off
-      - name: Run scheduled validation shard
+      - name: Run validation shard
         env:
           MATRIX_PROFILE: ${{ matrix.profile }}
           MATRIX_SHARD: ${{ matrix.shard }}
@@ -217,8 +200,8 @@ jobs:
 
   validation-summary:
     name: Validation Summary
-    needs: [validate-scheduled]
-    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'))
+    needs: [validate-dispatch]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

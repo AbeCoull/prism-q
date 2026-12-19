@@ -125,6 +125,16 @@ inherits = "release"
 debug = "line-tables-only"
 strip = "none"
 
+# Fast-relink profile for local light-tier benchmark triage only. Thin LTO and
+# parallel codegen cut relink wall time while keeping release optimizations;
+# never use this profile for gate numbers (`[profile.bench]` keeps fat LTO).
+[profile.bench-triage]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"
+strip = "none"
+
 # Dedicated profile for the Python bindings (bindings/python). PyO3 converts a
 # Rust panic into a Python exception at the FFI boundary via stack unwinding,
 # which `[profile.release] panic = "abort"` would defeat (a panic would abort

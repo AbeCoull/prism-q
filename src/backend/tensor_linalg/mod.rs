@@ -18,17 +18,8 @@ pub(crate) use canonical::{
     CanonicalScratch, ChainSite, establish_center, invalidate_center_unless, move_center,
     prepare_center, shift_center_left,
 };
-pub(crate) use qr::ThinQr;
-#[cfg(feature = "parallel")]
-pub(crate) use qr::{absorb_lower_left, absorb_upper_right};
-pub(crate) use svd::{
-    SvdWorkspace, svd_singular_values, svd_singular_values_with_workspace, svd_with_workspace,
-    svd_with_workspace_seq,
-};
-#[cfg(feature = "parallel")]
-pub(crate) use svd::{
-    svd_faer_into_par, try_full_rank_no_svd, try_gram_evd_factor, write_gram_evd_sites,
-};
+pub(crate) use qr::*;
+pub(crate) use svd::*;
 
 /// Element count from which thin SVD switches from Jacobi to faer.
 #[cfg(feature = "parallel")]

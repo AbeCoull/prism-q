@@ -23,7 +23,6 @@ fn exactness_from_code(code: u8) -> PlannedExactness {
     }
 }
 
-#[cfg(test)]
 fn non_float_kind_from_code(code: u8) -> BackendKind {
     match code % 10 {
         0 => BackendKind::Auto,
@@ -39,18 +38,6 @@ fn non_float_kind_from_code(code: u8) -> BackendKind {
     }
 }
 
-#[cfg(kani)]
-fn unit_kind_from_code(code: u8) -> BackendKind {
-    match code % 5 {
-        0 => BackendKind::Auto,
-        1 => BackendKind::Statevector,
-        2 => BackendKind::Stabilizer,
-        3 => BackendKind::Sparse,
-        _ => BackendKind::DensityMatrix,
-    }
-}
-
-#[cfg(test)]
 fn plan_from_code(code: u8) -> BackendPlan {
     match code % 9 {
         0 => BackendPlan::Statevector { accel: Accel::Cpu },
@@ -71,25 +58,13 @@ fn plan_from_code(code: u8) -> BackendPlan {
     }
 }
 
-#[cfg(kani)]
-fn small_plan_from_code(code: u8) -> BackendPlan {
-    match code % 5 {
-        0 => BackendPlan::Statevector { accel: Accel::Cpu },
-        1 => BackendPlan::Stabilizer {
-            accel: Accel::Cpu,
-            lazy: (code & 8) != 0,
-        },
-        2 => BackendPlan::Sparse,
-        3 => BackendPlan::Mps {
-            max_bond_dim: 8,
-            exact: (code & 8) != 0,
-        },
-        _ => BackendPlan::DensityMatrix { accel: Accel::Cpu },
-    }
-}
-
-fn check_reject_if_inexact(require_exact: bool, kind: &BackendKind, exactness: PlannedExactness) {
-    let res = reject_if_inexact(require_exact, kind, || (ResolvedBackend::Mps, exactness));
+fn check_reject_if_inexact(
+    require_exact: bool,
+    kind: &BackendKind,
+    backend: ResolvedBackend,
+    exactness: PlannedExactness,
+) {
+    let res = reject_if_inexact(require_exact, kind, || (backend, exactness));
     if !require_exact {
         assert!(res.is_ok());
     } else {
@@ -97,7 +72,6 @@ fn check_reject_if_inexact(require_exact: bool, kind: &BackendKind, exactness: P
     }
 }
 
-#[cfg(test)]
 fn check_same_plan_equivalence(a: &BackendPlan, b: &BackendPlan, c: &BackendPlan) {
     assert!(same_plan(a, a));
     assert_eq!(same_plan(a, b), same_plan(b, a));
@@ -105,7 +79,11 @@ fn check_same_plan_equivalence(a: &BackendPlan, b: &BackendPlan, c: &BackendPlan
         assert!(same_plan(a, c));
     }
     if same_plan(a, b) {
-        assert_eq!(a.resolved(), b.resolved());
+        let ra = a.resolved();
+        let rb = b.resolved();
+        assert!(!matches!(ra, ResolvedBackend::Other(_)));
+        assert!(!matches!(rb, ResolvedBackend::Other(_)));
+        assert!(std::mem::discriminant(&ra) == std::mem::discriminant(&rb));
     }
 }
 
@@ -149,34 +127,55 @@ fn check_estimate_buffers_sound(num_qubits: usize, noisy: bool) {
 mod proofs {
     use super::*;
 
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn plan_reject_if_inexact_enforces_require_exact() {
-        let require_exact: bool = kani::any();
-        let kind = if kani::any() {
-            BackendKind::Auto
-        } else {
-            BackendKind::Mps { max_bond_dim: 8 }
-        };
-        let exactness = exactness_from_code(kani::any());
-        check_reject_if_inexact(require_exact, &kind, exactness);
+    fn stub_approximation_name(_kind: &BackendKind, _backend: ResolvedBackend) -> String {
+        String::new()
     }
 
-    #[kani::proof]
-    fn plan_same_plan_equivalence_and_resolved_agreement() {
-        let a = small_plan_from_code(kani::any());
-        let b = small_plan_from_code(kani::any());
-        assert!(same_plan(&a, &a));
-        assert_eq!(same_plan(&a, &b), same_plan(&b, &a));
-        if same_plan(&a, &b) {
-            assert_eq!(a.resolved(), b.resolved());
+    fn stub_reject_predicted_route(engine: Option<&str>) -> crate::error::Result<()> {
+        match engine {
+            Some(_) => Err(crate::error::PrismError::IncompatibleBackend {
+                backend: String::new(),
+                reason: String::new(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn stub_incompatible_initial_state_error(
+        _kind: &BackendKind,
+        _reason: &'static str,
+    ) -> crate::error::PrismError {
+        crate::error::PrismError::IncompatibleBackend {
+            backend: String::new(),
+            reason: String::new(),
         }
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
+    #[kani::stub(crate::sim::request_route::approximation_name, stub_approximation_name)]
+    #[kani::stub(crate::sim::run::reject_predicted_route, stub_reject_predicted_route)]
+    fn plan_reject_if_inexact_enforces_require_exact() {
+        let require_exact: bool = kani::any();
+        let kind = non_float_kind_from_code(kani::any());
+        let exactness = exactness_from_code(kani::any());
+        check_reject_if_inexact(require_exact, &kind, ResolvedBackend::Mps, exactness);
+    }
+
+    #[kani::proof]
+    fn plan_same_plan_equivalence_and_resolved_agreement() {
+        let a = plan_from_code(kani::any());
+        let b = plan_from_code(kani::any());
+        let c = plan_from_code(kani::any());
+        check_same_plan_equivalence(&a, &b, &c);
+    }
+
+    #[kani::proof]
+    #[kani::stub(
+        crate::sim::dispatch::incompatible_initial_state_error,
+        stub_incompatible_initial_state_error
+    )]
     fn plan_initial_state_exclusivity() {
-        let kind = unit_kind_from_code(kani::any());
+        let kind = non_float_kind_from_code(kani::any());
         let num_qubits: usize = kani::any();
         kani::assume((1..=8).contains(&num_qubits));
         check_initial_state_exclusivity(&kind, num_qubits);
@@ -208,25 +207,228 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::SpdTruncation;
+
+    fn assert_backend_kind_exhaustive(kind: &BackendKind) {
+        match kind {
+            BackendKind::Auto
+            | BackendKind::Statevector
+            | BackendKind::Stabilizer
+            | BackendKind::Sparse
+            | BackendKind::Mps { .. }
+            | BackendKind::Mpo { .. }
+            | BackendKind::Camps { .. }
+            | BackendKind::ProductState
+            | BackendKind::TensorNetwork
+            | BackendKind::TensorNetworkBounded { .. }
+            | BackendKind::TensorNetworkBp { .. }
+            | BackendKind::Factored
+            | BackendKind::StabilizerRank
+            | BackendKind::FactoredStabilizer
+            | BackendKind::DensityMatrix
+            | BackendKind::StochasticPauli { .. }
+            | BackendKind::DeterministicPauli { .. }
+            | BackendKind::PauliPath { .. } => {}
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { .. }
+            | BackendKind::StatevectorGpu { .. }
+            | BackendKind::DensityMatrixGpu { .. }
+            | BackendKind::StabilizerGpu { .. } => {}
+            #[cfg(feature = "distributed")]
+            BackendKind::StatevectorDistributed { .. } => {}
+            #[cfg(all(feature = "distributed", feature = "gpu"))]
+            BackendKind::StatevectorDistributedGpu { .. } => {}
+        }
+    }
+
+    fn assert_backend_plan_exhaustive(plan: &BackendPlan) {
+        match plan {
+            BackendPlan::ProductState
+            | BackendPlan::Sparse
+            | BackendPlan::TensorNetwork { .. }
+            | BackendPlan::TensorNetworkBp { .. }
+            | BackendPlan::Factored
+            | BackendPlan::FactoredStabilizer
+            | BackendPlan::Mps { .. }
+            | BackendPlan::Mpo { .. }
+            | BackendPlan::Camps { .. }
+            | BackendPlan::Stabilizer { .. }
+            | BackendPlan::Statevector { .. }
+            | BackendPlan::RealStatevector { .. }
+            | BackendPlan::DensityMatrix { .. } => {}
+            #[cfg(feature = "distributed")]
+            BackendPlan::Distributed(_) => {}
+        }
+    }
+
+    fn assert_resolved_backend_exhaustive(backend: ResolvedBackend) {
+        match backend {
+            ResolvedBackend::ProductState
+            | ResolvedBackend::Stabilizer
+            | ResolvedBackend::FactoredStabilizer
+            | ResolvedBackend::Sparse
+            | ResolvedBackend::Mps
+            | ResolvedBackend::Mpo
+            | ResolvedBackend::Camps
+            | ResolvedBackend::Factored
+            | ResolvedBackend::TensorNetwork
+            | ResolvedBackend::TensorNetworkBp
+            | ResolvedBackend::Statevector
+            | ResolvedBackend::RealStatevector
+            | ResolvedBackend::CubicPhase
+            | ResolvedBackend::OrbitQuotient
+            | ResolvedBackend::DensityMatrix
+            | ResolvedBackend::Distributed
+            | ResolvedBackend::StabilizerRank
+            | ResolvedBackend::StochasticPauli
+            | ResolvedBackend::DeterministicPauli
+            | ResolvedBackend::PauliPath
+            | ResolvedBackend::CompiledStabilizer
+            | ResolvedBackend::Decomposed
+            | ResolvedBackend::Other(_) => {}
+        }
+    }
 
     #[test]
     fn plan_dispatch_proof_invariants() {
-        for req in [false, true] {
-            for kc in 0..10u8 {
-                let kind = non_float_kind_from_code(kc);
-                for ec in 0..12u8 {
-                    check_reject_if_inexact(req, &kind, exactness_from_code(ec));
+        let all_kinds = [
+            BackendKind::Auto,
+            BackendKind::Statevector,
+            BackendKind::Stabilizer,
+            BackendKind::Sparse,
+            BackendKind::Mps { max_bond_dim: 8 },
+            BackendKind::Mpo { max_bond_dim: 8 },
+            BackendKind::Camps { max_bond_dim: 8 },
+            BackendKind::ProductState,
+            BackendKind::TensorNetwork,
+            BackendKind::TensorNetworkBounded { tolerance: 1e-6 },
+            BackendKind::TensorNetworkBp { max_bond_dim: 8 },
+            BackendKind::Factored,
+            BackendKind::StabilizerRank,
+            BackendKind::FactoredStabilizer,
+            BackendKind::DensityMatrix,
+            BackendKind::StochasticPauli { num_samples: 64 },
+            BackendKind::DeterministicPauli {
+                truncation: SpdTruncation::Threshold {
+                    epsilon: 1e-4,
+                    max_terms: 1024,
+                },
+            },
+            BackendKind::PauliPath {
+                epsilon: 1e-4,
+                max_terms: 1024,
+            },
+        ];
+        let all_resolved = [
+            ResolvedBackend::ProductState,
+            ResolvedBackend::Stabilizer,
+            ResolvedBackend::FactoredStabilizer,
+            ResolvedBackend::Sparse,
+            ResolvedBackend::Mps,
+            ResolvedBackend::Mpo,
+            ResolvedBackend::Camps,
+            ResolvedBackend::Factored,
+            ResolvedBackend::TensorNetwork,
+            ResolvedBackend::TensorNetworkBp,
+            ResolvedBackend::Statevector,
+            ResolvedBackend::RealStatevector,
+            ResolvedBackend::CubicPhase,
+            ResolvedBackend::OrbitQuotient,
+            ResolvedBackend::DensityMatrix,
+            ResolvedBackend::Distributed,
+            ResolvedBackend::StabilizerRank,
+            ResolvedBackend::StochasticPauli,
+            ResolvedBackend::DeterministicPauli,
+            ResolvedBackend::PauliPath,
+            ResolvedBackend::CompiledStabilizer,
+            ResolvedBackend::Decomposed,
+            ResolvedBackend::Other("custom"),
+        ];
+        let all_exactness = [
+            PlannedExactness::Exact,
+            PlannedExactness::Approximate {
+                bound_reported: false,
+            },
+            PlannedExactness::Approximate {
+                bound_reported: true,
+            },
+            PlannedExactness::Estimated { samples: 0 },
+            PlannedExactness::Estimated { samples: 1 },
+            PlannedExactness::Estimated {
+                samples: usize::MAX,
+            },
+        ];
+        for kind in &all_kinds {
+            assert_backend_kind_exhaustive(kind);
+            check_initial_state_exclusivity(kind, 4);
+            for &backend in &all_resolved {
+                assert_resolved_backend_exhaustive(backend);
+                for &exactness in &all_exactness {
+                    check_reject_if_inexact(false, kind, backend, exactness);
+                    check_reject_if_inexact(true, kind, backend, exactness);
                 }
-                check_initial_state_exclusivity(&kind, 4);
             }
         }
-        for ac in 0..18u8 {
-            let a = plan_from_code(ac);
-            for bc in 0..18u8 {
-                let b = plan_from_code(bc);
-                check_same_plan_equivalence(&a, &b, &plan_from_code(ac ^ bc));
+
+        // Cover all non-float Kani helper codes as well.
+        for kc in 0..10u8 {
+            check_initial_state_exclusivity(&non_float_kind_from_code(kc), 4);
+            let _ = exactness_from_code(kc);
+            let _ = plan_from_code(kc);
+        }
+
+        // Exhaustive 3-way reflexivity, symmetry, transitivity, and resolved agreement
+        // over all 13 CPU BackendPlan variants (including distinct parameter payloads).
+        let all_plans = [
+            BackendPlan::ProductState,
+            BackendPlan::Sparse,
+            BackendPlan::TensorNetwork { tolerance: None },
+            BackendPlan::TensorNetwork {
+                tolerance: Some(1e-6),
+            },
+            BackendPlan::TensorNetwork {
+                tolerance: Some(1e-3),
+            },
+            BackendPlan::TensorNetworkBp { max_bond_dim: 8 },
+            BackendPlan::TensorNetworkBp { max_bond_dim: 16 },
+            BackendPlan::Factored,
+            BackendPlan::FactoredStabilizer,
+            BackendPlan::Mps {
+                max_bond_dim: 8,
+                exact: false,
+            },
+            BackendPlan::Mps {
+                max_bond_dim: 8,
+                exact: true,
+            },
+            BackendPlan::Mps {
+                max_bond_dim: 16,
+                exact: false,
+            },
+            BackendPlan::Mpo { max_bond_dim: 8 },
+            BackendPlan::Mpo { max_bond_dim: 16 },
+            BackendPlan::Camps { max_bond_dim: 8 },
+            BackendPlan::Stabilizer {
+                accel: Accel::Cpu,
+                lazy: false,
+            },
+            BackendPlan::Stabilizer {
+                accel: Accel::Cpu,
+                lazy: true,
+            },
+            BackendPlan::Statevector { accel: Accel::Cpu },
+            BackendPlan::RealStatevector { accel: Accel::Cpu },
+            BackendPlan::DensityMatrix { accel: Accel::Cpu },
+        ];
+        for a in &all_plans {
+            assert_backend_plan_exhaustive(a);
+            for b in &all_plans {
+                for c in &all_plans {
+                    check_same_plan_equivalence(a, b, c);
+                }
             }
         }
+
         for w in [0usize, 1, 10, 62, 63, 64, 128, usize::MAX] {
             assert_eq!(statevector_work(0, w), 0);
             let _ = statevector_work(usize::MAX, w);

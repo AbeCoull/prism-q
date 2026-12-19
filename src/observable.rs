@@ -154,34 +154,58 @@ impl PauliObservable {
     }
 }
 
-/// Product of two sorted Pauli strings as `(power of i, string)`.
-fn multiply_pauli_strings(left: &[PauliTerm], right: &[PauliTerm]) -> (u32, Vec<PauliTerm>) {
+/// Write the product of two sorted Pauli strings into `out`, returning
+/// `(power of i, output length)`. `out.len()` must be at least `left.len() + right.len()`.
+fn multiply_pauli_strings_into(
+    left: &[PauliTerm],
+    right: &[PauliTerm],
+    out: &mut [PauliTerm],
+) -> (u32, usize) {
     let mut phase = 0u32;
-    let mut product = Vec::with_capacity(left.len() + right.len());
+    let mut len = 0usize;
     let (mut i, mut j) = (0, 0);
     while i < left.len() && j < right.len() {
         let (a, b) = (left[i], right[j]);
         match a.qubit.cmp(&b.qubit) {
             std::cmp::Ordering::Less => {
-                product.push(a);
+                out[len] = a;
+                len += 1;
                 i += 1;
             }
             std::cmp::Ordering::Greater => {
-                product.push(b);
+                out[len] = b;
+                len += 1;
                 j += 1;
             }
             std::cmp::Ordering::Equal => {
                 if let Some((step, axis)) = multiply_pauli_axes(a.axis, b.axis) {
                     phase = (phase + step) % 4;
-                    product.push(PauliTerm::new(a.qubit, axis));
+                    out[len] = PauliTerm::new(a.qubit, axis);
+                    len += 1;
                 }
                 i += 1;
                 j += 1;
             }
         }
     }
-    product.extend_from_slice(&left[i..]);
-    product.extend_from_slice(&right[j..]);
+    while i < left.len() {
+        out[len] = left[i];
+        len += 1;
+        i += 1;
+    }
+    while j < right.len() {
+        out[len] = right[j];
+        len += 1;
+        j += 1;
+    }
+    (phase, len)
+}
+
+/// Product of two sorted Pauli strings as `(power of i, string)`.
+fn multiply_pauli_strings(left: &[PauliTerm], right: &[PauliTerm]) -> (u32, Vec<PauliTerm>) {
+    let mut product = vec![PauliTerm::x(0); left.len() + right.len()];
+    let (phase, len) = multiply_pauli_strings_into(left, right, &mut product);
+    product.truncate(len);
     (phase, product)
 }
 
@@ -546,7 +570,9 @@ pub(crate) fn finish_expectations(
 
 #[cfg(any(kani, test))]
 mod observable_proofs {
-    use super::{QwcGroup, multiply_pauli_axes, multiply_pauli_strings};
+    #[cfg(test)]
+    use super::multiply_pauli_strings;
+    use super::{QwcGroup, multiply_pauli_axes, multiply_pauli_strings_into};
     use crate::pauli::{PauliAxis, PauliTerm};
 
     fn axis_from_u8(v: u8) -> PauliAxis {
@@ -600,20 +626,51 @@ mod observable_proofs {
         assert_eq!(lhs, rhs);
     }
 
+    fn check_pauli_string_mul_into(left: &[PauliTerm], right: &[PauliTerm]) {
+        let mut buf_self = [PauliTerm::x(0); 4];
+        let (p_self, len_self) = multiply_pauli_strings_into(left, left, &mut buf_self);
+        assert_eq!(p_self % 4, 0);
+        assert_eq!(len_self, 0);
+
+        let mut buf_ab = [PauliTerm::x(0); 4];
+        let mut buf_ba = [PauliTerm::x(0); 4];
+        let (p_ab, len_ab) = multiply_pauli_strings_into(left, right, &mut buf_ab);
+        let (p_ba, len_ba) = multiply_pauli_strings_into(right, left, &mut buf_ba);
+        assert_eq!(len_ab, len_ba);
+        for i in 0..len_ab {
+            assert_eq!(buf_ab[i].qubit, buf_ba[i].qubit);
+            assert_eq!(buf_ab[i].axis, buf_ba[i].axis);
+            if i > 0 {
+                assert!(buf_ab[i - 1].qubit < buf_ab[i].qubit);
+            }
+        }
+        let mut anti = 0usize;
+        for a in left {
+            for b in right {
+                if a.qubit == b.qubit && a.axis != b.axis {
+                    anti += 1;
+                }
+            }
+        }
+        if anti.is_multiple_of(2) {
+            assert_eq!(p_ab % 4, p_ba % 4);
+        } else {
+            assert_eq!(p_ab % 4, (p_ba + 2) % 4);
+        }
+    }
+
+    #[cfg(test)]
     fn check_pauli_string_mul(left: &[PauliTerm], right: &[PauliTerm]) {
+        check_pauli_string_mul_into(left, right);
         let (p_self, prod_self) = multiply_pauli_strings(left, left);
         assert_eq!(p_self % 4, 0);
         assert!(prod_self.is_empty());
 
         let (p_ab, prod_ab) = multiply_pauli_strings(left, right);
         let (p_ba, prod_ba) = multiply_pauli_strings(right, left);
-        assert_eq!(prod_ab.len(), prod_ba.len());
-        for i in 0..prod_ab.len() {
-            assert_eq!(prod_ab[i].qubit, prod_ba[i].qubit);
-            assert_eq!(prod_ab[i].axis, prod_ba[i].axis);
-            if i > 0 {
-                assert!(prod_ab[i - 1].qubit < prod_ab[i].qubit);
-            }
+        assert_eq!(prod_ab, prod_ba);
+        for w in prod_ab.windows(2) {
+            assert!(w[0].qubit < w[1].qubit);
         }
         let mut anti = 0usize;
         for a in left {
@@ -669,15 +726,23 @@ mod observable_proofs {
         }
 
         #[kani::proof]
-        #[kani::unwind(4)]
+        #[kani::unwind(6)]
         fn pauli_string_mul_sorted_self_inverse_and_commutation() {
             let q0: usize = kani::any();
+            let q1: usize = kani::any();
             let r0: usize = kani::any();
-            kani::assume(q0 < 4 && r0 < 4);
+            let r1: usize = kani::any();
+            kani::assume(q0 < q1 && r0 < r1);
 
-            let left = [PauliTerm::new(q0, axis_from_u8(kani::any()))];
-            let right = [PauliTerm::new(r0, axis_from_u8(kani::any()))];
-            check_pauli_string_mul(&left, &right);
+            let left = [
+                PauliTerm::new(q0, axis_from_u8(kani::any())),
+                PauliTerm::new(q1, axis_from_u8(kani::any())),
+            ];
+            let right = [
+                PauliTerm::new(r0, axis_from_u8(kani::any())),
+                PauliTerm::new(r1, axis_from_u8(kani::any())),
+            ];
+            check_pauli_string_mul_into(&left, &right);
         }
 
         #[kani::proof]

@@ -144,10 +144,9 @@ fn check_2q_orders_and_relations(row_init: [u64; 4], phase_init: bool, q0: usize
     assert_eq!((r1, p1), (r2, p2));
 }
 
-fn check_symplectic_preservation(r1: [u64; 2], r2: [u64; 2], q0: usize, q1: usize) {
+fn check_symplectic_1q_preservation(r1: [u64; 2], r2: [u64; 2], q: usize) {
     let nw = 1;
-    let a = QubitBit::of(q0);
-    let b = QubitBit::of(q1);
+    let a = QubitBit::of(q);
     let orig = rows_anticommute(&r1, &r2, nw);
 
     macro_rules! check_gate {
@@ -165,9 +164,42 @@ fn check_symplectic_preservation(r1: [u64; 2], r2: [u64; 2], q0: usize, q1: usiz
     check_gate!(|r: &mut [u64; 2], p: &mut bool| sdg_row(r, p, nw, a));
     check_gate!(|r: &mut [u64; 2], p: &mut bool| sx_row(r, p, nw, a));
     check_gate!(|r: &mut [u64; 2], p: &mut bool| sxdg_row(r, p, nw, a));
-    check_gate!(|r: &mut [u64; 2], p: &mut bool| cx_row(r, p, nw, a, b));
-    check_gate!(|r: &mut [u64; 2], p: &mut bool| cz_row(r, p, nw, a, b));
-    check_gate!(|r: &mut [u64; 2], _p: &mut bool| swap_row(r, nw, a, b));
+}
+
+fn check_symplectic_cx_preservation(r1: [u64; 2], r2: [u64; 2], q0: usize, q1: usize) {
+    let nw = 1;
+    let a = QubitBit::of(q0);
+    let b = QubitBit::of(q1);
+    let orig = rows_anticommute(&r1, &r2, nw);
+    let (mut x1, mut p1) = (r1, false);
+    let (mut x2, mut p2) = (r2, false);
+    cx_row(&mut x1, &mut p1, nw, a, b);
+    cx_row(&mut x2, &mut p2, nw, a, b);
+    assert_eq!(rows_anticommute(&x1, &x2, nw), orig);
+}
+
+fn check_symplectic_cz_preservation(r1: [u64; 2], r2: [u64; 2], q0: usize, q1: usize) {
+    let nw = 1;
+    let a = QubitBit::of(q0);
+    let b = QubitBit::of(q1);
+    let orig = rows_anticommute(&r1, &r2, nw);
+    let (mut x1, mut p1) = (r1, false);
+    let (mut x2, mut p2) = (r2, false);
+    cz_row(&mut x1, &mut p1, nw, a, b);
+    cz_row(&mut x2, &mut p2, nw, a, b);
+    assert_eq!(rows_anticommute(&x1, &x2, nw), orig);
+}
+
+fn check_symplectic_swap_preservation(r1: [u64; 2], r2: [u64; 2], q0: usize, q1: usize) {
+    let nw = 1;
+    let a = QubitBit::of(q0);
+    let b = QubitBit::of(q1);
+    let orig = rows_anticommute(&r1, &r2, nw);
+    let mut x1 = r1;
+    let mut x2 = r2;
+    swap_row(&mut x1, nw, a, b);
+    swap_row(&mut x2, nw, a, b);
+    assert_eq!(rows_anticommute(&x1, &x2, nw), orig);
 }
 
 fn check_rowmul_self_inverse_and_parity(x1: [u64; 2], z1: [u64; 2], x2: [u64; 2], z2: [u64; 2]) {
@@ -212,13 +244,42 @@ mod proofs {
     }
 
     #[kani::proof]
-    fn stabilizer_rowops_preserve_symplectic_commutation() {
+    fn stabilizer_rowops_1q_preserve_symplectic_commutation() {
+        let r1: [u64; 2] = kani::any();
+        let r2: [u64; 2] = kani::any();
+        let q: usize = kani::any();
+        kani::assume(q < 64);
+        check_symplectic_1q_preservation(r1, r2, q);
+    }
+
+    #[kani::proof]
+    fn stabilizer_rowops_cx_preserves_symplectic_commutation() {
         let r1: [u64; 2] = kani::any();
         let r2: [u64; 2] = kani::any();
         let q0: usize = kani::any();
         let q1: usize = kani::any();
         kani::assume(q0 < 64 && q1 < 64 && q0 != q1);
-        check_symplectic_preservation(r1, r2, q0, q1);
+        check_symplectic_cx_preservation(r1, r2, q0, q1);
+    }
+
+    #[kani::proof]
+    fn stabilizer_rowops_cz_preserves_symplectic_commutation() {
+        let r1: [u64; 2] = kani::any();
+        let r2: [u64; 2] = kani::any();
+        let q0: usize = kani::any();
+        let q1: usize = kani::any();
+        kani::assume(q0 < 64 && q1 < 64 && q0 != q1);
+        check_symplectic_cz_preservation(r1, r2, q0, q1);
+    }
+
+    #[kani::proof]
+    fn stabilizer_rowops_swap_preserves_symplectic_commutation() {
+        let r1: [u64; 2] = kani::any();
+        let r2: [u64; 2] = kani::any();
+        let q0: usize = kani::any();
+        let q1: usize = kani::any();
+        kani::assume(q0 < 64 && q1 < 64 && q0 != q1);
+        check_symplectic_swap_preservation(r1, r2, q0, q1);
     }
 
     #[kani::proof]
@@ -246,7 +307,10 @@ mod tests {
             let r1 = [rng.random(), rng.random()];
             let r2 = [rng.random(), rng.random()];
             check_1q_orders_and_relations(r1, rng.random(), q0);
-            check_symplectic_preservation(r1, r2, q0, q1);
+            check_symplectic_1q_preservation(r1, r2, q0);
+            check_symplectic_cx_preservation(r1, r2, q0, q1);
+            check_symplectic_cz_preservation(r1, r2, q0, q1);
+            check_symplectic_swap_preservation(r1, r2, q0, q1);
 
             let q0_wide = rng.random_range(0..128);
             let mut q1_wide = rng.random_range(0..128);

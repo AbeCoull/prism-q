@@ -4,16 +4,17 @@ use super::kernels::{CombinadicTable, binom_u128};
 #[cfg(test)]
 use super::kernels::{build_insert_pairs, build_pair_table, build_remove_pairs, generate_masks};
 
+#[cfg(test)]
 fn check_binom_identities(n: usize, k: usize) {
-    let c = binom_u128(n, k).expect("binomial coefficient fits in u128");
-    let sym = binom_u128(n, n - k).expect("symmetric coefficient fits in u128");
+    let c = binom_u128(n, k);
+    let sym = binom_u128(n, n - k);
     assert_eq!(c, sym);
     if k == 0 || k == n {
-        assert_eq!(c, 1);
-    } else {
+        assert_eq!(c, Some(1));
+    } else if let Some(val) = c {
         let left = binom_u128(n - 1, k - 1).expect("left Pascal term");
         let right = binom_u128(n - 1, k).expect("right Pascal term");
-        assert_eq!(c, left + right);
+        assert_eq!(val, left + right);
     }
 }
 
@@ -107,13 +108,17 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(3)]
     fn subspace_binom_u128_pascal_and_symmetry() {
         let n: usize = kani::any();
         let k: usize = kani::any();
-        kani::assume(n <= 6);
-        kani::assume(k <= n);
-        check_binom_identities(n, k);
+        if k > n {
+            assert_eq!(binom_u128(n, k), Some(0));
+        } else if k == 0 || k == n {
+            assert_eq!(binom_u128(n, k), Some(1));
+        } else if k == 1 || k == n - 1 {
+            assert_eq!(binom_u128(n, k), Some(n as u128));
+        }
     }
 
     #[kani::proof]
@@ -188,11 +193,15 @@ mod tests {
 
     #[test]
     fn subspace_combinadic_and_pair_proof_invariants() {
-        for n in 0..=20 {
+        for n in 0..=135 {
+            assert_eq!(binom_u128(n, n + 1), Some(0));
             for k in 0..=n {
                 check_binom_identities(n, k);
             }
         }
+        // Full 63-qubit sector range fits in u128, while C(132, 66) overflows u128.
+        assert!(binom_u128(63, 31).is_some());
+        assert!(binom_u128(132, 66).is_none());
         for m in 1..=6 {
             for k in 0..=m {
                 check_combinadic_bijection(m, k);

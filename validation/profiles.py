@@ -96,12 +96,13 @@ def scan_kani_inventory(repo_root: pathlib.Path) -> dict[str, Any]:
                     want = True
                     continue
                 if want:
-                    if stripped.startswith("#[") or not stripped:
+                    if re.match(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?fn\s+\$", line):
+                        want = False
                         continue
                     m = fn_re.match(line)
                     if m:
                         harnesses.append({"file": rel, "harness": m.group(1)})
-                    want = False
+                        want = False
                     continue
                 mm = macro_re.match(line)
                 if mm:

@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-19T03:05:01Z",
+  "generated_utc": "2026-12-19T05:15:45Z",
   "profile": "standard",
   "seed": 42,
   "shard": "1/1",
@@ -12,7 +12,7 @@
     "python_version": "3.14.0",
     "numpy_version": "2.5.5",
     "prism_q_version": "0.40.0",
-    "git_commit": "9e4faee18efc",
+    "git_commit": "e749c8b0c73c",
     "git_dirty": true,
     "gpu_available": false,
     "gpu_devices": [],
@@ -22,7 +22,7 @@
     "neon_runtime_verified": false
   },
   "kani_formal_verification": {
-    "total_harnesses": 110,
+    "total_harnesses": 113,
     "unique_files": 29,
     "ci_matrix_legs": [
       "words-tail",
@@ -47,7 +47,7 @@
       "backend/probability": 2,
       "backend/proofs.rs": 12,
       "backend/real_statevector": 1,
-      "backend/stabilizer": 11,
+      "backend/stabilizer": 14,
       "backend/statevector": 12,
       "backend/word_ops_proofs.rs": 8,
       "circuit/fusion": 3,
@@ -152,7 +152,19 @@
       },
       {
         "file": "src/backend/stabilizer/algebra_proofs.rs",
-        "harness": "stabilizer_rowops_preserve_symplectic_commutation"
+        "harness": "stabilizer_rowops_1q_preserve_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_cx_preserves_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_cz_preserves_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_swap_preserves_symplectic_commutation"
       },
       {
         "file": "src/backend/stabilizer/algebra_proofs.rs",

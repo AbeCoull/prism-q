@@ -10,8 +10,8 @@ artifacts; no third party certification is implied.
 | Field | Value |
 | --- | --- |
 | PRISM-Q wheel version | `0.40.0` |
-| Git commit | `9e4faee18efc (dirty working tree)` |
-| Validation date (UTC) | `2026-12-19T03:05:01Z` |
+| Git commit | `e749c8b0c73c (dirty working tree)` |
+| Validation date (UTC) | `2026-12-19T05:15:45Z` |
 | Profile and shard | `standard` (`1/1`, seed `42`) |
 | Host OS and CPU | `Windows-11-10.0.26300-SP0` / `Intel64 Family 6 Model 198 Stepping 2, GenuineIntel` (24 cores) |
 | Runtime dependencies | Python `3.14.0`, NumPy `2.5.5` |
@@ -40,7 +40,7 @@ artifacts; no third party certification is implied.
 
 ## Pillar 1: Formal Verification (Kani)
 
-PRISM-Q maintains 110 `#[kani::proof]` harnesses
+PRISM-Q maintains 113 `#[kani::proof]` harnesses
 across 29 source files, checked by `scripts/kani.sh --check`
 and executed on Linux x86_64 and ARM64 CI runners in `.github/workflows/ci.yml`.
 
@@ -52,7 +52,7 @@ and executed on Linux x86_64 and ARM64 CI runners in `.github/workflows/ci.yml`.
 | `backend/probability` | 2 |
 | `backend/proofs.rs` | 12 |
 | `backend/real_statevector` | 1 |
-| `backend/stabilizer` | 11 |
+| `backend/stabilizer` | 14 |
 | `backend/statevector` | 12 |
 | `backend/word_ops_proofs.rs` | 8 |
 | `circuit/fusion` | 3 |

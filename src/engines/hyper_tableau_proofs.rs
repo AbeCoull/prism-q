@@ -9,6 +9,12 @@ use crate::circuit::ClassicalCondition;
 mod avx2_equiv {
     use super::super::hyper_tableau::avx2;
 
+    fn assert_eq4(a: &[u64; 4], b: &[u64; 4]) {
+        for r in 0..4 {
+            assert_eq!(a[r], b[r]);
+        }
+    }
+
     pub(super) fn check_pauli(x: [u64; 4], z: [u64; 4], phase: [u64; 4], mask: u64) {
         let mut px_s = phase;
         for r in 0..4 {
@@ -17,7 +23,7 @@ mod avx2_equiv {
         let mut px_v = phase;
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_x(&z, &mut px_v, mask) };
-        assert_eq!(px_v, px_s);
+        assert_eq4(&px_v, &px_s);
         for r in 0..4 {
             assert_eq!(px_v[r] & !mask, phase[r] & !mask);
         }
@@ -29,7 +35,7 @@ mod avx2_equiv {
         let mut pz_v = phase;
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_z(&x, &mut pz_v, mask) };
-        assert_eq!(pz_v, pz_s);
+        assert_eq4(&pz_v, &pz_s);
         for r in 0..4 {
             assert_eq!(pz_v[r] & !mask, phase[r] & !mask);
         }
@@ -41,7 +47,7 @@ mod avx2_equiv {
         let mut py_v = phase;
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_y(&x, &z, &mut py_v, mask) };
-        assert_eq!(py_v, py_s);
+        assert_eq4(&py_v, &py_s);
         for r in 0..4 {
             assert_eq!(py_v[r] & !mask, phase[r] & !mask);
         }
@@ -60,7 +66,9 @@ mod avx2_equiv {
         let (mut hx_v, mut hz_v, mut hp_v) = (x, z, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_h(&mut hx_v, &mut hz_v, &mut hp_v, mask) };
-        assert_eq!((hx_v, hz_v, hp_v), (hx_s, hz_s, hp_s));
+        assert_eq4(&hx_v, &hx_s);
+        assert_eq4(&hz_v, &hz_s);
+        assert_eq4(&hp_v, &hp_s);
         for r in 0..4 {
             assert_eq!(hx_v[r] & !mask, x[r] & !mask);
             assert_eq!(hz_v[r] & !mask, z[r] & !mask);
@@ -77,7 +85,8 @@ mod avx2_equiv {
         let (mut sz_v, mut sp_v) = (z, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_s(&x, &mut sz_v, &mut sp_v, mask) };
-        assert_eq!((sz_v, sp_v), (sz_s, sp_s));
+        assert_eq4(&sz_v, &sz_s);
+        assert_eq4(&sp_v, &sp_s);
 
         // Sdg
         let (mut dz_s, mut dp_s) = (z, phase);
@@ -89,7 +98,8 @@ mod avx2_equiv {
         let (mut dz_v, mut dp_v) = (z, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_sdg(&x, &mut dz_v, &mut dp_v, mask) };
-        assert_eq!((dz_v, dp_v), (dz_s, dp_s));
+        assert_eq4(&dz_v, &dz_s);
+        assert_eq4(&dp_v, &dp_s);
 
         // SX
         let (mut sx_s, mut sxp_s) = (x, phase);
@@ -101,7 +111,8 @@ mod avx2_equiv {
         let (mut sx_v, mut sxp_v) = (x, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_sx(&mut sx_v, &z, &mut sxp_v, mask) };
-        assert_eq!((sx_v, sxp_v), (sx_s, sxp_s));
+        assert_eq4(&sx_v, &sx_s);
+        assert_eq4(&sxp_v, &sxp_s);
 
         // SXdg
         let (mut sdx_s, mut sdxp_s) = (x, phase);
@@ -113,7 +124,8 @@ mod avx2_equiv {
         let (mut sdx_v, mut sdxp_v) = (x, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_sxdg(&mut sdx_v, &z, &mut sdxp_v, mask) };
-        assert_eq!((sdx_v, sdxp_v), (sdx_s, sdxp_s));
+        assert_eq4(&sdx_v, &sdx_s);
+        assert_eq4(&sdxp_v, &sdxp_s);
     }
 
     pub(super) fn check_2q_clifford(
@@ -136,7 +148,9 @@ mod avx2_equiv {
         let (mut xt_v, mut zc_v, mut p_v) = (xt, zc, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_cx(&xc, &mut xt_v, &mut zc_v, &zt, &mut p_v, mask) };
-        assert_eq!((xt_v, zc_v, p_v), (xt_s, zc_s, p_s));
+        assert_eq4(&xt_v, &xt_s);
+        assert_eq4(&zc_v, &zc_s);
+        assert_eq4(&p_v, &p_s);
 
         // CZ
         let (mut za_s, mut zb_s, mut cp_s) = (zc, zt, phase);
@@ -150,7 +164,9 @@ mod avx2_equiv {
         let (mut za_v, mut zb_v, mut cp_v) = (zc, zt, phase);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_cz(&xc, &xt, &mut za_v, &mut zb_v, &mut cp_v, mask) };
-        assert_eq!((za_v, zb_v, cp_v), (za_s, zb_s, cp_s));
+        assert_eq4(&za_v, &za_s);
+        assert_eq4(&zb_v, &zb_s);
+        assert_eq4(&cp_v, &cp_s);
 
         // SWAP
         let (mut sxa_s, mut sxb_s, mut sza_s, mut szb_s) = (xc, xt, zc, zt);
@@ -165,7 +181,10 @@ mod avx2_equiv {
         let (mut sxa_v, mut sxb_v, mut sza_v, mut szb_v) = (xc, xt, zc, zt);
         // SAFETY: AVX2 detected by caller or modeled by Kani; slices have length 4.
         unsafe { avx2::apply_swap(&mut sxa_v, &mut sxb_v, &mut sza_v, &mut szb_v, mask) };
-        assert_eq!((sxa_v, sxb_v, sza_v, szb_v), (sxa_s, sxb_s, sza_s, szb_s));
+        assert_eq4(&sxa_v, &sxa_s);
+        assert_eq4(&sxb_v, &sxb_s);
+        assert_eq4(&sza_v, &sza_s);
+        assert_eq4(&szb_v, &szb_s);
     }
 
     pub(super) fn check_rowmul_sweep(
@@ -204,7 +223,10 @@ mod avx2_equiv {
                 sx, sz, &row_mask, &mut dx_v, &mut dz_v, &mut lo_v, &mut hi_v,
             );
         }
-        assert_eq!((dx_v, dz_v, lo_v, hi_v), (dx_s, dz_s, lo_s, hi_s));
+        assert_eq4(&dx_v, &dx_s);
+        assert_eq4(&dz_v, &dz_s);
+        assert_eq4(&lo_v, &lo_s);
+        assert_eq4(&hi_v, &hi_s);
         for r in 0..4 {
             let inactive = !row_mask[r];
             assert_eq!(dx_v[r] & inactive, dx[r] & inactive);

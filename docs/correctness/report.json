@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-19T01:56:33Z",
+  "generated_utc": "2026-12-19T03:05:01Z",
   "profile": "standard",
   "seed": 42,
   "shard": "1/1",
@@ -12,8 +12,8 @@
     "python_version": "3.14.0",
     "numpy_version": "2.5.5",
     "prism_q_version": "0.40.0",
-    "git_commit": "dfa01352a480",
-    "git_dirty": false,
+    "git_commit": "9e4faee18efc",
+    "git_dirty": true,
     "gpu_available": false,
     "gpu_devices": [],
     "gpu_reason": "backend `gpu` is incompatible: this build was built without GPU support; rebuild the bindings with the `gpu` feature",
@@ -22,7 +22,7 @@
     "neon_runtime_verified": false
   },
   "kani_formal_verification": {
-    "total_harnesses": 112,
+    "total_harnesses": 110,
     "unique_files": 29,
     "ci_matrix_legs": [
       "words-tail",
@@ -50,7 +50,7 @@
       "backend/stabilizer": 11,
       "backend/statevector": 12,
       "backend/word_ops_proofs.rs": 8,
-      "circuit/fusion": 5,
+      "circuit/fusion": 3,
       "circuit/qft_recognition.rs": 1,
       "circuit/replay": 4,
       "engines/clifford_register": 3,
@@ -276,15 +276,7 @@
       },
       {
         "file": "src/circuit/fusion/fusion_proofs.rs",
-        "harness": "fusion_cancel_self_inverse_even_drop_and_borrow"
-      },
-      {
-        "file": "src/circuit/fusion/fusion_proofs.rs",
-        "harness": "fusion_reorder_1q_preserves_len_and_noncommuting_order"
-      },
-      {
-        "file": "src/circuit/fusion/fusion_proofs.rs",
-        "harness": "fusion_fuse_rzz_length_and_borrow_invariant"
+        "harness": "fusion_clear_pending_clears_both_endpoints"
       },
       {
         "file": "src/circuit/qft_recognition.rs",

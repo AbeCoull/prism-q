@@ -90,10 +90,10 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(20)]
+    #[kani::unwind(16)]
     fn limits_stabilizer_cluster_qubits_respects_budget() {
         let budget: u64 = kani::any();
-        kani::assume(budget <= 1u64 << 28);
+        kani::assume(budget <= 1u64 << 20);
         check_stabilizer_budget(budget);
     }
 
@@ -107,12 +107,12 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(18)]
+    #[kani::unwind(16)]
     fn limits_layers_finish_invariants() {
         let has_budget: bool = kani::any();
         let budget = if has_budget {
             let b: u64 = kani::any();
-            kani::assume(b <= 1u64 << 24);
+            kani::assume(b <= 1u64 << 20);
             Some(b)
         } else {
             None

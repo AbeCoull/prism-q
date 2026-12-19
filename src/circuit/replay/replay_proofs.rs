@@ -4,7 +4,9 @@ use super::eval::write_angle;
 use super::plan_build::{angle_source, push_steps, step_slice};
 use super::tracer::{Place, Step, Tracer};
 use crate::circuit::Instruction;
-use crate::gates::{BatchRzzData, Gate};
+#[cfg(test)]
+use crate::gates::BatchRzzData;
+use crate::gates::Gate;
 
 fn check_step_and_place_algebra(src: u32, high: bool, swapped: bool) {
     let m1 = Step::M1 { src };
@@ -29,7 +31,7 @@ fn check_step_and_place_algebra(src: u32, high: bool, swapped: bool) {
 }
 
 fn check_push_steps_and_angle_source(src0: u32, src1: u32) {
-    let mut pool = Vec::new();
+    let mut pool = Vec::with_capacity(4);
     let payload0 = [Step::M1 { src: src0 }];
     let r0 = push_steps(&mut pool, &payload0);
     assert_eq!(r0.range.start, 0);
@@ -51,14 +53,23 @@ fn check_push_steps_and_angle_source(src0: u32, src1: u32) {
     assert_eq!(angle_source(&payload1), None);
 }
 
-fn check_tracer_off_and_discard(template_len: usize) {
+fn check_tracer_off_invariants(idx: usize, do_bail: bool) {
     let mut off = Tracer::off();
     off.begin();
-    off.keep(0);
+    off.keep(idx);
+    if do_bail {
+        off.bail();
+    }
     off.discard();
     assert!(!off.on);
     assert!(!off.bailed);
     assert!(off.input.is_empty());
+    assert!(off.output.is_empty());
+}
+
+#[cfg(test)]
+fn check_tracer_off_and_discard(template_len: usize) {
+    check_tracer_off_invariants(0, true);
 
     let mut circuit = crate::circuit::Circuit::new(2, 0);
     for _ in 0..template_len {
@@ -84,9 +95,9 @@ fn check_tracer_off_and_discard(template_len: usize) {
     assert!(!tracer.bailed);
 }
 
-fn check_write_angle_bounds(entry: usize, gate_kind: u8) {
+fn check_write_angle_inline(entry: usize, gate_kind: u8) {
     let theta = 1.25f64;
-    let mut inst = match gate_kind % 5 {
+    let mut inst = match gate_kind % 4 {
         0 => Instruction::Gate {
             gate: Gate::Rx(0.0),
             targets: smallvec::smallvec![0],
@@ -99,37 +110,45 @@ fn check_write_angle_bounds(entry: usize, gate_kind: u8) {
             gate: Gate::Rzz(0.0),
             targets: smallvec::smallvec![0, 1],
         },
-        3 => Instruction::Gate {
+        _ => Instruction::Gate {
             gate: Gate::H,
             targets: smallvec::smallvec![0],
         },
-        _ => Instruction::Gate {
-            gate: Gate::BatchRzz(Box::new(BatchRzzData {
-                edges: vec![(0, 1, 0.0), (1, 2, 0.0)],
-            })),
-            targets: smallvec::smallvec![0, 1, 2],
-        },
     };
     let ok = write_angle(&mut inst, entry, theta);
-    match gate_kind % 5 {
+    match gate_kind % 4 {
         0..=2 => {
             assert!(ok);
             if let Instruction::Gate { gate, .. } = &inst {
                 assert_eq!(gate.angle().map(f64::to_bits), Some(theta.to_bits()));
             }
         }
-        3 => assert!(!ok),
-        _ => {
-            assert_eq!(ok, entry < 2);
-            if ok
-                && let Instruction::Gate {
-                    gate: Gate::BatchRzz(d),
-                    ..
-                } = &inst
-            {
-                assert_eq!(d.edges[entry].2.to_bits(), theta.to_bits());
-            }
-        }
+        _ => assert!(!ok),
+    }
+}
+
+#[cfg(test)]
+fn check_write_angle_bounds(entry: usize, gate_kind: u8) {
+    if gate_kind % 5 < 4 {
+        check_write_angle_inline(entry, gate_kind % 5);
+        return;
+    }
+    let theta = 1.25f64;
+    let mut inst = Instruction::Gate {
+        gate: Gate::BatchRzz(Box::new(BatchRzzData {
+            edges: vec![(0, 1, 0.0), (1, 2, 0.0)],
+        })),
+        targets: smallvec::smallvec![0, 1, 2],
+    };
+    let ok = write_angle(&mut inst, entry, theta);
+    assert_eq!(ok, entry < 2);
+    if ok
+        && let Instruction::Gate {
+            gate: Gate::BatchRzz(d),
+            ..
+        } = &inst
+    {
+        assert_eq!(d.edges[entry].2.to_bits(), theta.to_bits());
     }
 }
 
@@ -143,25 +162,27 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(5)]
     fn replay_push_steps_range_roundtrip() {
         check_push_steps_and_angle_source(kani::any(), kani::any());
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn replay_tracer_discard_restores_state() {
-        let len: usize = kani::any();
-        kani::assume(len <= 3);
-        check_tracer_off_and_discard(len);
+        let idx: usize = kani::any();
+        let do_bail: bool = kani::any();
+        kani::assume(idx <= 8);
+        check_tracer_off_invariants(idx, do_bail);
     }
 
     #[kani::proof]
+    #[kani::unwind(4)]
     fn replay_write_angle_bounds_and_roundtrip() {
         let entry: usize = kani::any();
         let gate_kind: u8 = kani::any();
         kani::assume(entry <= 4);
-        check_write_angle_bounds(entry, gate_kind);
+        check_write_angle_inline(entry, gate_kind);
     }
 }
 

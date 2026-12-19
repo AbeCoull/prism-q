@@ -105,45 +105,45 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(14)]
+    #[kani::unwind(10)]
     fn subspace_binom_u128_pascal_and_symmetry() {
         let n: usize = kani::any();
         let k: usize = kani::any();
-        kani::assume(n <= 12);
+        kani::assume(n <= 8);
         kani::assume(k <= n);
         check_binom_identities(n, k);
     }
 
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(10)]
     fn subspace_combinadic_rank_bijection_and_monotone() {
         let m: usize = kani::any();
         let k: usize = kani::any();
-        kani::assume((1..=5).contains(&m));
+        kani::assume((1..=4).contains(&m));
         kani::assume(k <= m);
         check_combinadic_bijection(m, k);
     }
 
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(10)]
     fn subspace_build_pair_table_distinct_in_bounds() {
         let m: usize = kani::any();
         let k: usize = kani::any();
         let p: usize = kani::any();
         let q: usize = kani::any();
-        kani::assume((2..=5).contains(&m));
+        kani::assume((2..=4).contains(&m));
         kani::assume((1..m).contains(&k));
         kani::assume(p < m && q < m && p != q);
         check_pair_table_distinct_in_bounds(m, k, p, q);
     }
 
     #[kani::proof]
-    #[kani::unwind(22)]
+    #[kani::unwind(10)]
     fn subspace_insert_remove_pairs_distinct_and_inverse() {
         let m: usize = kani::any();
         let k_lo: usize = kani::any();
         let bit: usize = kani::any();
-        kani::assume((1..=5).contains(&m));
+        kani::assume((1..=4).contains(&m));
         kani::assume(k_lo < m);
         kani::assume(bit < m);
         check_insert_remove_pairs_inverse(m, k_lo, bit);

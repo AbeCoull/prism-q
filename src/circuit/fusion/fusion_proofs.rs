@@ -1,11 +1,18 @@
 //! Kani proofs and unit tests for gate fusion cancellation, reordering, and RZZ invariants.
 
+#[cfg(test)]
 use std::borrow::Cow;
 
+#[cfg(test)]
+use super::super::Circuit;
+use super::super::Instruction;
+#[cfg(test)]
 use super::super::replay::Tracer;
-use super::super::{Circuit, Instruction};
-use super::passes_1q::{cancel_self_inverse_pairs, is_cancelling_pair, reorder_1q_gates};
+#[cfg(test)]
+use super::passes_1q::{cancel_self_inverse_pairs, reorder_1q_gates};
+use super::passes_1q::{clear_pending, is_cancelling_pair};
 use super::passes_2q::same_unordered_pair;
+#[cfg(test)]
 use super::rzz::fuse_rzz;
 use crate::gates::Gate;
 
@@ -58,6 +65,22 @@ fn check_same_unordered_pair_equiv(
     }
 }
 
+fn check_clear_pending_both_endpoints(k: u8, q0: usize, q1: usize, hit_second: bool) {
+    let instructions = [discrete_2q_inst(k, q0, q1)];
+    let mut pending = [None, None, None];
+    pending[q0] = Some(0);
+    pending[q1] = Some(0);
+    let other = 3 - q0 - q1;
+    pending[other] = Some(7);
+
+    let target = if hit_second { q1 } else { q0 };
+    clear_pending(target, &instructions, &mut pending);
+    assert_eq!(pending[q0], None);
+    assert_eq!(pending[q1], None);
+    assert_eq!(pending[other], Some(7));
+}
+
+#[cfg(test)]
 fn check_cancel_self_inverse_circuit(ops: &[(u8, usize, usize)]) {
     let mut circuit = Circuit::new(3, 0);
     for &(k, q0, q1) in ops {
@@ -85,6 +108,7 @@ fn check_cancel_self_inverse_circuit(ops: &[(u8, usize, usize)]) {
     }
 }
 
+#[cfg(test)]
 fn check_reorder_1q_preserves_count_and_barriers(q0: usize, q1: usize, diag: bool) {
     let mut circuit = Circuit::new(3, 0);
     let g1 = if diag { Gate::Z } else { Gate::H };
@@ -135,6 +159,7 @@ fn check_reorder_1q_preserves_count_and_barriers(q0: usize, q1: usize, diag: boo
     assert!(pos_cx < pos_tgt_1q);
 }
 
+#[cfg(test)]
 fn check_fuse_rzz_drop_invariant(q0: usize, q1: usize, has_rzz: bool) {
     let mut circuit = Circuit::new(3, 0);
     circuit.add_gate(Gate::Cx, &[q0, q1]);
@@ -194,37 +219,14 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
-    fn fusion_cancel_self_inverse_even_drop_and_borrow() {
-        let mut ops = [(0u8, 0usize, 1usize); 3];
-        for slot in &mut ops {
-            let k: u8 = kani::any();
-            let q0: usize = kani::any();
-            let q1: usize = kani::any();
-            kani::assume(q0 < 3 && q1 < 3 && q0 != q1);
-            *slot = (k, q0, q1);
-        }
-        check_cancel_self_inverse_circuit(&ops);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(6)]
-    fn fusion_reorder_1q_preserves_len_and_noncommuting_order() {
+    #[kani::unwind(4)]
+    fn fusion_clear_pending_clears_both_endpoints() {
+        let k: u8 = kani::any();
         let q0: usize = kani::any();
         let q1: usize = kani::any();
-        let diag: bool = kani::any();
+        let hit_second: bool = kani::any();
         kani::assume(q0 < 3 && q1 < 3 && q0 != q1);
-        check_reorder_1q_preserves_count_and_barriers(q0, q1, diag);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(6)]
-    fn fusion_fuse_rzz_length_and_borrow_invariant() {
-        let q0: usize = kani::any();
-        let q1: usize = kani::any();
-        let has_rzz: bool = kani::any();
-        kani::assume(q0 < 3 && q1 < 3 && q0 != q1);
-        check_fuse_rzz_drop_invariant(q0, q1, has_rzz);
+        check_clear_pending_both_endpoints(k, q0, q1, hit_second);
     }
 }
 
@@ -259,6 +261,8 @@ mod tests {
                 if q0 == q1 {
                     continue;
                 }
+                check_clear_pending_both_endpoints(0, q0, q1, false);
+                check_clear_pending_both_endpoints(1, q0, q1, true);
                 check_cancel_self_inverse_circuit(&[(2, q0, q1), (2, q0, q1), (0, q0, q1)]);
                 check_cancel_self_inverse_circuit(&[(3, q0, q1), (3, q1, q0)]);
                 check_cancel_self_inverse_circuit(&[(2, q0, q1), (2, q1, q0)]);

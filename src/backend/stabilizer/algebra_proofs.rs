@@ -175,8 +175,8 @@ fn check_rowmul_self_inverse_and_parity(x1: [u64; 2], z1: [u64; 2], x2: [u64; 2]
     let mut dx = x1;
     let mut dz = z1;
     let self_sum = rowmul_words_scalar(&mut dx, &mut dz, &x1, &z1, 0);
-    assert_eq!(dx, [0, 0]);
-    assert_eq!(dz, [0, 0]);
+    assert!(dx[0] == 0 && dx[1] == 0);
+    assert!(dz[0] == 0 && dz[1] == 0);
     assert_eq!(self_sum & 3, 0);
 
     // Commutation parity: sum is odd iff anticommuting

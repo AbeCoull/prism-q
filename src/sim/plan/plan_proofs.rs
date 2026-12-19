@@ -136,7 +136,7 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(16)]
     fn plan_initial_state_exclusivity() {
         let kind = non_float_kind_from_code(kani::any());
         let num_qubits: usize = kani::any();
@@ -158,6 +158,7 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(6)]
     fn plan_estimate_buffers_no_overflow_and_unknown_soundness() {
         let num_qubits: usize = kani::any();
         let noisy: bool = kani::any();

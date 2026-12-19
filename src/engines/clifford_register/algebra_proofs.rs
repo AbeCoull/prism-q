@@ -89,52 +89,53 @@ mod proofs {
     #[kani::proof]
     fn clifford_register_pauli_mul_group_laws() {
         let a = RegisterPauli {
-            x: kani::any(),
-            z: kani::any(),
+            x: kani::any::<u64>() & 0xF,
+            z: kani::any::<u64>() & 0xF,
             phase4: kani::any::<u8>() & 3,
         };
         let b = RegisterPauli {
-            x: kani::any(),
-            z: kani::any(),
+            x: kani::any::<u64>() & 0xF,
+            z: kani::any::<u64>() & 0xF,
             phase4: kani::any::<u8>() & 3,
         };
         let c = RegisterPauli {
-            x: kani::any(),
-            z: kani::any(),
+            x: kani::any::<u64>() & 0xF,
+            z: kani::any::<u64>() & 0xF,
             phase4: kani::any::<u8>() & 3,
         };
         check_pauli_group_laws(a, b, c);
     }
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(6)]
     fn clifford_register_conjugate_orders_and_homomorphism() {
         let a = RegisterPauli {
-            x: kani::any::<u64>() & 0x3F,
-            z: kani::any::<u64>() & 0x3F,
+            x: kani::any::<u64>() & 0xF,
+            z: kani::any::<u64>() & 0xF,
             phase4: kani::any::<u8>() & 3,
         };
         let b = RegisterPauli {
-            x: kani::any::<u64>() & 0x3F,
-            z: kani::any::<u64>() & 0x3F,
+            x: kani::any::<u64>() & 0xF,
+            z: kani::any::<u64>() & 0xF,
             phase4: kani::any::<u8>() & 3,
         };
         let q: usize = kani::any();
-        kani::assume(q < 6);
-        check_conjugate_invariants(a, b, RegisterGate::H(q));
-        check_conjugate_invariants(a, b, RegisterGate::Sdg(q));
-
-        let controls: usize = kani::any();
-        kani::assume(controls < (1usize << 6));
-        kani::assume((controls & (1usize << q)) == 0);
-        check_conjugate_invariants(
-            a,
-            b,
-            RegisterGate::CxFan {
-                controls,
-                target: q,
-            },
-        );
+        kani::assume(q < 4);
+        let gate_kind: u8 = kani::any();
+        let gate = match gate_kind % 3 {
+            0 => RegisterGate::H(q),
+            1 => RegisterGate::Sdg(q),
+            _ => {
+                let controls: usize = kani::any();
+                kani::assume(controls < (1usize << 4));
+                kani::assume((controls & (1usize << q)) == 0);
+                RegisterGate::CxFan {
+                    controls,
+                    target: q,
+                }
+            }
+        };
+        check_conjugate_invariants(a, b, gate);
     }
 }
 

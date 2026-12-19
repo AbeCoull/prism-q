@@ -55,6 +55,9 @@ Without a noise model the density matrix backend runs them as the statevector do
 measurement samples and collapses, so `run()` returns one branch's probabilities and
 `sample_counts()` draws a fresh branch per shot.
 
+In Jupyter a `CountsResult` displays as a bar chart of its 16 most frequent bitstrings,
+with any remaining outcomes summed into one `other` bar, in the page's light or dark theme.
+
 Terminals that cannot honor a model raise `PrismError` naming the reason.
 `state_vector()` honors `.backend(...)` and declines on a backend holding no pure state.
 

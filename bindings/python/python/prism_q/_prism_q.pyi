@@ -1271,6 +1271,7 @@ class CountsResult:
     def packed_counts(
         self,
     ) -> tuple[npt.NDArray[np.uint64], npt.NDArray[np.uint64]]: ...
+    def _repr_svg_(self) -> str: ...
 
 @final
 class CompiledSampler:

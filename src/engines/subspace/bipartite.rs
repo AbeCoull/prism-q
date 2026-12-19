@@ -7,63 +7,18 @@ use crate::error::Result;
 use crate::hash::FxHashMap;
 use crate::observable::i_pow;
 
-use super::bipartite_helpers::{apply_sector_pairs, sector_pauli_transitions};
+use super::bipartite_helpers::{SectorData, apply_sector_pairs, sector_pauli_transitions};
 use super::detect::{DiagOp, Mix2qOp, Mix4qOp, SubspaceOp, SubspacePlan};
 use super::kernels::{
     CombinadicTable, ExtraMcuOp, apply_2x2_cross_rows_pairs, apply_2x2_single_row_pairs,
-    apply_cross_diag_row, build_pair_table, dot_rows, generate_masks, mul_slices_complex,
-    negate_off_diag, scale_slice_complex, use_parallel,
+    apply_cross_diag_row, dot_rows, generate_masks, mul_slices_complex, negate_off_diag,
+    scale_slice_complex, use_parallel,
 };
 
 #[derive(Debug, Clone, Copy)]
 enum QubitLoc {
     Fixed(bool),
     Sector { sec: usize, local: usize },
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct SectorData {
-    qubits: Vec<usize>,
-    pub(super) k: usize,
-    dim: usize,
-    outer: usize,
-    inner: usize,
-    pub(super) masks: Vec<u32>,
-    pub(super) table: CombinadicTable,
-    pair_cache: FxHashMap<(usize, usize), Vec<(u32, u32)>>,
-}
-
-impl SectorData {
-    fn get_or_build_pairs(&mut self, p: usize, q: usize) -> &[(u32, u32)] {
-        let entry = self
-            .pair_cache
-            .entry((p, q))
-            .or_insert_with(|| build_pair_table(&self.masks, &self.table, self.k, p, q));
-        entry.as_slice()
-    }
-
-    #[inline(always)]
-    fn global_to_local_mask(&self, global_mask: u64) -> u32 {
-        let mut local = 0u32;
-        for (bit, &q) in self.qubits.iter().enumerate() {
-            if (global_mask >> q) & 1 == 1 {
-                local |= 1u32 << bit;
-            }
-        }
-        local
-    }
-
-    #[inline(always)]
-    fn local_to_global_mask(&self, local_mask: u32) -> u64 {
-        let mut global = 0u64;
-        let mut m = local_mask;
-        while m != 0 {
-            let bit = m.trailing_zeros() as usize;
-            global |= 1u64 << self.qubits[bit];
-            m &= m - 1;
-        }
-        global
-    }
 }
 
 /// Zero-hash factorized subspace statevector for `S >= 2` conserved `U(1)` sectors.
@@ -87,6 +42,12 @@ impl BipartiteSubspaceSv {
 
     pub(super) fn new_zero(plan: &SubspacePlan) -> Result<Self> {
         Self::allocate(plan)
+    }
+
+    pub(super) fn reset_to_initial(&mut self, initial_mask: u64, initial_phase: Complex64) {
+        self.state.fill(Complex64::new(0.0, 0.0));
+        let init_idx = self.basis_to_flat_index(initial_mask);
+        self.state[init_idx] = initial_phase;
     }
 
     fn allocate(plan: &SubspacePlan) -> Result<Self> {

@@ -6,6 +6,7 @@ mod bipartite_helpers;
 mod detect;
 mod half_split;
 mod kernels;
+mod ops;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,9 @@ use crate::error::Result;
 use crate::observable::{PauliObservable, pauli_masks};
 use crate::pauli::PauliTerm;
 
-pub(crate) use adjoint::{can_run_subspace_adjoint, try_subspace_adjoint_gradient};
+pub(crate) use adjoint::{
+    PreparedSubspaceAdjoint, can_run_subspace_adjoint, try_subspace_adjoint_gradient,
+};
 pub(crate) use detect::{SubspaceKind, SubspacePlan, detect_subspace_plan};
 
 /// Factorized subspace statevector storage shared between forward simulation and adjoint gradients.
@@ -46,6 +49,13 @@ impl SubspaceState {
             SubspaceKind::SingleHalfSplit => Ok(Self::HalfSplit(Box::new(
                 half_split::HalfSplitSubspaceSv::new_zero(plan)?,
             ))),
+        }
+    }
+
+    fn reset_to_initial(&mut self, initial_mask: u64, initial_phase: Complex64) {
+        match self {
+            Self::Bipartite(sv) => sv.reset_to_initial(initial_mask, initial_phase),
+            Self::HalfSplit(sv) => sv.reset_to_initial(initial_mask, initial_phase),
         }
     }
 

@@ -14,7 +14,7 @@ use crate::limits::ResolvedLimits;
 use crate::observable::{i_pow, pauli_masks};
 
 use super::SubspaceState;
-use super::detect::{SubspaceOp, SubspacePlan, detect_subspace_plan};
+use super::detect::{SubspaceOp, SubspacePlan, detect_subspace_plan, recompile_subspace_ops};
 
 type PauliGroupTerms = SmallVec<[(f64, u64, u32); 8]>;
 
@@ -169,6 +169,185 @@ fn check_adjoint_subspace_soundness(
         }
     }
     true
+}
+
+#[derive(Clone)]
+enum SubspaceEvalStep {
+    None,
+    Diag {
+        zmasks: Vec<u64>,
+        links: Vec<(usize, f64)>,
+    },
+    Mix(Vec<(u64, u64, u32, usize, f64)>),
+}
+
+/// Cached subspace adjoint plan, pre-parsed observable masks, generator schedule, and
+/// reusable `phi`/`lambda` workspace buffers across repeated `PreparedAdjoint::evaluate`
+/// calls.
+#[derive(Clone)]
+pub(crate) struct PreparedSubspaceAdjoint {
+    initial_mask: u64,
+    masked_ham: Vec<(f64, u64, u64, u32)>,
+    steps: Vec<SubspaceEvalStep>,
+    earliest_op: Option<usize>,
+    phi: SubspaceState,
+    lambda: SubspaceState,
+}
+
+impl PreparedSubspaceAdjoint {
+    /// Detect the `U(1)` subspace, verify adjoint soundness, precompute generator masks,
+    /// and allocate reusable `phi`/`lambda` subspace states once at prepare time.
+    pub(crate) fn build(
+        circuit: &Circuit,
+        hamiltonian: &[(f64, Vec<PauliTerm>)],
+        params: &Parameters,
+        limits: &ResolvedLimits,
+    ) -> Result<Option<Self>> {
+        let Some(plan) = detect_subspace_plan(circuit, limits, true) else {
+            return Ok(None);
+        };
+        let mut masked_ham = Vec::with_capacity(hamiltonian.len());
+        for (coeff, terms) in hamiltonian {
+            let (xm, zm, ny) = pauli_masks(terms, circuit.num_qubits)?;
+            masked_ham.push((*coeff, xm as u64, zm as u64, ny));
+        }
+        if !check_adjoint_subspace_soundness(circuit, &plan, &masked_ham, params) {
+            return Ok(None);
+        }
+
+        let phi = SubspaceState::new(&plan)?;
+        let lambda = SubspaceState::new_zero(&plan)?;
+
+        let mut inst_to_op: FxHashMap<usize, usize> = FxHashMap::default();
+        for (op_idx, sources) in plan.op_sources.iter().enumerate() {
+            for &inst_idx in sources {
+                inst_to_op.insert(inst_idx, op_idx);
+            }
+        }
+
+        let mut links_per_op: Vec<SmallVec<[ParamLink; 2]>> = vec![SmallVec::new(); plan.ops.len()];
+        let mut earliest_op: Option<usize> = None;
+        for &link in params.links() {
+            if let Some(&op_idx) = inst_to_op.get(&link.instruction) {
+                links_per_op[op_idx].push(link);
+                earliest_op = Some(earliest_op.map_or(op_idx, |e| e.min(op_idx)));
+            }
+        }
+
+        let mut steps = Vec::with_capacity(plan.ops.len());
+        for (op, op_links) in plan.ops.iter().zip(&links_per_op) {
+            if op_links.is_empty() {
+                steps.push(SubspaceEvalStep::None);
+                continue;
+            }
+            match op {
+                SubspaceOp::DiagLayer(_) => {
+                    let mut zmasks = Vec::with_capacity(op_links.len());
+                    let mut links = Vec::with_capacity(op_links.len());
+                    for link in op_links {
+                        let Instruction::Gate { gate, targets } =
+                            &circuit.instructions[link.instruction]
+                        else {
+                            unreachable!("validated parameter link points to a gate");
+                        };
+                        let kind = gate
+                            .pauli_generator()
+                            .expect("validated parameter link is differentiable");
+                        let (_xm, zm, _ny) = generator_masks(kind, targets);
+                        debug_assert_eq!(_xm, 0);
+                        debug_assert_eq!(_ny, 0);
+                        zmasks.push(zm as u64);
+                        links.push((link.slot, link.scale));
+                    }
+                    steps.push(SubspaceEvalStep::Diag { zmasks, links });
+                }
+                SubspaceOp::Mix2q(_) | SubspaceOp::Mix4q(_) => {
+                    let mut entries = Vec::with_capacity(op_links.len());
+                    for link in op_links {
+                        let Instruction::Gate { gate, targets } =
+                            &circuit.instructions[link.instruction]
+                        else {
+                            unreachable!("validated parameter link points to a gate");
+                        };
+                        let kind = gate
+                            .pauli_generator()
+                            .expect("validated parameter link is differentiable");
+                        let (xm, zm, ny) = generator_masks(kind, targets);
+                        entries.push((xm as u64, zm as u64, ny, link.slot, link.scale));
+                    }
+                    steps.push(SubspaceEvalStep::Mix(entries));
+                }
+            }
+        }
+
+        Ok(Some(Self {
+            initial_mask: plan.initial_mask,
+            masked_ham,
+            steps,
+            earliest_op,
+            phi,
+            lambda,
+        }))
+    }
+
+    /// Evaluate `<H>` and write its exact gradient into `grad_out` (assumed zeroed) for a
+    /// newly bound `circuit`, returning `None` if this parameter binding breaks the cached
+    /// subspace op structure.
+    pub(crate) fn evaluate_into(&mut self, circuit: &Circuit, grad_out: &mut [f64]) -> Option<f64> {
+        let (initial_mask, initial_phase, ops) = recompile_subspace_ops(circuit)?;
+        if initial_mask != self.initial_mask || ops.len() != self.steps.len() {
+            return None;
+        }
+        for (op, step) in ops.iter().zip(&self.steps) {
+            let compatible = match step {
+                SubspaceEvalStep::None => true,
+                SubspaceEvalStep::Diag { .. } => matches!(op, SubspaceOp::DiagLayer(_)),
+                SubspaceEvalStep::Mix(_) => {
+                    matches!(op, SubspaceOp::Mix2q(_) | SubspaceOp::Mix4q(_))
+                }
+            };
+            if !compatible {
+                return None;
+            }
+        }
+
+        self.phi.reset_to_initial(initial_mask, initial_phase);
+        for op in &ops {
+            self.phi.apply_op(op);
+        }
+
+        let value = self
+            .phi
+            .apply_hamiltonian_projected(&self.masked_ham, &mut self.lambda);
+
+        let Some(earliest) = self.earliest_op else {
+            return Some(value);
+        };
+
+        for op_idx in (earliest..ops.len()).rev() {
+            match &self.steps[op_idx] {
+                SubspaceEvalStep::None => {}
+                SubspaceEvalStep::Diag { zmasks, links } => {
+                    let im_vals = self.phi.diag_sandwiches_im(&self.lambda, zmasks);
+                    for (&(slot, scale), im_val) in links.iter().zip(im_vals) {
+                        grad_out[slot] += scale * im_val;
+                    }
+                }
+                SubspaceEvalStep::Mix(entries) => {
+                    for &(xm, zm, ny, slot, scale) in entries {
+                        let im_val = self.phi.pauli_sandwich(&self.lambda, xm, zm, ny).im;
+                        grad_out[slot] += scale * im_val;
+                    }
+                }
+            }
+            if op_idx > earliest {
+                self.phi.apply_op_inverse(&ops[op_idx]);
+                self.lambda.apply_op_inverse(&ops[op_idx]);
+            }
+        }
+
+        Some(value)
+    }
 }
 
 /// True when `try_subspace_adjoint_gradient` will accept this gradient request.

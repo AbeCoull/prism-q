@@ -4,6 +4,7 @@
 use num_complex::Complex64;
 
 use super::detect_multi::{U1GateKind, U1MultiGate2q, Z2Gate2q};
+use super::sample::{right_canonicalize_blocks_generic, sample_blocks_batched_generic};
 use super::tebd::{
     BondLambda, ChargeBlock, ChargeStep, LayerReport, SectorSvdOut, SiteBlocks, TaskDesc,
     U1WorkerScratch, add_scaled_submatrix, apply_diag_1q_sites, execute_sector_tasks,
@@ -781,4 +782,40 @@ impl MultiSymMps {
             )
         }
     }
+
+    pub(super) fn into_right_parts(self) -> (Vec<SiteBlocks<ChargeKey>>, Vec<u8>) {
+        (self.right, self.site_comp)
+    }
+}
+
+pub(super) fn right_canonicalize_u1_multi_blocks(
+    right: &mut [SiteBlocks<ChargeKey>],
+    site_comp: &[u8],
+) {
+    let step = U1MultiChargeStep(site_comp);
+    right_canonicalize_blocks_generic(right, &step);
+}
+
+pub(super) fn sample_u1_multi_blocks_batched(
+    right: &[SiteBlocks<ChargeKey>],
+    site_comp: &[u8],
+    site_to_logical: &[usize],
+    samples: &mut crate::backend::BasisSamples,
+    seed: u64,
+) -> Result<()> {
+    let step = U1MultiChargeStep(site_comp);
+    sample_blocks_batched_generic(right, &step, site_to_logical, samples, seed)
+}
+
+pub(super) fn right_canonicalize_z2_blocks(right: &mut [SiteBlocks<ChargeKey>]) {
+    right_canonicalize_blocks_generic(right, &Z2ChargeStep);
+}
+
+pub(super) fn sample_z2_blocks_batched(
+    right: &[SiteBlocks<ChargeKey>],
+    site_to_logical: &[usize],
+    samples: &mut crate::backend::BasisSamples,
+    seed: u64,
+) -> Result<()> {
+    sample_blocks_batched_generic(right, &Z2ChargeStep, site_to_logical, samples, seed)
 }

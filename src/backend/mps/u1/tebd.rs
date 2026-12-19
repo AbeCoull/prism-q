@@ -1414,7 +1414,7 @@ pub(super) struct U1Mps {
     pub(super) lambda: Vec<BondLambda<u16>>,
 }
 
-struct U1ChargeStep;
+pub(super) struct U1ChargeStep;
 
 impl ChargeStep<u16> for U1ChargeStep {
     #[inline(always)]

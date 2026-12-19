@@ -120,7 +120,7 @@ impl MpsBackend {
         br: usize,
         judge: bool,
     ) -> bool {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let mut remaining = theta.to_vec();
         let mut cur_bl = bl;
         let mut remaining_dim = 1usize << n;

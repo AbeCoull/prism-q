@@ -1191,7 +1191,7 @@ impl MpsBackend {
 
     /// Execute an extracted `DenseTebdPlan` through inversion-free Hastings canonical TEBD.
     pub(super) fn execute_dense_tebd_plan(&mut self, plan: &DenseTebdPlan) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         if plan.layers.is_empty() {
             for &(site, ref mat) in &plan.trailing_1q {
                 self.apply_single_qubit_gate(site, mat);

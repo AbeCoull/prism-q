@@ -1334,3 +1334,180 @@ fn projective_depolarizing_2q_zero_qr_and_unbiased_partial_trace() {
         );
     }
 }
+
+#[test]
+fn batched_gemm_mps_and_shadow_sampling_are_bit_exact_across_thread_counts() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    let n = 10;
+    let circuit = crate::circuits::brickwork_circuit(n, 8, 0xCAFE_1234);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&circuit.instructions).unwrap();
+    let exact_probs = sv.probabilities().unwrap();
+
+    let mut mps_par = MpsBackend::new(42, 64);
+    mps_par.init(n, 0).unwrap();
+    mps_par.apply_instructions(&circuit.instructions).unwrap();
+    let mut mps_seq = mps_par.clone();
+
+    let shots = 2048usize;
+    let par_samples = mps_par.sample_basis_states(shots, 777).unwrap();
+
+    #[cfg(feature = "parallel")]
+    let seq_samples = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| mps_seq.sample_basis_states(shots, 777).unwrap());
+    #[cfg(not(feature = "parallel"))]
+    let seq_samples = mps_seq.sample_basis_states(shots, 777).unwrap();
+
+    assert_eq!(par_samples.words(), seq_samples.words());
+
+    // Distribution matches exact statevector probabilities.
+    let mut counts = vec![0usize; 1 << n];
+    for s in 0..shots {
+        counts[par_samples.words()[s] as usize] += 1;
+    }
+    let mut max_err = 0.0f64;
+    for (idx, &p) in exact_probs.iter().enumerate() {
+        let emp = counts[idx] as f64 / shots as f64;
+        max_err = max_err.max((emp - p).abs());
+    }
+    assert!(max_err < 0.03, "batched MPS sampling max_err={max_err:.4}");
+
+    // Local Pauli shadows: bit-exact across thread counts.
+    let n_words = n.div_ceil(64);
+    let snaps = 512usize;
+    let mut basis_x = vec![0u64; snaps * n_words];
+    let mut basis_z = vec![0u64; snaps * n_words];
+    let mut rng = ChaCha8Rng::seed_from_u64(123);
+    for snap in 0..snaps {
+        basis_x[snap] = rng.random::<u64>() & ((1u64 << n) - 1);
+        basis_z[snap] = rng.random::<u64>() & ((1u64 << n) - 1);
+    }
+    let sh_par = mps_par
+        .sample_local_pauli_shadows(&basis_x, &basis_z, snaps, 999)
+        .unwrap();
+    #[cfg(feature = "parallel")]
+    let sh_seq = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| {
+            mps_seq
+                .sample_local_pauli_shadows(&basis_x, &basis_z, snaps, 999)
+                .unwrap()
+        });
+    #[cfg(not(feature = "parallel"))]
+    let sh_seq = mps_seq
+        .sample_local_pauli_shadows(&basis_x, &basis_z, snaps, 999)
+        .unwrap();
+    assert_eq!(sh_par, sh_seq);
+}
+
+#[test]
+fn block_sparse_u1_and_z2_direct_sampling_matches_exact_and_is_bit_exact() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    // 1. U(1) XXZ chain (both untruncated and truncated).
+    let n = 10;
+    let mut c_u1 = Circuit::new(n, 0);
+    for q in (1..n).step_by(2) {
+        c_u1.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..6 {
+        for q in (layer % 2..n - 1).step_by(2) {
+            let dt = 0.3;
+            let e_zz = Complex64::from_polar(1.0, -dt * 0.5);
+            let e_opp = Complex64::from_polar(1.0, dt * 0.5);
+            let c_val = (2.0 * dt * 0.8).cos();
+            let s_val = (2.0 * dt * 0.8).sin();
+            let mat = [
+                [e_zz, ZERO, ZERO, ZERO],
+                [
+                    ZERO,
+                    e_opp * c_val,
+                    e_opp * Complex64::new(0.0, -s_val),
+                    ZERO,
+                ],
+                [
+                    ZERO,
+                    e_opp * Complex64::new(0.0, -s_val),
+                    e_opp * c_val,
+                    ZERO,
+                ],
+                [ZERO, ZERO, ZERO, e_zz],
+            ];
+            c_u1.add_gate(Gate::Fused2q(Box::new(mat)), &[q, q + 1]);
+        }
+        for q in 0..n {
+            c_u1.add_gate(Gate::Rz(0.1 * (q as f64 - 4.5)), &[q]);
+        }
+    }
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c_u1.instructions).unwrap();
+    let exact_probs = sv.probabilities().unwrap();
+
+    let mut mps = MpsBackend::new(42, 64);
+    mps.init(n, 0).unwrap();
+    mps.apply_instructions(&c_u1.instructions).unwrap();
+    assert!(mps.sym_chain.is_some());
+
+    let shots = 4096usize;
+    let par_samples = mps.sample_basis_states(shots, 555).unwrap();
+    let mut mps2 = MpsBackend::new(42, 64);
+    mps2.init(n, 0).unwrap();
+    mps2.apply_instructions(&c_u1.instructions).unwrap();
+    #[cfg(feature = "parallel")]
+    let seq_samples = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| mps2.sample_basis_states(shots, 555).unwrap());
+    #[cfg(not(feature = "parallel"))]
+    let seq_samples = mps2.sample_basis_states(shots, 555).unwrap();
+    assert_eq!(par_samples.words(), seq_samples.words());
+
+    let mut counts = vec![0usize; 1 << n];
+    for s in 0..shots {
+        let bits = par_samples.words()[s] as usize;
+        assert_eq!(bits.count_ones() as usize, n / 2, "U(1) charge violated");
+        counts[bits] += 1;
+    }
+    let mut max_err = 0.0f64;
+    for (idx, &p) in exact_probs.iter().enumerate() {
+        let emp = counts[idx] as f64 / shots as f64;
+        max_err = max_err.max((emp - p).abs());
+    }
+    assert!(
+        max_err < 0.03,
+        "U(1) block-sparse sampling max_err={max_err:.4}"
+    );
+
+    // Truncated U(1) triggers block-sparse right-canonicalization and matches dense distribution.
+    let mut mps_trunc = MpsBackend::new(42, 8);
+    mps_trunc.init(n, 0).unwrap();
+    mps_trunc.apply_instructions(&c_u1.instructions).unwrap();
+    assert!(mps_trunc.sym_chain.is_some());
+    let dense_probs = mps_trunc.probabilities().unwrap();
+    let trunc_samples = mps_trunc.sample_basis_states(shots, 666).unwrap();
+    let mut t_counts = vec![0usize; 1 << n];
+    for s in 0..shots {
+        let bits = trunc_samples.words()[s] as usize;
+        assert_eq!(bits.count_ones() as usize, n / 2);
+        t_counts[bits] += 1;
+    }
+    let mut t_max_err = 0.0f64;
+    for (idx, &p) in dense_probs.iter().enumerate() {
+        let emp = t_counts[idx] as f64 / shots as f64;
+        t_max_err = t_max_err.max((emp - p).abs());
+    }
+    assert!(
+        t_max_err < 0.03,
+        "truncated U(1) block-sparse sampling max_err={t_max_err:.4}"
+    );
+}

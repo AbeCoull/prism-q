@@ -78,7 +78,7 @@ impl MpsBackend {
     /// since truncation leaves the chain's own weight anywhere under one. The
     /// write lands on the center, so the gauge comes through it intact.
     fn project_site_outcome(&mut self, site: usize, outcome: usize, weights: [f64; 2]) -> f64 {
-        self.fresh_zero = false;
+        self.mark_mutated();
         debug_assert_eq!(self.center, Some(site), "a projection off the center");
         if !self.cuts_can_lose_weight() {
             self.center = None;
@@ -113,7 +113,7 @@ impl MpsBackend {
     /// outcome 1. Takes both Born weights and judges the outcome by its share,
     /// as [`Self::project_site_outcome`] does.
     fn collapse_site_to_zero(&mut self, site: usize, outcome: usize, weights: [f64; 2]) {
-        self.fresh_zero = false;
+        self.mark_mutated();
         debug_assert_eq!(self.center, Some(site), "a reset off the center");
         if !self.cuts_can_lose_weight() {
             self.center = None;

@@ -99,6 +99,7 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(16)]
     fn limits_capped_output_len_no_shift_overflow() {
         let num_qubits: usize = kani::any();
         let cap_val: usize = kani::any();

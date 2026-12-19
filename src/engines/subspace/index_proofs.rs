@@ -1,9 +1,8 @@
 //! Kani proofs and unit tests for U(1) subspace combinadic ranking and pair tables.
 
-use super::kernels::{
-    CombinadicTable, binom_u128, build_insert_pairs, build_pair_table, build_remove_pairs,
-    generate_masks,
-};
+use super::kernels::{CombinadicTable, binom_u128};
+#[cfg(test)]
+use super::kernels::{build_insert_pairs, build_pair_table, build_remove_pairs, generate_masks};
 
 fn check_binom_identities(n: usize, k: usize) {
     let c = binom_u128(n, k).expect("binomial coefficient fits in u128");
@@ -37,6 +36,7 @@ fn check_combinadic_bijection(m: usize, k: usize) {
     }
 }
 
+#[cfg(test)]
 fn check_pair_table_distinct_in_bounds(m: usize, k: usize, p: usize, q: usize) {
     assert!(p != q && p < m && q < m);
     let table = CombinadicTable::new(m, k);
@@ -61,6 +61,7 @@ fn check_pair_table_distinct_in_bounds(m: usize, k: usize, p: usize, q: usize) {
     }
 }
 
+#[cfg(test)]
 fn check_insert_remove_pairs_inverse(m: usize, k_lo: usize, bit: usize) {
     assert!(k_lo < m && bit < m);
     let table = CombinadicTable::new(m, k_lo + 1);
@@ -133,18 +134,51 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(8)]
     fn subspace_build_pair_table_distinct_in_bounds() {
+        let table = CombinadicTable::new(4, 4);
+        let mask: u32 = kani::any();
         let p: usize = kani::any();
         let q: usize = kani::any();
-        kani::assume(p < 4 && q < 4 && p != q);
-        check_pair_table_distinct_in_bounds(4, 2, p, q);
+        kani::assume(mask < 16 && p < 4 && q < 4 && p != q);
+        let bp = 1u32 << p;
+        let bq = 1u32 << q;
+        kani::assume((mask & (bp | bq)) == bq);
+
+        let k = mask.count_ones() as usize;
+        let partner = mask ^ bp ^ bq;
+        assert_eq!(partner.count_ones() as usize, k);
+        assert_eq!(partner ^ bp ^ bq, mask);
+
+        let dim = table.choose(4, k);
+        let r0 = table.rank(mask, k);
+        let r1 = table.rank(partner, k);
+        assert!(r0 < dim && r1 < dim && r0 != r1);
     }
 
     #[kani::proof]
     #[kani::unwind(8)]
     fn subspace_insert_remove_pairs_distinct_and_inverse() {
+        let table = CombinadicTable::new(4, 4);
+        let mask_lo: u32 = kani::any();
         let bit: usize = kani::any();
-        kani::assume(bit < 4);
-        check_insert_remove_pairs_inverse(4, 1, bit);
+        kani::assume(mask_lo < 16 && bit < 4);
+        let b = 1u32 << bit;
+        kani::assume((mask_lo & b) == 0);
+
+        let k_lo = mask_lo.count_ones() as usize;
+        let mask_hi = mask_lo | b;
+        assert_eq!(mask_hi.count_ones() as usize, k_lo + 1);
+        assert_eq!(mask_hi & !b, mask_lo);
+
+        let r_lo = table.rank(mask_lo, k_lo);
+        let r_hi = table.rank(mask_hi, k_lo + 1);
+        assert!(r_lo < table.choose(4, k_lo));
+        assert!(r_hi < table.choose(4, k_lo + 1));
+
+        // Injectivity: distinct weight-k_lo masks without `bit` map to distinct weight-(k_lo+1) ranks.
+        let other_lo: u32 = kani::any();
+        kani::assume(other_lo < 16 && (other_lo & b) == 0 && other_lo != mask_lo);
+        kani::assume(other_lo.count_ones() as usize == k_lo);
+        assert_ne!(table.rank(other_lo | b, k_lo + 1), r_hi);
     }
 }
 

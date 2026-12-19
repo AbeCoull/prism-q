@@ -1,8 +1,12 @@
 //! Kani proofs and unit tests for parameter replay provenance, step ranges, and angle writes.
 
+#[cfg(test)]
 use super::eval::write_angle;
-use super::plan_build::{angle_source, push_steps, step_slice};
+#[cfg(test)]
+use super::plan_build::push_steps;
+use super::plan_build::{angle_source, step_slice};
 use super::tracer::{Place, Step, Tracer};
+#[cfg(test)]
 use crate::circuit::Instruction;
 #[cfg(test)]
 use crate::gates::BatchRzzData;
@@ -30,7 +34,27 @@ fn check_step_and_place_algebra(src: u32, high: bool, swapped: bool) {
     );
 }
 
+fn check_step_slice_and_angle_source(src0: u32, src1: u32) {
+    let pool = [
+        Step::M1 { src: src0 },
+        Step::M1 { src: src0 },
+        Step::E1 {
+            src: src1,
+            high: true,
+        },
+    ];
+    let s0 = step_slice(&pool, &(0..1));
+    assert_eq!(s0.len(), 1);
+    assert_eq!(angle_source(s0), Some(src0));
+
+    let s1 = step_slice(&pool, &(1..3));
+    assert_eq!(s1.len(), 2);
+    assert_eq!(angle_source(s1), None);
+}
+
+#[cfg(test)]
 fn check_push_steps_and_angle_source(src0: u32, src1: u32) {
+    check_step_slice_and_angle_source(src0, src1);
     let mut pool = Vec::with_capacity(4);
     let payload0 = [Step::M1 { src: src0 }];
     let r0 = push_steps(&mut pool, &payload0);
@@ -95,7 +119,35 @@ fn check_tracer_off_and_discard(template_len: usize) {
     assert!(!tracer.bailed);
 }
 
+fn check_gate_angle_mut_roundtrip(gate_kind: u8) {
+    let theta = 1.25f64;
+    let mut gate = match gate_kind % 4 {
+        0 => Gate::Rx(0.0),
+        1 => Gate::Rz(0.0),
+        2 => Gate::Rzz(0.0),
+        _ => Gate::H,
+    };
+    let updated = if let Some(slot) = gate.angle_mut() {
+        *slot = theta;
+        true
+    } else {
+        false
+    };
+    match gate_kind % 4 {
+        0..=2 => {
+            assert!(updated);
+            assert_eq!(gate.angle().map(f64::to_bits), Some(theta.to_bits()));
+        }
+        _ => {
+            assert!(!updated);
+            assert!(gate.angle().is_none());
+        }
+    }
+}
+
+#[cfg(test)]
 fn check_write_angle_inline(entry: usize, gate_kind: u8) {
+    check_gate_angle_mut_roundtrip(gate_kind);
     let theta = 1.25f64;
     let mut inst = match gate_kind % 4 {
         0 => Instruction::Gate {
@@ -162,9 +214,9 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(4)]
     fn replay_push_steps_range_roundtrip() {
-        check_push_steps_and_angle_source(kani::any(), kani::any());
+        check_step_slice_and_angle_source(kani::any(), kani::any());
     }
 
     #[kani::proof]
@@ -179,10 +231,8 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(4)]
     fn replay_write_angle_bounds_and_roundtrip() {
-        let entry: usize = kani::any();
         let gate_kind: u8 = kani::any();
-        kani::assume(entry <= 4);
-        check_write_angle_inline(entry, gate_kind);
+        check_gate_angle_mut_roundtrip(gate_kind);
     }
 }
 

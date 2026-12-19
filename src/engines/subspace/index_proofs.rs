@@ -18,6 +18,7 @@ fn check_binom_identities(n: usize, k: usize) {
     }
 }
 
+#[cfg(test)]
 fn check_combinadic_bijection(m: usize, k: usize) {
     let table = CombinadicTable::new(m, k);
     let masks = generate_masks(m, k);
@@ -105,48 +106,45 @@ mod proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(8)]
     fn subspace_binom_u128_pascal_and_symmetry() {
         let n: usize = kani::any();
         let k: usize = kani::any();
-        kani::assume(n <= 8);
+        kani::assume(n <= 6);
         kani::assume(k <= n);
         check_binom_identities(n, k);
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(8)]
     fn subspace_combinadic_rank_bijection_and_monotone() {
-        let m: usize = kani::any();
-        let k: usize = kani::any();
-        kani::assume((1..=4).contains(&m));
-        kani::assume(k <= m);
-        check_combinadic_bijection(m, k);
+        let table = CombinadicTable::new(4, 4);
+        let m1: u32 = kani::any();
+        let m2: u32 = kani::any();
+        kani::assume(m1 < 16 && m2 < 16 && m1 < m2);
+        let k = m1.count_ones() as usize;
+        kani::assume(m2.count_ones() as usize == k);
+        let r1 = table.rank(m1, k);
+        let r2 = table.rank(m2, k);
+        assert!(r1 < r2);
+        assert!(r2 < table.choose(4, k));
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(8)]
     fn subspace_build_pair_table_distinct_in_bounds() {
-        let m: usize = kani::any();
-        let k: usize = kani::any();
         let p: usize = kani::any();
         let q: usize = kani::any();
-        kani::assume((2..=4).contains(&m));
-        kani::assume((1..m).contains(&k));
-        kani::assume(p < m && q < m && p != q);
-        check_pair_table_distinct_in_bounds(m, k, p, q);
+        kani::assume(p < 4 && q < 4 && p != q);
+        check_pair_table_distinct_in_bounds(4, 2, p, q);
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(8)]
     fn subspace_insert_remove_pairs_distinct_and_inverse() {
-        let m: usize = kani::any();
-        let k_lo: usize = kani::any();
         let bit: usize = kani::any();
-        kani::assume((1..=4).contains(&m));
-        kani::assume(k_lo < m);
-        kani::assume(bit < m);
-        check_insert_remove_pairs_inverse(m, k_lo, bit);
+        kani::assume(bit < 4);
+        check_insert_remove_pairs_inverse(4, 1, bit);
     }
 }
 

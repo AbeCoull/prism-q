@@ -147,13 +147,13 @@ class TestMetricsAndStats(unittest.TestCase):
         policy = get_policy("exact_dense")
         # abs err = 1e-11 <= obs_abs (1e-10), but for huge ref=1e20, wait: check small ref and large ref.
         # For ref = 1e-11, actual = 2e-11: abs err = 1e-11 <= 1e-10, rel err = 1.0 -> abs passes (near-zero ref).
-        ok_small, _, _ = compare_observables(2e-11, 1e-11, policy)
+        ok_small, _, _ = compare_observables(np.array([2e-11]), np.array([1e-11]), policy)
         self.assertTrue(ok_small)
         # For ref = 100.0, actual = 100.0 + 5e-9: abs err = 5e-9 > 1e-10 AND rel err = 5e-11 <= 1e-9 -> passes via rel!
         # Whereas for ref = 100.0, actual = 100.0 + 5e-7: abs err = 5e-7 > 1e-10 AND rel err = 5e-9 > 1e-9 -> FAIL!
-        ok_large, _, _ = compare_observables(100.0 + 5e-9, 100.0, policy)
+        ok_large, _, _ = compare_observables(np.array([100.0 + 5e-9]), np.array([100.0]), policy)
         self.assertTrue(ok_large)
-        ok_bad, _, _ = compare_observables(100.0 + 5e-7, 100.0, policy)
+        ok_bad, _, _ = compare_observables(np.array([100.0 + 5e-7]), np.array([100.0]), policy)
         self.assertFalse(ok_bad)
 
     def test_approximate_bound_validation_hardening(self) -> None:
@@ -299,6 +299,8 @@ class TestOraclesAndMinimizer(unittest.TestCase):
         self.assertTrue(predicate(reduced))
         self.assertEqual(len(reduced.ops), 2)
         self.assertEqual(reduced.num_qubits, 2)
+        self.assertIsNotNone(reduced.noise)
+        assert reduced.noise is not None
         self.assertEqual(reduced.noise.kind, "none")
         self.assertGreater(evals, 0)
 

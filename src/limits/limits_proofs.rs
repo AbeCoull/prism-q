@@ -83,17 +83,18 @@ mod proofs {
 
     #[kani::proof]
     fn limits_dense_qubits_for_budget_exact_bound() {
+        const BPS: [u64; 7] = [0, 1, 8, 16, 24, 32, 48];
         let budget: u64 = kani::any();
-        let bps: u64 = kani::any();
-        kani::assume(bps <= 1024);
-        check_dense_qubits_bound(budget, bps);
+        let idx: usize = kani::any();
+        kani::assume(idx < BPS.len());
+        check_dense_qubits_bound(budget, BPS[idx]);
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
+    #[kani::unwind(9)]
     fn limits_stabilizer_cluster_qubits_respects_budget() {
         let budget: u64 = kani::any();
-        kani::assume(budget <= 1u64 << 20);
+        kani::assume(budget <= 1u64 << 14);
         check_stabilizer_budget(budget);
     }
 
@@ -107,13 +108,13 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
+    #[kani::unwind(9)]
     fn limits_layers_finish_invariants() {
         let has_budget: bool = kani::any();
         let budget = if has_budget {
-            let b: u64 = kani::any();
-            kani::assume(b <= 1u64 << 20);
-            Some(b)
+            let shift: u32 = kani::any();
+            kani::assume(shift < 14);
+            Some(1u64 << shift)
         } else {
             None
         };

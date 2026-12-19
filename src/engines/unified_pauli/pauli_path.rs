@@ -371,7 +371,7 @@ impl<K: SpdKey> WeightedPauliSum<K> {
     ///
     /// The unital part scales coefficients in place. Non-unital identity branches merge
     /// into existing terms or append new ones through the flat reusable index table.
-    fn apply_backward_channel(&mut self, action: &ChannelAction<f64>, qubits: &[usize]) {
+    pub(super) fn apply_backward_channel(&mut self, action: &ChannelAction<f64>, qubits: &[usize]) {
         match action {
             &ChannelAction::Local {
                 lambda,

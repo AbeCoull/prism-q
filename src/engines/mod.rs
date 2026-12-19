@@ -9,6 +9,7 @@ pub(crate) mod adjoint_gradient;
 #[cfg(feature = "gpu")]
 pub(crate) mod adjoint_gradient_gpu;
 pub(crate) mod calibration;
+pub mod causal_comb;
 pub(crate) mod clifford_register;
 pub(crate) mod compiled;
 pub mod cubic_phase;
@@ -31,3 +32,4 @@ pub mod supersite;
 pub mod surrogate;
 pub(crate) mod trajectory;
 pub mod unified_pauli;
+pub use unified_pauli::primal_dual;

@@ -1972,6 +1972,63 @@ pub fn prism_q::distributed::exchange_chunk() -> usize
 pub fn prism_q::distributed::min_local_qubits() -> usize
 pub fn prism_q::distributed::relabel_enabled() -> bool
 pub mod prism_q::engines
+pub mod prism_q::engines::causal_comb
+pub struct prism_q::engines::causal_comb::CausalCombBlochResult
+pub prism_q::engines::causal_comb::CausalCombBlochResult::bloch: [f64; 3]
+pub prism_q::engines::causal_comb::CausalCombBlochResult::trace_norm: f64
+pub struct prism_q::engines::causal_comb::CausalCombLoopResult
+pub prism_q::engines::causal_comb::CausalCombLoopResult::bloch: [f64; 3]
+pub prism_q::engines::causal_comb::CausalCombLoopResult::bp_bloch: [f64; 3]
+pub prism_q::engines::causal_comb::CausalCombLoopResult::loop_numerator_shift: [f64; 3]
+pub prism_q::engines::causal_comb::CausalCombLoopResult::loop_partition_shift: f64
+pub prism_q::engines::causal_comb::CausalCombLoopResult::num_cycles_corrected: usize
+pub struct prism_q::engines::causal_comb::CausalCombObservableResult
+pub prism_q::engines::causal_comb::CausalCombObservableResult::expectation: f64
+pub prism_q::engines::causal_comb::CausalCombObservableResult::trace_norm: f64
+pub struct prism_q::engines::causal_comb::CausalCombOptions
+pub prism_q::engines::causal_comb::CausalCombOptions::convergence_tol: f64
+pub prism_q::engines::causal_comb::CausalCombOptions::max_bp_iters: usize
+pub prism_q::engines::causal_comb::CausalCombOptions::max_memory_dim: usize
+pub prism_q::engines::causal_comb::CausalCombOptions::svd_epsilon: f64
+impl core::default::Default for prism_q::engines::causal_comb::CausalCombOptions
+pub fn prism_q::engines::causal_comb::CausalCombOptions::default() -> Self
+pub struct prism_q::engines::causal_comb::CausalCombState
+pub prism_q::engines::causal_comb::CausalCombState::bp_iters: usize
+pub prism_q::engines::causal_comb::CausalCombState::converged: bool
+pub prism_q::engines::causal_comb::CausalCombState::max_message_delta: f64
+pub prism_q::engines::causal_comb::CausalCombState::max_truncation_discarded: f64
+pub prism_q::engines::causal_comb::CausalCombState::mean_memory_dim: f64
+pub prism_q::engines::causal_comb::CausalCombState::peak_memory_dim: usize
+impl prism_q::engines::causal_comb::CausalCombState
+pub fn prism_q::engines::causal_comb::CausalCombState::bloch_vector(&self, usize, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombBlochResult>
+pub fn prism_q::engines::causal_comb::CausalCombState::edge_memory_dim(&self, usize, bool) -> usize
+pub fn prism_q::engines::causal_comb::CausalCombState::expectation_1q(&self, usize, prism_q::PauliAxis, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombObservableResult>
+pub fn prism_q::engines::causal_comb::CausalCombState::local_differential_1q(&self, usize, prism_q::PauliAxis, &prism_q::gates::Gate, core::option::Option<usize>, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<f64>
+impl prism_q::engines::causal_comb::CausalCombState
+pub fn prism_q::engines::causal_comb::CausalCombState::bloch_vector_loop_corrected(&self, usize, prism_q::engines::causal_comb::CausalCombOptions, prism_q::engines::causal_comb::LoopCorrectionOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombLoopResult>
+pub fn prism_q::engines::causal_comb::CausalCombState::expectation_1q_loop_corrected(&self, usize, prism_q::PauliAxis, prism_q::engines::causal_comb::CausalCombOptions, prism_q::engines::causal_comb::LoopCorrectionOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombObservableResult>
+pub struct prism_q::engines::causal_comb::CombCircuit
+impl prism_q::engines::causal_comb::CombCircuit
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_1q_gate(&mut self, usize, usize, &prism_q::gates::Gate) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_1q_noise(&mut self, usize, usize, &prism_q::NoiseChannel) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_2q_gate(&mut self, usize, usize, &prism_q::gates::Gate, bool) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_2q_noise(&mut self, usize, usize, &prism_q::NoiseChannel, bool) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_measure_z(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_measure_z_feedforward_x(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::apply_reset(&mut self, usize, usize) -> prism_q::error::Result<()>
+pub fn prism_q::engines::causal_comb::CombCircuit::from_circuit(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::causal_comb::CombCircuit::new(usize, &[(usize, usize, usize)], usize) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::causal_comb::CombCircuit::num_cycles(&self) -> usize
+pub fn prism_q::engines::causal_comb::CombCircuit::num_edges(&self) -> usize
+pub fn prism_q::engines::causal_comb::CombCircuit::num_qubits(&self) -> usize
+pub struct prism_q::engines::causal_comb::LoopCorrectionOptions
+pub prism_q::engines::causal_comb::LoopCorrectionOptions::loop_memory_dim: usize
+pub prism_q::engines::causal_comb::LoopCorrectionOptions::max_cycle_len: usize
+pub prism_q::engines::causal_comb::LoopCorrectionOptions::max_subspace_dim: usize
+pub prism_q::engines::causal_comb::LoopCorrectionOptions::svd_epsilon: f64
+impl core::default::Default for prism_q::engines::causal_comb::LoopCorrectionOptions
+pub fn prism_q::engines::causal_comb::LoopCorrectionOptions::default() -> Self
+pub fn prism_q::engines::causal_comb::solve_cavity_combs(&prism_q::engines::causal_comb::CombCircuit, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombState>
 pub mod prism_q::engines::cubic_phase
 pub struct prism_q::engines::cubic_phase::CubicPhaseOptions
 pub prism_q::engines::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize
@@ -2105,6 +2162,67 @@ pub fn prism_q::engines::orbit::OrbitState::report(&self) -> &prism_q::engines::
 pub fn prism_q::engines::orbit::OrbitState::sample_counts(&self, usize, u64) -> std::collections::hash::map::HashMap<alloc::vec::Vec<u64>, u64>
 pub fn prism_q::engines::orbit::OrbitState::simulate(&prism_q::circuit::Circuit, &prism_q::engines::orbit::OrbitOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::engines::orbit::simulate_orbit(&prism_q::circuit::Circuit, &prism_q::engines::orbit::OrbitOptions) -> prism_q::error::Result<prism_q::engines::orbit::OrbitState>
+pub mod prism_q::engines::primal_dual
+#[non_exhaustive] pub enum prism_q::engines::primal_dual::ForwardGuideKind
+pub prism_q::engines::primal_dual::ForwardGuideKind::Auto
+pub prism_q::engines::primal_dual::ForwardGuideKind::Camps
+pub prism_q::engines::primal_dual::ForwardGuideKind::Mpo
+pub prism_q::engines::primal_dual::ForwardGuideKind::Mps
+#[non_exhaustive] pub enum prism_q::engines::primal_dual::PrimalDualMode
+pub prism_q::engines::primal_dual::PrimalDualMode::Adaptive
+pub prism_q::engines::primal_dual::PrimalDualMode::Adaptive::core_fraction: f64
+pub prism_q::engines::primal_dual::PrimalDualMode::Adaptive::num_trajectories: usize
+pub prism_q::engines::primal_dual::PrimalDualMode::Adaptive::seed: u64
+pub prism_q::engines::primal_dual::PrimalDualMode::Adaptive::target_error: f64
+pub prism_q::engines::primal_dual::PrimalDualMode::Deterministic
+pub prism_q::engines::primal_dual::PrimalDualMode::Martingale
+pub prism_q::engines::primal_dual::PrimalDualMode::Martingale::core_fraction: f64
+pub prism_q::engines::primal_dual::PrimalDualMode::Martingale::num_trajectories: usize
+pub prism_q::engines::primal_dual::PrimalDualMode::Martingale::seed: u64
+pub struct prism_q::engines::primal_dual::DifferentialResult
+pub prism_q::engines::primal_dual::DifferentialResult::base_value: f64
+pub prism_q::engines::primal_dual::DifferentialResult::certified_diff_bound: core::option::Option<f64>
+pub prism_q::engines::primal_dual::DifferentialResult::crn_variance_reduction: core::option::Option<f64>
+pub prism_q::engines::primal_dual::DifferentialResult::diff: f64
+pub prism_q::engines::primal_dual::DifferentialResult::diff_std_error: core::option::Option<f64>
+pub prism_q::engines::primal_dual::DifferentialResult::perturbed_value: f64
+pub prism_q::engines::primal_dual::DifferentialResult::uncoupled_std_error: core::option::Option<f64>
+pub prism_q::engines::primal_dual::DifferentialResult::used_martingale: bool
+pub struct prism_q::engines::primal_dual::PrimalDualOptions
+pub prism_q::engines::primal_dual::PrimalDualOptions::backward_max_terms: usize
+pub prism_q::engines::primal_dual::PrimalDualOptions::checkpoint_stride: usize
+pub prism_q::engines::primal_dual::PrimalDualOptions::forward_guide: prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind
+pub prism_q::engines::primal_dual::PrimalDualOptions::forward_max_bond_dim: usize
+pub prism_q::engines::primal_dual::PrimalDualOptions::forward_svd_epsilon: f64
+pub prism_q::engines::primal_dual::PrimalDualOptions::max_norm_inflation: f64
+pub prism_q::engines::primal_dual::PrimalDualOptions::mode: prism_q::engines::unified_pauli::primal_dual::PrimalDualMode
+pub prism_q::engines::primal_dual::PrimalDualOptions::seed: u64
+impl core::default::Default for prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions
+pub fn prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::default() -> Self
+pub struct prism_q::engines::primal_dual::PrimalDualResult
+pub prism_q::engines::primal_dual::PrimalDualResult::backward_secs: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::certified_error_bound: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::ci_95: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::contraction_secs: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::defect_correction: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::deterministic_value: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::exact_prefix_layers: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::forward_layers_run: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::forward_secs: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::mean_norm_inflation: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::naive_l1_error_bound: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::num_checkpoints: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::num_layers: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::peak_backward_terms: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::peak_forward_bond: usize
+pub prism_q::engines::primal_dual::PrimalDualResult::standalone_backward_value: f64
+pub prism_q::engines::primal_dual::PrimalDualResult::standalone_forward_value: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::std_error: core::option::Option<f64>
+pub prism_q::engines::primal_dual::PrimalDualResult::used_martingale: bool
+pub prism_q::engines::primal_dual::PrimalDualResult::value: f64
+pub fn prism_q::engines::primal_dual::run_primal_dual_differential(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::DifferentialResult>
+pub fn prism_q::engines::primal_dual::run_primal_dual_noisy_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
+pub fn prism_q::engines::primal_dual::run_primal_dual_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 pub mod prism_q::engines::spectral_dm
 pub struct prism_q::engines::spectral_dm::SpectralDmGradient
 pub prism_q::engines::spectral_dm::SpectralDmGradient::gradient: alloc::vec::Vec<f64>
@@ -2217,6 +2335,67 @@ pub fn prism_q::engines::surrogate::TrigonometricSurrogate::eval_many<V: core::c
 pub fn prism_q::engines::surrogate::TrigonometricSurrogate::num_params(&self) -> usize
 pub fn prism_q::engines::surrogate::TrigonometricSurrogate::report(&self) -> &prism_q::engines::surrogate::SurrogateReport
 pub mod prism_q::engines::unified_pauli
+pub mod prism_q::engines::unified_pauli::primal_dual
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind
+pub prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind::Auto
+pub prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind::Camps
+pub prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind::Mpo
+pub prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind::Mps
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::primal_dual::PrimalDualMode
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Adaptive
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Adaptive::core_fraction: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Adaptive::num_trajectories: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Adaptive::seed: u64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Adaptive::target_error: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Deterministic
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Martingale
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Martingale::core_fraction: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Martingale::num_trajectories: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualMode::Martingale::seed: u64
+pub struct prism_q::engines::unified_pauli::primal_dual::DifferentialResult
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::base_value: f64
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::certified_diff_bound: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::crn_variance_reduction: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::diff: f64
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::diff_std_error: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::perturbed_value: f64
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::uncoupled_std_error: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::DifferentialResult::used_martingale: bool
+pub struct prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::backward_max_terms: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::checkpoint_stride: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::forward_guide: prism_q::engines::unified_pauli::primal_dual::ForwardGuideKind
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::forward_max_bond_dim: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::forward_svd_epsilon: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::max_norm_inflation: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::mode: prism_q::engines::unified_pauli::primal_dual::PrimalDualMode
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::seed: u64
+impl core::default::Default for prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions
+pub fn prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions::default() -> Self
+pub struct prism_q::engines::unified_pauli::primal_dual::PrimalDualResult
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::backward_secs: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::certified_error_bound: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::ci_95: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::contraction_secs: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::defect_correction: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::deterministic_value: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::exact_prefix_layers: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::forward_layers_run: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::forward_secs: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::mean_norm_inflation: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::naive_l1_error_bound: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::num_checkpoints: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::num_layers: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::peak_backward_terms: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::peak_forward_bond: usize
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::standalone_backward_value: f64
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::standalone_forward_value: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::std_error: core::option::Option<f64>
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::used_martingale: bool
+pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::value: f64
+pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_differential(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::DifferentialResult>
+pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_noisy_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
+pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 #[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedLayer(usize)

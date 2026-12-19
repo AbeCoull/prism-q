@@ -497,3 +497,89 @@ pub(crate) fn screen_best_coset(
     }
     (best_idx, base_purity, best_purity)
 }
+
+impl super::CampsBackend {
+    pub(crate) fn truncation_angle(&self) -> f64 {
+        self.mps.truncation_angle()
+    }
+
+    pub(crate) fn current_peak_bond_dim(&self) -> usize {
+        self.mps.current_peak_bond_dim()
+    }
+
+    /// Evaluate `sum_k coeff_k <psi|P_k|psi>` by conjugating each Hermitian Pauli string
+    /// `(x_words, z_words)` through the exact Clifford frame `C` onto the MPS core `|phi>`.
+    pub(crate) fn contract_pauli_words(&self, terms: &[(&[u64], &[u64], f64)]) -> f64 {
+        use super::prefix::PauliKind;
+        use crate::backend::mps::{PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
+        use crate::pauli::{PauliAxis, PauliTerm};
+
+        if terms.is_empty() {
+            return 0.0;
+        }
+        let n = self.num_qubits;
+        if n == 0 {
+            return terms.iter().map(|(_, _, c)| *c).sum();
+        }
+        let mut obs_buf = Vec::new();
+        let mut site_terms = Vec::with_capacity(terms.len());
+        for &(x, z, coeff) in terms {
+            if coeff == 0.0 {
+                continue;
+            }
+            obs_buf.clear();
+            for (word_idx, (&xw, &zw)) in x.iter().zip(z.iter()).enumerate() {
+                let mut active = xw | zw;
+                let base_q = word_idx * 64;
+                while active != 0 {
+                    let bit = active.trailing_zeros() as usize;
+                    active &= active - 1;
+                    let q = base_q + bit;
+                    if q >= n {
+                        break;
+                    }
+                    let xb = ((xw >> bit) & 1) != 0;
+                    let zb = ((zw >> bit) & 1) != 0;
+                    let axis = match (xb, zb) {
+                        (true, false) => PauliAxis::X,
+                        (true, true) => PauliAxis::Y,
+                        (false, true) => PauliAxis::Z,
+                        (false, false) => unreachable!(),
+                    };
+                    obs_buf.push(PauliTerm::new(q, axis));
+                }
+            }
+            let combined = self.prefix.conjugate_pauli(&obs_buf);
+            let sign = if (combined.phase4 & 3) == 0 {
+                1.0
+            } else {
+                debug_assert_eq!(combined.phase4 & 3, 2);
+                -1.0
+            };
+            let mut letters = vec![PAULI_I; n];
+            let mut first = usize::MAX;
+            let mut last = 0usize;
+            for q in 0..n {
+                let kind = combined.pauli_at(q);
+                if kind != PauliKind::I {
+                    let s = self.mps.site_of_logical(q);
+                    letters[s] = match kind {
+                        PauliKind::X => PAULI_X,
+                        PauliKind::Y => PAULI_Y,
+                        PauliKind::Z => PAULI_Z,
+                        PauliKind::I => unreachable!(),
+                    };
+                    first = first.min(s);
+                    last = last.max(s);
+                }
+            }
+            site_terms.push(SitePauliTerm {
+                letters,
+                first,
+                last,
+                weight: sign * coeff,
+            });
+        }
+        self.mps.contract_pauli_sum_default(&site_terms)
+    }
+}

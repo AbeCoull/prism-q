@@ -166,7 +166,7 @@ Two `cargo bench` runs minutes apart are not an A/B on a development host: the r
 lands between them, and a byte-identical control group has read as much as +98%. Report
 every change with its control column, and say when a delta sits inside the noise floor.
 `benches/README.md` has the method, the paired scripts (`bench_ab.sh`,
-`bench_interleave.sh`, `bench_batch.sh`), and the rows the A/B cannot resolve. The CI
+`bench_interleave.sh`), and the rows the A/B cannot resolve. The CI
 gate runs the same A/B through `scripts/bench_ci.sh`.
 
 ## PR guidelines

@@ -30,7 +30,7 @@ impl MpsBackend {
     /// not, which is why [`Backend::apply_1q_matrix`] drops the center first.
     #[inline(always)]
     pub(super) fn apply_single_qubit_gate(&mut self, site: usize, u: &[[Complex64; 2]; 2]) {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let t = &mut self.sites[site];
         let bl = t.bond_left;
         let br = t.bond_right;
@@ -75,7 +75,7 @@ impl MpsBackend {
         left_site: usize,
         left_is_first_qubit: bool,
     ) -> Result<bool> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let right_site = left_site + 1;
         let bl = self.sites[left_site].bond_left;
         let bond_mid = self.sites[left_site].bond_right;
@@ -797,11 +797,9 @@ impl MpsBackend {
         let cos_half = half.cos();
         let sin_half = half.sin();
         if sin_half == 0.0 {
-            if cos_half < 0.0
-                && let Some(first_site) = self.sites.first_mut()
-            {
-                self.fresh_zero = false;
-                for z in &mut first_site.data {
+            if cos_half < 0.0 && !self.sites.is_empty() {
+                self.mark_mutated();
+                for z in &mut self.sites[0].data {
                     *z = -*z;
                 }
             }

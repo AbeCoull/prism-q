@@ -1523,3 +1523,57 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
     assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
     assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));
 }
+
+#[test]
+fn mpo_batched_gemm_sampling_matches_dm_and_is_bit_exact_across_thread_counts() {
+    let n = 8;
+    let c = crate::circuits::brickwork_circuit(n, 4, 0xBEEF_4321);
+    let noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.02 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.015 },
+        )
+        .build(&c)
+        .unwrap();
+
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let dm_probs = dm.probabilities().unwrap();
+
+    let mut mpo_par = MpoBackend::new(42, 64);
+    mpo_par.evolve_with_noise(&c, Some(&noise)).unwrap();
+    let mut mpo_seq = MpoBackend::new(42, 64);
+    mpo_seq.evolve_with_noise(&c, Some(&noise)).unwrap();
+
+    let shots = 4096usize;
+    let par_samples = mpo_par.sample_basis_states(shots, 321).unwrap();
+    #[cfg(feature = "parallel")]
+    let seq_samples = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| mpo_seq.sample_basis_states(shots, 321).unwrap());
+    #[cfg(not(feature = "parallel"))]
+    let seq_samples = mpo_seq.sample_basis_states(shots, 321).unwrap();
+
+    assert_eq!(par_samples.words(), seq_samples.words());
+
+    let mut counts = vec![0usize; 1 << n];
+    for s in 0..shots {
+        counts[par_samples.words()[s] as usize] += 1;
+    }
+    let mut max_err = 0.0f64;
+    for (idx, &p) in dm_probs.iter().enumerate() {
+        let emp = counts[idx] as f64 / shots as f64;
+        max_err = max_err.max((emp - p).abs());
+    }
+    assert!(max_err < 0.03, "MPO batched sampling max_err={max_err:.4}");
+}

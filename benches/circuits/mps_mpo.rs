@@ -315,6 +315,67 @@ fn bench_mps_sampling(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_mps_sampling_lowent(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/sampling_lowent");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    for &(n, depth, cap, shot_list) in &[
+        (100usize, 8usize, 64usize, &[100usize, 1_000, 10_000][..]),
+        (500usize, 8usize, 64usize, &[100usize, 1_000][..]),
+    ] {
+        let circuit = circuits::brickwork_circuit(n, depth, SEED);
+        let mut prepared = MpsBackend::new(SEED, cap);
+        prepared.init(n, 0).unwrap();
+        prepared.apply_instructions(&circuit.instructions).unwrap();
+        for &shots in shot_list {
+            group.bench_function(
+                BenchmarkId::new(format!("n{n}_d{depth}_b{cap}"), shots),
+                |b| {
+                    b.iter(|| black_box(prepared.sample_basis_states(shots, SEED).unwrap()));
+                },
+            );
+        }
+    }
+
+    let u1_circ = u1_xxz_brickwork_circuit(32, 10, SEED);
+    let mut u1_prepared = MpsBackend::new(SEED, 128);
+    u1_prepared.init(32, 0).unwrap();
+    u1_prepared
+        .apply_instructions(&u1_circ.instructions)
+        .unwrap();
+    for &shots in &[1_000usize, 10_000] {
+        group.bench_function(BenchmarkId::new("u1_xxz_32q_b128", shots), |b| {
+            b.iter(|| black_box(u1_prepared.sample_basis_states(shots, SEED).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
+fn bench_mpo_sampling(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mpo/sampling");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    for &(n, bond, shot_list) in &[
+        (12usize, 32usize, &[1_000usize, 10_000][..]),
+        (20usize, 32usize, &[1_000usize][..]),
+    ] {
+        let circuit = circuits::brickwork_circuit(n, 8, SEED);
+        let noise = mpo_noisy_brickwork_model(&circuit);
+        let mut prepared = prism_q::MpoBackend::new(SEED, bond);
+        prepared.evolve_with_noise(&circuit, Some(&noise)).unwrap();
+        for &shots in shot_list {
+            group.bench_function(BenchmarkId::new(format!("n{n}_b{bond}"), shots), |b| {
+                b.iter(|| black_box(prepared.sample_basis_states(shots, SEED).unwrap()));
+            });
+        }
+    }
+
+    group.finish();
+}
+
 // Diagnostic row: the chain is built once, so the row prices one SVD of the
 // center site at the middle cut, the walk having settled there on the first
 // call.
@@ -754,6 +815,8 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mps_multisym(c);
     bench_mps_matched(c);
     bench_mps_sampling(c);
+    bench_mps_sampling_lowent(c);
+    bench_mpo_sampling(c);
     bench_mps_entropy(c);
     bench_mps_observables(c);
     bench_mpo_brickwork(c);

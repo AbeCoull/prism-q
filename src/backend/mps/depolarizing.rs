@@ -250,7 +250,7 @@ impl MpsBackend {
         qubit: usize,
         rng: &mut impl rand::Rng,
     ) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let site = self.site_for_logical(qubit);
         self.project_depolarizing_site(site, AbsorbHint::ShrinkOnly, rng)
     }
@@ -265,7 +265,7 @@ impl MpsBackend {
         next_site: Option<usize>,
         rng: &mut impl rand::Rng,
     ) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let s0 = self.site_for_logical(q0);
         let s1 = self.site_for_logical(q1);
         let swap_order = match self.center {
@@ -410,7 +410,7 @@ impl MpsBackend {
         if pending.is_empty() {
             return Ok(());
         }
-        self.fresh_zero = false;
+        self.mark_mutated();
         pending.sort_unstable();
         pending.dedup();
 

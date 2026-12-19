@@ -238,6 +238,13 @@ fn seeded_qec_text_and_builder_never_panic() {
         let len = rng.below(80);
         check_qec_text(&rng.bytes(len));
     }
+    // Deterministic DEM inputs exercising MWPM, Tesseract, and Relay-BP decode paths.
+    let graphlike_dem =
+        b"error(0.05) D0 L0\nerror(0.04) D0 D1\nerror(0.03) D1 D2\nerror(0.05) D2 L1\n";
+    check_qec_text(graphlike_dem);
+    let hyperedge_dem =
+        b"error(0.05) D0 D1 D2 L0\nerror(0.04) D1 D2 D3\nerror(0.03) D0 D3 L1\nerror(0.02) D2\n";
+    check_qec_text(hyperedge_dem);
 }
 
 #[test]

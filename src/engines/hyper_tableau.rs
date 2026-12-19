@@ -114,29 +114,28 @@ pub(crate) fn program_eligible(
 }
 
 #[inline]
-fn two_slices_mut(buf: &mut [u64], stride: usize, a: usize, b: usize) -> (&mut [u64], &mut [u64]) {
+pub(super) fn two_slices_mut(
+    buf: &mut [u64],
+    s: usize,
+    a: usize,
+    b: usize,
+) -> (&mut [u64], &mut [u64]) {
     assert_ne!(a, b);
     if a < b {
-        let (left, right) = buf.split_at_mut(b * stride);
-        (
-            &mut left[a * stride..(a + 1) * stride],
-            &mut right[..stride],
-        )
+        let (left, right) = buf.split_at_mut(b * s);
+        (&mut left[a * s..(a + 1) * s], &mut right[..s])
     } else {
-        let (left, right) = buf.split_at_mut(a * stride);
-        (
-            &mut right[..stride],
-            &mut left[b * stride..(b + 1) * stride],
-        )
+        let (left, right) = buf.split_at_mut(a * s);
+        (&mut right[..s], &mut left[b * s..(b + 1) * s])
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-mod avx2 {
+pub(super) mod avx2 {
     use std::arch::x86_64::*;
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_x(z: &[u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_x(z: &[u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(z.len(), len);
         assert_eq!(len % 4, 0);
@@ -155,7 +154,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_z(x: &[u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_z(x: &[u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(len % 4, 0);
@@ -174,7 +173,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_y(x: &[u64], z: &[u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_y(x: &[u64], z: &[u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -195,7 +194,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_h(x: &mut [u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_h(x: &mut [u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -219,7 +218,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_s(x: &[u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_s(x: &[u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -242,7 +241,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_sdg(x: &[u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_sdg(x: &[u64], z: &mut [u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -265,7 +264,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_sx(x: &mut [u64], z: &[u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_sx(x: &mut [u64], z: &[u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -288,7 +287,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_sxdg(x: &mut [u64], z: &[u64], phase: &mut [u64], mask: u64) {
+    pub(crate) unsafe fn apply_sxdg(x: &mut [u64], z: &[u64], phase: &mut [u64], mask: u64) {
         let len = phase.len();
         assert_eq!(x.len(), len);
         assert_eq!(z.len(), len);
@@ -311,7 +310,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_cx(
+    pub(crate) unsafe fn apply_cx(
         xc: &[u64],
         xt: &mut [u64],
         zc: &mut [u64],
@@ -351,7 +350,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_cz(
+    pub(crate) unsafe fn apply_cz(
         xa: &[u64],
         xb: &[u64],
         za: &mut [u64],
@@ -391,7 +390,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn apply_swap(
+    pub(crate) unsafe fn apply_swap(
         xa: &mut [u64],
         xb: &mut [u64],
         za: &mut [u64],
@@ -424,7 +423,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn rowmul_qubit_sweep(
+    pub(crate) unsafe fn rowmul_qubit_sweep(
         sx: u64,
         sz: u64,
         row_mask: &[u64],
@@ -977,8 +976,8 @@ thread_local! {
     static SCRATCH: RefCell<HyperTableau64> = RefCell::new(HyperTableau64::empty());
 }
 
-fn eval_classical_condition(cond: &ClassicalCondition, cbits: &[u64], active: u64) -> u64 {
-    match cond {
+pub(super) fn eval_classical_condition(c: &ClassicalCondition, cbits: &[u64], active: u64) -> u64 {
+    match c {
         ClassicalCondition::BitIsOne(bit) => cbits[*bit] & active,
         ClassicalCondition::BitIsZero(bit) => !cbits[*bit] & active,
         ClassicalCondition::RegisterEquals {
@@ -1009,7 +1008,7 @@ fn eval_classical_condition(cond: &ClassicalCondition, cbits: &[u64], active: u6
                 }
                 mask
             };
-            if matches!(cond, ClassicalCondition::RegisterNotEquals { .. }) {
+            if matches!(c, ClassicalCondition::RegisterNotEquals { .. }) {
                 eq = active & !eq;
             }
             eq

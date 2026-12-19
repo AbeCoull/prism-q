@@ -6,6 +6,7 @@ docs/book/
 
 # Profiling & benchmarks
 bench_results/
+validation_results/
 benchmark_internal/
 svg_output/
 profile.json.gz

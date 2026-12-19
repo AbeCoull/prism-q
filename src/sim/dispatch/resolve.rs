@@ -281,6 +281,17 @@ pub(in crate::sim) fn resolve_with_probe(
 /// A start mixture narrows further, to the density matrix and its device
 /// sibling: no other representation holds one, and `Auto` never selects the
 /// density matrix, so it is declined by name like the rest.
+#[cold]
+pub(in crate::sim) fn incompatible_initial_state_error(
+    kind: &BackendKind,
+    reason: &'static str,
+) -> PrismError {
+    PrismError::IncompatibleBackend {
+        backend: format!("{kind:?}"),
+        reason: reason.into(),
+    }
+}
+
 pub(in crate::sim) fn initial_state_plan(
     kind: &BackendKind,
     num_qubits: usize,
@@ -302,13 +313,12 @@ pub(in crate::sim) fn initial_state_plan(
                 num_qubits,
                 limits,
             )),
-            other => Err(PrismError::IncompatibleBackend {
-                backend: format!("{other:?}"),
-                reason: "a start density matrix runs on the density matrix, which holds a \
-                         mixture; every other representation holds a pure state, so select \
-                         `BackendKind::DensityMatrix` or its device sibling"
-                    .into(),
-            }),
+            other => Err(incompatible_initial_state_error(
+                other,
+                "a start density matrix runs on the density matrix, which holds a \
+                 mixture; every other representation holds a pure state, so select \
+                 `BackendKind::DensityMatrix` or its device sibling",
+            )),
         };
     }
     match kind {
@@ -346,12 +356,11 @@ pub(in crate::sim) fn initial_state_plan(
         BackendKind::StatevectorDistributedGpu { .. } => Ok(BackendPlan::Distributed(
             kind.distributed_target().expect("distributed gpu kind"),
         )),
-        other => Err(PrismError::IncompatibleBackend {
-            backend: format!("{other:?}"),
-            reason: "a start state other than |0...0> runs on the statevector or the density \
-                     matrix; every other representation is derived from that start"
-                .into(),
-        }),
+        other => Err(incompatible_initial_state_error(
+            other,
+            "a start state other than |0...0> runs on the statevector or the density \
+             matrix; every other representation is derived from that start",
+        )),
     }
 }
 

@@ -22,6 +22,7 @@ exclude = [
     "docs/architecture",
     "docs/atlas",
     "docs/book",
+    "docs/correctness",
     "docs/diagrams",
     "docs/getting-started",
     "docs/performance",
@@ -30,6 +31,7 @@ exclude = [
     "fuzz",
     "rust-toolchain.toml",
     "scripts",
+    "validation",
 ]
 
 [workspace]

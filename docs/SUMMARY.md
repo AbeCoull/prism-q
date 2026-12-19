@@ -33,6 +33,7 @@
 - [Circuit Feasibility Analysis](./guides/circuit-analysis.md)
 - [Performance and SIMD](./guides/performance.md)
 - [Benchmark Methodology](./guides/benchmarking.md)
+- [Validation and Formal Verification](./guides/validation.md)
 - [OpenQASM Support](./guides/openqasm.md)
 - [Amazon Braket Programs](./guides/braket.md)
 - [Drawing Circuits](./guides/drawing.md)
@@ -66,6 +67,7 @@
 # Reference
 
 - [Performance](./performance/index.md)
+- [Correctness and Verification](./correctness/index.md)
 - [Circuit Builders](./reference/builders.md)
 - [Python API](./reference/python-api.md)
 - [Glossary](./glossary.md)

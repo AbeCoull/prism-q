@@ -8,6 +8,8 @@ pub(crate) mod rzz;
 pub(crate) mod stage;
 
 use std::borrow::Cow;
+#[cfg(any(kani, test))]
+mod fusion_proofs;
 mod passes_1q;
 mod passes_2q;
 mod passes_batch;

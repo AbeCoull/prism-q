@@ -88,6 +88,29 @@ pub(super) fn diag_slot(idx: usize, q0: usize, q1: usize, n: usize) -> usize {
         | ((idx >> q1) & 1)
 }
 
+/// Bit positions, 16-entry flat offsets, and block count for two-qubit channel sweeps.
+pub(super) fn block_layout_for(n: usize, q0: usize, q1: usize) -> ([usize; 4], [usize; 16], usize) {
+    assert!(
+        q0 != q1 && q0 < n && q1 < n,
+        "two-qubit channel on ({q0}, {q1}) needs distinct targets inside the {n}-qubit register"
+    );
+    let mut positions = [q0, q1, q0 + n, q1 + n];
+    positions.sort_unstable();
+
+    let mut flats = [0usize; 16];
+    for tr in 0..4 {
+        for tc in 0..4 {
+            flats[4 * tr + tc] = (if tr & 2 != 0 { 1usize << (q0 + n) } else { 0 })
+                | (if tr & 1 != 0 { 1usize << (q1 + n) } else { 0 })
+                | (if tc & 2 != 0 { 1usize << q0 } else { 0 })
+                | (if tc & 1 != 0 { 1usize << q1 } else { 0 });
+        }
+    }
+
+    let d = 1usize << n;
+    (positions, flats, (d * d) >> 4)
+}
+
 pub(super) fn conjugate_2x2(m: &[[Complex64; 2]; 2]) -> [[Complex64; 2]; 2] {
     [
         [m[0][0].conj(), m[0][1].conj()],
@@ -481,3 +504,7 @@ mod tests {
         assert_dm_matches_sv(&c);
     }
 }
+
+#[cfg(any(kani, test))]
+#[path = "index_proofs.rs"]
+mod index_proofs;

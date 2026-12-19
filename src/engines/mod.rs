@@ -16,6 +16,8 @@ pub mod cyclotomic;
 pub(crate) mod fastnorm;
 pub mod homological;
 pub(crate) mod hyper_tableau;
+#[cfg(any(kani, test))]
+mod hyper_tableau_proofs;
 pub(crate) mod noise;
 pub mod orbit;
 pub(crate) mod pauli_folding;

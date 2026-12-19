@@ -8,6 +8,7 @@ pub mod framework;
 pub mod gate_fixtures;
 pub mod matrix;
 pub mod stats;
+pub mod textbook_oracle;
 
 use num_complex::Complex64;
 use prism_q::Parameters;

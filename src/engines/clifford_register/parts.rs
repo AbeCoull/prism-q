@@ -391,3 +391,7 @@ fn bloch_value(bloch: &[[f64; 3]], x: u64, z: u64) -> f64 {
 #[cfg(test)]
 #[path = "parts_tests.rs"]
 mod tests;
+
+#[cfg(any(kani, test))]
+#[path = "algebra_proofs.rs"]
+mod algebra_proofs;

@@ -140,26 +140,7 @@ impl DensityMatrixBackend {
     /// the sweep directly, where equal targets yield the identity table that the
     /// two register passes it replaced also produced.
     pub(super) fn block_layout(&self, q0: usize, q1: usize) -> ([usize; 4], [usize; 16], usize) {
-        let n = self.num_qubits;
-        assert!(
-            q0 != q1 && q0 < n && q1 < n,
-            "two-qubit channel on ({q0}, {q1}) needs distinct targets inside the {n}-qubit register"
-        );
-        let mut positions = [q0, q1, q0 + n, q1 + n];
-        positions.sort_unstable();
-
-        let mut flats = [0usize; 16];
-        for tr in 0..4 {
-            for tc in 0..4 {
-                flats[4 * tr + tc] = (if tr & 2 != 0 { 1usize << (q0 + n) } else { 0 })
-                    | (if tr & 1 != 0 { 1usize << (q1 + n) } else { 0 })
-                    | (if tc & 2 != 0 { 1usize << q0 } else { 0 })
-                    | (if tc & 1 != 0 { 1usize << q1 } else { 0 });
-            }
-        }
-
-        let d = self.dim();
-        (positions, flats, (d * d) >> 4)
+        super::helpers::block_layout_for(self.num_qubits, q0, q1)
     }
 
     /// Apply a general two-qubit channel `rho -> sum_k K_k rho K_k^dagger` on

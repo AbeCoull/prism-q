@@ -7,6 +7,8 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 
 use num_complex::Complex64;
 
+#[cfg(any(kani, test))]
+mod limits_proofs;
 pub(crate) mod memory;
 
 use crate::error::{PrismError, ResourceKind};
@@ -257,6 +259,12 @@ impl ResolvedLimits {
             layers.apply(request, LimitSource::Request);
         }
         layers.finish()
+    }
+
+    /// Pure limit resolution from an explicit budget and override set without reading OS state.
+    #[cfg(any(kani, test))]
+    pub(crate) fn from_budget(budget: Option<u64>, limits: &Limits) -> Self {
+        Layers::base(budget, limits, None).finish()
     }
 
     /// Sparse map entry cap, `2^q`, saturating when detection is off.

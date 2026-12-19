@@ -105,6 +105,7 @@ mod statevector_cap;
 mod subset_probabilities;
 mod tensor_route;
 mod tensornetwork_correctness;
+mod textbook_oracle_validation;
 mod threshold_bench_rows;
 mod trajectory_correctness;
 mod trotter_builder;

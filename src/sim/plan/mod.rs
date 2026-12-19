@@ -2,6 +2,8 @@
 
 mod caps;
 mod inspect;
+#[cfg(any(kani, test))]
+mod plan_proofs;
 mod project;
 
 use super::*;

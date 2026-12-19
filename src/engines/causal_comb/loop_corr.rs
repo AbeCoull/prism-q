@@ -22,7 +22,7 @@ use crate::pauli::PauliAxis;
 pub struct LoopCorrectionOptions {
     /// Maximum elementary (chordless) cycle length to include (default `4`).
     pub max_cycle_len: usize,
-    /// Maximum orthonormal deflated basis vectors evaluated per cycle (default `16`).
+    /// Maximum orthonormal deflated basis vectors evaluated per cycle (default `24`).
     pub max_subspace_dim: usize,
     /// Temporal MPS bond dimension cap during loop transfer sweeps (default `16`).
     pub loop_memory_dim: usize,
@@ -34,7 +34,7 @@ impl Default for LoopCorrectionOptions {
     fn default() -> Self {
         Self {
             max_cycle_len: 4,
-            max_subspace_dim: 16,
+            max_subspace_dim: 24,
             loop_memory_dim: 16,
             svd_epsilon: 1e-8,
         }
@@ -700,9 +700,12 @@ fn deflated_cycle_correction(
         return ([0.0; 3], 0.0);
     }
 
-    // Build deterministic single site BP-tangent excitations on cut edge `e_0` via cyclic
-    // physical channel shifts on `r0.sites[t]`, keeping `r0`'s full bond-`D_M` temporal
-    // state intact on all other cycles `s != t`. Ordered latest cycle `T - 1` down to `0`.
+    // Build deterministic single site BP-tangent excitations on cut edge `e_0` by copying
+    // the maximum-norm physical slice `M_{p_max}(l, r)` of `r0.sites[t]` into each
+    // complementary channel `alpha != p_max`. Together with `r0` (which has non-zero weight
+    // in `p_max`), these `s.phys - 1` vectors always span all `s.phys` local channels
+    // regardless of degenerate SVD basis rotations while keeping `r0`'s full bond-`D_M`
+    // temporal background on all other cycles `s != t`.
     let _ = r0_side;
     let mut seed_queue: VecDeque<TemporalMps> = VecDeque::new();
     for t in (0..t_len).rev() {
@@ -710,22 +713,41 @@ fn deflated_cycle_correction(
         if s.phys <= 1 {
             continue;
         }
-        for shift in 1..s.phys {
+        let mut p_max = 0usize;
+        let mut best_sq = -1.0f64;
+        for p in 0..s.phys {
+            let mut sq = 0.0f64;
+            for l in 0..s.bl {
+                for r in 0..s.br {
+                    let v = s.data[s.idx(l, p, r)];
+                    sq += v * v;
+                }
+            }
+            if sq > best_sq {
+                best_sq = sq;
+                p_max = p;
+            }
+        }
+        if best_sq <= 1e-28 {
+            continue;
+        }
+        for alpha in 0..s.phys {
+            if alpha == p_max {
+                continue;
+            }
             let mut cand = r0.clone();
             let dst = &mut cand.sites[t].data;
+            dst.fill(0.0);
             for l in 0..s.bl {
-                for p in 0..s.phys {
-                    let p_dst = (p + shift) % s.phys;
-                    for r in 0..s.br {
-                        dst[(l * s.phys + p_dst) * s.br + r] = s.data[s.idx(l, p, r)];
-                    }
+                for r in 0..s.br {
+                    dst[(l * s.phys + alpha) * s.br + r] = s.data[s.idx(l, p_max, r)];
                 }
             }
             seed_queue.push_back(cand);
         }
     }
 
-    let mut krylov_queue: VecDeque<TemporalMps> = VecDeque::new();
+    let mut krylov_candidates: Vec<(f64, TemporalMps)> = Vec::new();
     let mut basis: Vec<TemporalMps> = Vec::with_capacity(options.max_subspace_dim);
     let mut delta_n = [0.0f64; 3];
     let mut delta_z = 0.0f64;
@@ -739,7 +761,16 @@ fn deflated_cycle_correction(
 
     let work_bond = (loop_bond * 2).max(loop_bond);
     while basis.len() < options.max_subspace_dim {
-        let Some(raw_cand) = seed_queue.pop_front().or_else(|| krylov_queue.pop_front()) else {
+        let raw_cand = if let Some(seed) = seed_queue.pop_front() {
+            seed
+        } else if !krylov_candidates.is_empty() {
+            let best_idx = krylov_candidates
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))
+                .map_or(0, |(idx, _)| idx);
+            krylov_candidates.swap_remove(best_idx).1
+        } else {
             break;
         };
 
@@ -804,10 +835,11 @@ fn deflated_cycle_correction(
                 }
             }
 
-            if let Some((_, mut kry)) = best_krylov {
+            if let Some((score, mut kry)) = best_krylov {
                 kry.compress_unnormalized(loop_bond, eps, scratch);
-                if kry.norm_frob() > 1e-12 {
-                    krylov_queue.push_back(kry);
+                let kry_norm = kry.norm_frob();
+                if kry_norm > 1e-12 {
+                    krylov_candidates.push((score + 1e-3 * kry_norm, kry));
                 }
             }
         }

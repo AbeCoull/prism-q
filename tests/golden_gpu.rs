@@ -6192,3 +6192,158 @@ fn stabilizer_gpu_batched_resets_regions_and_multiblock_det_match_cpu() {
         "destabilizer and stabilizer phases diverged"
     );
 }
+
+#[test]
+fn auto_gpu_subspace_expectation_gradient_matches_cpu_and_plans_host() {
+    use prism_q::{
+        Circuit, Gate, Parameters, PauliObservable, PauliTerm, Placement, Query, simulate,
+    };
+
+    let Some(f) = Fixture::try_new() else { return };
+
+    // 18-qubit XY-QAOA in the k=3 Hamming-weight sector (C(18,3) = 816 << 2^18).
+    let n = 18usize;
+    let mut circuit = Circuit::new(n, 0);
+    for q in [0, 6, 12] {
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..2 {
+        for q in 0..n {
+            let next = (q + 1) % n;
+            circuit.add_gate(Gate::Rzz(0.17 + 0.03 * ((q + layer) as f64)), &[q, next]);
+        }
+        for q in 0..n {
+            let next = (q + 1) % n;
+            let beta = -0.21 + 0.02 * ((q + 2 * layer) as f64);
+            circuit.add_pauli_rotation(beta, &[PauliTerm::x(q), PauliTerm::x(next)]);
+            circuit.add_pauli_rotation(beta, &[PauliTerm::y(q), PauliTerm::y(next)]);
+        }
+    }
+    let mut ham = PauliObservable::new();
+    for q in 0..n {
+        let next = (q + 1) % n;
+        ham.add_term(0.5, vec![PauliTerm::z(q), PauliTerm::z(next)])
+            .unwrap();
+        ham.add_term(-0.25, vec![PauliTerm::x(q), PauliTerm::x(next)])
+            .unwrap();
+        ham.add_term(-0.25, vec![PauliTerm::y(q), PauliTerm::y(next)])
+            .unwrap();
+    }
+    let params = Parameters::all_rotations(&circuit);
+
+    let plan = simulate(&circuit)
+        .gpu_auto(f.ctx.clone())
+        .plan(Query::Gradient {
+            hamiltonian: &ham,
+            parameters: &params,
+        })
+        .unwrap();
+    assert_eq!(plan.placement, Placement::Host);
+
+    let auto_gpu = simulate(&circuit)
+        .gpu_auto(f.ctx.clone())
+        .seed(42)
+        .expectation_gradient(&ham, &params)
+        .unwrap();
+    let explicit_gpu = simulate(&circuit)
+        .gpu(f.ctx.clone())
+        .seed(42)
+        .expectation_gradient(&ham, &params)
+        .unwrap();
+
+    assert!((auto_gpu.value - explicit_gpu.value).abs() < 1e-12);
+    assert_eq!(auto_gpu.gradient.len(), explicit_gpu.gradient.len());
+    for (i, (&a, &b)) in auto_gpu
+        .gradient
+        .iter()
+        .zip(&explicit_gpu.gradient)
+        .enumerate()
+    {
+        assert!(
+            (a - b).abs() < 1e-11,
+            "slot {i} mismatch: auto_gpu={a} explicit_gpu={b}"
+        );
+    }
+}
+
+#[test]
+fn gpu_vjp_and_jacobian_with_z2_tapering_match_cpu() {
+    use prism_q::{BackendKind, Circuit, Gate, Parameters, PauliObservable, PauliTerm, simulate};
+
+    let Some(f) = Fixture::try_new() else { return };
+
+    // 16-qubit Z2-symmetric circuit: parity Z_0...Z_15 and even/odd sublattice symmetries
+    // allow tapering to drop qubits before GPU adjoint VJP and Jacobian execution.
+    let n = 16usize;
+    let mut circuit = Circuit::new(n, 0);
+    for q in (0..n).step_by(2) {
+        circuit.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..2 {
+        for q in (0..n - 1).step_by(2) {
+            let a = 0.23 + 0.04 * ((q + layer) as f64);
+            circuit.add_pauli_rotation(a, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+            circuit.add_pauli_rotation(a, &[PauliTerm::y(q), PauliTerm::y(q + 1)]);
+            circuit.add_gate(Gate::Rzz(0.19 + 0.02 * (q as f64)), &[q, q + 1]);
+        }
+        for q in (1..n - 1).step_by(2) {
+            circuit.add_gate(Gate::Rzz(0.15 + 0.01 * (q as f64)), &[q, q + 1]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rz(0.11 + 0.03 * ((q + layer) as f64)), &[q]);
+        }
+    }
+    let params = Parameters::all_rotations(&circuit);
+    let obs = vec![
+        PauliObservable::from_terms([
+            (0.8, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+            (-0.4, vec![PauliTerm::x(2), PauliTerm::x(3)]),
+        ])
+        .unwrap(),
+        // Anticommuting single-X term tapers to exact zero alongside a surviving ZZ term.
+        PauliObservable::from_terms([
+            (0.6, vec![PauliTerm::x(0)]),
+            (0.5, vec![PauliTerm::z(4), PauliTerm::z(5)]),
+        ])
+        .unwrap(),
+        // Purely anticommuting observable tapers to empty (exact zero value and gradient).
+        PauliObservable::from_terms([(1.0, vec![PauliTerm::x(7)])]).unwrap(),
+    ];
+    let cotangents = [1.3, -0.7, 0.9];
+
+    let cpu_vjp = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_vjp(&obs, &cotangents, &params)
+        .unwrap();
+    let gpu_vjp = simulate(&circuit)
+        .gpu(f.ctx.clone())
+        .seed(42)
+        .expectation_vjp(&obs, &cotangents, &params)
+        .unwrap();
+    for (k, (&a, &b)) in cpu_vjp.values.iter().zip(&gpu_vjp.values).enumerate() {
+        assert!((a - b).abs() < 1e-12, "vjp value[{k}]: cpu={a} gpu={b}");
+    }
+    for (i, (&a, &b)) in cpu_vjp.gradient.iter().zip(&gpu_vjp.gradient).enumerate() {
+        assert!((a - b).abs() < 1e-11, "vjp grad[{i}]: cpu={a} gpu={b}");
+    }
+
+    let cpu_jac = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_jacobian(&obs, &params)
+        .unwrap();
+    let gpu_jac = simulate(&circuit)
+        .gpu(f.ctx.clone())
+        .seed(42)
+        .expectation_jacobian(&obs, &params)
+        .unwrap();
+    for (k, (&a, &b)) in cpu_jac.values.iter().zip(&gpu_jac.values).enumerate() {
+        assert!((a - b).abs() < 1e-12, "jac value[{k}]: cpu={a} gpu={b}");
+    }
+    for (k, (row_c, row_g)) in cpu_jac.jacobian.iter().zip(&gpu_jac.jacobian).enumerate() {
+        for (i, (&a, &b)) in row_c.iter().zip(row_g).enumerate() {
+            assert!((a - b).abs() < 1e-11, "jac[{k}][{i}]: cpu={a} gpu={b}");
+        }
+    }
+}

@@ -23,9 +23,9 @@ use self::kernels::*;
 use super::linalg::unitary_2x2_sqrt;
 use super::{BondEdge, EXACT_DISCARD_BOUND, NeighborLeg};
 use crate::backend::mpo::ptm::{
-    IDENTITY_PTM_1Q, RESET_PTM_1Q, fold_1q_channel_into_1q_ptm, fold_2q_channel_into_2q_ptm,
-    identity_ptm_2q, permute_ptm_2q_qubits, ptm_1q_from_unitary, ptm_2q_from_unitary,
-    swap_ptm_2q_gate,
+    CX_PTM_2Q, IDENTITY_PTM_1Q, RESET_PTM_1Q, SWAP_PTM_2Q, fold_1q_channel_into_1q_ptm,
+    fold_2q_channel_into_2q_ptm, identity_ptm_2q, permute_ptm_2q_qubits, ptm_1q_from_unitary,
+    ptm_2q_for_gate, ptm_2q_from_unitary, rzz_ptm_2q,
 };
 #[cfg(feature = "parallel")]
 use crate::backend::with_serial_kernels;
@@ -324,12 +324,8 @@ impl PepoBp {
                 self.apply_1q_ptm(targets[0], &ptm, folded)?;
                 self.apply_noise_events_skipping(events, consumed_mask)
             }
-            Gate::Swap => {
-                let ptm = swap_ptm_2q_gate();
-                self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
-            }
-            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
-                let ptm = ptm_2q_from_unitary(&gate.matrix_4x4());
+            Gate::Swap | Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
+                let ptm = ptm_2q_for_gate(gate);
                 self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
             }
             Gate::Mcu(data) => match targets.len() {
@@ -358,7 +354,7 @@ impl PepoBp {
                     let v_dag = adjoint_2x2(&v);
                     let cv = ptm_2q_from_unitary(&cu_matrix_4x4(&v));
                     let cv_dag = ptm_2q_from_unitary(&cu_matrix_4x4(&v_dag));
-                    let cx = ptm_2q_from_unitary(&Gate::Cx.matrix_4x4());
+                    let cx = CX_PTM_2Q;
                     self.enqueue_2q_ptm(c1, t, cv)?;
                     self.enqueue_2q_ptm(c0, c1, cx)?;
                     self.enqueue_2q_ptm(c1, t, cv_dag)?;
@@ -387,7 +383,7 @@ impl PepoBp {
             }
             Gate::BatchRzz(data) => {
                 for &(q0, q1, theta) in data.edges() {
-                    let ptm = ptm_2q_from_unitary(&Gate::Rzz(theta).matrix_4x4());
+                    let ptm = rzz_ptm_2q(theta);
                     self.enqueue_2q_ptm(q0, q1, ptm)?;
                 }
                 self.apply_noise_events(events)
@@ -454,7 +450,7 @@ impl PepoBp {
                 big_endian,
             } => {
                 let h_ptm = ptm_1q_from_unitary(&Gate::H.matrix_2x2());
-                let sw_ptm = swap_ptm_2q_gate();
+                let sw_ptm = SWAP_PTM_2Q;
                 for step in qft_textbook_steps(
                     usize::from(*start),
                     usize::from(*num),

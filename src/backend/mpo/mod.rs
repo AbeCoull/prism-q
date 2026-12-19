@@ -58,6 +58,7 @@ mod backend_impl;
 mod daoe;
 mod ops;
 pub(crate) mod ptm;
+mod sweep;
 
 pub use daoe::{DaoeAutocorrelatorReport, DaoeOptions};
 

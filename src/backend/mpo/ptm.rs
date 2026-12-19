@@ -51,14 +51,112 @@ pub(crate) const RESET_PTM_1Q: [[f64; 4]; 4] = [
 ];
 
 /// Exact 16x16 PTM of the two-qubit SWAP gate.
-pub(crate) fn swap_ptm_2q_gate() -> [[f64; 16]; 16] {
+pub(crate) const SWAP_PTM_2Q: [[f64; 16]; 16] = {
     let mut r = [[0.0; 16]; 16];
-    for p0 in 0..4 {
-        for p1 in 0..4 {
+    let mut p0 = 0;
+    while p0 < 4 {
+        let mut p1 = 0;
+        while p1 < 4 {
             r[p1 * 4 + p0][p0 * 4 + p1] = 1.0;
+            p1 += 1;
         }
+        p0 += 1;
     }
     r
+};
+
+/// Exact 16x16 PTM of `CX` (control = first qubit / MSB, target = second qubit / LSB).
+pub(crate) const CX_PTM_2Q: [[f64; 16]; 16] = {
+    let mut r = [[0.0; 16]; 16];
+    r[0][0] = 1.0;
+    r[1][1] = 1.0;
+    r[14][2] = 1.0;
+    r[15][3] = 1.0;
+    r[5][4] = 1.0;
+    r[4][5] = 1.0;
+    r[11][6] = 1.0;
+    r[10][7] = -1.0;
+    r[9][8] = 1.0;
+    r[8][9] = 1.0;
+    r[7][10] = -1.0;
+    r[6][11] = 1.0;
+    r[12][12] = 1.0;
+    r[13][13] = 1.0;
+    r[2][14] = 1.0;
+    r[3][15] = 1.0;
+    r
+};
+
+/// Exact 16x16 PTM of `CZ`.
+pub(crate) const CZ_PTM_2Q: [[f64; 16]; 16] = {
+    let mut r = [[0.0; 16]; 16];
+    r[0][0] = 1.0;
+    r[13][1] = 1.0;
+    r[14][2] = 1.0;
+    r[3][3] = 1.0;
+    r[7][4] = 1.0;
+    r[10][5] = 1.0;
+    r[9][6] = -1.0;
+    r[4][7] = 1.0;
+    r[11][8] = 1.0;
+    r[6][9] = -1.0;
+    r[5][10] = 1.0;
+    r[8][11] = 1.0;
+    r[12][12] = 1.0;
+    r[1][13] = 1.0;
+    r[2][14] = 1.0;
+    r[15][15] = 1.0;
+    r
+};
+
+/// Exact 16x16 PTM of `Rzz(theta) = exp(-i * (theta / 2) * Z \otimes Z)`.
+#[inline]
+pub(crate) fn rzz_ptm_2q(theta: f64) -> [[f64; 16]; 16] {
+    let (s, c) = theta.sin_cos();
+    let mut r = [[0.0; 16]; 16];
+    // Paulis commuting with ZZ: II, IZ, XX, XY, YX, YY, ZI, ZZ.
+    r[0][0] = 1.0;
+    r[3][3] = 1.0;
+    r[5][5] = 1.0;
+    r[6][6] = 1.0;
+    r[9][9] = 1.0;
+    r[10][10] = 1.0;
+    r[12][12] = 1.0;
+    r[15][15] = 1.0;
+    // Anticommuting pairs: (IX, ZY), (IY, ZX), (XI, YZ), (XZ, YI).
+    r[1][1] = c;
+    r[14][1] = s;
+    r[14][14] = c;
+    r[1][14] = -s;
+
+    r[2][2] = c;
+    r[13][2] = -s;
+    r[13][13] = c;
+    r[2][13] = s;
+
+    r[4][4] = c;
+    r[11][4] = s;
+    r[11][11] = c;
+    r[4][11] = -s;
+
+    r[8][8] = c;
+    r[7][8] = -s;
+    r[7][7] = c;
+    r[8][7] = s;
+    r
+}
+
+/// Analytic/table 16x16 PTM for standard two-qubit gates, falling back to
+/// [`ptm_2q_from_unitary`] for arbitrary `Cu` and `Fused2q` matrices.
+#[inline]
+pub(crate) fn ptm_2q_for_gate(gate: &crate::gates::Gate) -> [[f64; 16]; 16] {
+    match gate {
+        crate::gates::Gate::Cx => CX_PTM_2Q,
+        crate::gates::Gate::Cz => CZ_PTM_2Q,
+        crate::gates::Gate::Swap => SWAP_PTM_2Q,
+        crate::gates::Gate::Rzz(theta) => rzz_ptm_2q(*theta),
+        _ => ptm_2q_from_unitary(&gate.matrix_4x4()),
+    }
 }
 
 /// Swap the qubit ordering of a 16x16 PTM (`(p0, p1) <-> (p1, p0)`).
@@ -131,7 +229,7 @@ pub(crate) fn ptm_2q_from_kraus(kraus: &[[[Complex64; 4]; 4]]) -> [[f64; 16]; 16
     r
 }
 
-fn compose_1q_ptm(after: &[[f64; 4]; 4], before: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+pub(crate) fn compose_1q_ptm(after: &[[f64; 4]; 4], before: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     let mut out = [[0.0; 4]; 4];
     for i in 0..4 {
         for j in 0..4 {

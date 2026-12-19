@@ -134,6 +134,44 @@ else
 fi
 
 echo ""
+echo "=== release tag filtering ==="
+
+TAG_REPO="$(mktemp -d)"
+trap 'rm -rf "$MANIFEST_FIXTURE" "$TAG_REPO"' EXIT
+(
+    cd "$TAG_REPO" || exit 1
+    git init -q -b main
+    git config user.email "test@example.com"
+    git config user.name "Test User"
+    cat > Cargo.toml <<'EOF'
+[package]
+name = "prism-q"
+version = "0.40.0"
+edition = "2024"
+EOF
+    git add Cargo.toml
+    git commit -q -m "chore(release): 0.40.0"
+    git tag v0.40.0
+    echo "feat" > feat.txt
+    git add feat.txt
+    git commit -q -m "feat: add new op"
+    git tag py-v0.40.0
+    echo "docs" > docs.txt
+    git add docs.txt
+    git commit -q -m "docs: update guide"
+)
+
+tag_out="$(cd "$TAG_REPO" && bash "$SCRIPT_DIR/release_bump_level.sh")"
+tag_level="$(printf '%s\n' "$tag_out" | sed -n 's/^level=//p')"
+if [[ "$tag_level" == "minor" ]]; then
+    PASS=$((PASS + 1))
+    echo "ok    git describe ignores py-v* tags and matches v[0-9]*"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL  git describe tag filter: want level=minor, got '$tag_level'"
+fi
+
+echo ""
 echo "$PASS passed, $FAIL failed"
 if (( FAIL > 0 )); then
     exit 1

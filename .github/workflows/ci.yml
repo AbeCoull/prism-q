@@ -892,7 +892,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-semver-checks@0.52.0
       - name: Resolve the baseline and release type
@@ -1150,7 +1150,7 @@ jobs:
         with:
           components: llvm-tools-preview
           nextest: true
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-llvm-cov@0.9.3
       - name: Generate coverage

@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # Held on 0.4 while mdbook-admonish 1.20.0 still requires mdbook ^0.4.40.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: mdbook@0.4.52
       - name: Cache mdBook preprocessors

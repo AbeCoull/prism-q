@@ -17,10 +17,8 @@ pub(crate) struct BackendMeta {
     #[cfg(test)]
     pub(crate) doc_name: &'static str,
     /// Whether `BackendKind::Auto` / `AutoGpu` may select this backend automatically.
-    #[cfg(test)]
     pub(crate) auto_eligible: bool,
     /// Policy rationale when `auto_eligible` is `false`.
-    #[cfg(test)]
     pub(crate) explicit_only_reason: &'static str,
     /// Whether `Simulate::plan` evaluates this backend as an explicit alternative.
     pub(crate) plan_alternative: bool,
@@ -32,9 +30,7 @@ macro_rules! backend_meta {
             backend: $backend,
             #[cfg(test)]
             doc_name: $doc_name,
-            #[cfg(test)]
             auto_eligible: $auto_eligible,
-            #[cfg(test)]
             explicit_only_reason: $reason,
             plan_alternative: $plan_alt,
         }
@@ -146,7 +142,6 @@ pub(crate) const BACKEND_REGISTRY: &[BackendMeta] = &[
 ];
 
 /// Look up registry metadata for a built-in [`ResolvedBackend`].
-#[cfg(test)]
 pub(crate) fn metadata_for(backend: ResolvedBackend) -> Option<&'static BackendMeta> {
     BACKEND_REGISTRY.iter().find(|m| m.backend == backend)
 }

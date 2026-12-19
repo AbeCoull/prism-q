@@ -19,7 +19,7 @@ types = [
   # Entry points and builders
   "Simulate", "SimulateProgram", "Session", "SessionCheckpoint", "CircuitBuilder", "Circuit", "BackendKind",
   "Parameters", "PreparedCircuit", "PreparedAdjoint", "PauliObservable", "TrotterOrder", "CompiledSampler",
-  "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan",
+  "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan", "AnalysisReport",
   # Results
   "RunOutcome", "ShotsResult", "CountsResult", "MarginalsResult", "ExpectationResult",
   "ObservableExpectation", "ObservableVariance", "OverlapResult", "EntropyResult",
@@ -57,6 +57,8 @@ exclude = [
 
 [items]
 # Free functions
+"analyze" = "analyze"
+"analyze_detailed" = "analyze"
 "bitstring" = { rust_only = "Python count keys are already bitstrings" }
 "circuit::expand_pauli_rotations" = { rust_only = "lowering pass; Circuit.to_qasm(expand_pauli_rotations=True) applies it on export" }
 "circuit::expand_qft_blocks" = { rust_only = "fusion-pass lowering" }
@@ -153,6 +155,9 @@ exclude = [
 "backend::stabilizer::random_clifford::random_clifford_tableau" = "StabilizerBackend.random_clifford"
 
 # Simulate and SimulateProgram
+"Simulate::analyze" = "Simulation.analyze"
+"Simulate::analyze_detailed" = "Simulation.analyze"
+"Simulate::analyze_with" = "Simulation.analyze"
 "Simulate::backend" = "Simulation.backend"
 "Simulate::braket_results" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
 "Simulate::braket_results_sampled" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
@@ -1025,3 +1030,13 @@ exclude = [
 "Plan::would_fail" = "Plan.would_fail"
 "Plan::units_per_shot" = "Plan.units_per_shot"
 "Plan::evaluations" = "Plan.evaluations"
+"AnalysisReport::query" = "AnalysisReport.query"
+"AnalysisReport::mode" = "AnalysisReport.mode"
+"AnalysisReport::feasibility" = "AnalysisReport.feasibility"
+"AnalysisReport::structure" = "AnalysisReport.structure"
+"AnalysisReport::plan" = "AnalysisReport.plan"
+"AnalysisReport::resources" = "AnalysisReport.resources"
+"AnalysisReport::candidates" = "AnalysisReport.candidates"
+"AnalysisReport::recommendations" = "AnalysisReport.recommendations"
+"AnalysisReport::display_detailed" = "AnalysisReport.format_detailed"
+"AnalysisReport::to_json" = "AnalysisReport.to_json"

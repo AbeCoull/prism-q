@@ -189,7 +189,8 @@ fn exactness_name(exactness: PlannedExactness) -> &'static str {
 }
 
 /// Route, accuracy and predictable failures before circuit execution.
-#[pyclass(name = "Plan", module = "prism_q")]
+#[pyclass(name = "Plan", module = "prism_q", eq)]
+#[derive(PartialEq)]
 pub(crate) struct PyPlan(pub(crate) Plan);
 
 #[pymethods]

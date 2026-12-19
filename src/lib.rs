@@ -149,13 +149,18 @@ pub use sim::stabilizer_rank::{
     StabRankResult, run_stabilizer_rank, stabilizer_inner_product, stabilizer_overlap_sq,
 };
 pub use sim::{
-    BackendKind, BondReport, CountsResult, Engine, EntropyResult, Exactness, ExpectationResult,
-    FactoredBlock, MarginalsResult, MemoryEstimate, MemoryEstimateKind, ObservableExpectation,
-    ObservableVariance, OverlapResult, PauliObservable, Placement, Plan, PlanFallback,
-    PlannedExactness, Probabilities, Query, ReducedDensityMatrix, RejectReason, ResolvedBackend,
-    RouteRule, RunMetadata, RunOutcome, Seeded, Session, SessionCheckpoint, ShotsResult, Simulate,
-    SimulateProgram, Unseeded, bitstring, run_on, run_on_state, run_qasm, run_qasm_dynamic,
-    simulate, simulate_program,
+    AnalysisMode, AnalysisOptions, AnalysisReport, BackendCandidate, BackendKind,
+    BackendResourceEstimate, BondReport, ByteSize, CircuitStructure, CountsResult,
+    DetailedAnalysisDisplay, Engine, EntropyResult, Exactness, ExpectationResult, FactoredBlock,
+    Feasibility, FeasibilityAssessment, FeasibilityReason, FeasibilityReasonCode,
+    HardwareRequirement, IndependenceBlocker, LimitsSummary, MarginalsResult, MemoryEstimate,
+    MemoryEstimateKind, ObservableExpectation, ObservableVariance, OverlapResult, PauliObservable,
+    Placement, Plan, PlanFallback, PlannedExactness, Probabilities, Query, QueryKind, QuerySummary,
+    Recommendation, RecommendationCode, ReducedDensityMatrix, ReferenceMemoryEstimates,
+    RejectReason, ResolvedBackend, ResolvedCap, ResourceReport, RouteRule, RunMetadata, RunOutcome,
+    Seeded, Session, SessionCheckpoint, ShotsResult, Simulate, SimulateProgram,
+    SizedMemoryEstimate, Unseeded, analyze, analyze_detailed, bitstring, run_on, run_on_state,
+    run_qasm, run_qasm_dynamic, simulate, simulate_program,
 };
 #[cfg(feature = "parallel")]
 pub use threading::ThreadPool;
@@ -201,6 +206,8 @@ mod guide_examples {
     struct Braket;
     #[doc = include_str!("../docs/guides/capabilities.md")]
     struct Capabilities;
+    #[doc = include_str!("../docs/guides/circuit-analysis.md")]
+    struct CircuitAnalysis;
     #[doc = include_str!("../docs/guides/clifford-t.md")]
     struct CliffordT;
     #[doc = include_str!("../docs/guides/drawing.md")]

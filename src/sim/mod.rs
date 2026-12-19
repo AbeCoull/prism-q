@@ -1,6 +1,7 @@
 //! Simulation orchestration: routes a circuit to a backend and answers the
 //! terminal queries. Entry points: [`simulate`], [`run_qasm`], [`run_on`].
 
+mod analyze;
 mod batch;
 pub mod braket;
 mod branching;
@@ -35,6 +36,14 @@ mod run;
 pub(crate) use run::run_with;
 use run::*;
 pub(crate) mod thresholds;
+pub use analyze::{
+    AnalysisMode, AnalysisOptions, AnalysisReport, BackendCandidate, BackendResourceEstimate,
+    ByteSize, CircuitStructure, DetailedAnalysisDisplay, Feasibility, FeasibilityAssessment,
+    FeasibilityReason, FeasibilityReasonCode, HardwareRequirement, IndependenceBlocker,
+    LimitsSummary, QueryKind, QuerySummary, Recommendation, RecommendationCode,
+    ReferenceMemoryEstimates, ResolvedCap, ResourceReport, SizedMemoryEstimate, analyze,
+    analyze_detailed,
+};
 pub use plan::{
     MemoryEstimate, MemoryEstimateKind, Plan, PlanFallback, PlannedExactness, Query, RejectReason,
     RouteRule,

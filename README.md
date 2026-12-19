@@ -102,6 +102,30 @@ add `.require_exact()` to reject approximate fallbacks past the memory cap, or f
 backend with `.backend(...)`. Every route is mapped in the
 [decision tree](https://abecoull.github.io/prism-q/architecture/engine.html#auto-dispatch-decision-tree).
 
+## Circuit feasibility analysis
+
+Inspect whether a circuit can be simulated, how much memory the route and dense baselines
+require, and what changes resolve a limit before running any state evolution:
+
+```python
+import prism_q as pq
+
+report = pq.analyze(pq.circuits.ghz(1000))
+print(report.feasibility.status, report.plan.backend)  # feasible Stabilizer
+print(report.resources.reference["complex_statevector"]["display"])  # 2^1004 bytes
+```
+
+```rust
+use prism_q::{circuits::ghz_circuit, analyze};
+
+let report = analyze(&ghz_circuit(1000)).unwrap();
+println!("{report}");
+```
+
+Configured requests share the same builder (`simulate(&circuit).require_exact().analyze(Query::Marginals)`),
+and detailed mode (`analyze_detailed` / `detailed=True`) compares all explicit candidate
+backends. See the [Circuit Feasibility Analysis guide](./docs/guides/circuit-analysis.md).
+
 ### Automatic or explicit
 
 | Backend | Best for | Scaling |

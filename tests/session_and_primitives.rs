@@ -18,6 +18,9 @@ use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+#[cfg(feature = "gpu")]
+mod gpu_device;
+
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
 
@@ -1069,10 +1072,7 @@ fn deferred_and_fused_restore_matches_eager_at_15_qubits() {
 #[cfg(feature = "gpu")]
 #[test]
 fn gpu_session_and_device_resident_checkpoints_match_cpu() {
-    let Ok(ctx) = prism_q::gpu::GpuContext::new(0) else {
-        if std::env::var("PRISM_REQUIRE_GPU").is_ok() {
-            panic!("PRISM_REQUIRE_GPU set but no CUDA device available");
-        }
+    let Some(ctx) = gpu_device::context() else {
         return;
     };
 

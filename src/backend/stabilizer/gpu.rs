@@ -552,6 +552,10 @@ mod gpu_lazy_tests {
     #[test]
     fn stabilizer_gpu_lazy_destab_materializes_on_measure() {
         let Ok(ctx) = GpuContext::new(0) else {
+            assert!(
+                std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
+                "PRISM_REQUIRE_GPU set but CUDA device 0 unavailable"
+            );
             return;
         };
         let n = 300usize;

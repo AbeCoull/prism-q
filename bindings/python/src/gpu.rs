@@ -44,6 +44,28 @@ fn with_nvrtc_hint(err: prism_q::PrismError) -> PyErr {
     PyPrismError(err).into()
 }
 
+#[cfg(feature = "gpu")]
+pub(crate) fn open_gpu_context(
+    py: Python<'_>,
+    device_id: usize,
+) -> PyResult<std::sync::Arc<prism_q::gpu::GpuContext>> {
+    let open = || py.detach(|| prism_q::gpu::GpuContext::new(device_id));
+    match open() {
+        Ok(inner) => Ok(inner),
+        Err(err) => {
+            if prism_q::gpu::nvrtc_available()
+                || py
+                    .import("prism_q._cuda")?
+                    .call_method0("preload_nvrtc")?
+                    .is_none()
+            {
+                return Err(with_nvrtc_hint(err));
+            }
+            open().map_err(with_nvrtc_hint)
+        }
+    }
+}
+
 #[pymethods]
 impl PyGpuContext {
     #[new]
@@ -51,21 +73,7 @@ impl PyGpuContext {
     fn new(py: Python<'_>, device_id: usize) -> PyResult<Self> {
         #[cfg(feature = "gpu")]
         {
-            let open = || py.detach(|| prism_q::gpu::GpuContext::new(device_id));
-            let inner = match open() {
-                Ok(inner) => inner,
-                Err(err) => {
-                    if prism_q::gpu::nvrtc_available()
-                        || py
-                            .import("prism_q._cuda")?
-                            .call_method0("preload_nvrtc")?
-                            .is_none()
-                    {
-                        return Err(with_nvrtc_hint(err));
-                    }
-                    open().map_err(with_nvrtc_hint)?
-                }
-            };
+            let inner = open_gpu_context(py, device_id)?;
             Ok(Self { device_id, inner })
         }
         #[cfg(not(feature = "gpu"))]

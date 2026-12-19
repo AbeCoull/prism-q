@@ -892,7 +892,10 @@ fn real_apply_stream_mixed_stages_pauli_barriers_and_errors() {
     nan_mat[0][1] = Complex64::new(f64::NAN, 0.0);
     let mut nan_c = Circuit::new(2, 0);
     nan_c.add_gate(Gate::H, &[1]);
-    nan_c.add_gate(Gate::Fused2q(Box::new(nan_mat)), &[0, 1]);
+    nan_c.instructions.push(Instruction::Gate {
+        gate: Gate::Fused2q(Box::new(nan_mat)),
+        targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+    });
     let mut rsv_nan = RealStatevectorBackend::new(42);
     rsv_nan.init(2, 0).unwrap();
     rsv_nan.apply_instructions(&nan_c.instructions).unwrap();

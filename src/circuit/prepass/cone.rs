@@ -1041,7 +1041,7 @@ pub(crate) fn plan_clustered_expectations(
     let is_noisy = noise.is_some();
     let state_cost = |w: usize| -> u64 {
         let shift = if is_noisy { 2 * w } else { w };
-        let base = 1u64.checked_shl(shift as u32).unwrap_or(u64::MAX / 4);
+        let base = crate::limits::checked_pow2_u64(shift).unwrap_or(u64::MAX / 4);
         base.saturating_add(256)
     };
 

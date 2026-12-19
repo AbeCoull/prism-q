@@ -6,7 +6,10 @@ fn spp_non_finite_rotation_angles_do_not_panic() {
         // Anticommuting Rz(bad)
         let mut rz_circuit = Circuit::new(1, 0);
         rz_circuit.add_gate(Gate::H, &[0]);
-        rz_circuit.add_gate(Gate::Rz(bad), &[0]);
+        rz_circuit.instructions.push(Instruction::Gate {
+            gate: Gate::Rz(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        });
         rz_circuit.add_gate(Gate::H, &[0]);
 
         let rz_obs = run_spp_observable(&rz_circuit, &[PauliTerm::z(0)], 16, 42).unwrap();
@@ -24,7 +27,10 @@ fn spp_non_finite_rotation_angles_do_not_panic() {
 
         // Commuting Rz(bad)
         let mut rz_comm = Circuit::new(1, 0);
-        rz_comm.add_gate(Gate::Rz(bad), &[0]);
+        rz_comm.instructions.push(Instruction::Gate {
+            gate: Gate::Rz(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        });
         let comm_obs = run_spp_observable(&rz_comm, &[PauliTerm::z(0)], 16, 42).unwrap();
         assert_eq!(comm_obs.mean, 1.0);
         let comm_marg = run_spp(&rz_comm, 16, 42).unwrap();
@@ -34,7 +40,10 @@ fn spp_non_finite_rotation_angles_do_not_panic() {
         let mut pr_circuit = Circuit::new(2, 0);
         let (pr_gate, pr_targets) =
             pauli_string_rotation(bad, &[(0, PauliAxis::X), (1, PauliAxis::Z)]);
-        pr_circuit.add_gate(pr_gate, &pr_targets);
+        pr_circuit.instructions.push(Instruction::Gate {
+            gate: pr_gate,
+            targets: crate::circuit::SmallVec::from_slice(&pr_targets),
+        });
 
         let pr_obs = run_spp_observable(&pr_circuit, &[PauliTerm::z(0)], 16, 42).unwrap();
         assert!(
@@ -53,10 +62,22 @@ fn spp_non_finite_rotation_angles_do_not_panic() {
         // Anticommuting Rzz(bad), Rx(bad), Ry(bad), P(bad)
         let mut mixed = Circuit::new(2, 0);
         mixed.add_gate(Gate::H, &[0]);
-        mixed.add_gate(Gate::Rzz(bad), &[0, 1]);
-        mixed.add_gate(Gate::Rx(bad), &[1]);
-        mixed.add_gate(Gate::Ry(bad), &[0]);
-        mixed.add_gate(Gate::P(bad), &[1]);
+        mixed.instructions.push(Instruction::Gate {
+            gate: Gate::Rzz(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+        });
+        mixed.instructions.push(Instruction::Gate {
+            gate: Gate::Rx(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[1]),
+        });
+        mixed.instructions.push(Instruction::Gate {
+            gate: Gate::Ry(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        });
+        mixed.instructions.push(Instruction::Gate {
+            gate: Gate::P(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[1]),
+        });
         let mixed_obs = run_spp_observable(&mixed, &[PauliTerm::z(0)], 16, 42).unwrap();
         assert!(mixed_obs.mean.is_nan());
         let mixed_marg = run_spp(&mixed, 16, 42).unwrap();
@@ -202,11 +223,20 @@ fn spp_scratch_reuse_isolates_non_finite_angles_across_samples_and_qubits() {
         let mut circuit = Circuit::new(70, 0);
         circuit.add_gate(Gate::H, &[0]);
         circuit.add_gate(Gate::H, &[64]);
-        circuit.add_gate(Gate::Rz(bad), &[0]);
-        circuit.add_gate(Gate::Rzz(bad), &[0, 64]);
+        circuit.instructions.push(Instruction::Gate {
+            gate: Gate::Rz(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        });
+        circuit.instructions.push(Instruction::Gate {
+            gate: Gate::Rzz(bad),
+            targets: crate::circuit::SmallVec::from_slice(&[0, 64]),
+        });
         let (p_gate, p_targets) =
             pauli_string_rotation(bad, &[(0, PauliAxis::X), (64, PauliAxis::Z)]);
-        circuit.add_gate(p_gate, &p_targets);
+        circuit.instructions.push(Instruction::Gate {
+            gate: p_gate,
+            targets: crate::circuit::SmallVec::from_slice(&p_targets),
+        });
         circuit.add_gate(Gate::H, &[0]);
         circuit.add_gate(Gate::H, &[64]);
 
@@ -549,7 +579,10 @@ fn astar_pruning_preserves_nan_angles_and_handles_kraus2q_and_zero_eigenvalue_no
         nan_c.add_gate(Gate::Cx, &[0, q]);
     }
     nan_c.add_gate(Gate::H, &[0]);
-    nan_c.add_gate(Gate::Rx(f64::NAN), &[0]);
+    nan_c.instructions.push(Instruction::Gate {
+        gate: Gate::Rx(f64::NAN),
+        targets: crate::circuit::SmallVec::from_slice(&[0]),
+    });
     let nan_res = run_spd_observable(&nan_c, &[PauliTerm::z(0)], 0.0, 0).unwrap();
     assert!(nan_res.mean.is_nan(), "expected NaN, got {}", nan_res.mean);
 

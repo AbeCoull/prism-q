@@ -236,7 +236,11 @@ impl Schedule {
         self
     }
 
-    pub(super) fn resolve(&self, sites: usize) -> Result<Timeline<'_>, PulseError> {
+    pub(super) fn resolve(
+        &self,
+        sites: usize,
+        substeps: usize,
+    ) -> Result<Timeline<'_>, PulseError> {
         let period = self.sample_period;
         if !(period.is_finite() && period > 0.0) {
             return Err(PulseError::SamplePeriod(period));
@@ -278,6 +282,9 @@ impl Schedule {
                     play.duration
                 )));
             }
+            let end = start.checked_add(len).ok_or_else(|| {
+                invalid("play end time overflows sample index arithmetic".to_string())
+            })?;
             play.envelope
                 .check(len, len as f64 * period)
                 .map_err(invalid)?;
@@ -287,7 +294,7 @@ impl Schedule {
                 duration: len as f64 * period,
                 envelope: &play.envelope,
             });
-            samples = samples.max(start + len);
+            samples = samples.max(end);
         }
 
         for update in &self.updates {
@@ -316,7 +323,7 @@ impl Schedule {
             if let Some(pair) = line
                 .plays
                 .windows(2)
-                .find(|pair| pair[0].start + pair[0].len > pair[1].start)
+                .find(|pair| pair[0].start.saturating_add(pair[0].len) > pair[1].start)
             {
                 return Err(PulseError::Overlap {
                     site,
@@ -324,25 +331,53 @@ impl Schedule {
                 });
             }
         }
-        Ok(Timeline { samples, lines })
+        let half_steps = match samples.checked_mul(substeps).and_then(|s| s.checked_mul(2)) {
+            Some(total) if total <= MAX_SCHEDULE_HALF_STEPS => total,
+            _ => {
+                return Err(PulseError::ScheduleTooLong {
+                    samples,
+                    substeps,
+                    max_half_steps: MAX_SCHEDULE_HALF_STEPS,
+                });
+            }
+        };
+        Ok(Timeline {
+            samples,
+            half_steps,
+            lines,
+        })
     }
 }
 
-/// `time / period` as a sample index, or `None` when negative, non-finite or off the
-/// grid by more than one part in a million of a sample.
+/// Largest exact integer representable in `f64` (`2^53`).
+const MAX_EXACT_F64_SAMPLE: f64 = 9_007_199_254_740_992.0;
+
+/// `time / period` as a sample index, or `None` when negative, non-finite,
+/// above the exact `f64` / `usize` range, or off the grid by more than one part
+/// in a million of a sample.
 fn to_sample(time: f64, period: f64) -> Option<usize> {
     let ratio = time / period;
     let index = ratio.round();
-    if !ratio.is_finite() || index < 0.0 || (ratio - index).abs() > 1e-6 {
+    if !ratio.is_finite()
+        || index < 0.0
+        || index > MAX_EXACT_F64_SAMPLE
+        || index >= usize::MAX as f64
+        || (ratio - index).abs() > 1e-6
+    {
         return None;
     }
     Some(index as usize)
 }
 
+/// Upper bound on integration half steps (`samples * substeps * 2`) so a malformed
+/// schedule returns `PulseError::ScheduleTooLong` instead of aborting on allocation.
+const MAX_SCHEDULE_HALF_STEPS: usize = 4_000_000;
+
 /// A schedule checked against a device: plays sorted and disjoint per line, times in
 /// samples.
 pub(super) struct Timeline<'a> {
     pub(super) samples: usize,
+    pub(super) half_steps: usize,
     pub(super) lines: Vec<Line<'a>>,
 }
 

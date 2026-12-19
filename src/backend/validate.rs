@@ -70,11 +70,9 @@ pub(crate) fn validate_kraus_call(
         });
     }
     validate_distinct_qubits(label, targets, num_qubits)?;
-    let dim = 1usize
-        .checked_shl(k as u32)
-        .ok_or_else(|| PrismError::InvalidParameter {
-            message: format!("{label} width {k} overflows dimension"),
-        })?;
+    let dim = crate::limits::checked_pow2(k).ok_or_else(|| PrismError::InvalidParameter {
+        message: format!("{label} width {k} overflows dimension"),
+    })?;
     let mat_len = dim
         .checked_mul(dim)
         .ok_or_else(|| PrismError::InvalidParameter {

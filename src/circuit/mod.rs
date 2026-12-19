@@ -96,7 +96,7 @@ impl Circuit {
     /// arity or embedded qubits.
     #[inline]
     pub fn add_gate(&mut self, gate: Gate, targets: &[usize]) {
-        gate.validate_targets(targets, self.num_qubits)
+        gate.validate_for_circuit(targets, self.num_qubits)
             .unwrap_or_else(|err| panic!("{err}"));
         self.instructions.push(Instruction::Gate {
             gate,

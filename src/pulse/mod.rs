@@ -65,6 +65,16 @@ pub enum PulseError {
     /// Relaxation times that are non-finite, non-positive, or violate `t2 <= 2 t1`.
     #[error("invalid relaxation on site {site}: t1 = {t1} s, t2 = {t2} s (need 0 < t2 <= 2 t1)")]
     InvalidRelaxation { site: usize, t1: f64, t2: f64 },
+
+    /// Schedule step count (`samples * substeps * 2`) overflows or exceeds the allocation cap.
+    #[error(
+        "schedule requires too many integration half steps ({samples} samples x {substeps} substeps; limit {max_half_steps})"
+    )]
+    ScheduleTooLong {
+        samples: usize,
+        substeps: usize,
+        max_half_steps: usize,
+    },
 }
 
 /// Integrate `schedule` on `device` with `substeps` segments per sample period and

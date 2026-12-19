@@ -12,7 +12,7 @@ use crate::gates::Gate;
 use crate::limits::{Limits, ResolvedLimits};
 use crate::metadata::ResolvedBackend;
 use crate::observable::PauliObservable;
-use crate::pauli::PauliTerm;
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::{BackendKind, PlannedExactness, Query, simulate};
 
 use super::SubspaceEngine;
@@ -845,10 +845,28 @@ fn subspace_sample_basis_states_skips_zero_probability_boundaries() {
 
 #[test]
 fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
+    use crate::circuit::{Instruction, SmallVec};
+    use crate::gates::PauliRotData;
+
+    let push_raw_pr = |c: &mut Circuit, theta: f64, axes: &[PauliAxis], targets: &[usize]| {
+        c.instructions.push(Instruction::Gate {
+            gate: Gate::PauliRot(Box::new(PauliRotData {
+                theta,
+                axes: axes.to_vec(),
+            })),
+            targets: SmallVec::from_slice(targets),
+        });
+    };
+
     // 1. PauliRot(XX, NaN) paired with PauliRot(YY, 0.5) must be rejected.
     let mut c_w2_nan = Circuit::new(4, 0);
     c_w2_nan.add_gate(Gate::X, &[0]);
-    c_w2_nan.add_pauli_rotation(f64::NAN, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    push_raw_pr(
+        &mut c_w2_nan,
+        f64::NAN,
+        &[PauliAxis::X, PauliAxis::X],
+        &[0, 1],
+    );
     c_w2_nan.add_pauli_rotation(0.5, &[PauliTerm::y(0), PauliTerm::y(1)]);
     assert!(
         detect_subspace_plan_unconstrained(&c_w2_nan, false).is_none(),
@@ -858,15 +876,32 @@ fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
     // 2. Infinite rotation angles must be rejected.
     let mut c_w2_inf = Circuit::new(4, 0);
     c_w2_inf.add_gate(Gate::X, &[0]);
-    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::x(0), PauliTerm::x(1)]);
-    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    push_raw_pr(
+        &mut c_w2_inf,
+        f64::INFINITY,
+        &[PauliAxis::X, PauliAxis::X],
+        &[0, 1],
+    );
+    push_raw_pr(
+        &mut c_w2_inf,
+        f64::INFINITY,
+        &[PauliAxis::Y, PauliAxis::Y],
+        &[0, 1],
+    );
     assert!(detect_subspace_plan_unconstrained(&c_w2_inf, false).is_none());
 
     // 3. Weight-4 group with a NaN angle must be rejected.
     let mut c_w4_nan = Circuit::new(4, 0);
     c_w4_nan.add_gate(Gate::X, &[0]);
     c_w4_nan.add_gate(Gate::X, &[2]);
-    add_uccsd_double_excitation(&mut c_w4_nan, 0, 1, 2, 3, f64::NAN);
+    add_uccsd_double_excitation(&mut c_w4_nan, 0, 1, 2, 3, 0.25);
+    if let Some(Instruction::Gate {
+        gate: Gate::PauliRot(data),
+        ..
+    }) = c_w4_nan.instructions.last_mut()
+    {
+        data.set_theta(f64::NAN);
+    }
     assert!(detect_subspace_plan_unconstrained(&c_w4_nan, false).is_none());
 
     // 4. 4-qubit dense matrix containing NaN must be rejected by try_unitary4_as_mix4q.

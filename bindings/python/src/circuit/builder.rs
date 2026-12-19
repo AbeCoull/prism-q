@@ -164,21 +164,41 @@ impl PyCircuitBuilder {
     }
 
     fn rx(mut slf: PyRefMut<'_, Self>, theta: f64, q: usize) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "gate `rx` angle must be finite, got {theta}"
+            )));
+        }
         check_qubit(slf.inner.circuit().num_qubits, q, "qubit")?;
         slf.inner.rx(theta, q);
         Ok(slf)
     }
     fn ry(mut slf: PyRefMut<'_, Self>, theta: f64, q: usize) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "gate `ry` angle must be finite, got {theta}"
+            )));
+        }
         check_qubit(slf.inner.circuit().num_qubits, q, "qubit")?;
         slf.inner.ry(theta, q);
         Ok(slf)
     }
     fn rz(mut slf: PyRefMut<'_, Self>, theta: f64, q: usize) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "gate `rz` angle must be finite, got {theta}"
+            )));
+        }
         check_qubit(slf.inner.circuit().num_qubits, q, "qubit")?;
         slf.inner.rz(theta, q);
         Ok(slf)
     }
     fn p(mut slf: PyRefMut<'_, Self>, theta: f64, q: usize) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "gate `p` angle must be finite, got {theta}"
+            )));
+        }
         check_qubit(slf.inner.circuit().num_qubits, q, "qubit")?;
         slf.inner.p(theta, q);
         Ok(slf)
@@ -190,6 +210,11 @@ impl PyCircuitBuilder {
         q0: usize,
         q1: usize,
     ) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "gate `rzz` angle must be finite, got {theta}"
+            )));
+        }
         let num_qubits = slf.inner.circuit().num_qubits;
         check_gate_qubits(num_qubits, [(q0, "q0"), (q1, "q1")])?;
         slf.inner.rzz(theta, q0, q1);
@@ -204,6 +229,11 @@ impl PyCircuitBuilder {
         theta: f64,
         factors: Vec<(usize, String)>,
     ) -> PyPrismResult<PyRefMut<'_, Self>> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "Pauli rotation angle must be finite, got {theta}"
+            )));
+        }
         let terms = check_pauli_factors(slf.inner.circuit().num_qubits, factors)?;
         slf.inner.pauli_rotation(theta, &terms);
         Ok(slf)

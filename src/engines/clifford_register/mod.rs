@@ -414,7 +414,7 @@ fn build_register(
                 state.cut(prune);
             }
         }
-        let sweep = 1u64.checked_shl(state.width as u32).unwrap_or(u64::MAX);
+        let sweep = crate::limits::checked_pow2_u64(state.width).unwrap_or(u64::MAX);
         state.rotation_work = state.rotation_work.saturating_add(sweep);
     }
     Ok(Some(state))

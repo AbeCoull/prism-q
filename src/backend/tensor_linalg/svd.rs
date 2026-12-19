@@ -382,6 +382,116 @@ pub(crate) fn try_gram_evd_factor<T: TensorScalar, const PHYS_DIM: usize>(
     svd_epsilon: f64,
     max_bond_dim: usize,
 ) -> Option<(usize, WeightSide)> {
+    let dim = m.min(n);
+    if dim <= max_bond_dim || (PHYS_DIM * PHYS_DIM) * bond_mid <= max_bond_dim {
+        return None;
+    }
+    let work = m * n * dim;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
+    try_gram_evd_factor_par(ws, a, (m, n), weight, svd_epsilon, max_bond_dim, par)
+}
+
+/// Sequential (`Par::Seq`) one-sided Gram EVD for Hastings TEBD, populating both
+/// `ws.result.u` (`m x chi_new`, column-major), `ws.result.vt` (`chi_new x n`,
+/// row-major), and `ws.result.s` (`min(m, n)`) when `lam_cut / lam_max >= GRAM_EIG_RATIO_FLOOR`.
+/// Returns `Some(chi_new)` on success or `None` to fall back to [`svd_with_workspace_seq`].
+#[cfg(feature = "parallel")]
+pub(crate) fn try_gram_evd_factor_seq(
+    ws: &mut SvdWorkspace<num_complex::Complex64>,
+    a: &[num_complex::Complex64],
+    m: usize,
+    n: usize,
+    svd_epsilon: f64,
+    max_bond_dim: usize,
+) -> Option<usize> {
+    use faer::linalg::matmul::matmul;
+    use faer::{Accum, MatMut, MatRef, Par};
+    use num_complex::Complex64;
+
+    let (chi_new, actual_weight) = try_gram_evd_factor_par(
+        ws,
+        a,
+        (m, n),
+        WeightSide::Right,
+        svd_epsilon,
+        max_bond_dim,
+        Par::Seq,
+    )?;
+
+    let a_mat = MatRef::from_column_major_slice(a, m, n);
+    ws.result.u_rows = m;
+    ws.result.vt_cols = n;
+    ws.result.u.resize(m * chi_new, Complex64::ZERO);
+    ws.result.vt.resize(chi_new * n, Complex64::ZERO);
+
+    match actual_weight {
+        WeightSide::Right => {
+            let u_iso = &ws.gram_iso[..m * chi_new];
+            ws.result.u[..m * chi_new].copy_from_slice(u_iso);
+            // Row-major W = U^H * A <=> column-major W^T = A^T * U^*.
+            let u_mat = MatRef::from_column_major_slice(u_iso, m, chi_new);
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut ws.result.vt[..chi_new * n], n, chi_new),
+                Accum::Replace,
+                a_mat.transpose(),
+                u_mat.conjugate(),
+                Complex64::ONE,
+                Par::Seq,
+            );
+            for (i, row) in ws.result.vt[..chi_new * n].chunks_exact_mut(n).enumerate() {
+                let sigma = l2_norm(row);
+                if !sigma.is_finite() || sigma <= 0.0 {
+                    return None;
+                }
+                ws.result.s[i] = sigma;
+                let inv = 1.0 / sigma;
+                for z in row.iter_mut() {
+                    *z *= inv;
+                }
+            }
+        }
+        WeightSide::Left => {
+            let v_iso = &ws.gram_iso[..n * chi_new];
+            for (dst, &src) in ws.result.vt[..chi_new * n].iter_mut().zip(v_iso) {
+                *dst = src.conj();
+            }
+            // Column-major W = A * V.
+            let v_mat = MatRef::from_column_major_slice(v_iso, n, chi_new);
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut ws.result.u[..m * chi_new], m, chi_new),
+                Accum::Replace,
+                a_mat,
+                v_mat,
+                Complex64::ONE,
+                Par::Seq,
+            );
+            for (i, col) in ws.result.u[..m * chi_new].chunks_exact_mut(m).enumerate() {
+                let sigma = l2_norm(col);
+                if !sigma.is_finite() || sigma <= 0.0 {
+                    return None;
+                }
+                ws.result.s[i] = sigma;
+                let inv = 1.0 / sigma;
+                for z in col.iter_mut() {
+                    *z *= inv;
+                }
+            }
+        }
+    }
+
+    Some(chi_new)
+}
+
+#[cfg(feature = "parallel")]
+fn try_gram_evd_factor_par<T: TensorScalar>(
+    ws: &mut SvdWorkspace<T>,
+    a: &[T],
+    (m, n): (usize, usize),
+    weight: WeightSide,
+    svd_epsilon: f64,
+    max_bond_dim: usize,
+    par: faer::Par,
+) -> Option<(usize, WeightSide)> {
     use faer::diag::{DiagMut, DiagRef};
     use faer::dyn_stack::StackReq;
     use faer::linalg::evd::{
@@ -397,11 +507,8 @@ pub(crate) fn try_gram_evd_factor<T: TensorScalar, const PHYS_DIM: usize>(
     use faer::{Accum, Auto, Conj, MatMut, MatRef};
 
     let dim = m.min(n);
-    if m * n < GRAM_SVD_MIN_ELEMS
-        || dim <= max_bond_dim
-        || max_bond_dim == 0
-        || (PHYS_DIM * PHYS_DIM) * bond_mid <= max_bond_dim
-    {
+    let k_cap = max_bond_dim.min(dim);
+    if m * n < GRAM_SVD_MIN_ELEMS || dim < 2 || k_cap == 0 {
         return None;
     }
     let actual_weight = if m < n {
@@ -411,10 +518,7 @@ pub(crate) fn try_gram_evd_factor<T: TensorScalar, const PHYS_DIM: usize>(
     } else {
         weight
     };
-    let k_cap = max_bond_dim;
 
-    let work = m * n * dim;
-    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     let bs = recommended_block_size::<T>(dim, dim);
     let real_params = <SelfAdjointEvdParams as Auto<f64>>::auto();
 

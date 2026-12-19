@@ -6,14 +6,16 @@ use num_complex::Complex64;
 use super::SVD_RESOLUTION;
 #[cfg(test)]
 pub(super) use crate::backend::tensor_linalg::l2_norm;
-#[cfg(feature = "parallel")]
-pub(super) use crate::backend::tensor_linalg::write_gram_evd_sites;
 pub(crate) use crate::backend::tensor_linalg::{
     WeightSide, scratch_slice, svd_singular_values, svd_singular_values_with_workspace,
     svd_with_workspace, svd_with_workspace_seq, truncated_svd_rank,
 };
 #[cfg(all(feature = "parallel", test))]
 pub(super) use crate::backend::tensor_linalg::{absorb_lower_left, absorb_upper_right};
+#[cfg(feature = "parallel")]
+pub(super) use crate::backend::tensor_linalg::{
+    absorb_upper_right_seq, try_gram_evd_factor_seq, write_gram_evd_sites,
+};
 pub use crate::linalg::{SvdResult, svd_jacobi};
 
 /// Complex thin SVD workspace used across MPS, TN-BP, supersite, and bMPS.

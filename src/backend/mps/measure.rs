@@ -298,33 +298,47 @@ impl MpsBackend {
             Some(c) => (site, c),
             None => (0, self.num_qubits - 1),
         };
-        let l_env = self.compute_left_env(from, site);
-        let r_env = self.compute_right_env(site, to);
 
-        for (row, rho_row) in rho.iter_mut().enumerate() {
-            for (col, rho_cell) in rho_row.iter_mut().enumerate() {
-                let mut val = ZERO;
-                for alpha in 0..bl {
-                    for alpha_p in 0..bl {
-                        let l_val = l_env[alpha * bl + alpha_p];
-                        if l_val == ZERO {
-                            continue;
-                        }
-                        for beta in 0..br {
-                            for beta_p in 0..br {
-                                let r_val = r_env[beta * br + beta_p];
-                                if r_val == ZERO {
-                                    continue;
-                                }
-                                val += l_val
-                                    * t.data[t.idx(alpha, row, beta)]
-                                    * t.data[t.idx(alpha_p, col, beta_p)].conj()
-                                    * r_val;
-                            }
-                        }
-                    }
-                }
-                *rho_cell = val;
+        // Two-step O(chi^3) BLAS-3 contraction:
+        //   T[a', (row, b)] = sum_a L[a, a'] A[a, (row, b)]
+        //   W[(a', row), b'] = sum_b T[(a', row), b] R[b, b']
+        //   rho[row, col]    = sum_{a', b'} W[a', row, b'] conj(A[a', col, b'])
+        let width = 2 * br;
+        let temp_owned;
+        let temp: &[Complex64] = if from < site {
+            let l_env = self.compute_left_env(from, site);
+            let mut buf = vec![ZERO; bl * width];
+            crate::backend::gemm::gemm_tn::<false>(&mut buf, &l_env, &t.data, bl, bl, width);
+            temp_owned = buf;
+            &temp_owned
+        } else {
+            &t.data
+        };
+
+        let w_owned;
+        let w: &[Complex64] = if site < to {
+            let r_env = self.compute_right_env(site, to);
+            let mut buf = vec![ZERO; 2 * bl * br];
+            crate::backend::gemm::gemm_nn(&mut buf, temp, &r_env, 2 * bl, br, br);
+            w_owned = buf;
+            &w_owned
+        } else {
+            temp
+        };
+
+        for alpha_p in 0..bl {
+            let off = alpha_p * width;
+            let w0 = &w[off..off + br];
+            let w1 = &w[off + br..off + width];
+            let a0 = &t.data[off..off + br];
+            let a1 = &t.data[off + br..off + width];
+            for beta_p in 0..br {
+                let a0c = a0[beta_p].conj();
+                let a1c = a1[beta_p].conj();
+                rho[0][0] += w0[beta_p] * a0c;
+                rho[0][1] += w0[beta_p] * a1c;
+                rho[1][0] += w1[beta_p] * a0c;
+                rho[1][1] += w1[beta_p] * a1c;
             }
         }
 
@@ -410,44 +424,83 @@ impl MpsBackend {
             let keep = kept.next_if_eq(&&site).is_some();
             let (bl, br) = (t.bond_left, t.bond_right);
             let width = 2 * br;
-            // half[o, a', i, b] = sum_a env[o, a, a'] A[a, i, b]
-            let mut half = vec![ZERO; dim * dim * bl * width];
-            for (o, rows) in half.chunks_exact_mut(bl * width).enumerate() {
-                for (ap, out) in rows.chunks_exact_mut(width).enumerate() {
-                    for a in 0..bl {
-                        let e = env[(o * bl + a) * bl + ap];
-                        for (x, amp) in out.iter_mut().zip(&t.data[a * width..(a + 1) * width]) {
-                            *x += e * amp;
-                        }
+            let o_count = dim * dim;
+
+            // Step 1: transpose each bl x bl block of env so env_t[o, a', a] = env[o, a, a'],
+            // then compute half[o, a', i, b] = sum_a env_t[o, a', a] A[a, i, b] in one BLAS-3 GEMM.
+            let mut env_t = vec![ZERO; o_count * bl * bl];
+            for o in 0..o_count {
+                let src = &env[o * bl * bl..(o + 1) * bl * bl];
+                let dst = &mut env_t[o * bl * bl..(o + 1) * bl * bl];
+                for a in 0..bl {
+                    let row = &src[a * bl..(a + 1) * bl];
+                    for ap in 0..bl {
+                        dst[ap * bl + a] = row[ap];
                     }
                 }
             }
-            // next[o', b, b'] = sum_{a', i, i'} half[o, a', i, b] conj(A[a', i', b'])
-            // with `i == i'` traced, or `i` and `i'` appended to `o` as the
-            // low bit of the ket and bra when the site is kept.
+            let mut half = vec![ZERO; o_count * bl * width];
+            crate::backend::gemm::gemm_nn(&mut half, &env_t, &t.data, o_count * bl, bl, width);
+
+            // Step 2: next[o', b, b'] = sum_{a', i, i'} half[o, a', i, b] conj(A[a', i', b'])
+            // via BLAS-3 gemm_tn::<true>.
             let next_dim = if keep { 2 * dim } else { dim };
             let mut next = vec![ZERO; next_dim * next_dim * br * br];
-            for (o, rows) in half.chunks_exact(bl * width).enumerate() {
-                let (ket, bra) = (o / dim, o % dim);
-                for (ap, row) in rows.chunks_exact(width).enumerate() {
-                    for i in 0..2 {
-                        let ket_row = &row[i * br..(i + 1) * br];
-                        for ip in 0..2 {
-                            if !keep && ip != i {
-                                continue;
-                            }
-                            let o_next = if keep {
-                                (2 * ket + i) * next_dim + 2 * bra + ip
-                            } else {
-                                o
-                            };
-                            let bra_row = &t.data[ap * width + ip * br..ap * width + (ip + 1) * br];
-                            let dst = &mut next[o_next * br * br..(o_next + 1) * br * br];
-                            for (b, &x) in ket_row.iter().enumerate() {
-                                for (y, d) in bra_row.iter().zip(&mut dst[b * br..(b + 1) * br]) {
-                                    *d += x * y.conj();
-                                }
-                            }
+            if !keep {
+                let mut half_p = vec![ZERO; (2 * bl) * (o_count * br)];
+                for o in 0..o_count {
+                    let src_o = &half[o * bl * width..(o + 1) * bl * width];
+                    for ap in 0..bl {
+                        let row = &src_o[ap * width..(ap + 1) * width];
+                        let p0 = ap * 2;
+                        let p1 = p0 + 1;
+                        half_p[p0 * (o_count * br) + o * br..p0 * (o_count * br) + (o + 1) * br]
+                            .copy_from_slice(&row[..br]);
+                        half_p[p1 * (o_count * br) + o * br..p1 * (o_count * br) + (o + 1) * br]
+                            .copy_from_slice(&row[br..width]);
+                    }
+                }
+                crate::backend::gemm::gemm_tn::<true>(
+                    &mut next,
+                    &half_p,
+                    &t.data,
+                    2 * bl,
+                    o_count * br,
+                    br,
+                );
+            } else {
+                let mut half_by_i = [vec![ZERO; bl * o_count * br], vec![ZERO; bl * o_count * br]];
+                for o in 0..o_count {
+                    let src_o = &half[o * bl * width..(o + 1) * bl * width];
+                    for ap in 0..bl {
+                        let row = &src_o[ap * width..(ap + 1) * width];
+                        let dst_off = ap * (o_count * br) + o * br;
+                        half_by_i[0][dst_off..dst_off + br].copy_from_slice(&row[..br]);
+                        half_by_i[1][dst_off..dst_off + br].copy_from_slice(&row[br..width]);
+                    }
+                }
+                let mut a_by_ip = [vec![ZERO; bl * br], vec![ZERO; bl * br]];
+                for ap in 0..bl {
+                    let row = &t.data[ap * width..(ap + 1) * width];
+                    a_by_ip[0][ap * br..(ap + 1) * br].copy_from_slice(&row[..br]);
+                    a_by_ip[1][ap * br..(ap + 1) * br].copy_from_slice(&row[br..width]);
+                }
+                let mut block = vec![ZERO; o_count * br * br];
+                for (i, half_i) in half_by_i.iter().enumerate() {
+                    for (ip, a_ip) in a_by_ip.iter().enumerate() {
+                        crate::backend::gemm::gemm_tn::<true>(
+                            &mut block,
+                            half_i,
+                            a_ip,
+                            bl,
+                            o_count * br,
+                            br,
+                        );
+                        for o in 0..o_count {
+                            let (ket, bra) = (o / dim, o % dim);
+                            let o_next = (2 * ket + i) * next_dim + 2 * bra + ip;
+                            next[o_next * br * br..(o_next + 1) * br * br]
+                                .copy_from_slice(&block[o * br * br..(o + 1) * br * br]);
                         }
                     }
                 }

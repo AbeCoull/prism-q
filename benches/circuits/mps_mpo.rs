@@ -275,6 +275,51 @@ fn bench_mps_brickwork(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_mps_lowent(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/lowent");
+    configure_group_at(&mut group, 10);
+    group.sampling_mode(SamplingMode::Flat);
+
+    for &(n, depth, cap) in &[(100usize, 12usize, 64usize), (100, 16, 64), (500, 12, 64)] {
+        let circuit = circuits::brickwork_circuit(n, depth, SEED);
+        group.bench_with_input(
+            BenchmarkId::new(format!("d{depth}_b{cap}"), n),
+            &circuit,
+            |b, circ| {
+                b.iter(|| run_mps_apply_only(circ, cap));
+            },
+        );
+    }
+
+    group.finish();
+}
+
+fn bench_mps_rdm(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/rdm");
+    configure_group(&mut group);
+
+    let n = 16;
+    let circuit = circuits::brickwork_circuit(n, 16, SEED);
+    let mut backend = MpsBackend::new(SEED, 64);
+    backend.init(n, 0).unwrap();
+    backend.apply_instructions(&circuit.instructions).unwrap();
+
+    // Non-center site 1q RDM (center sits at 0, site 8 triggers full left env + site contraction).
+    group.bench_function("site_1q_b64/16", |b| {
+        b.iter(|| black_box(backend.reduced_density_matrix_1q(n / 2).unwrap()));
+    });
+
+    // Multi-site gapped 2q and 3q RDM through `reduced_density_sites`.
+    group.bench_function("sites_2q_gap_b64/16", |b| {
+        b.iter(|| black_box(backend.reduced_density_matrix(&[5, 8]).unwrap()));
+    });
+    group.bench_function("sites_3q_gap_b64/16", |b| {
+        b.iter(|| black_box(backend.reduced_density_matrix(&[5, 7, 9]).unwrap()));
+    });
+
+    group.finish();
+}
+
 // The routed family: per-layer random matchings keep the entangling gates
 // non-adjacent at real bond, so this row prices SWAP routing where the
 // other MPS rows cannot reach it. Shape pinned in
@@ -811,6 +856,8 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mps_linear_chain(c);
     bench_mps_hotspots(c);
     bench_mps_brickwork(c);
+    bench_mps_lowent(c);
+    bench_mps_rdm(c);
     bench_mps_u1_xxz(c);
     bench_mps_multisym(c);
     bench_mps_matched(c);

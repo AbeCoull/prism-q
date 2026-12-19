@@ -1511,3 +1511,55 @@ fn block_sparse_u1_and_z2_direct_sampling_matches_exact_and_is_bit_exact() {
         "truncated U(1) block-sparse sampling max_err={t_max_err:.4}"
     );
 }
+
+#[test]
+fn reduced_density_gemm_matches_statevector_across_centers_and_gaps() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    let n = 10;
+    let circuit = crate::circuits::brickwork_circuit(n, 8, 0xABCD_1234);
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&circuit.instructions).unwrap();
+
+    let mut mps = MpsBackend::new(42, 64);
+    mps.init(n, 0).unwrap();
+    mps.apply_instructions(&circuit.instructions).unwrap();
+    assert!(mps.current_max_bond_dim() >= 16);
+
+    // Test 1q RDM with center on site, left of site, right of site, and None.
+    for target in [0usize, 4, 9] {
+        let ref_1q = sv.reduced_density_matrix_1q(target).unwrap();
+        for center_opt in [Some(0usize), Some(target), Some(n - 1), None] {
+            let mut m = mps.clone();
+            match center_opt {
+                Some(c) => m.establish_center(c),
+                None => m.center = None,
+            }
+            let got = m.reduced_density_matrix_1q(target).unwrap();
+            for r in 0..2 {
+                for c in 0..2 {
+                    assert!(
+                        (got[r][c] - ref_1q[r][c]).norm() < 1e-12,
+                        "1q RDM target={target} center={center_opt:?} ({r},{c})"
+                    );
+                }
+            }
+        }
+    }
+
+    // Test multi-site RDM (contiguous and gapped) with GEMM contraction.
+    for sub in [&[2usize, 3][..], &[1, 4], &[2, 5, 7]] {
+        let ref_rdm = sv.reduced_density_matrix(sub).unwrap();
+        let got_rdm = mps.reduced_density_matrix(sub).unwrap();
+        assert_eq!(got_rdm.len(), ref_rdm.len());
+        for (idx, (a, b)) in got_rdm.iter().zip(&ref_rdm).enumerate() {
+            assert!(
+                (a - b).norm() < 1e-12,
+                "multi-site RDM sub={sub:?} idx={idx} diff={:.3e}",
+                (a - b).norm()
+            );
+        }
+    }
+}

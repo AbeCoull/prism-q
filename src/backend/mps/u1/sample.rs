@@ -19,11 +19,11 @@ impl MpsBackend {
     pub(super) fn execute_u1_plan(
         &mut self,
         plan: &detect::U1Plan,
-    ) -> Result<(Vec<SiteTensor>, usize, SymRightChain)> {
+    ) -> Result<(Vec<SiteTensor>, usize, bool, SymRightChain)> {
         let mut mps = U1Mps::from_basis_bits(&plan.init_bits);
         let mut workspaces = Self::alloc_symmetry_workspaces();
 
-        let needs_right_canon = self.run_symmetry_layers(
+        let exact_right_canon = self.run_symmetry_layers(
             &mut mps,
             &plan.layers,
             &mut workspaces,
@@ -39,7 +39,8 @@ impl MpsBackend {
         Ok((
             sites,
             plan.consumed,
-            SymRightChain::u1(mps.right, needs_right_canon),
+            exact_right_canon,
+            SymRightChain::u1(mps.right, !exact_right_canon),
         ))
     }
 }

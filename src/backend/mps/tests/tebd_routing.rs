@@ -527,3 +527,59 @@ fn multi2q_swap_network_disjoint_and_dependent_pairs_match_statevector() {
         "multi2q_dependent_non_adjacent",
     );
 }
+
+#[test]
+fn dense_tebd_right_export_sets_center_zero_and_holds_gauge_under_gram_evd() {
+    // 16q d16 at cap=32 exercises try_gram_evd_factor_seq (64x64 cuts) and conditioned
+    // Lambda^{-1} updates, exporting right-canonical form with center at site 0.
+    let n = 16;
+    let circuit = crate::circuits::brickwork_circuit(n, 16, 0xCAFE_BABE);
+    let mut mps = MpsBackend::new(42, 32);
+    mps.init(n, 0).unwrap();
+    mps.apply_instructions(&circuit.instructions).unwrap();
+    #[cfg(feature = "parallel")]
+    assert_eq!(mps.center_site(), Some(0));
+    if let Some(center) = mps.center_site() {
+        mps.assert_gauge(center);
+    }
+
+    // Untruncated 12q d10: exact right-canonical export at center 0 matching statevector.
+    let c12 = crate::circuits::brickwork_circuit(12, 10, 0xBEEF_1234);
+    let expected = statevector_for(&c12);
+    let mut exact = MpsBackend::new(42, 256);
+    exact.init(12, 0).unwrap();
+    exact.apply_instructions(&c12.instructions).unwrap();
+    #[cfg(feature = "parallel")]
+    assert_eq!(exact.center_site(), Some(0));
+    if let Some(exact_center) = exact.center_site() {
+        exact.assert_gauge(exact_center);
+    }
+    assert_statevectors_close(
+        &exact.export_statevector().unwrap(),
+        &expected,
+        1e-11,
+        "dense_tebd_right_export_12q",
+    );
+
+    // Ill-conditioned small-angle circuit forces Hastings fallback past Lambda^{-1} guard.
+    let mut small = Circuit::new(12, 0);
+    for layer in 0..8 {
+        for q in 0..12 {
+            small.add_gate(Gate::Ry(1e-4 * (q + 1) as f64), &[q]);
+        }
+        for q in (layer % 2..11).step_by(2) {
+            small.add_gate(Gate::Rzz(1e-4), &[q, q + 1]);
+            small.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let expected_small = statevector_for(&small);
+    let mut mps_small = MpsBackend::new(42, 128);
+    mps_small.init(12, 0).unwrap();
+    mps_small.apply_instructions(&small.instructions).unwrap();
+    assert_statevectors_close(
+        &mps_small.export_statevector().unwrap(),
+        &expected_small,
+        1e-11,
+        "dense_tebd_ill_conditioned_fallback",
+    );
+}

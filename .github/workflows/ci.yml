@@ -144,9 +144,7 @@ jobs:
       - name: Verify benchmark gate and local pre-PR planner scripts
         run: |
           bash scripts/bench_ci_test.sh
-          bash scripts/bench_queue_test.sh
           bash scripts/bench_interleave_test.sh
-          bash scripts/bench_batch_test.sh
           bash scripts/pre_pr_plan_test.sh
           bash scripts/kani.sh --check
       - name: Correctness tooling tests

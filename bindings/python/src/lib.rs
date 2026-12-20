@@ -39,8 +39,8 @@ use gate::PyGate;
 use gpu::{PyGpuContext, PyGpuInfo};
 use limits::PyLimits;
 use noise::{
-    PyDeviceCalibration, PyDriftDistribution, PyErrorChainComplex, PyGateFilter, PyGateTimes,
-    PyNoiseBuilder, PyNoiseChannel, PyNoiseModel,
+    PyDeviceCalibration, PyDriftDistribution, PyErrorChainComplex, PyGateCalibration, PyGateFilter,
+    PyGateTimes, PyNoiseBuilder, PyNoiseChannel, PyNoiseModel, PyQubitCalibration,
 };
 use parameter::{PyParameters, PyPreparedAdjoint, PyPreparedCircuit};
 use program::{PyDynamicProgram, PyDynamicProgramBuilder, PyProgramSimulation};
@@ -90,6 +90,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNoiseBuilder>()?;
     m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyDeviceCalibration>()?;
+    m.add_class::<PyQubitCalibration>()?;
+    m.add_class::<PyGateCalibration>()?;
     m.add_class::<PyErrorChainComplex>()?;
     m.add_class::<PyGateTimes>()?;
     m.add_class::<PyDriftDistribution>()?;

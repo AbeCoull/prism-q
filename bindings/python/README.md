@@ -12,8 +12,10 @@ where the circuit allows. The result names the backend that ran.
 
 ```bash
 pip install prism-q
-pip install "prism-q[cuda12]"  # optional: installs NVRTC from PyPI for CUDA runs
-pip install "prism-q[braket]"  # optional: registers LocalSimulator("prism_q") for Amazon Braket
+pip install "prism-q[cuda12]"        # optional: installs CUDA 12 NVRTC from PyPI
+pip install "prism-q[cuda13]"        # optional: installs CUDA 13 NVRTC from PyPI
+pip install "prism-q[cuda12-linalg]" # optional: adds CUDA 12 cuBLAS and cuSOLVER
+pip install "prism-q[braket]"        # optional: registers LocalSimulator("prism_q") for Amazon Braket
 ```
 
 Wheels cover CPython 3.11 and newer on Linux (`x86_64`, `aarch64`), macOS (`arm64`) and
@@ -113,7 +115,8 @@ approximate fallbacks past the memory cap, or override with
 The Linux and Windows wheels include the CUDA backends; the macOS wheel does not.
 Nothing CUDA loads at import, so the package runs on the CPU anywhere. A GPU run needs an
 NVIDIA device with a CUDA 12 driver installed on the system, and NVRTC from a CUDA 12 or
-13 toolkit (the `cuda12` extra installs NVRTC 12 from PyPI):
+13 toolkit (the `cuda12` and `cuda13` extras install NVRTC from PyPI, and `cuda12-linalg`
+adds cuBLAS and cuSOLVER for optional GPU GEMM and MPS SVD offload):
 
 ```bash
 pip install "prism-q[cuda12]"

@@ -3,6 +3,7 @@
 //! a dense matrix reaches the fused forms through `Gate.unitary`, which validates it.
 
 use num_complex::Complex64;
+use numpy::PyReadonlyArray2;
 use prism_q::Gate;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
@@ -17,36 +18,82 @@ use crate::pickle::{Reduced, reduce};
 #[derive(Clone)]
 pub struct PyGate(pub Gate);
 
-/// Extract a 2x2 complex matrix from a nested Python sequence or NumPy array.
-pub fn extract_2x2(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 2]; 2]> {
-    let rows: Vec<Vec<Complex64>> = obj
-        .extract()
-        .map_err(|_| invalid("expected a 2x2 complex matrix (nested sequence or ndarray)"))?;
-    if rows.len() != 2 || rows.iter().any(|r| r.len() != 2) {
-        return Err(invalid(format!(
-            "matrix must be 2x2, got {} rows",
-            rows.len()
-        )));
+fn extract_fixed_complex_matrix<const N: usize>(
+    obj: &Bound<'_, PyAny>,
+) -> PyPrismResult<[[Complex64; N]; N]> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, Complex64>>() {
+        let view = arr.as_array();
+        let (rows, cols) = view.dim();
+        if rows != N || cols != N {
+            return Err(invalid(format!(
+                "matrix must be {N}x{N}, got {rows}x{cols}"
+            )));
+        }
+        let mut mat = [[Complex64::new(0.0, 0.0); N]; N];
+        if let Some(slice) = view.as_slice() {
+            for (r, dst) in mat.iter_mut().enumerate() {
+                dst.copy_from_slice(&slice[r * N..(r + 1) * N]);
+            }
+        } else {
+            for (r, dst) in mat.iter_mut().enumerate() {
+                for (c, cell) in dst.iter_mut().enumerate() {
+                    *cell = view[[r, c]];
+                }
+            }
+        }
+        return Ok(mat);
     }
-    Ok([[rows[0][0], rows[0][1]], [rows[1][0], rows[1][1]]])
-}
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f64>>() {
+        let view = arr.as_array();
+        let (rows, cols) = view.dim();
+        if rows != N || cols != N {
+            return Err(invalid(format!(
+                "matrix must be {N}x{N}, got {rows}x{cols}"
+            )));
+        }
+        let mut mat = [[Complex64::new(0.0, 0.0); N]; N];
+        if let Some(slice) = view.as_slice() {
+            for (r, dst) in mat.iter_mut().enumerate() {
+                for (c, cell) in dst.iter_mut().enumerate() {
+                    *cell = Complex64::new(slice[r * N + c], 0.0);
+                }
+            }
+        } else {
+            for (r, dst) in mat.iter_mut().enumerate() {
+                for (c, cell) in dst.iter_mut().enumerate() {
+                    *cell = Complex64::new(view[[r, c]], 0.0);
+                }
+            }
+        }
+        return Ok(mat);
+    }
 
-/// Extract a 4x4 complex matrix from a nested Python sequence or NumPy array.
-pub fn extract_4x4(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 4]; 4]> {
-    let rows: Vec<Vec<Complex64>> = obj
-        .extract()
-        .map_err(|_| invalid("expected a 4x4 complex matrix (nested sequence or ndarray)"))?;
-    if rows.len() != 4 || rows.iter().any(|r| r.len() != 4) {
+    let rows: Vec<Vec<Complex64>> = obj.extract().map_err(|_| {
+        invalid(format!(
+            "expected a {N}x{N} complex matrix (nested sequence or ndarray)"
+        ))
+    })?;
+    if rows.len() != N || rows.iter().any(|r| r.len() != N) {
         return Err(invalid(format!(
-            "matrix must be 4x4, got {} rows",
+            "matrix must be {N}x{N}, got {} rows",
             rows.len()
         )));
     }
-    let mut mat = [[Complex64::new(0.0, 0.0); 4]; 4];
+    let mut mat = [[Complex64::new(0.0, 0.0); N]; N];
     for (dst, src) in mat.iter_mut().zip(&rows) {
         dst.copy_from_slice(src);
     }
     Ok(mat)
+}
+
+/// Extract a 2x2 complex matrix from a nested Python sequence or NumPy array.
+pub fn extract_2x2(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 2]; 2]> {
+    extract_fixed_complex_matrix(obj)
+}
+
+/// Extract a 4x4 complex matrix from a nested Python sequence or NumPy array.
+pub fn extract_4x4(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 4]; 4]> {
+    extract_fixed_complex_matrix(obj)
 }
 
 fn check_angle(name: &str, theta: f64) -> PyPrismResult<f64> {
@@ -221,8 +268,6 @@ impl PyGate {
 pub(crate) fn extract_square_complex_matrix(
     matrix: &Bound<'_, PyAny>,
 ) -> PyPrismResult<(Vec<Complex64>, usize)> {
-    use numpy::PyReadonlyArray2;
-
     if let Ok(arr) = matrix.extract::<PyReadonlyArray2<'_, Complex64>>() {
         let view = arr.as_array();
         let shape = view.shape();
@@ -257,12 +302,17 @@ pub(crate) fn extract_square_complex_matrix(
                 shape[0], shape[1]
             )));
         }
-        let mut flat = Vec::with_capacity(dim * dim);
-        for r in 0..dim {
-            for c in 0..dim {
-                flat.push(Complex64::new(view[[r, c]], 0.0));
+        let flat = if let Some(slice) = view.as_slice() {
+            slice.iter().map(|&re| Complex64::new(re, 0.0)).collect()
+        } else {
+            let mut out = Vec::with_capacity(dim * dim);
+            for r in 0..dim {
+                for c in 0..dim {
+                    out.push(Complex64::new(view[[r, c]], 0.0));
+                }
             }
-        }
+            out
+        };
         return Ok((flat, dim.trailing_zeros() as usize));
     }
 

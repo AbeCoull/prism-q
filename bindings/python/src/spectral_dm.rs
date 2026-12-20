@@ -17,7 +17,7 @@ use crate::error::PyPrismResult;
 use crate::gate::{PyGate, extract_2x2, extract_4x4};
 use crate::gpu::PyGpuContext;
 use crate::noise::{PyNoiseChannel, PyNoiseModel};
-use crate::numpy_util::{complex_matrix, f64_array};
+use crate::numpy_util::{ComplexVec, complex_matrix, f64_array};
 use crate::parameter::PyParameters;
 use crate::sim::{Hamiltonian, PauliString, check_text_width, parse_observables};
 
@@ -276,7 +276,7 @@ impl PySpectralDmState {
     fn from_pure_state(
         py: Python<'_>,
         num_qubits: usize,
-        amplitudes: Vec<Complex64>,
+        amplitudes: ComplexVec,
         options: Option<&PySpectralDmOptions>,
         gpu_context: Option<&PyGpuContext>,
     ) -> PyPrismResult<Self> {

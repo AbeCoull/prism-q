@@ -4,7 +4,7 @@ use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::{DetectorErrorModel, HeraldedDem};
 use pyo3::prelude::*;
 
-use crate::error::PyPrismResult;
+use crate::error::{PyPrismError, PyPrismResult};
 use crate::numpy_util::{bool_matrix, f64_array};
 
 use super::results::*;
@@ -20,11 +20,12 @@ pub struct PyDetectorErrorModel {
 #[pymethods]
 impl PyDetectorErrorModel {
     /// Parse the common detector error model text format, expanding `repeat` blocks.
+    /// Accepts a `str` or any object defining `__str__`.
     #[staticmethod]
-    fn from_text(text: &str) -> PyPrismResult<Self> {
-        Ok(Self {
-            inner: DetectorErrorModel::from_text(text)?,
-        })
+    fn from_text(text: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let text = extract_text_or_str(text, "DetectorErrorModel.from_text")?;
+        let inner = DetectorErrorModel::from_text(text.to_str()?).map_err(PyPrismError::from)?;
+        Ok(Self { inner })
     }
 
     /// Suggested `^` decomposition of each mechanism as lists of `(detectors,
@@ -120,6 +121,11 @@ impl PyDetectorErrorModel {
     /// Render the model in the common detector error model text format.
     fn to_text(&self) -> String {
         self.inner.to_text()
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, (String,))> {
+        let ctor = slf.get_type().getattr("from_text")?;
+        Ok((ctor, (slf.get().inner.to_text(),)))
     }
 
     fn __repr__(&self) -> String {

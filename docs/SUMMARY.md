@@ -39,6 +39,7 @@
 - [Drawing Circuits](./guides/drawing.md)
 - [Clifford+T Simulation](./guides/clifford-t.md)
 - [Hamiltonian Evolution](./guides/hamiltonians.md)
+- [Classical Shadows](./guides/classical-shadows.md)
 - [Noise Models](./guides/noise.md)
 - [Persistent Sessions and Checkpointing](./guides/sessions.md)
 - [Quantum Error Correction](./guides/qec.md)

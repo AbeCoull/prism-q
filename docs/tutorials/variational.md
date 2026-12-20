@@ -80,6 +80,49 @@ print(round(energy, 6))                         # -3.377401
 The exact ground energy is -3.4270. Two layers of `ry` rotations get within 1.5% of it; a
 third layer closes more of the gap.
 
+With SciPy installed, pass a callback returning `(energy, gradient)` straight to
+`L-BFGS-B` (`jac=True`). `PreparedCircuit` reuses its fusion plan and adjoint workspace
+across every line search evaluation:
+
+```python,ignore
+from scipy.optimize import minimize
+
+def objective(x):
+    energy, grad = prepared.expectation_gradient(x, hamiltonian, seed=42)
+    return energy, grad
+
+opt = minimize(
+    objective,
+    x0=np.full(params.num_slots, 0.1),
+    method="L-BFGS-B",
+    jac=True,
+)
+print(round(opt.fun, 6), opt.nit)
+```
+
+## Multiple observables: VJP and Jacobian
+
+For composite objectives $L(\langle O_0 \rangle, \dots, \langle O_{m-1} \rangle)$ such
+as weighted penalties or classical layers on top of expectations, compute the
+vector-Jacobian product with `expectation_vjp` in one forward pass and one backward
+sweep, or request the full `(m, num_slots)` Jacobian with `expectation_jacobian` from
+one shared forward pass:
+
+```python
+zz_obs = PauliObservable([(-1.0, [(q, "Z"), (q + 1, "Z")]) for q in range(n - 1)])
+x_obs = PauliObservable([(-0.5, [(q, "X")]) for q in range(n)])
+observables = [zz_obs, x_obs]
+
+# Example loss L(v0, v1) = (v0 + 2.0)^2 + 0.5 * v1^2; cotangents are dL/dv_k.
+vals, jac = prepared.expectation_jacobian(theta, observables, seed=42)
+cotangents = [2.0 * (vals[0] + 2.0), vals[1]]
+vjp_vals, vjp_grad = prepared.expectation_vjp(theta, observables, cotangents, seed=42)
+
+assert jac.shape == (2, params.num_slots)
+assert np.allclose(vjp_vals, vals)
+assert np.allclose(vjp_grad, np.dot(cotangents, jac), atol=1e-12)
+```
+
 ## Sweep many points at once
 
 The `*_many` calls take a `(points, num_slots)` array and cross into Rust once; up to 16
@@ -142,6 +185,17 @@ for _ in 0..100 {
         *t -= 0.2 * g;
     }
 }
+
+// VJP and Jacobian across two observables from a shared forward pass.
+let zz_obs = PauliObservable::from_terms(
+    (0..n - 1).map(|q| (-1.0, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])),
+)?;
+let x_obs = PauliObservable::from_terms((0..n).map(|q| (-0.5, vec![PauliTerm::x(q)])))?;
+let obs = [zz_obs, x_obs];
+let jac = prepared.expectation_jacobian(&theta, &obs, 42)?;
+let vjp = prepared.expectation_vjp(&theta, &obs, &[1.0, 1.0], 42)?;
+assert_eq!(jac.jacobian.len(), 2);
+assert_eq!(vjp.gradient.len(), theta.len());
 
 // One row per binding; each row has one gradient entry per slot.
 let batch = [theta.clone(), vec![0.0; theta.len()]];

@@ -12,17 +12,27 @@ license:
   - Apache-2.0
 abstract: >-
   PRISM-Q is an open-source quantum circuit simulator written in Rust with Python
-  bindings. It reads OpenQASM 3.0, selects a simulation backend from the circuit's
-  structure (statevector, stabilizer, sparse, matrix product state, product state,
-  tensor network, and factored variants, with an exact density matrix by name), runs
-  a multi-pass gate fusion pipeline, and executes on SIMD kernels, with optional CUDA acceleration and
-  an optional MPI-distributed statevector.
+  bindings. It reads and exports OpenQASM 3.0, routes each circuit by structure across
+  complex and real statevectors, stabilizer tableaux, sparse maps, matrix product states,
+  product states, tensor networks, factored states, exact Pauli transfer matrix density
+  matrices, matrix product operators, Clifford-augmented MPS (CAMPS), tensor-network
+  belief propagation (TN-BP), and Clifford+T and Pauli propagation engines, and executes
+  through a multi-pass gate fusion pipeline on SIMD kernels with optional CUDA and MPI
+  support. It includes adjoint, VJP, Jacobian, and noisy Pauli-DAG gradients, classical
+  shadows with robust noise calibration, persistent sessions with checkpointing, and
+  native QEC programs with MWPM, Union-Find, BP+OSD (including BP+LSD and Relay-BP), and
+  Tesseract decoders.
 keywords:
   - quantum computing
   - quantum circuit simulator
   - statevector simulation
   - stabilizer simulation
+  - density matrix
+  - matrix product state
   - tensor network
+  - quantum error correction
+  - classical shadows
+  - adjoint differentiation
   - OpenQASM
   - Rust
   - CUDA

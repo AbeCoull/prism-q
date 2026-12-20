@@ -265,3 +265,14 @@ inside a QFT block:
 </div>
 <figcaption>Controlled phases decrease with qubit separation; the final swaps reverse qubit order. <a href="../diagrams/qft_4.svg">Open full SVG</a>.</figcaption>
 </figure>
+
+## Interactive circuit viewer (Lichen)
+
+Static SVGs suit documentation and papers up to a few hundred moments. To inspect a
+much deeper circuit interactively in the browser, open the hosted
+[Lichen circuit viewer](https://abecoull.github.io/prism-q/viewer/) (source in
+[`tools/circuit-viewer/`](https://github.com/AbeCoull/prism-q/tree/main/tools/circuit-viewer)).
+Lichen renders a fixed circuit of one million gates on 128 qubits with pan, zoom, dark
+mode, and gate stepping using plain ES modules and no external runtime dependencies. It
+does not parse custom QASM files or run a simulation; serve `tools/circuit-viewer`
+locally with `python -m http.server` if you prefer an offline copy.

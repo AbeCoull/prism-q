@@ -106,6 +106,26 @@ class ArchAuditTests(unittest.TestCase):
             self.assertEqual(len(errs), 1)
             self.assertIn("`pub mod orphan;`", errs[0])
 
+    def test_shift_truncation_rejects_as_u32_shifts_and_allows_lhs_packing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            write(
+                root,
+                "src/sim/bad.rs",
+                "pub fn f(n: usize) -> Option<usize> { 1usize.checked_shl(n as u32) }\n"
+                "pub fn g(n: usize) -> usize { 1usize << (n as u32) }\n",
+            )
+            write(
+                root,
+                "src/sim/ok.rs",
+                "pub fn pack(ci: usize) -> u32 { (ci as u32) << 16 }\n"
+                "pub fn safe(n: usize) -> Option<usize> { u32::try_from(n).ok().and_then(|e| 1usize.checked_shl(e)) }\n",
+            )
+            errs = arch_audit.check_shift_truncation(root)
+            self.assertEqual(len(errs), 2)
+            self.assertIn("src/sim/bad.rs:1", errs[0])
+            self.assertIn("src/sim/bad.rs:2", errs[1])
+
 
 if __name__ == "__main__":
     unittest.main()

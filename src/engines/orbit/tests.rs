@@ -275,7 +275,12 @@ fn ccz_3q_and_non_finite_angles_are_rejected_without_hanging() {
     for q in 0..4 {
         nan_circ.add_gate(Gate::H, &[q]);
     }
-    nan_circ.add_gate(Gate::Rzz(f64::NAN), &[0, 1]);
+    nan_circ
+        .instructions
+        .push(crate::circuit::Instruction::Gate {
+            gate: Gate::Rzz(f64::NAN),
+            targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+        });
     nan_circ.add_gate(Gate::Rx(0.2), &[0]);
     assert!(probe_orbit_plan(&nan_circ, &OrbitOptions::default()).is_none());
 }

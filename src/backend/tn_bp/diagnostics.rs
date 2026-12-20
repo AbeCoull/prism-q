@@ -124,9 +124,8 @@ impl TensorNetworkBpBackend {
     /// Compute the joint Schmidt spectrum across one or more independent bridge edges,
     /// where each bridge's squared spectrum is the eigenvalue set of `(M_{u->v}^T) * M_{v->u}`.
     fn schmidt_from_bridge_edges(&mut self, cut_edges: &[usize]) -> Result<Vec<f64>> {
-        let max_values = 1usize
-            .checked_shl(self.limits.export_cap().min(30) as u32)
-            .unwrap_or(usize::MAX);
+        let max_values =
+            crate::limits::checked_pow2(self.limits.export_cap().min(30)).unwrap_or(usize::MAX);
         let bp = self.bp.borrow();
         let mut ws = JacobiWorkspace::default();
         let mut combined: Vec<f64> = vec![1.0];

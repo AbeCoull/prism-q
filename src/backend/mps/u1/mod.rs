@@ -851,19 +851,17 @@ mod tests {
         mps_small.apply_instructions(&small.instructions).unwrap();
 
         // 2. Non-finite parameters are rejected cleanly by detect_symmetry_summary.
-        for bad_gate in [
-            Gate::Rz(f64::NAN),
-            Gate::P(f64::INFINITY),
-            Gate::Rzz(f64::NAN),
-            Gate::Rx(f64::NAN),
+        for (gate, targets) in [
+            (Gate::Rz(f64::NAN), &[0][..]),
+            (Gate::P(f64::INFINITY), &[0]),
+            (Gate::Rzz(f64::NAN), &[0, 1]),
+            (Gate::Rx(f64::NAN), &[0]),
         ] {
             let mut c = Circuit::new(4, 0);
-            let targets: &[usize] = if matches!(bad_gate, Gate::Rzz(_)) {
-                &[0, 1]
-            } else {
-                &[0]
-            };
-            c.add_gate(bad_gate, targets);
+            c.instructions.push(crate::Instruction::Gate {
+                gate,
+                targets: targets.into(),
+            });
             c.add_gate(Gate::Cz, &[0, 1]);
             c.add_gate(Gate::Cz, &[2, 3]);
             assert!(detect_symmetry_summary(4, &c.instructions).is_none());

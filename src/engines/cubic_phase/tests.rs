@@ -471,10 +471,13 @@ fn cubic_phase_covers_rz_p_swap_sx_cs_ccx_and_validates_inputs() {
         CubicPhaseState::from_circuit(&huge.build(), CubicPhaseOptions::default()),
         Err(PrismError::BackendUnsupported { .. })
     ));
-    let mut nan_p = CircuitBuilder::new(1);
-    nan_p.p(f64::NAN, 0);
+    let mut nan_p = Circuit::new(1, 0);
+    nan_p.instructions.push(crate::circuit::Instruction::Gate {
+        gate: Gate::P(f64::NAN),
+        targets: crate::circuit::SmallVec::from_slice(&[0]),
+    });
     assert!(matches!(
-        CubicPhaseState::from_circuit(&nan_p.build(), CubicPhaseOptions::default()),
+        CubicPhaseState::from_circuit(&nan_p, CubicPhaseOptions::default()),
         Err(PrismError::BackendUnsupported { .. })
     ));
 }

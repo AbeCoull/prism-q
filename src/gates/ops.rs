@@ -11,7 +11,8 @@ use super::data::{
 };
 use super::diagonal::{NAMED_1Q_CANDIDATES, PRINCIPAL_BRANCH_SNAP, RECOGNIZE_EPS};
 use super::validate::{
-    check_unitary_matrix, controlled_block, gate_num_qubits, validate_gate_targets,
+    check_unitary_2x2, check_unitary_matrix, controlled_block, gate_num_qubits,
+    validate_gate_parameters, validate_gate_targets,
 };
 use super::{
     Gate, NEAR_ZERO_NORM_SQ, adjoint_2x2, adjoint_4x4, cu_matrix_4x4, is_diagonal_2x2,
@@ -129,6 +130,19 @@ impl Gate {
         num_qubits: usize,
     ) -> crate::error::Result<()> {
         validate_gate_targets(self, targets, num_qubits)
+    }
+
+    pub(crate) fn validate_parameters(&self) -> crate::error::Result<()> {
+        validate_gate_parameters(self)
+    }
+
+    pub(crate) fn validate_for_circuit(
+        &self,
+        targets: &[usize],
+        num_qubits: usize,
+    ) -> crate::error::Result<()> {
+        validate_gate_targets(self, targets, num_qubits)?;
+        validate_gate_parameters(self)
     }
 
     /// Returns the 2x2 unitary matrix for elementary single-qubit gates, or
@@ -777,7 +791,12 @@ impl Gate {
         }
     }
 
+    /// Controlled-unitary on the target when the control is `|1>`.
+    ///
+    /// # Panics
+    /// Panics if `mat` has non-finite entries or is not unitary within `1e-9`.
     pub fn cu(mat: [[Complex64; 2]; 2]) -> Gate {
+        check_unitary_2x2(&mat).unwrap_or_else(|err| panic!("Gate::cu: {err}"));
         Gate::Cu(Box::new(mat))
     }
 
@@ -785,8 +804,9 @@ impl Gate {
     /// [`Gate::Cu`], so an `Mcu` always carries at least two.
     ///
     /// # Panics
-    /// Panics if `num_controls` is zero; use `Gate::Fused(Box::new(mat))` for an
-    /// uncontrolled matrix.
+    /// Panics if `num_controls` is zero (use `Gate::Fused(Box::new(mat))` for an
+    /// uncontrolled matrix), or if `mat` has non-finite entries or is not unitary
+    /// within `1e-9`.
     pub fn mcu(mat: [[Complex64; 2]; 2], num_controls: u8) -> Gate {
         assert!(
             num_controls > 0,
@@ -795,6 +815,7 @@ impl Gate {
         if num_controls == 1 {
             return Gate::cu(mat);
         }
+        check_unitary_2x2(&mat).unwrap_or_else(|err| panic!("Gate::mcu: {err}"));
         Gate::Mcu(Box::new(McuData { mat, num_controls }))
     }
 

@@ -1208,3 +1208,41 @@ fn sparse_three_transmon_dim1024_compiles_above_previous_limit() {
     let norm: f64 = pops.last().unwrap().iter().sum();
     assert!((norm - 1.0).abs() < 1e-12, "dim=1024 norm={norm}");
 }
+
+#[test]
+fn schedule_rejects_huge_times_without_saturation_or_overflow() {
+    let device = Device::new([transmon(5.0e9, 2)]);
+
+    let mut huge_start = Schedule::new(NS);
+    huge_start.play(0, 1e30, 10.0 * NS, Envelope::Constant { amp: 1e6 });
+    assert!(matches!(
+        compile(&device, &huge_start, 1),
+        Err(PulseError::OffGrid { site: 0, .. })
+    ));
+
+    let mut huge_duration = Schedule::new(NS);
+    huge_duration.play(0, 0.0, 1e30, Envelope::Constant { amp: 1e6 });
+    assert!(matches!(
+        compile(&device, &huge_duration, 1),
+        Err(PulseError::InvalidPlay { site: 0, .. })
+    ));
+}
+
+#[test]
+fn schedule_rejects_excessive_half_step_allocation() {
+    let device = Device::new([transmon(5.0e9, 2)]);
+    let mut schedule = Schedule::new(NS);
+    schedule.play(0, 0.0, 100.0 * NS, Envelope::Constant { amp: 1e6 });
+
+    assert!(matches!(
+        compile(&device, &schedule, usize::MAX / 2),
+        Err(PulseError::ScheduleTooLong { .. })
+    ));
+
+    let mut long_schedule = Schedule::new(NS);
+    long_schedule.play(0, 0.0, 5_000_000.0 * NS, Envelope::Constant { amp: 1e6 });
+    assert!(matches!(
+        compile(&device, &long_schedule, 1),
+        Err(PulseError::ScheduleTooLong { .. })
+    ));
+}

@@ -248,7 +248,12 @@ fn rejects_invalid_tolerance_and_unsupported_gates() {
     );
 
     let mut nan_angle = Circuit::new(2, 0);
-    nan_angle.add_gate(Gate::Rz(f64::NAN), &[0]);
+    nan_angle
+        .instructions
+        .push(crate::circuit::Instruction::Gate {
+            gate: Gate::Rz(f64::NAN),
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        });
     assert!(
         nan_angle
             .zx_phase_teleport(&ZxTeleportOptions::default())

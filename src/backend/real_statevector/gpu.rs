@@ -45,8 +45,7 @@ impl RealStatevectorBackend {
         num_qubits: usize,
         op: &str,
     ) -> Result<()> {
-        let needed = 1usize
-            .checked_shl(num_qubits as u32)
+        let needed = crate::limits::checked_pow2(num_qubits)
             .and_then(|d| d.checked_mul(REAL_STATEVECTOR_BYTES_PER_AMPLITUDE));
         ctx.require_device_bytes(
             "real_statevector-gpu",

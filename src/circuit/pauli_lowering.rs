@@ -60,6 +60,10 @@ pub(crate) fn pauli_rotation_gate(
     factors: &[PauliTerm],
 ) -> (Gate, SmallVec<[usize; 4]>) {
     assert!(
+        theta.is_finite(),
+        "Pauli rotation angle must be finite, got {theta}"
+    );
+    assert!(
         !factors.is_empty(),
         "Pauli rotation needs at least one factor"
     );

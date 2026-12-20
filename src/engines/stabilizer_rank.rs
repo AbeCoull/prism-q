@@ -1437,10 +1437,7 @@ pub(crate) fn would_use_fastnorm(
 /// T gate, guarded ones included, may double them.
 fn reject_branch_overflow(circuit: &Circuit) -> Result<()> {
     let t = circuit.t_count();
-    if 1usize
-        .checked_shl(t as u32)
-        .is_some_and(|terms| terms <= MAX_TERMS)
-    {
+    if crate::limits::checked_pow2(t).is_some_and(|terms| terms <= MAX_TERMS) {
         return Ok(());
     }
     Err(PrismError::BackendUnsupported {

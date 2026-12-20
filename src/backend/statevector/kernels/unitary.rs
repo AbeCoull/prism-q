@@ -160,9 +160,7 @@ fn assert_unitary_args(state_len: usize, targets: &[usize], sorted: &[usize], ma
             "unitary target {max_q} out of range for {num_qubits}-qubit state"
         );
     }
-    let dim = 1usize
-        .checked_shl(k as u32)
-        .expect("unitary dimension overflow");
+    let dim = crate::limits::checked_pow2(k).expect("unitary dimension overflow");
     let needed = dim
         .checked_mul(dim)
         .expect("unitary matrix length overflow");

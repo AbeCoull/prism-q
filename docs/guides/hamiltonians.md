@@ -44,6 +44,54 @@ Wider Pauli strings export to OpenQASM as the `r` spelling PRISM-Q reads back (s
 [Supported gates](./openqasm.md#supported-gates)); run `circuit::expand_pauli_rotations`
 first for output another toolchain reads.
 
+## Automatic Z2 symmetry qubit tapering
+
+Unitary circuits starting from `|0...0>` that conserve $Z_2$ Pauli symmetries (such as
+fermionic parity or spin sector conservation in Jordan-Wigner and lattice Hamiltonians)
+are tapered automatically before dense execution (`src/circuit/tapering.rs`). The pass
+peels any leading weight 1 single-qubit Clifford prefix, conjugates Pauli rotation
+generators through interior Clifford frames, and computes the nullspace of the resulting
+GF(2) symplectic constraint matrix (up to 128 qubits) to discover mutually commuting
+symmetry generators.
+
+When symmetries exist, PRISM-Q builds a minimal native basis Clifford $V$, projects the
+$r$ tapered qubits onto their initial state eigenvalues, and rewrites the circuit,
+parameter links (including sign flips on affine bindings), and observables onto $n - r$
+qubits. Observable terms that anticommute with a conserved symmetry have exact zero
+expectation and are dropped outright.
+
+Tapering runs automatically on `Auto` statevector, real statevector, and MPS fallback
+expectation queries past the memory cap, explicit `DensityMatrix` expectations,
+`observable_variance` (where symmetries are additionally constrained to commute with
+every Hamiltonian term so $V H^2 V^\dagger = (V H V^\dagger)^2$), and CPU/CUDA adjoint
+gradients (`expectation_gradient`, `expectation_vjp`, `expectation_jacobian`, and
+`PreparedAdjoint`). Width floors are 12 qubits for statevector routes and 10 qubits for
+noiseless density matrices, up to 128 qubits. Because conjugation can raise Pauli gate
+weights, a sweep cost guard accepts a tapered candidate only when it brings an oversize
+circuit inside the dense cap or lowers estimated sweep cost below 78% of the original;
+otherwise it drops the highest weight symmetry generator and retries.
+
+## Tiled Walsh-Hadamard evaluation for large Hamiltonians
+
+Evaluating a dense statevector expectation, variance, or adjoint gradient against a
+large Hamiltonian avoids scanning the full statevector once per Pauli string
+(`src/backend/tiled_pauli/`, `src/backend/pauli_eval.rs`). Once a statevector has at
+least 256 amplitudes (8 qubits) and a query carries at least 16 Pauli terms, PRISM-Q
+switches automatically to a tiled Walsh-Hadamard evaluator on both complex and real
+statevectors.
+
+Each basis index splits into high bits and 8 low bits ($2^8 = 256$ amplitudes, 4 KiB per
+complex tile or 2 KiB real), and Pauli terms are partitioned by `(x_hi, x_lo, z_lo)`.
+Each tile loads its partner slice `phi[i_hi ^ x_hi .. +256]` once into L1 cache,
+computes the `z_hi` parity once per tile instead of once per amplitude, and expands the
+`z_lo` weights across the tile via a direct loop (up to 4 distinct `z_lo` patterns), a
+pruned Walsh-Hadamard transform (up to 6 active low bits), or a full 256 point transform.
+For commuting group moments in `observable_expectation`, qubits measured in `X` or `Y`
+rotate to the `Z` basis in 16 KiB L1 blocks (`1,024` amplitudes) and evaluate first and
+second moments in 64 entry Walsh-Hadamard blocks. Transforms over the whole register use
+an AVX2+FMA kernel blocked for L1 and L2 (`2^11` and `2^14` entries, parallelized from
+16 qubits).
+
 ## MPO mixed states and DAOE autocorrelators
 
 For 1D noisy or weakly entangled chains past the density matrix qubit ceiling,

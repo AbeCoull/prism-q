@@ -52,7 +52,7 @@ stabilizer workloads on CUDA with soft host fallback.
 | `TensorNetwork` (scalar) | Unitary expectations/marginals (`>= 18`q below cap at `<= 2^12` peak; above cap when cheaper than MPS) | `expectation_values`, `marginals` | Exact; `PRISM_MAX_TN_PEAK_QUBITS` |
 | `Factored` | Below cap with partial subsystem independence | All terminals | `PRISM_MAX_FACTORED_MERGE_QUBITS` |
 | `RealStatevector` | `AutoGpu` from 18q (real, VRAM fits); CPU at `cap + 1`, and from 20q below cap for dense real circuits | `run`, `shots`, `sample_counts`, `expectation_values`, `marginals`, `state_vector` | Real `f64` (half memory); excludes `observable_expectation`, noisy trajectories, dynamic programs, RDM/entropy |
-| `Mps` | Exact 1D (`>= 20`q, bond `<= 16`) for shots/expectations/marginals; above-cap fallback (`auto_mps_bond_dim = 256`); auto `U(1)` TEBD prefix | All terminals | Exact if discard `<= 1e-24`; Fubini-Study bound; opt-in `Limits::min_fidelity_estimate`; `PRISM_MAX_MPS_WORKSPACE_QUBITS` |
+| `Mps` | Exact 1D (`>= 20`q, bond `<= 16`, including permuted 1D paths) for shots/expectations/marginals; above-cap fallback (`auto_mps_bond_dim = 256`); auto `U(1)` TEBD prefix | All terminals | Exact if discard `<= 1e-24`; Fubini-Study bound; opt-in `Limits::min_fidelity_estimate`; `PRISM_MAX_MPS_WORKSPACE_QUBITS` |
 | `Statevector` | Default exact dense below `PRISM_MAX_SV_QUBITS` (~29q on 16 GiB); leading Clifford prefix (`>= max(2n, 16)`) runs on `Stabilizer`; CUDA from 14q under `AutoGpu` | All terminals | `O(2^n)` complex `f64`; `PRISM_MAX_SV_QUBITS` |
 
 ## Tier 2: Explicit `BackendKind::*` selection
@@ -74,7 +74,7 @@ let result = simulate(&circuit)
 | --- | --- | --- | --- |
 | `DensityMatrix` / `density_matrix()` | Exact `4^n` mixed state | Exact noisy probabilities, expectations, marginals, RDMs, shift gradients | Explicit only; half statevector cap (~14q on 16 GiB, `PRISM_MAX_DM_QUBITS`); no mid-circuit measurement under noise |
 | `DensityMatrixGpu` / `density_matrix_gpu(ctx)` | CUDA `4^n` mixed state | Fast exact noisy runs up to VRAM ceiling (14q on 11 to 16 GiB) | Explicit only; `gpu` feature; no host fallback |
-| `Mpo { max_bond_dim }` / `mpo(max_bond_dim=64)` | Real Pauli-basis MPO | Noisy 1D and weakly entangled states past 14q | Explicit only; memoryless 1q/2q channels; no 3q+ dense unitaries, guards, leakage/drift, or pure-state diagnostics |
+| `Mpo { max_bond_dim }` / `mpo(max_bond_dim=64)` | Real Pauli-basis MPO | Noisy 1D (including permuted 1D paths) and weakly entangled states past 14q | Explicit only; memoryless 1q/2q channels; no 3q+ dense unitaries, guards, leakage/drift, or pure-state diagnostics |
 | `Camps { max_bond_dim }` / `camps(max_bond_dim=64)` | Clifford-augmented MPS (`C \|phi>`) | Clifford-heavy, moderate-magic circuits (`t <= n + 10` on 20 to 100q) | Explicit only; plain MPS is faster on dense rotations (Trotter, HEA) |
 | `TensorNetwork` / `tensor_network()` | Exact deferred contraction with slicing | Low treewidth circuits | Slicing cap `PRISM_MAX_TN_SLICES` (default `1024`); dense output `PRISM_MAX_PROB_QUBITS` |
 | `TensorNetworkBounded { tolerance }` / `tensor_network_bounded(tol)` | Truncated tensor network | Treewidth slightly past exact peak cap | Approximate; truncates before slicing; rejected by `require_exact()` |
@@ -86,6 +86,24 @@ let result = simulate(&circuit)
 | `StatevectorDistributed` / `statevector_distributed(ctx)` | MPI sharded exact statevector | Exact dense states wider than one host (`distributed` feature) | Explicit only; CPU only; power of two ranks; SPMD collectives |
 
 Any Tier 1 backend can also be named explicitly via `BackendKind`.
+
+### Permuted 1D order recovery for MPS and MPO
+
+A nearest-neighbor 1D circuit whose qubit indices were permuted (for instance by a
+compiler layout or interleaved register numbering) does not need manual relabeling before
+running on `Mps` or `Mpo`. For circuits of at least 4 qubits whose two-qubit interaction
+graph is a disjoint union of simple paths (maximum vertex degree 2, no cycles, and no
+gates on three or more qubits, conditionals, guarded regions, or save points),
+`recover_1d_order` (`src/circuit/reorder.rs`) finds the exact contiguous chain order in
+$O(n + m)$ time.
+
+On a fresh `|0...0>` state, `MpsBackend` and `MpoBackend` install that bijection directly
+into `logical_to_site` and `site_to_logical` without cloning the circuit, avoiding SWAP
+networks and keeping parallel nearest-neighbor TEBD active. `CircuitFingerprint` and the
+`Auto` MPS cost model consult the same mapping, so permuted chains qualify for exact 1D
+MPS automatic dispatch alongside natively ordered chains. Circuits already in
+nearest-neighbor order, rings, stars, and graphs with vertex degree three or higher abort
+the scan immediately.
 
 ## Tier 3: Standalone specialized engines (Rust and Python)
 

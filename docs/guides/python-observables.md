@@ -100,6 +100,38 @@ pickles. A Hamiltonian term is `(coefficient, observable)`. Gates sharing a slot
 their gradients. `param()` accepts only differentiable gates (`rx`, `ry`, `rz`, `rzz`, `p`,
 `pauli_rotation`), and the circuit must be unitary.
 
+### Multiple observables: VJP and Jacobian
+
+When a loss depends on several observables $O_0, \dots, O_{m-1}$, `expectation_vjp`
+computes all expectations and the vector-Jacobian product
+$\sum_k c_k \, \partial\langle O_k \rangle / \partial\theta$ in one forward pass and one
+backward sweep. `expectation_jacobian` computes all expectations and the full
+`(m, num_slots)` Jacobian matrix from one shared forward pass. Both are available on
+`simulate(circuit)` and on `PreparedCircuit` for noiseless unitary circuits, and their
+results (`ExpectationVjp` and `ExpectationJacobian`) unpack as `(values, gradient)` and
+`(values, jacobian)`:
+
+```python
+obs_z0 = PauliObservable([(1.0, "ZI")])
+obs_zz = PauliObservable([(1.0, "ZZ")])
+cotangents = [1.0, 0.5]
+
+vjp_vals, vjp_grad = (
+    simulate(circuit).seed(42).expectation_vjp([obs_z0, obs_zz], cotangents, params)
+)
+jac_vals, jac_mat = (
+    simulate(circuit).seed(42).expectation_jacobian([obs_z0, obs_zz], params)
+)
+assert jac_mat.shape == (2, params.num_slots)
+assert np.allclose(vjp_grad, cotangents[0] * jac_mat[0] + cotangents[1] * jac_mat[1])
+
+prepared_grad = PreparedCircuit(circuit, params, BackendKind.statevector())
+p_vals, p_grad = prepared_grad.expectation_vjp(
+    [0.3, 0.7], [obs_z0, obs_zz], cotangents, seed=42
+)
+assert np.allclose(p_vals, vjp_vals) and np.allclose(p_grad, vjp_grad)
+```
+
 ### Noisy gradients (`PauliDagAd` and parameter shift)
 
 `expectation_gradient_shift(hamiltonian, params)` evaluates exact noisy gradients on

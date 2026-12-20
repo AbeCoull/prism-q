@@ -11,6 +11,8 @@ matrix product state, product state or factored form where the circuit allows. O
 [![CI](https://github.com/AbeCoull/prism-q/actions/workflows/ci.yml/badge.svg)](https://github.com/AbeCoull/prism-q/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue)
 
+![PRISM-Q quantum circuit simulator for Rust and Python](https://abecoull.github.io/prism-q/social-preview.png)
+
 ## Install
 
 ```bash
@@ -124,7 +126,7 @@ println!("{report}");
 
 Configured requests share the same builder (`simulate(&circuit).require_exact().analyze(Query::Marginals)`),
 and detailed mode (`analyze_detailed` / `detailed=True`) compares all explicit candidate
-backends. See the [Circuit Feasibility Analysis guide](./docs/guides/circuit-analysis.md).
+backends. See the [Circuit Feasibility Analysis guide](https://abecoull.github.io/prism-q/guides/circuit-analysis.html).
 
 ### Automatic or explicit
 
@@ -170,17 +172,24 @@ for the full decision guide.
   Lie-Trotter and Suzuki-Trotter evolution with native Pauli rotations
   ([Hamiltonians](https://abecoull.github.io/prism-q/guides/hamiltonians.html)).
 - Parameter binding, a reusable fusion plan across parameter sweeps (`PreparedCircuit`),
-  and adjoint, parameter-shift and noisy Pauli-DAG gradients.
-- Noise models built from rules or device calibration tables, with two-qubit Kraus
-  channels, leakage, drift and timed idle noise
-  ([Noise](https://abecoull.github.io/prism-q/guides/noise.html)).
+  and adjoint, VJP, Jacobian, parameter-shift and noisy Pauli-DAG gradients.
+- Classical shadows (`LocalPauli`, `GlobalClifford`, `DerandomizedPauli`) for Pauli,
+  Hamiltonian, RDM, purity, Renyi-2 entropy, overlap, and fidelity estimation with
+  robust noise calibration
+  ([Classical Shadows](https://abecoull.github.io/prism-q/guides/classical-shadows.html)).
+- Persistent `Session` and `SessionCheckpoint` for incremental evolution,
+  postselection, branching, and shared prefix sweeps within one process
+  ([Sessions](https://abecoull.github.io/prism-q/guides/sessions.html)).
+- Noise models built from rules or device calibration tables, with wide custom unitaries
+  (up to 12 qubits), multi-qubit Kraus channels (up to 8 qubits), leakage, drift and
+  timed idle noise ([Noise](https://abecoull.github.io/prism-q/guides/noise.html)).
 - Native QEC programs with compiled detector and observable sampling, heralded erasures,
   Bravyi-Vargo multilevel splitting, and built-in MWPM, Union-Find, BP+OSD (with BP+LSD
   and Relay-BP) and Tesseract decoders
   ([QEC](https://abecoull.github.io/prism-q/guides/qec.html)).
 - Circuit drawing as Unicode wire diagrams, heatmaps of gate density, or SVG, with
-  Jupyter display in Python
-  ([Drawing](https://abecoull.github.io/prism-q/guides/drawing.html)).
+  Jupyter display in Python ([Drawing](https://abecoull.github.io/prism-q/guides/drawing.html))
+  and the interactive [Lichen viewer](https://abecoull.github.io/prism-q/viewer/).
 - `gpu`: CUDA complex and real statevector, density matrix, stabilizer, Pauli path,
   spectral DM adjoint gradients, `AutoGpu` host fallback, and opt-in cuSOLVER MPS SVD
   offload ([GPU](https://abecoull.github.io/prism-q/guides/gpu.html)).
@@ -273,11 +282,14 @@ that produces them lives in
 | Pick or override a backend | [Choosing a Backend](https://abecoull.github.io/prism-q/getting-started/choosing-a-backend.html) |
 | Check what runs where | [Capability Matrix](https://abecoull.github.io/prism-q/guides/capabilities.html) |
 | Add noise, leakage and drift | [Noise Models](https://abecoull.github.io/prism-q/guides/noise.html) |
+| Acquire and query classical shadows | [Classical Shadows](https://abecoull.github.io/prism-q/guides/classical-shadows.html) |
+| Keep state across incremental calls and checkpoints | [Persistent Sessions](https://abecoull.github.io/prism-q/guides/sessions.html) |
 | Run QEC programs and decoders | [Quantum Error Correction](https://abecoull.github.io/prism-q/guides/qec.html) |
 | Simulate Clifford+T past the dense limit | [Clifford+T Simulation](https://abecoull.github.io/prism-q/guides/clifford-t.html) |
 | Tune threads, tiles and memory caps | [Performance and SIMD](https://abecoull.github.io/prism-q/guides/performance.html) |
 | Read how the layers fit together | [Architecture](https://abecoull.github.io/prism-q/architecture/overview.html) |
 | Watch one gate go from matrix to SIMD lanes | [Interactive atlas](https://abecoull.github.io/prism-q/atlas/) |
+| Pan and zoom a circuit of one million gates in the browser | [Lichen circuit viewer](https://abecoull.github.io/prism-q/viewer/) |
 
 Runnable scripts are in
 [`bindings/python/examples`](https://github.com/AbeCoull/prism-q/tree/main/bindings/python/examples)
@@ -292,9 +304,23 @@ changes; see [Compatibility](https://abecoull.github.io/prism-q/guides/compatibi
 [`CONTRIBUTING.md`](https://github.com/AbeCoull/prism-q/blob/main/CONTRIBUTING.md) has
 the build, test and benchmark workflow. Bug reports and questions go to
 [issues](https://github.com/AbeCoull/prism-q/issues) and
-[discussions](https://github.com/AbeCoull/prism-q/discussions). To cite PRISM-Q, use
-[`CITATION.cff`](https://github.com/AbeCoull/prism-q/blob/main/CITATION.cff) and name
-the release.
+[discussions](https://github.com/AbeCoull/prism-q/discussions).
+
+## Citation
+
+If you use PRISM-Q in published work, cite the release version used via
+[`CITATION.cff`](https://github.com/AbeCoull/prism-q/blob/main/CITATION.cff) or the
+BibTeX entry below:
+
+```bibtex
+@software{coull_prism_q,
+  author  = {Coull, A.},
+  title   = {PRISM-Q: quantum circuit simulator in Rust},
+  url     = {https://github.com/AbeCoull/prism-q},
+  version = {0.40.0},
+  license = {MIT OR Apache-2.0}
+}
+```
 
 ## License
 

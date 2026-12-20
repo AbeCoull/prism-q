@@ -131,6 +131,43 @@ fusion profile and kernels. The static density-matrix census accepts only suppor
 streams. Unsupported kernels have their own ket, bra and conjugation passes and are
 excluded from that count.
 
+## Causal cone compaction and trailing peeling
+
+Before backend fusion and execution, expectation, marginal, and reduced density matrix
+queries can shrink the circuit through two exact prepasses in `src/circuit/prepass/`
+(routed from `src/sim/prepass_route.rs`):
+
+- **Trailing Heisenberg peeling** (`peel_trailing` in `src/circuit/prepass/peel.rs`)
+  walks backward from the end of the circuit along the unblocked frontier without cloning
+  the input. It drops trailing gates and noise events disjoint from the active
+  observables, commutes diagonal gates past matching Z terms, conjugates trailing
+  Clifford gates (`X`, `Y`, `Z`, `H`, `S`, `Sdg`, `SX`, `SXdg`, `CX`, `CZ`, `SWAP`) onto
+  each Pauli observable one to one without splitting terms, and folds trailing diagonal
+  Pauli noise channels (`Pauli`, `Depolarizing`, `PhaseDamping`, `TwoQubitDepolarizing`)
+  into scalar attenuation factors. A qubit becomes blocked once the backward walk hits a
+  non-Clifford gate or a gate that does not commute with the observable.
+- **Pauli letter backward causal cone compaction and clustering**
+  (`compact_expectation_query`, `plan_clustered_expectations`, and `compact_rdm_query` in
+  `src/circuit/prepass/cone.rs`) propagates active Pauli letter masks (`I`, `Z`, `X`,
+  `Y`) backward from the peeled observables or RDM qubits, drops every gate, noise event,
+  and qubit outside the causal light cone, and remaps surviving qubits into a compact
+  register of width `k` (returning a constant directly when `k == 0`). For queries with
+  two or more observables, `plan_clustered_expectations` probes observables near the
+  middle and start of the register first to abort quickly on full cone circuits, then
+  merges overlapping cones into independent clusters guarded by a state size cost check.
+
+Both prepasses require circuits containing only unitary gates, barriers, and resets (on
+routes that evolve resets as channels), with no explicit `initial_state`, measurements,
+conditionals, guarded regions, or save points. Noisy compaction accepts only memoryless
+CPTP channels (excluding leakage, seepage, leakage transport, and drift).
+Width floors are `MIN_PREPASS_QUBITS = 12` for noiseless runs (below 12 qubits the
+statevector sits in L1 cache and rewrite overhead exceeds cone savings) and
+`MIN_NOISY_PREPASS_QUBITS = 6` for noisy density matrices, or any width past the density
+matrix cap. Noisy mixtures and explicit dense backends run compaction upfront; under
+`Auto`, specialized exact engines keep priority and compaction runs when dispatch lands
+on dense `Statevector`, `RealStatevector`, or approximate `Mps` (competing on cost
+against exact 1D MPS).
+
 ## QFT recognition
 
 Before this pipeline runs, a backend with a native `QftBlock` kernel (the statevector,

@@ -79,18 +79,19 @@ Notes:
 
 ## Dense multi-qubit unitaries
 
-`Gate::unitary` takes a caller-supplied `2^k x 2^k` matrix and lowers it into the existing
-gate set wherever a variant carries it. Only a dense matrix on three or four qubits
-becomes `Gate::Unitary`, and the table covers that form alone.
+`Gate::unitary` takes a caller-supplied `2^k x 2^k` matrix up to `MAX_UNITARY_QUBITS`
+(12 qubits) and lowers it into the existing gate set wherever a specialized variant
+carries it. Dense matrices from 3 to 12 qubits become `Gate::Unitary`, and the table
+covers that form alone.
 
-| Backend | Dense `Gate::Unitary` |
+| Backend | Dense `Gate::Unitary` (3 to 12 qubits) |
 | --- | --- |
-| Statevector (CPU) | Native, one gather-scatter pass over the state |
-| Statevector (CUDA) | Native, `apply_unitary_nq` kernel over the device buffer |
-| Real Statevector (CPU / CUDA) | Native for strictly real unitaries; declines complex entries |
+| Statevector (CPU) | Native, one gather-scatter pass over the state (3q to 12q) |
+| Statevector (CUDA) | Native for 3q to 4q via `apply_unitary_nq`; declines 5q to 12q (`BackendUnsupported`) |
+| Real Statevector (CPU / CUDA) | Native for strictly real unitaries (CPU 3q to 12q; CUDA 3q to 4q); declines complex entries or 5q to 12q on CUDA |
 | Factored | Native, on the merged block holding the targets |
-| Density Matrix (CPU) | Native, `U rho U^dagger` on the doubled register |
-| Density Matrix (CUDA) | Native, `U rho U^dagger` via `apply_unitary_nq` on the doubled device register |
+| Density Matrix (CPU) | Native, `U rho U^dagger` on the doubled register (3q to 12q within DM width cap) |
+| Density Matrix (CUDA) | Native for 3q to 4q via `apply_unitary_nq`; declines 5q to 12q (`BackendUnsupported`) |
 | MPS | Native, through the same swap network a multi-controlled gate uses |
 | CAMPS | Native, localizing target qubits in the Clifford frame before applying to the MPS core |
 | Tensor Network | Native, as one `k`-leg tensor |
@@ -223,7 +224,7 @@ and answers anyway.
 
 | Limit | What it returns |
 | --- | --- |
-| Kraus sets reach two qubits | `Kraus2q` is the widest `NoiseChannel` variant; model wider interactions by composing channels or acting on the density matrix directly |
+| Kraus sets reach eight qubits | `NoiseChannel::kraus` accepts 1 to 8 qubits (`MAX_KRAUS_QUBITS = 8`), using `NoiseChannel::Kraus` for 3 to 8 qubits alongside 1q `Custom` and 2q `Kraus2q`. CPU `DensityMatrix` applies 3q to 8q channels exactly and pure state CPU backends run them as trajectory jumps; CUDA `DensityMatrixGpu` supports 1q to 2q natively and declines 3q to 8q with `BackendUnsupported` |
 | Readout error acts on measurement records | `InvalidParameter` from `run`, `marginals`, `expectation_values`, and `observable_expectation` (apply via `shots` or `sample_counts`) |
 | `EXP_VAL` in QEC programs must be terminal and live | `InvalidParameter` if an op follows it or its qubit was measured since its last reset |
 | Subset expansion conditional expectation reaches 16 independent postselection rows | SPD and tensor-network fallback return `BackendUnsupported` past 16 rows after GF(2) reduction; CAMPS handles arbitrary row counts |

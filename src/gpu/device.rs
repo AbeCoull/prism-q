@@ -213,6 +213,7 @@ impl GpuDevice {
                         | "qft_bit_reverse_tiled"
                         | "apply_multi_fused_tiled"
                         | "spectral_oz16_crt_recomb_chunk"
+                        | "spectral_real_oz16_crt_recomb_chunk"
                         | "adjoint_complex_tiled_operator"
                         | "adjoint_real_tiled_operator"
                 )

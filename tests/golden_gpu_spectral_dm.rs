@@ -812,3 +812,243 @@ fn fits_spectral_dm_and_vram_limit() {
         "expected DeviceBytes ResourceLimit, got {err:?}"
     );
 }
+
+fn build_noisy_real_hea(n: usize, depth: usize, seed: u64) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_angle = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        0.15 + 2.6 * u
+    };
+    for layer in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(next_angle()), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    c
+}
+
+#[test]
+fn real_symmetric_untruncated_and_promotion_parity() {
+    let Some(ctx) = ctx() else { return };
+    let n = 6;
+    let mut circuit = build_noisy_real_hea(n, 2, SEED);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::X, &[1]);
+    circuit.add_gate(Gate::Y, &[2]);
+    circuit.add_gate(Gate::Z, &[3]);
+    circuit.add_gate(Gate::Cz, &[1, 4]);
+    circuit.add_gate(Gate::Swap, &[2, 5]);
+    circuit.add_pauli_rotation(0.41, &[PauliTerm::y(0), PauliTerm::z(3)]);
+    circuit.add_reset(2);
+    circuit.add_gate(Gate::Ry(0.67), &[2]);
+    let noise = mixed_noise_model(&circuit, 0.03, 0.04, 0.02);
+
+    let opts = SpectralDmOptions {
+        max_rank: 1 << n,
+        eigen_cutoff: 0.0,
+        fuse_unitary_runs: true,
+    };
+    let mut gpu = SpectralDmState::new_with_gpu(n, opts, ctx.clone()).unwrap();
+    gpu.evolve(&circuit, Some(&noise)).unwrap();
+    let mut cpu = SpectralDmState::new(n, opts).unwrap();
+    cpu.evolve(&circuit, Some(&noise)).unwrap();
+
+    assert!((gpu.trace() - cpu.trace()).abs() < EPS_STATE);
+    assert!((gpu.purity() - cpu.purity()).abs() < EPS_STATE);
+    let rho_g = gpu.export_density_matrix().unwrap();
+    let rho_c = cpu.export_density_matrix().unwrap();
+    for (i, (&g, &c)) in rho_g.iter().zip(&rho_c).enumerate() {
+        assert!((g - c).norm() < EPS_STATE, "real rho[{i}]: gpu={g} cpu={c}");
+    }
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1), PauliTerm::x(4)],
+        vec![PauliTerm::y(0), PauliTerm::y(3)],
+        vec![PauliTerm::x(1), PauliTerm::y(2)],
+    ];
+    let eg = gpu.pauli_expectations(&obs).unwrap();
+    let ec = cpu.pauli_expectations(&obs).unwrap();
+    for (k, (&gv, &cv)) in eg.iter().zip(&ec).enumerate() {
+        assert!(
+            (gv - cv).abs() < EPS_STATE,
+            "real obs[{k}]: gpu={gv} cpu={cv}"
+        );
+    }
+
+    // Mid-evolution promotion on a non-real Kraus channel and subsequent gates.
+    let s = 0.5_f64.sqrt();
+    let k0 = [
+        [
+            Complex64::new(0.8_f64.sqrt(), 0.0),
+            Complex64::new(0.0, 0.0),
+        ],
+        [
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.8_f64.sqrt(), 0.0),
+        ],
+    ];
+    let a = 0.2_f64.sqrt() * s;
+    let k1 = [
+        [Complex64::new(a, 0.0), Complex64::new(0.0, a)],
+        [Complex64::new(0.0, a), Complex64::new(a, 0.0)],
+    ];
+    gpu.apply_1q_kraus(1, &[k0, k1]).unwrap();
+    cpu.apply_1q_kraus(1, &[k0, k1]).unwrap();
+    gpu.apply_gate(&Gate::Ry(0.31), &[1]).unwrap();
+    cpu.apply_gate(&Gate::Ry(0.31), &[1]).unwrap();
+    let rho_g2 = gpu.export_density_matrix().unwrap();
+    let rho_c2 = cpu.export_density_matrix().unwrap();
+    for (i, (&g, &c)) in rho_g2.iter().zip(&rho_c2).enumerate() {
+        assert!(
+            (g - c).norm() < EPS_STATE,
+            "promoted rho[{i}]: gpu={g} cpu={c}"
+        );
+    }
+
+    // Real-to-complex promotion on a non-real gate mid-circuit.
+    let mut g3 = SpectralDmState::new_with_gpu(n, opts, ctx).unwrap();
+    let mut c3 = SpectralDmState::new(n, opts).unwrap();
+    g3.evolve(&circuit, Some(&noise)).unwrap();
+    c3.evolve(&circuit, Some(&noise)).unwrap();
+    g3.apply_gate(&Gate::Rz(0.55), &[3]).unwrap();
+    c3.apply_gate(&Gate::Rz(0.55), &[3]).unwrap();
+    g3.apply_gate(&Gate::Cx, &[3, 4]).unwrap();
+    c3.apply_gate(&Gate::Cx, &[3, 4]).unwrap();
+    let pg = g3.probabilities().unwrap();
+    let pc = c3.probabilities().unwrap();
+    for (i, (&a, &b)) in pg.iter().zip(&pc).enumerate() {
+        assert!(
+            (a - b).abs() < EPS_STATE,
+            "promoted prob[{i}]: gpu={a} cpu={b}"
+        );
+    }
+}
+
+#[test]
+fn real_symmetric_14q_ozaki_and_adjoint_gradient_match_cpu() {
+    let Some(ctx) = ctx() else { return };
+    let n = 14;
+    let circuit = build_noisy_real_hea(n, 3, 0xDEAD_BEEF);
+    let mut after_gate = vec![Vec::new(); circuit.instructions.len()];
+    for (idx, inst) in circuit.instructions.iter().enumerate() {
+        if let Instruction::Gate { targets, .. } = inst {
+            if targets.len() == 1 {
+                let q = targets[0];
+                let scale = 1.0 + 0.09 * (q as f64) + 0.013 * (idx as f64);
+                let ch = if idx % 2 == 0 {
+                    NoiseChannel::Pauli {
+                        px: 1.5e-4 * scale,
+                        py: 2.1e-4 * scale,
+                        pz: 2.9e-4 * scale,
+                    }
+                } else {
+                    NoiseChannel::AmplitudeDamping {
+                        gamma: 4.0e-4 * scale,
+                    }
+                };
+                after_gate[idx].push(NoiseEvent {
+                    channel: ch,
+                    qubits: smallvec![q],
+                });
+            } else if targets.len() == 2 {
+                let p = 8.0e-4 * (1.0 + 0.07 * (targets[0] as f64));
+                after_gate[idx].push(NoiseEvent {
+                    channel: NoiseChannel::TwoQubitDepolarizing { p },
+                    qubits: smallvec![targets[0], targets[1]],
+                });
+            }
+        }
+    }
+    let noise = NoiseModel {
+        after_gate,
+        readout: Vec::new(),
+    };
+    let opts = SpectralDmOptions {
+        max_rank: 32,
+        eigen_cutoff: 1e-14,
+        fuse_unitary_runs: true,
+    };
+
+    let mut gpu = SpectralDmState::new_with_gpu(n, opts, ctx.clone()).unwrap();
+    gpu.evolve(&circuit, Some(&noise)).unwrap();
+    let mut cpu = SpectralDmState::new(n, opts).unwrap();
+    cpu.evolve(&circuit, Some(&noise)).unwrap();
+
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(n - 1)],
+        vec![PauliTerm::x(2), PauliTerm::x(7)],
+        vec![PauliTerm::y(1), PauliTerm::y(5)],
+        vec![PauliTerm::x(3), PauliTerm::y(8)],
+    ];
+    let g_exp = gpu.pauli_expectations(&obs).unwrap();
+    let c_exp = cpu.pauli_expectations(&obs).unwrap();
+    for (k, (&gv, &cv)) in g_exp.iter().zip(&c_exp).enumerate() {
+        assert!(
+            (gv - cv).abs() < EPS_STATE,
+            "14q real obs[{k}]: gpu={gv} cpu={cv}"
+        );
+    }
+    assert!((gpu.trace() - cpu.trace()).abs() < EPS_STATE);
+    assert!((gpu.purity() - cpu.purity()).abs() < EPS_STATE);
+    assert!((gpu.discarded_trace() - cpu.discarded_trace()).abs() < EPS_STATE);
+
+    // Real-symmetric noisy reverse-mode adjoint gradient on 14q (even-Y Hamiltonian).
+    let grad_c = build_noisy_real_hea(n, 2, 0xDEAD_BEEF);
+    let grad_noise = NoiseModel {
+        after_gate: noise.after_gate[..grad_c.instructions.len()].to_vec(),
+        readout: Vec::new(),
+    };
+    let params = Parameters::all_rotations(&grad_c);
+    let real_ham = PauliObservable::from_terms([
+        (0.5, vec![]),
+        (1.0, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.4, vec![PauliTerm::x(3), PauliTerm::x(8)]),
+        (0.3, vec![PauliTerm::y(2), PauliTerm::y(6)]),
+    ])
+    .unwrap();
+    let grad_opts = SpectralDmOptions {
+        max_rank: 32,
+        eigen_cutoff: 1e-14,
+        fuse_unitary_runs: false,
+    };
+    let gpu_out = run_spectral_dm_gradient_with_gpu(
+        &grad_c,
+        Some(&grad_noise),
+        &real_ham,
+        &params,
+        grad_opts,
+        ctx,
+    )
+    .unwrap();
+    let cpu_out =
+        run_spectral_dm_gradient(&grad_c, Some(&grad_noise), &real_ham, &params, grad_opts)
+            .unwrap();
+    assert!(gpu_out.report.discarded_trace > 0.0);
+    assert!(
+        (gpu_out.value - cpu_out.value).abs() < EPS_STATE,
+        "14q real grad value: gpu={} cpu={}",
+        gpu_out.value,
+        cpu_out.value,
+    );
+    assert!(
+        (gpu_out.report.discarded_trace - cpu_out.report.discarded_trace).abs() < EPS_STATE,
+        "14q real grad discarded: gpu={} cpu={}",
+        gpu_out.report.discarded_trace,
+        cpu_out.report.discarded_trace,
+    );
+    for (i, (&g, &c)) in gpu_out.gradient.iter().zip(&cpu_out.gradient).enumerate() {
+        assert!(
+            (g - c).abs() < EPS_GRAD,
+            "14q real grad[{i}]: gpu={g} cpu={c}"
+        );
+    }
+}

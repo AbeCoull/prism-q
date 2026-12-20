@@ -2,6 +2,8 @@ use prism_q::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec, guard
 use prism_q::circuits as builtins;
 use prism_q::gates::Gate;
 use prism_q::{CircuitBuilder, PauliAxis, PauliTerm};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 use super::SEED;
 
@@ -10,6 +12,8 @@ pub enum BackendKind {
     Sparse,
     Mps,
     Camps,
+    Mpo,
+    TensorNetworkBp,
     TensorNetwork,
     Factored,
     Stabilizer,
@@ -23,6 +27,8 @@ impl BackendKind {
             Self::Sparse => "sparse",
             Self::Mps => "mps",
             Self::Camps => "camps",
+            Self::Mpo => "mpo",
+            Self::TensorNetworkBp => "tn_bp",
             Self::TensorNetwork => "tensor_network",
             Self::Factored => "factored",
             Self::Stabilizer => "stabilizer",
@@ -54,6 +60,8 @@ pub struct CircuitCapabilities {
     pub requires_non_clifford: bool,
     pub product_separable: bool,
     pub requires_complex: bool,
+    pub cyclic_graph: bool,
+    pub wide_entangled: bool,
 }
 
 impl CircuitCapabilities {
@@ -62,6 +70,8 @@ impl CircuitCapabilities {
             requires_non_clifford: false,
             product_separable: false,
             requires_complex: false,
+            cyclic_graph: false,
+            wide_entangled: false,
         }
     }
 
@@ -77,6 +87,16 @@ impl CircuitCapabilities {
 
     pub const fn requires_complex(mut self) -> Self {
         self.requires_complex = true;
+        self
+    }
+
+    pub const fn cyclic_graph(mut self) -> Self {
+        self.cyclic_graph = true;
+        self
+    }
+
+    pub const fn wide_entangled(mut self) -> Self {
+        self.wide_entangled = true;
         self
     }
 }
@@ -114,6 +134,8 @@ impl CircuitCase {
             | BackendKind::Mps
             | BackendKind::Camps
             | BackendKind::TensorNetwork => supported,
+            BackendKind::Mpo if !self.capabilities.wide_entangled => supported,
+            BackendKind::TensorNetworkBp if !self.capabilities.cyclic_graph => supported,
             BackendKind::Stabilizer if !self.capabilities.requires_non_clifford => supported,
             BackendKind::Product if self.capabilities.product_separable => supported,
             BackendKind::RealStatevector if !self.capabilities.requires_complex => supported,
@@ -162,6 +184,65 @@ pub fn random_8() -> Circuit {
 
 pub fn hea_4() -> Circuit {
     builtins::hardware_efficient_ansatz(4, 3, SEED)
+}
+
+/// Strictly real hardware-efficient ansatz using seeded `Ry`, real Cliffords
+/// (`H`, `X`, `Z`), and brick-layer `Cx`/`Cz` entanglers.
+pub fn real_hea_circuit(n: usize, layers: usize, seed: u64) -> Circuit {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..layers {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+            if layer == 0 {
+                let gate = match rng.random_range(0..3) {
+                    0 => Gate::H,
+                    1 => Gate::X,
+                    _ => Gate::Z,
+                };
+                c.add_gate(gate, &[q]);
+            }
+        }
+        for q in (layer % 2..n.saturating_sub(1)).step_by(2) {
+            let gate = if (q + layer).is_multiple_of(2) {
+                Gate::Cx
+            } else {
+                Gate::Cz
+            };
+            c.add_gate(gate, &[q, q + 1]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+        }
+        for q in ((layer + 1) % 2..n.saturating_sub(1)).step_by(2) {
+            let gate = if (q + layer).is_multiple_of(2) {
+                Gate::Cz
+            } else {
+                Gate::Cx
+            };
+            c.add_gate(gate, &[q, q + 1]);
+        }
+    }
+    for q in 0..n {
+        c.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+    }
+    c
+}
+
+pub fn real_hea_4() -> Circuit {
+    real_hea_circuit(4, 3, SEED)
+}
+
+pub fn real_hea_8() -> Circuit {
+    real_hea_circuit(8, 3, SEED)
+}
+
+pub fn real_hea_12() -> Circuit {
+    real_hea_circuit(12, 2, SEED)
+}
+
+pub fn real_hea_14() -> Circuit {
+    real_hea_circuit(14, 2, SEED)
 }
 
 pub fn ghz_4() -> Circuit {
@@ -307,7 +388,38 @@ pub fn product_separable_cases() -> [CircuitCase; 4] {
     ]
 }
 
-pub fn exact_small_cases() -> [CircuitCase; 18] {
+pub fn real_hea_cases() -> [CircuitCase; 4] {
+    [
+        CircuitCase::new(
+            "real_hea_4",
+            real_hea_4,
+            CircuitCapabilities::new().requires_non_clifford(),
+        ),
+        CircuitCase::new(
+            "real_hea_8",
+            real_hea_8,
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .wide_entangled(),
+        ),
+        CircuitCase::new(
+            "real_hea_12",
+            real_hea_12,
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .wide_entangled(),
+        ),
+        CircuitCase::new(
+            "real_hea_14",
+            real_hea_14,
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .wide_entangled(),
+        ),
+    ]
+}
+
+pub fn exact_small_cases() -> [CircuitCase; 20] {
     [
         CircuitCase::new("bell", bell, CircuitCapabilities::new()),
         CircuitCase::new("ghz_3", ghz_3, CircuitCapabilities::new()),
@@ -318,14 +430,17 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
             qft_4,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .cyclic_graph(),
         ),
         CircuitCase::new(
             "qft_8",
             qft_8,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .cyclic_graph()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "random_4",
@@ -339,7 +454,8 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
             random_8,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "hea_4",
@@ -347,6 +463,18 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
             CircuitCapabilities::new()
                 .requires_non_clifford()
                 .requires_complex(),
+        ),
+        CircuitCase::new(
+            "real_hea_4",
+            real_hea_4,
+            CircuitCapabilities::new().requires_non_clifford(),
+        ),
+        CircuitCase::new(
+            "real_hea_8",
+            real_hea_8,
+            CircuitCapabilities::new()
+                .requires_non_clifford()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "qaoa_4",
@@ -367,21 +495,25 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
             qpe_4,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .cyclic_graph(),
         ),
         CircuitCase::new(
             "qpe_8",
             qpe_8,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .cyclic_graph()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "cz_chain_8",
             cz_chain_8,
             CircuitCapabilities::new()
                 .requires_non_clifford()
-                .requires_complex(),
+                .requires_complex()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "w_state_4",
@@ -399,7 +531,9 @@ pub fn exact_small_cases() -> [CircuitCase; 18] {
         CircuitCase::new(
             "clifford_random_small",
             clifford_random_small,
-            CircuitCapabilities::new().requires_complex(),
+            CircuitCapabilities::new()
+                .requires_complex()
+                .wide_entangled(),
         ),
         CircuitCase::new(
             "sparse_basis_permutation",

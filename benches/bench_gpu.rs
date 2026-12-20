@@ -1675,6 +1675,28 @@ fn spectral_hea_circuit(n: usize, depth: usize) -> Circuit {
     c
 }
 
+fn spectral_real_hea_circuit(n: usize, depth: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let mut state: u64 = SEED.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_angle = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        0.15 + 2.6 * u
+    };
+    for layer in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(next_angle()), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    c
+}
+
 fn bench_gpu_spectral_dm(c: &mut Criterion) {
     use prism_q::engines::spectral_dm::{
         SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient_with_gpu,
@@ -1735,6 +1757,27 @@ fn bench_gpu_spectral_dm(c: &mut Criterion) {
                 black_box(st.pauli_expectation(&obs).unwrap())
             });
         });
+
+        let real_circuit = spectral_real_hea_circuit(n, 3);
+        let real_noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&real_circuit)
+            .unwrap();
+        group.bench_function(BenchmarkId::new("real_hea_d3_r32", n), |b| {
+            b.iter(|| {
+                let mut st = SpectralDmState::new_with_gpu(n, opts, ctx.clone()).unwrap();
+                st.evolve(black_box(&real_circuit), Some(black_box(&real_noise)))
+                    .unwrap();
+                black_box(st.pauli_expectation(&obs).unwrap())
+            });
+        });
     }
 
     let grad_n = 16;
@@ -1769,6 +1812,39 @@ fn bench_gpu_spectral_dm(c: &mut Criterion) {
                     Some(black_box(&noise)),
                     black_box(&ham),
                     black_box(&params),
+                    grad_opts,
+                    ctx.clone(),
+                )
+                .unwrap();
+                black_box(out.gradient)
+            });
+        });
+
+        let real_grad_circuit = spectral_real_hea_circuit(grad_n, 2);
+        let real_grad_noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&real_grad_circuit)
+            .unwrap();
+        let real_params = Parameters::all_rotations(&real_grad_circuit);
+        let real_ham = PauliObservable::from_terms([
+            (1.0, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+            (-0.5, vec![PauliTerm::x(4), PauliTerm::x(9)]),
+        ])
+        .unwrap();
+        group.bench_function(BenchmarkId::new("real_gradient_d2_r32", grad_n), |b| {
+            b.iter(|| {
+                let out = run_spectral_dm_gradient_with_gpu(
+                    black_box(&real_grad_circuit),
+                    Some(black_box(&real_grad_noise)),
+                    black_box(&real_ham),
+                    black_box(&real_params),
                     grad_opts,
                     ctx.clone(),
                 )

@@ -56,8 +56,7 @@ use prepared::{PreparedChannel, PreparedEvent};
 /// one-qubit Kraus branch back to the host as a backend without device decisions does,
 /// so the two runs can be compared bit for bit.
 #[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub fn apply_noise_sites(
+pub(crate) fn apply_noise_sites(
     backend: &mut dyn Backend,
     sites: &[(usize, NoiseChannel)],
     seed: u64,
@@ -104,8 +103,7 @@ pub fn apply_noise_sites(
 /// reads that need them, as a trajectory does; without it each outcome reads back as its
 /// measurement lands, so the two runs can be compared bit for bit.
 #[cfg(feature = "bench-internal")]
-#[doc(hidden)]
-pub fn run_noisy_shot(
+pub(crate) fn run_noisy_shot(
     backend: &mut dyn Backend,
     circuit: &Circuit,
     noise: &NoiseModel,

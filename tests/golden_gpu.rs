@@ -439,11 +439,11 @@ impl Fixture {
     /// `expected_dense` of the launches went to the dense 4x4 kernel.
     fn compare_dense_2q(&self, n: usize, instructions: &[Instruction], expected_dense: u64) {
         #[cfg(feature = "bench-internal")]
-        let before = self.ctx.pass_census();
+        let before = prism_q::__bench::gpu_pass_census(&self.ctx);
         self.compare(n, instructions);
         #[cfg(feature = "bench-internal")]
         assert_eq!(
-            (self.ctx.pass_census() - before).dense_2q,
+            (prism_q::__bench::gpu_pass_census(&self.ctx) - before).dense_2q,
             expected_dense,
             "dense 2q launches"
         );
@@ -848,11 +848,11 @@ fn qft_block_all_flag_forms_and_offsets_match_cpu() {
                     gpu.apply(&inst).unwrap();
                 }
                 #[cfg(feature = "bench-internal")]
-                let before = f.ctx.pass_census();
+                let before = prism_q::__bench::gpu_pass_census(&f.ctx);
                 gpu.apply(&block).unwrap();
                 #[cfg(feature = "bench-internal")]
                 {
-                    let census = f.ctx.pass_census() - before;
+                    let census = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
                     let reversals = u64::from(big_endian != (inverse && !swaps))
                         + u64::from(big_endian != (swaps || inverse));
                     let passes = device_qft_passes(start, num) + reversals;
@@ -2647,11 +2647,11 @@ fn noisy_compiled_gpu_readout_matches_cpu_statistics() {
 
     let cpu_marginals = cpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_marginals = gpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
     assert!(
-        (f.ctx.pass_census() - before).drains > 0,
+        (prism_q::__bench::gpu_pass_census(&f.ctx) - before).drains > 0,
         "marginals never touched the device"
     );
     assert_ne!(
@@ -2675,11 +2675,11 @@ fn noisy_compiled_gpu_readout_matches_cpu_statistics() {
 
     let cpu_counts = cpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_counts = gpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
     assert!(
-        (f.ctx.pass_census() - before).drains > 0,
+        (prism_q::__bench::gpu_pass_census(&f.ctx) - before).drains > 0,
         "counts never touched the device"
     );
     assert_ne!(
@@ -2758,11 +2758,11 @@ fn noisy_compiled_gpu_multichunk_and_tail_matches_cpu_statistics() {
 
     let cpu_marginals = cpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_marginals = gpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
     {
-        let diff = f.ctx.pass_census() - before;
+        let diff = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
         assert!(
             diff.launches > 0 && diff.drains > 0,
             "marginals missed device: {diff:?}"
@@ -2780,11 +2780,11 @@ fn noisy_compiled_gpu_multichunk_and_tail_matches_cpu_statistics() {
 
     let cpu_counts = cpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_counts = gpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
     {
-        let diff = f.ctx.pass_census() - before;
+        let diff = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
         assert!(
             diff.launches > 0 && diff.drains > 0,
             "counts missed device: {diff:?}"
@@ -2861,11 +2861,11 @@ fn noisy_compiled_gpu_wide_circuit_tail_clears_padding_bits() {
 
     let cpu_marginals = cpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_marginals = gpu.sample_marginals(shots);
     #[cfg(feature = "bench-internal")]
     {
-        let diff = f.ctx.pass_census() - before;
+        let diff = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
         assert!(
             diff.launches > 0 && diff.drains > 0,
             "wide marginals missed device: {diff:?}"
@@ -2878,11 +2878,11 @@ fn noisy_compiled_gpu_wide_circuit_tail_clears_padding_bits() {
 
     let cpu_counts = cpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     let gpu_counts = gpu.sample_counts(shots);
     #[cfg(feature = "bench-internal")]
     {
-        let diff = f.ctx.pass_census() - before;
+        let diff = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
         assert!(
             diff.launches > 0 && diff.drains > 0,
             "wide counts missed device: {diff:?}"
@@ -3716,7 +3716,7 @@ fn auto_gpu_temporal_clifford_tiled_tail_matches_cpu_auto() {
             .run()
             .unwrap();
         #[cfg(feature = "bench-internal")]
-        let before = f.ctx.pass_census();
+        let before = prism_q::__bench::gpu_pass_census(&f.ctx);
         let gpu = simulate(&circuit)
             .gpu_auto(f.ctx.clone())
             .seed(42)
@@ -3724,7 +3724,7 @@ fn auto_gpu_temporal_clifford_tiled_tail_matches_cpu_auto() {
             .unwrap();
         #[cfg(feature = "bench-internal")]
         {
-            let delta = f.ctx.pass_census() - before;
+            let delta = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
             assert!(
                 delta.tiles > 0,
                 "n={n}: temporal-Clifford tail above tile floor must run apply_tiled_gpu"
@@ -4398,11 +4398,11 @@ fn compare_lowered(f: &Fixture, circuit: &prism_q::circuit::Circuit) -> Option<L
     }
     gpu.init(n, circuit.num_classical_bits).unwrap();
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     gpu.apply_instructions(&fused.instructions).unwrap();
     #[cfg(feature = "bench-internal")]
     let census = {
-        let c = f.ctx.pass_census() - before;
+        let c = prism_q::__bench::gpu_pass_census(&f.ctx) - before;
         Some(LoweredCensus {
             passes: c.passes,
             drains: c.drains,
@@ -4501,10 +4501,10 @@ fn mixed_tiles_preserve_separated_diagonal_runs() {
         let mut gpu = StatevectorBackend::new(42).with_gpu(f.ctx.clone());
         gpu.init(n, 0).unwrap();
         #[cfg(feature = "bench-internal")]
-        let before = f.ctx.pass_census();
+        let before = prism_q::__bench::gpu_pass_census(&f.ctx);
         gpu.apply_instructions(&circuit.instructions).unwrap();
         #[cfg(feature = "bench-internal")]
-        assert!((f.ctx.pass_census() - before).tiles > 0);
+        assert!((prism_q::__bench::gpu_pass_census(&f.ctx) - before).tiles > 0);
         let want = cpu.export_statevector().unwrap();
         let got = gpu.export_statevector().unwrap();
         for (i, (c, g)) in want.iter().zip(&got).enumerate() {
@@ -4623,10 +4623,10 @@ fn mixed_tiles_specialized_1q_forms_and_cardinal_ops_match_cpu() {
     let mut gpu = StatevectorBackend::new(42).with_gpu(f.ctx.clone());
     gpu.init(n, 0).unwrap();
     #[cfg(feature = "bench-internal")]
-    let before = f.ctx.pass_census();
+    let before = prism_q::__bench::gpu_pass_census(&f.ctx);
     gpu.apply_instructions(&circuit.instructions).unwrap();
     #[cfg(feature = "bench-internal")]
-    assert!((f.ctx.pass_census() - before).tiles > 0);
+    assert!((prism_q::__bench::gpu_pass_census(&f.ctx) - before).tiles > 0);
 
     let want = cpu.export_statevector().unwrap();
     let got = gpu.export_statevector().unwrap();
@@ -4731,11 +4731,11 @@ fn prepared_device_runs_replay_the_lowered_stream() {
                 .run()
                 .unwrap();
             #[cfg(feature = "bench-internal")]
-            let before = f.ctx.pass_census();
+            let before = prism_q::__bench::gpu_pass_census(&f.ctx);
             let device = prepared.run(&values, common::SEED).unwrap();
             #[cfg(feature = "bench-internal")]
             assert!(
-                (f.ctx.pass_census() - before).tiles > 0,
+                (prism_q::__bench::gpu_pass_census(&f.ctx) - before).tiles > 0,
                 "{what}: no tile pass ran"
             );
             assert_eq!(device.metadata.placement, Placement::Device, "{what}");

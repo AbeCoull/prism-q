@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Architectural guardrails for PRISM-Q.
 
-Enforces five repository-wide structural invariants without checked-in baseline
-files (ratchet checks compare against a git base ref such as `origin/main`):
+Enforces six repository-wide structural invariants without checked-in baseline
+files (layout ratchets compare against a git base ref such as `origin/main`):
   1. Strict internal module DAG across `src/` layers (no upward imports).
-  2. Layout budget: new non-test files stay <= 1,500 lines (<= 600 for `mod.rs`),
-     and existing files already over budget in the base ref must not grow.
-  3. Benchmark hook boundary: `#[cfg(... feature = "bench-internal" ...)] pub`
-     items outside `src/lib.rs` must not increase relative to the base ref.
+  2. Layout budget: new non-test `.rs` and `.cu` files stay <= 1,500 lines
+     (<= 600 for `mod.rs`), and existing files already over budget in the base
+     ref must not grow.
+  3. Benchmark hook boundary: zero `#[cfg(... feature = "bench-internal" ...)] pub`
+     items outside `src/lib.rs`.
   4. Backend hygiene: every `pub mod <name>;` in `src/backend/mod.rs` must
      implement the `Backend` trait.
-  5. Shift width safety: no `checked_shl(... as u32)` or `<< (... as u32)` shift
+  5. Engine hygiene: every `pub mod <name>;` in `src/engines/mod.rs` must be
+     promoted in `docs/architecture/public-api.txt`; Stage 1 engines stay
+     `pub(crate) mod`.
+  6. Shift width safety: no `checked_shl(... as u32)` or `<< (... as u32)` shift
      truncation in non-test `src/` code (use `crate::limits::checked_pow2` or
      `u32::try_from`).
 """
@@ -269,16 +273,21 @@ def check_layout(
         candidates = [
             root / f
             for f in files
-            if (f.startswith("src/") or f.startswith("bindings/python/src/"))
-            and f.endswith(".rs")
+            if (
+                (f.startswith("src/") and (f.endswith(".rs") or f.endswith(".cu")))
+                or (f.startswith("bindings/python/src/") and f.endswith(".rs"))
+            )
             and (root / f).is_file()
         ]
     else:
         candidates = []
-        for base in ("src", "bindings/python/src"):
-            base_dir = root / base
-            if base_dir.is_dir():
-                candidates.extend(sorted(base_dir.rglob("*.rs")))
+        src_dir = root / "src"
+        if src_dir.is_dir():
+            candidates.extend(sorted(src_dir.rglob("*.rs")))
+            candidates.extend(sorted(src_dir.rglob("*.cu")))
+        py_dir = root / "bindings/python/src"
+        if py_dir.is_dir():
+            candidates.extend(sorted(py_dir.rglob("*.rs")))
 
     over_budget: list[tuple[str, int, int]] = []
     for path in candidates:
@@ -300,7 +309,12 @@ def check_layout(
     )
 
     for rel, lines, budget in over_budget:
-        kind = "mod.rs" if rel.endswith("/mod.rs") else "source file"
+        if rel.endswith("/mod.rs"):
+            kind = "mod.rs"
+        elif rel.endswith(".cu"):
+            kind = "CUDA source file"
+        else:
+            kind = "source file"
         base_text = base_contents.get(rel)
         if base_sha is None:
             # No git history available (e.g. non-git directory): enforce strict budgets.
@@ -349,7 +363,6 @@ def count_bench_internal_pub_text(text: str) -> int:
 def check_bench_internal(
     root: pathlib.Path,
     files: list[str] | None = None,
-    base_sha: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
 
@@ -369,32 +382,15 @@ def check_bench_internal(
             if p.relative_to(root).as_posix() != "src/lib.rs"
         ]
 
-    nonzero: list[tuple[str, int]] = []
     for path in candidates:
         rel = path.relative_to(root).as_posix()
         if is_test_path(rel):
             continue
         count = count_bench_internal_pub_text(path.read_text(encoding="utf-8", errors="ignore"))
         if count > 0:
-            nonzero.append((rel, count))
-
-    if not nonzero:
-        return errors
-
-    base_contents = (
-        read_base_files(root, base_sha, [rel for rel, _ in nonzero])
-        if base_sha is not None
-        else {}
-    )
-
-    for rel, count in nonzero:
-        base_text = base_contents.get(rel)
-        allowed = count_bench_internal_pub_text(base_text) if base_text is not None else 0
-        if count > allowed:
             errors.append(
-                f"{rel}: {count} `bench-internal` pub item(s) outside `crate::__bench` "
-                f"(base {allowed}); keep benchmark hooks `pub(crate)` and re-export "
-                "from `src/lib.rs::__bench`"
+                f"{rel}: {count} `bench-internal` pub item(s) outside `crate::__bench`; "
+                "keep benchmark hooks `pub(crate)` and expose them from `src/lib.rs::__bench`"
             )
     return errors
 
@@ -430,6 +426,35 @@ def check_backend_hygiene(root: pathlib.Path) -> list[str]:
             errors.append(
                 f"src/backend/mod.rs:{lineno}: `pub mod {name};` has no `impl Backend for ...`; "
                 "implement `Backend` or make the module `pub(crate)`"
+            )
+    return errors
+
+
+ENGINE_API_MOD_RE = re.compile(r"^pub mod prism_q::engines::([a-z_][a-z0-9_]*)$")
+
+
+def check_engine_hygiene(root: pathlib.Path) -> list[str]:
+    engines_mod = root / "src/engines/mod.rs"
+    api_snapshot = root / "docs/architecture/public-api.txt"
+    if not engines_mod.is_file() or not api_snapshot.is_file():
+        return []
+    promoted: set[str] = set()
+    for line in api_snapshot.read_text(encoding="utf-8", errors="ignore").splitlines():
+        m = ENGINE_API_MOD_RE.match(line.strip())
+        if m:
+            promoted.add(m.group(1))
+    errors: list[str] = []
+    for lineno, raw in enumerate(
+        engines_mod.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1
+    ):
+        match = PUB_MOD_RE.match(raw)
+        if not match:
+            continue
+        name = match.group(1)
+        if name not in promoted:
+            errors.append(
+                f"src/engines/mod.rs:{lineno}: `pub mod {name};` is not promoted in "
+                "`docs/architecture/public-api.txt`; keep Stage 1 engines `pub(crate) mod`"
             )
     return errors
 
@@ -474,7 +499,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="append",
-        choices=["dag", "layout", "bench-internal", "backend-hygiene", "shift-truncation"],
+        choices=[
+            "dag",
+            "layout",
+            "bench-internal",
+            "backend-hygiene",
+            "engine-hygiene",
+            "shift-truncation",
+        ],
         help="Checks to run (default: all)",
     )
     parser.add_argument(
@@ -491,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         "layout",
         "bench-internal",
         "backend-hygiene",
+        "engine-hygiene",
         "shift-truncation",
     ]
     all_errors: list[str] = []
@@ -502,9 +535,11 @@ def main(argv: list[str] | None = None) -> int:
         elif chk == "layout":
             errs = check_layout(root, args.files, base_sha=base_sha)
         elif chk == "bench-internal":
-            errs = check_bench_internal(root, args.files, base_sha=base_sha)
+            errs = check_bench_internal(root, args.files)
         elif chk == "backend-hygiene":
             errs = check_backend_hygiene(root)
+        elif chk == "engine-hygiene":
+            errs = check_engine_hygiene(root)
         elif chk == "shift-truncation":
             errs = check_shift_truncation(root, args.files)
         else:

@@ -200,7 +200,7 @@ pub fn scheduled_sweep_count(circuit: &Circuit, threads: usize, density_matrix: 
 /// [`sweep_profile_for`] on the stream the batching passes build at every width, as
 /// fusion ran before the stage planner.
 #[cfg(feature = "bench-internal")]
-pub fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile {
+pub(crate) fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile {
     let backend = StatevectorBackend::new(0);
     let expanded = crate::backend::expand_for_backend(&backend, circuit);
     let n = backend.fusion_state_qubits(circuit.num_qubits);
@@ -211,7 +211,7 @@ pub fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile
 /// Fastest of `reps` runs of the stage planner over `circuit` as fused before
 /// batching, whatever its width.
 #[cfg(feature = "bench-internal")]
-pub fn stage_planning_time(circuit: &Circuit, reps: usize) -> std::time::Duration {
+pub(crate) fn stage_planning_time(circuit: &Circuit, reps: usize) -> std::time::Duration {
     let backend = StatevectorBackend::new(0);
     let expanded = crate::backend::expand_for_backend(&backend, circuit);
     let n = backend.fusion_state_qubits(circuit.num_qubits);

@@ -34,7 +34,7 @@ pub(crate) use crate::engines::adjoint_gradient::{
 };
 #[cfg(feature = "gpu")]
 pub(crate) use crate::engines::adjoint_gradient_gpu::{
-    adjoint_gpu_required_bytes, expectation_gradient_with_gpu, expectation_jacobian_with_gpu,
+    adjoint_gpu_required_bytes, expectation_gradient_gpu_decided, expectation_jacobian_with_gpu,
     expectation_vjp_with_gpu,
 };
 pub use crate::engines::prepared_adjoint::PreparedAdjoint;
@@ -152,28 +152,47 @@ pub(crate) fn shift_gradient(
     request: Option<&Limits>,
     require_exact: bool,
 ) -> Result<ExpectationGradient> {
-    params.validate(circuit)?;
-    // Below the fusion floor there is no plan to replay, and the prepared copy
-    // each worker builds costs more than the route and allocation it saves.
-    if initial_state.is_none()
-        && noise.is_none()
-        && circuit.num_qubits >= crate::circuit::fusion::MIN_QUBITS_FOR_FUSION
-    {
+    let limits = ResolvedLimits::resolve(request);
+    limits.validate()?;
+    let req = super::RouteRequest {
+        circuit,
+        kind,
+        noise_model: noise,
+        shadow_noise: None,
+        initial_state,
+        limits: &limits,
+        raw_limits: request,
+    };
+    let decision = super::decide_shift_gradient_request(req)?;
+    shift_gradient_with_decision(decision, req, hamiltonian, params, seed, require_exact)
+}
+
+pub(super) fn shift_gradient_with_decision(
+    decision: super::ShiftGradientDecision,
+    req: super::RouteRequest<'_>,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    seed: u64,
+    require_exact: bool,
+) -> Result<ExpectationGradient> {
+    params.validate(req.circuit)?;
+    if matches!(decision, super::ShiftGradientDecision::Prepared) {
         return prepared_shift_gradient(
-            kind,
-            circuit,
+            req.kind,
+            req.circuit,
             hamiltonian,
             params,
             seed,
-            request,
+            req.raw_limits,
             require_exact,
         );
     }
-    let limits = &ResolvedLimits::resolve(request);
-    limits.validate()?;
-    if initial_state.is_some() || noise.is_some() {
-        super::require_unitary_circuit(kind, circuit, "expectation values require")?;
-    }
+    let kind = req.kind;
+    let circuit = req.circuit;
+    let noise = req.noise_model;
+    let initial_state = req.initial_state;
+    let limits = req.limits;
+    let request = req.raw_limits;
 
     let observables: Vec<Vec<PauliTerm>> =
         hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();

@@ -231,7 +231,7 @@ fn run_qec_program_detectors_and_exp_val(program: &QecProgram) -> Result<QecSamp
 /// The [`run_qec_program`] packed path in stages, so benchmarks can time compile,
 /// sampling, noise, projection, and counting separately. `bench-internal` only.
 #[cfg(feature = "bench-internal")]
-pub struct QecProfiledSampler {
+pub(crate) struct QecProfiledSampler {
     sampler: QecProfiledMeasurementSampler,
     num_measurements: usize,
     detector_rows: Vec<Vec<usize>>,
@@ -261,7 +261,7 @@ pub struct QecProfiledCounts {
 
 /// Compile a native QEC program into a staged sampler for benchmarks.
 #[cfg(feature = "bench-internal")]
-pub fn compile_qec_profiled_sampler(program: &QecProgram) -> Result<QecProfiledSampler> {
+pub(crate) fn compile_qec_profiled_sampler(program: &QecProgram) -> Result<QecProfiledSampler> {
     crate::limits::ResolvedLimits::process_default().validate()?;
     let (has_noise, has_feedforward) = validate_qec_compiled_program(program)?;
     qec_runner_chunk_size(program.options())?;
@@ -296,28 +296,28 @@ pub fn compile_qec_profiled_sampler(program: &QecProgram) -> Result<QecProfiledS
 
 #[cfg(feature = "bench-internal")]
 impl QecProfiledSampler {
-    pub fn num_measurements(&self) -> usize {
+    pub(crate) fn num_measurements(&self) -> usize {
         self.num_measurements
     }
 
-    pub fn num_detectors(&self) -> usize {
+    pub(crate) fn num_detectors(&self) -> usize {
         self.detector_rows.len()
     }
 
-    pub fn num_observables(&self) -> usize {
+    pub(crate) fn num_observables(&self) -> usize {
         self.observable_rows.len()
     }
 
-    pub fn num_postselections(&self) -> usize {
+    pub(crate) fn num_postselections(&self) -> usize {
         self.postselection_rows.len()
     }
 
     /// Whether active Pauli-noise or feed-forward rows were compiled.
-    pub fn has_noise(&self) -> bool {
+    pub(crate) fn has_noise(&self) -> bool {
         matches!(self.sampler, QecProfiledMeasurementSampler::Noisy(_))
     }
 
-    pub fn sample_noiseless_measurements_packed(
+    pub(crate) fn sample_noiseless_measurements_packed(
         &mut self,
         num_shots: usize,
     ) -> Result<PackedShots> {
@@ -338,7 +338,7 @@ impl QecProfiledSampler {
 
     /// Apply compiled Pauli-noise and feed-forward rows; a sampler without either returns
     /// `measurements` as is.
-    pub fn apply_noise_to_measurements(
+    pub(crate) fn apply_noise_to_measurements(
         &mut self,
         measurements: PackedShots,
     ) -> Result<PackedShots> {
@@ -354,13 +354,13 @@ impl QecProfiledSampler {
     }
 
     /// Sample measurement records with compiled noise applied.
-    pub fn sample_measurements_packed(&mut self, num_shots: usize) -> Result<PackedShots> {
+    pub(crate) fn sample_measurements_packed(&mut self, num_shots: usize) -> Result<PackedShots> {
         let measurements = self.sample_noiseless_measurements_packed(num_shots)?;
         self.apply_noise_to_measurements(measurements)
     }
 
     /// Project detector parity rows from measurement records.
-    pub fn detector_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
+    pub(crate) fn detector_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
         validate_qec_measurement_shape(
             "QEC detector projection input",
             measurements,
@@ -371,7 +371,7 @@ impl QecProfiledSampler {
     }
 
     /// Project observable parity rows from measurement records.
-    pub fn observable_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
+    pub(crate) fn observable_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
         validate_qec_measurement_shape(
             "QEC observable projection input",
             measurements,
@@ -382,7 +382,7 @@ impl QecProfiledSampler {
     }
 
     /// Count postselection survivors and logical errors from packed records.
-    pub fn postselection_and_logical_counts(
+    pub(crate) fn postselection_and_logical_counts(
         &self,
         measurements: &PackedShots,
         observables: &PackedShots,
@@ -408,7 +408,10 @@ impl QecProfiledSampler {
     }
 
     /// Build the regular QEC result from staged measurement records.
-    pub fn result_from_measurements(&self, measurements: PackedShots) -> Result<QecSampleResult> {
+    pub(crate) fn result_from_measurements(
+        &self,
+        measurements: PackedShots,
+    ) -> Result<QecSampleResult> {
         qec_result_from_measurement_rows(
             QecResultShape {
                 num_measurements: self.num_measurements,

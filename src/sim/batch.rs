@@ -388,6 +388,7 @@ impl PreparedTerminalShots {
             shadow_noise: None,
             initial_state: None,
             limits: &limits,
+            raw_limits: request,
         };
         let Ok(ShotDecision::Standard {
             folded: None,

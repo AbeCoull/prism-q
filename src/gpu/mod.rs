@@ -429,7 +429,7 @@ impl GpuContext {
 
     /// Totals since this context opened; difference two reads to census one run.
     #[cfg(feature = "bench-internal")]
-    pub fn pass_census(&self) -> GpuPassCensus {
+    pub(crate) fn pass_census(&self) -> crate::__bench::GpuPassCensus {
         self.device.census()
     }
 
@@ -565,40 +565,6 @@ impl GpuContext {
             cusolver_session: std::sync::Mutex::new(None),
             cublas_session: std::sync::Mutex::new(None),
         })
-    }
-}
-
-/// Statevector kernel launches and host copies on one [`GpuContext`]'s stream;
-/// `bench-internal` only, not stable API.
-#[cfg(feature = "bench-internal")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GpuPassCensus {
-    pub launches: u64,
-    /// Sweeps over the state; a finalize over block partials is a launch with none.
-    pub passes: u64,
-    /// Readbacks to the host, each of which waits for every queued kernel to finish.
-    pub drains: u64,
-    /// Uploads from the host, which return without waiting for the stream.
-    pub uploads: u64,
-    /// Launches of the dense 4x4 kernel, a subset of `launches`.
-    pub dense_2q: u64,
-    /// Launches of the mixed shared-memory tile kernel, a subset of `launches`.
-    pub tiles: u64,
-}
-
-#[cfg(feature = "bench-internal")]
-impl std::ops::Sub for GpuPassCensus {
-    type Output = Self;
-
-    fn sub(self, earlier: Self) -> Self {
-        Self {
-            launches: self.launches - earlier.launches,
-            passes: self.passes - earlier.passes,
-            drains: self.drains - earlier.drains,
-            uploads: self.uploads - earlier.uploads,
-            dense_2q: self.dense_2q - earlier.dense_2q,
-            tiles: self.tiles - earlier.tiles,
-        }
     }
 }
 

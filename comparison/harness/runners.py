@@ -347,7 +347,16 @@ def resolve(name: str) -> Simulator:
             representation, dense = PRISMQ_BACKENDS[option]
             backend = option
         gates = frozenset(CLIFFORD) if backend in ("stabilizer", "factored-stabilizer") else sim.gates
-        env = (("PRISM_MAX_SV_QUBITS", str(dense_qubit_limit())),) if backend == "statevector" else ()
+        if backend == "statevector":
+            env = (("PRISM_MAX_SV_QUBITS", str(dense_qubit_limit())),)
+        elif backend == "density-matrix":
+            sv_cap = dense_qubit_limit()
+            env = (
+                ("PRISM_MAX_SV_QUBITS", str(sv_cap)),
+                ("PRISM_MAX_DM_QUBITS", str(sv_cap // 2)),
+            )
+        else:
+            env = ()
         label_prefix = "PRISM-Q Python" if base == "prismq-py" else "PRISM-Q"
         if backend in ("mwpm", "uf"):
             modes = frozenset({"qec_decode"})
@@ -602,7 +611,14 @@ def run_process(
     return ProcessResult(child.returncode, stdout, stderr, wall_ms, peak / 1024**2 if peak else None, timed_out)
 
 
-_OOM_MARKERS = ("out of memory", "bad_alloc", "memory allocation", "MemoryError", "insufficient memory")
+_OOM_MARKERS = (
+    "out of memory",
+    "bad_alloc",
+    "memory allocation",
+    "MemoryError",
+    "insufficient memory",
+    "too large",
+)
 _CRASH_CODES = {-11, -6, 3221225477, 3221226505, 3221225725, 3221226356}
 
 
@@ -611,8 +627,9 @@ def classify(proc: ProcessResult) -> tuple[str, str | None]:
         return "timeout", None
     if proc.returncode == 0:
         return "ok", None
-    tail = (proc.stderr.strip().splitlines() or [""])[-1][:300]
-    low = proc.stderr.lower()
+    lines = proc.stderr.strip().splitlines() or proc.stdout.strip().splitlines()
+    tail = (lines or [""])[-1][:300]
+    low = f"{proc.stderr}\n{proc.stdout}".lower()
     if proc.returncode in (3221225495,) or any(m.lower() in low for m in _OOM_MARKERS):
         return "oom", tail or f"exit {proc.returncode}"
     if proc.returncode in _CRASH_CODES or (proc.returncode or 0) < 0:

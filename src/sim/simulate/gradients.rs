@@ -12,56 +12,79 @@ impl<'c> Simulate<'c, Seeded> {
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
-        validate_adjoint_gradient_request(self.route_request(limits))?;
+        let req = self.route_request(limits);
+        let decision = decide_adjoint_gradient_request(req, hamiltonian, params)?;
         let initial_amps = self.validated_initial_amplitudes();
-        #[cfg(feature = "distributed")]
-        if let Some(target) = self.kind.distributed_target() {
-            return gradient::expectation_gradient_distributed(
-                target.build(seed, limits),
-                self.circuit,
-                hamiltonian.terms(),
-                params,
-                limits,
-                initial_amps,
-            );
-        }
-        #[cfg(feature = "gpu")]
-        match &self.kind {
-            BackendKind::StatevectorGpu { context } => {
-                return gradient::expectation_gradient_with_gpu(
-                    context,
-                    false,
+        match decision {
+            #[cfg(feature = "distributed")]
+            AdjointGradientDecision::Distributed(target) => {
+                gradient::expectation_gradient_distributed(
+                    target.build(seed, limits),
+                    self.circuit,
+                    hamiltonian.terms(),
+                    params,
+                    limits,
+                    initial_amps,
+                )
+            }
+            AdjointGradientDecision::Subspace => {
+                if let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
+                    self.circuit,
+                    hamiltonian.terms(),
+                    params,
+                    limits,
+                )? {
+                    return Ok(grad);
+                }
+                gradient::expectation_gradient_within(
                     self.circuit,
                     hamiltonian.terms(),
                     params,
                     seed,
                     limits,
+                    None,
                     initial_amps,
-                );
+                )
             }
-            BackendKind::AutoGpu { context } => {
-                return gradient::expectation_gradient_with_gpu(
-                    context,
-                    true,
-                    self.circuit,
-                    hamiltonian.terms(),
+            #[cfg(feature = "gpu")]
+            AdjointGradientDecision::Gpu {
+                context,
+                soft,
+                real,
+                tapered,
+            } => {
+                let (circuit, ham, params) = match &tapered {
+                    Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
+                    None => (self.circuit, hamiltonian.terms(), params),
+                };
+                gradient::expectation_gradient_gpu_decided(
+                    &context,
+                    soft,
+                    real,
+                    circuit,
+                    ham,
                     params,
                     seed,
                     limits,
                     initial_amps,
-                );
+                )
             }
-            _ => {}
+            AdjointGradientDecision::Host { real, tapered } => {
+                let (circuit, ham, params) = match &tapered {
+                    Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
+                    None => (self.circuit, hamiltonian.terms(), params),
+                };
+                gradient::expectation_gradient_within(
+                    circuit,
+                    ham,
+                    params,
+                    seed,
+                    limits,
+                    Some(real),
+                    initial_amps,
+                )
+            }
         }
-        gradient::expectation_gradient_within(
-            self.circuit,
-            hamiltonian.terms(),
-            params,
-            seed,
-            limits,
-            None,
-            initial_amps,
-        )
     }
 
     /// Compute `<O_k>` for each observable and the vector-Jacobian product
@@ -217,16 +240,15 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("expectation_gradient_shift")?;
         validate_weighted_observable(hamiltonian.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
-        gradient::validate_shift_noise(&self.kind, self.circuit, self.noise_model)?;
-        gradient::shift_gradient(
-            &self.kind,
-            self.circuit,
+        let limits = &self.resolved_limits()?;
+        let req = self.route_request(limits);
+        let decision = decide_shift_gradient_request(req)?;
+        gradient::shift_gradient_with_decision(
+            decision,
+            req,
             hamiltonian.terms(),
             params,
-            self.noise_model,
-            self.initial_state,
             seed,
-            self.limits.as_ref(),
             self.require_exact,
         )
     }

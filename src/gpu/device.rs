@@ -26,7 +26,7 @@ pub struct GpuDevice {
     census: PassCounters,
 }
 
-/// Running totals behind [`crate::gpu::GpuPassCensus`].
+/// Running totals behind [`crate::__bench::GpuPassCensus`].
 #[cfg(feature = "bench-internal")]
 #[derive(Debug, Default)]
 struct PassCounters {
@@ -359,8 +359,8 @@ impl GpuDevice {
     }
 
     #[cfg(feature = "bench-internal")]
-    pub(crate) fn census(&self) -> crate::gpu::GpuPassCensus {
-        crate::gpu::GpuPassCensus {
+    pub(crate) fn census(&self) -> crate::__bench::GpuPassCensus {
+        crate::__bench::GpuPassCensus {
             launches: self.census.launches.load(Ordering::Relaxed),
             passes: self.census.passes.load(Ordering::Relaxed),
             drains: self.census.drains.load(Ordering::Relaxed),

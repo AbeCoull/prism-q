@@ -817,7 +817,7 @@ pub(crate) fn plan_expectations(
 
 /// Bench-visible wrapper over `expectation_zero_state`; not stable API.
 #[cfg(feature = "bench-internal")]
-pub fn scalar_expectation(circuit: &Circuit, pauli_terms: &[PauliTerm]) -> Result<f64> {
+pub(crate) fn scalar_expectation(circuit: &Circuit, pauli_terms: &[PauliTerm]) -> Result<f64> {
     expectation_zero_state(circuit, pauli_terms, &ResolvedLimits::process_default())
 }
 
@@ -825,7 +825,7 @@ pub fn scalar_expectation(circuit: &Circuit, pauli_terms: &[PauliTerm]) -> Resul
 /// tolerance supplied rather than read from the environment, so one process
 /// can hold rows on both sides of the ceiling; not stable API.
 #[cfg(feature = "bench-internal")]
-pub fn scalar_expectation_capped(
+pub(crate) fn scalar_expectation_capped(
     circuit: &Circuit,
     pauli_terms: &[PauliTerm],
     peak_cap: usize,

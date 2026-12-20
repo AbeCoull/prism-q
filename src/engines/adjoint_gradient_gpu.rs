@@ -54,18 +54,13 @@ pub(crate) fn adjoint_gpu_required_bytes(num_qubits: usize, real: bool) -> Optio
     adjoint_gpu_states_required_bytes(num_qubits, 2, real)
 }
 
-/// Compute `<H>` and its exact gradient on a CUDA device, selecting the 11-qubit
-/// co-tiled real adjoint engine when the kept circuit and Hamiltonian are real, and
-/// the wave-based complex GPU adjoint engine otherwise.
-///
-/// When `soft` is true (`AutoGpu`), widths below `gpu::min_qubits()` or larger than
-/// free VRAM fall back to the CPU adjoint engine. When `soft` is false
-/// (`StatevectorGpu`), widths below `gpu::min_qubits()` still fall back to host while
-/// an oversized VRAM request returns `PrismError::ResourceLimit`.
+/// Compute `<H>` and its exact gradient on a CUDA device after route selection
+/// has already resolved subspace, tapering, and real-path eligibility.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn expectation_gradient_with_gpu(
+pub(crate) fn expectation_gradient_gpu_decided(
     ctx: &Arc<GpuContext>,
     soft: bool,
+    real: bool,
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     params: &Parameters,
@@ -78,43 +73,7 @@ pub(crate) fn expectation_gradient_with_gpu(
         crate::backend::validate_initial_amplitudes(amps)?;
     }
 
-    if soft
-        && initial_state.is_none()
-        && let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
-            circuit,
-            hamiltonian,
-            params,
-            limits,
-        )?
-    {
-        return Ok(grad);
-    }
-
-    let tapered_owned = if initial_state.is_none() {
-        super::adjoint_gradient::try_taper_adjoint(circuit, hamiltonian, params, limits)
-    } else {
-        None
-    };
-    let (circuit, hamiltonian, params) = match &tapered_owned {
-        Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
-        None => (circuit, hamiltonian, params),
-    };
     let n = circuit.num_qubits;
-
-    if n < crate::gpu::min_qubits() {
-        return expectation_gradient_within(
-            circuit,
-            hamiltonian,
-            params,
-            seed,
-            limits,
-            None,
-            initial_state,
-        );
-    }
-
-    let real =
-        initial_state_is_real(initial_state) && adjoint_is_real_eligible(circuit, hamiltonian);
     let needed = adjoint_gpu_required_bytes(n, real);
 
     if soft {
@@ -129,7 +88,7 @@ pub(crate) fn expectation_gradient_with_gpu(
                 params,
                 seed,
                 limits,
-                None,
+                Some(real),
                 initial_state,
             );
         }

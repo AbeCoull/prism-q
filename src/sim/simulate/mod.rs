@@ -194,6 +194,7 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
             shadow_noise: self.shadow_noise_builder,
             initial_state: self.initial_state,
             limits,
+            raw_limits: self.limits.as_ref(),
         }
     }
 }

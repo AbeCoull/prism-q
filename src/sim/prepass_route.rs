@@ -580,6 +580,7 @@ mod tests {
             shadow_noise: None,
             initial_state: None,
             limits: &limits,
+            raw_limits: None,
         };
         let req_auto_at = RouteRequest {
             circuit: &c_at_cpu,
@@ -615,6 +616,7 @@ mod tests {
                 shadow_noise: None,
                 initial_state: None,
                 limits: &limits,
+                raw_limits: None,
             };
             assert!(!compacted_uses_direct_statevector(req_gpu_at));
             if gpu_floor > 1 {

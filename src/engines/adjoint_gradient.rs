@@ -102,24 +102,31 @@ pub(crate) fn adjoint_is_real_eligible(
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
 ) -> bool {
-    let in_cone = observable_light_cone(circuit, hamiltonian);
-    let kept_real = circuit
-        .instructions
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| in_cone[i])
-        .all(|(_, inst)| matches!(inst, Instruction::Gate { gate, .. } if gate_is_structurally_real(gate)));
-    if !kept_real {
-        return false;
-    }
-    hamiltonian.iter().all(|(coeff, terms)| {
-        *coeff == 0.0
-            || terms
+    let even_y = hamiltonian.iter().all(|(c, ts)| {
+        *c == 0.0
+            || ts
                 .iter()
                 .filter(|t| matches!(t.axis, crate::pauli::PauliAxis::Y))
                 .count()
                 .is_multiple_of(2)
-    })
+    });
+    if !even_y {
+        return false;
+    }
+    let is_real_inst = |inst: &Instruction| {
+        matches!(inst, Instruction::Gate { gate, .. } if gate_is_structurally_real(gate))
+            || matches!(inst, Instruction::Barrier { .. })
+    };
+    if circuit.instructions.iter().all(is_real_inst) {
+        return true;
+    }
+    let in_cone = observable_light_cone(circuit, hamiltonian);
+    circuit
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| in_cone[i])
+        .all(|(_, inst)| is_real_inst(inst))
 }
 
 pub(crate) fn adjoint_kept_and_masks_are_real(
@@ -234,36 +241,29 @@ pub(crate) fn with_adjoint_pool<R: Send>(num_qubits: usize, f: impl FnOnce() -> 
 }
 
 /// [`run_expectation_gradient`] under `limits`.
-///
-/// `fused_forward`, when given, is `circuit` already fused for the statevector at
-/// its own width and profile; the forward pass applies it in place of fusing again
-/// whenever every gate lies in the observable's light cone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn expectation_gradient_within(
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     params: &Parameters,
     seed: u64,
     limits: &ResolvedLimits,
-    fused_forward: Option<&Circuit>,
+    decided_real: Option<bool>,
     initial_state: Option<&[Complex64]>,
 ) -> Result<ExpectationGradient> {
     validate_adjoint_circuit(circuit, params, limits)?;
     if let Some(amps) = initial_state {
         crate::backend::validate_initial_amplitudes(amps)?;
     }
-
-    if initial_state.is_none()
-        && let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
+    let tapered_owned = if decided_real.is_none() && initial_state.is_none() {
+        if let Some(grad) = crate::engines::subspace::try_subspace_adjoint_gradient(
             circuit,
             hamiltonian,
             params,
             limits,
-        )?
-    {
-        return Ok(grad);
-    }
-
-    let tapered_owned = if fused_forward.is_none() && initial_state.is_none() {
+        )? {
+            return Ok(grad);
+        }
         try_taper_adjoint(circuit, hamiltonian, params, limits)
     } else {
         None
@@ -272,7 +272,6 @@ pub(crate) fn expectation_gradient_within(
         Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
         None => (circuit, hamiltonian, params),
     };
-
     let cap = limits.statevector_qubits;
     if circuit.num_qubits > cap.value {
         return Err(crate::limits::resource_limit_error(
@@ -287,10 +286,11 @@ pub(crate) fn expectation_gradient_within(
     }
 
     let (masked, in_cone, kept) = reduce_adjoint_observable(circuit, hamiltonian)?;
-
-    if initial_state_is_real(initial_state)
-        && adjoint_kept_and_masks_are_real(circuit, &kept, &masked)
-    {
+    let use_real = decided_real.unwrap_or_else(|| {
+        initial_state_is_real(initial_state)
+            && adjoint_kept_and_masks_are_real(circuit, &kept, &masked)
+    });
+    if use_real {
         return with_adjoint_pool(circuit.num_qubits, || {
             expectation_gradient_real_cpu(
                 circuit,
@@ -307,7 +307,7 @@ pub(crate) fn expectation_gradient_within(
 
     with_adjoint_pool(circuit.num_qubits, || {
         let mut phi = StatevectorBackend::with_limits(seed, limits);
-        run_forward_pass_from(&mut phi, circuit, &kept, fused_forward, initial_state)?;
+        run_forward_pass_from(&mut phi, circuit, &kept, None, initial_state)?;
 
         let (value, lambda_state) = build_lambda_and_value(phi.state_vector(), &masked)?;
 

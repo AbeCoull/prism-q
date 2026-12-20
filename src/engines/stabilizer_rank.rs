@@ -1499,16 +1499,13 @@ pub(crate) fn register_expectations(
     RegisterExpectations::plan(circuit, observables)
 }
 
-#[cfg(feature = "bench-internal")]
-pub use super::clifford_register::{
-    CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit,
-};
-
 /// Counts of the register [`crate::sim::stabilizer_rank::run_stabilizer_rank_shots`] builds for
 /// the terminal measurements of `circuit`, with the width cap lifted so a circuit past it still
 /// reports its width and rotation work.
 #[cfg(feature = "bench-internal")]
-pub fn clifford_register_census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
+pub(crate) fn clifford_register_census(
+    circuit: &Circuit,
+) -> Result<crate::__bench::CliffordRegisterCensus> {
     super::clifford_register::census(&*lower_clifford_t_circuit(circuit)?)
 }
 

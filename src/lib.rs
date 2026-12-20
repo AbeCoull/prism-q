@@ -170,28 +170,260 @@ pub use threading::ThreadPool;
 #[cfg(feature = "bench-internal")]
 #[doc(hidden)]
 pub mod __bench {
+    use crate::backend::Backend;
+    use crate::circuit::Circuit;
+    use crate::circuit::noise::{NoiseChannel, NoiseModel};
+    use crate::error::Result;
+    use crate::pauli::PauliTerm;
+    use crate::qec::{QecProgram, QecSampleResult};
+    use crate::sim::compiled::PackedShots;
+
     pub use crate::backend::statevector::sweeps::{
-        SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, stage_planning_time,
-        sweep_lower_bound, sweep_profile_for, sweep_profile_unstaged,
+        SweepCount, SweepKind, SweepProfile, scheduled_sweep_count, sweep_lower_bound,
+        sweep_profile_for,
     };
-    pub use crate::backend::tensornetwork::expectation::{
-        scalar_expectation, scalar_expectation_capped,
-    };
+
+    pub fn sweep_profile_unstaged(circuit: &Circuit, threads: usize) -> SweepProfile {
+        crate::backend::statevector::sweeps::sweep_profile_unstaged(circuit, threads)
+    }
+
+    pub fn stage_planning_time(circuit: &Circuit, reps: usize) -> std::time::Duration {
+        crate::backend::statevector::sweeps::stage_planning_time(circuit, reps)
+    }
+
+    pub fn scalar_expectation(circuit: &Circuit, pauli_terms: &[PauliTerm]) -> Result<f64> {
+        crate::backend::tensornetwork::expectation::scalar_expectation(circuit, pauli_terms)
+    }
+
+    pub fn scalar_expectation_capped(
+        circuit: &Circuit,
+        pauli_terms: &[PauliTerm],
+        peak_cap: usize,
+        slice_budget: usize,
+        tolerance: Option<f64>,
+    ) -> Result<f64> {
+        crate::backend::tensornetwork::expectation::scalar_expectation_capped(
+            circuit,
+            pauli_terms,
+            peak_cap,
+            slice_budget,
+            tolerance,
+        )
+    }
+
     #[cfg(feature = "distributed")]
     pub mod loopback {
         pub use crate::distributed::loopback::*;
     }
-    pub use crate::env_knobs::{bench_variant, bench_variant_b};
+
+    pub fn bench_variant(letter: char) -> bool {
+        crate::env_knobs::bench_variant(letter)
+    }
+
+    pub fn bench_variant_b() -> bool {
+        crate::env_knobs::bench_variant_b()
+    }
+
+    #[cfg(feature = "gpu")]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GpuPassCensus {
+        pub launches: u64,
+        /// Sweeps over the state; a finalize over block partials is a launch with none.
+        pub passes: u64,
+        /// Readbacks to the host, each of which waits for every queued kernel to finish.
+        pub drains: u64,
+        /// Uploads from the host, which return without waiting for the stream.
+        pub uploads: u64,
+        /// Launches of the dense 4x4 kernel, a subset of `launches`.
+        pub dense_2q: u64,
+        /// Launches of the mixed shared-memory tile kernel, a subset of `launches`.
+        pub tiles: u64,
+    }
+
+    #[cfg(feature = "gpu")]
+    impl std::ops::Sub for GpuPassCensus {
+        type Output = Self;
+
+        fn sub(self, earlier: Self) -> Self {
+            Self {
+                launches: self.launches - earlier.launches,
+                passes: self.passes - earlier.passes,
+                drains: self.drains - earlier.drains,
+                uploads: self.uploads - earlier.uploads,
+                dense_2q: self.dense_2q - earlier.dense_2q,
+                tiles: self.tiles - earlier.tiles,
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn gpu_pass_census(ctx: &crate::gpu::GpuContext) -> GpuPassCensus {
+        ctx.pass_census()
+    }
+
     pub mod cut_selection {
         pub use crate::qec::cut_selection::*;
     }
-    pub use crate::qec::runner::{
-        QecProfiledCounts, QecProfiledSampler, compile_qec_profiled_sampler,
-    };
-    pub use crate::sim::stabilizer_rank::{
-        CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit, clifford_register_census,
-    };
-    pub use crate::sim::trajectory::{apply_noise_sites, run_noisy_shot};
+
+    pub use crate::qec::runner::QecProfiledCounts;
+
+    pub struct QecProfiledSampler(crate::qec::runner::QecProfiledSampler);
+
+    pub fn compile_qec_profiled_sampler(program: &QecProgram) -> Result<QecProfiledSampler> {
+        crate::qec::runner::compile_qec_profiled_sampler(program).map(QecProfiledSampler)
+    }
+
+    impl QecProfiledSampler {
+        pub fn num_measurements(&self) -> usize {
+            self.0.num_measurements()
+        }
+
+        pub fn num_detectors(&self) -> usize {
+            self.0.num_detectors()
+        }
+
+        pub fn num_observables(&self) -> usize {
+            self.0.num_observables()
+        }
+
+        pub fn num_postselections(&self) -> usize {
+            self.0.num_postselections()
+        }
+
+        pub fn has_noise(&self) -> bool {
+            self.0.has_noise()
+        }
+
+        pub fn sample_noiseless_measurements_packed(
+            &mut self,
+            num_shots: usize,
+        ) -> Result<PackedShots> {
+            self.0.sample_noiseless_measurements_packed(num_shots)
+        }
+
+        pub fn apply_noise_to_measurements(
+            &mut self,
+            measurements: PackedShots,
+        ) -> Result<PackedShots> {
+            self.0.apply_noise_to_measurements(measurements)
+        }
+
+        pub fn sample_measurements_packed(&mut self, num_shots: usize) -> Result<PackedShots> {
+            self.0.sample_measurements_packed(num_shots)
+        }
+
+        pub fn detector_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
+            self.0.detector_records(measurements)
+        }
+
+        pub fn observable_records(&self, measurements: &PackedShots) -> Result<PackedShots> {
+            self.0.observable_records(measurements)
+        }
+
+        pub fn postselection_and_logical_counts(
+            &self,
+            measurements: &PackedShots,
+            observables: &PackedShots,
+        ) -> Result<QecProfiledCounts> {
+            self.0
+                .postselection_and_logical_counts(measurements, observables)
+        }
+
+        pub fn result_from_measurements(
+            &self,
+            measurements: PackedShots,
+        ) -> Result<QecSampleResult> {
+            self.0.result_from_measurements(measurements)
+        }
+    }
+
+    /// Register counts of one terminal Clifford+T circuit, read off the tableau without
+    /// amplitudes.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct CliffordRegisterCensus {
+        /// T and Tdg gates after lowering.
+        pub t_count: usize,
+        /// Register qubits once every T gate is admitted, uncapped.
+        pub width: usize,
+        /// Amplitudes the rotations sweep: `2^w` per T gate, `w` the width after it, saturating.
+        pub rotation_work: u64,
+        /// Full-width passes of the readout reduction, the table fold included; `None` past
+        /// the width cap.
+        pub reduction_passes: Option<usize>,
+        /// Independent measured rows left on the register, the index bits of the outcome
+        /// table; `None` past the width cap.
+        pub register_rows: Option<usize>,
+        /// The register split into parts; `None` past 64 anchors.
+        pub split: Option<RegisterSplit>,
+    }
+
+    /// The register of one circuit split into parts in the product gauge.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct RegisterSplit {
+        /// Linked sets of register qubits, widest first, from the pairwise merge run to a
+        /// fixed point.
+        pub parts: Vec<RegisterPart>,
+        /// Pairs of register rows compared while merging parts whose rows anticommute.
+        pub row_pair_checks: u64,
+        /// Part widths, widest first, of the canonical merge.
+        pub canonical_widths: Vec<usize>,
+        /// Whether the canonical merge yields the same parts as the fixed point.
+        pub canonical_agrees: bool,
+        /// The cut the sampler would take of the widest canonical part; `None` when one unit.
+        pub cut: Option<RegisterCut>,
+    }
+
+    /// One linked set of register qubits in the product gauge.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RegisterPart {
+        pub width: usize,
+        /// T gates applied as a rotation over qubits already in the part.
+        pub excess: usize,
+        /// Rank of the register rows cut down to the part, the index bits of its table.
+        pub rows: usize,
+    }
+
+    impl RegisterPart {
+        /// Amplitude updates of the part's dense readout: about `3 (k + 1)` passes over its
+        /// `2^k` amplitudes.
+        pub fn readout_work(&self) -> f64 {
+            3.0 * (self.width + 1) as f64 * 2f64.powi(self.width as i32)
+        }
+    }
+
+    /// A part cut in two, each side held densely and anticommuting cross-cut pairs paid per shot.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct RegisterCut {
+        /// Side widths, wider first.
+        pub sides: (usize, usize),
+        /// Row pairs whose pieces anticommute across the cut, `E`.
+        pub pairs: usize,
+        /// Amplitude updates at 1024 shots.
+        pub work: f64,
+    }
+
+    pub fn clifford_register_census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
+        crate::engines::stabilizer_rank::clifford_register_census(circuit)
+    }
+
+    pub fn apply_noise_sites(
+        backend: &mut dyn Backend,
+        sites: &[(usize, NoiseChannel)],
+        seed: u64,
+        host_decided: bool,
+    ) -> Result<()> {
+        crate::engines::trajectory::apply_noise_sites(backend, sites, seed, host_decided)
+    }
+
+    pub fn run_noisy_shot(
+        backend: &mut dyn Backend,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        seed: u64,
+        defer: bool,
+    ) -> Result<Vec<bool>> {
+        crate::engines::trajectory::run_noisy_shot(backend, circuit, noise, seed, defer)
+    }
 }
 
 // Runs the Rust code blocks of the README, the user guides and the tutorials under

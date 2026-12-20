@@ -311,7 +311,7 @@ audit_bench_switch() {
     local hits
     hits="$(git grep -n --untracked -e bench_variant -- src benches \
         | grep -v -E '^(src/env_knobs\.rs|benches/README\.md):' \
-        | grep -v -E '^src/lib\.rs:[0-9]+:[[:space:]]*pub use ')"
+        | grep -v -E '^src/lib\.rs:[0-9]+:[[:space:]]*(pub (use|fn) |crate::env_knobs::)')"
     [[ -z "$hits" ]] && return 0
     echo "A bench_variant switch is still in the tree. A default build runs variant A,"
     echo "so the measured change never ships until the switch is gone:"
@@ -518,7 +518,7 @@ else
     add local-hook skip "no local pre-pr hook"
 fi
 PYTHON_STDLIB="$(find_python_stdlib)"
-ARCH_HIT="$(first_file '^src/.*\.rs$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$')"
+ARCH_HIT="$(first_file '^src/.*\.(rs|cu)$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$')"
 if [[ -z "$ARCH_HIT" ]]; then
     add audit-arch skip "no src/, bindings/python/src/, or arch audit change"
 elif [[ -z "$PYTHON_STDLIB" ]]; then

@@ -113,6 +113,7 @@ mod hypercut;
 mod ops;
 mod plan;
 mod slice;
+mod tci;
 mod tensor;
 
 use tensor::Tensor;
@@ -123,6 +124,7 @@ pub(crate) use expectation::{
 };
 #[doc(hidden)]
 pub use slice::last_slice_count;
+pub(crate) use tci::TciConfig;
 
 type LegId = usize;
 
@@ -138,6 +140,8 @@ pub struct TensorNetworkBackend {
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     tolerance: Option<f64>,
+    tci: Option<TciConfig>,
+    tci_fidelity_bound: std::cell::Cell<Option<f64>>,
     /// Discard from the marginals of mid-circuit measurements and resets, which
     /// every later answer inherits.
     run_discarded: f64,
@@ -183,11 +187,21 @@ impl TensorNetworkBackend {
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             tolerance,
+            tci: None,
+            tci_fidelity_bound: std::cell::Cell::new(None),
             run_discarded: 0.0,
             query_discarded: std::cell::Cell::new(0.0),
             worst_query_discarded: std::cell::Cell::new(0.0),
             limits: *limits,
         }
+    }
+
+    /// A backend under `limits` configured for TCI MPS surrogate high-shot sampling
+    /// past the dense probability ceiling.
+    pub(crate) fn with_tci_limits(seed: u64, tci: TciConfig, limits: &ResolvedLimits) -> Self {
+        let mut backend = Self::with_limits(seed, None, limits);
+        backend.tci = Some(tci);
+        backend
     }
 
     /// Fraction of squared weight behind the reported bound: the worst single
@@ -215,5 +229,7 @@ mod hypercut_tests;
 mod query_tests;
 #[cfg(test)]
 mod slice_tests;
+#[cfg(test)]
+mod tci_tests;
 #[cfg(test)]
 mod tests;

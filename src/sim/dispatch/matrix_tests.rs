@@ -177,6 +177,13 @@ fn explicit_cpu_kind_matrix() {
         (BackendKind::Sparse, Family::Sparse),
         (BackendKind::ProductState, Family::ProductState),
         (BackendKind::TensorNetwork, Family::TensorNetwork),
+        (
+            BackendKind::TensorNetworkTci {
+                max_bond_dim: 32,
+                tolerance: 1e-4,
+            },
+            Family::TensorNetwork,
+        ),
         (BackendKind::Factored, Family::Factored),
         (BackendKind::FactoredStabilizer, Family::FactoredStabilizer),
     ];
@@ -609,6 +616,13 @@ fn general_noise_backend_names_matches_supports_general_noise() {
         (
             "TensorNetworkBounded",
             BackendKind::TensorNetworkBounded { tolerance: 1e-4 },
+        ),
+        (
+            "TensorNetworkTci",
+            BackendKind::TensorNetworkTci {
+                max_bond_dim: 32,
+                tolerance: 1e-4,
+            },
         ),
         (
             "TensorNetworkBp",

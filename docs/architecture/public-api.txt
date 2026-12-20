@@ -3839,6 +3839,9 @@ pub prism_q::sim::BackendKind::TensorNetworkBounded
 pub prism_q::sim::BackendKind::TensorNetworkBounded::tolerance: f64
 pub prism_q::sim::BackendKind::TensorNetworkBp
 pub prism_q::sim::BackendKind::TensorNetworkBp::max_bond_dim: usize
+pub prism_q::sim::BackendKind::TensorNetworkTci
+pub prism_q::sim::BackendKind::TensorNetworkTci::max_bond_dim: usize
+pub prism_q::sim::BackendKind::TensorNetworkTci::tolerance: f64
 #[non_exhaustive] pub enum prism_q::sim::ByteSize
 pub prism_q::sim::ByteSize::Exact(u128)
 pub prism_q::sim::ByteSize::PowerOfTwo
@@ -4500,6 +4503,9 @@ pub prism_q::BackendKind::TensorNetworkBounded
 pub prism_q::BackendKind::TensorNetworkBounded::tolerance: f64
 pub prism_q::BackendKind::TensorNetworkBp
 pub prism_q::BackendKind::TensorNetworkBp::max_bond_dim: usize
+pub prism_q::BackendKind::TensorNetworkTci
+pub prism_q::BackendKind::TensorNetworkTci::max_bond_dim: usize
+pub prism_q::BackendKind::TensorNetworkTci::tolerance: f64
 pub enum prism_q::BpMethod
 pub prism_q::BpMethod::MinSum
 pub prism_q::BpMethod::MinSum::scaling: f64

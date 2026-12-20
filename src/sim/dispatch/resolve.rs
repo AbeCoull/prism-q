@@ -101,6 +101,16 @@ pub(in crate::sim) fn plan_for_family(
                 BackendKind::TensorNetworkBounded { tolerance } => Some(*tolerance),
                 _ => None,
             },
+            tci: match kind {
+                BackendKind::TensorNetworkTci {
+                    max_bond_dim,
+                    tolerance,
+                } => Some(crate::backend::tensornetwork::TciConfig {
+                    max_bond_dim: *max_bond_dim,
+                    tolerance: *tolerance,
+                }),
+                _ => None,
+            },
         },
         Family::Factored => BackendPlan::Factored,
         Family::FactoredStabilizer => BackendPlan::FactoredStabilizer,
@@ -198,9 +208,9 @@ pub(in crate::sim) fn resolve_with_probe(
             );
         }
         BackendKind::ProductState => Family::ProductState,
-        BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. } => {
-            Family::TensorNetwork
-        }
+        BackendKind::TensorNetwork
+        | BackendKind::TensorNetworkBounded { .. }
+        | BackendKind::TensorNetworkTci { .. } => Family::TensorNetwork,
         BackendKind::TensorNetworkBp { max_bond_dim } => {
             return (
                 ExecutionPlan::Backend(BackendPlan::TensorNetworkBp {

@@ -430,6 +430,105 @@ fn bench_tn_sample_capped(c: &mut Criterion) {
     group.finish();
 }
 
+/// High-shot terminal sampling on shallow 2D brick-wall grids via TCI (PRRLU)
+/// MPS surrogate sampling past the dense probability ceiling.
+fn bench_tn_sample_tci(c: &mut Criterion) {
+    use prism_q::gates::Gate;
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    fn brick_grid(rows: usize, cols: usize, depth: usize, seed: u64) -> Circuit {
+        let n = rows * cols;
+        let mut circ = Circuit::new(n, 0);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        for d in 0..depth {
+            for q in 0..n {
+                circ.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::PI), &[q]);
+                circ.add_gate(Gate::Rz(rng.random::<f64>() * std::f64::consts::TAU), &[q]);
+            }
+            let parity = d % 2;
+            for r in 0..rows {
+                for col in (parity..cols - 1).step_by(2) {
+                    circ.add_gate(Gate::Cz, &[r * cols + col, r * cols + col + 1]);
+                }
+            }
+            for r in (parity..rows - 1).step_by(2) {
+                for col in 0..cols {
+                    circ.add_gate(Gate::Cz, &[r * cols + col, (r + 1) * cols + col]);
+                }
+            }
+        }
+        for q in 0..n {
+            circ.add_gate(Gate::Ry(rng.random::<f64>() * std::f64::consts::PI), &[q]);
+        }
+        circ.measure_all();
+        circ
+    }
+
+    let mut group = c.benchmark_group("tn/sample_tci");
+    group.sampling_mode(criterion::SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(std::time::Duration::from_secs(3));
+
+    let grid16 = brick_grid(4, 4, 2, SEED);
+    let cap12 = Limits::new().max_probability_qubits(12);
+    group.bench_with_input(BenchmarkId::new("grid_4x4_d2", 1000), &grid16, |b, circ| {
+        b.iter(|| {
+            black_box(
+                sim::simulate(circ)
+                    .backend(BackendKind::TensorNetworkTci {
+                        max_bond_dim: 48,
+                        tolerance: 1e-4,
+                    })
+                    .limits(cap12)
+                    .seed(42)
+                    .shots(1000)
+                    .unwrap(),
+            )
+        });
+    });
+
+    if !crate::common::is_fast() {
+        let grid20 = brick_grid(4, 5, 2, SEED);
+        let cap14 = Limits::new().max_probability_qubits(14);
+        group.bench_with_input(BenchmarkId::new("grid_4x5_d2", 1000), &grid20, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetworkTci {
+                            max_bond_dim: 48,
+                            tolerance: 1e-4,
+                        })
+                        .limits(cap14)
+                        .seed(42)
+                        .shots(1000)
+                        .unwrap(),
+                )
+            });
+        });
+
+        let grid30 = brick_grid(5, 6, 2, SEED);
+        let cap16 = Limits::new().max_probability_qubits(16);
+        group.bench_with_input(BenchmarkId::new("grid_5x6_d2", 1000), &grid30, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetworkTci {
+                            max_bond_dim: 64,
+                            tolerance: 1e-4,
+                        })
+                        .limits(cap16)
+                        .seed(42)
+                        .shots(1000)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
+    group.finish();
+}
+
 /// Graph-native TN-BP kicked Ising expectations on 21-qubit and 127-qubit heavy-hex
 /// topologies and a 5x5 square grid.
 fn bench_tn_bp_heavy_hex(c: &mut Criterion) {
@@ -598,5 +697,6 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_noisy_chain(c);
     bench_tn_sample_chain(c);
     bench_tn_sample_capped(c);
+    bench_tn_sample_tci(c);
     bench_tn_bp_heavy_hex(c);
 }

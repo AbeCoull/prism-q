@@ -1,18 +1,34 @@
 name: Bench fixtures smoke
 
-# Every bench row once in Criterion's test mode. About half an hour, so it runs
-# only on pull requests that change code the fixtures execute.
+# Bench rows once in Criterion's test mode. Pull requests scope to affected
+# bench targets; pushes to main, weekly schedules, and manual dispatches run
+# the full CPU corpus.
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - 'src/**'
       - 'benches/**'
       - 'scripts/bench_smoke.sh'
+      - '.github/workflows/bench-smoke.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'build.rs'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'benches/**'
+      - 'scripts/bench_smoke.sh'
+      - '.github/workflows/bench-smoke.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'build.rs'
+  schedule:
+    - cron: '0 5 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +36,7 @@ permissions:
 
 concurrency:
   group: bench-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bench-smoke:
@@ -31,8 +47,144 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select affected bench targets
+        id: scope
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "targets=" >> "$GITHUB_OUTPUT"
+            echo "Running full CPU bench smoke corpus ($GITHUB_EVENT_NAME)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          echo "Changed files:"
+          echo "$changed"
+
+          all=false
+          selected=()
+          add_targets() {
+            local t existing
+            for t in "$@"; do
+              existing=false
+              for cur in "${selected[@]}"; do
+                if [[ "$cur" == "$t" ]]; then
+                  existing=true
+                  break
+                fi
+              done
+              [[ "$existing" == false ]] && selected+=("$t")
+            done
+          }
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|build.rs|\
+              scripts/bench_smoke.sh|.github/workflows/bench-smoke.yml|benches/common/*)
+                all=true
+                break
+                ;;
+              benches/circuits/*)         add_targets circuits ;;
+              benches/bench_shots_perf.rs) add_targets bench_shots_perf ;;
+              benches/bench_driver.rs)    add_targets bench_driver ;;
+              benches/bench_shadow.rs)    add_targets bench_shadow ;;
+              benches/svd_bench.rs)       add_targets svd_bench ;;
+              benches/qec_t_strategies.rs) add_targets qec_t_strategies ;;
+              benches/qec_decoder.rs)     add_targets qec_decoder ;;
+              benches/bench_distributed.rs) add_targets bench_distributed ;;
+              benches/bench_pulse.rs)     add_targets bench_pulse ;;
+              benches/bench_gpu.rs|benches/iai.rs|benches/README.md) ;;
+              src/gpu/*) ;;
+              src/pulse/*)                add_targets bench_pulse ;;
+              src/distributed/*|src/backend/distributed_statevector/*)
+                add_targets bench_distributed
+                ;;
+              src/qec/*)
+                add_targets qec_decoder qec_t_strategies bench_shots_perf
+                ;;
+              src/sim/shadow.rs|src/engines/shadow/*)
+                add_targets bench_shadow
+                ;;
+              src/sim/*)
+                add_targets circuits bench_driver bench_shots_perf bench_shadow qec_t_strategies qec_decoder bench_distributed
+                ;;
+              src/circuit/*)
+                add_targets circuits bench_driver bench_shots_perf bench_shadow qec_t_strategies bench_distributed
+                ;;
+              src/backend/mps/*)
+                add_targets svd_bench circuits bench_shadow qec_t_strategies
+                ;;
+              src/backend/camps/*)
+                add_targets circuits qec_t_strategies
+                ;;
+              src/backend/statevector/*)
+                add_targets circuits bench_driver bench_shots_perf bench_shadow bench_distributed
+                ;;
+              src/backend/stabilizer/*)
+                add_targets circuits bench_shots_perf bench_shadow qec_t_strategies qec_decoder
+                ;;
+              src/backend/simd/*|src/backend/word_ops*|src/backend/avx2_model.rs|src/backend/neon_model.rs)
+                add_targets circuits bench_driver bench_shots_perf bench_shadow qec_t_strategies qec_decoder bench_distributed
+                ;;
+              src/backend/tensor_linalg/*|src/backend/gemm.rs)
+                add_targets circuits svd_bench
+                ;;
+              src/backend/density_matrix/*|src/backend/ptm_density_matrix/*|src/backend/factored/*|\
+              src/backend/factored_stabilizer/*|src/backend/mpo/*|src/backend/sparse/*|\
+              src/backend/real_statevector/*|src/backend/tensornetwork/*|src/backend/tn_bp/*|\
+              src/backend/tiled_pauli/*|src/backend/product*|src/backend/hybrid*)
+                add_targets circuits
+                ;;
+              src/engines/unified_pauli/*)
+                add_targets circuits qec_t_strategies
+                ;;
+              src/engines/compiled/*)
+                add_targets circuits bench_shots_perf qec_decoder qec_t_strategies
+                ;;
+              src/engines/homological/*|src/engines/noise/*|src/engines/trajectory/*)
+                add_targets circuits bench_shots_perf
+                ;;
+              src/engines/*)
+                add_targets circuits
+                ;;
+              src/*)
+                all=true
+                break
+                ;;
+            esac
+          done <<< "$changed"
+
+          if [[ "$all" == true ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "targets=" >> "$GITHUB_OUTPUT"
+            echo "Running full CPU bench smoke corpus (shared source or manifest change)." >> "$GITHUB_STEP_SUMMARY"
+          elif (( ${#selected[@]} == 0 )); then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "targets=" >> "$GITHUB_OUTPUT"
+            echo "No CPU bench smoke targets affected by this pull request." >> "$GITHUB_STEP_SUMMARY"
+          else
+            targets="${selected[*]}"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "targets=$targets" >> "$GITHUB_OUTPUT"
+            echo "Running scoped CPU bench smoke targets: \`$targets\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: $/.github/actions/setup-rust
+        if: steps.scope.outputs.run == 'true'
         with:
           cache-shared-key: ci-release
-      - name: Run every bench row once
-        run: bash scripts/bench_smoke.sh
+
+      - name: Run bench rows once
+        if: steps.scope.outputs.run == 'true'
+        env:
+          SMOKE_TARGETS: ${{ steps.scope.outputs.targets }}
+        run: |
+          if [[ -n "$SMOKE_TARGETS" ]]; then
+            read -r -a targets <<< "$SMOKE_TARGETS"
+            bash scripts/bench_smoke.sh "${targets[@]}"
+          else
+            bash scripts/bench_smoke.sh
+          fi

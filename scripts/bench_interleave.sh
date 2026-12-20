@@ -237,9 +237,9 @@ if [[ "$PROFILE" == "bench-triage" && -z "$LIGHT" ]]; then
 fi
 
 if [[ -n "$BUILD_ONLY" ]]; then
-    exec bash "$SCRIPT_DIR/bench_ab.sh" --build-only "$BUILD_ONLY" \
-        --build-dir "${BUILD_DIR:-$PROJECT_DIR}" --bench "$BENCH" --profile "$PROFILE" \
-        --features "$FEATURES" ${LIGHT:+--light}
+    exec bash "$SCRIPT_DIR/bench_ab.sh" --project-dir "${BUILD_DIR:-$PROJECT_DIR}" \
+        --build-only "$BUILD_ONLY" --build-dir "${BUILD_DIR:-$PROJECT_DIR}" \
+        --bench "$BENCH" --profile "$PROFILE" --features "$FEATURES" ${LIGHT:+--light}
 fi
 if [[ -z "$FILTER" && -z "$FROM_TSV" ]]; then
     echo "Error: --filter is required. Name the rows the switch changes." >&2
@@ -803,8 +803,9 @@ if [[ -z "$FROM_TSV" ]]; then
         # this run's --wait-idle and --force-lock, and exits 2 if still held.
         RUN_EXE="$WORKDIR/exe"
         build_status=0
-        bash "$SCRIPT_DIR/bench_ab.sh" --build-only "$RUN_EXE" --build-dir "$PROJECT_DIR" \
-            --bench "$BENCH" --profile "$PROFILE" --features "$FEATURES" --wait-idle "$WAIT_IDLE" \
+        bash "$SCRIPT_DIR/bench_ab.sh" --project-dir "$PROJECT_DIR" --build-only "$RUN_EXE" \
+            --build-dir "$PROJECT_DIR" --bench "$BENCH" --profile "$PROFILE" \
+            --features "$FEATURES" --wait-idle "$WAIT_IDLE" \
             ${LIGHT:+--light} ${FORCE_LOCK:+--force-lock} || build_status=$?
         if (( build_status != 0 )); then
             exit "$(( build_status == 2 ? 2 : 5 ))"

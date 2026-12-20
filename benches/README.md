@@ -585,12 +585,14 @@ noise from tiny parameter sweeps from dominating. A row missing from either side
 out of the comparison and the row-count guard fails the run. The gate does not replace
 the local suite a performance change needs.
 
-It measures only when a pull request changes a `.rs` file under `src/` or `benches/`,
-a manifest, `rust-toolchain.toml`, `.cargo/`, or `build.rs`; a `skip-bench` label opts
-out. Either way it reports a result, so it is
-safe as a required check. The reference worktree sits beside the checkout because
-`/target/` in `.gitignore` is anchored to the repository root: a nested worktree's build
-output would read as an untracked change and abort the A/B.
+The wall-clock regression job runs on pushes to `main` (comparing each commit against
+the prior `main` commit) and on pull requests carrying the `run-bench-regression` label.
+It measures only when the diff changes a `.rs` file under `src/` or `benches/`, a
+manifest, `rust-toolchain.toml`, `.cargo/`, or `build.rs`. Ordinary pull requests rely on
+the deterministic Callgrind `instruction-counts` job instead of paying for a cold fat LTO
+base build. The reference worktree sits beside the checkout because `/target/` in
+`.gitignore` is anchored to the repository root: a nested worktree's build output would
+read as an untracked change and abort the A/B.
 
 CI workloads are one or two rows per simulation path. `scripts/bench_gate_rows.txt` lists
 every row with the policy a regression on it follows (see

@@ -10,6 +10,8 @@
 //! (<https://arxiv.org/abs/1703.01517>).
 
 mod bp;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod herald;
 mod osd;
 mod scratch;
@@ -122,6 +124,8 @@ pub struct BpOsdDecoder {
     pub(super) localized_statistics: bool,
     pub(super) relay_legs: usize,
     herald: Option<Box<BpOsdHeraldTable>>,
+    #[cfg(feature = "gpu")]
+    gpu: Option<std::sync::Arc<gpu::GpuBpContext>>,
 }
 
 impl BpOsdDecoder {
@@ -269,6 +273,8 @@ impl BpOsdDecoder {
             localized_statistics: false,
             relay_legs: 0,
             herald: None,
+            #[cfg(feature = "gpu")]
+            gpu: None,
         };
         let mut scratch = decoder.scratch();
         for (position, column) in scratch.order.iter_mut().enumerate() {
@@ -326,6 +332,18 @@ impl BpOsdDecoder {
         self.relay_legs
     }
 
+    /// Opt in to GPU SMEM fp16 Relay-BP decoding on `context`.
+    ///
+    /// Eligible min-sum batches run one shot per CTA inside dynamic shared memory
+    /// (capped at 96 KiB) with CPU OSD/LSD completion for unconverged shots. Graphs
+    /// exceeding the shared memory limit, small batches, product-sum, and heralded
+    /// decoders fall back automatically to CPU.
+    #[cfg(feature = "gpu")]
+    pub fn with_gpu(mut self, context: std::sync::Arc<crate::gpu::GpuContext>) -> Self {
+        self.gpu = Some(std::sync::Arc::new(gpu::GpuBpContext::new(context)));
+        self
+    }
+
     #[inline(always)]
     pub(super) fn use_layered_min_sum(&self) -> bool {
         matches!(self.options.bp_method, BpMethod::MinSum { .. })
@@ -342,6 +360,10 @@ impl BpOsdDecoder {
     /// a syndrome outside the column space of the check matrix rejects the
     /// batch, naming the first such shot.
     pub fn decode_packed(&self, detectors: &PackedShots) -> Result<PackedShots> {
+        #[cfg(feature = "gpu")]
+        if let Some(decoded) = self.try_decode_packed_gpu(detectors)? {
+            return Ok(decoded);
+        }
         if let BpMethod::MinSum { scaling } = self.options.bp_method
             && self.use_layered_min_sum()
             && self.num_detectors > 0

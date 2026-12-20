@@ -2927,6 +2927,7 @@ pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
 pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
 pub fn prism_q::BpOsdDecoder::relay_legs(&self) -> usize
+pub fn prism_q::BpOsdDecoder::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::BpOsdDecoder::with_relay_legs(self, usize) -> Self
@@ -5097,6 +5098,7 @@ pub fn prism_q::BpOsdDecoder::num_detectors(&self) -> usize
 pub fn prism_q::BpOsdDecoder::num_observables(&self) -> usize
 pub fn prism_q::BpOsdDecoder::options(&self) -> prism_q::BpOsdOptions
 pub fn prism_q::BpOsdDecoder::relay_legs(&self) -> usize
+pub fn prism_q::BpOsdDecoder::with_gpu(self, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> Self
 pub fn prism_q::BpOsdDecoder::with_localized_statistics(self, bool) -> Self
 pub fn prism_q::BpOsdDecoder::with_options(&prism_q::DetectorErrorModel, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
 pub fn prism_q::BpOsdDecoder::with_relay_legs(self, usize) -> Self

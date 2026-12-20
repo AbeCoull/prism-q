@@ -211,4 +211,6 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "ptm_extract_iz",
     "ptm_gather_indices",
     "ptm_apply_tile_6q",
+    // SMEM fp16 QEC Relay-BP kernel.
+    "bp_smem_shot_relay_fp16",
 ];

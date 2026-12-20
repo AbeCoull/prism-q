@@ -759,6 +759,7 @@ exclude = [
 "BpOsdDecoder::num_observables" = "BpOsdDecoder.num_observables"
 "BpOsdDecoder::options" = { rust_only = "options are fixed at construction and not read back" }
 "BpOsdDecoder::relay_legs" = "BpOsdDecoder.relay_legs"
+"BpOsdDecoder::with_gpu" = { rust_only = "GPU SMEM Relay-BP offload for CUDA consumers" }
 "BpOsdDecoder::with_heralded_options" = "BpOsdDecoder.from_heralded_model"
 "BpOsdDecoder::with_localized_statistics" = "BpOsdDecoder"
 "BpOsdDecoder::with_options" = "BpOsdDecoder"

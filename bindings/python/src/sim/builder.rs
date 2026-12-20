@@ -13,7 +13,7 @@ use crate::circuit::PyCircuit;
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
 use crate::noise::{PyNoiseBuilder, PyNoiseModel};
-use crate::numpy_util::{complex_array, f64_array};
+use crate::numpy_util::{ComplexVec, F64Vec, complex_array, f64_array};
 use crate::parameter::PyParameters;
 use crate::shadow::{PyClassicalShadow, PyShadowEnsemble};
 
@@ -100,11 +100,8 @@ impl PySimulation {
     /// runs on the statevector (dense, GPU, or distributed) or density-matrix
     /// backend only. `.shots()` and `.sample_counts()` reject one with a noise
     /// model attached.
-    fn initial_state(
-        mut slf: PyRefMut<'_, Self>,
-        amplitudes: Vec<Complex64>,
-    ) -> PyRefMut<'_, Self> {
-        slf.initial_state = Some(amplitudes);
+    fn initial_state(mut slf: PyRefMut<'_, Self>, amplitudes: ComplexVec) -> PyRefMut<'_, Self> {
+        slf.initial_state = Some(amplitudes.0);
         slf.initial_density_matrix = None;
         slf
     }
@@ -123,17 +120,28 @@ impl PySimulation {
         mut slf: PyRefMut<'py, Self>,
         rho: &Bound<'py, PyAny>,
     ) -> PyPrismResult<PyRefMut<'py, Self>> {
-        let (rows, cols, flat) = match rho.extract::<PyReadonlyArray2<'py, Complex64>>() {
-            Ok(array) => {
+        let (rows, cols, flat) =
+            if let Ok(array) = rho.extract::<PyReadonlyArray2<'py, Complex64>>() {
                 let view = array.as_array();
                 let (rows, cols) = view.dim();
-                (rows, cols, view.iter().copied().collect::<Vec<_>>())
-            }
-            Err(_) => {
+                let flat = match view.as_slice() {
+                    Some(slice) => slice.to_vec(),
+                    None => view.iter().copied().collect(),
+                };
+                (rows, cols, flat)
+            } else if let Ok(array) = rho.extract::<PyReadonlyArray2<'py, f64>>() {
+                let view = array.as_array();
+                let (rows, cols) = view.dim();
+                let flat = match view.as_slice() {
+                    Some(slice) => slice.iter().map(|&re| Complex64::new(re, 0.0)).collect(),
+                    None => view.iter().map(|&re| Complex64::new(re, 0.0)).collect(),
+                };
+                (rows, cols, flat)
+            } else {
                 let rows: Vec<Vec<Complex64>> = rho.extract().map_err(|_| {
                     invalid(
                         "initial_density_matrix() takes a complex128 matrix or a sequence of \
-                         complex rows",
+                     complex rows",
                     )
                 })?;
                 let cols = rows.first().map_or(0, Vec::len);
@@ -141,8 +149,7 @@ impl PySimulation {
                     return Err(invalid("initial_density_matrix() takes rows of one length"));
                 }
                 (rows.len(), cols, rows.concat())
-            }
-        };
+            };
         if rows != cols {
             return Err(invalid(format!(
                 "initial_density_matrix() takes a square matrix, got shape ({rows}, {cols})"
@@ -272,7 +279,7 @@ impl PySimulation {
         &self,
         py: Python<'py>,
         observables: Vec<Hamiltonian<'py>>,
-        cotangents: Vec<f64>,
+        cotangents: F64Vec,
         parameters: &PyParameters,
     ) -> PyPrismResult<PyExpectationVjp> {
         if self.noise.is_some() {

@@ -6,8 +6,10 @@ from prism_q import (
     BackendKind,
     CircuitBuilder,
     DeviceCalibration,
+    GateCalibration,
     NoiseChannel,
     NoiseModel,
+    QubitCalibration,
     parse_qasm,
     simulate,
 )
@@ -69,6 +71,66 @@ def test_device_calibration_parses_and_lowers():
     with pytest.raises(prism_q.PrismError) as info:
         DeviceCalibration.parse("qubit 0 t1=1e-4 t2=5e-4\n")
     assert "line 1" in str(info.value)
+
+
+def test_device_calibration_programmatic_api():
+    q0 = QubitCalibration(120e-6, 80e-6, 0.02, 0.03)
+    q1 = QubitCalibration(95e-6, 110e-6)
+    g1 = GateCalibration(35e-9, 3e-4)
+    g2 = GateCalibration(300e-9, 8e-3)
+    pair_override = GateCalibration(450e-9, 1.5e-2)
+
+    cal = DeviceCalibration([q0, q1], g1, g2)
+    assert cal.num_qubits == 2
+    assert cal.qubit(0) == q0
+    assert cal.qubit(1) == QubitCalibration(95e-6, 110e-6, 0.0, 0.0)
+    assert cal.qubits() == [q0, q1]
+    assert cal.gate1q() == g1
+    assert cal.gate2q() == g2
+    assert cal.gate2q_on(0, 1) == g2
+    assert cal.gate2q_on(1, 0) == g2
+
+    with_override = cal.with_pair(0, 1, pair_override)
+    assert cal.gate2q_on(0, 1) == g2
+    assert with_override.gate2q_on(0, 1) == pair_override
+    assert with_override.gate2q_on(1, 0) == pair_override
+
+    # Tuple shorthand works for qubits, gates, and pairs.
+    from_tuples = DeviceCalibration(
+        [(120e-6, 80e-6, 0.02, 0.03), (95e-6, 110e-6)],
+        (35e-9, 3e-4),
+        (300e-9, 8e-3),
+    ).with_pair(1, 0, (450e-9, 1.5e-2))
+    assert from_tuples.qubits() == with_override.qubits()
+    assert from_tuples.gate1q() == with_override.gate1q()
+    assert from_tuples.gate2q() == with_override.gate2q()
+    assert from_tuples.gate2q_on(0, 1) == pair_override
+
+    parsed = DeviceCalibration.parse(
+        "qubit 0 t1=120e-6 t2=80e-6 p01=0.02 p10=0.03\n"
+        "qubit 1 t1=95e-6 t2=110e-6\n"
+        "gate1q time=35e-9 error=3e-4\n"
+        "gate2q time=300e-9 error=8e-3\n"
+        "gate2q 0 1 time=450e-9 error=1.5e-2\n"
+    )
+    assert parsed.qubits() == with_override.qubits()
+    assert parsed.gate2q_on(0, 1) == pair_override
+
+    circuit = parse_qasm(BELL_QASM)
+    with_override.to_noise_model(circuit).validate()
+    with_override.to_scheduled_noise_model(circuit).validate()
+
+    # Bounds and validation checks.
+    with pytest.raises(prism_q.PrismError):
+        cal.qubit(2)
+    with pytest.raises(prism_q.PrismError):
+        cal.with_pair(0, 0, pair_override)
+    with pytest.raises(prism_q.PrismError):
+        cal.with_pair(0, 2, pair_override)
+    with pytest.raises(prism_q.PrismError):
+        with_override.with_pair(1, 0, pair_override)
+    with pytest.raises(prism_q.PrismError):
+        DeviceCalibration([QubitCalibration(1e-4, 5e-4)], g1, g2)
 
 
 def test_readout_error_applies():

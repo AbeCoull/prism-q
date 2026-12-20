@@ -113,8 +113,8 @@ exclude = [
 "qec::compile_qec_program_rows" = { rust_only = "QEC compiler internals" }
 "default_limits" = "default_limits"
 "density_matrix_expectation_values" = "Simulation.expectation"
-"gpu::cublas_available" = { rust_only = "cuBLAS availability check for optional GPU GEMM offload" }
-"gpu::cusolver_available" = { rust_only = "cuSOLVER availability check for optional GPU MPS SVD offload" }
+"gpu::cublas_available" = "GpuContext.cublas_available"
+"gpu::cusolver_available" = "GpuContext.cusolver_available"
 "gpu::is_available" = "GpuContext.is_available"
 "gpu::min_qubits" = { rust_only = "crossover read from PRISM_GPU_MIN_QUBITS, which Python sets directly" }
 "gpu::nvrtc_available" = { rust_only = "gpu_info reports why a device is unusable" }
@@ -410,7 +410,7 @@ exclude = [
 "CompiledSampler::try_sample_bulk_packed" = "CompiledSampler.sample_packed"
 "CompiledSampler::try_sample_counts" = "CompiledSampler.sample_counts"
 "CompiledSampler::try_sample_marginals" = "CompiledSampler.marginals"
-"CompiledSampler::with_gpu" = { rust_only = "device sampling for CUDA consumers" }
+"CompiledSampler::with_gpu" = "CompiledSampler.with_gpu"
 
 # Dynamic programs
 "DynamicProgram::blocks" = { rust_only = "basic-block representation" }
@@ -929,18 +929,18 @@ exclude = [
 "DriftDistribution::independent" = "DriftDistribution.independent"
 "DriftDistribution::num_qubits" = "DriftDistribution.num_qubits"
 "DriftDistribution::with_neighbour_correlation" = "DriftDistribution.with_neighbour_correlation"
-"DeviceCalibration::gate1q" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::gate2q" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::gate2q_on" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::gate1q" = "DeviceCalibration.gate1q"
+"DeviceCalibration::gate2q" = "DeviceCalibration.gate2q"
+"DeviceCalibration::gate2q_on" = "DeviceCalibration.gate2q_on"
 "DeviceCalibration::gate_times" = "DeviceCalibration.gate_times"
-"DeviceCalibration::new" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::new" = "DeviceCalibration"
 "DeviceCalibration::num_qubits" = "DeviceCalibration.num_qubits"
 "DeviceCalibration::parse" = "DeviceCalibration.parse"
-"DeviceCalibration::qubit" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::qubits" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::qubit" = "DeviceCalibration.qubit"
+"DeviceCalibration::qubits" = "DeviceCalibration.qubits"
 "DeviceCalibration::to_noise_model" = "DeviceCalibration.to_noise_model"
 "DeviceCalibration::to_scheduled_noise_model" = "DeviceCalibration.to_scheduled_noise_model"
-"DeviceCalibration::with_pair" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::with_pair" = "DeviceCalibration.with_pair"
 "ReadoutError::p01" = "NoiseModel.with_readout_error"
 "ReadoutError::p10" = "NoiseModel.with_readout_error"
 

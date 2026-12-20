@@ -248,3 +248,28 @@ def test_expectation_result_round_trips_with_its_metadata():
     assert np.array_equal(restored.std_errors, sampled.std_errors)
     assert restored.metadata.shots == sampled.metadata.shots == 100
     assert restored.metadata.is_exact == sampled.metadata.is_exact
+
+
+def test_detector_error_model_pickles_across_all_protocols():
+    dem = prism_q.DetectorErrorModel.from_text(
+        "error(0.125) D0 D1 ^ D2 L0\n"
+        "error(0.03125) D1 L1\n"
+        "detector(1, 2.5) D0\n"
+        "detector(3, 4) D2\n"
+    )
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        restored = pickle.loads(pickle.dumps(dem, protocol=protocol))
+        assert type(restored) is prism_q.DetectorErrorModel
+        assert restored.to_text() == dem.to_text()
+        assert restored.num_mechanisms == dem.num_mechanisms
+        assert restored.num_detectors == dem.num_detectors
+        assert restored.num_observables == dem.num_observables
+        np.testing.assert_array_equal(restored.probabilities(), dem.probabilities())
+        np.testing.assert_array_equal(restored.detector_matrix(), dem.detector_matrix())
+        np.testing.assert_array_equal(restored.observable_matrix(), dem.observable_matrix())
+        assert restored.detector_coords() == dem.detector_coords()
+        assert restored.suggested_decompositions() == dem.suggested_decompositions()
+
+    cloned = copy.deepcopy(dem)
+    assert cloned.to_text() == dem.to_text()
+

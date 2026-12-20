@@ -3,7 +3,6 @@
 
 use std::sync::Mutex;
 
-use num_complex::Complex64;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::engines::surrogate::SurrogateOptions;
 use prism_q::{
@@ -18,7 +17,7 @@ use crate::codec::{Pin, decode_parameters, encode_parameters, restore_parameters
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
 use crate::noise::PyNoiseModel;
-use crate::numpy_util::{f64_array, f64_matrix};
+use crate::numpy_util::{ComplexSlice, F64Slice, F64Vec, f64_array, f64_matrix};
 use crate::pickle::{Reduced, reduce};
 use crate::sim::{
     DEFAULT_SEED, Hamiltonian, Observables, PauliString, PyCountsResult, PyExpectationGradient,
@@ -180,7 +179,7 @@ impl PyParameters {
     }
 
     /// Write `values` into a copy of `template`.
-    fn bind(&self, template: &PyCircuit, values: Vec<f64>) -> PyPrismResult<PyCircuit> {
+    fn bind(&self, template: &PyCircuit, values: F64Slice<'_>) -> PyPrismResult<PyCircuit> {
         Ok(PyCircuit(self.0.bind(template.inner(), &values)?))
     }
 
@@ -288,7 +287,7 @@ impl PyPreparedCircuit {
     /// for chaining.
     fn initial_state<'py>(
         slf: Bound<'py, Self>,
-        amplitudes: Vec<Complex64>,
+        amplitudes: ComplexSlice<'py>,
     ) -> PyPrismResult<Bound<'py, Self>> {
         {
             let this = slf.borrow();
@@ -301,14 +300,14 @@ impl PyPreparedCircuit {
 
     /// Bind `values` and return the unfused circuit, ready for `simulate` or
     /// any other consumer of a plain `Circuit`.
-    fn bind(&self, values: Vec<f64>) -> PyPrismResult<PyCircuit> {
+    fn bind(&self, values: F64Slice<'_>) -> PyPrismResult<PyCircuit> {
         Ok(PyCircuit(self.locked().bind(&values)?.clone()))
     }
 
     /// Bind `values` and execute, reusing the settled backend choice and, where
     /// the backend accepts fused gates, the fusion plan.
     #[pyo3(signature = (values, seed = DEFAULT_SEED))]
-    fn run(&self, py: Python<'_>, values: Vec<f64>, seed: u64) -> PyPrismResult<PyRunOutcome> {
+    fn run(&self, py: Python<'_>, values: F64Vec, seed: u64) -> PyPrismResult<PyRunOutcome> {
         let outcome: RunOutcome = py.detach(|| self.locked().run(&values, seed))?;
         Ok(PyRunOutcome::from_outcome_with_limits(
             py,
@@ -322,7 +321,7 @@ impl PyPreparedCircuit {
     fn shots(
         &self,
         py: Python<'_>,
-        values: Vec<f64>,
+        values: F64Vec,
         num_shots: usize,
         seed: u64,
     ) -> PyPrismResult<PyShotsResult> {
@@ -335,7 +334,7 @@ impl PyPreparedCircuit {
     fn sample_counts(
         &self,
         py: Python<'_>,
-        values: Vec<f64>,
+        values: F64Vec,
         num_shots: usize,
         seed: u64,
     ) -> PyPrismResult<PyCountsResult> {
@@ -349,7 +348,7 @@ impl PyPreparedCircuit {
     fn expectation_sampled(
         &self,
         py: Python<'_>,
-        values: Vec<f64>,
+        values: F64Vec,
         observables: Vec<PauliString>,
         trajectories: usize,
         seed: u64,
@@ -376,7 +375,7 @@ impl PyPreparedCircuit {
     fn expectation<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
         observables: Observables<'py>,
         seed: u64,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -532,7 +531,7 @@ impl PyPreparedCircuit {
     fn expectation_gradient<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
         hamiltonian: Hamiltonian<'py>,
         seed: u64,
     ) -> PyPrismResult<PyExpectationGradient> {
@@ -551,7 +550,7 @@ impl PyPreparedCircuit {
     fn expectation_gradient_shift<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
         hamiltonian: Hamiltonian<'py>,
         seed: u64,
     ) -> PyPrismResult<PyExpectationGradient> {
@@ -624,9 +623,9 @@ impl PyPreparedCircuit {
     fn expectation_vjp<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
         observables: Vec<Hamiltonian<'py>>,
-        cotangents: Vec<f64>,
+        cotangents: F64Vec,
         seed: u64,
     ) -> PyPrismResult<PyExpectationVjp> {
         let num_qubits = self.locked().template().num_qubits;
@@ -644,7 +643,7 @@ impl PyPreparedCircuit {
     fn expectation_jacobian<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
         observables: Vec<Hamiltonian<'py>>,
         seed: u64,
     ) -> PyPrismResult<PyExpectationJacobian> {
@@ -745,7 +744,7 @@ impl PyPreparedAdjoint {
 #[pymethods]
 impl PyPreparedAdjoint {
     /// Evaluate `<H>` and its exact gradient at `values`.
-    fn evaluate(&self, py: Python<'_>, values: Vec<f64>) -> PyPrismResult<PyExpectationGradient> {
+    fn evaluate(&self, py: Python<'_>, values: F64Vec) -> PyPrismResult<PyExpectationGradient> {
         let result = py.detach(|| self.locked().evaluate(&values))?;
         Ok(PyExpectationGradient::from(result))
     }
@@ -799,12 +798,15 @@ impl PyPreparedAdjoint {
 /// Rows of a `float64` matrix, or of any sequence of float sequences.
 pub(crate) fn binding_rows(bindings: &Bound<'_, PyAny>) -> PyPrismResult<Vec<Vec<f64>>> {
     if let Ok(array) = bindings.extract::<PyReadonlyArray2<'_, f64>>() {
-        return Ok(array
-            .as_array()
-            .rows()
-            .into_iter()
-            .map(|row| row.to_vec())
-            .collect());
+        let view = array.as_array();
+        if let Some(slice) = view.as_slice() {
+            let cols = view.ncols();
+            if cols == 0 {
+                return Ok(vec![Vec::new(); view.nrows()]);
+            }
+            return Ok(slice.chunks_exact(cols).map(<[f64]>::to_vec).collect());
+        }
+        return Ok(view.rows().into_iter().map(|row| row.to_vec()).collect());
     }
     bindings
         .extract()

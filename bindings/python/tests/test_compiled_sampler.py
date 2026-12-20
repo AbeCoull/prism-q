@@ -97,3 +97,24 @@ def test_rejects_what_the_compiled_path_cannot_run():
     damping = NoiseModel.with_amplitude_damping(circuit, 0.1)
     with pytest.raises(prism_q.PrismError):
         CompiledSampler(circuit, noise=damping)
+
+
+def test_compiled_sampler_with_gpu_surface_and_execution():
+    assert hasattr(CompiledSampler, "with_gpu")
+    if not prism_q.GpuContext.is_available():
+        pytest.skip("no usable CUDA device")
+    ctx = prism_q.GpuContext(0)
+    circuit = _ghz(4)
+    sampler = CompiledSampler(circuit, seed=7)
+    chained = sampler.with_gpu(ctx)
+    assert chained is sampler
+    shots = sampler.sample(256)
+    assert shots.shape == (256, 4)
+    assert (shots == shots[:, :1]).all()
+
+    model = NoiseModel.uniform_depolarizing(circuit, 0.05)
+    noisy = CompiledSampler(circuit, seed=7, noise=model)
+    assert noisy.with_gpu(ctx) is noisy
+    counts = noisy.sample_counts(4000)
+    assert sum(counts.values()) == 4000
+

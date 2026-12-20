@@ -5,7 +5,7 @@ use prism_q::engines::surrogate::{SurrogateOptions, SurrogateReport, Trigonometr
 use pyo3::prelude::*;
 
 use crate::error::PyPrismResult;
-use crate::numpy_util::f64_array;
+use crate::numpy_util::{F64Vec, f64_array};
 use crate::parameter::binding_rows;
 
 /// Controls for compiling a `TrigonometricSurrogate`.
@@ -276,7 +276,7 @@ impl PyTrigonometricSurrogate {
     }
 
     /// Evaluate the surrogate expectation value at `values`.
-    fn eval(&self, py: Python<'_>, values: Vec<f64>) -> PyPrismResult<f64> {
+    fn eval(&self, py: Python<'_>, values: F64Vec) -> PyPrismResult<f64> {
         Ok(py.detach(|| self.inner.eval(&values))?)
     }
 
@@ -295,7 +295,7 @@ impl PyTrigonometricSurrogate {
     fn eval_and_grad<'py>(
         &self,
         py: Python<'py>,
-        values: Vec<f64>,
+        values: F64Vec,
     ) -> PyPrismResult<(f64, Bound<'py, PyArray1<f64>>)> {
         let (val, grad) = py.detach(|| self.inner.eval_and_grad(&values))?;
         Ok((val, f64_array(py, grad)))

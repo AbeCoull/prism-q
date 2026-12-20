@@ -77,6 +77,14 @@ impl Backend for TensorNetworkBackend {
     /// `reduced_density_matrix` is made Hermitian again by averaging it with
     /// its conjugate transpose; positivity is not restored.
     fn exactness(&self) -> crate::metadata::Exactness {
+        if self.tci.is_some() {
+            return crate::metadata::Exactness::Approximate {
+                fidelity_lower_bound: self
+                    .tci_fidelity_bound
+                    .get()
+                    .or_else(|| Some((1.0 - self.truncation_discarded()).max(0.0))),
+            };
+        }
         match self.tolerance {
             Some(tolerance) if tolerance > 0.0 => crate::metadata::Exactness::Approximate {
                 fidelity_lower_bound: Some((1.0 - self.truncation_discarded()).max(0.0)),
@@ -93,6 +101,7 @@ impl Backend for TensorNetworkBackend {
         self.run_discarded = 0.0;
         self.query_discarded.set(0.0);
         self.worst_query_discarded.set(0.0);
+        self.tci_fidelity_bound.set(None);
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
 
         self.output_legs = Vec::with_capacity(num_qubits);
@@ -200,6 +209,15 @@ impl Backend for TensorNetworkBackend {
                 let r = rng.random::<f64>();
                 samples.set_index(shot, crate::backend::sampling::sample_from_cdf(&cdf, r));
             }
+            return Ok(samples);
+        }
+
+        if let Some(tci) = self.tci
+            && num_shots >= super::tci::TCI_MIN_SHOTS
+        {
+            let (samples, report) = super::tci::sample_tci(self, tci, num_shots, seed)?;
+            self.tci_fidelity_bound
+                .set(Some(report.fidelity_lower_bound));
             return Ok(samples);
         }
 

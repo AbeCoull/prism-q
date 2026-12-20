@@ -15,6 +15,22 @@ pub(in crate::sim) fn validate_kind_parameters(kind: &BackendKind) -> Result<()>
                 ),
             });
         }
+        BackendKind::TensorNetworkTci {
+            max_bond_dim: 0, ..
+        } => {
+            return Err(PrismError::InvalidParameter {
+                message: "TN-TCI max_bond_dim must be at least 1, got 0".into(),
+            });
+        }
+        BackendKind::TensorNetworkTci { tolerance, .. }
+            if !(tolerance.is_finite() && *tolerance > 0.0 && *tolerance < 1.0) =>
+        {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "TN-TCI tolerance must be a finite fraction in (0, 1), got {tolerance}"
+                ),
+            });
+        }
         BackendKind::Mps { max_bond_dim: 0 } => {
             return Err(PrismError::InvalidParameter {
                 message: "MPS max_bond_dim must be at least 1, got 0".into(),

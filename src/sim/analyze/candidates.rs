@@ -55,6 +55,12 @@ fn candidate_configuration(kind: &BackendKind) -> Option<String> {
             Some(format!("max_bond_dim={max_bond_dim}"))
         }
         BackendKind::TensorNetworkBounded { tolerance } => Some(format!("tolerance={tolerance}")),
+        BackendKind::TensorNetworkTci {
+            max_bond_dim,
+            tolerance,
+        } => Some(format!(
+            "max_bond_dim={max_bond_dim}, tolerance={tolerance}"
+        )),
         BackendKind::StochasticPauli { num_samples } => Some(format!("num_samples={num_samples}")),
         BackendKind::DeterministicPauli { truncation } => Some(format!("{truncation:?}")),
         BackendKind::PauliPath { epsilon, max_terms } => {

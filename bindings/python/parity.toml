@@ -325,6 +325,7 @@ exclude = [
 "BackendKind::TensorNetwork" = "BackendKind.tensor_network"
 "BackendKind::TensorNetworkBounded" = "BackendKind.tensor_network_bounded"
 "BackendKind::TensorNetworkBp" = "BackendKind.tensor_network_bp"
+"BackendKind::TensorNetworkTci" = "BackendKind.tensor_network_tci"
 
 # Parameters and PreparedCircuit
 "Parameters::all_rotations" = "Parameters.all_rotations"

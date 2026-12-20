@@ -143,6 +143,21 @@ pub enum BackendKind {
     TensorNetworkBounded {
         tolerance: f64,
     },
+    /// Tensor network with Complex Tensor-Cross Interpolation (PRRLU) MPS surrogate
+    /// sampling past the dense probability cap.
+    ///
+    /// Explicit dispatch only: [`BackendKind::Auto`] never selects it. Activates for
+    /// batches of at least 200 shots past the dense probability ceiling, builds a
+    /// right-canonical MPS up to `max_bond_dim`, and rejects underconverged or
+    /// missed needle states when the exact squared norm or 200-sample validation
+    /// residual violates the `tolerance` guard. Approximate, so
+    /// [`Simulate::require_exact`] rejects it.
+    ///
+    /// [`Simulate::require_exact`]: crate::sim::Simulate::require_exact
+    TensorNetworkTci {
+        max_bond_dim: usize,
+        tolerance: f64,
+    },
     /// Graph-native tensor-network belief propagation with a bounded bond dimension.
     ///
     /// Explicit-dispatch only: [`BackendKind::Auto`] never selects it. Represents the
@@ -398,6 +413,7 @@ impl BackendKind {
             | BackendKind::Factored
             | BackendKind::TensorNetwork
             | BackendKind::TensorNetworkBounded { .. }
+            | BackendKind::TensorNetworkTci { .. }
             | BackendKind::TensorNetworkBp { .. }
             | BackendKind::DensityMatrix => true,
             #[cfg(feature = "gpu")]
@@ -448,6 +464,7 @@ impl BackendKind {
             "Factored",
             "TensorNetwork",
             "TensorNetworkBounded",
+            "TensorNetworkTci",
             "TensorNetworkBp",
             "DensityMatrix",
         ]);

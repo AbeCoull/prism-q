@@ -282,6 +282,7 @@ pub(in crate::sim) enum BackendPlan {
     Sparse,
     TensorNetwork {
         tolerance: Option<f64>,
+        tci: Option<crate::backend::tensornetwork::TciConfig>,
     },
     TensorNetworkBp {
         max_bond_dim: usize,
@@ -352,9 +353,15 @@ pub(in crate::sim) fn same_plan(a: &BackendPlan, b: &BackendPlan) -> bool {
         | (BackendPlan::Factored, BackendPlan::Factored)
         | (BackendPlan::FactoredStabilizer, BackendPlan::FactoredStabilizer) => true,
         (
-            BackendPlan::TensorNetwork { tolerance: x },
-            BackendPlan::TensorNetwork { tolerance: y },
-        ) => x == y,
+            BackendPlan::TensorNetwork {
+                tolerance: x,
+                tci: tx,
+            },
+            BackendPlan::TensorNetwork {
+                tolerance: y,
+                tci: ty,
+            },
+        ) => x == y && tx == ty,
         (
             BackendPlan::TensorNetworkBp { max_bond_dim: x },
             BackendPlan::TensorNetworkBp { max_bond_dim: y },
@@ -438,9 +445,12 @@ impl BackendPlan {
         match self {
             BackendPlan::ProductState => Box::new(ProductStateBackend::with_limits(seed, limits)),
             BackendPlan::Sparse => Box::new(SparseBackend::with_limits(seed, limits)),
-            BackendPlan::TensorNetwork { tolerance } => {
-                Box::new(TensorNetworkBackend::with_limits(seed, *tolerance, limits))
-            }
+            BackendPlan::TensorNetwork { tolerance, tci } => match tci {
+                Some(config) => {
+                    Box::new(TensorNetworkBackend::with_tci_limits(seed, *config, limits))
+                }
+                None => Box::new(TensorNetworkBackend::with_limits(seed, *tolerance, limits)),
+            },
             BackendPlan::TensorNetworkBp { max_bond_dim } => Box::new(
                 TensorNetworkBpBackend::with_limits(seed, *max_bond_dim, limits),
             ),

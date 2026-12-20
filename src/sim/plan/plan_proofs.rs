@@ -221,6 +221,7 @@ mod tests {
             | BackendKind::ProductState
             | BackendKind::TensorNetwork
             | BackendKind::TensorNetworkBounded { .. }
+            | BackendKind::TensorNetworkTci { .. }
             | BackendKind::TensorNetworkBp { .. }
             | BackendKind::Factored
             | BackendKind::StabilizerRank
@@ -302,6 +303,10 @@ mod tests {
             BackendKind::ProductState,
             BackendKind::TensorNetwork,
             BackendKind::TensorNetworkBounded { tolerance: 1e-6 },
+            BackendKind::TensorNetworkTci {
+                max_bond_dim: 16,
+                tolerance: 1e-4,
+            },
             BackendKind::TensorNetworkBp { max_bond_dim: 8 },
             BackendKind::Factored,
             BackendKind::StabilizerRank,
@@ -382,12 +387,24 @@ mod tests {
         let all_plans = [
             BackendPlan::ProductState,
             BackendPlan::Sparse,
-            BackendPlan::TensorNetwork { tolerance: None },
+            BackendPlan::TensorNetwork {
+                tolerance: None,
+                tci: None,
+            },
             BackendPlan::TensorNetwork {
                 tolerance: Some(1e-6),
+                tci: None,
             },
             BackendPlan::TensorNetwork {
                 tolerance: Some(1e-3),
+                tci: None,
+            },
+            BackendPlan::TensorNetwork {
+                tolerance: None,
+                tci: Some(crate::backend::tensornetwork::TciConfig {
+                    max_bond_dim: 16,
+                    tolerance: 1e-4,
+                }),
             },
             BackendPlan::TensorNetworkBp { max_bond_dim: 8 },
             BackendPlan::TensorNetworkBp { max_bond_dim: 16 },

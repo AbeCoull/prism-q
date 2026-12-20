@@ -2363,6 +2363,56 @@ class PerfAuditFixTests(unittest.TestCase):
         self.assertIn("CPU was 40% busy", text)
         self.assertIn("loaded `stim._stim_sse2`", text)
 
+    def test_rustc_and_cxx_version_fallbacks_resolve_outside_path_and_repo_root(self) -> None:
+        exe_name = "rustc.exe" if os.name == "nt" else "rustc"
+        with tempfile.TemporaryDirectory() as tmp:
+            tc_bin = os.path.join(tmp, "toolchains", "1.99.0-x86_64-pc-windows-msvc", "bin")
+            os.makedirs(tc_bin)
+            fake_rustc = os.path.join(tc_bin, exe_name)
+            with open(fake_rustc, "w", encoding="utf-8") as handle:
+                handle.write("")
+
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], cwd: str | None = None) -> str | None:
+                seen_cmds.append(cmd)
+                if cmd[0] == fake_rustc:
+                    return "rustc 1.99.0\nrelease: 1.99.0\n"
+                return None
+
+            env = {"RUSTUP_HOME": tmp, "CARGO_HOME": os.path.join(tmp, "missing-cargo")}
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(provenance.shutil, "which", return_value=None),
+                mock.patch.object(provenance, "_run", side_effect=fake_run),
+            ):
+                os.environ.pop("RUSTC", None)
+                self.assertEqual(provenance._rustc_version(), "1.99.0")
+                self.assertTrue(any(cmd[0] == fake_rustc for cmd in seen_cmds))
+
+            cmake_dir = os.path.join(tmp, "quest", "build", "CMakeFiles", "3.30.0")
+            os.makedirs(cmake_dir)
+            with open(os.path.join(cmake_dir, "CMakeCXXCompiler.cmake"), "w", encoding="utf-8") as handle:
+                handle.write('set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_VERSION "19.44.35230.0")\n')
+            quest_exe = os.path.join(tmp, "quest", "build", "Release", "quest_runner.exe")
+            with (
+                mock.patch.dict(os.environ, {"PRISMQ_CMP_QUEST": quest_exe}, clear=False),
+                mock.patch.object(provenance, "REPO_ROOT", os.path.join(tmp, "empty-worktree")),
+            ):
+                self.assertEqual(provenance._cxx_version(), "MSVC 19.44.35230.0")
+
+            proc = runners.ProcessResult(
+                returncode=1,
+                stdout="The GPU-accelerated Qureg of 15 qubits would be too large (16 * 4^15 bytes) to fit into GPU\n",
+                stderr="",
+                wall_ms=10.0,
+                peak_rss_mb=120.0,
+                timed_out=False,
+            )
+            status, reason = runners.classify(proc)
+            self.assertEqual(status, "oom")
+            self.assertIn("too large", reason or "")
+
 
 if __name__ == "__main__":
     unittest.main()

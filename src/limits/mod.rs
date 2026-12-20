@@ -320,6 +320,18 @@ fn shifted_cap(q: usize) -> usize {
     }
 }
 
+/// Exact `2^n` as `usize`, returning `None` when `n` exceeds `usize::BITS - 1`.
+#[inline(always)]
+pub(crate) fn checked_pow2(n: usize) -> Option<usize> {
+    u32::try_from(n).ok().and_then(|e| 1usize.checked_shl(e))
+}
+
+/// Exact `2^n` as `u64`, returning `None` when `n` exceeds `u64::BITS - 1`.
+#[inline(always)]
+pub(crate) fn checked_pow2_u64(n: usize) -> Option<u64> {
+    u32::try_from(n).ok().and_then(|e| 1u64.checked_shl(e))
+}
+
 /// [`PrismError::ResourceLimit`] for an allocation of `required` over the cap `limit`,
 /// which `knob` moves and `source` set.
 #[cold]

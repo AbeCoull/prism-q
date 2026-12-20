@@ -395,7 +395,7 @@ pub(crate) fn validate_kraus_nq(
             "{name} Kraus channel must contain at least one operator"
         )));
     }
-    let dim = 1usize.checked_shl(num_qubits as u32).ok_or_else(|| {
+    let dim = crate::limits::checked_pow2(num_qubits).ok_or_else(|| {
         invalid(format!(
             "{name} Kraus width {num_qubits} overflows dimension"
         ))

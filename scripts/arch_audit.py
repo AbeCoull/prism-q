@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Architectural guardrails for PRISM-Q.
 
-Enforces four repository-wide structural invariants without checked-in baseline
+Enforces five repository-wide structural invariants without checked-in baseline
 files (ratchet checks compare against a git base ref such as `origin/main`):
   1. Strict internal module DAG across `src/` layers (no upward imports).
   2. Layout budget: new non-test files stay <= 1,500 lines (<= 600 for `mod.rs`),
@@ -10,6 +10,9 @@ files (ratchet checks compare against a git base ref such as `origin/main`):
      items outside `src/lib.rs` must not increase relative to the base ref.
   4. Backend hygiene: every `pub mod <name>;` in `src/backend/mod.rs` must
      implement the `Backend` trait.
+  5. Shift width safety: no `checked_shl(... as u32)` or `<< (... as u32)` shift
+     truncation in non-test `src/` code (use `crate::limits::checked_pow2` or
+     `u32::try_from`).
 """
 
 from __future__ import annotations
@@ -61,11 +64,17 @@ PUB_ITEM_RE = re.compile(
 )
 
 
+SHIFT_TRUNCATION_RE = re.compile(
+    r"\bchecked_shl\s*\([^)]*\bas\s+u32\b|<<\s*\([^)]*\bas\s+u32\b"
+)
+
+
 def is_test_path(rel_posix: str) -> bool:
     parts = rel_posix.split("/")
     name = parts[-1]
     return (
         name == "tests.rs"
+        or name == "proofs.rs"
         or name.endswith("_tests.rs")
         or name.endswith("_proofs.rs")
         or name == "test_support.rs"
@@ -425,6 +434,31 @@ def check_backend_hygiene(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_shift_truncation(root: pathlib.Path, files: list[str] | None = None) -> list[str]:
+    errors: list[str] = []
+    if files is not None:
+        candidates = [
+            root / f
+            for f in files
+            if f.startswith("src/") and f.endswith(".rs") and (root / f).is_file()
+        ]
+    else:
+        candidates = sorted((root / "src").rglob("*.rs"))
+
+    for path in candidates:
+        rel = path.relative_to(root).as_posix()
+        if is_test_path(rel):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for lineno, code in strip_cfg_test_tail(text.splitlines()):
+            if SHIFT_TRUNCATION_RE.search(code):
+                errors.append(
+                    f"{rel}:{lineno}: shift truncates count with `as u32` "
+                    f"(`{code.strip()}`); use `crate::limits::checked_pow2` or `u32::try_from`"
+                )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PRISM-Q architectural guardrails")
     parser.add_argument(
@@ -440,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="append",
-        choices=["dag", "layout", "bench-internal", "backend-hygiene"],
+        choices=["dag", "layout", "bench-internal", "backend-hygiene", "shift-truncation"],
         help="Checks to run (default: all)",
     )
     parser.add_argument(
@@ -452,7 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     base_sha = resolve_base_ref(root, args.base)
 
-    checks = args.check or ["dag", "layout", "bench-internal", "backend-hygiene"]
+    checks = args.check or [
+        "dag",
+        "layout",
+        "bench-internal",
+        "backend-hygiene",
+        "shift-truncation",
+    ]
     all_errors: list[str] = []
     counts: Counter[str] = Counter()
 
@@ -465,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
             errs = check_bench_internal(root, args.files, base_sha=base_sha)
         elif chk == "backend-hygiene":
             errs = check_backend_hygiene(root)
+        elif chk == "shift-truncation":
+            errs = check_shift_truncation(root, args.files)
         else:
             errs = []
         counts[chk] = len(errs)

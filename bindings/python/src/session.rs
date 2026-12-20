@@ -17,7 +17,7 @@ use crate::noise::PyNoiseChannel;
 use crate::numpy_util::{complex_array, complex_matrix, f64_array, u64_array};
 use crate::sim::{DEFAULT_SEED, Hamiltonian};
 
-fn parse_backend_arg(backend: Option<&Bound<'_, PyAny>>) -> PyPrismResult<BackendKind> {
+fn parse_backend_arg(py: Python<'_>, backend: Option<&Bound<'_, PyAny>>) -> PyResult<BackendKind> {
     let Some(obj) = backend else {
         return Ok(BackendKind::Auto);
     };
@@ -35,24 +35,28 @@ fn parse_backend_arg(backend: Option<&Bound<'_, PyAny>>) -> PyPrismResult<Backen
             "mps" => Ok(BackendKind::Mps { max_bond_dim: 256 }),
             #[cfg(feature = "gpu")]
             "statevector_gpu" | "sv_gpu" | "gpu" => {
-                let context = prism_q::gpu::GpuContext::new(0)?;
+                let context = crate::gpu::open_gpu_context(py, 0)?;
                 Ok(BackendKind::StatevectorGpu { context })
             }
             #[cfg(feature = "gpu")]
             "density_matrix_gpu" | "dm_gpu" => {
-                let context = prism_q::gpu::GpuContext::new(0)?;
+                let context = crate::gpu::open_gpu_context(py, 0)?;
                 Ok(BackendKind::DensityMatrixGpu { context })
+            }
+            #[cfg(not(feature = "gpu"))]
+            "statevector_gpu" | "sv_gpu" | "gpu" | "density_matrix_gpu" | "dm_gpu" => {
+                let _ = py;
+                Err(crate::gpu::unsupported().into())
             }
             other => Err(invalid(format!(
                 "unknown session backend {other:?}; expected 'auto', 'statevector', \
                  'density_matrix', 'stabilizer', 'product_state', 'sparse', 'mps', \
                  or a BackendKind instance"
-            ))),
+            ))
+            .into()),
         };
     }
-    Err(invalid(
-        "backend must be a string name or a BackendKind instance",
-    ))
+    Err(invalid("backend must be a string name or a BackendKind instance").into())
 }
 
 fn parse_outcome(outcome: &Bound<'_, PyAny>) -> PyPrismResult<bool> {
@@ -159,10 +163,12 @@ impl PySession {
         backend: Option<&Bound<'_, PyAny>>,
         seed: u64,
         limits: Option<PyRef<'_, PyLimits>>,
-    ) -> PyPrismResult<Self> {
-        let kind = parse_backend_arg(backend)?;
+    ) -> PyResult<Self> {
+        let kind = parse_backend_arg(py, backend)?;
         let lim = limits.map_or_else(Limits::default, |l| l.0);
-        let session = py.detach(|| Session::with_limits(num_qubits, kind, seed, &lim))?;
+        let session = py
+            .detach(|| Session::with_limits(num_qubits, kind, seed, &lim))
+            .map_err(crate::error::PyPrismError)?;
         Ok(Self {
             inner: Mutex::new(Some(session)),
         })

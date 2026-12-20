@@ -35,8 +35,8 @@ impl ByteSize {
         let Some(total_exp) = exponent.checked_add(tz) else {
             return Self::Unknown;
         };
-        if total_exp < u128::BITS as u64
-            && let Some(val) = u128::from(reduced).checked_shl(total_exp as u32)
+        if let Ok(shift) = u32::try_from(total_exp)
+            && let Some(val) = u128::from(reduced).checked_shl(shift)
         {
             return Self::Exact(val);
         }
@@ -98,11 +98,8 @@ impl ByteSize {
                     (m2, e2, m1, e1)
                 };
                 let diff = e_hi - e_lo;
-                if diff < u64::BITS as u64 {
-                    match m_hi
-                        .checked_shl(diff as u32)
-                        .and_then(|v| v.checked_add(m_lo))
-                    {
+                if let Ok(shift) = u32::try_from(diff) {
+                    match m_hi.checked_shl(shift).and_then(|v| v.checked_add(m_lo)) {
                         Some(m) => Self::scaled_pow2(m, e_lo),
                         None => Self::Unknown,
                     }

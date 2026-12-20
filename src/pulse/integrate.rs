@@ -225,7 +225,7 @@ impl<'a> Plan<'a> {
         if substeps == 0 {
             return Err(PulseError::ZeroSubsteps);
         }
-        let timeline = schedule.resolve(sites.len())?;
+        let timeline = schedule.resolve(sites.len(), substeps)?;
 
         let levels: Vec<usize> = sites.iter().map(|site| site.levels).collect();
         let strides = device.strides();
@@ -802,7 +802,7 @@ impl<'a> Plan<'a> {
         let mut lag = vec![0.0f64; sites];
         let mut next_update = vec![0usize; sites];
         let mut next_play = vec![0usize; sites];
-        let mut steps = Vec::with_capacity(self.timeline.samples * self.substeps * 2);
+        let mut steps = Vec::with_capacity(self.timeline.half_steps);
 
         let apply_updates =
             |sample: usize, carrier: &mut [f64], phase: &mut [f64], next_update: &mut [usize]| {

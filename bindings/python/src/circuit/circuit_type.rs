@@ -149,6 +149,11 @@ impl PyCircuit {
         theta: f64,
         factors: Vec<(usize, String)>,
     ) -> PyPrismResult<()> {
+        if !theta.is_finite() {
+            return Err(invalid(format!(
+                "Pauli rotation angle must be finite, got {theta}"
+            )));
+        }
         let terms = check_pauli_factors(self.0.num_qubits, factors)?;
         self.0.add_pauli_rotation(theta, &terms);
         Ok(())

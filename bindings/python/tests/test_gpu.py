@@ -190,3 +190,63 @@ def test_warm_cubin_cache_opens_without_loading_nvrtc(tmp_path):
 @requires_device
 def test_context_repr_names_the_device():
     assert repr(GpuContext(0)) == "GpuContext(device_id=0)"
+
+
+_SESSION_PRELOAD_PROBE = """
+import prism_q
+from prism_q import PrismError, Session, _cuda
+
+called = 0
+orig = _cuda.preload_nvrtc
+def tracked():
+    global called
+    called += 1
+    return orig()
+
+_cuda.preload_nvrtc = tracked
+try:
+    s = Session(2, backend={backend!r})
+    s.apply_gate(prism_q.Gate.h(), [0])
+    print(f"ok={{len(s.probabilities())}} called={{called}}")
+except PrismError as err:
+    print(f"err={{err}} called={{called}}")
+"""
+
+
+@pytest.mark.skipif(not SUPPORTED, reason="build lacks the `gpu` feature")
+@pytest.mark.parametrize("backend", ["gpu", "statevector_gpu", "density_matrix_gpu"])
+def test_session_gpu_uses_nvrtc_preload_path(tmp_path, backend):
+    # Cold PTX cache forces NVRTC compilation; stripping nvrtc from PATH ensures
+    # Session(n, backend=...) routes through prism_q._cuda.preload_nvrtc() just
+    # like GpuContext(0) does.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("CUDA_PATH")
+    }
+    env["XDG_CACHE_HOME"] = str(tmp_path)
+    env["LOCALAPPDATA"] = str(tmp_path)
+    path_parts = [
+        p
+        for p in env.get("PATH", "").split(os.pathsep)
+        if "cuda" not in p.lower() and "nvrtc" not in p.lower()
+    ]
+    env["PATH"] = os.pathsep.join(path_parts)
+    proc = subprocess.run(
+        [sys.executable, "-c", _SESSION_PRELOAD_PROBE.format(backend=backend)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = proc.stdout.strip()
+    if AVAILABLE:
+        assert out.startswith("ok=4 "), out
+        # When NVRTC is not already on the system loader path, preload_nvrtc runs.
+        if os.name == "nt":
+            assert "called=1" in out, out
+    else:
+        assert "called=1" in out, out
+        assert "prism-q[cuda12]" in out or "err=" in out, out
+
+

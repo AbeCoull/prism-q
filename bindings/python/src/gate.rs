@@ -49,6 +49,23 @@ pub fn extract_4x4(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 4]; 4]>
     Ok(mat)
 }
 
+fn check_angle(name: &str, theta: f64) -> PyPrismResult<f64> {
+    if theta.is_finite() {
+        Ok(theta)
+    } else {
+        Err(invalid(format!(
+            "gate `{name}` angle must be finite, got {theta}"
+        )))
+    }
+}
+
+fn extract_unitary_2x2(obj: &Bound<'_, PyAny>) -> PyPrismResult<[[Complex64; 2]; 2]> {
+    let mat = extract_2x2(obj)?;
+    let flat = vec![mat[0][0], mat[0][1], mat[1][0], mat[1][1]];
+    let _ = Gate::unitary(flat, 1)?;
+    Ok(mat)
+}
+
 #[pymethods]
 impl PyGate {
     #[staticmethod]
@@ -109,36 +126,36 @@ impl PyGate {
     }
 
     #[staticmethod]
-    fn rx(theta: f64) -> Self {
-        Self(Gate::Rx(theta))
+    fn rx(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::Rx(check_angle("rx", theta)?)))
     }
     #[staticmethod]
-    fn ry(theta: f64) -> Self {
-        Self(Gate::Ry(theta))
+    fn ry(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::Ry(check_angle("ry", theta)?)))
     }
     #[staticmethod]
-    fn rz(theta: f64) -> Self {
-        Self(Gate::Rz(theta))
+    fn rz(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::Rz(check_angle("rz", theta)?)))
     }
     #[staticmethod]
-    fn p(theta: f64) -> Self {
-        Self(Gate::P(theta))
+    fn p(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::P(check_angle("p", theta)?)))
     }
     #[staticmethod]
-    fn rzz(theta: f64) -> Self {
-        Self(Gate::Rzz(theta))
+    fn rzz(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::Rzz(check_angle("rzz", theta)?)))
     }
 
     /// Controlled phase `diag(1, e^{i*theta})` on [control, target].
     #[staticmethod]
-    fn cphase(theta: f64) -> Self {
-        Self(Gate::cphase(theta))
+    fn cphase(theta: f64) -> PyPrismResult<Self> {
+        Ok(Self(Gate::cphase(check_angle("cphase", theta)?)))
     }
 
     /// Controlled-unitary with a 2x2 target matrix on [control, target].
     #[staticmethod]
     fn cu(matrix: &Bound<'_, PyAny>) -> PyPrismResult<Self> {
-        Ok(Self(Gate::cu(extract_2x2(matrix)?)))
+        Ok(Self(Gate::cu(extract_unitary_2x2(matrix)?)))
     }
 
     /// Multi-controlled unitary: 2x2 target matrix gated on `num_controls` controls.
@@ -147,7 +164,7 @@ impl PyGate {
         if num_controls < 1 {
             return Err(invalid("mcu requires at least one control qubit"));
         }
-        Ok(Self(Gate::mcu(extract_2x2(matrix)?, num_controls)))
+        Ok(Self(Gate::mcu(extract_unitary_2x2(matrix)?, num_controls)))
     }
 
     /// Dense unitary from a `2^k x 2^k` complex matrix, the first target qubit

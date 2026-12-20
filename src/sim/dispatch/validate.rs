@@ -121,12 +121,35 @@ pub(in crate::sim) fn validate_tn_bp_noisy_circuit(circuit: &Circuit) -> Result<
     Ok(())
 }
 
+fn validate_instructions_parameters(instructions: &[Instruction]) -> Result<()> {
+    for inst in instructions {
+        match inst {
+            Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
+                gate.validate_parameters()?;
+            }
+            Instruction::Region(region) => {
+                validate_instructions_parameters(region.body())?;
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. }
+            | Instruction::Save { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::sim) fn validate_circuit_gates(circuit: &Circuit) -> Result<()> {
+    validate_instructions_parameters(&circuit.instructions)
+}
+
 /// Reject a circuit the explicitly selected `kind` cannot run; an `Auto` kind passes.
 pub(in crate::sim) fn validate_explicit_backend(
     kind: &BackendKind,
     circuit: &Circuit,
     limits: &ResolvedLimits,
 ) -> Result<()> {
+    validate_circuit_gates(circuit)?;
     if kind.is_auto() {
         return Ok(());
     }

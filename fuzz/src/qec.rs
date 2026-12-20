@@ -6,10 +6,10 @@ use std::fmt::Write as _;
 
 use prism_q::qec::compile_qec_program_rows;
 use prism_q::{
-    BpOsdDecoder, DetectorErrorModel, Gate, PackedShots, QecBasis, QecCorrelatedBranch,
-    QecDetectorReference, QecNoise, QecOp, QecOptions, QecPauli, QecProgram, QecRecordRef,
-    QecTStrategy, parse_qec_program, parse_stim_circuit, run_qec_program,
-    run_qec_program_reference, run_qec_program_with_strategy,
+    BpOsdDecoder, DetectorErrorModel, Gate, MatchingDecoder, PackedShots, QecBasis,
+    QecCorrelatedBranch, QecDetectorReference, QecNoise, QecOp, QecOptions, QecPauli, QecProgram,
+    QecRecordRef, QecTStrategy, TesseractDecoder, TesseractOptions, parse_qec_program,
+    parse_stim_circuit, run_qec_program, run_qec_program_reference, run_qec_program_with_strategy,
 };
 
 use super::Bytes;
@@ -173,8 +173,76 @@ fn check_sample_invariants(program: &QecProgram, res: &prism_q::QecSampleResult)
 
 const MAX_BPOSD_DETECTORS: usize = 32;
 const MAX_BPOSD_MECHANISMS: usize = 64;
+const MAX_TESSERACT_DETECTORS: usize = 16;
+const MAX_TESSERACT_MECHANISMS: usize = 32;
 
-fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&PackedShots>) {
+fn check_matching_on_shots(
+    decoder: &MatchingDecoder,
+    num_obs: usize,
+    shots_sm: &PackedShots,
+    shots_mm: &PackedShots,
+    tag: &str,
+) {
+    if let Ok(pred_sm) = decoder.decode_packed(shots_sm) {
+        assert_eq!(
+            pred_sm.num_shots(),
+            shots_sm.num_shots(),
+            "{tag}: shot count mismatch"
+        );
+        assert_eq!(
+            pred_sm.num_measurements(),
+            num_obs,
+            "{tag}: observable count mismatch"
+        );
+        let pred_mm = decoder
+            .decode_packed(shots_mm)
+            .unwrap_or_else(|e| panic!("{tag}: MeasMajor failed after ShotMajor ok: {e}"));
+        assert_eq!(
+            pred_sm.raw_data(),
+            pred_mm.raw_data(),
+            "{tag}: ShotMajor vs MeasMajor mismatch"
+        );
+    }
+}
+
+fn check_tesseract_on_shots(
+    decoder: &TesseractDecoder,
+    num_obs: usize,
+    shots_sm: &PackedShots,
+    shots_mm: &PackedShots,
+    tag: &str,
+) {
+    if let Ok(pred_sm) = decoder.decode_packed(shots_sm) {
+        assert_eq!(
+            pred_sm.num_shots(),
+            shots_sm.num_shots(),
+            "{tag}: shot count mismatch"
+        );
+        assert_eq!(
+            pred_sm.num_measurements(),
+            num_obs,
+            "{tag}: observable count mismatch"
+        );
+        let pred_mm = decoder
+            .decode_packed(shots_mm)
+            .unwrap_or_else(|e| panic!("{tag}: MeasMajor failed after ShotMajor ok: {e}"));
+        assert_eq!(
+            pred_sm.raw_data(),
+            pred_mm.raw_data(),
+            "{tag}: ShotMajor vs MeasMajor mismatch"
+        );
+        let detailed = decoder
+            .decode_batch_detailed(shots_sm)
+            .unwrap_or_else(|e| panic!("{tag}: detailed decode failed after packed ok: {e}"));
+        assert_eq!(
+            detailed.predictions.raw_data(),
+            pred_sm.raw_data(),
+            "{tag}: decode_batch_detailed mismatch"
+        );
+    }
+}
+
+fn exercise_decoders_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&PackedShots>) {
     let num_det = dem.num_detectors();
     if num_det == 0 || num_det > MAX_BPOSD_DETECTORS || dem.num_mechanisms() > MAX_BPOSD_MECHANISMS
     {
@@ -184,6 +252,7 @@ fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&Pa
         return;
     };
     let lsd = osd.clone().with_localized_statistics(true);
+    let relay = osd.clone().with_relay_legs(2);
 
     // Deduplicate active columns by detector mask identically to BpOsdDecoder so synthetic
     // syndromes are guaranteed to lie in the check matrix column space.
@@ -228,7 +297,7 @@ fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&Pa
     let syn_sm = PackedShots::from_shot_major(syn_masks.clone(), num_shots, num_det);
     let syn_mm = syn_sm.to_meas_major();
 
-    for (decoder, tag) in [(&osd, "bposd"), (&lsd, "bplsd")] {
+    for (decoder, tag) in [(&osd, "bposd"), (&lsd, "bplsd"), (&relay, "bprelay")] {
         let pred_sm = decoder
             .decode_packed(&syn_sm)
             .unwrap_or_else(|e| panic!("{tag}: in-column-space decode failed: {e}"));
@@ -248,13 +317,39 @@ fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&Pa
         );
     }
 
+    if let Ok(mwpm) = MatchingDecoder::from_model(dem) {
+        check_matching_on_shots(&mwpm, dem.num_observables(), &syn_sm, &syn_mm, "mwpm");
+    }
+    if let Ok(graphlike) = dem.decompose_graphlike()
+        && let Ok(mwpm) = MatchingDecoder::from_model(&graphlike)
+    {
+        check_matching_on_shots(
+            &mwpm,
+            graphlike.num_observables(),
+            &syn_sm,
+            &syn_mm,
+            "mwpm-decomposed",
+        );
+    }
+
+    if num_det <= MAX_TESSERACT_DETECTORS && dem.num_mechanisms() <= MAX_TESSERACT_MECHANISMS {
+        let tess_opts = TesseractOptions::default().with_pqlimit(Some(2_000));
+        if let Ok(tess) = TesseractDecoder::with_options(dem, tess_opts) {
+            check_tesseract_on_shots(&tess, dem.num_observables(), &syn_sm, &syn_mm, "tesseract");
+        }
+    }
+
     if let Some(dets) = sampled_detectors
         && dets.num_shots() > 0
         && dets.num_measurements() == num_det
     {
         let dets_sm = dets.to_shot_major();
         let dets_mm = dets.to_meas_major();
-        for (decoder, tag) in [(&osd, "bposd-sampled"), (&lsd, "bplsd-sampled")] {
+        for (decoder, tag) in [
+            (&osd, "bposd-sampled"),
+            (&lsd, "bplsd-sampled"),
+            (&relay, "bprelay-sampled"),
+        ] {
             if let Ok(pred_sm) = decoder.decode_packed(&dets_sm) {
                 assert_eq!(pred_sm.num_shots(), dets.num_shots(), "{tag}: shot count");
                 assert_eq!(
@@ -272,11 +367,32 @@ fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&Pa
                 );
             }
         }
+        if let Ok(mwpm) = MatchingDecoder::from_model(dem) {
+            check_matching_on_shots(
+                &mwpm,
+                dem.num_observables(),
+                &dets_sm,
+                &dets_mm,
+                "mwpm-sampled",
+            );
+        }
+        if num_det <= MAX_TESSERACT_DETECTORS && dem.num_mechanisms() <= MAX_TESSERACT_MECHANISMS {
+            let tess_opts = TesseractOptions::default().with_pqlimit(Some(2_000));
+            if let Ok(tess) = TesseractDecoder::with_options(dem, tess_opts) {
+                check_tesseract_on_shots(
+                    &tess,
+                    dem.num_observables(),
+                    &dets_sm,
+                    &dets_mm,
+                    "tesseract-sampled",
+                );
+            }
+        }
     }
 
     // Build an identity-observable mirror DEM where column `k` flips observable `L{k}` so
     // the decoded observable vector is the error vector `e`, allowing direct parity checks
-    // `H * e == syndrome` on both BP+OSD and BP+LSD through the public API.
+    // `H * e == syndrome` on BP+OSD, BP+LSD, and Relay-BP through the public API.
     if !columns.is_empty() {
         let mut text = String::new();
         for (col_idx, &(mask, p)) in columns.iter().enumerate() {
@@ -293,7 +409,12 @@ fn exercise_bposd_on_dem(dem: &DetectorErrorModel, sampled_detectors: Option<&Pa
             && let Ok(mirror_osd) = BpOsdDecoder::from_model(&mirror_dem)
         {
             let mirror_lsd = mirror_osd.clone().with_localized_statistics(true);
-            for (decoder, tag) in [(&mirror_osd, "bposd-parity"), (&mirror_lsd, "bplsd-parity")] {
+            let mirror_relay = mirror_osd.clone().with_relay_legs(2);
+            for (decoder, tag) in [
+                (&mirror_osd, "bposd-parity"),
+                (&mirror_lsd, "bplsd-parity"),
+                (&mirror_relay, "bprelay-parity"),
+            ] {
                 let sol = decoder
                     .decode_packed(&syn_sm)
                     .unwrap_or_else(|e| panic!("{tag}: mirror decode failed: {e}"));
@@ -354,7 +475,7 @@ pub fn exercise_qec_program(mut program: QecProgram) {
         let rendered = dem.to_text();
         let _ = DetectorErrorModel::from_text(&rendered);
         let _ = dem.decompose_graphlike();
-        exercise_bposd_on_dem(&dem, sampled_detectors.as_ref());
+        exercise_decoders_on_dem(&dem, sampled_detectors.as_ref());
     }
 
     if program.num_qubits() <= MAX_REF_QUBITS && program.num_measurements() <= MAX_REF_MEASUREMENTS
@@ -382,7 +503,7 @@ pub fn check_qec_raw_text(text: &str) {
         exercise_qec_program(program);
     }
     if let Ok(dem) = DetectorErrorModel::from_text(text) {
-        exercise_bposd_on_dem(&dem, None);
+        exercise_decoders_on_dem(&dem, None);
     }
 }
 

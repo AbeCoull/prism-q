@@ -107,7 +107,7 @@ host_power_plan() {
     if [[ -n "${PRISM_BENCH_POWER_PLAN:-}" ]]; then
         printf '%s' "$PRISM_BENCH_POWER_PLAN"
     elif command -v powercfg.exe >/dev/null 2>&1; then
-        powercfg.exe /getactivescheme 2>/dev/null | tr -d '\r'
+        MSYS_NO_PATHCONV=1 powercfg.exe /getactivescheme 2>/dev/null | tr -d '\r' || true
     fi
 }
 

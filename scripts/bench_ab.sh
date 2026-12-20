@@ -103,6 +103,9 @@
 #   --passes        measure with the passes above. MEASURE_METHOD below picks
 #                   which of the two a run without either flag takes.
 #   --bench,    -b  bench target (default: circuits)
+#   --profile       cargo profile: bench (default, fat LTO) or bench-triage
+#                   (thin LTO, allowed only with --light; output is stamped
+#                   TRIAGE ONLY (thin LTO, non-gating) and cannot gate a PR)
 #   --features      cargo feature list (default: parallel). With bench-fast the
 #                   report names the bench-fast tier at 10 samples, which the
 #                   binary pins whatever the tier flags say.
@@ -234,6 +237,7 @@ REF=""
 # How a run without --interleave or --passes measures: passes or interleave.
 MEASURE_METHOD="passes"
 BENCH="circuits"
+PROFILE="bench"
 FEATURES="parallel"
 REF_DIR=""
 REF_EXE=""
@@ -267,6 +271,7 @@ while [[ $# -gt 0 ]]; do
         --passes)      MEASURE_METHOD=passes; shift ;;
         --ref|-r)      REF="$2"; shift 2 ;;
         --bench|-b)    BENCH="$2"; shift 2 ;;
+        --profile)     PROFILE="$2"; shift 2 ;;
         --features)    FEATURES="$2"; shift 2 ;;
         --ref-dir)     REF_DIR="$2"; shift 2 ;;
         --ref-exe)     REF_EXE="$2"; shift 2 ;;
@@ -327,6 +332,19 @@ if [[ -n "$REF_EXE" || -n "$NEW_EXE" ]]; then
     TIER_ROW+=", taken from --features and not read from the prebuilt binary"
 fi
 PASS_COUNT="${#PASS_LABELS[@]}"
+
+case "$PROFILE" in
+    bench|bench-triage) ;;
+    *) echo "Error: --profile is '$PROFILE'; supported profiles are bench and bench-triage." >&2; exit 5 ;;
+esac
+if [[ "$PROFILE" == "bench-triage" && -z "$LIGHT" ]]; then
+    echo "Error: --profile bench-triage is allowed only with --light (TRIAGE ONLY, non-gating)." >&2
+    exit 5
+fi
+if [[ "$PROFILE" == "bench-triage" && -n "$ESCALATE" ]]; then
+    echo "Error: --escalate cannot run with --profile bench-triage; full-tier verdicts require --profile bench." >&2
+    exit 5
+fi
 
 case "$MEASURE_METHOD" in
     passes|interleave) ;;
@@ -429,12 +447,16 @@ build_bench_exe() {
     local dir="$1" out="$2" label="$3"
     local log="$WORKDIR/build-$label.json"
 
-    echo ">>> building $label: cargo bench --bench $BENCH --features \"$FEATURES\" --no-run"
+    local profile_args=()
+    if [[ "$PROFILE" != "bench" ]]; then
+        profile_args=(--profile "$PROFILE")
+    fi
+    echo ">>> building $label: cargo bench ${profile_args[*]:+${profile_args[*]} }--bench $BENCH --features \"$FEATURES\" --no-run"
     local status=0
     (
         cd "$dir" &&
         CARGO_TARGET_DIR="$(native_path "$dir/target")" \
-            cargo bench --bench "$BENCH" --features "$FEATURES" --no-run --message-format=json
+            cargo bench "${profile_args[@]}" --bench "$BENCH" --features "$FEATURES" --no-run --message-format=json
     ) > "$log" || status=$?
     if (( status != 0 )); then
         echo "Error: the $label build failed (exit $status); cargo's errors are above." >&2
@@ -940,7 +962,7 @@ if [[ "$MEASURE_METHOD" == interleave ]]; then
     IX_STATUS=0
     bash "$SCRIPT_DIR/bench_interleave.sh" --project-dir "$PROJECT_DIR" \
         --base-exe "$WORKDIR/exe-ref" --exe "$WORKDIR/exe-new" \
-        --bench "$BENCH" --features "$FEATURES" --filter "$FILTER" --control "$CONTROL_FILTER" \
+        --bench "$BENCH" --profile "$PROFILE" --features "$FEATURES" --filter "$FILTER" --control "$CONTROL_FILTER" \
         --min-rows "$MIN_ROWS" --threshold "$THRESHOLD" --out "$OUT" \
         --max-host-load "$MAX_HOST_LOAD" --wait-idle "$WAIT_IDLE" --settle "$SETTLE" \
         ${LIGHT:+--light} ${FORCE_LOCK:+--force-lock} &
@@ -1032,7 +1054,11 @@ fi
 
 set +e
 {
-    echo "## Adjacent-binary A/B: \`$BENCH\`"
+    if [[ "$PROFILE" == "bench-triage" ]]; then
+        echo "## Adjacent-binary A/B: \`$BENCH\` [TRIAGE ONLY (thin LTO, non-gating)]"
+    else
+        echo "## Adjacent-binary A/B: \`$BENCH\`"
+    fi
     echo ""
     echo "| Setting | Value |"
     echo "| --- | --- |"
@@ -1061,7 +1087,11 @@ set +e
     echo "| CPU | $(host_cpu) |"
     echo "| OS | $(uname -srm) |"
     echo "| Toolchain | $(rustc --version) |"
-    echo "| Bench profile | \`lto = \"fat\"\`, \`codegen-units = 1\`, \`debug = \"line-tables-only\"\` |"
+    if [[ "$PROFILE" == "bench-triage" ]]; then
+        echo "| Bench profile | \`bench-triage\` (\`lto = \"thin\"\`, \`codegen-units = 16\`, \`debug = \"line-tables-only\"\`), TRIAGE ONLY (thin LTO, non-gating) |"
+    else
+        echo "| Bench profile | \`lto = \"fat\"\`, \`codegen-units = 1\`, \`debug = \"line-tables-only\"\` |"
+    fi
     echo "| Threshold | ${THRESHOLD}% |"
     if [[ -n "$SAME_CODE" ]]; then
         echo "| Same code | the working tree matches \`$REF\`, so every row is a control row |"
@@ -1069,7 +1099,7 @@ set +e
     echo ""
 
     awk -v threshold="$THRESHOLD" -v min_rows="$MIN_ROWS" \
-        -v light="${LIGHT:-0}" -v fast="${FAST:-0}" -v passes="$PASS_COUNT" -v slow_ids="$SLOW_IDS" \
+        -v light="${LIGHT:-0}" -v fast="${FAST:-0}" -v triage_profile="$([[ "$PROFILE" == "bench-triage" ]] && echo 1 || echo 0)" -v passes="$PASS_COUNT" -v slow_ids="$SLOW_IDS" \
         -v slow_at="$SLOW_SAMPLES" -v loaded="$LOADED_PASSES" -v same_code="${SAME_CODE:-0}" \
         -v pass_labels="${PASS_LABELS[*]}" \
         -v moved_file="$WORKDIR/moved.txt" -v regressed_file="$WORKDIR/regressed.txt" '
@@ -1268,7 +1298,9 @@ set +e
             # The light and bench-fast tiers name themselves on the verdict line so the
             # table cannot be pasted into a PR as a gate result.
             tier_note = ""
-            if (fast) {
+            if (triage_profile) {
+                tier_note = " TRIAGE ONLY (thin LTO, non-gating): re-run with --profile bench on the full tier before claiming a number."
+            } else if (fast) {
                 tier_note = " bench-fast tier, triage only: re-run the rows that moved without bench-fast before claiming a number."
             } else if (light) {
                 tier_note = " Light tier, triage only: re-run the rows that moved on the full tier before claiming a number."

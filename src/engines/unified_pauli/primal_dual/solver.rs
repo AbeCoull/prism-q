@@ -463,8 +463,10 @@ fn run_martingale_ensemble<K: SpdKey>(
     };
 
     #[cfg(feature = "parallel")]
-    let outcomes: Result<Vec<TrajectoryOutcome>> =
-        (0..num_trajectories).into_par_iter().map(run_one).collect();
+    let outcomes: Result<Vec<TrajectoryOutcome>> = (0..num_trajectories)
+        .into_par_iter()
+        .map(|traj_idx| crate::backend::with_serial_kernels(|| run_one(traj_idx)))
+        .collect();
     #[cfg(not(feature = "parallel"))]
     let outcomes: Result<Vec<TrajectoryOutcome>> = (0..num_trajectories).map(run_one).collect();
     let outcomes = outcomes?;
@@ -1008,7 +1010,7 @@ pub(super) fn run_differential_typed<K: SpdKey>(
     #[cfg(feature = "parallel")]
     let pairs: Result<Vec<(f64, f64)>> = (0..num_trajectories)
         .into_par_iter()
-        .map(run_pair)
+        .map(|traj_idx| crate::backend::with_serial_kernels(|| run_pair(traj_idx)))
         .collect();
     #[cfg(not(feature = "parallel"))]
     let pairs: Result<Vec<(f64, f64)>> = (0..num_trajectories).map(run_pair).collect();

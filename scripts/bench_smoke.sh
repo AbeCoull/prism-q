@@ -18,8 +18,8 @@
 # Options:
 #   --profile   cargo profile (default ci-release: the bench profile's fat LTO
 #               costs minutes per target and changes nothing test mode checks)
-#   --features  cargo feature list (default "parallel distributed bench-internal",
-#               which adds the internal rows and the loopback distributed target)
+#   --features  cargo feature list (default "parallel distributed bench-internal unstable-pulse",
+#               which adds internal rows, the loopback distributed target, and bench_pulse)
 #   BENCH       bench targets to run (default: every target that runs without a
 #               GPU or an MPI library; bench_distributed needs the default features)
 #
@@ -31,7 +31,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 PROFILE="ci-release"
-FEATURES="parallel distributed bench-internal"
+FEATURES="parallel distributed bench-internal unstable-pulse"
 BENCHES=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -43,8 +43,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if (( ${#BENCHES[@]} == 0 )); then
-    BENCHES=(circuits bench_shots_perf bench_driver svd_bench qec_t_strategies qec_decoder
-        bench_distributed)
+    BENCHES=(circuits bench_shots_perf bench_driver bench_shadow svd_bench qec_t_strategies
+        qec_decoder bench_distributed)
+    if [[ ",${FEATURES// /,}," == *",unstable-pulse,"* ]]; then
+        BENCHES+=(bench_pulse)
+    fi
 fi
 
 # Rows left out, one `id<TAB>reason` per line. Name the defect or the limit, so

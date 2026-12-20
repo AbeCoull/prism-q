@@ -422,7 +422,9 @@ pub(super) fn contract_with(a: &Tensor, b: &Tensor, pool: &mut BufferPool) -> Te
 
     #[cfg(feature = "parallel")]
     let done = if faer {
-        faer_gemm_nn(&mut c_data, &a_t.data, &b_t.data, m, k, n);
+        crate::backend::hybrid::on_narrow_pool(true, || {
+            faer_gemm_nn(&mut c_data, &a_t.data, &b_t.data, m, k, n);
+        });
         true
     } else if m * n >= MIN_PAR_ELEMS && !crate::backend::serial_kernels() {
         let a_data = &a_t.data;

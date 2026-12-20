@@ -36,7 +36,7 @@ const PAR_BUCKETS: usize = 64;
 const PAR_BUCKET_SHIFT: u32 = 64 - PAR_BUCKETS.trailing_zeros();
 
 #[inline(always)]
-fn mix64(mut x: u64) -> u64 {
+pub(super) fn mix64(mut x: u64) -> u64 {
     x ^= x >> 30;
     x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x ^= x >> 27;
@@ -377,7 +377,7 @@ fn hermitian_pauli_rot_sign<K: SpdKey>(pauli: &K, gx: &[u64], gz: &[u64], g_num_
 /// Deterministic total order on weighted Pauli terms: ascending magnitude, then
 /// lexicographic Pauli key order so tie-breaking is invariant across thread counts.
 #[inline(always)]
-fn cmp_term_magnitude<K: SpdKey>(a: &(K, f64), b: &(K, f64)) -> Ordering {
+pub(super) fn cmp_term_magnitude<K: SpdKey>(a: &(K, f64), b: &(K, f64)) -> Ordering {
     a.1.abs()
         .total_cmp(&b.1.abs())
         .then_with(|| a.0.cmp_key(&b.0))

@@ -28,6 +28,7 @@ mod gpu;
 mod lower;
 mod mitm;
 mod pauli_path;
+pub mod primal_dual;
 mod spd;
 mod spp;
 mod sum;

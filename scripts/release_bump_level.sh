@@ -83,7 +83,7 @@ main() {
     local range="${1:-}"
     if [[ -z "$range" ]]; then
         local last_tag
-        last_tag="$(git describe --tags --abbrev=0 2>/dev/null || echo "")"
+        last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "")"
         if [[ -z "$last_tag" ]]; then
             range="HEAD"
         else

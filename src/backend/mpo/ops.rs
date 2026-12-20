@@ -389,7 +389,7 @@ impl MpoBackend {
     }
 
     #[inline(always)]
-    pub(super) fn site_for_logical(&self, logical: usize) -> usize {
+    pub(crate) fn site_for_logical(&self, logical: usize) -> usize {
         self.logical_to_site[logical]
     }
 
@@ -1137,6 +1137,108 @@ impl MpoBackend {
         }
         self.expand_probabilities_rec(site_idx + 1, &v0, bitmask, out);
         self.expand_probabilities_rec(site_idx + 1, &v1, bitmask | (1usize << qubit), out);
+    }
+
+    /// Evaluate `sum_k weight_k Tr(P_k rho) / Tr(rho)` for indexed by site Pauli terms.
+    pub(crate) fn contract_pauli_sum(&self, terms: &[crate::backend::mps::SitePauliTerm]) -> f64 {
+        if terms.is_empty() {
+            return 0.0;
+        }
+        if self.num_qubits == 0 {
+            return terms.iter().map(|t| t.weight).sum();
+        }
+        let (left, right) = self.trace_environments();
+        let tr = self.trace_from_right(&right);
+        let inv_tr = if tr.abs() > NORM_CLAMP_MIN {
+            1.0 / tr
+        } else {
+            return 0.0;
+        };
+
+        let eval_slice = |slice: &[crate::backend::mps::SitePauliTerm]| -> f64 {
+            let mut cur = Vec::new();
+            let mut next = Vec::new();
+            let mut total = 0.0;
+
+            for term in slice {
+                if term.weight == 0.0 {
+                    continue;
+                }
+                if term.first == usize::MAX {
+                    total += term.weight;
+                    continue;
+                }
+                let lo = term.first;
+                let hi = term.last;
+                if lo == hi {
+                    let p = usize::from(term.letters[lo]);
+                    let site = &self.sites[lo];
+                    let bl = site.bond_left;
+                    let br = site.bond_right;
+                    let l = &left[lo];
+                    let r = &right[lo];
+                    let mut val = 0.0;
+                    for (alpha, &lv) in l.iter().enumerate().take(bl) {
+                        if lv == 0.0 {
+                            continue;
+                        }
+                        let row =
+                            &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                        let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                        val += lv * dot;
+                    }
+                    total += term.weight * val * SQRT_2 * inv_tr;
+                    continue;
+                }
+
+                cur.clear();
+                cur.extend_from_slice(&left[lo]);
+                for k in lo..hi {
+                    let p = usize::from(term.letters[k]);
+                    let site = &self.sites[k];
+                    let bl = site.bond_left;
+                    let br = site.bond_right;
+                    next.clear();
+                    next.resize(br, 0.0);
+                    for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                        if va == 0.0 {
+                            continue;
+                        }
+                        let row =
+                            &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                        let scaled = va * SQRT_2;
+                        for (dst, &w) in next.iter_mut().zip(row) {
+                            *dst += scaled * w;
+                        }
+                    }
+                    std::mem::swap(&mut cur, &mut next);
+                }
+
+                let hi_site = &self.sites[hi];
+                let bl = hi_site.bond_left;
+                let br = hi_site.bond_right;
+                let p_hi = usize::from(term.letters[hi]);
+                let r = &right[hi];
+                let mut val = 0.0;
+                for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                    if va == 0.0 {
+                        continue;
+                    }
+                    let row = &hi_site.data
+                        [alpha * (4 * br) + p_hi * br..alpha * (4 * br) + (p_hi + 1) * br];
+                    let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                    val += va * dot;
+                }
+                total += term.weight * val * SQRT_2 * inv_tr;
+            }
+            total
+        };
+
+        #[cfg(feature = "parallel")]
+        if terms.len() >= 128 {
+            return terms.par_chunks(64).map(eval_slice).sum();
+        }
+        eval_slice(terms)
     }
 }
 

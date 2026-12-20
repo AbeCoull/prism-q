@@ -7,9 +7,12 @@
 # round-trip a state through the device, and the lib tests under src/gpu/ (gpu::)
 # cover the device sampler walk, the kernels and the NVRTC image cache.
 # tests/gpu_pass_census.rs checks the launch, pass and drain counters behind
-# bench-internal, and the integration binary's device_plan_ test checks a device plan
-# against its execution. Every GPU test fails when no CUDA device opens unless
-# PRISM_ALLOW_NO_GPU is set, which this script clears.
+# bench-internal, tests/session_and_primitives.rs exercises GPU sessions and
+# device-resident checkpoints, the integration binary's device_plan_ test checks a
+# device plan against its execution, and lib GPU tests cover PTM density matrix,
+# distributed GPU shards, trajectory GPU reseeding, and lazy stabilizer GPU paths.
+# Every GPU test fails when no CUDA device opens (PRISM_ALLOW_NO_GPU is cleared and
+# PRISM_REQUIRE_GPU is set to 1).
 # CI never opens a device (the gpu-check job runs the device-free kernel
 # name registry test only), so run this on a host with a card before merging a
 # change to device code (src/gpu/ and the gpu modules elsewhere), the gate
@@ -51,9 +54,10 @@ if ($nvrtcBin) {
 }
 
 Remove-Item Env:PRISM_ALLOW_NO_GPU -ErrorAction SilentlyContinue
-$features = 'parallel gpu bench-internal'
-$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'golden_gpu_spectral_dm', '--test', 'golden_gpu_pauli_path', '--test', 'golden_gpu_adjoint', '--test', 'gpu_pass_census', '--test', 'integration')
-$filter = @('-E', '(kind(test) & not binary(integration)) | (kind(lib) & (test(/gpu_scaffold::/) | test(/^gpu::/))) | (binary(integration) & test(/::device_plan_/))')
+$env:PRISM_REQUIRE_GPU = '1'
+$features = 'parallel gpu distributed bench-internal'
+$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'golden_gpu_spectral_dm', '--test', 'golden_gpu_pauli_path', '--test', 'golden_gpu_adjoint', '--test', 'gpu_pass_census', '--test', 'session_and_primitives', '--test', 'integration')
+$filter = @('-E', '(kind(test) & not binary(integration) & not binary(session_and_primitives)) | (binary(session_and_primitives) & test(/gpu/)) | (kind(lib) & (test(/gpu_scaffold::/) | test(/^gpu::/) | test(/^backend::ptm_density_matrix::tests::.*(gpu|sim_noisy_density_matrix_routes_ptm)/) | test(/^backend::distributed_statevector::tests::gpu_shards::/) | test(/^engines::trajectory::tests::grouped::gpu_/) | test(/^backend::stabilizer::gpu::/))) | (binary(integration) & test(/::device_plan_/))')
 
 Write-Host "`n== Building GPU golden suites ($features) =="
 cargo nextest run --features $features @suites --no-run

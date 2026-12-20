@@ -1013,38 +1013,46 @@ fn sim_noisy_density_matrix_routes_ptm_and_falls_back_cleanly() {
     }
 
     #[cfg(feature = "gpu")]
-    if let Ok(ctx) = crate::gpu::GpuContext::new(0) {
-        let before = ptm_routed_executions();
-        let gpu_run = simulate(&circuit)
-            .backend(BackendKind::DensityMatrixGpu {
-                context: ctx.clone(),
-            })
-            .noise(&noise)
-            .seed(42)
-            .run()
-            .unwrap();
-        assert_eq!(ptm_routed_executions(), before + 1);
-        let gpu_probs = gpu_run.probabilities.unwrap().to_vec();
-        for (i, (g, w)) in gpu_probs.iter().zip(&want_probs).enumerate() {
-            assert!((g - w).abs() < 1e-11, "gpu sim run prob[{i}]: {g} vs {w}");
-        }
+    match crate::gpu::GpuContext::new(0) {
+        Ok(ctx) => {
+            let before = ptm_routed_executions();
+            let gpu_run = simulate(&circuit)
+                .backend(BackendKind::DensityMatrixGpu {
+                    context: ctx.clone(),
+                })
+                .noise(&noise)
+                .seed(42)
+                .run()
+                .unwrap();
+            assert_eq!(ptm_routed_executions(), before + 1);
+            let gpu_probs = gpu_run.probabilities.unwrap().to_vec();
+            for (i, (g, w)) in gpu_probs.iter().zip(&want_probs).enumerate() {
+                assert!((g - w).abs() < 1e-11, "gpu sim run prob[{i}]: {g} vs {w}");
+            }
 
-        let before = ptm_routed_executions();
-        let gpu_grad = simulate(&hea)
-            .backend(BackendKind::DensityMatrixGpu { context: ctx })
-            .noise(&hea_noise)
-            .seed(42)
-            .expectation_gradient_shift(&ham, &params)
-            .unwrap();
-        assert_eq!(ptm_routed_executions(), before + 5);
-        assert!(
-            (gpu_grad.value - want_val).abs() < 1e-10,
-            "gpu grad value: {} vs {}",
-            gpu_grad.value,
-            want_val
-        );
-        for (k, (g, w)) in gpu_grad.gradient.iter().zip(&grad.gradient).enumerate() {
-            assert!((g - w).abs() < 1e-10, "gpu grad[{k}]: {g} vs {w}");
+            let before = ptm_routed_executions();
+            let gpu_grad = simulate(&hea)
+                .backend(BackendKind::DensityMatrixGpu { context: ctx })
+                .noise(&hea_noise)
+                .seed(42)
+                .expectation_gradient_shift(&ham, &params)
+                .unwrap();
+            assert_eq!(ptm_routed_executions(), before + 5);
+            assert!(
+                (gpu_grad.value - want_val).abs() < 1e-10,
+                "gpu grad value: {} vs {}",
+                gpu_grad.value,
+                want_val
+            );
+            for (k, (g, w)) in gpu_grad.gradient.iter().zip(&grad.gradient).enumerate() {
+                assert!((g - w).abs() < 1e-10, "gpu grad[{k}]: {g} vs {w}");
+            }
+        }
+        Err(e) => {
+            assert!(
+                std::env::var_os("PRISM_REQUIRE_GPU").is_none(),
+                "PRISM_REQUIRE_GPU set but CUDA device 0 unavailable: {e}"
+            );
         }
     }
 }

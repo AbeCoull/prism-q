@@ -61,6 +61,14 @@ check gpu-module-outside-src-gpu src/backend/stabilizer/gpu.rs \
     "clippy=run check-gpu-dist=run owed-gpu=owed check-bench-internal=skip"
 check gpu-noise-cache src/engines/noise/gpu_cache.rs \
     "check-gpu-dist=run owed-gpu=owed"
+check gpu-spectral-dm src/engines/spectral_dm/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
+check gpu-unified-pauli src/engines/unified_pauli/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
+check gpu-adjoint-gradient src/engines/adjoint_gradient/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
+check gpu-real-sv src/backend/real_statevector/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
 check gpu-golden tests/golden_gpu.rs \
     "nextest=run check-gpu-dist=run owed-gpu=owed doctest=skip"
 check fusion-pipeline src/circuit/fusion/mod.rs \

@@ -2573,6 +2573,142 @@ fn bench_gpu_pauli_rot_and_rdm(c: &mut Criterion) {
     group.finish();
 }
 
+fn gpu_bb_qldpc_fixture(
+    l: usize,
+    m: usize,
+    a_terms: [(usize, usize); 3],
+    b_terms: [(usize, usize); 3],
+    rounds: usize,
+    p: f64,
+    shots: usize,
+) -> (prism_q::DetectorErrorModel, prism_q::PackedShots) {
+    let block = l * m;
+    let num_detectors = rounds * block;
+    let shift = |row: usize, dx: usize, dy: usize| -> usize {
+        let rx = row / m;
+        let ry = row % m;
+        ((rx + dx) % l) * m + ((ry + dy) % m)
+    };
+    let mut text = String::new();
+    let mut columns: Vec<Vec<usize>> = Vec::new();
+    for r in 0..rounds {
+        for side in 0..2 {
+            let terms = if side == 0 { a_terms } else { b_terms };
+            for q in 0..block {
+                let mut dets = Vec::with_capacity(3);
+                for (dx, dy) in terms {
+                    dets.push(r * block + shift(q, (l - dx % l) % l, (m - dy % m) % m));
+                }
+                dets.sort_unstable();
+                text.push_str(&format!("error({p})"));
+                for &d in &dets {
+                    text.push_str(&format!(" D{d}"));
+                }
+                if side == 0 && q < 12 {
+                    text.push_str(&format!(" L{q}"));
+                }
+                text.push('\n');
+                columns.push(dets);
+            }
+        }
+        if r + 1 < rounds {
+            for c in 0..block {
+                let d0 = r * block + c;
+                let d1 = (r + 1) * block + c;
+                text.push_str(&format!("error({p}) D{d0} D{d1}\n"));
+                columns.push(vec![d0, d1]);
+            }
+        }
+    }
+    let model = prism_q::DetectorErrorModel::from_text(&text).unwrap();
+    let mut state = SEED ^ (shots as u64) ^ p.to_bits();
+    let mut next_u = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+    let s_words = shots.div_ceil(64);
+    let mut mm_data = vec![0u64; num_detectors * s_words];
+    for shot in 0..shots {
+        for dets in &columns {
+            if next_u() < p {
+                for &d in dets {
+                    mm_data[d * s_words + shot / 64] ^= 1u64 << (shot % 64);
+                }
+            }
+        }
+    }
+    let dets = prism_q::PackedShots::from_meas_major(mm_data, shots, num_detectors);
+    (model, dets)
+}
+
+fn bench_gpu_qec_relay_bp(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let shots = if is_fast() { 4096 } else { 65_536 };
+
+    let mut group = c.benchmark_group("gpu_qec_relay_bp");
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(3));
+
+    type BbCase = (
+        &'static str,
+        usize,
+        usize,
+        [(usize, usize); 3],
+        [(usize, usize); 3],
+        f64,
+    );
+    let cases: &[BbCase] = &[
+        (
+            "bb144_r12_p2e-2",
+            12,
+            6,
+            [(3, 0), (0, 1), (0, 2)],
+            [(0, 3), (1, 0), (2, 0)],
+            0.020,
+        ),
+        (
+            "bb144_r12_p1e-4",
+            12,
+            6,
+            [(3, 0), (0, 1), (0, 2)],
+            [(0, 3), (1, 0), (2, 0)],
+            1e-4,
+        ),
+        (
+            "bb288_r12_p15e-3",
+            12,
+            12,
+            [(3, 0), (0, 2), (0, 7)],
+            [(0, 3), (1, 0), (2, 0)],
+            0.015,
+        ),
+    ];
+
+    for &(label, l, m, a_terms, b_terms, p) in cases {
+        let (model, dets) = gpu_bb_qldpc_fixture(l, m, a_terms, b_terms, 12, p, shots);
+        let dec = prism_q::BpOsdDecoder::from_model(&model)
+            .unwrap()
+            .with_localized_statistics(true)
+            .with_relay_legs(8)
+            .with_gpu(ctx.clone());
+        // Warm up Tanner graph upload and kernel cache outside timed iterations.
+        let _ = dec.decode_packed(&dets).unwrap();
+        let _ = ctx.synchronize();
+        group.bench_with_input(BenchmarkId::new(label, shots), &dets, |b, input| {
+            b.iter(|| black_box(dec.decode_packed(black_box(input)).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -2594,6 +2730,7 @@ criterion_group! {
         bench_gpu_cyclotomic,
         bench_gpu_pauli_path,
         bench_gpu_adjoint,
-        bench_gpu_pauli_rot_and_rdm
+        bench_gpu_pauli_rot_and_rdm,
+        bench_gpu_qec_relay_bp
 }
 criterion_main!(benches);

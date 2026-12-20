@@ -56,7 +56,7 @@ if ($nvrtcBin) {
 Remove-Item Env:PRISM_ALLOW_NO_GPU -ErrorAction SilentlyContinue
 $env:PRISM_REQUIRE_GPU = '1'
 $features = 'parallel gpu distributed bench-internal'
-$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'golden_gpu_spectral_dm', '--test', 'golden_gpu_pauli_path', '--test', 'golden_gpu_adjoint', '--test', 'gpu_pass_census', '--test', 'session_and_primitives', '--test', 'integration')
+$suites = @('--lib', '--test', 'golden_gpu', '--test', 'golden_gpu_real', '--test', 'golden_gpu_density_matrix', '--test', 'golden_gpu_spectral_dm', '--test', 'golden_gpu_pauli_path', '--test', 'golden_gpu_adjoint', '--test', 'golden_gpu_qec', '--test', 'gpu_pass_census', '--test', 'session_and_primitives', '--test', 'integration')
 $filter = @('-E', '(kind(test) & not binary(integration) & not binary(session_and_primitives)) | (binary(session_and_primitives) & test(/gpu/)) | (kind(lib) & (test(/gpu_scaffold::/) | test(/^gpu::/) | test(/^backend::ptm_density_matrix::tests::.*(gpu|sim_noisy_density_matrix_routes_ptm)/) | test(/^backend::distributed_statevector::tests::gpu_shards::/) | test(/^engines::trajectory::tests::grouped::gpu_/) | test(/^backend::stabilizer::gpu::/))) | (binary(integration) & test(/::device_plan_/))')
 
 Write-Host "`n== Building GPU golden suites ($features) =="

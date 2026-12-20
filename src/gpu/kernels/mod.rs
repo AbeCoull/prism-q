@@ -12,6 +12,7 @@ pub(crate) mod pauli_path;
 pub(crate) mod ptm;
 pub(crate) mod real_dense;
 mod registry;
+pub(crate) mod relay_bp;
 pub(crate) mod spectral;
 pub(crate) mod spectral_real;
 mod spectral_real_readout;
@@ -376,6 +377,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(adjoint::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(ptm::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(relay_bp::KERNEL_SOURCE);
     src
 }
 

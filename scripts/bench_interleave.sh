@@ -84,6 +84,9 @@
 #                   them all; each extra variant adds two invocations per round.
 #                   Read from the table under --from-tsv.
 #   --bench,    -b  bench target (default: circuits)
+#   --profile       cargo profile: bench (default, fat LTO) or bench-triage
+#                   (thin LTO, allowed only with --light; output is stamped
+#                   TRIAGE ONLY (thin LTO, non-gating) and cannot gate a PR)
 #   --features      cargo feature list (default: "parallel bench-internal"; the
 #                   switch only exists under bench-internal). With bench-fast the
 #                   report names the bench-fast tier at 10 samples.
@@ -165,6 +168,7 @@ source "$SCRIPT_DIR/bench_common.sh"
 FILTER=""
 CONTROL_FILTER=""
 BENCH="circuits"
+PROFILE="bench"
 FEATURES="parallel bench-internal"
 EXE=""
 BASE_EXE=""
@@ -196,6 +200,7 @@ while [[ $# -gt 0 ]]; do
         --control|-c)   CONTROL_FILTER="$2"; shift 2 ;;
         --variants)     VARIANT_LIST="$2"; shift 2 ;;
         --bench|-b)    BENCH="$2"; shift 2 ;;
+        --profile)      PROFILE="$2"; shift 2 ;;
         --features)     FEATURES="$2"; shift 2 ;;
         --exe)          EXE="$2"; shift 2 ;;
         --base-exe)     BASE_EXE="$2"; shift 2 ;;
@@ -222,9 +227,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+case "$PROFILE" in
+    bench|bench-triage) ;;
+    *) echo "Error: --profile is '$PROFILE'; supported profiles are bench and bench-triage." >&2; exit 5 ;;
+esac
+if [[ "$PROFILE" == "bench-triage" && -z "$LIGHT" ]]; then
+    echo "Error: --profile bench-triage is allowed only with --light (TRIAGE ONLY, non-gating)." >&2
+    exit 5
+fi
+
 if [[ -n "$BUILD_ONLY" ]]; then
-    exec bash "$SCRIPT_DIR/bench_ab.sh" --build-only "$BUILD_ONLY" \
-        --build-dir "${BUILD_DIR:-$PROJECT_DIR}" --bench "$BENCH" --features "$FEATURES"
+    exec bash "$SCRIPT_DIR/bench_ab.sh" --project-dir "${BUILD_DIR:-$PROJECT_DIR}" \
+        --build-only "$BUILD_ONLY" --build-dir "${BUILD_DIR:-$PROJECT_DIR}" \
+        --bench "$BENCH" --profile "$PROFILE" --features "$FEATURES" ${LIGHT:+--light}
 fi
 if [[ -z "$FILTER" && -z "$FROM_TSV" ]]; then
     echo "Error: --filter is required. Name the rows the switch changes." >&2
@@ -511,7 +526,8 @@ disturbed_text() {
 # verdict is settled under the early-stop rule and `go` otherwise.
 analyze() {
     awk -v mode="$1" -v disturbed="$2" -v var="${3:-b}" -v threshold="$THRESHOLD" -v min_rows="$MIN_ROWS" \
-        -v loaded="$LOADED_ROUNDS" -v light="${LIGHT:-0}" -v fast="${FAST:-0}" -v col="$EST_COL" \
+        -v loaded="$LOADED_ROUNDS" -v light="${LIGHT:-0}" -v fast="${FAST:-0}" \
+        -v triage_profile="$([[ "$PROFILE" == "bench-triage" ]] && echo 1 || echo 0)" -v col="$EST_COL" \
         -v wide_ratio="$WIDE_CONTROL_EFFECT_RATIO" -v two_binary="${TWO_BINARY:-0}" '
 BEGIN {
     FS = "\t"; SEP = "\x1f"
@@ -682,6 +698,7 @@ END {
 
     tier_note = light ? " Light tier, triage only: run the full tier before claiming a number." : ""
     if (fast) tier_note = " bench-fast tier, triage only: run without bench-fast before claiming a number."
+    if (triage_profile) tier_note = " TRIAGE ONLY (thin LTO, non-gating): re-run with --profile bench on the full tier before claiming a number."
     if (rounds >= 6 && rounds - nd < 6) {
         printf "**Regression verdict**: RERUN. Only %d of %d rounds were undisturbed, too few for a 95%% interval. The host was too busy to measure.%s\n",
             rounds - nd, rounds, tier_note
@@ -786,9 +803,10 @@ if [[ -z "$FROM_TSV" ]]; then
         # this run's --wait-idle and --force-lock, and exits 2 if still held.
         RUN_EXE="$WORKDIR/exe"
         build_status=0
-        bash "$SCRIPT_DIR/bench_ab.sh" --build-only "$RUN_EXE" --build-dir "$PROJECT_DIR" \
-            --bench "$BENCH" --features "$FEATURES" --wait-idle "$WAIT_IDLE" \
-            ${FORCE_LOCK:+--force-lock} || build_status=$?
+        bash "$SCRIPT_DIR/bench_ab.sh" --project-dir "$PROJECT_DIR" --build-only "$RUN_EXE" \
+            --build-dir "$PROJECT_DIR" --bench "$BENCH" --profile "$PROFILE" \
+            --features "$FEATURES" --wait-idle "$WAIT_IDLE" \
+            ${LIGHT:+--light} ${FORCE_LOCK:+--force-lock} || build_status=$?
         if (( build_status != 0 )); then
             exit "$(( build_status == 2 ? 2 : 5 ))"
         fi
@@ -859,7 +877,11 @@ fi
 
 set +e
 {
-    echo "## Interleaved $KIND A/B: \`$BENCH\`"
+    if [[ "$PROFILE" == "bench-triage" ]]; then
+        echo "## Interleaved $KIND A/B: \`$BENCH\` [TRIAGE ONLY (thin LTO, non-gating)]"
+    else
+        echo "## Interleaved $KIND A/B: \`$BENCH\`"
+    fi
     echo ""
     echo "| Setting | Value |"
     echo "| --- | --- |"
@@ -882,6 +904,11 @@ set +e
         echo "| Variants | a against each of $(IFS=,; echo "${VARIANTS[*]}" | sed 's/,/, /g') of \`PRISM_BENCH_VARIANT\`, one process per invocation |"
     fi
     echo "| Features | \`$FEATURES\` |"
+    if [[ "$PROFILE" == "bench-triage" ]]; then
+        echo "| Bench profile | \`bench-triage\` (\`lto = \"thin\"\`, \`codegen-units = 16\`, \`debug = \"line-tables-only\"\`), TRIAGE ONLY (thin LTO, non-gating) |"
+    else
+        echo "| Bench profile | \`bench\` (\`lto = \"fat\"\`, \`codegen-units = 1\`, \`debug = \"line-tables-only\"\`) |"
+    fi
     echo "| Tier | $TIER_ROW |"
     echo "| Rounds | $ROUNDS_RUN run toward $ROUNDS undisturbed, A B B A then B A A B, after one discarded invocation per variant |"
     if [[ -n "$FROM_TSV" ]]; then

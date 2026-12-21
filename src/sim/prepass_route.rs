@@ -90,10 +90,15 @@ fn mps_is_provably_exact(req: RouteRequest<'_>) -> bool {
         .is_some()
 }
 
-pub(super) fn is_prepass_target_expectation_decision(
+pub(super) enum PrepassMode {
+    Unrestricted,
+    ExactMps { mps_cost: f64 },
+}
+
+pub(super) fn prepass_mode_for_expectation_decision(
     decision: &ExpectationDecision,
     req: RouteRequest<'_>,
-) -> bool {
+) -> Option<PrepassMode> {
     match decision {
         ExpectationDecision::GroupedStatevector
         | ExpectationDecision::Standard(
@@ -101,12 +106,32 @@ pub(super) fn is_prepass_target_expectation_decision(
             | ExpectationRoute::Common(CommonObservableRoute::Native(
                 BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. },
             )),
-        ) => true,
+        ) => Some(PrepassMode::Unrestricted),
         ExpectationDecision::Standard(ExpectationRoute::Common(CommonObservableRoute::Native(
-            BackendPlan::Mps { .. },
-        ))) => decision.exactness(req).1 != PlannedExactness::Exact && !mps_is_provably_exact(req),
-        _ => false,
+            BackendPlan::Mps { max_bond_dim, .. },
+        ))) => {
+            if decision.exactness(req).1 != PlannedExactness::Exact && !mps_is_provably_exact(req) {
+                Some(PrepassMode::Unrestricted)
+            } else {
+                let eff_bond = (*max_bond_dim).min(req.limits.auto_mps_bond_dim.value);
+                let (mps_cost, _) = mps_apply_cost(req.circuit, eff_bond);
+                Some(PrepassMode::ExactMps { mps_cost })
+            }
+        }
+        _ => None,
     }
+}
+
+fn compacted_sv_mps_cost(comp: &CompactedExpectation) -> f64 {
+    let Some((ref circuit, _)) = comp.subcircuit else {
+        return 0.0;
+    };
+    if !circuit.has_entangling_gates() {
+        return circuit.instructions.len() as f64;
+    }
+    thresholds::CAUSAL_CONE_CLUSTER_MPS_OVERHEAD
+        + (dispatch::statevector_work(circuit.instructions.len(), circuit.num_qubits) as f64)
+            / thresholds::CAUSAL_CONE_SV_AMPLITUDES_PER_MPS_UNIT
 }
 
 pub(super) fn is_prepass_target_marginal_decision(
@@ -173,6 +198,20 @@ pub(super) fn try_prepass_expectations(
     observables: &[Vec<PauliTerm>],
     preserve_grouped_variance: bool,
 ) -> Option<PrepassExpectation> {
+    try_prepass_expectations_for_mode(
+        req,
+        observables,
+        preserve_grouped_variance,
+        PrepassMode::Unrestricted,
+    )
+}
+
+pub(super) fn try_prepass_expectations_for_mode(
+    req: RouteRequest<'_>,
+    observables: &[Vec<PauliTerm>],
+    preserve_grouped_variance: bool,
+    mode: PrepassMode,
+) -> Option<PrepassExpectation> {
     let has_noise = req.noise_model.is_some();
     if !kind_supports_single_compaction(req.kind, has_noise) || !prepass_base_eligible(req) {
         return None;
@@ -181,28 +220,45 @@ pub(super) fn try_prepass_expectations(
     let dm_cap = req.limits.density_matrix_qubits.value;
     let n = req.circuit.num_qubits;
 
+    let exact_mps_cost = match mode {
+        PrepassMode::Unrestricted => None,
+        PrepassMode::ExactMps { mps_cost } => Some(mps_cost),
+    };
+    let preserve_grouped = preserve_grouped_variance && exact_mps_cost.is_none();
+
     // Preserving QWC grouped variance below the statevector cap forbids Clifford letter
     // rewrites on Hamiltonians with multiple terms, while qubit compaction preserves QWC.
-    let allow_peel =
-        !(preserve_grouped_variance && !has_noise && n <= sv_cap && observables.len() > 1);
+    let allow_peel = !(preserve_grouped && !has_noise && n <= sv_cap && observables.len() > 1);
 
     let single = compact_expectation_query(req.circuit, req.noise_model, observables, allow_peel);
     if let Some(ref comp) = single {
-        let fits_exact = if has_noise {
-            comp.active_qubits <= dm_cap
+        if let Some(mps_cost) = exact_mps_cost {
+            let max_sv = thresholds::CAUSAL_CONE_MAX_SV_QUBITS.min(sv_cap);
+            if comp.active_qubits < n
+                && comp.active_qubits <= max_sv
+                && compacted_sv_mps_cost(comp) < mps_cost
+            {
+                return single.map(PrepassExpectation::Single);
+            }
         } else {
-            comp.active_qubits <= sv_cap
-        };
-        if comp.active_qubits < n && fits_exact {
-            return single.map(PrepassExpectation::Single);
+            let fits_exact = if has_noise {
+                comp.active_qubits <= dm_cap
+            } else {
+                comp.active_qubits <= sv_cap
+            };
+            if comp.active_qubits < n && fits_exact {
+                return single.map(PrepassExpectation::Single);
+            }
         }
     }
 
     if kind_supports_clustering(req.kind, has_noise)
-        && !(preserve_grouped_variance && !has_noise && n <= sv_cap)
+        && !(preserve_grouped && !has_noise && n <= sv_cap)
     {
         let (k_cluster_cap, full_exact_cap) = if has_noise {
             (dm_cap.min(10), dm_cap)
+        } else if exact_mps_cost.is_some() {
+            (thresholds::CAUSAL_CONE_MAX_SV_QUBITS.min(sv_cap), sv_cap)
         } else if n <= sv_cap {
             (16.min(sv_cap), sv_cap)
         } else {
@@ -217,8 +273,34 @@ pub(super) fn try_prepass_expectations(
             full_exact_cap,
             true,
         ) {
-            return Some(PrepassExpectation::Clustered(clustered));
+            if let Some(mps_cost) = exact_mps_cost {
+                let max_cluster_qubits = clustered
+                    .clusters
+                    .iter()
+                    .map(|cl| cl.compacted.active_qubits)
+                    .max()
+                    .unwrap_or(0);
+                let clustered_cost: f64 = clustered
+                    .clusters
+                    .iter()
+                    .map(|cl| compacted_sv_mps_cost(&cl.compacted))
+                    .sum();
+                if max_cluster_qubits <= thresholds::CAUSAL_CONE_MAX_SV_QUBITS
+                    && clustered_cost < mps_cost
+                {
+                    return Some(PrepassExpectation::Clustered(clustered));
+                }
+            } else {
+                return Some(PrepassExpectation::Clustered(clustered));
+            }
         }
+    }
+
+    if let Some(mps_cost) = exact_mps_cost {
+        let max_sv = thresholds::CAUSAL_CONE_MAX_SV_QUBITS.min(sv_cap);
+        return single
+            .filter(|comp| comp.active_qubits <= max_sv && compacted_sv_mps_cost(comp) < mps_cost)
+            .map(PrepassExpectation::Single);
     }
 
     single.map(PrepassExpectation::Single)
@@ -498,6 +580,7 @@ mod tests {
             shadow_noise: None,
             initial_state: None,
             limits: &limits,
+            raw_limits: None,
         };
         let req_auto_at = RouteRequest {
             circuit: &c_at_cpu,
@@ -533,6 +616,7 @@ mod tests {
                 shadow_noise: None,
                 initial_state: None,
                 limits: &limits,
+                raw_limits: None,
             };
             assert!(!compacted_uses_direct_statevector(req_gpu_at));
             if gpu_floor > 1 {

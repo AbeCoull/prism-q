@@ -1019,6 +1019,95 @@ fn bench_subspace(c: &mut Criterion) {
         });
     });
 
+    let gate_angle = |gate: &Gate| -> Option<f64> {
+        match gate {
+            Gate::Rz(t) | Gate::Rzz(t) => Some(*t),
+            Gate::PauliRot(data) => Some(data.theta()),
+            _ => None,
+        }
+    };
+    let paired_u1_params = |circ: &Circuit| -> (Parameters, Vec<f64>) {
+        use prism_q::{Instruction, ParamLink};
+        let mut links = Vec::new();
+        let mut vals = Vec::new();
+        let mut i = 0usize;
+        while i < circ.instructions.len() {
+            let Instruction::Gate { gate, .. } = &circ.instructions[i] else {
+                i += 1;
+                continue;
+            };
+            let Some(theta) = gate_angle(gate) else {
+                i += 1;
+                continue;
+            };
+            let slot = vals.len();
+            vals.push(theta);
+            links.push(ParamLink {
+                instruction: i,
+                slot,
+                scale: 1.0,
+                offset: 0.0,
+            });
+            if matches!(gate, Gate::PauliRot(_))
+                && i + 1 < circ.instructions.len()
+                && let Instruction::Gate {
+                    gate: next_gate @ Gate::PauliRot(_),
+                    ..
+                } = &circ.instructions[i + 1]
+                && gate_angle(next_gate).is_some_and(|t| (t - theta).abs() < 1e-12)
+            {
+                links.push(ParamLink {
+                    instruction: i + 1,
+                    slot,
+                    scale: 1.0,
+                    offset: 0.0,
+                });
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        (Parameters::from_links(links, vals.len()), vals)
+    };
+
+    {
+        let (circ, ham) = build_hubbard_bench(3, 4, 4, 4, 2, SEED);
+        let (params, base) = paired_u1_params(&circ);
+        let points: Vec<Vec<f64>> = (0..5)
+            .map(|k| base.iter().map(|&v| v + 0.05 * (k as f64)).collect())
+            .collect();
+        let mut prepared = prism_q::PreparedCircuit::new(circ, params)
+            .unwrap()
+            .prepare_adjoint(&ham)
+            .unwrap();
+        group.bench_function("hubbard_24q_4up4dn_prepared_grad", |b| {
+            b.iter(|| {
+                for vals in &points {
+                    black_box(prepared.evaluate(black_box(vals)).unwrap());
+                }
+            });
+        });
+    }
+
+    {
+        let (circ, ham) = build_xy_qaoa_bench(30, 4, 2, SEED);
+        let (params, base) = paired_u1_params(&circ);
+        let points: Vec<Vec<f64>> = (0..5)
+            .map(|k| base.iter().map(|&v| v + 0.05 * (k as f64)).collect())
+            .collect();
+        let mut prepared = prism_q::PreparedCircuit::new(circ, params)
+            .unwrap()
+            .prepare_adjoint(&ham)
+            .unwrap();
+        group.bench_function("xy_qaoa_30q_k4_prepared_grad", |b| {
+            b.iter(|| {
+                for vals in &points {
+                    black_box(prepared.evaluate(black_box(vals)).unwrap());
+                }
+            });
+        });
+    }
+
     group.finish();
 }
 

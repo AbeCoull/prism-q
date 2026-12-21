@@ -27,7 +27,7 @@ pub(crate) fn unsupported() -> PyPrismError {
     })
 }
 
-/// Point a failure at the `cuda12` extra when NVRTC is among what is missing.
+/// Point a failure at the CUDA extras when NVRTC is among what is missing.
 #[cfg(feature = "gpu")]
 fn with_nvrtc_hint(err: prism_q::PrismError) -> PyErr {
     let err = match err {
@@ -36,12 +36,45 @@ fn with_nvrtc_hint(err: prism_q::PrismError) -> PyErr {
         {
             prism_q::PrismError::IncompatibleBackend {
                 backend,
-                reason: format!("{reason}. `pip install \"prism-q[cuda12]\"` provides NVRTC"),
+                reason: format!(
+                    "{reason}. `pip install \"prism-q[cuda12]\"` or `pip install \"prism-q[cuda13]\"` provides NVRTC"
+                ),
             }
         }
         other => other,
     };
     PyPrismError(err).into()
+}
+
+#[cfg(feature = "gpu")]
+fn preload_linalg(py: Python<'_>) {
+    let _ = py
+        .import("prism_q._cuda")
+        .and_then(|module| module.call_method0("preload_linalg"));
+}
+
+#[cfg(feature = "gpu")]
+pub(crate) fn open_gpu_context(
+    py: Python<'_>,
+    device_id: usize,
+) -> PyResult<std::sync::Arc<prism_q::gpu::GpuContext>> {
+    let open = || py.detach(|| prism_q::gpu::GpuContext::new(device_id));
+    let inner = match open() {
+        Ok(inner) => inner,
+        Err(err) => {
+            if prism_q::gpu::nvrtc_available()
+                || py
+                    .import("prism_q._cuda")?
+                    .call_method0("preload_nvrtc")?
+                    .is_none()
+            {
+                return Err(with_nvrtc_hint(err));
+            }
+            open().map_err(with_nvrtc_hint)?
+        }
+    };
+    preload_linalg(py);
+    Ok(inner)
 }
 
 #[pymethods]
@@ -51,21 +84,7 @@ impl PyGpuContext {
     fn new(py: Python<'_>, device_id: usize) -> PyResult<Self> {
         #[cfg(feature = "gpu")]
         {
-            let open = || py.detach(|| prism_q::gpu::GpuContext::new(device_id));
-            let inner = match open() {
-                Ok(inner) => inner,
-                Err(err) => {
-                    if prism_q::gpu::nvrtc_available()
-                        || py
-                            .import("prism_q._cuda")?
-                            .call_method0("preload_nvrtc")?
-                            .is_none()
-                    {
-                        return Err(with_nvrtc_hint(err));
-                    }
-                    open().map_err(with_nvrtc_hint)?
-                }
-            };
+            let inner = open_gpu_context(py, device_id)?;
             Ok(Self { device_id, inner })
         }
         #[cfg(not(feature = "gpu"))]
@@ -88,6 +107,165 @@ impl PyGpuContext {
         }
     }
 
+    /// Total VRAM on the device in bytes.
+    fn vram_bytes(&self, py: Python<'_>) -> PyPrismResult<usize> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.vram_bytes())?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            Err(unsupported())
+        }
+    }
+
+    /// Free VRAM currently available on the device in bytes.
+    fn vram_available(&self, py: Python<'_>) -> PyPrismResult<usize> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.vram_available())?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            Err(unsupported())
+        }
+    }
+
+    /// Maximum qubit count for a dense complex128 statevector in free VRAM.
+    fn max_qubits_for_statevector(&self, py: Python<'_>) -> PyPrismResult<usize> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.max_qubits_for_statevector())?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            Err(unsupported())
+        }
+    }
+
+    /// Maximum qubit count for a real float64 statevector in free VRAM.
+    fn max_qubits_for_real_statevector(&self, py: Python<'_>) -> PyPrismResult<usize> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.max_qubits_for_real_statevector())?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a complex128 statevector for `num_qubits` qubits.
+    fn fits_statevector(&self, py: Python<'_>, num_qubits: usize) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_statevector(num_qubits))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits);
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a complex128 statevector plus reduction scratch for
+    /// `num_qubits` qubits.
+    fn fits_statevector_with_scratch(
+        &self,
+        py: Python<'_>,
+        num_qubits: usize,
+    ) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_statevector_with_scratch(num_qubits))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits);
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a real float64 statevector for `num_qubits` qubits.
+    fn fits_real_statevector(&self, py: Python<'_>, num_qubits: usize) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_real_statevector(num_qubits))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits);
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a real float64 statevector plus reduction scratch for
+    /// `num_qubits` qubits.
+    fn fits_real_statevector_with_scratch(
+        &self,
+        py: Python<'_>,
+        num_qubits: usize,
+    ) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_real_statevector_with_scratch(num_qubits))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits);
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a stabilizer tableau for `num_qubits` qubits.
+    fn fits_tableau(&self, py: Python<'_>, num_qubits: usize) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_tableau(num_qubits))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits);
+            Err(unsupported())
+        }
+    }
+
+    /// Whether free VRAM holds a spectral density matrix for `num_qubits` qubits and
+    /// `max_rank` retained eigenkets plus scratch.
+    fn fits_spectral_dm(
+        &self,
+        py: Python<'_>,
+        num_qubits: usize,
+        max_rank: usize,
+    ) -> PyPrismResult<bool> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.fits_spectral_dm(num_qubits, max_rank))?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (py, num_qubits, max_rank);
+            Err(unsupported())
+        }
+    }
+
+    /// Block until every kernel queued on this context's CUDA stream has finished.
+    fn synchronize(&self, py: Python<'_>) -> PyPrismResult<()> {
+        #[cfg(feature = "gpu")]
+        {
+            Ok(py.detach(|| self.inner.synchronize())?)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            Err(unsupported())
+        }
+    }
+
     /// Whether this build has the `gpu` feature, independent of any device
     /// being present. Distinguishes a wheel without CUDA support from a host
     /// without a card.
@@ -102,6 +280,36 @@ impl PyGpuContext {
         #[cfg(feature = "gpu")]
         {
             py.detach(prism_q::gpu::is_available)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            false
+        }
+    }
+
+    /// Whether a cuBLAS shared library loads in this process for optional GPU GEMM offload.
+    #[staticmethod]
+    fn cublas_available(py: Python<'_>) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            preload_linalg(py);
+            py.detach(prism_q::gpu::cublas_available)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = py;
+            false
+        }
+    }
+
+    /// Whether a cuSOLVER shared library loads in this process for optional GPU SVD offload.
+    #[staticmethod]
+    fn cusolver_available(py: Python<'_>) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            preload_linalg(py);
+            py.detach(prism_q::gpu::cusolver_available)
         }
         #[cfg(not(feature = "gpu"))]
         {

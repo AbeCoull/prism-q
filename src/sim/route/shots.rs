@@ -46,7 +46,7 @@ pub(super) fn walk_histories(circuit: &Circuit, shots: usize) -> usize {
         .filter(|inst| matches!(inst, Instruction::Measure { .. }))
         .count();
     let splits = split_events(&circuit.instructions) - closing;
-    let reachable = 1usize.checked_shl(splits as u32).unwrap_or(usize::MAX);
+    let reachable = crate::limits::checked_pow2(splits).unwrap_or(usize::MAX);
     shots.max(1).min(reachable)
 }
 
@@ -168,6 +168,7 @@ pub(in crate::sim) fn decide_shots_with_probe(
     num_shots: usize,
     limits: &ResolvedLimits,
 ) -> Result<(ShotRoute, Option<crate::backend::sparse::SparseBackend>)> {
+    crate::sim::dispatch::validate_circuit_gates(circuit)?;
     if should_use_compiled_clifford_sampling(kind, circuit, num_shots) {
         return Ok((ShotRoute::Compiled(None), None));
     }

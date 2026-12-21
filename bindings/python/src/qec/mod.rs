@@ -6,7 +6,12 @@ mod program;
 mod results;
 
 use prism_q::{QecBasis, QecCircuitNoise, QecNoise, QecRecordRef, QecTStrategy};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
+use pyo3::types::{
+    PyByteArray, PyBytes, PyComplex, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString,
+    PyTuple,
+};
 
 use crate::codec::{self, Kind, Reader, Writer};
 use crate::error::PyPrismResult;
@@ -20,6 +25,48 @@ pub use dem::{PyDetectorErrorModel, PyEffectiveDistance, PyHeraldedDem, PyLeadin
 pub use program::{PyQecCompiledSampler, PyQecProgram};
 pub use results::{PyQecObservableEstimate, PyQecSampleResult};
 pub(crate) use results::{packed_to_2d, packed_to_bytes};
+
+/// Extract text from a `str` directly or via `str(obj)` for objects that define a custom
+/// `__str__` (such as third-party circuit or DEM objects). Primitives, raw bytes,
+/// collections, and objects inheriting `object.__str__` raise `TypeError`.
+pub(super) fn extract_text_or_str<'py>(
+    obj: &Bound<'py, PyAny>,
+    fn_name: &str,
+) -> PyResult<Bound<'py, PyString>> {
+    if let Ok(text) = obj.cast::<PyString>() {
+        return Ok(text.clone());
+    }
+    let rejected = obj.is_none()
+        || obj.is_instance_of::<PyInt>()
+        || obj.is_instance_of::<PyFloat>()
+        || obj.is_instance_of::<PyComplex>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+        || obj.is_instance_of::<PyList>()
+        || obj.is_instance_of::<PyTuple>()
+        || obj.is_instance_of::<PyDict>()
+        || obj.is_instance_of::<PySet>()
+        || obj.is_instance_of::<PyFrozenSet>();
+    if rejected {
+        return Err(PyTypeError::new_err(format!(
+            "{fn_name}() expects a str or an object defining __str__, got {}",
+            obj.get_type().name()?
+        )));
+    }
+    let object_str = obj
+        .py()
+        .import("builtins")?
+        .getattr("object")?
+        .getattr("__str__")?;
+    let cls_str = obj.get_type().getattr("__str__")?;
+    if cls_str.is(&object_str) {
+        return Err(PyTypeError::new_err(format!(
+            "{fn_name}() expects a str or an object defining __str__, got {}",
+            obj.get_type().name()?
+        )));
+    }
+    obj.str()
+}
 
 /// Pauli basis for QEC measurements and resets.
 #[pyclass(name = "QecBasis", module = "prism_q", eq, eq_int, from_py_object)]

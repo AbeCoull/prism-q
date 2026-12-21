@@ -30,16 +30,22 @@ jobs:
         include:
           - target: qasm_parse
             flags: -dict=qasm.dict
+            rustflags: ''
           - target: qasm_tokens
             flags: ''
+            rustflags: ''
           - target: fusion
             flags: ''
+            rustflags: ''
           - target: simulate
             flags: ''
+            rustflags: '--cfg prism_lowered_thresholds'
           - target: qec_text
             flags: ''
+            rustflags: ''
           - target: qasm_roundtrip
             flags: ''
+            rustflags: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -51,7 +57,7 @@ jobs:
           workspaces: fuzz
           key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-fuzz@0.13.2
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -72,8 +78,12 @@ jobs:
           FUZZ_TARGET: ${{ matrix.target }}
           FUZZ_SECONDS: ${{ inputs.seconds || '900' }}
           FUZZ_FLAGS: ${{ matrix.flags }}
+          FUZZ_RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           mkdir -p "corpus/$FUZZ_TARGET"
+          if [[ -n "$FUZZ_RUSTFLAGS" ]]; then
+            export RUSTFLAGS="$FUZZ_RUSTFLAGS"
+          fi
           read -r -a extra_flags <<< "$FUZZ_FLAGS"
           cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$FUZZ_TARGET" \
             "corpus/$FUZZ_TARGET" "seeds/$FUZZ_TARGET" -- \
@@ -84,7 +94,12 @@ jobs:
         working-directory: fuzz
         env:
           FUZZ_TARGET: ${{ matrix.target }}
-        run: cargo +nightly fuzz cmin --target x86_64-unknown-linux-gnu "$FUZZ_TARGET" "corpus/$FUZZ_TARGET"
+          FUZZ_RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          if [[ -n "$FUZZ_RUSTFLAGS" ]]; then
+            export RUSTFLAGS="$FUZZ_RUSTFLAGS"
+          fi
+          cargo +nightly fuzz cmin --target x86_64-unknown-linux-gnu "$FUZZ_TARGET" "corpus/$FUZZ_TARGET"
 
       - name: Upload crash inputs
         if: failure()

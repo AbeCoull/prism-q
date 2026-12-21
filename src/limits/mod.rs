@@ -7,6 +7,8 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 
 use num_complex::Complex64;
 
+#[cfg(any(kani, test))]
+mod limits_proofs;
 pub(crate) mod memory;
 
 use crate::error::{PrismError, ResourceKind};
@@ -241,7 +243,7 @@ const DEFAULT_QEC_REFERENCE_QUBITS: usize = 20;
 
 /// Bytes per stored sparse entry: the worst-case peak across the double-buffered
 /// maps (24 payload bytes, table slot overhead, and load-factor headroom on both).
-const SPARSE_ENTRY_BYTES: u64 = 64;
+pub(crate) const SPARSE_ENTRY_BYTES: u64 = 64;
 
 impl ResolvedLimits {
     /// Environment and detection overlaid with the process default.
@@ -257,6 +259,12 @@ impl ResolvedLimits {
             layers.apply(request, LimitSource::Request);
         }
         layers.finish()
+    }
+
+    /// Pure limit resolution from an explicit budget and override set without reading OS state.
+    #[cfg(any(kani, test))]
+    pub(crate) fn from_budget(budget: Option<u64>, limits: &Limits) -> Self {
+        Layers::base(budget, limits, None).finish()
     }
 
     /// Sparse map entry cap, `2^q`, saturating when detection is off.
@@ -310,6 +318,18 @@ fn shifted_cap(q: usize) -> usize {
     } else {
         1usize << q
     }
+}
+
+/// Exact `2^n` as `usize`, returning `None` when `n` exceeds `usize::BITS - 1`.
+#[inline(always)]
+pub(crate) fn checked_pow2(n: usize) -> Option<usize> {
+    u32::try_from(n).ok().and_then(|e| 1usize.checked_shl(e))
+}
+
+/// Exact `2^n` as `u64`, returning `None` when `n` exceeds `u64::BITS - 1`.
+#[inline(always)]
+pub(crate) fn checked_pow2_u64(n: usize) -> Option<u64> {
+    u32::try_from(n).ok().and_then(|e| 1u64.checked_shl(e))
 }
 
 /// [`PrismError::ResourceLimit`] for an allocation of `required` over the cap `limit`,
@@ -500,7 +520,7 @@ fn dense_qubits_for_budget(budget_bytes: u64, bytes_per_basis_state: u64) -> usi
 
 /// Words a stabilizer tableau of `n` qubits occupies: `2n + 1` rows of
 /// `2 * ceil(n / 64)` words each.
-fn stabilizer_tableau_words(n: u128) -> u128 {
+pub(crate) fn stabilizer_tableau_words(n: u128) -> u128 {
     (2 * n + 1) * 2 * n.div_ceil(64)
 }
 

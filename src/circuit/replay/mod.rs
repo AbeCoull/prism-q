@@ -4,6 +4,8 @@
 
 mod eval;
 mod plan_build;
+#[cfg(any(kani, test))]
+mod replay_proofs;
 mod tracer;
 use std::cell::RefCell;
 

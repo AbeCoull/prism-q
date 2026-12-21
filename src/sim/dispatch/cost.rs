@@ -118,8 +118,7 @@ pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -
                     let lo = s0.min(s1);
                     let hi = s0.max(s1);
                     for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
-                        let cut_cap = 1usize
-                            .checked_shl((cut + 1).min(n - cut - 1) as u32)
+                        let cut_cap = crate::limits::checked_pow2((cut + 1).min(n - cut - 1))
                             .unwrap_or(usize::MAX);
                         let next = b.saturating_mul(rank).min(cut_cap);
                         if next > max_bond {
@@ -148,9 +147,7 @@ pub(in crate::sim) fn auto_sparse_support_cap(circuit: &Circuit, limits: &Resolv
     }
     let gates = circuit.instructions.len().max(1) as f64;
     let scaled = ((mps_cost / gates) * 6.0) as usize;
-    let sparse_cap = 1usize
-        .checked_shl(limits.sparse_qubits.value as u32)
-        .unwrap_or(usize::MAX);
+    let sparse_cap = crate::limits::checked_pow2(limits.sparse_qubits.value).unwrap_or(usize::MAX);
     scaled
         .clamp(AUTO_SPARSE_MAX_SUPPORT, AUTO_SPARSE_MAX_SCALED_SUPPORT)
         .min(sparse_cap)
@@ -160,7 +157,7 @@ pub(in crate::sim) fn auto_sparse_support_cap(circuit: &Circuit, limits: &Resolv
 /// saturating at `usize::MAX`.
 #[inline]
 pub(in crate::sim) fn statevector_work(instructions: usize, width: usize) -> usize {
-    instructions.saturating_mul(1usize.checked_shl(width as u32).unwrap_or(usize::MAX))
+    instructions.saturating_mul(crate::limits::checked_pow2(width).unwrap_or(usize::MAX))
 }
 
 /// SPD term steps `Auto` spends on a marginals query before handing it to the

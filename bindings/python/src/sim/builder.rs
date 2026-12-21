@@ -13,7 +13,7 @@ use crate::circuit::PyCircuit;
 use crate::error::{PyPrismError, PyPrismResult, invalid};
 use crate::limits::PyLimits;
 use crate::noise::{PyNoiseBuilder, PyNoiseModel};
-use crate::numpy_util::{complex_array, f64_array};
+use crate::numpy_util::{ComplexVec, F64Vec, complex_array, f64_array};
 use crate::parameter::PyParameters;
 use crate::shadow::{PyClassicalShadow, PyShadowEnsemble};
 
@@ -100,11 +100,8 @@ impl PySimulation {
     /// runs on the statevector (dense, GPU, or distributed) or density-matrix
     /// backend only. `.shots()` and `.sample_counts()` reject one with a noise
     /// model attached.
-    fn initial_state(
-        mut slf: PyRefMut<'_, Self>,
-        amplitudes: Vec<Complex64>,
-    ) -> PyRefMut<'_, Self> {
-        slf.initial_state = Some(amplitudes);
+    fn initial_state(mut slf: PyRefMut<'_, Self>, amplitudes: ComplexVec) -> PyRefMut<'_, Self> {
+        slf.initial_state = Some(amplitudes.0);
         slf.initial_density_matrix = None;
         slf
     }
@@ -123,17 +120,28 @@ impl PySimulation {
         mut slf: PyRefMut<'py, Self>,
         rho: &Bound<'py, PyAny>,
     ) -> PyPrismResult<PyRefMut<'py, Self>> {
-        let (rows, cols, flat) = match rho.extract::<PyReadonlyArray2<'py, Complex64>>() {
-            Ok(array) => {
+        let (rows, cols, flat) =
+            if let Ok(array) = rho.extract::<PyReadonlyArray2<'py, Complex64>>() {
                 let view = array.as_array();
                 let (rows, cols) = view.dim();
-                (rows, cols, view.iter().copied().collect::<Vec<_>>())
-            }
-            Err(_) => {
+                let flat = match view.as_slice() {
+                    Some(slice) => slice.to_vec(),
+                    None => view.iter().copied().collect(),
+                };
+                (rows, cols, flat)
+            } else if let Ok(array) = rho.extract::<PyReadonlyArray2<'py, f64>>() {
+                let view = array.as_array();
+                let (rows, cols) = view.dim();
+                let flat = match view.as_slice() {
+                    Some(slice) => slice.iter().map(|&re| Complex64::new(re, 0.0)).collect(),
+                    None => view.iter().map(|&re| Complex64::new(re, 0.0)).collect(),
+                };
+                (rows, cols, flat)
+            } else {
                 let rows: Vec<Vec<Complex64>> = rho.extract().map_err(|_| {
                     invalid(
                         "initial_density_matrix() takes a complex128 matrix or a sequence of \
-                         complex rows",
+                     complex rows",
                     )
                 })?;
                 let cols = rows.first().map_or(0, Vec::len);
@@ -141,8 +149,7 @@ impl PySimulation {
                     return Err(invalid("initial_density_matrix() takes rows of one length"));
                 }
                 (rows.len(), cols, rows.concat())
-            }
-        };
+            };
         if rows != cols {
             return Err(invalid(format!(
                 "initial_density_matrix() takes a square matrix, got shape ({rows}, {cols})"
@@ -173,6 +180,18 @@ impl PySimulation {
             plan.would_fail = Some(error.0);
         }
         Ok(crate::plan::PyPlan(plan))
+    }
+
+    /// Analyze circuit feasibility, structure, resources, and recommendations
+    /// without consuming the request or executing its circuit.
+    #[pyo3(signature = (query = None, *, detailed = false))]
+    fn analyze(
+        &self,
+        py: Python<'_>,
+        query: Option<&crate::plan::PyQuery>,
+        detailed: bool,
+    ) -> PyPrismResult<crate::analyze::PyAnalysisReport> {
+        self.analyze_inner(py, query, crate::analyze::run_options(detailed))
     }
 
     /// Run once and return classical bits plus the probability distribution.
@@ -260,7 +279,7 @@ impl PySimulation {
         &self,
         py: Python<'py>,
         observables: Vec<Hamiltonian<'py>>,
-        cotangents: Vec<f64>,
+        cotangents: F64Vec,
         parameters: &PyParameters,
     ) -> PyPrismResult<PyExpectationVjp> {
         if self.noise.is_some() {
@@ -541,6 +560,42 @@ impl PySimulation {
 }
 
 impl PySimulation {
+    pub(crate) fn analyze_inner(
+        &self,
+        py: Python<'_>,
+        query: Option<&crate::plan::PyQuery>,
+        options: prism_q::AnalysisOptions,
+    ) -> PyPrismResult<crate::analyze::PyAnalysisReport> {
+        let owned_noise = self.owned_noise(py);
+        let owned_shadow_noise = self.owned_shadow_noise(py);
+        let too_wide =
+            query.and_then(|q| check_text_width(q.text_width(), self.circuit.num_qubits).err());
+        let empty = PauliObservable::new();
+        let planned = match (query, &too_wide) {
+            (Some(q), Some(_)) => q.as_query_without_terms(&empty),
+            (Some(q), None) => q.as_query(),
+            (None, _) => crate::analyze::default_query(),
+        };
+        let mut report = py.detach(|| {
+            let mut sim = self.core(owned_noise.as_ref());
+            if let Some(builder) = owned_shadow_noise.as_ref() {
+                sim = sim.shadow_noise(builder);
+            }
+            sim.analyze_with(planned, options)
+        })?;
+        if let Some(error) = too_wide {
+            let msg = error.0.to_string();
+            report.plan.would_fail = Some(error.0);
+            report.feasibility.status = prism_q::Feasibility::Infeasible;
+            report.feasibility.reasons = vec![prism_q::FeasibilityReason {
+                code: prism_q::FeasibilityReasonCode::IncompatibleBackend,
+                message: msg,
+            }];
+            report.recommendations.clear();
+        }
+        Ok(crate::analyze::PyAnalysisReport(report))
+    }
+
     /// Rebuild the core request from the stored options, with `noise` the copy
     /// `owned_noise` took.
     fn core<'a>(&'a self, noise: Option<&'a NoiseModel>) -> Simulate<'a, Seeded> {

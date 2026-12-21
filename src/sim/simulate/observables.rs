@@ -56,8 +56,8 @@ impl<'c> Simulate<'c, Seeded> {
             "expectation values",
         )?;
         if !should_run_prepass_upfront(req)
-            && is_prepass_target_expectation_decision(&decision, req)
-            && let Some(prepass) = try_prepass_expectations(req, observables, false)
+            && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
+            && let Some(prepass) = try_prepass_expectations_for_mode(req, observables, false, mode)
         {
             return self.execute_prepass_expectation_values(
                 req,
@@ -380,10 +380,10 @@ impl<'c> Simulate<'c, Seeded> {
             "observable expectation",
         )?;
         if !should_run_prepass_upfront(req)
-            && is_prepass_target_expectation_decision(&decision, req)
+            && let Some(mode) = prepass_mode_for_expectation_decision(&decision, req)
         {
             let vecs = materialized.as_deref().unwrap();
-            if let Some(prepass) = try_prepass_expectations(req, vecs, true) {
+            if let Some(prepass) = try_prepass_expectations_for_mode(req, vecs, true, mode) {
                 return self.execute_prepass_observable(
                     req,
                     prepass,
@@ -670,13 +670,58 @@ impl<'c> Simulate<'c, Seeded> {
                 limits,
             );
         }
+        if let ExpectationDecision::Standard(ExpectationRoute::Common(
+            CommonObservableRoute::Native(BackendPlan::RealStatevector { ref accel }),
+        )) = decision
+        {
+            return operator_variance_real_statevector(
+                &self.kind,
+                accel,
+                self.circuit,
+                observable,
+                seed,
+                limits,
+            );
+        }
+        if let ExpectationDecision::Standard(ExpectationRoute::Common(
+            CommonObservableRoute::Subspace(ref plan),
+        )) = decision
+            && let Some(var) = specialized::try_execute_subspace_variance(plan, observable)?
+        {
+            return Ok(var);
+        }
+        if matches!(
+            decision,
+            ExpectationDecision::ExactMixture | ExpectationDecision::ResetChannelMixture
+        ) && let Some(var) = noise::try_ptm_operator_variance(
+            &self.kind,
+            self.circuit,
+            self.noise_model,
+            self.initial_state,
+            observable,
+            limits,
+        )? {
+            return Ok(var);
+        }
         if let ExpectationDecision::Standard(ExpectationRoute::Tapered(ref tr)) = decision
-            && matches!(tr.inner, ExpectationRoute::Statevector)
+            && matches!(
+                tr.inner,
+                ExpectationRoute::Statevector
+                    | ExpectationRoute::Common(CommonObservableRoute::Native(
+                        BackendPlan::RealStatevector { .. }
+                    ))
+            )
         {
             let obs_vecs = materialized
                 .as_deref()
                 .map(std::borrow::Cow::Borrowed)
                 .unwrap_or_else(|| std::borrow::Cow::Owned(observable_vecs(observable)));
+            let is_real_inner = matches!(
+                tr.inner,
+                ExpectationRoute::Common(CommonObservableRoute::Native(
+                    BackendPlan::RealStatevector { .. }
+                ))
+            );
             if let Some((var_taper, _)) = crate::circuit::tapering::taper_circuit(
                 self.circuit,
                 None,
@@ -686,10 +731,52 @@ impl<'c> Simulate<'c, Seeded> {
                 ),
             ) {
                 let var_obs = var_taper.taper_observable(observable);
+                if is_real_inner {
+                    if let Some(BackendPlan::RealStatevector { accel }) =
+                        dispatch::try_auto_gpu_real_plan(
+                            &self.kind,
+                            &var_taper.circuit,
+                            false,
+                            limits,
+                        )
+                    {
+                        return operator_variance_real_statevector(
+                            &self.kind,
+                            &accel,
+                            &var_taper.circuit,
+                            &var_obs,
+                            seed,
+                            limits,
+                        );
+                    }
+                    if specialized::auto_below_cap_cpu_real_eligible(&var_taper.circuit) {
+                        return operator_variance_real_statevector(
+                            &self.kind,
+                            &dispatch::Accel::Cpu,
+                            &var_taper.circuit,
+                            &var_obs,
+                            seed,
+                            limits,
+                        );
+                    }
+                }
                 return operator_variance_statevector(
                     &self.kind,
                     &var_taper.circuit,
                     &var_obs,
+                    seed,
+                    limits,
+                );
+            }
+            if let ExpectationRoute::Common(CommonObservableRoute::Native(
+                BackendPlan::RealStatevector { ref accel },
+            )) = tr.inner
+            {
+                return operator_variance_real_statevector(
+                    &self.kind,
+                    accel,
+                    self.circuit,
+                    observable,
                     seed,
                     limits,
                 );

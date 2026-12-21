@@ -439,6 +439,62 @@ fn bench_observable_variance(c: &mut Criterion) {
                 )
             });
         });
+
+        let mut real_circ = Circuit::new(n, 0);
+        for layer in 0..3 {
+            for q in 0..n {
+                real_circ.add_gate(Gate::Ry(0.19 + 0.07 * ((q + layer) as f64)), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                real_circ.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+            for q in (layer..n).step_by(4) {
+                real_circ.add_gate(Gate::Cx, &[q, (q + 5) % n]);
+            }
+        }
+        let heis_obs = heisenberg_hamiltonian(n);
+        group.bench_with_input(
+            BenchmarkId::new("real_heisenberg", n),
+            &real_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .seed(SEED)
+                            .observable_variance(&heis_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000", n),
+            &real_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .seed(SEED)
+                            .observable_variance(&observable)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000_exp", n),
+            &real_circ,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .seed(SEED)
+                            .observable_expectation(&observable)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }

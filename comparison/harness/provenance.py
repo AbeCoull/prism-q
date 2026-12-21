@@ -106,33 +106,97 @@ def _host() -> dict[str, Any]:
     }
 
 
-def _rustc_version(toolchain: str | None = None) -> str | None:
-    exe = "rustc"
-    if not shutil.which(exe):
-        candidate = os.path.join(os.path.expanduser("~"), ".cargo", "bin", "rustc.exe" if os.name == "nt" else "rustc")
-        if os.path.exists(candidate):
-            exe = candidate
-    cmd = [exe, "-vV"] if toolchain is None else [exe, f"+{toolchain}", "-vV"]
-    out = _run(cmd)
+def _read_toolchain_channel(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    match = re.search(r'^\s*channel\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    return match.group(1).strip() if match else None
+
+
+def _parse_rustc_release(out: str | None) -> str | None:
     if not out:
         return None
     match = re.search(r"^release:\s*(.+)$", out, re.MULTILINE)
     return match.group(1).strip() if match else out.splitlines()[0]
 
 
+def _rustup_toolchain_rustc(toolchain: str | None) -> str | None:
+    exe_name = "rustc.exe" if os.name == "nt" else "rustc"
+    rustup_home = os.environ.get("RUSTUP_HOME") or os.path.join(os.path.expanduser("~"), ".rustup")
+    toolchains_dir = os.path.join(rustup_home, "toolchains")
+    if not os.path.isdir(toolchains_dir):
+        return None
+    channel = toolchain
+    if channel is None:
+        channel = _read_toolchain_channel(os.path.join(REPO_ROOT, "rust-toolchain.toml"))
+    elif channel == "nightly":
+        channel = (
+            _read_toolchain_channel(os.path.join(REPO_ROOT, "comparison", "peers", "rust-toolchain.toml")) or channel
+        )
+    entries = sorted(os.listdir(toolchains_dir), reverse=True)
+    prefixes = [f"{channel}-", channel] if channel else ["stable-", ""]
+    for prefix in prefixes:
+        for entry in entries:
+            if not prefix or entry == prefix or entry.startswith(prefix):
+                candidate = os.path.join(toolchains_dir, entry, "bin", exe_name)
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
+def _rustc_version(toolchain: str | None = None) -> str | None:
+    exe_name = "rustc.exe" if os.name == "nt" else "rustc"
+    candidates: list[str] = []
+    if toolchain is None:
+        env_rustc = os.environ.get("RUSTC")
+        if env_rustc and os.path.isfile(env_rustc):
+            candidates.append(env_rustc)
+    which_rustc = shutil.which("rustc")
+    if which_rustc:
+        candidates.append(which_rustc)
+    cargo_home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    for base in (cargo_home, os.path.join(os.path.expanduser("~"), ".cargo")):
+        candidate = os.path.join(base, "bin", exe_name)
+        if os.path.isfile(candidate) and candidate not in candidates:
+            candidates.append(candidate)
+
+    cwd = os.path.join(REPO_ROOT, "comparison", "peers") if toolchain == "nightly" else REPO_ROOT
+    for exe in candidates:
+        cmd = [exe, "-vV"] if toolchain is None else [exe, f"+{toolchain}", "-vV"]
+        version = _parse_rustc_release(_run(cmd, cwd=cwd))
+        if version:
+            return version
+
+    direct = _rustup_toolchain_rustc(toolchain)
+    if direct:
+        return _parse_rustc_release(_run([direct, "-vV"], cwd=cwd))
+    return None
+
+
 def _cxx_version() -> str | None:
     """Compiler id and version from the CMake build tree of the QuEST comparator."""
-    pattern = os.path.join(REPO_ROOT, "comparison", "quest", "build", "CMakeFiles", "*", "CMakeCXXCompiler.cmake")
-    for path in sorted(glob.glob(pattern)):
-        try:
-            with open(path, encoding="utf-8") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        compiler = re.search(r'set\(CMAKE_CXX_COMPILER_ID "([^"]+)"\)', text)
-        version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"\)', text)
-        if version:
-            return f"{compiler.group(1) if compiler else 'unknown'} {version.group(1)}"
+    build_dirs = [os.path.join(REPO_ROOT, "comparison", "quest", "build")]
+    quest_override = os.environ.get("PRISMQ_CMP_QUEST")
+    if quest_override:
+        parent = os.path.dirname(os.path.abspath(quest_override))
+        for candidate in (parent, os.path.dirname(parent)):
+            if candidate not in build_dirs:
+                build_dirs.append(candidate)
+    for build_dir in build_dirs:
+        pattern = os.path.join(build_dir, "CMakeFiles", "*", "CMakeCXXCompiler.cmake")
+        for path in sorted(glob.glob(pattern)):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read()
+            except OSError:
+                continue
+            compiler = re.search(r'set\(CMAKE_CXX_COMPILER_ID "([^"]+)"\)', text)
+            version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"\)', text)
+            if version:
+                return f"{compiler.group(1) if compiler else 'unknown'} {version.group(1)}"
     return None
 
 

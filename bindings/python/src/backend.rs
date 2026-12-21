@@ -53,6 +53,17 @@ impl PyBackendKind {
     fn tensor_network_bounded(tolerance: f64) -> Self {
         Self(BackendKind::TensorNetworkBounded { tolerance })
     }
+    /// Tensor network with Complex Tensor-Cross Interpolation (PRRLU) MPS surrogate
+    /// sampling past the dense probability ceiling. Explicit dispatch only; never
+    /// selected by `auto()`. Approximate.
+    #[staticmethod]
+    #[pyo3(signature = (max_bond_dim = 64, tolerance = 1e-4))]
+    fn tensor_network_tci(max_bond_dim: usize, tolerance: f64) -> Self {
+        Self(BackendKind::TensorNetworkTci {
+            max_bond_dim,
+            tolerance,
+        })
+    }
     /// Graph-native tensor-network belief propagation with bounded bond
     /// dimension. Explicit-dispatch only; never selected by `auto()`.
     #[staticmethod]

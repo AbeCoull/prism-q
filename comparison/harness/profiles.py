@@ -388,7 +388,7 @@ def _dm_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:
         for n in (8, 10, 12):
             sims = DM_GPU_PEERS if n >= 10 else DM_CPU_PEERS
             cells += _cells("dm", [w.noisy_rcs(n, 4, channel=channel), w.noisy_hea(n, 3, channel=channel)], sims, t)
-    return cells + _cells("dm", [w.noisy_rcs(n, 4, channel="depol") for n in (13, 14)], DM_GPU_PEERS, t)
+    return cells + _cells("dm", [w.noisy_rcs(n, 4, channel="depol") for n in (13, 14, 15)], DM_GPU_PEERS, t)
 
 
 def _noisy_cells(threads: int, smoke_mode: bool = False) -> list[Cell]:

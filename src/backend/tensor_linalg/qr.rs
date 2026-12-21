@@ -285,7 +285,21 @@ impl<T: TensorScalar> ThinQr<T> {
     /// numerically rank-deficient (`kappa(A) > ~1e14`) so Householder QR takes over.
     #[cfg(feature = "parallel")]
     pub(crate) fn try_cholesky_qr_right(&mut self, a_row: &[T], rows: usize, cols: usize) -> bool {
-        self.try_cholesky_qr_core(a_row, cols, rows, false)
+        let work = rows * cols * cols;
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
+        self.try_cholesky_qr_core_par(a_row, cols, rows, false, par)
+    }
+
+    /// Sequential (`Par::Seq`) variant of [`Self::try_cholesky_qr_right`], safe inside an
+    /// outer Rayon loop without nested parallelism.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn try_cholesky_qr_right_seq(
+        &mut self,
+        a_row: &[T],
+        rows: usize,
+        cols: usize,
+    ) -> bool {
+        self.try_cholesky_qr_core_par(a_row, cols, rows, false, faer::Par::Seq)
     }
 
     /// Direct row-major adaptive CholeskyQR2 -> Shifted CholeskyQR3 for a leftward
@@ -295,7 +309,9 @@ impl<T: TensorScalar> ThinQr<T> {
     /// `L Q = A`, and `self.rank == bond`.
     #[cfg(feature = "parallel")]
     pub(crate) fn try_cholesky_qr_left(&mut self, a_row: &[T], bond: usize, rows: usize) -> bool {
-        self.try_cholesky_qr_core(a_row, bond, rows, true)
+        let work = rows * bond * bond;
+        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
+        self.try_cholesky_qr_core_par(a_row, bond, rows, true, par)
     }
 
     /// Unified adaptive CholeskyQR1/2 -> sCholQR3 kernel, generic over `Complex64` and `f64`.
@@ -310,7 +326,14 @@ impl<T: TensorScalar> ThinQr<T> {
     /// In both layouts, `M = L_1 L_2 (L_3) Q_final`, so `self.r` is always the
     /// column-major lower-triangular product `L_1 * L_2 (* L_3)`.
     #[cfg(feature = "parallel")]
-    fn try_cholesky_qr_core(&mut self, a_row: &[T], k: usize, m: usize, row_major: bool) -> bool {
+    fn try_cholesky_qr_core_par(
+        &mut self,
+        a_row: &[T],
+        k: usize,
+        m: usize,
+        row_major: bool,
+        par: faer::Par,
+    ) -> bool {
         use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
         use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
         use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
@@ -323,8 +346,6 @@ impl<T: TensorScalar> ThinQr<T> {
         if m < k || k == 0 || m * k < CHOL_QR_MIN_ELEMS {
             return false;
         }
-        let work = m * k * k;
-        let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
         let req = cholesky_in_place_scratch::<T>(k, par, Default::default());
 
         #[inline]
@@ -686,11 +707,35 @@ pub(crate) fn absorb_upper_right<T: TensorScalar>(
     k: usize,
     width: usize,
 ) {
+    let work = k * k * width;
+    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
+    absorb_upper_right_par(out, l_col_major, rhs, k, width, par);
+}
+
+/// Sequential (`Par::Seq`) variant of [`absorb_upper_right`].
+#[cfg(feature = "parallel")]
+pub(crate) fn absorb_upper_right_seq<T: TensorScalar>(
+    out: &mut [T],
+    l_col_major: &[T],
+    rhs: &[T],
+    k: usize,
+    width: usize,
+) {
+    absorb_upper_right_par(out, l_col_major, rhs, k, width, faer::Par::Seq);
+}
+
+#[cfg(feature = "parallel")]
+fn absorb_upper_right_par<T: TensorScalar>(
+    out: &mut [T],
+    l_col_major: &[T],
+    rhs: &[T],
+    k: usize,
+    width: usize,
+    par: faer::Par,
+) {
     use faer::linalg::matmul::triangular::{BlockStructure, matmul as tri_matmul};
     use faer::{Accum, MatMut, MatRef};
 
-    let work = k * k * width;
-    let par = faer_par(if T::IS_COMPLEX { work } else { work >> 2 });
     // Row-major out = R * rhs <=> column-major out^T = rhs^T * R^T = rhs^T * L.
     tri_matmul(
         MatMut::from_column_major_slice_mut(out, width, k),

@@ -3,15 +3,18 @@
 
 mod detect;
 mod detect_multi;
+mod sample;
 mod tebd;
+mod tebd_canon;
 mod tebd_multi;
+
+pub(super) use sample::SymRightChain;
 
 use super::MpsBackend;
 use crate::circuit::Instruction;
 use crate::error::Result;
-use crate::limits::ResolvedLimits;
 use detect_multi::{MultiLayers, MultiSymPlan, SymPlan, detect_sym_prefix};
-use tebd::{LayerReport, U1Mps, U1WorkerScratch};
+use tebd::U1WorkerScratch;
 use tebd_multi::MultiSymMps;
 
 /// Minimum chain width at which symmetry parallel TEBD runs on the global Rayon pool
@@ -103,38 +106,48 @@ impl MpsBackend {
         #[cfg(feature = "parallel")]
         let use_narrow = self.num_qubits < MIN_GLOBAL_POOL_U1_QUBITS;
 
-        match plan {
+        let (sites, consumed, exact_right_canon, sym_chain, final_l2s, final_s2l) = match plan {
             SymPlan::U1Single(u1_plan) => {
                 #[cfg(feature = "parallel")]
-                let run = || self.execute_u1_plan(&u1_plan);
-                #[cfg(feature = "parallel")]
-                let (sites, consumed) = crate::backend::hybrid::on_narrow_pool(use_narrow, run)?;
-
+                let (sites, consumed, exact, sym) =
+                    crate::backend::hybrid::on_narrow_pool(use_narrow, || {
+                        self.execute_u1_plan(&u1_plan)
+                    })?;
                 #[cfg(not(feature = "parallel"))]
-                let (sites, consumed) = self.execute_u1_plan(&u1_plan)?;
-
-                self.sites = sites;
-                self.logical_to_site = u1_plan.final_logical_to_site;
-                self.site_to_logical = u1_plan.final_site_to_logical;
-                self.center = None;
-                Ok(Some(consumed))
+                let (sites, consumed, exact, sym) = self.execute_u1_plan(&u1_plan)?;
+                (
+                    sites,
+                    consumed,
+                    exact,
+                    Some(sym),
+                    u1_plan.final_logical_to_site,
+                    u1_plan.final_site_to_logical,
+                )
             }
             SymPlan::Multi(multi_plan) => {
                 #[cfg(feature = "parallel")]
-                let run = || self.execute_multi_plan(&multi_plan);
-                #[cfg(feature = "parallel")]
-                let (sites, consumed) = crate::backend::hybrid::on_narrow_pool(use_narrow, run)?;
-
+                let (sites, consumed, exact, sym) =
+                    crate::backend::hybrid::on_narrow_pool(use_narrow, || {
+                        self.execute_multi_plan(&multi_plan)
+                    })?;
                 #[cfg(not(feature = "parallel"))]
-                let (sites, consumed) = self.execute_multi_plan(&multi_plan)?;
-
-                self.sites = sites;
-                self.logical_to_site = multi_plan.final_logical_to_site;
-                self.site_to_logical = multi_plan.final_site_to_logical;
-                self.center = None;
-                Ok(Some(consumed))
+                let (sites, consumed, exact, sym) = self.execute_multi_plan(&multi_plan)?;
+                (
+                    sites,
+                    consumed,
+                    exact,
+                    sym,
+                    multi_plan.final_logical_to_site,
+                    multi_plan.final_site_to_logical,
+                )
             }
-        }
+        };
+        self.sites = sites;
+        self.logical_to_site = final_l2s;
+        self.site_to_logical = final_s2l;
+        self.center = exact_right_canon.then_some(0);
+        self.sym_chain = sym_chain;
+        Ok(Some(consumed))
     }
 
     fn alloc_symmetry_workspaces() -> Vec<U1WorkerScratch> {
@@ -148,83 +161,10 @@ impl MpsBackend {
             .collect()
     }
 
-    fn run_symmetry_layers<M, L, FApply, FRecanon>(
-        &mut self,
-        mps: &mut M,
-        layers: &[L],
-        workspaces: &mut [U1WorkerScratch],
-        mut apply_layer: FApply,
-        mut recanon: FRecanon,
-    ) -> Result<()>
-    where
-        FApply: FnMut(
-            &mut M,
-            &L,
-            usize,
-            f64,
-            u128,
-            &ResolvedLimits,
-            &mut [U1WorkerScratch],
-        ) -> Result<LayerReport>,
-        FRecanon: FnMut(&mut M, &mut [U1WorkerScratch]) -> Result<()>,
-    {
-        let num_layers = layers.len();
-        let mut base_angle = self.truncation_angle;
-        let mut cum_delta = 0.0f64;
-
-        for (layer_idx, layer) in layers.iter().enumerate() {
-            let report = apply_layer(
-                mps,
-                layer,
-                self.max_bond_dim,
-                self.svd_epsilon,
-                self.workspace_cap,
-                &self.limits,
-                workspaces,
-            )?;
-            self.bond_high_water = self.bond_high_water.max(report.peak_bond);
-            if report.sum_rel_d > 0.0 || report.sum_abs_delta > 0.0 {
-                self.truncation_discarded += report.sum_rel_d;
-                cum_delta += report.sum_abs_delta;
-                self.truncation_angle = base_angle + cum_delta.clamp(0.0, 1.0).asin();
-                self.check_min_fidelity()?;
-            }
-            if report.min_bond_norm < RECANON_NORM_FLOOR && layer_idx + 1 < num_layers {
-                recanon(mps, workspaces)?;
-                base_angle = self.truncation_angle;
-                cum_delta = 0.0;
-            }
-        }
-        Ok(())
-    }
-
-    fn execute_u1_plan(
-        &mut self,
-        plan: &detect::U1Plan,
-    ) -> Result<(Vec<super::SiteTensor>, usize)> {
-        let mut mps = U1Mps::from_basis_bits(&plan.init_bits);
-        let mut workspaces = Self::alloc_symmetry_workspaces();
-
-        self.run_symmetry_layers(
-            &mut mps,
-            &plan.layers,
-            &mut workspaces,
-            U1Mps::apply_layer,
-            U1Mps::recanonicalize_exact,
-        )?;
-
-        for &(site, diag) in &plan.post_diag {
-            mps.apply_diag_1q(site, diag);
-        }
-
-        let sites = mps.to_dense_sites(plan.global_phase, self.workspace_cap, &self.limits)?;
-        Ok((sites, plan.consumed))
-    }
-
     fn execute_multi_plan(
         &mut self,
         plan: &MultiSymPlan,
-    ) -> Result<(Vec<super::SiteTensor>, usize)> {
+    ) -> Result<(Vec<super::SiteTensor>, usize, bool, Option<SymRightChain>)> {
         let mut workspaces = Self::alloc_symmetry_workspaces();
 
         match &plan.payload {
@@ -236,7 +176,7 @@ impl MpsBackend {
                 ..
             } => {
                 let mut mps = MultiSymMps::from_u1_basis_bits(init_bits, init_site_comp);
-                self.run_symmetry_layers(
+                let exact_right_canon = self.run_symmetry_layers(
                     &mut mps,
                     layers,
                     &mut workspaces,
@@ -257,7 +197,17 @@ impl MpsBackend {
                 }
                 let sites =
                     mps.to_dense_sites(plan.global_phase, None, self.workspace_cap, &self.limits)?;
-                Ok((sites, plan.consumed))
+                let (right, site_comp) = mps.into_right_parts();
+                Ok((
+                    sites,
+                    plan.consumed,
+                    exact_right_canon,
+                    Some(SymRightChain::u1_multi(
+                        right,
+                        site_comp,
+                        !exact_right_canon,
+                    )),
+                ))
             }
             MultiLayers::Z2 {
                 init_frame,
@@ -267,7 +217,7 @@ impl MpsBackend {
             } => {
                 let (mut mps, init_phase) =
                     MultiSymMps::from_z2_product_state(init_frame, &mut workspaces)?;
-                self.run_symmetry_layers(
+                let exact_right_canon = self.run_symmetry_layers(
                     &mut mps,
                     layers,
                     &mut workspaces,
@@ -289,7 +239,14 @@ impl MpsBackend {
                     self.workspace_cap,
                     &self.limits,
                 )?;
-                Ok((sites, plan.consumed))
+                let center_zero = exact_right_canon && !mps.two_sector_right();
+                let sym = if post_1q.iter().all(Option::is_none) {
+                    let (right, _) = mps.into_right_parts();
+                    Some(SymRightChain::z2(right, !exact_right_canon))
+                } else {
+                    None
+                };
+                Ok((sites, plan.consumed, center_zero, sym))
             }
         }
     }
@@ -894,19 +851,17 @@ mod tests {
         mps_small.apply_instructions(&small.instructions).unwrap();
 
         // 2. Non-finite parameters are rejected cleanly by detect_symmetry_summary.
-        for bad_gate in [
-            Gate::Rz(f64::NAN),
-            Gate::P(f64::INFINITY),
-            Gate::Rzz(f64::NAN),
-            Gate::Rx(f64::NAN),
+        for (gate, targets) in [
+            (Gate::Rz(f64::NAN), &[0][..]),
+            (Gate::P(f64::INFINITY), &[0]),
+            (Gate::Rzz(f64::NAN), &[0, 1]),
+            (Gate::Rx(f64::NAN), &[0]),
         ] {
             let mut c = Circuit::new(4, 0);
-            let targets: &[usize] = if matches!(bad_gate, Gate::Rzz(_)) {
-                &[0, 1]
-            } else {
-                &[0]
-            };
-            c.add_gate(bad_gate, targets);
+            c.instructions.push(crate::Instruction::Gate {
+                gate,
+                targets: targets.into(),
+            });
             c.add_gate(Gate::Cz, &[0, 1]);
             c.add_gate(Gate::Cz, &[2, 3]);
             assert!(detect_symmetry_summary(4, &c.instructions).is_none());

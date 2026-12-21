@@ -17,20 +17,29 @@ pub(super) struct RouteRequest<'c> {
     pub(super) shadow_noise: Option<&'c noise::NoiseBuilder>,
     pub(super) initial_state: Option<StartState<'c>>,
     pub(super) limits: &'c ResolvedLimits,
+    pub(super) raw_limits: Option<&'c Limits>,
 }
 
 /// Unified route-decision IR spanning terminal execution and [`Simulate::plan`].
 ///
 /// Every terminal planner maps into this enum so exactness checks, `require_exact`
 /// validation, and dry-run plan projection share one representation.
-pub(in crate::sim) enum RouteDecision {
+pub(in crate::sim) enum RouteDecision<'c> {
     Run(RunDecision),
     Shots(ShotDecision),
     Marginals(MarginalDecision),
+    Expectation(ExpectationDecision),
+    SampledExpectation(SampledExpectationDecision<'c>),
     Diagnostic(DiagnosticDecision, Diagnostic),
+    Gradient(AdjointGradientDecision),
+    GradientShift(ShiftGradientDecision),
+    ClassicalShadows {
+        decision: ShadowDecision,
+        num_snapshots: usize,
+    },
 }
 
-impl RouteDecision {
+impl RouteDecision<'_> {
     /// Planned backend and exactness contract for this decision.
     #[cfg(test)]
     pub(in crate::sim) fn exactness(
@@ -41,7 +50,17 @@ impl RouteDecision {
             RouteDecision::Run(d) => d.exactness(req),
             RouteDecision::Shots(d) => d.exactness(req),
             RouteDecision::Marginals(d) => d.exactness(req),
+            RouteDecision::Expectation(d) => d.exactness(req),
+            RouteDecision::SampledExpectation(d) => d.exactness(),
             RouteDecision::Diagnostic(d, _) => d.exactness(req),
+            RouteDecision::Gradient(d) => d.exactness(),
+            RouteDecision::GradientShift(_) => {
+                (ResolvedBackend::Statevector, PlannedExactness::Exact)
+            }
+            RouteDecision::ClassicalShadows {
+                decision,
+                num_snapshots,
+            } => decision.exactness(*num_snapshots),
         }
     }
 }
@@ -358,6 +377,7 @@ mod route_decision_tests {
     fn route_decision_exactness_matches_inner_decisions() {
         let circuit = crate::circuit::builder::CircuitBuilder::new(2)
             .h(0)
+            .ry(0.4, 0)
             .cx(0, 1)
             .build();
         let limits = ResolvedLimits::process_default();
@@ -368,6 +388,7 @@ mod route_decision_tests {
             shadow_noise: None,
             initial_state: None,
             limits: &limits,
+            raw_limits: None,
         };
         let run = decide_run(req).unwrap();
         assert_eq!(
@@ -385,6 +406,37 @@ mod route_decision_tests {
             RouteDecision::Marginals(decide_marginals_request(req).unwrap()).exactness(req),
             marg.exactness(req)
         );
+        let obs_list = vec![vec![PauliTerm::z(0)]];
+        let exp = decide_expectation_request(
+            req,
+            || std::borrow::Cow::Borrowed(&obs_list),
+            obs_list.len(),
+            false,
+            "expectation values",
+        )
+        .unwrap();
+        assert_eq!(
+            RouteDecision::Expectation(
+                decide_expectation_request(
+                    req,
+                    || std::borrow::Cow::Borrowed(&obs_list),
+                    obs_list.len(),
+                    false,
+                    "expectation values",
+                )
+                .unwrap()
+            )
+            .exactness(req),
+            exp.exactness(req)
+        );
+        let sampled = decide_sampled_expectation_request(req, 1, 32).unwrap();
+        assert_eq!(
+            RouteDecision::SampledExpectation(
+                decide_sampled_expectation_request(req, 1, 32).unwrap()
+            )
+            .exactness(req),
+            sampled.exactness()
+        );
         let diag = decide_diagnostic_request(req, Diagnostic::Entropy).unwrap();
         assert_eq!(
             RouteDecision::Diagnostic(
@@ -393,6 +445,32 @@ mod route_decision_tests {
             )
             .exactness(req),
             diag.exactness(req)
+        );
+        let ham = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
+        let params = crate::circuit::Parameters::all_rotations(&circuit);
+        let grad = decide_adjoint_gradient_request(req, &ham, &params).unwrap();
+        assert_eq!(
+            RouteDecision::Gradient(decide_adjoint_gradient_request(req, &ham, &params).unwrap())
+                .exactness(req),
+            grad.exactness()
+        );
+        let shift = decide_shift_gradient_request(req).unwrap();
+        assert_eq!(shift, ShiftGradientDecision::Direct);
+        let shadow_dec =
+            decide_shadow_request(req, &crate::engines::shadow::ShadowEnsemble::LocalPauli, 16)
+                .unwrap();
+        assert_eq!(
+            RouteDecision::ClassicalShadows {
+                decision: decide_shadow_request(
+                    req,
+                    &crate::engines::shadow::ShadowEnsemble::LocalPauli,
+                    16,
+                )
+                .unwrap(),
+                num_snapshots: 16,
+            }
+            .exactness(req),
+            shadow_dec.exactness(16)
         );
     }
 }

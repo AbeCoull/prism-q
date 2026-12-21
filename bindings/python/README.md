@@ -12,8 +12,10 @@ where the circuit allows. The result names the backend that ran.
 
 ```bash
 pip install prism-q
-pip install "prism-q[cuda12]"  # optional: installs NVRTC from PyPI for CUDA runs
-pip install "prism-q[braket]"  # optional: registers LocalSimulator("prism_q") for Amazon Braket
+pip install "prism-q[cuda12]"        # optional: installs CUDA 12 NVRTC from PyPI
+pip install "prism-q[cuda13]"        # optional: installs CUDA 13 NVRTC from PyPI
+pip install "prism-q[cuda12-linalg]" # optional: adds CUDA 12 cuBLAS and cuSOLVER
+pip install "prism-q[braket]"        # optional: registers LocalSimulator("prism_q") for Amazon Braket
 ```
 
 Wheels cover CPython 3.11 and newer on Linux (`x86_64`, `aarch64`), macOS (`arm64`) and
@@ -86,17 +88,25 @@ approximate fallbacks past the memory cap, or override with
 - Circuit generators in `prism_q.circuits`: QFT, GHZ, QAOA, hardware-efficient ansatz,
   quantum volume and more.
 - Hamiltonian evolution (`trotter`, `pauli_rotation`), parameter sweeps without a
-  rebuild (`Parameters`, `PreparedCircuit`), adjoint and parameter-shift gradients, and
-  noisy Pauli-DAG gradients (`PauliDagAd`, `run_noisy_expectation_gradient`).
+  rebuild (`Parameters`, `PreparedCircuit`, `PreparedAdjoint`), adjoint, VJP
+  (`expectation_vjp`), Jacobian (`expectation_jacobian`) and parameter-shift gradients,
+  and noisy Pauli-DAG and spectral density matrix gradients (`PauliDagAd`,
+  `run_noisy_expectation_gradient`, `run_spectral_dm_gradient`).
+- Classical shadows (`ClassicalShadow`, `ShadowEnsemble`, `RobustShadowCalibration`)
+  for local Pauli, global Clifford, and derandomized Pauli estimation with robust noise
+  calibration.
+- Persistent `Session` and `SessionCheckpoint` (`checkpoint`, `restore`,
+  `fork`, `project`, `reset`) plus circuit feasibility analysis (`analyze`).
 - Automatic and explicit backends: complex and real statevector, stabilizer and factored
   stabilizer, sparse, factored, MPS, MPO (`BackendKind.mpo()`), CAMPS
   (`BackendKind.camps()`), tensor networks and belief propagation
   (`BackendKind.tensor_network_bp()`), density matrix, and Pauli propagation
   (`BackendKind.pauli_path()`).
 - Noise models (`NoiseModel`, `NoiseBuilder`, `DeviceCalibration`, `NoiseChannel`,
-  two-qubit Kraus channels, leakage, drift and timed idle noise), exact and sampled noisy
-  expectations (`expectation_sampled()`), and pulse compilation (`prism_q.pulse` when
-  built with `unstable-pulse`).
+  wide custom unitaries up to 12 qubits, multi-qubit Kraus channels up to 8 qubits,
+  leakage, drift and timed idle noise), exact and sampled noisy expectations
+  (`expectation_sampled()`), and pulse compilation (`prism_q.pulse` when built with
+  `unstable-pulse`).
 - Compiled Clifford samplers (`CompiledSampler`) with streamed marginals, parities and
   correlators, plus analytic noisy marginals (`noisy_marginals_analytical`).
 - QEC programs (`QecProgram`) with detector and observable sampling, feed-forward
@@ -113,7 +123,8 @@ approximate fallbacks past the memory cap, or override with
 The Linux and Windows wheels include the CUDA backends; the macOS wheel does not.
 Nothing CUDA loads at import, so the package runs on the CPU anywhere. A GPU run needs an
 NVIDIA device with a CUDA 12 driver installed on the system, and NVRTC from a CUDA 12 or
-13 toolkit (the `cuda12` extra installs NVRTC 12 from PyPI):
+13 toolkit (the `cuda12` and `cuda13` extras install NVRTC from PyPI, and `cuda12-linalg`
+adds cuBLAS and cuSOLVER for optional GPU GEMM and MPS SVD offload):
 
 ```bash
 pip install "prism-q[cuda12]"
@@ -141,8 +152,13 @@ Measuring `q[i]` into `c[i]`, the state with only `q[0]` set reads `"10..."`, no
 - [Capability matrix](https://abecoull.github.io/prism-q/guides/capabilities.html), for
   what runs where and declared limits
 - [OpenQASM](https://abecoull.github.io/prism-q/guides/openqasm.html),
+  [Classical Shadows](https://abecoull.github.io/prism-q/guides/classical-shadows.html),
+  [Persistent Sessions](https://abecoull.github.io/prism-q/guides/sessions.html),
+  [Circuit Feasibility Analysis](https://abecoull.github.io/prism-q/guides/circuit-analysis.html),
   [Noise models](https://abecoull.github.io/prism-q/guides/noise.html) and
   [QEC guide](https://abecoull.github.io/prism-q/guides/qec.html)
+- [Interactive atlas](https://abecoull.github.io/prism-q/atlas/) and
+  [Lichen circuit viewer](https://abecoull.github.io/prism-q/viewer/)
 - [Performance](https://abecoull.github.io/prism-q/performance/index.html) and the
   [method behind them](https://abecoull.github.io/prism-q/guides/benchmarking.html)
 - [Compatibility and versioning](https://abecoull.github.io/prism-q/guides/compatibility.html)

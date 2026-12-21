@@ -22,6 +22,7 @@ exclude = [
     "docs/architecture",
     "docs/atlas",
     "docs/book",
+    "docs/correctness",
     "docs/diagrams",
     "docs/getting-started",
     "docs/performance",
@@ -30,6 +31,7 @@ exclude = [
     "fuzz",
     "rust-toolchain.toml",
     "scripts",
+    "validation",
 ]
 
 [workspace]
@@ -120,6 +122,16 @@ overflow-checks = true
 # resolve, so profiling output is unchanged.
 [profile.bench]
 inherits = "release"
+debug = "line-tables-only"
+strip = "none"
+
+# Fast-relink profile for local light-tier benchmark triage only. Thin LTO and
+# parallel codegen cut relink wall time while keeping release optimizations;
+# never use this profile for gate numbers (`[profile.bench]` keeps fat LTO).
+[profile.bench-triage]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 debug = "line-tables-only"
 strip = "none"
 

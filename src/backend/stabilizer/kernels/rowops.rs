@@ -818,3 +818,7 @@ pub(crate) fn unpack_pauli_string(x_words: &[u64], z_words: &[u64], n: usize) ->
     }
     terms
 }
+
+#[cfg(any(kani, test))]
+#[path = "../algebra_proofs.rs"]
+mod algebra_proofs;

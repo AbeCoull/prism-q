@@ -8,10 +8,11 @@ mod gpu_device;
 use std::sync::Arc;
 
 use num_complex::Complex64;
+use prism_q::__bench::{GpuPassCensus, gpu_pass_census};
 use prism_q::backend::Backend;
 use prism_q::circuit::{Circuit, Instruction, recognize_qft_blocks, smallvec};
 use prism_q::gates::{BatchPhaseData, Gate};
-use prism_q::gpu::{GpuContext, GpuPassCensus};
+use prism_q::gpu::GpuContext;
 use prism_q::{StabilizerBackend, StatevectorBackend};
 
 const NUM_QUBITS: usize = 12;
@@ -21,19 +22,19 @@ fn census_of(ctx: &Arc<GpuContext>, circuit: &Circuit) -> GpuPassCensus {
     backend
         .init(circuit.num_qubits, circuit.num_classical_bits)
         .unwrap();
-    let before = ctx.pass_census();
+    let before = gpu_pass_census(ctx);
     backend.apply_instructions(&circuit.instructions).unwrap();
-    ctx.pass_census() - before
+    gpu_pass_census(ctx) - before
 }
 
 fn stabilizer_census_of(ctx: &Arc<GpuContext>, circuit: &Circuit) -> GpuPassCensus {
     let mut backend = StabilizerBackend::new(42).with_gpu(ctx.clone());
-    let before = ctx.pass_census();
+    let before = gpu_pass_census(ctx);
     backend
         .init(circuit.num_qubits, circuit.num_classical_bits)
         .unwrap();
     backend.apply_instructions(&circuit.instructions).unwrap();
-    ctx.pass_census() - before
+    gpu_pass_census(ctx) - before
 }
 
 #[test]
@@ -189,10 +190,10 @@ fn device_sampling_draws_random_bits_on_the_device() {
     // Two chunks of 65,536 shots: each fills its random bits on the device and launches
     // one sampling kernel, so nothing goes up and the shots stay on the device. The
     // parity tables went up on the first call.
-    let before = ctx.pass_census();
+    let before = gpu_pass_census(&ctx);
     sampler.sample_bulk_packed_device(131_072).unwrap();
     assert_eq!(
-        ctx.pass_census() - before,
+        gpu_pass_census(&ctx) - before,
         GpuPassCensus {
             launches: 4,
             passes: 0,
@@ -226,11 +227,11 @@ fn host_sampling_reads_the_shots_back_once() {
     sampler.sample_bulk_packed_device(64).unwrap();
     // Rank 64 with weight 256 keeps the host path on the device BTS sampler. Two chunks
     // fill and sample into one device matrix, which comes back in one copy.
-    let before = ctx.pass_census();
+    let before = gpu_pass_census(&ctx);
     let shots = sampler.sample_bulk_packed(131_072);
     assert_eq!(shots.num_shots(), 131_072);
     assert_eq!(
-        ctx.pass_census() - before,
+        gpu_pass_census(&ctx) - before,
         GpuPassCensus {
             launches: 4,
             passes: 0,
@@ -303,10 +304,10 @@ fn trajectory_noise_sites_decide_on_the_device_without_a_readback() {
                 targets: smallvec![3],
             }])
             .unwrap();
-        let before = ctx.pass_census();
+        let before = gpu_pass_census(&ctx);
         prism_q::__bench::apply_noise_sites(&mut backend, &[(3, channel)], 42, false).unwrap();
         assert_eq!(
-            ctx.pass_census() - before,
+            gpu_pass_census(&ctx) - before,
             GpuPassCensus {
                 launches: 2,
                 passes: 2,
@@ -359,9 +360,9 @@ fn noisy_trajectory_shot_reads_outcomes_back_at_guards_and_the_end() {
             readout: vec![None; NUM_QUBITS],
         };
         let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
-        let before = ctx.pass_census();
+        let before = gpu_pass_census(&ctx);
         prism_q::__bench::run_noisy_shot(&mut backend, &circuit, &noise, 42, true).unwrap();
-        let census = ctx.pass_census() - before;
+        let census = gpu_pass_census(&ctx) - before;
         assert_eq!((census.drains, census.uploads), (drains, drains));
     }
 }
@@ -381,9 +382,9 @@ fn gated_tile_floor_tiles_ansatz_and_keeps_qaoa_batched_at_14q_16q() {
         backend
             .init(circuit.num_qubits, circuit.num_classical_bits)
             .unwrap();
-        let before = ctx.pass_census();
+        let before = gpu_pass_census(&ctx);
         backend.apply_instructions(&fused.instructions).unwrap();
-        ctx.pass_census() - before
+        gpu_pass_census(&ctx) - before
     };
 
     for n in [14usize, 16] {
@@ -442,9 +443,9 @@ fn statevector_gpu_pauli_rot_tiling_and_device_rdm_census() {
     let fused = fuse_circuit_for_profile(&circuit, true, n, profile);
     backend.init(n, 0).unwrap();
 
-    let before = ctx.pass_census();
+    let before = gpu_pass_census(&ctx);
     backend.apply_instructions(&fused.instructions).unwrap();
-    let rot_census = ctx.pass_census() - before;
+    let rot_census = gpu_pass_census(&ctx) - before;
     assert!(
         rot_census.tiles > 0,
         "expected tiled PauliRot passes: {rot_census:?}"
@@ -454,18 +455,18 @@ fn statevector_gpu_pauli_rot_tiling_and_device_rdm_census() {
         "expected tiled PauliRot to collapse 26 weight-4 rotations into <10 launches: {rot_census:?}"
     );
 
-    let before_rdm = ctx.pass_census();
+    let before_rdm = gpu_pass_census(&ctx);
     let rho = backend.reduced_density_matrix(&[0, 5, 11]).unwrap();
-    let rdm_census = ctx.pass_census() - before_rdm;
+    let rdm_census = gpu_pass_census(&ctx) - before_rdm;
     assert_eq!(rho.len(), 64);
     assert_eq!(
         rdm_census.drains, 1,
         "device RDM should read back only the 8x8 matrix: {rdm_census:?}"
     );
 
-    let before_schmidt = ctx.pass_census();
+    let before_schmidt = gpu_pass_census(&ctx);
     let sv = backend.schmidt_values(&[0, 5, 11]).unwrap();
-    let schmidt_census = ctx.pass_census() - before_schmidt;
+    let schmidt_census = gpu_pass_census(&ctx) - before_schmidt;
     assert!(!sv.is_empty());
     assert_eq!(
         schmidt_census.drains, 1,
@@ -543,17 +544,17 @@ fn dm_gpu_diagonal_superop_zero_upload_and_device_rdm_census() {
             k2.push(m);
         }
     }
-    let before_diag = ctx.pass_census();
+    let before_diag = gpu_pass_census(&ctx);
     dm.apply_2q_kraus(0, 1, &k2);
-    let diag_census = ctx.pass_census() - before_diag;
+    let diag_census = gpu_pass_census(&ctx) - before_diag;
     assert_eq!(
         diag_census.uploads, 0,
         "diagonal 2q superop must travel by kernel parameter: {diag_census:?}"
     );
 
-    let before_rdm = ctx.pass_census();
+    let before_rdm = gpu_pass_census(&ctx);
     let rho = dm.reduced_density_matrix(&[0, 3, 6]).unwrap();
-    let rdm_census = ctx.pass_census() - before_rdm;
+    let rdm_census = gpu_pass_census(&ctx) - before_rdm;
     assert_eq!(rho.len(), 64);
     assert_eq!(
         (rdm_census.launches, rdm_census.drains),

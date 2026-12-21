@@ -159,7 +159,7 @@ impl Session {
 
     /// Apply a single [`Gate`] on `targets`.
     pub fn apply_gate(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
-        gate.validate_targets(targets, self.num_qubits)?;
+        gate.validate_for_circuit(targets, self.num_qubits)?;
         self.ensure_compatible_for_gate(gate)?;
         if self.pending_restore.is_some() {
             if gate.num_qubits() == 1
@@ -719,16 +719,21 @@ fn validate_session_instructions(instructions: &[Instruction]) -> Result<bool> {
                     ),
                 });
             }
-            Instruction::Measure { .. }
-            | Instruction::Reset { .. }
-            | Instruction::Conditional { .. } => {
+            Instruction::Measure { .. } | Instruction::Reset { .. } => {
+                has_dynamic = true;
+            }
+            Instruction::Conditional { gate, .. } => {
+                gate.validate_parameters()?;
                 has_dynamic = true;
             }
             Instruction::Region(region) => {
                 has_dynamic = true;
                 validate_session_instructions(region.body())?;
             }
-            Instruction::Gate { .. } | Instruction::Barrier { .. } => {}
+            Instruction::Gate { gate, .. } => {
+                gate.validate_parameters()?;
+            }
+            Instruction::Barrier { .. } => {}
         }
     }
     Ok(has_dynamic)

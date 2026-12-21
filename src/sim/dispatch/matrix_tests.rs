@@ -177,6 +177,13 @@ fn explicit_cpu_kind_matrix() {
         (BackendKind::Sparse, Family::Sparse),
         (BackendKind::ProductState, Family::ProductState),
         (BackendKind::TensorNetwork, Family::TensorNetwork),
+        (
+            BackendKind::TensorNetworkTci {
+                max_bond_dim: 32,
+                tolerance: 1e-4,
+            },
+            Family::TensorNetwork,
+        ),
         (BackendKind::Factored, Family::Factored),
         (BackendKind::FactoredStabilizer, Family::FactoredStabilizer),
     ];
@@ -430,9 +437,10 @@ fn rcs_fixture_observables(n: usize) -> Vec<Vec<crate::PauliTerm>> {
 
 // Above the cap, eight local observables on a four-layer rcs brickwork contract
 // faster than the MPS run from 128 qubits (on the block count, 24 per observable
-// from 97 qubits), while an eight-layer brickwork or four-step Trotterized Ising
-// chain enters on the MPS cost floor from 32 qubits. A two-layer ladder at 256
-// qubits still declines because its cones span the chain.
+// from 97 qubits), while an eight-layer brickwork enters on the MPS cost floor
+// from 64 qubits (at 32 qubits, 24e3 per observable keeps shallow circuits off
+// aborted or slower TN dry runs). A two-layer ladder at 256 qubits still declines
+// because its cones span the chain.
 #[test]
 fn above_cap_tensor_route_takes_rcs_brickworks_from_128_qubits() {
     let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
@@ -450,7 +458,7 @@ fn above_cap_tensor_route_takes_rcs_brickworks_from_128_qubits() {
         );
         assert_eq!(
             takes_tensor(&rcs_brickwork(n, 8), &observables),
-            n >= 32,
+            n >= 64,
             "rcs d8 n{n}"
         );
     }
@@ -608,6 +616,13 @@ fn general_noise_backend_names_matches_supports_general_noise() {
         (
             "TensorNetworkBounded",
             BackendKind::TensorNetworkBounded { tolerance: 1e-4 },
+        ),
+        (
+            "TensorNetworkTci",
+            BackendKind::TensorNetworkTci {
+                max_bond_dim: 32,
+                tolerance: 1e-4,
+            },
         ),
         (
             "TensorNetworkBp",

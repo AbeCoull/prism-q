@@ -46,6 +46,9 @@ pub(crate) struct RouteThresholds {
     pub(crate) tensor_route_mps_blocks_per_cone_gate: usize,
     pub(crate) tensor_plan_mps_cost_per_observable: f64,
     pub(crate) tensor_element_mps_cost: f64,
+    pub(crate) causal_cone_max_sv_qubits: usize,
+    pub(crate) causal_cone_sv_amplitudes_per_mps_unit: f64,
+    pub(crate) causal_cone_cluster_mps_overhead: f64,
     pub(crate) register_pass_statevector_amplitudes: f64,
     pub(crate) min_auto_register_expectation_qubits: usize,
     pub(crate) max_register_subset_qubits: usize,
@@ -112,11 +115,14 @@ impl RouteThresholds {
         #[cfg(feature = "gpu")]
         min_ptm_gpu_qubits: 8,
         tensor_route_min_qubits: 18,
-        tensor_route_mps_cost_per_observable: 18e3,
+        tensor_route_mps_cost_per_observable: 24e3,
         tensor_route_mps_blocks_per_observable: 24,
         tensor_route_mps_blocks_per_cone_gate: 1,
         tensor_plan_mps_cost_per_observable: 4_000.0,
         tensor_element_mps_cost: 0.5,
+        causal_cone_max_sv_qubits: 14,
+        causal_cone_sv_amplitudes_per_mps_unit: 16.0,
+        causal_cone_cluster_mps_overhead: 512.0,
         register_pass_statevector_amplitudes: 8.0,
         min_auto_register_expectation_qubits: 12,
         max_register_subset_qubits: 10,
@@ -284,7 +290,7 @@ pub(crate) const TENSOR_ROUTE_MIN_QUBITS: usize = DEFAULT.tensor_route_min_qubit
 
 /// MPS work per observable, in `mps_apply_cost` units, from which an `Auto` expectation
 /// above the statevector cap plans the scalar tensor route before running MPS.
-/// Bracketed by `auto/expectation_above_cap` (`su4_brick_d4/64` and `brickwork_d8_local/64` against `brickwork_d8_local/128`).
+/// Bracketed by `auto/expectation_above_cap` (`tfim_s4/32` and `su4_brick_d4/64` against `brickwork_d8_local/64` and `brickwork_d8_local/128`).
 pub(crate) const TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE: f64 =
     DEFAULT.tensor_route_mps_cost_per_observable;
 
@@ -305,6 +311,18 @@ pub(crate) const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 =
 /// `mps_apply_cost` units one planned tensor-network element costs.
 /// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
 pub(crate) const TENSOR_ELEMENT_MPS_COST: f64 = DEFAULT.tensor_element_mps_cost;
+
+/// Maximum cluster width (in qubits) for causal cone clustering on exact 1D MPS circuits.
+pub(crate) const CAUSAL_CONE_MAX_SV_QUBITS: usize = DEFAULT.causal_cone_max_sv_qubits;
+
+/// Statevector amplitude updates priced at one `mps_apply_cost` unit when comparing
+/// clustered causal cone statevector work against exact 1D MPS.
+pub(crate) const CAUSAL_CONE_SV_AMPLITUDES_PER_MPS_UNIT: f64 =
+    DEFAULT.causal_cone_sv_amplitudes_per_mps_unit;
+
+/// Fixed per-cluster setup overhead in `mps_apply_cost` units for causal cone clustering
+/// on exact 1D MPS circuits.
+pub(crate) const CAUSAL_CONE_CLUSTER_MPS_OVERHEAD: f64 = DEFAULT.causal_cone_cluster_mps_overhead;
 
 /// Ratio of statevector amplitudes to Clifford register units used to decide register vs
 /// dense sampling.

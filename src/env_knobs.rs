@@ -61,7 +61,7 @@ pub(crate) fn parse_path_knob(raw: Option<std::ffi::OsString>) -> PathKnob {
 /// `PRISM_BENCH_VARIANT=<letter>`, read once. `a` is the base; each switched change in one
 /// interleaved run claims its own letter. Branch on it coarsely, never in a gate inner loop.
 #[cfg(feature = "bench-internal")]
-pub fn bench_variant(letter: char) -> bool {
+pub(crate) fn bench_variant(letter: char) -> bool {
     static VARIANT: std::sync::OnceLock<Option<char>> = std::sync::OnceLock::new();
     let variant = VARIANT.get_or_init(|| {
         let value = std::env::var("PRISM_BENCH_VARIANT").ok()?;
@@ -74,7 +74,7 @@ pub fn bench_variant(letter: char) -> bool {
 
 /// [`bench_variant`]`('b')`.
 #[cfg(feature = "bench-internal")]
-pub fn bench_variant_b() -> bool {
+pub(crate) fn bench_variant_b() -> bool {
     bench_variant('b')
 }
 

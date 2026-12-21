@@ -1239,6 +1239,93 @@ fn bench_gpu_observable_and_export(c: &mut Criterion) {
                 )
             });
         });
+        let mut real_circuit = Circuit::new(n, 0);
+        for layer in 0..5 {
+            for q in 0..n {
+                real_circuit.add_gate(Gate::Ry(0.19 + 0.07 * ((q + layer) as f64)), &[q]);
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                real_circuit.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+            for q in (layer..n).step_by(3) {
+                real_circuit.add_gate(Gate::Cx, &[q, (q + 5) % n]);
+            }
+        }
+        for q in 0..n {
+            real_circuit.add_gate(Gate::Ry(0.31 + 0.05 * (q as f64)), &[q]);
+        }
+        let even_jw_terms: Vec<(f64, Vec<PauliTerm>)> =
+            circuits::jordan_wigner_hamiltonian(n, 3000, SEED)
+                .into_iter()
+                .filter(|(_, factors)| {
+                    factors
+                        .iter()
+                        .filter(|t| matches!(t.axis, prism_q::PauliAxis::Y))
+                        .count()
+                        .is_multiple_of(2)
+                })
+                .collect();
+        let even_jw_obs = PauliObservable::from_terms(even_jw_terms).unwrap();
+        let auto_gpu = BackendKind::AutoGpu {
+            context: ctx.clone(),
+        };
+        let mut heis_obs = PauliObservable::new();
+        for q in 0..n - 1 {
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::x(q), PauliTerm::x(q + 1)])
+                .unwrap();
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::y(q), PauliTerm::y(q + 1)])
+                .unwrap();
+            heis_obs
+                .add_term(1.0, vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+                .unwrap();
+        }
+        group.bench_with_input(
+            BenchmarkId::new("real_heisenberg", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_variance(&heis_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_variance(&even_jw_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("real_jw_3000_exp", n),
+            &real_circuit,
+            |b, circ| {
+                b.iter(|| {
+                    black_box(
+                        sim::simulate(circ)
+                            .backend(auto_gpu.clone())
+                            .seed(SEED)
+                            .observable_expectation(&even_jw_obs)
+                            .unwrap(),
+                    )
+                });
+            },
+        );
         group.finish();
     }
 
@@ -1588,6 +1675,28 @@ fn spectral_hea_circuit(n: usize, depth: usize) -> Circuit {
     c
 }
 
+fn spectral_real_hea_circuit(n: usize, depth: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    let mut state: u64 = SEED.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_angle = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        0.15 + 2.6 * u
+    };
+    for layer in 0..depth {
+        for q in 0..n {
+            c.add_gate(Gate::Ry(next_angle()), &[q]);
+        }
+        let offset = layer % 2;
+        for q in (offset..n - 1).step_by(2) {
+            c.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    c
+}
+
 fn bench_gpu_spectral_dm(c: &mut Criterion) {
     use prism_q::engines::spectral_dm::{
         SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient_with_gpu,
@@ -1648,6 +1757,27 @@ fn bench_gpu_spectral_dm(c: &mut Criterion) {
                 black_box(st.pauli_expectation(&obs).unwrap())
             });
         });
+
+        let real_circuit = spectral_real_hea_circuit(n, 3);
+        let real_noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&real_circuit)
+            .unwrap();
+        group.bench_function(BenchmarkId::new("real_hea_d3_r32", n), |b| {
+            b.iter(|| {
+                let mut st = SpectralDmState::new_with_gpu(n, opts, ctx.clone()).unwrap();
+                st.evolve(black_box(&real_circuit), Some(black_box(&real_noise)))
+                    .unwrap();
+                black_box(st.pauli_expectation(&obs).unwrap())
+            });
+        });
     }
 
     let grad_n = 16;
@@ -1682,6 +1812,39 @@ fn bench_gpu_spectral_dm(c: &mut Criterion) {
                     Some(black_box(&noise)),
                     black_box(&ham),
                     black_box(&params),
+                    grad_opts,
+                    ctx.clone(),
+                )
+                .unwrap();
+                black_box(out.gradient)
+            });
+        });
+
+        let real_grad_circuit = spectral_real_hea_circuit(grad_n, 2);
+        let real_grad_noise = NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all().arity(1),
+                NoiseChannel::Depolarizing { p: 3e-4 },
+            )
+            .after_gates_joint(
+                GateFilter::all().arity(2),
+                NoiseChannel::TwoQubitDepolarizing { p: 8e-4 },
+            )
+            .build(&real_grad_circuit)
+            .unwrap();
+        let real_params = Parameters::all_rotations(&real_grad_circuit);
+        let real_ham = PauliObservable::from_terms([
+            (1.0, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+            (-0.5, vec![PauliTerm::x(4), PauliTerm::x(9)]),
+        ])
+        .unwrap();
+        group.bench_function(BenchmarkId::new("real_gradient_d2_r32", grad_n), |b| {
+            b.iter(|| {
+                let out = run_spectral_dm_gradient_with_gpu(
+                    black_box(&real_grad_circuit),
+                    Some(black_box(&real_grad_noise)),
+                    black_box(&real_ham),
+                    black_box(&real_params),
                     grad_opts,
                     ctx.clone(),
                 )
@@ -2141,7 +2304,202 @@ fn bench_gpu_adjoint(c: &mut Criterion) {
                     black_box(g.gradient)
                 });
             });
+            let real_hea = hea_real_circuit(n, 2);
+            let real_params = Parameters::all_rotations(&real_hea);
+            let even_jw_terms: Vec<(f64, Vec<PauliTerm>)> =
+                circuits::jordan_wigner_hamiltonian(n, 3000, SEED)
+                    .into_iter()
+                    .filter(|(_, factors)| {
+                        factors
+                            .iter()
+                            .filter(|t| matches!(t.axis, prism_q::PauliAxis::Y))
+                            .count()
+                            .is_multiple_of(2)
+                    })
+                    .collect();
+            let even_jw_ham = PauliObservable::from_terms(even_jw_terms).unwrap();
+            group.bench_function(BenchmarkId::new("real_jw_3000_gpu", n), |b| {
+                b.iter(|| {
+                    let g = prism_q::simulate(black_box(&real_hea))
+                        .backend(BackendKind::StatevectorGpu {
+                            context: ctx.clone(),
+                        })
+                        .seed(42)
+                        .expectation_gradient(black_box(&even_jw_ham), black_box(&real_params))
+                        .unwrap();
+                    black_box(g.gradient)
+                });
+            });
+
+            let points: Vec<Vec<f64>> = (0..5)
+                .map(|k| {
+                    (0..hea_params.num_slots())
+                        .map(|j| 0.13 * (k + 1) as f64 + 0.017 * j as f64)
+                        .collect()
+                })
+                .collect();
+            let mut prepared = prism_q::PreparedCircuit::with_backend(
+                hea.clone(),
+                hea_params.clone(),
+                BackendKind::StatevectorGpu {
+                    context: ctx.clone(),
+                },
+            )
+            .unwrap()
+            .prepare_adjoint(&jw_ham)
+            .unwrap();
+            group.bench_function(BenchmarkId::new("prepared_jw_3000_gpu", n), |b| {
+                b.iter(|| {
+                    for vals in &points {
+                        black_box(prepared.evaluate(black_box(vals)).unwrap().gradient);
+                    }
+                });
+            });
         }
+
+        let real_circ = hea_real_circuit(n, 5);
+        let real_params = Parameters::all_rotations(&real_circ);
+        let real_ham = ising_hamiltonian(n);
+        if ctx.fits_real_statevector(n + 1).unwrap_or(false) {
+            let points: Vec<Vec<f64>> = (0..10)
+                .map(|k| {
+                    (0..real_params.num_slots())
+                        .map(|j| -0.19 * (k + 1) as f64 + 0.023 * j as f64)
+                        .collect()
+                })
+                .collect();
+            let mut prepared = prism_q::PreparedCircuit::with_backend(
+                real_circ,
+                real_params.clone(),
+                BackendKind::StatevectorGpu {
+                    context: ctx.clone(),
+                },
+            )
+            .unwrap()
+            .prepare_adjoint(&real_ham)
+            .unwrap();
+            group.bench_function(BenchmarkId::new("prepared_hea_real_l5_gpu", n), |b| {
+                b.iter(|| {
+                    for vals in &points {
+                        black_box(prepared.evaluate(black_box(vals)).unwrap().gradient);
+                    }
+                });
+            });
+        }
+    }
+
+    {
+        // One-shot AutoGpu expectation_gradient on a U(1)-conserving 24q 3x4 Hubbard circuit.
+        let (rows, cols, n_up, n_dn, depth) = (3usize, 4usize, 4usize, 4usize, 4usize);
+        let sites = rows * cols;
+        let n = 2 * sites;
+        let mut circ = Circuit::new(n, 0);
+        for i in 0..n_up {
+            circ.add_gate(Gate::X, &[i]);
+        }
+        for i in 0..n_dn {
+            circ.add_gate(Gate::X, &[sites + i]);
+        }
+        let mut edges = Vec::new();
+        for r in 0..rows {
+            for col in 0..cols {
+                let s = r * cols + col;
+                if col + 1 < cols {
+                    edges.push((s, s + 1));
+                }
+                if r + 1 < rows {
+                    edges.push((s, s + cols));
+                }
+            }
+        }
+        let mut state = SEED ^ 0x517C_C1B7_2722_0A95;
+        let mut next_angle = |lo: f64, hi: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+            lo + (hi - lo) * u
+        };
+        for _ in 0..depth {
+            for &(a, b) in &edges {
+                let t_up = next_angle(-0.4, 0.4);
+                circ.add_pauli_rotation(t_up, &[PauliTerm::x(a), PauliTerm::x(b)]);
+                circ.add_pauli_rotation(t_up, &[PauliTerm::y(a), PauliTerm::y(b)]);
+                let t_dn = next_angle(-0.4, 0.4);
+                circ.add_pauli_rotation(t_dn, &[PauliTerm::x(sites + a), PauliTerm::x(sites + b)]);
+                circ.add_pauli_rotation(t_dn, &[PauliTerm::y(sites + a), PauliTerm::y(sites + b)]);
+            }
+            for s in 0..sites {
+                circ.add_gate(Gate::Rzz(next_angle(-0.5, 0.5)), &[s, sites + s]);
+                circ.add_gate(Gate::Rz(next_angle(-0.3, 0.3)), &[s]);
+            }
+        }
+        let mut ham = PauliObservable::new();
+        for &(a, b) in &edges {
+            ham.add_term(-0.5, vec![PauliTerm::x(a), PauliTerm::x(b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::y(a), PauliTerm::y(b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::x(sites + a), PauliTerm::x(sites + b)])
+                .unwrap();
+            ham.add_term(-0.5, vec![PauliTerm::y(sites + a), PauliTerm::y(sites + b)])
+                .unwrap();
+        }
+        for s in 0..sites {
+            ham.add_term(0.75, vec![PauliTerm::z(s), PauliTerm::z(sites + s)])
+                .unwrap();
+        }
+        let params = Parameters::all_rotations(&circ);
+        group.bench_function(BenchmarkId::new("auto_gpu_hubbard_4up4dn", n), |b| {
+            b.iter(|| {
+                let g = prism_q::simulate(black_box(&circ))
+                    .gpu_auto(ctx.clone())
+                    .seed(42)
+                    .expectation_gradient(black_box(&ham), black_box(&params))
+                    .unwrap();
+                black_box(g.gradient)
+            });
+        });
+
+        // One-shot AutoGpu expectation_gradient on a U(1)-conserving 24q XY-QAOA circuit (k=4).
+        let mut xy_circ = Circuit::new(n, 0);
+        for i in 0..4usize {
+            xy_circ.add_gate(Gate::X, &[(i * n) / 4]);
+        }
+        let ring: Vec<(usize, usize)> = (0..n).map(|q| (q, (q + 1) % n)).collect();
+        for _ in 0..4usize {
+            for &(a, b) in &ring {
+                xy_circ.add_gate(Gate::Rzz(next_angle(-0.4, 0.4)), &[a, b]);
+            }
+            for &(a, b) in &ring {
+                let beta = next_angle(-0.35, 0.35);
+                xy_circ.add_pauli_rotation(beta, &[PauliTerm::x(a), PauliTerm::x(b)]);
+                xy_circ.add_pauli_rotation(beta, &[PauliTerm::y(a), PauliTerm::y(b)]);
+            }
+        }
+        let mut xy_ham = PauliObservable::new();
+        for &(a, b) in &ring {
+            xy_ham
+                .add_term(0.5, vec![PauliTerm::z(a), PauliTerm::z(b)])
+                .unwrap();
+            xy_ham
+                .add_term(-0.25, vec![PauliTerm::x(a), PauliTerm::x(b)])
+                .unwrap();
+            xy_ham
+                .add_term(-0.25, vec![PauliTerm::y(a), PauliTerm::y(b)])
+                .unwrap();
+        }
+        let xy_params = Parameters::all_rotations(&xy_circ);
+        group.bench_function(BenchmarkId::new("auto_gpu_xy_qaoa_k4", n), |b| {
+            b.iter(|| {
+                let g = prism_q::simulate(black_box(&xy_circ))
+                    .gpu_auto(ctx.clone())
+                    .seed(42)
+                    .expectation_gradient(black_box(&xy_ham), black_box(&xy_params))
+                    .unwrap();
+                black_box(g.gradient)
+            });
+        });
     }
 
     group.finish();
@@ -2215,6 +2573,142 @@ fn bench_gpu_pauli_rot_and_rdm(c: &mut Criterion) {
     group.finish();
 }
 
+fn gpu_bb_qldpc_fixture(
+    l: usize,
+    m: usize,
+    a_terms: [(usize, usize); 3],
+    b_terms: [(usize, usize); 3],
+    rounds: usize,
+    p: f64,
+    shots: usize,
+) -> (prism_q::DetectorErrorModel, prism_q::PackedShots) {
+    let block = l * m;
+    let num_detectors = rounds * block;
+    let shift = |row: usize, dx: usize, dy: usize| -> usize {
+        let rx = row / m;
+        let ry = row % m;
+        ((rx + dx) % l) * m + ((ry + dy) % m)
+    };
+    let mut text = String::new();
+    let mut columns: Vec<Vec<usize>> = Vec::new();
+    for r in 0..rounds {
+        for side in 0..2 {
+            let terms = if side == 0 { a_terms } else { b_terms };
+            for q in 0..block {
+                let mut dets = Vec::with_capacity(3);
+                for (dx, dy) in terms {
+                    dets.push(r * block + shift(q, (l - dx % l) % l, (m - dy % m) % m));
+                }
+                dets.sort_unstable();
+                text.push_str(&format!("error({p})"));
+                for &d in &dets {
+                    text.push_str(&format!(" D{d}"));
+                }
+                if side == 0 && q < 12 {
+                    text.push_str(&format!(" L{q}"));
+                }
+                text.push('\n');
+                columns.push(dets);
+            }
+        }
+        if r + 1 < rounds {
+            for c in 0..block {
+                let d0 = r * block + c;
+                let d1 = (r + 1) * block + c;
+                text.push_str(&format!("error({p}) D{d0} D{d1}\n"));
+                columns.push(vec![d0, d1]);
+            }
+        }
+    }
+    let model = prism_q::DetectorErrorModel::from_text(&text).unwrap();
+    let mut state = SEED ^ (shots as u64) ^ p.to_bits();
+    let mut next_u = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+    let s_words = shots.div_ceil(64);
+    let mut mm_data = vec![0u64; num_detectors * s_words];
+    for shot in 0..shots {
+        for dets in &columns {
+            if next_u() < p {
+                for &d in dets {
+                    mm_data[d * s_words + shot / 64] ^= 1u64 << (shot % 64);
+                }
+            }
+        }
+    }
+    let dets = prism_q::PackedShots::from_meas_major(mm_data, shots, num_detectors);
+    (model, dets)
+}
+
+fn bench_gpu_qec_relay_bp(c: &mut Criterion) {
+    let Some(ctx) = shared_ctx() else { return };
+    let shots = if is_fast() { 4096 } else { 65_536 };
+
+    let mut group = c.benchmark_group("gpu_qec_relay_bp");
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(3));
+
+    type BbCase = (
+        &'static str,
+        usize,
+        usize,
+        [(usize, usize); 3],
+        [(usize, usize); 3],
+        f64,
+    );
+    let cases: &[BbCase] = &[
+        (
+            "bb144_r12_p2e-2",
+            12,
+            6,
+            [(3, 0), (0, 1), (0, 2)],
+            [(0, 3), (1, 0), (2, 0)],
+            0.020,
+        ),
+        (
+            "bb144_r12_p1e-4",
+            12,
+            6,
+            [(3, 0), (0, 1), (0, 2)],
+            [(0, 3), (1, 0), (2, 0)],
+            1e-4,
+        ),
+        (
+            "bb288_r12_p15e-3",
+            12,
+            12,
+            [(3, 0), (0, 2), (0, 7)],
+            [(0, 3), (1, 0), (2, 0)],
+            0.015,
+        ),
+    ];
+
+    for &(label, l, m, a_terms, b_terms, p) in cases {
+        let (model, dets) = gpu_bb_qldpc_fixture(l, m, a_terms, b_terms, 12, p, shots);
+        let dec = prism_q::BpOsdDecoder::from_model(&model)
+            .unwrap()
+            .with_localized_statistics(true)
+            .with_relay_legs(8)
+            .with_gpu(ctx.clone());
+        // Warm up Tanner graph upload and kernel cache outside timed iterations.
+        let _ = dec.decode_packed(&dets).unwrap();
+        let _ = ctx.synchronize();
+        group.bench_with_input(BenchmarkId::new(label, shots), &dets, |b, input| {
+            b.iter(|| black_box(dec.decode_packed(black_box(input)).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = common::criterion_config();
@@ -2236,6 +2730,7 @@ criterion_group! {
         bench_gpu_cyclotomic,
         bench_gpu_pauli_path,
         bench_gpu_adjoint,
-        bench_gpu_pauli_rot_and_rdm
+        bench_gpu_pauli_rot_and_rdm,
+        bench_gpu_qec_relay_bp
 }
 criterion_main!(benches);

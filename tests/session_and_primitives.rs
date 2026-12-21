@@ -18,6 +18,9 @@ use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+#[cfg(feature = "gpu")]
+mod gpu_device;
+
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
 
@@ -1069,10 +1072,7 @@ fn deferred_and_fused_restore_matches_eager_at_15_qubits() {
 #[cfg(feature = "gpu")]
 #[test]
 fn gpu_session_and_device_resident_checkpoints_match_cpu() {
-    let Ok(ctx) = prism_q::gpu::GpuContext::new(0) else {
-        if std::env::var("PRISM_REQUIRE_GPU").is_ok() {
-            panic!("PRISM_REQUIRE_GPU set but no CUDA device available");
-        }
+    let Some(ctx) = gpu_device::context() else {
         return;
     };
 
@@ -1221,5 +1221,93 @@ fn gpu_session_and_device_resident_checkpoints_match_cpu() {
             &dm_fork.density_matrix().unwrap(),
             &dm_cpu.density_matrix().unwrap()
         ) < 1e-11
+    );
+}
+
+#[test]
+#[should_panic(expected = "must be finite")]
+fn circuit_add_gate_rejects_nan_angle() {
+    let mut c = Circuit::new(1, 0);
+    c.add_gate(Gate::Ry(f64::NAN), &[0]);
+}
+
+#[test]
+#[should_panic(expected = "must be finite")]
+fn circuit_add_pauli_rotation_rejects_inf_angle() {
+    let mut c = Circuit::new(2, 0);
+    c.add_pauli_rotation(
+        f64::INFINITY,
+        &[
+            PauliTerm::new(0, PauliAxis::X),
+            PauliTerm::new(1, PauliAxis::Z),
+        ],
+    );
+}
+
+#[test]
+#[should_panic(expected = "not unitary")]
+fn gate_cu_rejects_non_unitary_matrix() {
+    let non_unitary = [[Complex64::new(2.0, 0.0), ZERO], [ZERO, ONE]];
+    let _ = Gate::cu(non_unitary);
+}
+
+#[test]
+#[should_panic(expected = "not unitary")]
+fn gate_mcu_rejects_non_unitary_matrix() {
+    let non_unitary = [[Complex64::new(0.5, 0.0), ZERO], [ZERO, ONE]];
+    let _ = Gate::mcu(non_unitary, 2);
+}
+
+#[test]
+#[should_panic(expected = "not finite")]
+fn gate_cu_rejects_nan_matrix_entry() {
+    let bad = [[Complex64::new(f64::NAN, 0.0), ZERO], [ZERO, ONE]];
+    let _ = Gate::cu(bad);
+}
+
+#[test]
+fn session_and_simulate_reject_non_finite_angles_cleanly() {
+    let mut session = Session::new(2, BackendKind::Statevector, 42).unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let err = session.apply_gate(&Gate::Rx(bad), &[0]).unwrap_err();
+        assert!(matches!(err, PrismError::InvalidParameter { .. }));
+    }
+
+    // Even when a caller bypasses Circuit::add_gate and pushes directly onto
+    // circuit.instructions, simulate() and Session::apply_circuit reject non-finite
+    // angles cleanly instead of corrupting sampling or panicking in MPS SVD.
+    let mut raw = Circuit::new(2, 2);
+    raw.instructions.push(prism_q::circuit::Instruction::Gate {
+        gate: Gate::Ry(f64::NAN),
+        targets: prism_q::circuit::SmallVec::from_slice(&[0]),
+    });
+    raw.add_gate(Gate::Cx, &[0, 1]);
+    raw.measure_all();
+
+    for kind in [
+        BackendKind::Auto,
+        BackendKind::Statevector,
+        BackendKind::Mps { max_bond_dim: 16 },
+    ] {
+        let err = simulate(&raw).backend(kind).seed(42).shots(16).unwrap_err();
+        assert!(matches!(err, PrismError::InvalidParameter { .. }));
+    }
+
+    let err = session.apply_circuit(&raw).unwrap_err();
+    assert!(matches!(err, PrismError::InvalidParameter { .. }));
+
+    // Internal Gate::Fused preserves non-unitary finite matrix support.
+    let mut fused_c = Circuit::new(1, 0);
+    let non_unitary_finite = [
+        [Complex64::new(0.3, 0.1), Complex64::new(-0.2, 0.4)],
+        [Complex64::new(0.5, -0.3), Complex64::new(0.1, 0.2)],
+    ];
+    fused_c.add_gate(Gate::Fused(Box::new(non_unitary_finite)), &[0]);
+    assert!(
+        simulate(&fused_c)
+            .backend(BackendKind::Statevector)
+            .seed(42)
+            .run()
+            .is_ok()
     );
 }

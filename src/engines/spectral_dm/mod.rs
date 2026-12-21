@@ -15,8 +15,14 @@ use crate::limits::ResolvedLimits;
 mod evolve;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod gpu_real;
+#[cfg(feature = "gpu")]
+mod gpu_real_grad;
 mod gradient;
 mod linalg;
+#[cfg(feature = "gpu")]
+mod linalg_real;
 #[cfg(test)]
 mod tests;
 mod validate;

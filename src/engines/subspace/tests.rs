@@ -12,7 +12,7 @@ use crate::gates::Gate;
 use crate::limits::{Limits, ResolvedLimits};
 use crate::metadata::ResolvedBackend;
 use crate::observable::PauliObservable;
-use crate::pauli::PauliTerm;
+use crate::pauli::{PauliAxis, PauliTerm};
 use crate::sim::{BackendKind, PlannedExactness, Query, simulate};
 
 use super::SubspaceEngine;
@@ -845,10 +845,28 @@ fn subspace_sample_basis_states_skips_zero_probability_boundaries() {
 
 #[test]
 fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
+    use crate::circuit::{Instruction, SmallVec};
+    use crate::gates::PauliRotData;
+
+    let push_raw_pr = |c: &mut Circuit, theta: f64, axes: &[PauliAxis], targets: &[usize]| {
+        c.instructions.push(Instruction::Gate {
+            gate: Gate::PauliRot(Box::new(PauliRotData {
+                theta,
+                axes: axes.to_vec(),
+            })),
+            targets: SmallVec::from_slice(targets),
+        });
+    };
+
     // 1. PauliRot(XX, NaN) paired with PauliRot(YY, 0.5) must be rejected.
     let mut c_w2_nan = Circuit::new(4, 0);
     c_w2_nan.add_gate(Gate::X, &[0]);
-    c_w2_nan.add_pauli_rotation(f64::NAN, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    push_raw_pr(
+        &mut c_w2_nan,
+        f64::NAN,
+        &[PauliAxis::X, PauliAxis::X],
+        &[0, 1],
+    );
     c_w2_nan.add_pauli_rotation(0.5, &[PauliTerm::y(0), PauliTerm::y(1)]);
     assert!(
         detect_subspace_plan_unconstrained(&c_w2_nan, false).is_none(),
@@ -858,15 +876,32 @@ fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
     // 2. Infinite rotation angles must be rejected.
     let mut c_w2_inf = Circuit::new(4, 0);
     c_w2_inf.add_gate(Gate::X, &[0]);
-    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::x(0), PauliTerm::x(1)]);
-    c_w2_inf.add_pauli_rotation(f64::INFINITY, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    push_raw_pr(
+        &mut c_w2_inf,
+        f64::INFINITY,
+        &[PauliAxis::X, PauliAxis::X],
+        &[0, 1],
+    );
+    push_raw_pr(
+        &mut c_w2_inf,
+        f64::INFINITY,
+        &[PauliAxis::Y, PauliAxis::Y],
+        &[0, 1],
+    );
     assert!(detect_subspace_plan_unconstrained(&c_w2_inf, false).is_none());
 
     // 3. Weight-4 group with a NaN angle must be rejected.
     let mut c_w4_nan = Circuit::new(4, 0);
     c_w4_nan.add_gate(Gate::X, &[0]);
     c_w4_nan.add_gate(Gate::X, &[2]);
-    add_uccsd_double_excitation(&mut c_w4_nan, 0, 1, 2, 3, f64::NAN);
+    add_uccsd_double_excitation(&mut c_w4_nan, 0, 1, 2, 3, 0.25);
+    if let Some(Instruction::Gate {
+        gate: Gate::PauliRot(data),
+        ..
+    }) = c_w4_nan.instructions.last_mut()
+    {
+        data.set_theta(f64::NAN);
+    }
     assert!(detect_subspace_plan_unconstrained(&c_w4_nan, false).is_none());
 
     // 4. 4-qubit dense matrix containing NaN must be rejected by try_unitary4_as_mix4q.
@@ -879,4 +914,156 @@ fn subspace_detect_rejects_nan_and_inf_pauli_rotations_and_unitaries() {
     mat[0] = Complex64::new(1.0, 0.0);
     mat[1] = Complex64::new(f64::NAN, 0.0);
     assert!(super::detect::try_unitary4_as_mix4q(&[0, 1, 2, 3], &mat).is_none());
+}
+
+fn paired_u1_parameters(circuit: &Circuit) -> (Parameters, Vec<f64>) {
+    use crate::circuit::Instruction;
+
+    let mut links = Vec::new();
+    let mut base_values = Vec::new();
+    let mut i = 0usize;
+    while i < circuit.instructions.len() {
+        let Instruction::Gate { gate, .. } = &circuit.instructions[i] else {
+            i += 1;
+            continue;
+        };
+        let Some(theta) = gate.angle() else {
+            i += 1;
+            continue;
+        };
+        let slot = base_values.len();
+        base_values.push(theta);
+        links.push(ParamLink {
+            instruction: i,
+            slot,
+            scale: 1.0,
+            offset: 0.0,
+        });
+        // Pair adjacent XX + YY hops into one shared U(1)-conserving parameter slot.
+        if matches!(gate, Gate::PauliRot(_))
+            && i + 1 < circuit.instructions.len()
+            && let Instruction::Gate {
+                gate: next_gate @ Gate::PauliRot(_),
+                ..
+            } = &circuit.instructions[i + 1]
+            && next_gate.angle().is_some_and(|t| (t - theta).abs() < 1e-12)
+        {
+            links.push(ParamLink {
+                instruction: i + 1,
+                slot,
+                scale: 1.0,
+                offset: 0.0,
+            });
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    (
+        Parameters::from_links(links, base_values.len()),
+        base_values,
+    )
+}
+
+#[test]
+fn prepared_adjoint_subspace_cached_evaluate_matches_one_shot_and_zero_angles() {
+    use crate::PreparedCircuit;
+
+    // 1. Bipartite 2-sector 16q Hubbard (2 up, 2 dn): compression = 65536 / 784 > 83x.
+    let (hub_circ, hub_ham) = build_hubbard_circuit(2, 4, 2, 2, 2, false, TEST_SEED + 31);
+    let (hub_params, hub_v0) = paired_u1_parameters(&hub_circ);
+    let hub_v1: Vec<f64> = hub_v0
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| v * 0.7 - 0.13 + 0.02 * (k as f64))
+        .collect();
+    let hub_zeros = vec![0.0; hub_v0.len()];
+
+    let mut hub_prepared = PreparedCircuit::new(hub_circ.clone(), hub_params.clone())
+        .unwrap()
+        .prepare_adjoint(&hub_ham)
+        .unwrap();
+
+    for (label, vals) in [("v0", &hub_v0), ("v1", &hub_v1), ("zeros", &hub_zeros)] {
+        let got = hub_prepared.evaluate(vals).unwrap();
+        let bound = hub_params.bind(&hub_circ, vals).unwrap();
+        let expected = run_expectation_gradient(&bound, &hub_ham, &hub_params, TEST_SEED).unwrap();
+        assert!(
+            (got.value - expected.value).abs() < 1e-12,
+            "hubbard {label} value mismatch: got={} ref={}",
+            got.value,
+            expected.value
+        );
+        for (s, (&g, &r)) in got.gradient.iter().zip(&expected.gradient).enumerate() {
+            assert!(
+                (g - r).abs() < 1e-11,
+                "hubbard {label} grad[{s}] mismatch: got={g} ref={r}"
+            );
+        }
+    }
+
+    // Exercise evaluate_many (including parallel worker cloning when parallel is enabled).
+    let batch_vals = [hub_v0.clone(), hub_v1.clone(), hub_zeros.clone()];
+    let batch_got = hub_prepared.evaluate_many(&batch_vals).unwrap();
+    for (vals, got) in batch_vals.iter().zip(&batch_got) {
+        let bound = hub_params.bind(&hub_circ, vals).unwrap();
+        let expected = run_expectation_gradient(&bound, &hub_ham, &hub_params, TEST_SEED).unwrap();
+        assert!((got.value - expected.value).abs() < 1e-12);
+        for (&g, &r) in got.gradient.iter().zip(&expected.gradient) {
+            assert!((g - r).abs() < 1e-11);
+        }
+    }
+
+    // 2. Single-sector half-split 18q XY-QAOA (k = 2): compression = 262144 / 153 > 1700x.
+    let mut xy_circ = Circuit::new(18, 0);
+    xy_circ.add_gate(Gate::X, &[0]);
+    xy_circ.add_gate(Gate::X, &[9]);
+    let mut rng = ChaCha8Rng::seed_from_u64(TEST_SEED + 41);
+    for _ in 0..2 {
+        for q in 0..18 {
+            let g = rng.random_range(-0.4..0.4);
+            xy_circ.add_gate(Gate::Rzz(g), &[q, (q + 1) % 18]);
+        }
+        for q in 0..18 {
+            let b = rng.random_range(-0.35..0.35);
+            add_xy_hop(&mut xy_circ, q, (q + 1) % 18, b);
+        }
+    }
+    let mut xy_ham = PauliObservable::new();
+    for q in 0..18 {
+        let nxt = (q + 1) % 18;
+        xy_ham
+            .add_term(0.5, vec![PauliTerm::z(q), PauliTerm::z(nxt)])
+            .unwrap();
+        xy_ham
+            .add_term(-0.25, vec![PauliTerm::x(q), PauliTerm::x(nxt)])
+            .unwrap();
+        xy_ham
+            .add_term(-0.25, vec![PauliTerm::y(q), PauliTerm::y(nxt)])
+            .unwrap();
+    }
+    let (xy_params, xy_v0) = paired_u1_parameters(&xy_circ);
+    let xy_v1: Vec<f64> = xy_v0.iter().map(|&v| -0.6 * v + 0.19).collect();
+    let mut xy_prepared = PreparedCircuit::new(xy_circ.clone(), xy_params.clone())
+        .unwrap()
+        .prepare_adjoint(&xy_ham)
+        .unwrap();
+
+    for (label, vals) in [("v0", &xy_v0), ("v1", &xy_v1)] {
+        let got = xy_prepared.evaluate(vals).unwrap();
+        let bound = xy_params.bind(&xy_circ, vals).unwrap();
+        let expected = run_expectation_gradient(&bound, &xy_ham, &xy_params, TEST_SEED).unwrap();
+        assert!(
+            (got.value - expected.value).abs() < 1e-12,
+            "xy_qaoa {label} value mismatch: got={} ref={}",
+            got.value,
+            expected.value
+        );
+        for (s, (&g, &r)) in got.gradient.iter().zip(&expected.gradient).enumerate() {
+            assert!(
+                (g - r).abs() < 1e-11,
+                "xy_qaoa {label} grad[{s}] mismatch: got={g} ref={r}"
+            );
+        }
+    }
 }

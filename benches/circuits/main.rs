@@ -8,6 +8,7 @@ use criterion::{criterion_group, criterion_main};
 #[path = "../common/mod.rs"]
 mod common;
 
+mod analyzer;
 mod clifford_t;
 mod density_matrix;
 mod dispatch_qasm;
@@ -50,6 +51,7 @@ criterion_group! {
         sampling_noise::register,
         density_matrix::register,
         dynamic::register,
-        session_primitives::register
+        session_primitives::register,
+        analyzer::register
 }
 criterion_main!(benches);

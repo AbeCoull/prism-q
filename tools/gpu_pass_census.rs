@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 
+use prism_q::__bench::gpu_pass_census;
 use prism_q::StatevectorBackend;
 use prism_q::backend::Backend;
 use prism_q::circuit::fusion::fuse_circuit_for_profile;
@@ -80,10 +81,10 @@ fn main() {
             let mut backend = StatevectorBackend::new(42).with_gpu(ctx.clone());
             backend.init(n, 0).unwrap();
             let fused = fuse_for(&backend, &circuit);
-            let before = ctx.pass_census();
+            let before = gpu_pass_census(&ctx);
             backend.apply_instructions(&fused.instructions).unwrap();
             ctx.synchronize().unwrap();
-            let census = ctx.pass_census() - before;
+            let census = gpu_pass_census(&ctx) - before;
             println!(
                 "{:<12} {:>3} {:>7} {:>7} {:>9} {:>7} {:>7} {:>7} {:>8} {:>6}",
                 name,

@@ -5,8 +5,8 @@ use numpy::PyArray1;
 use prism_q::engines::homological::ErrorChainComplex;
 use prism_q::sim::calibration::presets;
 use prism_q::{
-    DeviceCalibration, DriftDistribution, GateFilter, GateTimes, NoiseBuilder, NoiseChannel,
-    NoiseEvent, NoiseModel, PauliAxis,
+    DeviceCalibration, DriftDistribution, GateCalibration, GateFilter, GateTimes, NoiseBuilder,
+    NoiseChannel, NoiseEvent, NoiseModel, PauliAxis, QubitCalibration,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
@@ -582,6 +582,133 @@ impl PyNoiseModel {
     }
 }
 
+/// Coherence times and readout error rates of one qubit.
+#[pyclass(
+    name = "QubitCalibration",
+    module = "prism_q",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct PyQubitCalibration(pub(crate) QubitCalibration);
+
+#[pymethods]
+impl PyQubitCalibration {
+    #[new]
+    #[pyo3(signature = (t1, t2, p01 = 0.0, p10 = 0.0))]
+    fn new(t1: f64, t2: f64, p01: f64, p10: f64) -> Self {
+        Self(QubitCalibration { t1, t2, p01, p10 })
+    }
+
+    #[getter]
+    fn t1(&self) -> f64 {
+        self.0.t1
+    }
+
+    #[getter]
+    fn t2(&self) -> f64 {
+        self.0.t2
+    }
+
+    #[getter]
+    fn p01(&self) -> f64 {
+        self.0.p01
+    }
+
+    #[getter]
+    fn p10(&self) -> f64 {
+        self.0.p10
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "QubitCalibration(t1={}, t2={}, p01={}, p10={})",
+            self.0.t1, self.0.t2, self.0.p01, self.0.p10
+        )
+    }
+}
+
+/// Duration in seconds and depolarizing error rate of one gate family or qubit pair.
+#[pyclass(
+    name = "GateCalibration",
+    module = "prism_q",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct PyGateCalibration(pub(crate) GateCalibration);
+
+#[pymethods]
+impl PyGateCalibration {
+    #[new]
+    fn new(time: f64, error: f64) -> Self {
+        Self(GateCalibration { time, error })
+    }
+
+    #[getter]
+    fn time(&self) -> f64 {
+        self.0.time
+    }
+
+    #[getter]
+    fn error(&self) -> f64 {
+        self.0.error
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "GateCalibration(time={}, error={})",
+            self.0.time, self.0.error
+        )
+    }
+}
+
+struct QubitCalArg(QubitCalibration);
+
+impl<'py> FromPyObject<'_, 'py> for QubitCalArg {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(cal) = obj.extract::<PyQubitCalibration>() {
+            return Ok(Self(cal.0));
+        }
+        if let Ok((t1, t2, p01, p10)) = obj.extract::<(f64, f64, f64, f64)>() {
+            return Ok(Self(QubitCalibration { t1, t2, p01, p10 }));
+        }
+        if let Ok((t1, t2)) = obj.extract::<(f64, f64)>() {
+            return Ok(Self(QubitCalibration {
+                t1,
+                t2,
+                p01: 0.0,
+                p10: 0.0,
+            }));
+        }
+        Err(pyo3::exceptions::PyTypeError::new_err(
+            "expected QubitCalibration or a (t1, t2) / (t1, t2, p01, p10) tuple",
+        ))
+    }
+}
+
+struct GateCalArg(GateCalibration);
+
+impl<'py> FromPyObject<'_, 'py> for GateCalArg {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(cal) = obj.extract::<PyGateCalibration>() {
+            return Ok(Self(cal.0));
+        }
+        if let Ok((time, error)) = obj.extract::<(f64, f64)>() {
+            return Ok(Self(GateCalibration { time, error }));
+        }
+        Err(pyo3::exceptions::PyTypeError::new_err(
+            "expected GateCalibration or a (time, error) tuple",
+        ))
+    }
+}
+
 /// A device calibration table: per-qubit coherence times and readout rates,
 /// per-family gate durations and error rates. Lowered onto a circuit by
 /// `to_noise_model`.
@@ -590,6 +717,18 @@ pub struct PyDeviceCalibration(DeviceCalibration);
 
 #[pymethods]
 impl PyDeviceCalibration {
+    /// Build a calibration table from per-qubit entries and uniform one- and two-qubit
+    /// gate calibrations.
+    #[new]
+    fn new(
+        qubits: Vec<QubitCalArg>,
+        gate1q: GateCalArg,
+        gate2q: GateCalArg,
+    ) -> PyPrismResult<Self> {
+        let qubits = qubits.into_iter().map(|q| q.0).collect();
+        Ok(Self(DeviceCalibration::new(qubits, gate1q.0, gate2q.0)?))
+    }
+
     /// Parse the line-oriented text form: `qubit <n> t1= t2= p01= p10=`,
     /// `gate1q time= error=`, `gate2q time= error=`, `gate2q <a> <b> time= error=`.
     #[staticmethod]
@@ -618,6 +757,48 @@ impl PyDeviceCalibration {
     #[getter]
     fn num_qubits(&self) -> usize {
         self.0.num_qubits()
+    }
+
+    /// Return a copy with an explicit two-qubit entry overriding the unordered pair `(a, b)`.
+    fn with_pair(&self, a: usize, b: usize, gate: GateCalArg) -> PyPrismResult<Self> {
+        Ok(Self(self.0.clone().with_pair(a, b, gate.0)?))
+    }
+
+    /// Calibration entry for `qubit`.
+    fn qubit(&self, qubit: usize) -> PyPrismResult<PyQubitCalibration> {
+        if qubit >= self.0.num_qubits() {
+            return Err(invalid(format!(
+                "qubit {qubit} out of range (calibration has {} qubits)",
+                self.0.num_qubits()
+            )));
+        }
+        Ok(PyQubitCalibration(*self.0.qubit(qubit)))
+    }
+
+    /// Calibration entries for all qubits in index order.
+    fn qubits(&self) -> Vec<PyQubitCalibration> {
+        self.0
+            .qubits()
+            .iter()
+            .copied()
+            .map(PyQubitCalibration)
+            .collect()
+    }
+
+    /// Family calibration for one-qubit gates.
+    fn gate1q(&self) -> PyGateCalibration {
+        PyGateCalibration(*self.0.gate1q())
+    }
+
+    /// Default family calibration for two-qubit gates.
+    fn gate2q(&self) -> PyGateCalibration {
+        PyGateCalibration(*self.0.gate2q())
+    }
+
+    /// Two-qubit gate calibration for unordered pair `(a, b)`: the pair override if set,
+    /// else the family entry.
+    fn gate2q_on(&self, a: usize, b: usize) -> PyGateCalibration {
+        PyGateCalibration(*self.0.gate2q_on(a, b))
     }
 
     /// Thermal relaxation and depolarizing after every gate, readout error on

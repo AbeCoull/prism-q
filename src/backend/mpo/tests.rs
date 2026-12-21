@@ -1084,13 +1084,26 @@ fn mpo_ptm_folding_matches_density_matrix_and_cuts_svds_and_sweeps() {
             mpo_unfolded.apply_noise_event(ev).unwrap();
         }
     }
+    let mut mpo_folded_in_order = MpoBackend::new(42, 256);
+    mpo_folded_in_order.init(n, 0).unwrap();
+    for (inst, events) in c.instructions.iter().zip(&noise.after_gate) {
+        mpo_folded_in_order
+            .apply_circuit_instruction_with_noise(inst, events)
+            .unwrap();
+    }
     assert_eq!(
-        mpo.svd_count + num_2q_noise_events_on_same_pair,
+        mpo_folded_in_order.svd_count + num_2q_noise_events_on_same_pair,
         mpo_unfolded.svd_count,
         "folding should save one SVD per folded 2q noise event: folded={} unfolded={} saved_expected={}",
-        mpo.svd_count,
+        mpo_folded_in_order.svd_count,
         mpo_unfolded.svd_count,
         num_2q_noise_events_on_same_pair
+    );
+    assert!(
+        mpo.svd_count < mpo_unfolded.svd_count,
+        "center-ordered folded evolution should use fewer SVDs than unfolded: folded={} unfolded={}",
+        mpo.svd_count,
+        mpo_unfolded.svd_count
     );
 }
 
@@ -1522,4 +1535,177 @@ fn real_cholesky_qr_right_and_left_scholqr3_and_fallback() {
     let zero_mat = vec![0.0f64; rows * cols];
     assert!(!qr.try_cholesky_qr_right(&zero_mat, rows, cols));
     assert!(!qr.try_cholesky_qr_left(&zero_mat, cols, rows));
+}
+
+#[test]
+fn analytic_2q_ptms_match_unitary_reference_to_machine_precision() {
+    use super::ptm::{CX_PTM_2Q, CZ_PTM_2Q, SWAP_PTM_2Q, ptm_2q_from_unitary, rzz_ptm_2q};
+
+    let cases = [
+        ("Cx", CX_PTM_2Q, ptm_2q_from_unitary(&Gate::Cx.matrix_4x4())),
+        ("Cz", CZ_PTM_2Q, ptm_2q_from_unitary(&Gate::Cz.matrix_4x4())),
+        (
+            "Swap",
+            SWAP_PTM_2Q,
+            ptm_2q_from_unitary(&Gate::Swap.matrix_4x4()),
+        ),
+        (
+            "Rzz(0.73)",
+            rzz_ptm_2q(0.73),
+            ptm_2q_from_unitary(&Gate::Rzz(0.73).matrix_4x4()),
+        ),
+        (
+            "Rzz(-1.9)",
+            rzz_ptm_2q(-1.9),
+            ptm_2q_from_unitary(&Gate::Rzz(-1.9).matrix_4x4()),
+        ),
+    ];
+
+    for (label, got, want) in cases {
+        let mut max_err = 0.0f64;
+        for r in 0..16 {
+            for c in 0..16 {
+                max_err = max_err.max((got[r][c] - want[r][c]).abs());
+            }
+        }
+        assert!(max_err < 1e-14, "{label} PTM max_err={max_err:.3e}");
+    }
+}
+
+#[test]
+fn mpo_center_ordered_sweeps_mitm_routing_and_single_site_marginal_match_dm() {
+    // 1. Noisy brickwork (monomial + sparse PTM contraction + alternating layer sweeps).
+    let n = 8;
+    let c = crate::circuits::brickwork_circuit(n, 6, 0xDEAD_BEEF);
+    let noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.015 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.012 },
+        )
+        .build(&c)
+        .unwrap();
+
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+
+    let mut mpo = MpoBackend::new(42, 256);
+    mpo.evolve_with_noise(&c, Some(&noise)).unwrap();
+
+    let dm_probs = dm.probabilities().unwrap();
+    let mpo_probs = mpo.probabilities().unwrap();
+    for (i, (&d, &m)) in dm_probs.iter().zip(&mpo_probs).enumerate() {
+        assert!((d - m).abs() < 1e-10, "brickwork prob[{i}]: dm={d} mpo={m}");
+    }
+    assert!((dm.purity() - mpo.purity()).abs() < 1e-10);
+
+    // Single-site marginal matches full `marginals()` for every qubit.
+    let all_m = mpo.marginals();
+    for (q, &(ref_p0, ref_p1)) in all_m.iter().enumerate() {
+        let site = mpo.site_for_logical(q);
+        let (p0, p1) = mpo.single_site_marginal(site);
+        assert!((p0 - ref_p0).abs() < 1e-13, "qubit {q} p0={p0} vs {ref_p0}");
+        assert!((p1 - ref_p1).abs() < 1e-13, "qubit {q} p1={p1} vs {ref_p1}");
+    }
+
+    // 2. Non-adjacent routed circuit exercising meet-in-the-middle SWAP routing.
+    let mut routed = Circuit::new(n, 0);
+    for q in 0..n {
+        routed.add_gate(Gate::Ry(0.31 * (q + 1) as f64), &[q]);
+        routed.add_gate(Gate::Rz(-0.23 * (q + 1) as f64), &[q]);
+    }
+    routed.add_gate(Gate::Cx, &[0, 7]);
+    routed.add_gate(Gate::Rzz(0.65), &[6, 1]);
+    routed.add_gate(Gate::Cz, &[2, 5]);
+    routed.add_gate(Gate::Swap, &[7, 2]);
+    routed.add_gate(Gate::Cx, &[1, 6]);
+    let routed_noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.02 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.01 },
+        )
+        .build(&routed)
+        .unwrap();
+
+    let dm_r = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &routed,
+        Some(&routed_noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let mut mpo_r = MpoBackend::new(42, 256);
+    mpo_r
+        .evolve_with_noise(&routed, Some(&routed_noise))
+        .unwrap();
+
+    let dm_rp = dm_r.probabilities().unwrap();
+    let mpo_rp = mpo_r.probabilities().unwrap();
+    for (i, (&d, &m)) in dm_rp.iter().zip(&mpo_rp).enumerate() {
+        assert!((d - m).abs() < 1e-10, "routed prob[{i}]: dm={d} mpo={m}");
+    }
+}
+
+#[test]
+fn mpo_batched_gemm_sampling_matches_dm_and_is_bit_exact_across_thread_counts() {
+    let n = 8;
+    let c = crate::circuits::brickwork_circuit(n, 4, 0xBEEF_4321);
+    let noise = NoiseBuilder::new()
+        .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.02 })
+        .after_gates(
+            GateFilter::all(),
+            NoiseChannel::AmplitudeDamping { gamma: 0.015 },
+        )
+        .build(&c)
+        .unwrap();
+
+    let dm = crate::sim::noise::evolve_density_matrix(
+        &BackendKind::DensityMatrix,
+        &c,
+        Some(&noise),
+        None,
+        42,
+        &ResolvedLimits::process_default(),
+    )
+    .unwrap();
+    let dm_probs = dm.probabilities().unwrap();
+
+    let mut mpo_par = MpoBackend::new(42, 64);
+    mpo_par.evolve_with_noise(&c, Some(&noise)).unwrap();
+    let mut mpo_seq = MpoBackend::new(42, 64);
+    mpo_seq.evolve_with_noise(&c, Some(&noise)).unwrap();
+
+    let shots = 4096usize;
+    let par_samples = mpo_par.sample_basis_states(shots, 321).unwrap();
+    #[cfg(feature = "parallel")]
+    let seq_samples = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| mpo_seq.sample_basis_states(shots, 321).unwrap());
+    #[cfg(not(feature = "parallel"))]
+    let seq_samples = mpo_seq.sample_basis_states(shots, 321).unwrap();
+
+    assert_eq!(par_samples.words(), seq_samples.words());
+
+    let mut counts = vec![0usize; 1 << n];
+    for s in 0..shots {
+        counts[par_samples.words()[s] as usize] += 1;
+    }
+    let mut max_err = 0.0f64;
+    for (idx, &p) in dm_probs.iter().enumerate() {
+        let emp = counts[idx] as f64 / shots as f64;
+        max_err = max_err.max((emp - p).abs());
+    }
+    assert!(max_err < 0.03, "MPO batched sampling max_err={max_err:.4}");
 }

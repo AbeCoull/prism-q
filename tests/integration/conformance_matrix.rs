@@ -5,32 +5,52 @@
 //! the comparison regimes, and the skip contract. This file is the entry point
 //! and the place where the fired skip rules are pinned.
 
+use crate::common;
 use crate::conformance_corpus;
 
 use std::collections::BTreeMap;
 
 use conformance_corpus::{
-    Anchor, AnchorPolicy, CONFORMANCE_SEED, Family, MIN_CONSENSUS_PARTICIPANTS, Regime, SkipReason,
-    assert_amplitudes, assert_deterministic_case, assert_exact_mixture_case,
-    assert_expectation_values, assert_native_sampling, assert_sampled_mixture_case, cases_in,
-    generated_cases, participants,
+    Anchor, AnchorPolicy, CONFORMANCE_SEED, Family, MIN_CONSENSUS_PARTICIPANTS, MPO_MAX_BOND,
+    MPS_TRUNCATION_TOLERANCE, PROB_EPS, Regime, SkipReason, assert_amplitudes,
+    assert_deterministic_case, assert_exact_mixture_case, assert_expectation_values,
+    assert_native_sampling, assert_sampled_mixture_case, cases_in, exact_mixture, generated_cases,
+    hyper_tableau_program, participants, spectral_dm_options, subspace_limits,
 };
+use prism_q::backend::Backend;
+use prism_q::backend::mpo::MpoBackend;
+use prism_q::backend::stabilizer::StabilizerBackend;
+use prism_q::engines::spectral_dm::SpectralDmState;
+use prism_q::{BackendKind, PlannedExactness, Query, ResolvedBackend, sim};
 
 /// Skip rules the corpus is expected to fire. A rule that starts or stops
 /// firing changes what the harness silently stops checking, so the set is
 /// pinned rather than left to drift.
 const EXPECTED_FIRING: &[SkipReason] = &[
     SkipReason::NonClifford,
+    SkipReason::NonRealGate,
     SkipReason::EntanglingGates,
     SkipReason::StabilizerRankNoTGates,
     SkipReason::StabilizerRankNonUnitary,
     SkipReason::MpsTruncation,
+    SkipReason::CampsTruncation,
+    SkipReason::MpoTruncation,
+    SkipReason::TnBpCyclicGraph,
+    SkipReason::TnBpTruncation,
+    SkipReason::DensityMatrixQubitCap,
+    SkipReason::PtmBelowWidthFloor,
+    SkipReason::PtmRequiresTerminalCircuit,
+    SkipReason::SpectralDmRejectsMeasurement,
+    SkipReason::NoU1Symmetry,
     SkipReason::DensityMatrixMixesBranches,
     SkipReason::NotDecomposable,
+    SkipReason::NoDenseProbabilities,
     SkipReason::NoAmplitudeExport,
     SkipReason::FactoredBlocksHaveNoJointState,
     SkipReason::BranchingTrajectory,
     SkipReason::OutsideQueryMatrix,
+    SkipReason::NoNativeSampling,
+    SkipReason::NoExpectationPath,
     SkipReason::QueryNeedsUnitaryCircuit,
 ];
 
@@ -43,12 +63,12 @@ const EXPECTED_DORMANT: &[(SkipReason, &str)] = &[
         "the Clifford+T family caps its T budget below the expansion bound",
     ),
     (
-        SkipReason::TensorNetworkOutputLimit,
-        "the widest case is 9 qubits, far below the dense-output bound",
+        SkipReason::TnBpDenseOutputLimit,
+        "the widest case is 12 qubits, below the 16-qubit TN-BP dense contraction cap",
     ),
     (
-        SkipReason::DensityMatrixQubitCap,
-        "the widest case is 9 qubits, below the 4^n guard",
+        SkipReason::TensorNetworkOutputLimit,
+        "the widest case is 12 qubits, far below the dense-output bound",
     ),
     (
         SkipReason::DecompositionPerBlockSeed,
@@ -101,6 +121,37 @@ fn conformance_wide_entangled_agrees_across_backends() {
 }
 
 #[test]
+fn conformance_real_rotation_unitary_agrees_across_backends() {
+    check_deterministic(Family::RealRotationUnitary);
+}
+
+#[test]
+fn conformance_u1_subspace_unitary_agrees_across_backends() {
+    check_deterministic(Family::U1SubspaceUnitary);
+}
+
+#[test]
+fn conformance_subspace_plan_resolves_exact_above_statevector_cap() {
+    for case in cases_in(Family::U1SubspaceUnitary) {
+        let limits = subspace_limits(case.circuit.num_qubits);
+        let observables = conformance_corpus::query_observables(case.circuit.num_qubits);
+        let plan = sim::simulate(&case.circuit)
+            .limits(limits)
+            .require_exact()
+            .plan(Query::Expectation(&observables))
+            .unwrap();
+        assert_eq!(
+            plan.backend,
+            ResolvedBackend::Statevector,
+            "{}",
+            case.name()
+        );
+        assert_eq!(plan.exactness, PlannedExactness::Exact, "{}", case.name());
+        assert!(plan.would_fail.is_none(), "{}", case.name());
+    }
+}
+
+#[test]
 fn conformance_entangled_reset_branches_recombine_into_the_channel() {
     let participants = participants();
     let mut widest = 0;
@@ -111,12 +162,92 @@ fn conformance_entangled_reset_branches_recombine_into_the_channel() {
             case.context()
         );
         widest = widest.max(assert_exact_mixture_case(&case, &participants));
+
+        let oracle = exact_mixture(&case.circuit);
+
+        let mut mpo = MpoBackend::new(CONFORMANCE_SEED, MPO_MAX_BOND);
+        sim::run_on(&mut mpo, &case.circuit).unwrap();
+        assert!(
+            mpo.truncation_discarded() < MPS_TRUNCATION_TOLERANCE,
+            "{}mpo discarded {:.3e} on entangled reset",
+            case.context(),
+            mpo.truncation_discarded()
+        );
+        let mpo_probs = mpo.probabilities().unwrap();
+        for (i, (got, want)) in mpo_probs.iter().zip(&oracle).enumerate() {
+            assert!(
+                (got - want).abs() < PROB_EPS,
+                "{}mpo reset channel prob[{i}]: {got} vs {want}",
+                case.context()
+            );
+        }
+
+        let mut spectral =
+            SpectralDmState::new(case.circuit.num_qubits, spectral_dm_options()).unwrap();
+        spectral.evolve(&case.circuit, None).unwrap();
+        let report = spectral.report();
+        assert!(
+            report.discarded_trace < MPS_TRUNCATION_TOLERANCE,
+            "{}spectral_dm discarded {:.3e} trace on entangled reset",
+            case.context(),
+            report.discarded_trace
+        );
+        let spectral_probs = spectral.probabilities().unwrap();
+        for (i, (got, want)) in spectral_probs.iter().zip(&oracle).enumerate() {
+            assert!(
+                (got - want).abs() < PROB_EPS,
+                "{}spectral_dm reset channel prob[{i}]: {got} vs {want}",
+                case.context()
+            );
+        }
     }
     assert!(
         widest >= 2,
         "no entangled-reset case produced distinguishable branches, so the family never \
          exercised the trajectory split that separates the channel from a projection"
     );
+}
+
+#[test]
+fn conformance_hyper_tableau_matches_stabilizer_on_clifford_branching_cases() {
+    let families = [
+        Family::ForcedTrajectory,
+        Family::EntangledReset,
+        Family::MidCircuitMeasure,
+        Family::ConditionalBranch,
+    ];
+    for family in families {
+        for case in cases_in(family) {
+            assert!(case.profile.clifford_only, "{}", case.context());
+            let mut circuit = case.circuit.clone();
+            let base = circuit.num_classical_bits;
+            circuit.num_classical_bits = base + circuit.num_qubits;
+            for q in 0..circuit.num_qubits {
+                circuit.add_measure(q, base + q);
+            }
+            let program = hyper_tableau_program(&circuit).unwrap();
+
+            for num_shots in [64usize, 65] {
+                let got = sim::simulate_program(&program)
+                    .backend(BackendKind::Stabilizer)
+                    .seed(CONFORMANCE_SEED)
+                    .shots(num_shots)
+                    .unwrap();
+                let mut expected = Vec::with_capacity(num_shots);
+                for shot in 0..num_shots {
+                    let mut stab = StabilizerBackend::new(common::mix_seed(CONFORMANCE_SEED, shot));
+                    sim::run_on(&mut stab, &circuit).unwrap();
+                    expected.push(stab.classical_results().to_vec());
+                }
+                assert_eq!(
+                    got.shots,
+                    expected,
+                    "{}hyper_tableau diverged from StabilizerBackend at shots={num_shots}",
+                    case.context()
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -168,17 +299,35 @@ fn conformance_query_matrix_compares_every_unitary_case() {
             continue;
         }
         unitary_cases += 1;
-        let compared: Vec<&str> = participants
+        let sampled: Vec<&str> = participants
             .iter()
-            .filter(|participant| participant.query_eligibility(&case.profile).is_compared())
+            .filter(|participant| {
+                participant
+                    .sampling_eligibility(&case.profile)
+                    .is_compared()
+            })
             .map(|participant| participant.name)
             .collect();
         assert!(
-            compared.len() >= 2,
-            "{}only {:?} reached the query matrix; shots and observables need at least two \
-             participants to compare",
+            sampled.len() >= 2,
+            "{}only {:?} reached the sampling matrix; shots need at least two participants",
             case.context(),
-            compared
+            sampled
+        );
+        let expected: Vec<&str> = participants
+            .iter()
+            .filter(|participant| {
+                participant
+                    .expectation_eligibility(&case.profile)
+                    .is_compared()
+            })
+            .map(|participant| participant.name)
+            .collect();
+        assert!(
+            expected.len() >= 2,
+            "{}only {:?} reached the expectation matrix; observables need at least two participants",
+            case.context(),
+            expected
         );
     }
     assert!(
@@ -260,6 +409,32 @@ fn conformance_corpus_covers_every_declared_shape() {
                 && case.profile.has_reset
                 && case.profile.entangling),
         "no generated case resets a qubit inside an entangled block"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.profile.real_only && !case.profile.clifford_only),
+        "no non-Clifford real-rotation case"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.profile.real_only && case.profile.num_qubits >= 12),
+        "no 12-qubit real-rotation case reaching 2q fusion"
+    );
+    assert!(
+        cases.iter().any(|case| case.profile.u1_conserving),
+        "no U(1)-conserving subspace case"
+    );
+    assert!(
+        cases.iter().any(|case| case.profile.has_interaction_cycle),
+        "no cyclic interaction graph case"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.profile.entangling && !case.profile.has_interaction_cycle),
+        "no acyclic entangling case"
     );
 }
 

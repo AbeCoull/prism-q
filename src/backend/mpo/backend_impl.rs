@@ -406,9 +406,10 @@ impl Backend for MpoBackend {
         Ok(rho)
     }
 
-    /// Conditional Born sampling over the MPO diagonal in `O(n * chi^2)` setup and
-    /// `O(n * chi^2)` per shot, using independent ChaCha8 substreams per shot so results
-    /// are invariant to thread count.
+    /// Conditional Born sampling over the MPO diagonal using site-outer, shot-batch
+    /// inner BLAS-3 `gemm_nn_f64_seq` over contiguous `[B, bl]` state matrices,
+    /// parallelized across batches while preserving bit-exact per-shot `(seed, shot)`
+    /// ChaCha8 substream determinism.
     fn sample_basis_states(&mut self, num_shots: usize, seed: u64) -> Result<BasisSamples> {
         let n = self.num_qubits;
         let mut samples = BasisSamples::new(num_shots, n);
@@ -418,96 +419,146 @@ impl Backend for MpoBackend {
         let (_, right) = self.trace_environments();
         let max_bond = self.current_max_bond_dim();
 
-        let words_per_shot = samples.words_per_shot();
-        let sample_shot = |shot: usize,
-                           shot_words: &mut [u64],
-                           left: &mut [f64],
-                           w0: &mut [f64],
-                           w1: &mut [f64]| {
-            let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            rng.set_stream(shot as u64 + 2);
-            left[0] = 1.0;
-            left[1..].fill(0.0);
-            for (site_idx, site) in self.sites.iter().enumerate() {
+        // Precompute compact [bl, 2 * br] diagonal transfer matrices per site once:
+        // columns 0..br hold (A_I + A_Z)/sqrt(2), columns br..2*br hold (A_I - A_Z)/sqrt(2).
+        let diag_sites: Vec<(usize, usize, Vec<f64>)> = self
+            .sites
+            .iter()
+            .map(|site| {
                 let bl = site.bond_left;
                 let br = site.bond_right;
-                w0[..br].fill(0.0);
-                w1[..br].fill(0.0);
-                for (alpha, &lv) in left.iter().enumerate().take(bl) {
-                    let base = alpha * (4 * br);
-                    let r0 = &site.data[base..base + br];
-                    let r3 = &site.data[base + 3 * br..base + 4 * br];
-                    let s = lv * FRAC_1_SQRT_2;
+                let width = 2 * br;
+                let mut mat = vec![0.0f64; bl * width];
+                for alpha in 0..bl {
+                    let src_base = alpha * (4 * br);
+                    let r0 = &site.data[src_base..src_base + br];
+                    let r3 = &site.data[src_base + 3 * br..src_base + 4 * br];
+                    let dst_base = alpha * width;
+                    let (d0, d1) = mat[dst_base..dst_base + width].split_at_mut(br);
                     for beta in 0..br {
-                        w0[beta] += s * (r0[beta] + r3[beta]);
-                        w1[beta] += s * (r0[beta] - r3[beta]);
+                        let a0 = r0[beta];
+                        let a3 = r3[beta];
+                        d0[beta] = FRAC_1_SQRT_2 * (a0 + a3);
+                        d1[beta] = FRAC_1_SQRT_2 * (a0 - a3);
                     }
                 }
+                (bl, br, mat)
+            })
+            .collect();
+
+        let batch_size = crate::backend::mps::sampling_batch_size(num_shots, max_bond);
+        let words_per_shot = samples.words_per_shot();
+        let batch_words_len = batch_size * words_per_shot;
+
+        let sample_batch = |batch_idx: usize,
+                            batch_words: &mut [u64],
+                            left: &mut Vec<f64>,
+                            next_left: &mut Vec<f64>,
+                            w: &mut Vec<f64>,
+                            rngs: &mut Vec<ChaCha8Rng>| {
+            let b_len = batch_words.len() / words_per_shot;
+            let batch_start = batch_idx * batch_size;
+            rngs.clear();
+            for r in 0..b_len {
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                rng.set_stream((batch_start + r) as u64 + 2);
+                rngs.push(rng);
+            }
+            left.resize(b_len, 1.0);
+            left[..b_len].fill(1.0);
+
+            for (site_idx, (bl, br, diag_mat)) in diag_sites.iter().enumerate() {
+                let bl = *bl;
+                let br = *br;
+                let width = 2 * br;
+                w.resize(b_len * width, 0.0);
+                crate::backend::gemm::gemm_nn_f64_seq(
+                    &mut w[..b_len * width],
+                    &left[..b_len * bl],
+                    diag_mat,
+                    b_len,
+                    bl,
+                    width,
+                );
+                next_left.resize(b_len * br, 0.0);
                 let r_env = &right[site_idx];
-                let p0 = w0[..br]
-                    .iter()
-                    .zip(r_env)
-                    .map(|(&a, &b)| a * b)
-                    .sum::<f64>()
-                    .max(0.0);
-                let p1 = w1[..br]
-                    .iter()
-                    .zip(r_env)
-                    .map(|(&a, &b)| a * b)
-                    .sum::<f64>()
-                    .max(0.0);
-                let total = p0 + p1;
-                let prob_one = if total > 0.0 {
-                    (p1 / total).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let outcome = usize::from(rng.random::<f64>() < prob_one);
-                if outcome == 1 {
-                    let qubit = self.logical_for_site(site_idx);
-                    shot_words[qubit / 64] |= 1u64 << (qubit % 64);
+                let qubit = self.logical_for_site(site_idx);
+                let q_word = qubit / 64;
+                let q_mask = 1u64 << (qubit % 64);
+
+                for (r, rng) in rngs.iter_mut().enumerate().take(b_len) {
+                    let w_row = &w[r * width..(r + 1) * width];
+                    let w0 = &w_row[..br];
+                    let w1 = &w_row[br..width];
+                    let p0 = w0
+                        .iter()
+                        .zip(r_env)
+                        .map(|(&a, &b)| a * b)
+                        .sum::<f64>()
+                        .max(0.0);
+                    let p1 = w1
+                        .iter()
+                        .zip(r_env)
+                        .map(|(&a, &b)| a * b)
+                        .sum::<f64>()
+                        .max(0.0);
+                    let total = p0 + p1;
+                    let prob_one = if total > 0.0 {
+                        (p1 / total).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let outcome = usize::from(rng.random::<f64>() < prob_one);
+                    if outcome == 1 {
+                        batch_words[r * words_per_shot + q_word] |= q_mask;
+                    }
+                    let chosen_p = if outcome == 0 { p0 } else { p1 };
+                    let inv_p = 1.0 / chosen_p.max(NORM_CLAMP_MIN);
+                    let src = if outcome == 0 { w0 } else { w1 };
+                    let dst = &mut next_left[r * br..(r + 1) * br];
+                    for (d, &val) in dst.iter_mut().zip(src) {
+                        *d = val * inv_p;
+                    }
                 }
-                let chosen_p = if outcome == 0 { p0 } else { p1 };
-                let inv_p = 1.0 / chosen_p.max(NORM_CLAMP_MIN);
-                let src = if outcome == 0 { &w0[..br] } else { &w1[..br] };
-                for (dst, &val) in left[..br].iter_mut().zip(src) {
-                    *dst = val * inv_p;
-                }
+                std::mem::swap(left, next_left);
             }
         };
 
         #[cfg(feature = "parallel")]
-        if num_shots >= MIN_SHOTS_FOR_PAR {
+        if num_shots >= MIN_SHOTS_FOR_PAR && num_shots > batch_size {
             samples
                 .words_mut()
-                .par_chunks_mut(words_per_shot)
+                .par_chunks_mut(batch_words_len)
                 .enumerate()
                 .for_each_init(
                     || {
                         (
-                            vec![0.0; max_bond],
-                            vec![0.0; max_bond],
-                            vec![0.0; max_bond],
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * 2 * max_bond),
+                            Vec::with_capacity(batch_size),
                         )
                     },
-                    |(left, w0, w1), (shot, shot_words)| {
-                        sample_shot(shot, shot_words, left, w0, w1)
+                    |(left, next_left, w, rngs), (batch_idx, batch_words)| {
+                        sample_batch(batch_idx, batch_words, left, next_left, w, rngs);
                     },
                 );
             return Ok(samples);
         }
 
-        let mut left = vec![0.0; max_bond];
-        let mut w0 = vec![0.0; max_bond];
-        let mut w1 = vec![0.0; max_bond];
-        for shot in 0..num_shots {
-            let start = shot * words_per_shot;
-            sample_shot(
-                shot,
-                &mut samples.words_mut()[start..start + words_per_shot],
+        let mut left = Vec::with_capacity(batch_size * max_bond);
+        let mut next_left = Vec::with_capacity(batch_size * max_bond);
+        let mut w = Vec::with_capacity(batch_size * 2 * max_bond);
+        let mut rngs = Vec::with_capacity(batch_size);
+        for (batch_idx, batch_words) in samples.words_mut().chunks_mut(batch_words_len).enumerate()
+        {
+            sample_batch(
+                batch_idx,
+                batch_words,
                 &mut left,
-                &mut w0,
-                &mut w1,
+                &mut next_left,
+                &mut w,
+                &mut rngs,
             );
         }
         Ok(samples)

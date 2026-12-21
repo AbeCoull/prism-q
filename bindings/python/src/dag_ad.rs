@@ -12,7 +12,7 @@ use pyo3::types::{PyIterator, PySlice, PyTuple};
 use crate::circuit::PyCircuit;
 use crate::error::PyPrismResult;
 use crate::noise::PyNoiseModel;
-use crate::numpy_util::f64_array;
+use crate::numpy_util::{F64Vec, f64_array};
 use crate::parameter::PyParameters;
 use crate::sim::Hamiltonian;
 
@@ -212,7 +212,7 @@ impl PyPauliDagAd {
     }
 
     /// Evaluate `<H>` and its gradient at `values`.
-    fn evaluate(&self, py: Python<'_>, values: Vec<f64>) -> PyPrismResult<PyPauliDagGradient> {
+    fn evaluate(&self, py: Python<'_>, values: F64Vec) -> PyPrismResult<PyPauliDagGradient> {
         let result = py.detach(|| self.inner.evaluate(&values))?;
         Ok(PyPauliDagGradient::from(result))
     }

@@ -973,7 +973,7 @@ pub(crate) fn parse_noise_pragma(
                 kraus: kraus_2q(&entries, line)?,
             },
             k => {
-                let dim = 1usize.checked_shl(k as u32).ok_or_else(|| {
+                let dim = crate::limits::checked_pow2(k).ok_or_else(|| {
                     unsupported(line, format!("`kraus` width {k} overflows dimension"))
                 })?;
                 let mut mats = Vec::with_capacity(entries.len());

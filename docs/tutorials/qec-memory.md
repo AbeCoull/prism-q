@@ -105,9 +105,100 @@ raw rate grows with distance: more rounds, more chances for qubit 0 to flip. The
 rate falls four to sevenfold per step in distance, as expected below threshold.
 
 `model.to_text()` writes the model in the common detector error model text format, for
-an external matching or belief-propagation decoder. The
-[QEC guide](../guides/qec.md) covers the text program format, postselection, and the
-other QEC noise channels.
+an external matching or belief-propagation decoder.
+
+## Rotated surface code and decoder comparison
+
+The repetition code corrects only one error axis and its detector error model is already
+graphlike. A rotated surface code introduces Y errors that flip up to four detectors at
+once, creating hyperedges in the detector error model.
+
+Load a rotated surface code circuit in `.stim` format through `QecProgram.from_stim` (the
+example below generates a distance 3, 3 round memory circuit in `.stim` text so it runs
+on its own; pass the contents of any `.stim` file on disk the same way). Extract two
+views of the detector error model: `raw_dem` keeps the full hypergraph for `BpOsdDecoder`
+and `TesseractDecoder`, while `graph_dem = raw_dem.decompose_graphlike()` splits
+hyperedges into graphlike edges for `MatchingDecoder`:
+
+```python
+from prism_q import (
+    BpOsdDecoder,
+    MatchingDecoder,
+    QecBasis,
+    QecCircuitNoise,
+    QecProgram,
+    TesseractDecoder,
+)
+
+stim_text = QecProgram.surface_memory(
+    distance=3,
+    rounds=3,
+    basis=QecBasis.Z,
+    noise=QecCircuitNoise.uniform(0.005),
+).to_stim()
+
+surface = QecProgram.from_stim(stim_text)
+surface.set_options(shots=4_000, seed=42)
+raw_dem = surface.detector_error_model()
+graph_dem = raw_dem.decompose_graphlike()
+sample = surface.run()
+dets = sample.packed_detectors()
+obs = sample.packed_observables()
+
+matching = MatchingDecoder(graph_dem)
+bposd = BpOsdDecoder(
+    raw_dem,
+    max_iterations=30,
+    bp_method="min_sum",
+    min_sum_scaling=0.625,
+    osd_method="cs",
+    osd_order=7,
+)
+bplsd_relay = BpOsdDecoder(
+    raw_dem,
+    localized_statistics=True,
+    relay_legs=4,
+)
+tesseract = TesseractDecoder(
+    raw_dem,
+    det_beam=10,
+    pqlimit=50_000,
+    fallback="bplsd",
+)
+
+for name, decoder in (
+    ("MWPM", matching),
+    ("BP+OSD", bposd),
+    ("BP+LSD+Relay", bplsd_relay),
+    ("Tesseract", tesseract),
+):
+    ler = decoder.logical_error_rate(dets, obs)
+    print(f"{name:14s}: {ler:.4f}")
+
+report = tesseract.decode_detailed(dets)
+print(
+    f"Tesseract fallbacks={report.fallback_count}, "
+    f"low_confidence={report.low_confidence_count}, "
+    f"expansions={report.total_node_expansions}"
+)
+```
+
+Each decoder fits a different regime:
+
+- `MatchingDecoder` runs exact minimum-weight perfect matching on the decomposed
+  graphlike DEM and is fast on surface codes at large distances.
+- `BpOsdDecoder` decodes the full hypergraph directly without decomposition. Setting
+  `localized_statistics=True` switches from global OSD to local cluster BP+LSD, and
+  setting `relay_legs > 0` runs disordered memory Relay-BP legs after an unconverged
+  flooding pass to escape trapping sets on surface and qLDPC codes.
+- `TesseractDecoder` runs A* shortest-path search over the hypergraph directly, preserving
+  correlated Y hyperedges. `fallback="bposd"` or `fallback="bplsd"` hands shots that hit
+  `pqlimit` to belief propagation instead of returning a low confidence result, and
+  `decode_detailed` reports the fallback and node expansion counts.
+
+The [QEC guide](../guides/qec.md) covers the text program format, heralded erasure
+decoding, Bravyi-Vargo multilevel splitting for rare logical error rates, postselection,
+and the other QEC noise channels.
 
 ## In Rust
 
@@ -140,8 +231,52 @@ assert!(failures < result.total_shots / 10);
 # Ok::<(), prism_q::PrismError>(())
 ```
 
-That is one round at distance 3 in the text format.
+That is one round at distance 3 in the text format. The same rotated surface code
+comparison uses `QecProgram::from_stim` (or `parse_stim_circuit`), `MatchingDecoder`,
+`BpOsdDecoder::with_options` with `.with_localized_statistics(true)` and
+`.with_relay_legs(4)`, and `TesseractDecoder::with_options`:
+
+```rust
+use prism_q::{
+    BpOsdDecoder, BpOsdOptions, MatchingDecoder, QecBasis, QecCircuitNoise, QecOptions,
+    QecProgram, TesseractDecoder, TesseractFallback, TesseractOptions, run_qec_program,
+};
+
+let stim_text = QecProgram::surface_memory(
+    3,
+    3,
+    QecBasis::Z,
+    &QecCircuitNoise::uniform(0.005),
+)?
+.to_stim()?;
+
+let mut surface = QecProgram::from_stim(&stim_text)?;
+surface.set_options(QecOptions {
+    shots: 1_000,
+    seed: 42,
+    ..QecOptions::default()
+});
+let raw_dem = surface.detector_error_model()?;
+let graph_dem = raw_dem.decompose_graphlike()?;
+let sample = run_qec_program(&surface)?;
+
+let matching = MatchingDecoder::from_model(&graph_dem)?;
+let bplsd_relay = BpOsdDecoder::with_options(&raw_dem, BpOsdOptions::default())?
+    .with_localized_statistics(true)
+    .with_relay_legs(4);
+let tesseract = TesseractDecoder::with_options(
+    &raw_dem,
+    TesseractOptions::default()
+        .with_fallback(TesseractFallback::BpLsd(BpOsdOptions::default())),
+)?;
+
+let _mwpm_ler = matching.logical_error_rate(&sample.detectors, &sample.observables)?;
+let _bp_ler = bplsd_relay.logical_error_rate(&sample.detectors, &sample.observables)?;
+let _tess_ler = tesseract.logical_error_rate(&sample.detectors, &sample.observables)?;
+# Ok::<(), prism_q::PrismError>(())
+```
+
 [`examples/qec_memory.rs`](https://github.com/AbeCoull/prism-q/blob/main/examples/qec_memory.rs)
-builds the multi-round program with `QecProgram` methods and prints the same table.
+builds the multi-round repetition program with `QecProgram` methods and prints the same table.
 
 Next: [Dynamic Circuits](./dynamic-circuits.md).

@@ -141,6 +141,28 @@ pub(in crate::sim) enum SampledExpectationDecision<'c> {
     },
 }
 
+#[cfg(test)]
+impl SampledExpectationDecision<'_> {
+    pub(in crate::sim) fn exactness(&self) -> (ResolvedBackend, PlannedExactness) {
+        match self {
+            SampledExpectationDecision::AutoPauliPath { .. } => (
+                ResolvedBackend::PauliPath,
+                PlannedExactness::Approximate {
+                    bound_reported: false,
+                },
+            ),
+            SampledExpectationDecision::Trajectory {
+                plan, trajectories, ..
+            } => (
+                plan.resolved(),
+                PlannedExactness::Estimated {
+                    samples: *trajectories,
+                },
+            ),
+        }
+    }
+}
+
 pub(in crate::sim) fn decide_sampled_expectation_request<'c>(
     req: RouteRequest<'c>,
     num_observables: usize,
@@ -392,6 +414,161 @@ pub(in crate::sim) fn validate_adjoint_gradient_request(req: RouteRequest<'_>) -
     Ok(())
 }
 
+pub(in crate::sim) enum AdjointGradientDecision {
+    #[cfg(feature = "distributed")]
+    Distributed(dispatch::DistributedTarget),
+    Subspace,
+    #[cfg(feature = "gpu")]
+    Gpu {
+        context: std::sync::Arc<crate::gpu::GpuContext>,
+        soft: bool,
+        real: bool,
+        tapered: Option<Box<crate::engines::adjoint_gradient::TaperedAdjoint>>,
+    },
+    Host {
+        real: bool,
+        tapered: Option<Box<crate::engines::adjoint_gradient::TaperedAdjoint>>,
+    },
+}
+
+#[cfg(test)]
+impl AdjointGradientDecision {
+    pub(in crate::sim) fn exactness(&self) -> (ResolvedBackend, PlannedExactness) {
+        let backend = match self {
+            #[cfg(feature = "distributed")]
+            AdjointGradientDecision::Distributed(_) => ResolvedBackend::Distributed,
+            AdjointGradientDecision::Subspace => ResolvedBackend::Statevector,
+            #[cfg(feature = "gpu")]
+            AdjointGradientDecision::Gpu { real: true, .. } => ResolvedBackend::RealStatevector,
+            #[cfg(feature = "gpu")]
+            AdjointGradientDecision::Gpu { real: false, .. } => ResolvedBackend::Statevector,
+            AdjointGradientDecision::Host { real: true, .. } => ResolvedBackend::RealStatevector,
+            AdjointGradientDecision::Host { real: false, .. } => ResolvedBackend::Statevector,
+        };
+        (backend, PlannedExactness::Exact)
+    }
+}
+
+pub(in crate::sim) fn decide_adjoint_gradient_request(
+    req: RouteRequest<'_>,
+    hamiltonian: &PauliObservable,
+    parameters: &crate::circuit::Parameters,
+) -> Result<AdjointGradientDecision> {
+    validate_adjoint_gradient_request(req)?;
+    parameters.validate(req.circuit)?;
+    #[cfg(feature = "distributed")]
+    if let Some(target) = req.kind.distributed_target() {
+        return Ok(AdjointGradientDecision::Distributed(target));
+    }
+    let has_initial_state = req.initial_state.is_some();
+    let initial_real = match req.initial_state {
+        Some(StartState::Amplitudes(amps)) => {
+            crate::engines::adjoint_gradient::initial_state_is_real(Some(amps))
+        }
+        _ => true,
+    };
+    #[cfg(feature = "gpu")]
+    let explicit_gpu = matches!(req.kind, BackendKind::StatevectorGpu { .. });
+    #[cfg(not(feature = "gpu"))]
+    let explicit_gpu = false;
+
+    if !explicit_gpu
+        && !has_initial_state
+        && crate::engines::subspace::can_run_subspace_adjoint(
+            req.circuit,
+            hamiltonian.terms(),
+            parameters,
+            req.limits,
+        )
+    {
+        return Ok(AdjointGradientDecision::Subspace);
+    }
+
+    let tapered = if !has_initial_state {
+        crate::engines::adjoint_gradient::try_taper_adjoint(
+            req.circuit,
+            hamiltonian.terms(),
+            parameters,
+            req.limits,
+        )
+        .map(Box::new)
+    } else {
+        None
+    };
+    let (eff_circuit, eff_ham, eff_params) = match &tapered {
+        Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
+        None => (req.circuit, hamiltonian.terms(), parameters),
+    };
+    let real = initial_real && gradient::adjoint_is_real_eligible(eff_circuit, eff_ham);
+
+    #[cfg(feature = "gpu")]
+    if let BackendKind::StatevectorGpu { context } | BackendKind::AutoGpu { context } = req.kind
+        && eff_circuit.num_qubits >= crate::gpu::min_qubits()
+    {
+        let soft = matches!(req.kind, BackendKind::AutoGpu { .. });
+        if !soft {
+            return Ok(AdjointGradientDecision::Gpu {
+                context: context.clone(),
+                soft: false,
+                real,
+                tapered,
+            });
+        }
+        let needed = gradient::adjoint_gpu_required_bytes(eff_circuit.num_qubits, real);
+        let fits = match (needed, context.vram_available()) {
+            (Some(bytes), Ok(free)) => bytes <= free,
+            _ => false,
+        };
+        if fits {
+            return Ok(AdjointGradientDecision::Gpu {
+                context: context.clone(),
+                soft: true,
+                real,
+                tapered,
+            });
+        }
+    }
+
+    if explicit_gpu
+        && !has_initial_state
+        && crate::engines::subspace::can_run_subspace_adjoint(
+            eff_circuit,
+            eff_ham,
+            eff_params,
+            req.limits,
+        )
+    {
+        return Ok(AdjointGradientDecision::Subspace);
+    }
+
+    Ok(AdjointGradientDecision::Host { real, tapered })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::sim) enum ShiftGradientDecision {
+    Prepared,
+    Direct,
+}
+
+pub(in crate::sim) fn decide_shift_gradient_request(
+    req: RouteRequest<'_>,
+) -> Result<ShiftGradientDecision> {
+    gradient::validate_shift_noise(req.kind, req.circuit, req.noise_model)?;
+    if req.initial_state.is_some() || req.noise_model.is_some() {
+        require_unitary_circuit(req.kind, req.circuit, "expectation values require")?;
+    }
+    // Below the fusion floor there is no plan to replay, and the prepared copy
+    // each worker builds costs more than the route and allocation it saves.
+    if req.initial_state.is_none()
+        && req.noise_model.is_none()
+        && req.circuit.num_qubits >= crate::circuit::fusion::MIN_QUBITS_FOR_FUSION
+    {
+        Ok(ShiftGradientDecision::Prepared)
+    } else {
+        Ok(ShiftGradientDecision::Direct)
+    }
+}
+
 pub(in crate::sim) enum ShadowBackendChoice {
     Statevector { accel: dispatch::Accel },
     RealStatevector,
@@ -474,6 +651,19 @@ impl ShadowDecision {
             ShadowDecision::NoisyTrajectory { choice, .. }
             | ShadowDecision::Backend { choice, .. } => choice.placement(),
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::sim) fn exactness(
+        &self,
+        num_snapshots: usize,
+    ) -> (ResolvedBackend, PlannedExactness) {
+        (
+            self.resolved(),
+            PlannedExactness::Estimated {
+                samples: num_snapshots,
+            },
+        )
     }
 }
 

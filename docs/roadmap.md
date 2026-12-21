@@ -33,7 +33,7 @@ says what each release promises.
 | Item | Status |
 | --- | --- |
 | Conversion from Python circuit frameworks, behind an optional dependency | Planned |
-| Checkpoint and resume across processes, which needs a state format first | Research |
+| Checkpoint and resume across processes, which needs a versioned serialized state format first. Persistent `Session` and `SessionCheckpoint` (`checkpoint`, `restore`, `fork`, `from_checkpoint`) already ship within one process (see [Persistent Sessions and Checkpointing](./guides/sessions.md)) | Research |
 | OpenPulse text import for pulse-level gate compilation. Closed-system unitary compilation, leakage rates, T1/T2 Lindblad channels, Pauli twirl rates and Python bindings (`prism_q.pulse`) ship behind the `unstable-pulse` feature (see [Noise Models](./guides/noise.md#gates-compiled-from-pulses)) | Needs a use case |
 
 ## GPU on one device
@@ -79,6 +79,25 @@ If you have one, say so in
 [Discussions](https://github.com/AbeCoull/prism-q/discussions).
 `scripts/tile_sweep.sh` runs the cache-tile sweep the CPU items need from one bench
 binary.
+
+## v1.0 Exit Criteria
+
+1.0 has no calendar target. Releasing it requires meeting these technical gates rather
+than a fixed date:
+
+- [ ] **Frozen Tier 1 API surface**: the crate root and core Python package pass
+  `cargo-semver-checks`, `public-api.txt`, and `parity.toml` with no planned breaking
+  renames or signature changes ([API Tiers and Pre-1.0 Stability](./architecture/stability.md)).
+- [ ] **Complete guides and runnable examples**: every Tier 1 backend, engine entry
+  point, and workflow has user documentation and Rust and Python examples tested in CI.
+- [ ] **Verification coverage**: Kani proofs, differential backend equivalence suites,
+  and deterministic seeding contracts pass across all supported CPU and CUDA backends.
+- [ ] **Hardware tuning or explicit bounds**: cache tiles, thread floors, and
+  SIMD tiers are calibrated on target hardware (AVX-512, ARM64/Apple silicon, AMD Zen)
+  or scoped explicitly in [Capability and Support Matrix](./guides/capabilities.md).
+- [ ] **Archival release and 1.x policy**: `CITATION.cff` is backed by a published
+  Zenodo archival release record, and [Compatibility and Versioning](./guides/compatibility.md)
+  covers the 1.x deprecation and MSRV policy.
 
 ## Not planned
 

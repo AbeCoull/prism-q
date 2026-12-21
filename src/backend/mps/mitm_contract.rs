@@ -20,6 +20,17 @@ pub(crate) const PAULI_Z: u8 = 3;
 /// Maximum resident matrix cache per chunk of `K2` (128 MiB).
 const MAX_K2_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+/// Evaluate `f` across `items` (in parallel when enabled and outside serial kernel
+/// scopes) and sum in deterministic index order so `f64` reductions stay bitwise stable.
+fn eval_sum_ordered<T: Sync>(items: &[T], f: impl Fn(&T) -> f64 + Send + Sync) -> f64 {
+    #[cfg(feature = "parallel")]
+    if items.len() >= 2 && !super::super::serial_kernels() {
+        let parts: Vec<f64> = items.par_iter().map(f).collect();
+        return parts.into_iter().sum();
+    }
+    items.iter().map(f).sum()
+}
+
 /// Target minimum parallel task count before expanding top-level trie tasks one level deeper.
 #[cfg(feature = "parallel")]
 const MIN_TRIE_PAR_TASKS: usize = 12;
@@ -714,14 +725,7 @@ impl MpsBackend {
             acc
         };
 
-        #[cfg(feature = "parallel")]
-        let acc_sum: f64 = if subtasks.len() >= 2 {
-            subtasks.par_iter().map(eval_subtask).sum()
-        } else {
-            subtasks.iter().map(eval_subtask).sum()
-        };
-        #[cfg(not(feature = "parallel"))]
-        let acc_sum: f64 = subtasks.iter().map(eval_subtask).sum();
+        let acc_sum = eval_sum_ordered(&subtasks, eval_subtask);
 
         id_sum + acc_sum / norm
     }
@@ -1008,7 +1012,7 @@ impl MpsBackend {
         };
 
         #[cfg(feature = "parallel")]
-        let collected: Vec<BoundaryMatsBatch> = if subs.len() >= 2 {
+        let collected: Vec<_> = if subs.len() >= 2 && !super::super::serial_kernels() {
             subs.par_iter().map(eval_sub).collect()
         } else {
             subs.iter().map(eval_sub).collect()
@@ -1181,14 +1185,7 @@ impl MpsBackend {
             acc
         };
 
-        #[cfg(feature = "parallel")]
-        let acc_sub: f64 = if subs.len() >= 2 {
-            subs.par_iter().map(eval_sub).sum()
-        } else {
-            subs.iter().map(eval_sub).sum()
-        };
-        #[cfg(not(feature = "parallel"))]
-        let acc_sub: f64 = subs.iter().map(eval_sub).sum();
+        let acc_sub = eval_sum_ordered(&subs, eval_sub);
 
         acc_empty + acc_sub
     }
@@ -1340,7 +1337,7 @@ impl MpsBackend {
         };
 
         #[cfg(feature = "parallel")]
-        let collected: Vec<BoundaryMatsBatch> = if subs.len() >= 2 {
+        let collected: Vec<_> = if subs.len() >= 2 && !super::super::serial_kernels() {
             subs.par_iter().map(eval_sub).collect()
         } else {
             subs.iter().map(eval_sub).collect()
@@ -1510,14 +1507,7 @@ impl MpsBackend {
             acc
         };
 
-        #[cfg(feature = "parallel")]
-        let acc_sub: f64 = if subs.len() >= 2 {
-            subs.par_iter().map(eval_sub).sum()
-        } else {
-            subs.iter().map(eval_sub).sum()
-        };
-        #[cfg(not(feature = "parallel"))]
-        let acc_sub: f64 = subs.iter().map(eval_sub).sum();
+        let acc_sub = eval_sum_ordered(&subs, eval_sub);
 
         acc_empty + acc_sub
     }

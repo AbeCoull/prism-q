@@ -351,23 +351,20 @@ file names its holder:
 
 ```text
 pid: 1234
-by: bench_queue.sh
-task: PrismBenchQueue
-out: /c/work/prism-q/bench_results/queue-2026-10-17_101010
+by: bench_ab.sh
+task: ^statevector/random_d10/20$
+out: /c/work/prism-q/bench_results/ab-2026-10-17_101010
 started: 2026-10-17 10:10:10
 ```
 
-`bench_queue.sh` writes it once every build has finished and removes it at `ALLDONE`;
-`bench_ab.sh` and `bench_interleave.sh` run alone write it before the host load check
-and remove it at the end. All three remove it on any exit, including a `kill -INT` or
-`kill -TERM` of the script's pid, which also ends the bench binary or queue step running
-at the time. All three refuse to start while a live process holds it (`LOCKED` in the
-queue's status file, exit 2 from the other two), and the two A/B scripts wait up to
-`--wait-idle` for it to clear before their first build, so they do not compile under
-someone else's measurement. The marker is created exclusively, so two runs that start
-together cannot both take it. The next run replaces a stale marker, one whose pid is
-gone, and logs that. `--force-lock` builds and measures regardless. A queue step
-inherits `PRISM_BENCH_LOCK_HELD=1` and writes no marker of its own, and
+`bench_ab.sh` and `bench_interleave.sh` write the marker before the host load check
+and remove it on exit, including on `kill -INT` or `kill -TERM`, which also ends the
+bench binary running at the time. Both refuse to start while a live process holds it
+(exit 2) and wait up to `--wait-idle` for it to clear before their first build, so they
+do not compile under another measurement. The marker is created exclusively, so two
+runs that start together cannot both take it. The next run replaces a stale marker, one
+whose pid is gone, and logs that. `--force-lock` builds and measures regardless. A nested
+invocation inherits `PRISM_BENCH_LOCK_HELD=1` and writes no marker of its own, and
 `PRISM_BENCH_LOCK` names another path for the file.
 
 ### Keeping an A/B affordable
@@ -469,52 +466,6 @@ The first `--ref-dir` build is a cold build of the crate in a second package pat
 the worktree builds into the same target directory. `bench_ab.sh` needs only git, awk,
 and cargo, and avoids `jq` and `bc`, which the reference host lacks.
 
-## Unattended queues
-
-`scripts/bench_queue.sh` runs a list of A/Bs and other measurements one after another,
-building every binary before measuring anything:
-
-```bash
-cat > queue.sh <<'EOF'
-ab  fstab  ../pq-dispatch -r 315b43e -f '^auto/crossover/auto/fstab_' --light --escalate
-ab  spd    ../pq-spd      -r dea250c -f '^auto/crossover/(auto|statevector)/spd_wide_'
-run cold   ../pq-spd      -- ./target/release/examples/cold_marginals 16 20 0.2 auto
-EOF
-./scripts/bench_queue.sh --dry-run queue.sh     # the plan, and which builds are cached
-./scripts/bench_queue.sh --schedule queue.sh    # detached; progress in <out>/status.txt
-```
-
-An `ab` step without `-r` compares with the same merge-base default as `bench_ab.sh`,
-resolved in its checkout when the queue is planned, and a clean checkout at that commit
-stops the plan. `--interleave` among a step's options measures its two cached binaries
-through the interleaved runner; retries and `NAME-tryN/` work the same.
-
-Binaries are cached under `bench_results/bin`, keyed on commit, features, bench target,
-and toolchain, so steps that share a reference build it once and a later queue reuses it.
-A checkout with uncommitted changes or untracked files adds the content hash `bench_ab.sh`
-checks its own builds against. The key is read again just before each build and once
-more after it, and a checkout that changed during its build caches nothing (a
-`BUILD-FAILED` line in the status file). `--build-only` fills the cache and stops. Each
-A/B waits up to an hour for an idle host.
-
-`--schedule` matters on Windows, where a child of a terminal session dies with that
-session's job object even under `nohup`, so the queue runs from a scheduled task, started
-at once; its only trigger is 00:00 on the day it was created, already past, so it never
-fires again. The task opens a console window; closing it ends the queue. A second queue scheduled while
-one runs needs its own `--task-name`. Its build phase waits for a live `MEASURING`
-marker to clear, but the first queue writes that marker only after its own builds, so
-start the second once the first reaches its measure phase.
-
-Every step logs in full to its own file. The status file carries one START and END line
-per step, the verdicts, and `ALLDONE`. A `kill -INT` or `kill -TERM` of the queue's pid
-ends the running step, removes the `MEASURING` marker, and writes `STOPPED` instead.
-
-A step that exits RERUN runs again against the same cached binaries, up to `--retries`
-times (default 2), since a quieter host can answer it without a rebuild. Earlier
-attempts keep their reports in `NAME-tryN/`, the status file gets a `RETRY` line for
-each, and the summary line counts them. FAIL, host-busy, and smoke-test exits are not
-retried; `bench_ab.sh` already confirms a FAIL from fresh copies.
-
 ## Switchable changes: interleaved same-binary A/B
 
 A change that can be turned off at one coarse point (a fusion pass, a routing decision,
@@ -583,51 +534,19 @@ its passes.
 
 Use `bench_ab.sh` for anything a switch cannot express: a change spread across many
 sites, a data layout change, a dependency or toolchain bump, or a comparison against
-another commit. A queue step `ix NAME DIR [options]` runs the interleaved runner from
-`bench_queue.sh`, building its one binary in the build phase.
+another commit.
 
 `--base-exe PATH` runs the same rounds on two executables: variant a runs `--base-exe`,
 variant b runs `--exe`, and every invocation sees `PRISM_BENCH_VARIANT=a` and otherwise
 the same environment. The smoke test covers every row on both. Two binaries keep two code
 layouts, which one binary cancels and this mode cannot, so it requires `--control`: a
 binary sitting in a slow layout reads as a control off zero, and the run reads RERUN.
-`--variants` must stay `b`. `bench_ab.sh --interleave` and an `ab` queue step given
-`--interleave` measure this way.
+`--variants` must stay `b`. `bench_ab.sh --interleave` measures this way.
 
 ```bash
 ./scripts/bench_interleave.sh --base-exe /tmp/circuits-main --exe /tmp/circuits-change \
     -f '^statevector/random_d10/(16|20)$' -c '^mps/random_d10/16$'
 ```
-
-## Batches of branches: one combined A/B
-
-`scripts/bench_batch.sh` merges several branches onto one base in a throwaway checkout
-and A/Bs its tip against the base on the union of their rows, through the queue, so one
-build and one measurement stand in for one A/B per branch. Each line of a batch file
-names a branch, a bench target, the rows that cover it, and optional control rows:
-
-```text
-perf/fused2q-pairs  circuits          ^statevector/(qft_textbook|qv)/20$
-perf/mps-center     circuits          ^mps/random_d10/16$  ^product/scaling_d10/64$
-perf/qec-walk       bench_shots_perf  ^qec_detector_sampling/surf_p001_drop/5$
-```
-
-```bash
-./scripts/bench_batch.sh batch.txt -- --light --escalate          # merge, print the plan
-./scripts/bench_batch.sh --schedule batch.txt                      # merge and run detached
-./scripts/bench_batch.sh --only 1,2 --schedule batch.txt           # bisect a FAIL by halves
-```
-
-`--only` counts entries, the lines that name a branch, so comments and blank lines do not
-shift it; error messages name the file line. Windows line endings and a last line
-without a newline are read as written.
-
-A PASS clears every branch in the batch. A FAIL names rows, not branches, so run each
-half with `--only` to find the branch, about log2(N) more A/Bs. A speedup in one branch
-can hide a regression in another on a row both reach. Batch branches whose changes
-touch separate code, and give a branch its own A/B when its deterministic counts moved
-on a row another branch also changes. A claimed speedup can come from a batch only when
-the claimed rows run code no other branch in it touches.
 
 ## Knob sweeps on other hardware
 
@@ -666,12 +585,14 @@ noise from tiny parameter sweeps from dominating. A row missing from either side
 out of the comparison and the row-count guard fails the run. The gate does not replace
 the local suite a performance change needs.
 
-It measures only when a pull request changes a `.rs` file under `src/` or `benches/`,
-a manifest, `rust-toolchain.toml`, `.cargo/`, or `build.rs`; a `skip-bench` label opts
-out. Either way it reports a result, so it is
-safe as a required check. The reference worktree sits beside the checkout because
-`/target/` in `.gitignore` is anchored to the repository root: a nested worktree's build
-output would read as an untracked change and abort the A/B.
+The wall-clock regression job runs on pushes to `main` (comparing each commit against
+the prior `main` commit) and on pull requests carrying the `run-bench-regression` label.
+It measures only when the diff changes a `.rs` file under `src/` or `benches/`, a
+manifest, `rust-toolchain.toml`, `.cargo/`, or `build.rs`. Ordinary pull requests rely on
+the deterministic Callgrind `instruction-counts` job instead of paying for a cold fat LTO
+base build. The reference worktree sits beside the checkout because `/target/` in
+`.gitignore` is anchored to the repository root: a nested worktree's build output would
+read as an untracked change and abort the A/B.
 
 CI workloads are one or two rows per simulation path. `scripts/bench_gate_rows.txt` lists
 every row with the policy a regression on it follows (see
@@ -804,8 +725,8 @@ names the functions behind a changed count.
 Default threshold: 5% per benchmark (configurable via `REGRESSION_THRESHOLD`).
 
 `bench_ab.sh` calls a row a regression only when it exceeds both the threshold and the
-row's own control spread. `bench_interleave.sh` and `bench_batch.sh` apply the same rule
-to variant switches inside one binary and combined branch gates.
+row's own control spread. `bench_interleave.sh` applies the same rule to variant switches
+inside one binary.
 
 ## Internal benchmark hooks (`bench-internal`)
 

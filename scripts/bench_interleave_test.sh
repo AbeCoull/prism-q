@@ -544,6 +544,79 @@ else
     sed 's/^/      /' "$dir/report.md" "$dir/log"
 fi
 
+# --profile bench-triage is allowed only with --light, refuses --escalate, and
+# stamps every output header and verdict as TRIAGE ONLY (thin LTO, non-gating).
+dir="$SCRATCH/ab-triage-needs-light"
+mkdir -p "$dir"
+bash "$SCRIPT_DIR/bench_ab.sh" --project-dir "$AB_REPO" --ref-exe "$STUB" --new-exe "$STUB" \
+    -f '^x/' -c '^c/' --passes --ref HEAD --profile bench-triage --max-host-load 0 \
+    --out "$dir/report.md" > "$dir/log" 2>&1
+got=$?
+if [[ "$got" == 5 ]] && grep -q 'allowed only with --light' "$dir/log"; then
+    PASS=$((PASS + 1)); printf 'ok    %-34s exit 5, bench-triage requires --light\n' ab-triage-needs-light
+else
+    FAIL=$((FAIL + 1)); printf 'FAIL  %-34s exit %s\n' ab-triage-needs-light "$got"
+    sed 's/^/      /' "$dir/log"
+fi
+
+if ab_run triage-no-escalate 5 -- --passes --ref HEAD --profile bench-triage --light --escalate; then
+    if grep -q 'cannot run with --profile bench-triage' "$AB_DIR/log"; then
+        PASS=$((PASS + 1)); printf 'ok    %-34s exit 5, bench-triage refuses --escalate\n' ab-triage-no-escalate
+    else
+        FAIL=$((FAIL + 1)); printf 'FAIL  %-34s missing escalate refusal\n' ab-triage-no-escalate
+        sed 's/^/      /' "$AB_DIR/log"
+    fi
+fi
+
+if ab_run triage-bad-profile 5 -- --passes --ref HEAD --profile bogus --light; then
+    if grep -q 'supported profiles are bench and bench-triage' "$AB_DIR/log"; then
+        PASS=$((PASS + 1)); printf 'ok    %-34s exit 5, unknown profile rejected\n' ab-triage-bad-profile
+    else
+        FAIL=$((FAIL + 1)); printf 'FAIL  %-34s missing profile error\n' ab-triage-bad-profile
+        sed 's/^/      /' "$AB_DIR/log"
+    fi
+fi
+
+if ab_run triage-passes-stamp 0 STUB_PANIC=none -- --passes --ref HEAD --profile bench-triage --light; then
+    if grep -q '\[TRIAGE ONLY (thin LTO, non-gating)\]' "$AB_DIR/report.md" \
+        && grep -q '^| Bench profile | `bench-triage`.*TRIAGE ONLY (thin LTO, non-gating) |$' "$AB_DIR/report.md" \
+        && grep -q '^\*\*Regression verdict\*\*: CONTROL (same code).*TRIAGE ONLY (thin LTO, non-gating)' "$AB_DIR/report.md"; then
+        PASS=$((PASS + 1)); printf 'ok    %-34s exit 0, bench-triage stamped in report\n' ab-triage-passes-stamp
+    else
+        FAIL=$((FAIL + 1)); printf 'FAIL  %-34s missing triage stamp\n' ab-triage-passes-stamp
+        sed 's/^/      /' "$AB_DIR/report.md"
+    fi
+fi
+
+dir="$SCRATCH/interleave-triage-needs-light"
+mkdir -p "$dir"
+table 6 target:x/a:1000:1:0.005:0 control:c/a:800:1:0.005:0 > "$dir/raw.tsv"
+bash "$RUNNER" --from-tsv "$dir/raw.tsv" --out "$dir/report.md" --max-host-load 0 \
+    --profile bench-triage > "$dir/log" 2>&1
+got=$?
+if [[ "$got" == 5 ]] && grep -q 'allowed only with --light' "$dir/log"; then
+    PASS=$((PASS + 1)); printf 'ok    %-34s exit 5, bench-triage requires --light\n' ix-triage-needs-light
+else
+    FAIL=$((FAIL + 1)); printf 'FAIL  %-34s exit %s\n' ix-triage-needs-light "$got"
+    sed 's/^/      /' "$dir/log"
+fi
+
+dir="$SCRATCH/interleave-triage-stamp"
+mkdir -p "$dir"
+table 6 target:x/a:1000:1:0.005:0 control:c/a:800:1:0.005:0 > "$dir/raw.tsv"
+bash "$RUNNER" --from-tsv "$dir/raw.tsv" --out "$dir/report.md" --max-host-load 0 \
+    --profile bench-triage --light > "$dir/log" 2>&1
+got=$?
+if [[ "$got" == 0 ]] \
+    && grep -q '\[TRIAGE ONLY (thin LTO, non-gating)\]' "$dir/report.md" \
+    && grep -q '^| Bench profile | `bench-triage`.*TRIAGE ONLY (thin LTO, non-gating) |$' "$dir/report.md" \
+    && grep -q '^\*\*Regression verdict\*\*: PASS.*TRIAGE ONLY (thin LTO, non-gating)' "$dir/report.md"; then
+    PASS=$((PASS + 1)); printf 'ok    %-34s exit 0, bench-triage stamped in report\n' ix-triage-stamp
+else
+    FAIL=$((FAIL + 1)); printf 'FAIL  %-34s exit %s, missing triage stamp\n' ix-triage-stamp "$got"
+    sed 's/^/      /' "$dir/report.md" "$dir/log"
+fi
+
 git init -q -b other "$SCRATCH/ab-nomain"
 git -C "$SCRATCH/ab-nomain" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
 if ab_run no-base 5 -- --interleave --project-dir "$SCRATCH/ab-nomain"; then

@@ -36,10 +36,10 @@ use crate::engines::adjoint_gradient::{
 };
 #[cfg(feature = "gpu")]
 use crate::engines::adjoint_gradient_gpu::{
-    PackedTermGroups, RADJ_MAX_TILE_GRADS, RealTileStep, adjoint_gpu_required_bytes,
-    plan_real_reverse_tiles, upload_term_groups,
+    GpuComplexHam, GpuRealHam, RADJ_MAX_TILE_GRADS, RealTileStep, adjoint_gpu_required_bytes,
+    pack_real_tile_op_indices, plan_real_reverse_tiles,
 };
-use crate::engines::subspace::{can_run_subspace_adjoint, try_subspace_adjoint_gradient};
+use crate::engines::subspace::{PreparedSubspaceAdjoint, try_subspace_adjoint_gradient};
 use crate::engines::unified_pauli::PauliTerm;
 use crate::error::{PrismError, Result};
 #[cfg(feature = "gpu")]
@@ -218,6 +218,7 @@ struct SubspaceAdjointState {
     bound: Circuit,
     hamiltonian: Vec<(f64, Vec<PauliTerm>)>,
     limits: ResolvedLimits,
+    prepared: PreparedSubspaceAdjoint,
 }
 
 #[derive(Clone)]
@@ -346,19 +347,6 @@ impl CpuRealState {
 }
 
 #[cfg(feature = "gpu")]
-enum GpuComplexHam {
-    Empty,
-    Groups {
-        packed: Box<PackedTermGroups>,
-        d_ti: GpuBuffer<f64>,
-        num_groups: usize,
-    },
-    Tiled {
-        raw_terms: Vec<(u64, u64, f64, f64)>,
-    },
-}
-
-#[cfg(feature = "gpu")]
 struct GpuComplexState {
     ctx: Arc<GpuContext>,
     sweep: PreparedSweep,
@@ -368,15 +356,6 @@ struct GpuComplexState {
     prefix_fallback: Option<Circuit>,
     phi: StatevectorBackend,
     lambda: StatevectorBackend,
-}
-
-#[cfg(feature = "gpu")]
-enum GpuRealHam {
-    Empty,
-    Groups {
-        packed: Box<PackedTermGroups>,
-        num_groups: usize,
-    },
 }
 
 #[cfg(feature = "gpu")]
@@ -394,6 +373,7 @@ struct GpuRealState {
     constant_value: Option<f64>,
     ham: GpuRealHam,
     tile_steps: Vec<RealTileStep>,
+    op_indices_offsets: Vec<usize>,
     any_tile_grads: bool,
     d_grad_partials: GpuBuffer<f64>,
     d_grad_out: GpuBuffer<f64>,
@@ -600,7 +580,10 @@ impl PreparedAdjoint {
         let try_subspace = initial_state.is_none() && !matches!(gpu_ctx, Some((_, false)));
         #[cfg(not(feature = "gpu"))]
         let try_subspace = initial_state.is_none();
-        if try_subspace && can_run_subspace_adjoint(&probed, observable.terms(), params, &limits) {
+        if try_subspace
+            && let Some(prepared) =
+                PreparedSubspaceAdjoint::build(&probed, observable.terms(), params, &limits)?
+        {
             return Ok(Self {
                 num_slots: params.num_slots(),
                 #[cfg(feature = "parallel")]
@@ -610,6 +593,7 @@ impl PreparedAdjoint {
                     bound: template.clone(),
                     hamiltonian: observable.terms().to_vec(),
                     limits,
+                    prepared,
                 })),
                 #[cfg(feature = "parallel")]
                 workers: Vec::new(),
@@ -1044,35 +1028,7 @@ fn build_gpu_complex_state(
     let (mut sweep, prefix_kept, _) =
         build_prepared_sweep(circuit, params, in_cone, kept, &phi, |_| None::<()>);
 
-    let ham = if masked.is_empty() {
-        GpuComplexHam::Empty
-    } else if dim >= ak::MIN_GPU_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
-        let raw_terms: Vec<(u64, u64, f64, f64)> = masked
-            .iter()
-            .map(|&(coeff, xmask, zmask, num_y)| {
-                let factor = crate::observable::i_pow(num_y) * coeff;
-                (xmask as u64, zmask as u64, factor.re, factor.im)
-            })
-            .collect();
-        GpuComplexHam::Tiled { raw_terms }
-    } else {
-        let groups = group_terms_by_xmask(masked);
-        if groups.is_empty() {
-            GpuComplexHam::Empty
-        } else {
-            let mut term_im = Vec::new();
-            let packed = upload_term_groups(&ctx, &groups, |factor| {
-                term_im.push(factor.im);
-                factor.re
-            })?;
-            let d_ti = GpuBuffer::from_host(ctx.device(), &term_im)?;
-            GpuComplexHam::Groups {
-                packed: Box::new(packed),
-                d_ti,
-                num_groups: groups.len(),
-            }
-        }
-    };
+    let mut ham = GpuComplexHam::build(&ctx, dim, masked)?;
 
     // Allocate persistent phi and lambda buffers upfront so prefix headroom check sees
     // remaining free VRAM accurately.
@@ -1098,7 +1054,7 @@ fn build_gpu_complex_state(
             if let Some(ref fused) = fused_prefix {
                 phi.apply_instructions(&fused.instructions)?;
             }
-            let val = apply_gpu_complex_ham(&ctx, &ham, &phi, &mut lambda, dim)?;
+            let val = ham.apply(&ctx, &phi, &mut lambda, dim)?;
             sweep.constant_value = Some(val);
             phi = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
             lambda = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
@@ -1121,7 +1077,7 @@ fn build_gpu_complex_state(
             }
         }
     } else if sweep.setup.is_none() {
-        let val = apply_gpu_complex_ham(&ctx, &ham, &phi, &mut lambda, dim)?;
+        let val = ham.apply(&ctx, &phi, &mut lambda, dim)?;
         sweep.constant_value = Some(val);
         phi = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
         lambda = StatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
@@ -1158,16 +1114,7 @@ fn build_gpu_real_state(
     let mut phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
     let mut lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
 
-    let groups = group_real_terms_by_xmask(masked);
-    let ham = if groups.is_empty() {
-        GpuRealHam::Empty
-    } else {
-        let packed = upload_term_groups(&ctx, &groups, |&factor| factor)?;
-        GpuRealHam::Groups {
-            packed: Box::new(packed),
-            num_groups: groups.len(),
-        }
-    };
+    let ham = GpuRealHam::build(&ctx, dim, masked)?;
 
     let real_init: Option<Vec<f64>> = initial_state.map(|amps| amps.iter().map(|z| z.re).collect());
     match &real_init {
@@ -1225,7 +1172,7 @@ fn build_gpu_real_state(
             if let Some(ref fused) = fused_prefix {
                 phi.apply_instructions(&fused.instructions)?;
             }
-            constant_value = Some(apply_gpu_real_ham(&ctx, &ham, &phi, &mut lambda, dim)?);
+            constant_value = Some(ham.apply(&ctx, &phi, &mut lambda, dim)?);
             phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
             lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
         } else {
@@ -1247,7 +1194,7 @@ fn build_gpu_real_state(
             }
         }
     } else if setup.is_none() {
-        constant_value = Some(apply_gpu_real_ham(&ctx, &ham, &phi, &mut lambda, dim)?);
+        constant_value = Some(ham.apply(&ctx, &phi, &mut lambda, dim)?);
         phi = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
         lambda = RealStatevectorBackend::with_limits(0, limits).with_gpu(ctx.clone());
     }
@@ -1259,9 +1206,14 @@ fn build_gpu_real_state(
     } else {
         1
     };
+    let (flat_op_indices, op_indices_offsets) = pack_real_tile_op_indices(&tile_steps);
     let d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, partials_len)?;
     let d_grad_out = GpuBuffer::<f64>::alloc_zeros(dev, sweep_len.max(1))?;
-    let d_op_indices = GpuBuffer::<u32>::alloc_zeros(dev, RADJ_MAX_TILE_GRADS)?;
+    let d_op_indices = if flat_op_indices.is_empty() {
+        GpuBuffer::<u32>::alloc_zeros(dev, 1)?
+    } else {
+        GpuBuffer::<u32>::from_host(dev, &flat_op_indices)?
+    };
 
     Ok(PreparedAdjointInner::GpuReal(Box::new(GpuRealState {
         ctx,
@@ -1277,6 +1229,7 @@ fn build_gpu_real_state(
         constant_value,
         ham,
         tile_steps,
+        op_indices_offsets,
         any_tile_grads,
         d_grad_partials,
         d_grad_out,
@@ -1293,6 +1246,10 @@ fn eval_subspace(
     grad_out: &mut [f64],
 ) -> Result<f64> {
     state.params.write_angles(&mut state.bound, values);
+    if let Some(value) = state.prepared.evaluate_into(&state.bound, grad_out) {
+        return Ok(value);
+    }
+    grad_out.fill(0.0);
     if let Some(res) = try_subspace_adjoint_gradient(
         &state.bound,
         &state.hamiltonian,
@@ -1424,86 +1381,6 @@ fn eval_cpu_real(state: &mut CpuRealState, values: &[f64], grad_out: &mut [f64])
 }
 
 #[cfg(feature = "gpu")]
-fn apply_gpu_complex_ham(
-    ctx: &Arc<GpuContext>,
-    ham: &GpuComplexHam,
-    phi: &StatevectorBackend,
-    lambda: &mut StatevectorBackend,
-    dim: usize,
-) -> Result<f64> {
-    match ham {
-        GpuComplexHam::Empty => {
-            lambda
-                .gpu_buffer_mut()
-                .expect("lambda lives on GPU")
-                .zero(ctx.device())?;
-            Ok(0.0)
-        }
-        GpuComplexHam::Tiled { raw_terms } => {
-            let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
-            let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
-            let (_, val, _) =
-                ak::launch_complex_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, raw_terms)?;
-            Ok(val)
-        }
-        GpuComplexHam::Groups {
-            packed,
-            d_ti,
-            num_groups,
-        } => {
-            let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
-            let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
-            ak::launch_complex_build_lambda_and_value(
-                ctx,
-                phi_buf,
-                lam_buf,
-                dim,
-                &packed.d_gx,
-                &packed.d_go,
-                &packed.d_tz,
-                &packed.d_tr,
-                d_ti,
-                *num_groups,
-            )
-        }
-    }
-}
-
-#[cfg(feature = "gpu")]
-fn apply_gpu_real_ham(
-    ctx: &Arc<GpuContext>,
-    ham: &GpuRealHam,
-    phi: &RealStatevectorBackend,
-    lambda: &mut RealStatevectorBackend,
-    dim: usize,
-) -> Result<f64> {
-    match ham {
-        GpuRealHam::Empty => {
-            lambda
-                .gpu_buffer_mut()
-                .expect("lambda lives on GPU")
-                .zero(ctx.device())?;
-            Ok(0.0)
-        }
-        GpuRealHam::Groups { packed, num_groups } => {
-            let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
-            let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
-            ak::launch_real_build_lambda_and_value(
-                ctx,
-                phi_buf,
-                lam_buf,
-                dim,
-                &packed.d_gx,
-                &packed.d_go,
-                &packed.d_tz,
-                &packed.d_tr,
-                *num_groups,
-            )
-        }
-    }
-}
-
-#[cfg(feature = "gpu")]
 fn eval_gpu_complex(
     state: &mut GpuComplexState,
     values: &[f64],
@@ -1536,7 +1413,9 @@ fn eval_gpu_complex(
         state.phi.apply_instructions(&fused.instructions)?;
     }
 
-    let value = apply_gpu_complex_ham(&state.ctx, &state.ham, &state.phi, &mut state.lambda, dim)?;
+    let value = state
+        .ham
+        .apply(&state.ctx, &state.phi, &mut state.lambda, dim)?;
     let Some(setup) = state.sweep.setup.as_ref() else {
         return Ok(value);
     };
@@ -1595,7 +1474,9 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
         state.phi.apply_instructions(&fused.instructions)?;
     }
 
-    let value = apply_gpu_real_ham(&state.ctx, &state.ham, &state.phi, &mut state.lambda, dim)?;
+    let value = state
+        .ham
+        .apply(&state.ctx, &state.phi, &mut state.lambda, dim)?;
     let Some(setup) = state.setup.as_ref() else {
         return Ok(value);
     };
@@ -1606,7 +1487,7 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
     }
     let mut host_global_im: Vec<(usize, f64)> = Vec::new();
 
-    for step in &mut state.tile_steps {
+    for (step, &op_indices_offset) in state.tile_steps.iter_mut().zip(&state.op_indices_offsets) {
         match step {
             RealTileStep::Tile {
                 ops,
@@ -1620,9 +1501,6 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
                     ops.c[ci] = cs;
                     ops.c[ci + 1] = sn;
                 }
-                if !op_indices.is_empty() {
-                    state.d_op_indices.copy_prefix_from_host(dev, op_indices)?;
-                }
                 let phi_buf = state.phi.gpu_buffer_mut().expect("phi lives on GPU");
                 let lam_buf = state.lambda.gpu_buffer_mut().expect("lambda lives on GPU");
                 ak::launch_real_adjoint_reverse_tile(
@@ -1635,6 +1513,7 @@ fn eval_gpu_real(state: &mut GpuRealState, values: &[f64], grad_out: &mut [f64])
                     ops,
                     &mut state.d_grad_partials,
                     &state.d_op_indices,
+                    op_indices_offset,
                     &mut state.d_grad_out,
                 )?;
             }

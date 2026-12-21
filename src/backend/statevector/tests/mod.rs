@@ -402,7 +402,7 @@ fn cu_against_reference(n: usize, pairs: &[(usize, usize)]) {
     let start = run_manual_state(&prep);
     for &(control, target) in pairs {
         let mut circuit = prep.clone();
-        circuit.add_gate(Gate::cu(mat), &[control, target]);
+        circuit.add_gate(Gate::Cu(Box::new(mat)), &[control, target]);
         let mut expected = start.clone();
         for i in 0..expected.len() {
             if i & (1 << control) != 0 && i & (1 << target) == 0 {

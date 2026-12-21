@@ -47,7 +47,7 @@ pub mod density_matrix;
 pub mod distributed_statevector;
 pub mod factored;
 pub mod factored_stabilizer;
-mod gemm;
+pub(crate) mod gemm;
 #[cfg(feature = "parallel")]
 pub(crate) mod hybrid;
 pub(crate) use crate::limits::memory;

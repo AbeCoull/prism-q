@@ -373,7 +373,9 @@ impl<'c> Simulate<'c, Seeded> {
         }
         if matches!(
             self.kind,
-            BackendKind::TensorNetwork | BackendKind::TensorNetworkBounded { .. }
+            BackendKind::TensorNetwork
+                | BackendKind::TensorNetworkBounded { .. }
+                | BackendKind::TensorNetworkTci { .. }
         ) && self.noise_model.is_none()
             && self.initial_state.is_none()
         {

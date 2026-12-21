@@ -414,7 +414,7 @@ fn build_register(
                 state.cut(prune);
             }
         }
-        let sweep = 1u64.checked_shl(state.width as u32).unwrap_or(u64::MAX);
+        let sweep = crate::limits::checked_pow2_u64(state.width).unwrap_or(u64::MAX);
         state.rotation_work = state.rotation_work.saturating_add(sweep);
     }
     Ok(Some(state))
@@ -500,84 +500,8 @@ fn groups(parent: &mut [usize]) -> Vec<u64> {
     masks
 }
 
-/// Register counts of one terminal Clifford+T circuit, read off the tableau without
-/// amplitudes.
 #[cfg(feature = "bench-internal")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct CliffordRegisterCensus {
-    /// T and Tdg gates after lowering.
-    pub t_count: usize,
-    /// Register qubits once every T gate is admitted, uncapped.
-    pub width: usize,
-    /// Amplitudes the rotations sweep: `2^w` per T gate, `w` the width after it, saturating.
-    pub rotation_work: u64,
-    /// Full-width passes of the readout reduction, the table fold included; `None` past
-    /// the width cap.
-    pub reduction_passes: Option<usize>,
-    /// Independent measured rows left on the register, the index bits of the outcome
-    /// table; `None` past the width cap.
-    pub register_rows: Option<usize>,
-    /// The register split into parts; `None` past 64 anchors.
-    pub split: Option<RegisterSplit>,
-}
-
-/// The register of one circuit split into parts in the product gauge.
-#[cfg(feature = "bench-internal")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct RegisterSplit {
-    /// Linked sets of register qubits, widest first, from the pairwise merge run to a
-    /// fixed point.
-    pub parts: Vec<RegisterPart>,
-    /// Pairs of register rows compared while merging parts whose rows anticommute.
-    pub row_pair_checks: u64,
-    /// Part widths, widest first, of the canonical merge: the connected components of
-    /// the binary matroid of the row commutation forms of the units, the sets that excess
-    /// rotations alone link. They depend on the row space alone. A component can still
-    /// split into parts whose forms each sum to zero, so these can be wider than `parts`.
-    pub canonical_widths: Vec<usize>,
-    /// Whether the canonical merge yields the same parts as the fixed point; `false`
-    /// when a canonical part holds several fixed point parts, which are still valid.
-    pub canonical_agrees: bool,
-    /// The cut the sampler would take of the widest canonical part, whose sides are unions
-    /// of units so no rotation crosses it; `None` when that part is one unit.
-    pub cut: Option<RegisterCut>,
-}
-
-/// One linked set of register qubits in the product gauge, where each anchoring T gate
-/// adds a qubit in a known one-qubit state. Parts join where an excess rotation acts on
-/// both, or where two measured register rows anticommute inside each of them.
-#[cfg(feature = "bench-internal")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RegisterPart {
-    pub width: usize,
-    /// T gates applied as a rotation over qubits already in the part.
-    pub excess: usize,
-    /// Rank of the register rows cut down to the part, the index bits of its table.
-    pub rows: usize,
-}
-
-#[cfg(feature = "bench-internal")]
-impl RegisterPart {
-    /// Amplitude updates of the part's dense readout: about `3 (k + 1)` passes over its
-    /// `2^k` amplitudes.
-    pub fn readout_work(&self) -> f64 {
-        3.0 * (self.width + 1) as f64 * 2f64.powi(self.width as i32)
-    }
-}
-
-/// A part cut in two, each side held densely and the row pairs that anticommute across
-/// the cut paid per shot.
-#[cfg(feature = "bench-internal")]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RegisterCut {
-    /// Side widths, wider first.
-    pub sides: (usize, usize),
-    /// Row pairs whose pieces anticommute across the cut, `E`.
-    pub pairs: usize,
-    /// Amplitude updates at 1024 shots: `40 (2^kL + 2^kR)` to build the sides, then
-    /// `(E + 3) 2^E` a shot.
-    pub work: f64,
-}
+use crate::__bench::{CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit};
 
 /// Parts of the register of `circuit` in the product gauge, from the tableau alone, or
 /// `None` past the 64 anchors [`ProductGauge::build`] holds. `circuit` must already have

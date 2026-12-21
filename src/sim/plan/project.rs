@@ -6,7 +6,7 @@ use crate::sim::*;
 
 /// Project any terminal [`RouteDecision`] onto its dry-run [`Plan`].
 pub(in crate::sim) fn project_decision(
-    decision: RouteDecision,
+    decision: RouteDecision<'_>,
     query: Query<'_>,
     req: RouteRequest<'_>,
 ) -> Result<Plan> {
@@ -14,7 +14,24 @@ pub(in crate::sim) fn project_decision(
         RouteDecision::Run(d) => project_run(d, req),
         RouteDecision::Shots(d) => project_shots(d, query, req),
         RouteDecision::Marginals(d) => project_marginals(d, req),
+        RouteDecision::Expectation(d) => project_expectation(d, query, req),
+        RouteDecision::SampledExpectation(d) => project_expectation_sampled(d, req),
         RouteDecision::Diagnostic(d, diag) => project_diagnostic(d, query, diag, req),
+        RouteDecision::Gradient(d) => project_adjoint_gradient(d, req),
+        RouteDecision::GradientShift(d) => {
+            let Query::GradientShift {
+                hamiltonian,
+                parameters,
+            } = query
+            else {
+                unreachable!("GradientShift decision requires Query::GradientShift");
+            };
+            project_shift(d, hamiltonian.terms(), parameters, req)
+        }
+        RouteDecision::ClassicalShadows {
+            decision,
+            num_snapshots,
+        } => Ok(project_classical_shadows(decision, num_snapshots, req)),
     }
 }
 
@@ -48,7 +65,11 @@ pub(in crate::sim) fn project_prepass_expectation(
                     "expectation values",
                 )?
             };
-            project_expectation(decision, Query::Expectation(&mapped_obs), comp_req)
+            project_decision(
+                RouteDecision::Expectation(decision),
+                Query::Expectation(&mapped_obs),
+                comp_req,
+            )
         }
         PrepassExpectation::Clustered(clustered) => Ok(clustered_plan(
             req.kind,
@@ -94,7 +115,11 @@ pub(in crate::sim) fn project_prepass_observable(
                     "observable expectation",
                 )?
             };
-            project_expectation(decision, Query::Observable(&comp_obs), comp_req)
+            project_decision(
+                RouteDecision::Expectation(decision),
+                Query::Observable(&comp_obs),
+                comp_req,
+            )
         }
         PrepassExpectation::Clustered(clustered) => Ok(clustered_plan(
             req.kind,
@@ -609,4 +634,187 @@ pub(in crate::sim) fn project_diagnostic(
             Ok(plan)
         }
     }
+}
+
+pub(in crate::sim) fn project_adjoint_gradient(
+    decision: AdjointGradientDecision,
+    req: RouteRequest<'_>,
+) -> Result<Plan> {
+    let rule = if req.kind.is_auto() {
+        RouteRule::Default
+    } else {
+        RouteRule::ExplicitBackend
+    };
+    match decision {
+        #[cfg(feature = "distributed")]
+        AdjointGradientDecision::Distributed(target) => Ok(backend_plan(
+            &BackendPlan::Distributed(target),
+            req.kind,
+            req.circuit,
+            req.limits,
+            RouteRule::ExplicitBackend,
+        )),
+        AdjointGradientDecision::Subspace => Ok(Plan::new(ResolvedBackend::Statevector, rule)),
+        #[cfg(feature = "gpu")]
+        AdjointGradientDecision::Gpu {
+            context,
+            soft,
+            real,
+            tapered,
+        } => {
+            let n = tapered
+                .as_ref()
+                .map_or(req.circuit.num_qubits, |t| t.circuit.num_qubits);
+            let resolved = if real {
+                ResolvedBackend::RealStatevector
+            } else {
+                ResolvedBackend::Statevector
+            };
+            let mut p = Plan::new(resolved, rule);
+            p.placement = Placement::Device;
+            if !soft {
+                let needed = gradient::adjoint_gpu_required_bytes(n, real);
+                p.would_fail = context
+                    .require_device_bytes(
+                        if real {
+                            "real-statevector-gpu"
+                        } else {
+                            "statevector-gpu"
+                        },
+                        format!("the {n}-qubit adjoint state pair on the device"),
+                        needed,
+                    )
+                    .err();
+            }
+            Ok(p)
+        }
+        AdjointGradientDecision::Host { real, tapered } => {
+            let n = tapered
+                .as_ref()
+                .map_or(req.circuit.num_qubits, |t| t.circuit.num_qubits);
+            let resolved = if real {
+                ResolvedBackend::RealStatevector
+            } else {
+                ResolvedBackend::Statevector
+            };
+            let mut p = Plan::new(resolved, rule);
+            if n > req.limits.statevector_qubits.value {
+                p.would_fail = Some(crate::limits::resource_limit_error(
+                    "Statevector",
+                    "adjoint gradients, which hold two statevectors,",
+                    crate::error::ResourceKind::Qubits,
+                    n as u128,
+                    req.limits.statevector_qubits.value as u128,
+                    crate::limits::LimitKnob::StatevectorQubits,
+                    req.limits.statevector_qubits.source,
+                ));
+            }
+            Ok(p)
+        }
+    }
+}
+
+pub(in crate::sim) fn project_shift(
+    decision: ShiftGradientDecision,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    parameters: &crate::circuit::Parameters,
+    req: RouteRequest<'_>,
+) -> Result<Plan> {
+    let observables: Vec<_> = hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();
+    let prepared = if matches!(decision, ShiftGradientDecision::Prepared) {
+        prepared_route_with_params(req.kind, req.circuit, Some(parameters), req.raw_limits)
+    } else {
+        None
+    };
+    let mut cached_tensor: Option<bool> = None;
+    let mut inspect_evaluation = |circuit: &Circuit| -> Result<Plan> {
+        if let Some(prepared) = &prepared {
+            match prepared.values {
+                PreparedValues::Held => {
+                    return Ok(backend_plan(
+                        &prepared.plan,
+                        req.kind,
+                        circuit,
+                        req.limits,
+                        RouteRule::PreparedBackend,
+                    ));
+                }
+                PreparedValues::TensorFirst => {
+                    if cached_tensor != Some(false) {
+                        if let Some(result) =
+                            decide_tensor_expectations(circuit, &observables, req.limits)
+                        {
+                            cached_tensor.get_or_insert(true);
+                            let planned = result?;
+                            let mut plan = Plan::new(
+                                ResolvedBackend::TensorNetwork,
+                                RouteRule::TensorExpectation,
+                            );
+                            plan.would_fail = planned.failure().cloned();
+                            return Ok(plan);
+                        }
+                        cached_tensor.get_or_insert(false);
+                    }
+                    return Ok(backend_plan(
+                        &prepared.plan,
+                        req.kind,
+                        circuit,
+                        req.limits,
+                        RouteRule::PreparedBackend,
+                    ));
+                }
+                PreparedValues::Simulate => {}
+            }
+        }
+        let mut evaluation = simulate(circuit).backend(req.kind.clone());
+        if let Some(limits) = req.raw_limits {
+            evaluation = evaluation.limits(*limits);
+        }
+        if let Some(noise) = req.noise_model {
+            evaluation = evaluation.noise(noise);
+        }
+        if let Some(state) = req.initial_state {
+            evaluation = match state {
+                StartState::Amplitudes(a) => evaluation.initial_state(a),
+                StartState::DensityMatrix(rho) => evaluation.initial_density_matrix(rho),
+            };
+        }
+        inspect(&evaluation, Query::Expectation(&observables), req.limits)
+    };
+    let baseline = inspect_evaluation(req.circuit)?;
+    let mut plan = baseline.clone();
+    plan.rule = RouteRule::ParameterShift;
+    plan.evaluations.push(baseline);
+    for link in parameters.links() {
+        for delta in [std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2] {
+            let mut shifted = req.circuit.clone();
+            *crate::circuit::parameter::angle_mut(&mut shifted.instructions[link.instruction]) +=
+                delta;
+            let evaluation = inspect_evaluation(&shifted)?;
+            if evaluation.exactness != PlannedExactness::Exact {
+                plan.exactness = evaluation.exactness;
+            }
+            if plan.would_fail.is_none() {
+                plan.would_fail = evaluation.would_fail.clone();
+            }
+            plan.evaluations.push(evaluation);
+        }
+    }
+    Ok(plan)
+}
+
+pub(in crate::sim) fn project_classical_shadows(
+    decision: ShadowDecision,
+    num_snapshots: usize,
+    req: RouteRequest<'_>,
+) -> Plan {
+    let mut p = Plan::new(decision.resolved(), decision.rule());
+    p.placement = decision.placement();
+    p.exactness = PlannedExactness::Estimated {
+        samples: num_snapshots,
+    };
+    let (bytes, kind) =
+        shadow::shadow_memory_estimate(&decision, req.circuit.num_qubits, num_snapshots);
+    p.peak_memory = MemoryEstimate { bytes, kind };
+    p
 }

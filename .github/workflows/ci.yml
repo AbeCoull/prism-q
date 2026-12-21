@@ -57,7 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      cross_platform: ${{ steps.filter.outputs.cross_platform }}
+      msrv: ${{ steps.filter.outputs.msrv }}
       backend_or_sim: ${{ steps.filter.outputs.backend_or_sim }}
+      sanitizers: ${{ steps.filter.outputs.sanitizers }}
       avx512: ${{ steps.filter.outputs.avx512 }}
       kani_simd: ${{ steps.filter.outputs.kani_simd }}
       kani_index: ${{ steps.filter.outputs.kani_index }}
@@ -75,7 +78,7 @@ jobs:
         id: filter
         run: |
           all_true() {
-            for k in rust backend_or_sim avx512 kani_simd kani_index kani_neon distributed gpu pulse public_api; do
+            for k in rust cross_platform msrv backend_or_sim sanitizers avx512 kani_simd kani_index kani_neon distributed gpu pulse public_api; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -89,30 +92,43 @@ jobs:
           echo "Changed files:"
           echo "$changed"
 
-          if grep -Eq '^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|build\.rs$|\.github/workflows/ci\.yml$|\.github/actions/|\.github/requirements/)' <<< "$changed"; then
+          if grep -Eq '^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|build\.rs$|\.github/workflows/ci\.yml$|\.github/actions/setup-rust/)' <<< "$changed"; then
             all_true
             exit 0
           fi
 
-          emit() {
-            local key="$1" pattern="$2"
-            if grep -Eq "$pattern" <<< "$changed"; then
+          emit_from() {
+            local key="$1" pattern="$2" list="$3"
+            if grep -Eq "$pattern" <<< "$list"; then
               echo "$key=true" >> "$GITHUB_OUTPUT"
             else
               echo "$key=false" >> "$GITHUB_OUTPUT"
             fi
           }
 
-          emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|^fuzz/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(architecture/public-api\.txt$|guides/|tutorials/)|\.rs$)'
+          emit() {
+            emit_from "$1" "$2" "$changed"
+          }
+
+          # Unit test modules under src/ sit behind cfg(test), so library jobs
+          # and integration binary jobs (msrv, public-api, semver, miri, tsan)
+          # do not compile them.
+          non_test_changed="$(grep -Ev '^src/(.*/)?(tests/|([^/]*_)?tests\.rs$)' <<< "$changed" || true)"
+          sanitizer_changed="$(grep -Ev '^src/(circuit/(openqasm|render)/|circuit/braket\.rs$|sim/analyze/)' <<< "$non_test_changed" || true)"
+
+          emit rust '(^src/|^tests/|^benches/|^examples/|^tools/|^bindings/|^fuzz/|clippy\.toml$|rustfmt\.toml$|^README\.md$|^docs/(guides/|tutorials/)|\.rs$)'
+          emit cross_platform '(^src/|^tests/|^benches/|^examples/|clippy\.toml$)'
+          emit_from msrv '(^src/)' "$non_test_changed"
           emit backend_or_sim '(^src/(backend|engines|sim|gates|circuit)/|^tests/(determinism|backend_equivalence)\.rs$)'
+          emit_from sanitizers '(^src/(backend|engines|sim|gates|circuit)/|^tests/(determinism|backend_equivalence)\.rs$)' "$sanitizer_changed"
           emit avx512 '(^src/backend/(simd/|word_ops\.rs$|stabilizer/kernels/|statevector/kernels/|density_matrix/|distributed_statevector/|factored/)|^src/engines/compiled/|^src/rng/|^tests/integration/density_matrix_(correctness|fold_contract)\.rs$)'
-          emit kani_simd '(^src/backend/(avx2_model\.rs|word_ops|simd/|stabilizer/kernels/)|^src/engines/compiled/propagation)'
-          emit kani_index '(^src/backend/(mod\.rs|proofs\.rs|validate\.rs|probability/|mpo/daoe\.rs$|mps/mitm_contract\.rs$|real_statevector/kernels\.rs$|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/circuit/qft_recognition\.rs$|^src/gates/tile\.rs$|^src/gpu/|^src/engines/(compiled/(packed|propagation)|cubic_phase/|spectral_dm/linalg\.rs$)|^src/qec/coherent_bmps/)'
+          emit kani_simd '(^src/backend/(avx2_model\.rs|word_ops|simd/|stabilizer/kernels/)|^src/engines/(compiled/propagation|hyper_tableau))'
+          emit kani_index '(^src/backend/(mod\.rs|proofs\.rs|validate\.rs|word_ops\.rs$|probability/|density_matrix/(mod|helpers|channels|index_proofs)\.rs$|stabilizer/(mod|algebra_proofs|kernels/(rowops|simd))\.rs$|mpo/daoe\.rs$|mps/mitm_contract\.rs$|real_statevector/kernels\.rs$|statevector/kernels/(tiling|qft/bit_reverse|unitary))|^src/(observable|pauli)\.rs$|^src/limits/|^src/metadata/|^src/sim/(mod\.rs$|initial_state\.rs$|plan/|dispatch/|request_route/)|^src/circuit/(qft_recognition\.rs$|fusion/|replay/)|^src/gates/tile\.rs$|^src/gpu/|^src/engines/(compiled/(packed|propagation)|cubic_phase/|spectral_dm/linalg\.rs$|hyper_tableau|subspace/|clifford_register/)|^src/qec/coherent_bmps/)'
           emit kani_neon '(^src/backend/(neon_model\.rs|word_ops|simd/|stabilizer/kernels/|statevector/kernels/qft/radix4\.rs)|^src/engines/compiled/propagation)'
-          emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)(/|\.rs$)|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$)'
-          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/(compiled/|spectral_dm/|unified_pauli/|adjoint_gradient)|^src/sim/(dispatch|noise|gradient|plan|request_route|simulate)|^src/circuit/fusion|^src/backend/(statevector|real_statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/|^bindings/python/)'
-          emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$))'
-          emit public_api '(^src/|^docs/architecture/public-api\.txt$)'
+          emit distributed '(^src/(distributed|backend/distributed_statevector)/|^src/sim/(dispatch|mod|route)(/|\.rs$)|^tests/(prob_output_cap/|integration/plan_api\.rs$)|^bindings/python/(src/distributed|tests/test_distributed)|^scripts/test-mpi|^tools/dist_mpi_check\.rs$|^\.github/(actions/setup-uv|requirements)/)'
+          emit gpu '(^src/(gpu|gates|qec)/|^src/engines/(compiled/|spectral_dm/|unified_pauli/|adjoint_gradient)|^src/sim/(dispatch|noise|gradient|plan|request_route|simulate)|^src/circuit/fusion|^src/backend/(statevector|real_statevector|density_matrix|stabilizer|mps)/|^tests/(golden_gpu|gpu_pass_census|common/|integration/(plan_api|bench_fixture_routing|qec_noisy_validation)\.rs$)|^tools/(gpu_|bench_gpu)|^benches/(bench_gpu\.rs$|bench_distributed\.rs$|bench_shots_perf\.rs$|qec_t_strategies\.rs$|circuits/tensor_network\.rs$|common/)|^bindings/python/(src/|Cargo\.toml$))'
+          emit pulse '(^src/pulse/|^tests/pulse_compile\.rs$|^bindings/python/(src/pulse\.rs$|tests/test_pulse\.py$|Cargo\.toml$)|^\.github/(actions/setup-uv|requirements)/)'
+          emit_from public_api '(^src/|^docs/architecture/public-api\.txt$)' "$non_test_changed"
 
   # Fast policy, script, manifest, and license checks bundled on one runner.
   lint-and-meta:
@@ -144,9 +160,7 @@ jobs:
       - name: Verify benchmark gate and local pre-PR planner scripts
         run: |
           bash scripts/bench_ci_test.sh
-          bash scripts/bench_queue_test.sh
           bash scripts/bench_interleave_test.sh
-          bash scripts/bench_batch_test.sh
           bash scripts/pre_pr_plan_test.sh
           bash scripts/kani.sh --check
       - name: Correctness tooling tests
@@ -164,8 +178,8 @@ jobs:
             -r .github/requirements/test.txt \
             -r .github/requirements/lint.txt
           "$RUNNER_TEMP/py-venv/bin/pytest" -q bindings/python/tests/test_parity.py -k "not resolves"
-          "$RUNNER_TEMP/py-venv/bin/ruff" check --config bindings/python/pyproject.toml bindings/python scripts
-          "$RUNNER_TEMP/py-venv/bin/ty" check --project bindings/python --python "$RUNNER_TEMP/py-venv/bin/python" --extra-search-path bindings/python/python --extra-search-path scripts bindings/python/python scripts
+          "$RUNNER_TEMP/py-venv/bin/ruff" check --config bindings/python/pyproject.toml bindings/python scripts validation
+          "$RUNNER_TEMP/py-venv/bin/ty" check --project bindings/python --python "$RUNNER_TEMP/py-venv/bin/python" --extra-search-path bindings/python/python --extra-search-path scripts --extra-search-path . bindings/python/python scripts validation
 
   check:
     name: Lint & Test
@@ -497,7 +511,15 @@ jobs:
       - name: Install Open MPI and libclang
         id: ompi
         run: |
-          sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep $(( attempt * 5 ))
+          done
           echo "version=$(dpkg-query -W -f='${Version}' libopenmpi-dev)" >> "$GITHUB_OUTPUT"
 
       - name: Cache mpi4py wheel
@@ -543,7 +565,7 @@ jobs:
   miri:
     name: Miri
     needs: changes
-    if: needs.changes.outputs.backend_or_sim == 'true'
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -591,7 +613,7 @@ jobs:
   miri-avx2:
     name: Miri (AVX2)
     needs: changes
-    if: needs.changes.outputs.backend_or_sim == 'true'
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -647,6 +669,7 @@ jobs:
           - { name: words-chunk, harnesses: 'rowmul_words_avx2_nw5', jobs: 1 }
           - { name: words-nt, harnesses: 'rowmul_words_avx2_nt_nw4', jobs: 1 }
           - { name: xor-and-propagate, harnesses: 'xor_words_avx2_ batch_propagate_avx2_', jobs: 1 }
+          - { name: hyper-tableau-avx2, harnesses: 'hyper_tableau_avx2_', jobs: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -654,6 +677,16 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache Kani toolchain
         id: kani-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -698,6 +731,8 @@ jobs:
           - { name: index, harnesses: 'insert_zero_bit_clears_the_bit_and_removes_back insert_zero_bit_is_strictly_monotone pair_mut_returns_disjoint_rows_in_bounds pair_rows_mut_returns_disjoint_rows_in_bounds factored_len_does_not_overflow factored_iter_len_does_not_overflow qft_textbook_finest_phase_has_no_shift_overflow subcube_base_is_injective_and_in_bounds subcube_base_and_run_offset_are_disjoint_and_in_bounds bit_reverse_tile_pair_indices_are_disjoint_and_in_bounds multi_2q_tile_bits_for_with_stays_in_bounds multi_2q_join_with_preserves_budget_and_distinctness pauli_rot_join_with_preserves_budget_and_distinctness packed_shots_ basis_samples_', jobs: 1 }
           - { name: unitary-and-gpu-index, harnesses: 'unitary_offsets_k unitary_base_plus_offsets_k gpu_expand_2q_matches_chained_insert_zero_bit gpu_insert_zero_bits_k gpu_tiled_1q_pair_partitions_tile', jobs: 1 }
           - { name: backend-and-engine-index, harnesses: 'daoe_weight_automaton_bounds_and_excess mitm_contract_indexing_and_chunking_in_bounds real_subcube_offsets_in_bounds cubic_phase_bit_row_ops_in_bounds spectral_dm_pack_1q_2q_indices_in_bounds coherent_bmps_diag_index_in_bounds', jobs: 1 }
+          - { name: algebra-and-subspace, harnesses: 'dm_block_layout_ dm_wide_sweep_ subspace_ clifford_register_ stabilizer_rowops_ stabilizer_rowmul_ pauli_axis_ pauli_string_mul_ qwc_group_ hyper_tableau_two_slices_ hyper_tableau_working_set_ hyper_tableau_eval_classical_', jobs: 1 }
+          - { name: plan-limits-fusion-replay, harnesses: 'limits_ plan_ fusion_ replay_', jobs: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -705,6 +740,16 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache Kani toolchain
         id: kani-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -761,6 +806,16 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           cache: 'false'
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache Kani toolchain
         id: kani-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -796,7 +851,7 @@ jobs:
   tsan:
     name: ThreadSanitizer
     needs: changes
-    if: needs.changes.outputs.backend_or_sim == 'true'
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -836,7 +891,7 @@ jobs:
   msrv:
     name: MSRV floor
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.msrv == 'true'
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -D warnings
@@ -892,7 +947,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-semver-checks@0.52.0
       - name: Resolve the baseline and release type
@@ -973,24 +1028,29 @@ jobs:
           path: bench-ref-exe/circuits
           key: bench-ref-exe-${{ runner.os }}-${{ steps.toolchain.outputs.version }}-${{ steps.toolchain.outputs.features }}-${{ github.sha }}
 
-  # Adjacent-binary A/B against the PR base; see scripts/bench_ci.sh. The
-  # reference worktree sits beside the checkout, not inside it: `/target/` in
-  # .gitignore is anchored to the repository root, so a nested worktree's build
-  # output would read as an untracked change and abort the A/B. The worktree is
-  # the fallback path now: on a cache hit from the job above there is no
-  # reference build at all.
+  # Advisory wall-clock adjacent-binary A/B; see scripts/bench_ci.sh. Runs on
+  # pushes to main (comparing against the prior commit, whose reference binary is
+  # already cached by Benchmark Reference Build) and on pull requests opted in
+  # with the `run-bench-regression` label, keeping ordinary pull requests off
+  # cold fat LTO base builds. The reference worktree sits beside the checkout, not
+  # inside it: `/target/` in .gitignore is anchored to the repository root, so a
+  # nested worktree's build output would read as an untracked change and abort the
+  # A/B. The worktree is the fallback path: on a cache hit from the job above
+  # there is no reference build at all.
   benchmark-regression:
     name: Benchmark Regression
     runs-on: ubuntu-latest
     needs: changes
     if: >-
-      github.event_name == 'pull_request' &&
-      !contains(github.event.pull_request.labels.*.name, 'skip-bench')
+      (github.event_name == 'push' &&
+       github.event.before != '0000000000000000000000000000000000000000') ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'run-bench-regression'))
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      PRISM_BENCH_REF: ${{ github.event.pull_request.base.sha }}
+      PRISM_BENCH_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       PRISM_BENCH_REF_DIR: ${{ github.workspace }}/bench-ref
       PRISM_BENCH_REF_EXE: ${{ github.workspace }}/bench-ref-exe/circuits
     steps:
@@ -998,8 +1058,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           path: head
           fetch-depth: 1
 
@@ -1101,7 +1161,7 @@ jobs:
     name: Benchmark verdict
     runs-on: ubuntu-latest
     needs: [benchmark-regression, instruction-counts]
-    if: always() && github.event_name == 'pull_request' && needs.benchmark-regression.result != 'skipped'
+    if: always() && needs.benchmark-regression.result != 'skipped'
     permissions:
       contents: read
     steps:
@@ -1150,7 +1210,7 @@ jobs:
         with:
           components: llvm-tools-preview
           nextest: true
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-llvm-cov@0.9.3
       - name: Generate coverage
@@ -1194,7 +1254,7 @@ jobs:
   test-linux-arm:
     name: Test Linux ARM64
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.cross_platform == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1255,7 +1315,7 @@ jobs:
   test-macos-arm:
     name: Test macOS ARM64
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.cross_platform == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1287,7 +1347,7 @@ jobs:
   test-windows:
     name: Test Windows x64
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.cross_platform == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -1430,7 +1490,16 @@ jobs:
 
       - name: Install valgrind
         if: steps.base.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y valgrind
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y valgrind; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep $(( attempt * 5 ))
+          done
 
       # The runner must match the crate version pinned in Cargo.toml exactly.
       - name: Read gungraun pin

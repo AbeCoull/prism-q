@@ -24,10 +24,14 @@ use crate::gpu::{GpuBuffer, GpuContext, complex_as_interleaved};
 use crate::limits::LimitSource;
 use crate::observable::{PauliObservable, pauli_masks};
 
+pub(super) use super::gpu_real::GpuSpectralState;
+use super::gpu_real_grad::try_run_spectral_dm_gradient_gpu_real;
 use super::linalg::{
     build_1q_kraus_gram, build_1q_kraus_recomb, build_2q_kraus_gram, build_2q_kraus_recomb,
     hermitian_evd_descending_into, push_single_kraus_tape,
 };
+#[cfg(feature = "parallel")]
+use super::linalg_real::{needs_svd_guard, qr_svd_kraus_1q, qr_svd_kraus_2q};
 use super::{
     ChannelKraus, CompressionKind, ONE, RecordedCompression, SpectralDmGradient, SpectralDmOptions,
     SpectralDmReport, ZERO, ensure_complex_scratch, resolve_channel_kraus, select_retained_rank,
@@ -36,14 +40,14 @@ use super::{
 
 /// Minimum free VRAM headroom retained when allocating a device adjoint checkpoint before
 /// spilling snapshots to host memory.
-const CHECKPOINT_VRAM_HEADROOM: usize = 256 << 20;
+pub(super) const CHECKPOINT_VRAM_HEADROOM: usize = 256 << 20;
 
 /// Element cap on host download for the ill-conditioned thin QR and SVD fallback (`~64 MiB`).
 #[cfg(feature = "parallel")]
-const SVD_FALLBACK_MAX_ELEMS: usize = 1 << 22;
+pub(super) const SVD_FALLBACK_MAX_ELEMS: usize = 1 << 22;
 
-/// Ket slab and scratch buffers on the GPU for [`super::SpectralDmState`].
-pub(super) struct GpuSpectralState {
+/// Complex `Complex64` ket slab (`16 B/amp`) and scratch buffers on the GPU.
+pub(super) struct GpuComplexSpectralState {
     // Device allocations declared before `ctx` so they drop while the CUDA context is live.
     kets: GpuBuffer<f64>,
     scratch: Mutex<SpectralScratch>,
@@ -64,7 +68,9 @@ enum GpuCheckpoint {
     Host { data: Vec<f64>, rank: usize },
 }
 
-fn lock_scratch(m: &Mutex<SpectralScratch>) -> std::sync::MutexGuard<'_, SpectralScratch> {
+pub(super) fn lock_scratch(
+    m: &Mutex<SpectralScratch>,
+) -> std::sync::MutexGuard<'_, SpectralScratch> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -74,7 +80,7 @@ fn ket_slab_bytes(num_qubits: usize, rank: usize) -> Option<usize> {
         .and_then(|amps| amps.checked_mul(16))
 }
 
-fn require_ket_slab_bytes(
+pub(super) fn require_ket_slab_bytes(
     ctx: &GpuContext,
     num_qubits: usize,
     rank: usize,
@@ -99,7 +105,31 @@ fn require_ket_slab_bytes(
     ctx.require_device_bytes("spectral_dm-gpu", operation, Some(bytes))
 }
 
-impl GpuSpectralState {
+impl GpuComplexSpectralState {
+    pub(super) fn from_promoted(
+        kets: GpuBuffer<f64>,
+        scratch: Mutex<SpectralScratch>,
+        ctx: Arc<GpuContext>,
+        num_qubits: usize,
+        rank: usize,
+        cap_rank: usize,
+    ) -> Self {
+        Self {
+            kets,
+            scratch,
+            ctx,
+            num_qubits,
+            rank,
+            cap_rank,
+            host_a: Vec::new(),
+            host_g: Vec::new(),
+            host_c: Vec::new(),
+            host_evals: Vec::new(),
+            host_evecs: Vec::new(),
+            host_order: Vec::new(),
+        }
+    }
+
     pub(super) fn new(
         ctx: Arc<GpuContext>,
         num_qubits: usize,
@@ -694,7 +724,7 @@ impl GpuSpectralState {
     }
 }
 
-fn ensure_sector_buf(
+pub(super) fn ensure_sector_buf(
     ctx: &GpuContext,
     slot: &mut Option<GpuBuffer<f64>>,
     f64_len: usize,
@@ -859,166 +889,6 @@ fn apply_gate_to_buffer(
     }
 }
 
-#[cfg(feature = "parallel")]
-fn needs_svd_guard(evals: &[f64], options: SpectralDmOptions) -> bool {
-    let Some(&max_ev) = evals.first() else {
-        return false;
-    };
-    if !max_ev.is_finite() || max_ev <= 0.0 {
-        return false;
-    }
-    let neg_floor = -max_ev * 1e-12;
-    let extreme_cond =
-        evals.len() > 1 && evals[1] > options.eigen_cutoff * 0.1 && evals[1] <= max_ev * 1e-11;
-    extreme_cond || evals.iter().any(|&ev| ev < neg_floor)
-}
-
-/// Thin QR and SVD fallback for ill-conditioned 1q Kraus spectra (`lambda_j / lambda_0 <= 1e-12`).
-#[cfg(feature = "parallel")]
-fn qr_svd_kraus_1q(
-    s_interleaved: &[f64],
-    rows: usize,
-    r: usize,
-    kraus: &[[[Complex64; 2]; 2]],
-    evals_out: &mut Vec<f64>,
-    evecs_out: &mut Vec<Complex64>,
-) {
-    let cols = 2 * r;
-    let m = kraus.len();
-    let mr = m * r;
-    let r_mat = thin_qr_factor(s_interleaved, rows, cols);
-    let r_rows = r_mat.nrows();
-    let t_rows = 2 * r_rows;
-    let mut t_mat = faer::Mat::<faer::c64>::zeros(t_rows, mr);
-    for (c, kc) in kraus.iter().enumerate() {
-        for a in 0..r {
-            let dst_col = c * r + a;
-            for (v, kc_row) in kc.iter().enumerate() {
-                let k0 = kc_row[0];
-                let k1 = kc_row[1];
-                let row_off = v * r_rows;
-                for row in 0..r_rows {
-                    let s0 = r_mat[(row, a)];
-                    let s1 = r_mat[(row, r + a)];
-                    let val = faer::c64::new(
-                        k0.re * s0.re - k0.im * s0.im + k1.re * s1.re - k1.im * s1.im,
-                        k0.re * s0.im + k0.im * s0.re + k1.re * s1.im + k1.im * s1.re,
-                    );
-                    t_mat[(row_off + row, dst_col)] = val;
-                }
-            }
-        }
-    }
-    fill_svd_spectrum(&t_mat, mr, evals_out, evecs_out);
-}
-
-/// Thin QR and SVD fallback for ill-conditioned 2q Kraus spectra (`lambda_j / lambda_0 <= 1e-12`).
-#[cfg(feature = "parallel")]
-fn qr_svd_kraus_2q(
-    s_interleaved: &[f64],
-    rows: usize,
-    r: usize,
-    kraus: &[[[Complex64; 4]; 4]],
-    evals_out: &mut Vec<f64>,
-    evecs_out: &mut Vec<Complex64>,
-) {
-    let cols = 4 * r;
-    let m = kraus.len();
-    let mr = m * r;
-    let r_mat = thin_qr_factor(s_interleaved, rows, cols);
-    let r_rows = r_mat.nrows();
-    let t_rows = 4 * r_rows;
-    let mut t_mat = faer::Mat::<faer::c64>::zeros(t_rows, mr);
-    for (c, kc) in kraus.iter().enumerate() {
-        for a in 0..r {
-            let dst_col = c * r + a;
-            for (v, kc_row) in kc.iter().enumerate() {
-                let row_off = v * r_rows;
-                for row in 0..r_rows {
-                    let mut re = 0.0f64;
-                    let mut im = 0.0f64;
-                    for (u, &k) in kc_row.iter().enumerate() {
-                        let s = r_mat[(row, u * r + a)];
-                        re += k.re * s.re - k.im * s.im;
-                        im += k.re * s.im + k.im * s.re;
-                    }
-                    t_mat[(row_off + row, dst_col)] = faer::c64::new(re, im);
-                }
-            }
-        }
-    }
-    fill_svd_spectrum(&t_mat, mr, evals_out, evecs_out);
-}
-
-#[cfg(feature = "parallel")]
-fn thin_qr_factor(s_interleaved: &[f64], rows: usize, cols: usize) -> faer::Mat<faer::c64> {
-    let mut s_mat = faer::Mat::<faer::c64>::zeros(rows, cols);
-    for c in 0..cols {
-        let base = c * 2 * rows;
-        for row in 0..rows {
-            s_mat[(row, c)] = faer::c64::new(
-                s_interleaved[base + 2 * row],
-                s_interleaved[base + 2 * row + 1],
-            );
-        }
-    }
-    if rows < cols {
-        return s_mat;
-    }
-    let qr = s_mat.as_ref().qr();
-    let r_view = qr.R();
-    let mut r_mat = faer::Mat::<faer::c64>::zeros(cols, cols);
-    for c in 0..cols {
-        for row in 0..=c {
-            r_mat[(row, c)] = r_view[(row, c)];
-        }
-    }
-    r_mat
-}
-
-#[cfg(feature = "parallel")]
-fn fill_svd_spectrum(
-    t_mat: &faer::Mat<faer::c64>,
-    mr: usize,
-    evals_out: &mut Vec<f64>,
-    evecs_out: &mut Vec<Complex64>,
-) {
-    let Ok(svd) = t_mat.as_ref().svd() else {
-        return;
-    };
-    let s_diag = svd.S().column_vector();
-    let v_mat = svd.V();
-    let k = s_diag.nrows().min(mr);
-    let v_cols = v_mat.ncols().min(mr);
-    for j in 0..k {
-        if !s_diag[j].re.is_finite() {
-            return;
-        }
-    }
-    for col in 0..v_cols {
-        for row in 0..mr {
-            let z = v_mat[(row, col)];
-            if !z.re.is_finite() || !z.im.is_finite() {
-                return;
-            }
-        }
-    }
-    evals_out.clear();
-    evals_out.resize(mr, 0.0);
-    for j in 0..k {
-        let sv = s_diag[j].re;
-        evals_out[j] = sv * sv;
-    }
-    evecs_out.clear();
-    evecs_out.resize(mr * mr, ZERO);
-    for col in 0..v_cols {
-        for row in 0..mr {
-            let z = v_mat[(row, col)];
-            evecs_out[col * mr + row] = Complex64::new(z.re, z.im);
-        }
-    }
-}
-
 // ---------- GPU Reverse-Mode Noisy Adjoint Gradient ----------
 
 struct LambdaBuf {
@@ -1053,7 +923,7 @@ impl LambdaBuf {
 }
 
 fn replay_compression_forward_gpu(
-    phi: &mut GpuSpectralState,
+    phi: &mut GpuComplexSpectralState,
     rec: &RecordedCompression,
     max_rank: usize,
 ) -> Result<()> {
@@ -1170,7 +1040,7 @@ fn backprop_compression_gpu(
 }
 
 fn step_backward_gate_gpu(
-    phi: &mut GpuSpectralState,
+    phi: &mut GpuComplexSpectralState,
     lambda: &mut LambdaBuf,
     inst: &Instruction,
     links: &[(usize, f64)],
@@ -1228,7 +1098,7 @@ fn step_backward_gate_gpu(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_channel_recorded_gpu(
-    phi: &mut GpuSpectralState,
+    phi: &mut GpuComplexSpectralState,
     targets: &[usize],
     channel: &NoiseChannel,
     options: SpectralDmOptions,
@@ -1263,6 +1133,17 @@ pub(super) fn run_spectral_dm_gradient_gpu(
     options: SpectralDmOptions,
     ctx: Arc<GpuContext>,
 ) -> Result<SpectralDmGradient> {
+    if let Some(real_out) = try_run_spectral_dm_gradient_gpu_real(
+        circuit,
+        noise,
+        hamiltonian,
+        params,
+        options,
+        Arc::clone(&ctx),
+    )? {
+        return Ok(real_out);
+    }
+
     let n = circuit.num_qubits;
     let num_inst = circuit.instructions.len();
     let mut links_by_inst: Vec<Vec<(usize, f64)>> = vec![Vec::new(); num_inst];
@@ -1280,7 +1161,7 @@ pub(super) fn run_spectral_dm_gradient_gpu(
         .collect();
     let stride = (nonunitary_insts.len() as f64).sqrt().ceil().max(1.0) as usize;
 
-    let mut phi = GpuSpectralState::new(Arc::clone(&ctx), n, options)?;
+    let mut phi = GpuComplexSpectralState::new(Arc::clone(&ctx), n, options)?;
     let mut discarded_trace = 0.0f64;
     let mut max_rank_seen = 1usize;
     let mut compression_steps = 0usize;

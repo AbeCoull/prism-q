@@ -19,7 +19,7 @@ types = [
   # Entry points and builders
   "Simulate", "SimulateProgram", "Session", "SessionCheckpoint", "CircuitBuilder", "Circuit", "BackendKind",
   "Parameters", "PreparedCircuit", "PreparedAdjoint", "PauliObservable", "TrotterOrder", "CompiledSampler",
-  "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan",
+  "DynamicProgram", "DynamicProgramBuilder", "ThreadPool", "Limits", "Query", "Plan", "AnalysisReport",
   # Results
   "RunOutcome", "ShotsResult", "CountsResult", "MarginalsResult", "ExpectationResult",
   "ObservableExpectation", "ObservableVariance", "OverlapResult", "EntropyResult",
@@ -47,9 +47,11 @@ exclude = [
   "qec::observable_reroute::*",   # SPD rerouting internals of the T-strategy runner
   "qec::polymer_kraus::*",        # research QEC coherent Kraus-polymer engine
   "sim::compiled::*_chunk_size",  # sampler chunk tuning
+  "engines::causal_comb::*",
   "engines::cubic_phase::*",
   "engines::cyclotomic::*",
   "engines::orbit::*",
+  "engines::primal_dual::*",
   "engines::supersite::*",
   "engines::unified_pauli::*",
   "qec::run_qec_program_spd_rerouted",
@@ -58,6 +60,8 @@ exclude = [
 
 [items]
 # Free functions
+"analyze" = "analyze"
+"analyze_detailed" = "analyze"
 "bitstring" = { rust_only = "Python count keys are already bitstrings" }
 "circuit::expand_pauli_rotations" = { rust_only = "lowering pass; Circuit.to_qasm(expand_pauli_rotations=True) applies it on export" }
 "circuit::expand_qft_blocks" = { rust_only = "fusion-pass lowering" }
@@ -110,8 +114,8 @@ exclude = [
 "qec::compile_qec_program_rows" = { rust_only = "QEC compiler internals" }
 "default_limits" = "default_limits"
 "density_matrix_expectation_values" = "Simulation.expectation"
-"gpu::cublas_available" = { rust_only = "cuBLAS availability check for optional GPU GEMM offload" }
-"gpu::cusolver_available" = { rust_only = "cuSOLVER availability check for optional GPU MPS SVD offload" }
+"gpu::cublas_available" = "GpuContext.cublas_available"
+"gpu::cusolver_available" = "GpuContext.cusolver_available"
 "gpu::is_available" = "GpuContext.is_available"
 "gpu::min_qubits" = { rust_only = "crossover read from PRISM_GPU_MIN_QUBITS, which Python sets directly" }
 "gpu::nvrtc_available" = { rust_only = "gpu_info reports why a device is unusable" }
@@ -154,6 +158,9 @@ exclude = [
 "backend::stabilizer::random_clifford::random_clifford_tableau" = "StabilizerBackend.random_clifford"
 
 # Simulate and SimulateProgram
+"Simulate::analyze" = "Simulation.analyze"
+"Simulate::analyze_detailed" = "Simulation.analyze"
+"Simulate::analyze_with" = "Simulation.analyze"
 "Simulate::backend" = "Simulation.backend"
 "Simulate::braket_results" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
 "Simulate::braket_results_sampled" = { rust_only = "Python evaluates Braket result types through BraketProgram.evaluate" }
@@ -319,6 +326,7 @@ exclude = [
 "BackendKind::TensorNetwork" = "BackendKind.tensor_network"
 "BackendKind::TensorNetworkBounded" = "BackendKind.tensor_network_bounded"
 "BackendKind::TensorNetworkBp" = "BackendKind.tensor_network_bp"
+"BackendKind::TensorNetworkTci" = "BackendKind.tensor_network_tci"
 
 # Parameters and PreparedCircuit
 "Parameters::all_rotations" = "Parameters.all_rotations"
@@ -404,7 +412,7 @@ exclude = [
 "CompiledSampler::try_sample_bulk_packed" = "CompiledSampler.sample_packed"
 "CompiledSampler::try_sample_counts" = "CompiledSampler.sample_counts"
 "CompiledSampler::try_sample_marginals" = "CompiledSampler.marginals"
-"CompiledSampler::with_gpu" = { rust_only = "device sampling for CUDA consumers" }
+"CompiledSampler::with_gpu" = "CompiledSampler.with_gpu"
 
 # Dynamic programs
 "DynamicProgram::blocks" = { rust_only = "basic-block representation" }
@@ -753,6 +761,7 @@ exclude = [
 "BpOsdDecoder::num_observables" = "BpOsdDecoder.num_observables"
 "BpOsdDecoder::options" = { rust_only = "options are fixed at construction and not read back" }
 "BpOsdDecoder::relay_legs" = "BpOsdDecoder.relay_legs"
+"BpOsdDecoder::with_gpu" = { rust_only = "GPU SMEM Relay-BP offload for CUDA consumers" }
 "BpOsdDecoder::with_heralded_options" = "BpOsdDecoder.from_heralded_model"
 "BpOsdDecoder::with_localized_statistics" = "BpOsdDecoder"
 "BpOsdDecoder::with_options" = "BpOsdDecoder"
@@ -923,18 +932,18 @@ exclude = [
 "DriftDistribution::independent" = "DriftDistribution.independent"
 "DriftDistribution::num_qubits" = "DriftDistribution.num_qubits"
 "DriftDistribution::with_neighbour_correlation" = "DriftDistribution.with_neighbour_correlation"
-"DeviceCalibration::gate1q" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::gate2q" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::gate2q_on" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::gate1q" = "DeviceCalibration.gate1q"
+"DeviceCalibration::gate2q" = "DeviceCalibration.gate2q"
+"DeviceCalibration::gate2q_on" = "DeviceCalibration.gate2q_on"
 "DeviceCalibration::gate_times" = "DeviceCalibration.gate_times"
-"DeviceCalibration::new" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::new" = "DeviceCalibration"
 "DeviceCalibration::num_qubits" = "DeviceCalibration.num_qubits"
 "DeviceCalibration::parse" = "DeviceCalibration.parse"
-"DeviceCalibration::qubit" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
-"DeviceCalibration::qubits" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::qubit" = "DeviceCalibration.qubit"
+"DeviceCalibration::qubits" = "DeviceCalibration.qubits"
 "DeviceCalibration::to_noise_model" = "DeviceCalibration.to_noise_model"
 "DeviceCalibration::to_scheduled_noise_model" = "DeviceCalibration.to_scheduled_noise_model"
-"DeviceCalibration::with_pair" = { rust_only = "calibration tables; Python builds a calibration from text with parse" }
+"DeviceCalibration::with_pair" = "DeviceCalibration.with_pair"
 "ReadoutError::p01" = "NoiseModel.with_readout_error"
 "ReadoutError::p10" = "NoiseModel.with_readout_error"
 
@@ -1026,3 +1035,13 @@ exclude = [
 "Plan::would_fail" = "Plan.would_fail"
 "Plan::units_per_shot" = "Plan.units_per_shot"
 "Plan::evaluations" = "Plan.evaluations"
+"AnalysisReport::query" = "AnalysisReport.query"
+"AnalysisReport::mode" = "AnalysisReport.mode"
+"AnalysisReport::feasibility" = "AnalysisReport.feasibility"
+"AnalysisReport::structure" = "AnalysisReport.structure"
+"AnalysisReport::plan" = "AnalysisReport.plan"
+"AnalysisReport::resources" = "AnalysisReport.resources"
+"AnalysisReport::candidates" = "AnalysisReport.candidates"
+"AnalysisReport::recommendations" = "AnalysisReport.recommendations"
+"AnalysisReport::display_detailed" = "AnalysisReport.format_detailed"
+"AnalysisReport::to_json" = "AnalysisReport.to_json"

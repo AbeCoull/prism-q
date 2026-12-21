@@ -56,6 +56,29 @@ impl MpsBackend {
         );
     }
 
+    /// Single right-to-left QR sweep (`n - 1` down to `1`) putting the chain into
+    /// exact right-canonical form with center at site 0 via adaptive `sCholQR3`.
+    #[cfg(any(feature = "parallel", test))]
+    pub(super) fn right_canonicalize_to_zero(&mut self) {
+        if self.sites.len() <= 1 {
+            self.center = (!self.sites.is_empty()).then_some(0);
+            return;
+        }
+        let mut scratch = CanonicalScratch {
+            qr: &mut self.qr,
+            mat: &mut self.scratch_mat,
+            absorb: &mut self.scratch_absorb,
+            #[cfg(test)]
+            qr_discarded: Some(&mut self.qr_discarded),
+            #[cfg(test)]
+            center_steps: None,
+        };
+        for site in (1..self.sites.len()).rev() {
+            tensor_linalg::shift_center_left::<Complex64, 2>(&mut self.sites, &mut scratch, site);
+        }
+        self.center = Some(0);
+    }
+
     /// Put the center on the pair starting at `left_site` and name the side
     /// the two-site update should leave it on.
     pub(super) fn prepare_center(&mut self, left_site: usize) -> WeightSide {

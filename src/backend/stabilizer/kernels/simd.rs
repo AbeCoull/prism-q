@@ -97,7 +97,7 @@ pub(crate) fn rowmul_words_cached(
     rowmul_words_scalar(dst_x, dst_z, src_x, src_z, initial_sum)
 }
 
-fn rowmul_words_scalar(
+pub(super) fn rowmul_words_scalar(
     dst_x: &mut [u64],
     dst_z: &mut [u64],
     src_x: &[u64],

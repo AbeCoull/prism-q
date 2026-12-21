@@ -115,7 +115,9 @@ impl<'c> Simulate<'c, Seeded> {
             && has_amplitude
             && matches!(
                 self.kind,
-                super::BackendKind::TensorNetwork | super::BackendKind::TensorNetworkBounded { .. }
+                super::BackendKind::TensorNetwork
+                    | super::BackendKind::TensorNetworkBounded { .. }
+                    | super::BackendKind::TensorNetworkTci { .. }
             )
             && self.noise_model.is_none()
             && self.initial_state.is_none();

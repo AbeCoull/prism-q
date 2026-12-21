@@ -580,6 +580,38 @@ impl Backend for RealStatevectorBackend {
         }
 
         let amps = &self.amps;
+        if amps.len() >= crate::backend::tiled_pauli::TILE_LEN
+            && amps.len().is_power_of_two()
+            && (diag_zmasks.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+                || low_off_masks.len() + high_off_masks.len()
+                    >= crate::backend::tiled_pauli::MIN_TILED_TERMS)
+        {
+            let mut gen_indices =
+                Vec::with_capacity(low_off_indices.len() + high_off_indices.len());
+            let mut gen_masks = Vec::with_capacity(low_off_masks.len() + high_off_masks.len());
+            gen_indices.extend_from_slice(&low_off_indices);
+            gen_indices.extend_from_slice(&high_off_indices);
+            gen_masks.extend_from_slice(&low_off_masks);
+            gen_masks.extend_from_slice(&high_off_masks);
+            let (z_sums, g_sums, norm_sq) =
+                crate::backend::tiled_pauli::expectation_sums_real_tiled(
+                    amps,
+                    &diag_zmasks,
+                    &gen_masks,
+                );
+            if norm_sq == 0.0 {
+                return Ok(vec![0.0; parsed.len()]);
+            }
+            let inv_norm = 1.0 / norm_sq;
+            let mut out = vec![0.0f64; parsed.len()];
+            for (&(idx, phase), sum) in diag_indices.iter().zip(z_sums) {
+                out[idx] = phase * sum * inv_norm;
+            }
+            for (&(idx, phase), sum) in gen_indices.iter().zip(g_sums) {
+                out[idx] = phase * sum * inv_norm;
+            }
+            return Ok(out);
+        }
         let n_diag = diag_zmasks.len();
         let n_low = low_off_masks.len();
         let n_high = high_off_masks.len();
@@ -773,5 +805,146 @@ impl Backend for RealStatevectorBackend {
             "real statevector amplitude length must match 2^num_qubits"
         );
         self.widen_amps_to_complex("statevector export")
+    }
+}
+
+impl RealStatevectorBackend {
+    /// `(<H>, <H^2>)` of the operator in `table` over the current real statevector from a
+    /// single pass (or two real passes when `table` contains odd-Y skew-Hermitian terms).
+    pub(crate) fn operator_moments(
+        &self,
+        table: &crate::observable::OperatorTable,
+    ) -> Result<(f64, f64)> {
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.operator_moments_gpu(table);
+        }
+        Ok(Self::operator_moments_host(&self.amps, table))
+    }
+
+    /// Weighted expectation `<H>` on the current real statevector, routing large
+    /// Hamiltonians through the tiled WHT operator kernel on CPU or GPU.
+    pub(crate) fn observable_expectation_weighted(
+        &self,
+        terms: &[(f64, Vec<PauliTerm>)],
+    ) -> Result<f64> {
+        if terms.is_empty() {
+            return Ok(0.0);
+        }
+        #[cfg(feature = "gpu")]
+        if self.gpu_state.is_some() {
+            return self.observable_expectation_gpu(terms);
+        }
+        let mut even_signed: Vec<(f64, usize, usize)> = Vec::with_capacity(terms.len());
+        for (coeff, factors) in terms {
+            let (xm, zm, ny) = pauli_masks(factors, self.num_qubits)?;
+            if *coeff != 0.0 && ny.is_multiple_of(2) {
+                let sign = if (ny & 3) == 2 { -1.0 } else { 1.0 };
+                even_signed.push((*coeff * sign, xm, zm));
+            }
+        }
+        if even_signed.is_empty() {
+            return Ok(0.0);
+        }
+        let amps = &self.amps;
+        if amps.len() >= crate::backend::tiled_pauli::TILE_LEN
+            && amps.len().is_power_of_two()
+            && even_signed.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+        {
+            let (s0, s1, _) = crate::backend::tiled_pauli::operator_moment_partials_real_tiled(
+                amps,
+                &even_signed,
+            );
+            return Ok(if s0 == 0.0 { 0.0 } else { s1 / s0 });
+        }
+        let raw_obs: Vec<Vec<PauliTerm>> = terms.iter().map(|(_, f)| f.clone()).collect();
+        let vals = self.pauli_expectations(&raw_obs)?;
+        Ok(terms.iter().zip(vals).map(|((c, _), v)| c * v).sum())
+    }
+
+    pub(super) fn operator_moments_host(
+        state: &[f64],
+        table: &crate::observable::OperatorTable,
+    ) -> (f64, f64) {
+        if state.is_empty() {
+            return (0.0, 0.0);
+        }
+        let mut real_terms: Vec<(f64, usize, usize)> = Vec::with_capacity(table.zs.len());
+        let mut imag_terms: Vec<(f64, usize, usize)> = Vec::new();
+        for (g, &xmask) in table.xs.iter().enumerate() {
+            for t in table.offsets[g]..table.offsets[g + 1] {
+                let c = table.coefficients[t];
+                let zm = table.zs[t];
+                if c.re != 0.0 {
+                    real_terms.push((c.re, xmask, zm));
+                }
+                if c.im != 0.0 {
+                    imag_terms.push((c.im, xmask, zm));
+                }
+            }
+        }
+        if real_terms.is_empty() && imag_terms.is_empty() {
+            return (0.0, 0.0);
+        }
+        let eval_half = |signed: &[(f64, usize, usize)]| -> (f64, f64, f64) {
+            if signed.is_empty() {
+                let s0: f64 = state.iter().map(|&a| a * a).sum();
+                return (s0, 0.0, 0.0);
+            }
+            if state.len() >= crate::backend::tiled_pauli::TILE_LEN
+                && state.len().is_power_of_two()
+                && signed.len() >= crate::backend::tiled_pauli::MIN_TILED_TERMS
+                && signed.iter().all(|&(_, x, _)| x < state.len())
+            {
+                return crate::backend::tiled_pauli::operator_moment_partials_real_tiled(
+                    state, signed,
+                );
+            }
+            let accumulate = |base: usize, len: usize| -> (f64, f64, f64) {
+                let mut s0 = 0.0;
+                let mut s1 = 0.0;
+                let mut s2 = 0.0;
+                for k in base..base + len {
+                    let amp = state[k];
+                    let mut h = 0.0;
+                    for &(factor, xmask, zmask) in signed {
+                        let source = k ^ xmask;
+                        let sgn = if (source & zmask).count_ones() & 1 == 1 {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        h += factor * sgn * state[source];
+                    }
+                    s0 += amp * amp;
+                    s1 += amp * h;
+                    s2 += h * h;
+                }
+                (s0, s1, s2)
+            };
+            #[cfg(feature = "parallel")]
+            if state.len() >= crate::platform::MIN_PAR_REDUCE_ELEMS {
+                use rayon::prelude::*;
+                let chunk = crate::platform::MIN_PAR_ELEMS;
+                return state
+                    .par_chunks(chunk)
+                    .enumerate()
+                    .map(|(c, block)| accumulate(c * chunk, block.len()))
+                    .reduce(|| (0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+            }
+            accumulate(0, state.len())
+        };
+
+        let (s0, s1, s2_re) = eval_half(&real_terms);
+        let s2_im = if imag_terms.is_empty() {
+            0.0
+        } else {
+            eval_half(&imag_terms).2
+        };
+        if s0 == 0.0 {
+            (0.0, 0.0)
+        } else {
+            (s1 / s0, (s2_re + s2_im) / s0)
+        }
     }
 }

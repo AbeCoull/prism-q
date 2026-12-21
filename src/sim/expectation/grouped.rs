@@ -78,6 +78,65 @@ pub(in crate::sim) fn operator_variance_statevector(
     })
 }
 
+/// `observable_variance` on the real statevector route (CPU or GPU): the circuit runs once
+/// and `<T>` and `<T^2>` come out of one real pass (or two real passes when `T` contains
+/// odd-Y terms), avoiding a second circuit execution and `O(T^2)` `traceless.square()`.
+pub(in crate::sim) fn operator_variance_real_statevector(
+    kind: &BackendKind,
+    accel: &dispatch::Accel,
+    circuit: &Circuit,
+    observable: &PauliObservable,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ObservableVariance> {
+    require_unitary_expectation_circuit(kind, circuit)?;
+    validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
+    let (offset, traceless) = observable.split_identity();
+    let terms = traceless
+        .terms()
+        .iter()
+        .map(|(c, factors)| Ok((*c, pauli_masks(factors, circuit.num_qubits)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let table = observable::OperatorTable::new(&terms);
+
+    let plan = BackendPlan::RealStatevector {
+        accel: accel.clone(),
+    };
+    let rule = backend_rule(kind, circuit, &plan);
+    let mut backend = dispatch::build_real_statevector(accel, seed, limits);
+    execute(&mut backend, circuit, &SimOptions::classical_only())?;
+    let (first, second) = backend.operator_moments(&table)?;
+    let metadata = route_metadata(&backend, plan.is_gpu(), rule);
+    Ok(ObservableVariance {
+        variance: second - first * first,
+        mean: first + offset,
+        metadata,
+    })
+}
+
+/// Weighted `observable_expectation` on the real statevector route (CPU or GPU), using
+/// high-bit-tiled WHT evaluation for large Hamiltonians instead of term-by-term readout.
+pub(in crate::sim) fn observable_expectation_real_statevector(
+    kind: &BackendKind,
+    accel: &dispatch::Accel,
+    circuit: &Circuit,
+    observable: &PauliObservable,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ObservableExpectation> {
+    require_unitary_expectation_circuit(kind, circuit)?;
+    validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
+    let plan = BackendPlan::RealStatevector {
+        accel: accel.clone(),
+    };
+    let rule = backend_rule(kind, circuit, &plan);
+    let mut backend = dispatch::build_real_statevector(accel, seed, limits);
+    execute(&mut backend, circuit, &SimOptions::classical_only())?;
+    let mean = backend.observable_expectation_weighted(observable.terms())?;
+    let metadata = route_metadata(&backend, plan.is_gpu(), rule);
+    Ok(analytic_observable(mean, metadata))
+}
+
 /// `observable_variance` on the distributed statevector route: the circuit runs
 /// once across ranks and `<T>` and `<T^2>` come from grouped partner exchanges
 /// without expanding `T^2`.

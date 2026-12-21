@@ -54,18 +54,13 @@ pub(crate) fn adjoint_gpu_required_bytes(num_qubits: usize, real: bool) -> Optio
     adjoint_gpu_states_required_bytes(num_qubits, 2, real)
 }
 
-/// Compute `<H>` and its exact gradient on a CUDA device, selecting the 11-qubit
-/// co-tiled real adjoint engine when the kept circuit and Hamiltonian are real, and
-/// the wave-based complex GPU adjoint engine otherwise.
-///
-/// When `soft` is true (`AutoGpu`), widths below `gpu::min_qubits()` or larger than
-/// free VRAM fall back to the CPU adjoint engine. When `soft` is false
-/// (`StatevectorGpu`), widths below `gpu::min_qubits()` still fall back to host while
-/// an oversized VRAM request returns `PrismError::ResourceLimit`.
+/// Compute `<H>` and its exact gradient on a CUDA device after route selection
+/// has already resolved subspace, tapering, and real-path eligibility.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn expectation_gradient_with_gpu(
+pub(crate) fn expectation_gradient_gpu_decided(
     ctx: &Arc<GpuContext>,
     soft: bool,
+    real: bool,
     circuit: &Circuit,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     params: &Parameters,
@@ -78,31 +73,7 @@ pub(crate) fn expectation_gradient_with_gpu(
         crate::backend::validate_initial_amplitudes(amps)?;
     }
 
-    let tapered_owned = if initial_state.is_none() {
-        super::adjoint_gradient::try_taper_adjoint(circuit, hamiltonian, params, limits)
-    } else {
-        None
-    };
-    let (circuit, hamiltonian, params) = match &tapered_owned {
-        Some(t) => (&t.circuit, t.hamiltonian.as_slice(), &t.params),
-        None => (circuit, hamiltonian, params),
-    };
     let n = circuit.num_qubits;
-
-    if n < crate::gpu::min_qubits() {
-        return expectation_gradient_within(
-            circuit,
-            hamiltonian,
-            params,
-            seed,
-            limits,
-            None,
-            initial_state,
-        );
-    }
-
-    let real =
-        initial_state_is_real(initial_state) && adjoint_is_real_eligible(circuit, hamiltonian);
     let needed = adjoint_gpu_required_bytes(n, real);
 
     if soft {
@@ -117,7 +88,7 @@ pub(crate) fn expectation_gradient_with_gpu(
                 params,
                 seed,
                 limits,
-                None,
+                Some(real),
                 initial_state,
             );
         }
@@ -303,6 +274,106 @@ fn build_complex_lambda_gpu(
     )
 }
 
+pub(crate) enum GpuComplexHam {
+    Empty,
+    Groups {
+        packed: Box<PackedTermGroups>,
+        d_ti: GpuBuffer<f64>,
+        num_groups: usize,
+    },
+    Tiled {
+        packed: Box<ak::PackedTiledComplexOp>,
+    },
+}
+
+impl GpuComplexHam {
+    pub(crate) fn build(
+        ctx: &Arc<GpuContext>,
+        dim: usize,
+        masked: &[(f64, usize, usize, u32)],
+    ) -> Result<Self> {
+        if masked.is_empty() {
+            return Ok(Self::Empty);
+        }
+        if dim >= ak::MIN_GPU_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+            let raw_terms: Vec<(u64, u64, f64, f64)> = masked
+                .iter()
+                .map(|&(coeff, xmask, zmask, num_y)| {
+                    let factor = crate::observable::i_pow(num_y) * coeff;
+                    (xmask as u64, zmask as u64, factor.re, factor.im)
+                })
+                .collect();
+            return Ok(
+                match ak::PackedTiledComplexOp::upload(ctx, dim, &raw_terms)? {
+                    Some(packed) => Self::Tiled {
+                        packed: Box::new(packed),
+                    },
+                    None => Self::Empty,
+                },
+            );
+        }
+        let groups = group_terms_by_xmask(masked);
+        if groups.is_empty() {
+            return Ok(Self::Empty);
+        }
+        let mut term_im = Vec::new();
+        let packed = upload_term_groups(ctx, &groups, |factor| {
+            term_im.push(factor.im);
+            factor.re
+        })?;
+        let d_ti = GpuBuffer::from_host(ctx.device(), &term_im)?;
+        Ok(Self::Groups {
+            packed: Box::new(packed),
+            d_ti,
+            num_groups: groups.len(),
+        })
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        ctx: &Arc<GpuContext>,
+        phi: &StatevectorBackend,
+        lambda: &mut StatevectorBackend,
+        dim: usize,
+    ) -> Result<f64> {
+        match self {
+            Self::Empty => {
+                lambda
+                    .gpu_buffer_mut()
+                    .expect("lambda lives on GPU")
+                    .zero(ctx.device())?;
+                Ok(0.0)
+            }
+            Self::Tiled { packed } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                let (_, val, _) = packed.launch(ctx, phi_buf, Some(lam_buf), dim)?;
+                Ok(val)
+            }
+            Self::Groups {
+                packed,
+                d_ti,
+                num_groups,
+            } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                ak::launch_complex_build_lambda_and_value(
+                    ctx,
+                    phi_buf,
+                    lam_buf,
+                    dim,
+                    &packed.d_gx,
+                    &packed.d_go,
+                    &packed.d_tz,
+                    &packed.d_tr,
+                    d_ti,
+                    *num_groups,
+                )
+            }
+        }
+    }
+}
+
 fn build_real_lambda_gpu(
     ctx: &GpuContext,
     phi: &RealStatevectorBackend,
@@ -310,6 +381,31 @@ fn build_real_lambda_gpu(
     dim: usize,
     masked: &[(f64, usize, usize, u32)],
 ) -> Result<f64> {
+    if masked.is_empty() {
+        lambda
+            .gpu_buffer_mut()
+            .expect("lambda lives on GPU")
+            .zero(ctx.device())?;
+        return Ok(0.0);
+    }
+    if dim >= ak::MIN_GPU_REAL_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+        let raw_terms: Vec<(u64, u64, f64)> = masked
+            .iter()
+            .filter_map(|&(coeff, xmask, zmask, num_y)| {
+                if coeff == 0.0 {
+                    return None;
+                }
+                debug_assert!(num_y.is_multiple_of(2));
+                let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+                Some((xmask as u64, zmask as u64, coeff * sign))
+            })
+            .collect();
+        let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+        let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+        let (_, val, _) =
+            ak::launch_real_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, &raw_terms)?;
+        return Ok(val);
+    }
     let groups = group_real_terms_by_xmask(masked);
     if groups.is_empty() {
         lambda
@@ -332,6 +428,96 @@ fn build_real_lambda_gpu(
         &packed.d_tr,
         groups.len(),
     )
+}
+
+pub(crate) enum GpuRealHam {
+    Empty,
+    Groups {
+        packed: Box<PackedTermGroups>,
+        num_groups: usize,
+    },
+    Tiled {
+        raw_terms: Vec<(u64, u64, f64)>,
+    },
+}
+
+impl GpuRealHam {
+    pub(crate) fn build(
+        ctx: &Arc<GpuContext>,
+        dim: usize,
+        masked: &[(f64, usize, usize, u32)],
+    ) -> Result<Self> {
+        if masked.is_empty() {
+            return Ok(Self::Empty);
+        }
+        if dim >= ak::MIN_GPU_REAL_TILED_DIM && masked.len() >= ak::MIN_GPU_TILED_TERMS {
+            let raw_terms: Vec<(u64, u64, f64)> = masked
+                .iter()
+                .filter_map(|&(coeff, xmask, zmask, num_y)| {
+                    if coeff == 0.0 {
+                        return None;
+                    }
+                    debug_assert!(num_y.is_multiple_of(2));
+                    let sign = if (num_y & 3) == 2 { -1.0 } else { 1.0 };
+                    Some((xmask as u64, zmask as u64, coeff * sign))
+                })
+                .collect();
+            return Ok(if raw_terms.is_empty() {
+                Self::Empty
+            } else {
+                Self::Tiled { raw_terms }
+            });
+        }
+        let groups = group_real_terms_by_xmask(masked);
+        if groups.is_empty() {
+            return Ok(Self::Empty);
+        }
+        let packed = upload_term_groups(ctx, &groups, |&factor| factor)?;
+        Ok(Self::Groups {
+            packed: Box::new(packed),
+            num_groups: groups.len(),
+        })
+    }
+
+    pub(crate) fn apply(
+        &self,
+        ctx: &Arc<GpuContext>,
+        phi: &RealStatevectorBackend,
+        lambda: &mut RealStatevectorBackend,
+        dim: usize,
+    ) -> Result<f64> {
+        match self {
+            Self::Empty => {
+                lambda
+                    .gpu_buffer_mut()
+                    .expect("lambda lives on GPU")
+                    .zero(ctx.device())?;
+                Ok(0.0)
+            }
+            Self::Tiled { raw_terms } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                let (_, val, _) =
+                    ak::launch_real_tiled_operator(ctx, phi_buf, Some(lam_buf), dim, raw_terms)?;
+                Ok(val)
+            }
+            Self::Groups { packed, num_groups } => {
+                let phi_buf = phi.gpu_buffer().expect("phi lives on GPU");
+                let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
+                ak::launch_real_build_lambda_and_value(
+                    ctx,
+                    phi_buf,
+                    lam_buf,
+                    dim,
+                    &packed.d_gx,
+                    &packed.d_go,
+                    &packed.d_tz,
+                    &packed.d_tr,
+                    *num_groups,
+                )
+            }
+        }
+    }
 }
 
 pub(crate) enum RealTileStep {
@@ -768,6 +954,21 @@ fn expectation_gradient_real_gpu(
     Ok(ExpectationGradient { value, gradient })
 }
 
+pub(crate) fn pack_real_tile_op_indices(steps: &[RealTileStep]) -> (Vec<u32>, Vec<usize>) {
+    let mut flat = Vec::new();
+    let mut offsets = Vec::with_capacity(steps.len());
+    for step in steps {
+        match step {
+            RealTileStep::Tile { op_indices, .. } => {
+                offsets.push(flat.len());
+                flat.extend_from_slice(op_indices);
+            }
+            RealTileStep::Global { .. } => offsets.push(0),
+        }
+    }
+    (flat, offsets)
+}
+
 fn run_real_gpu_backward(
     ctx: &Arc<GpuContext>,
     circuit: &Circuit,
@@ -779,16 +980,26 @@ fn run_real_gpu_backward(
     let n = circuit.num_qubits;
     let dim = 1usize << n;
     let steps = plan_real_reverse_tiles(circuit, setup.sweep, &setup.trainable, n);
+    let (flat_op_indices, op_indices_offsets) = pack_real_tile_op_indices(&steps);
+    let any_tile_grads = !flat_op_indices.is_empty();
 
     let dev = ctx.device();
     let max_warps = ak::RADJ_MAX_PERSISTENT_BLOCKS * 8;
-    let mut d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, max_warps * RADJ_MAX_TILE_GRADS)?;
+    let partials_len = if any_tile_grads {
+        max_warps * RADJ_MAX_TILE_GRADS
+    } else {
+        1
+    };
+    let mut d_grad_partials = GpuBuffer::<f64>::alloc_zeros(dev, partials_len)?;
     let mut d_grad_out = GpuBuffer::<f64>::alloc_zeros(dev, setup.sweep.len().max(1))?;
-    let mut d_op_indices = GpuBuffer::<u32>::alloc_zeros(dev, RADJ_MAX_TILE_GRADS)?;
+    let d_op_indices = if flat_op_indices.is_empty() {
+        GpuBuffer::<u32>::alloc_zeros(dev, 1)?
+    } else {
+        GpuBuffer::<u32>::from_host(dev, &flat_op_indices)?
+    };
     let mut host_global_im: Vec<(usize, f64)> = Vec::new();
-    let mut any_tile_grads = false;
 
-    for step in &steps {
+    for (step, &op_indices_offset) in steps.iter().zip(&op_indices_offsets) {
         match step {
             RealTileStep::Tile {
                 ops,
@@ -796,10 +1007,6 @@ fn run_real_gpu_backward(
                 op_indices,
                 ..
             } => {
-                if !op_indices.is_empty() {
-                    d_op_indices.copy_prefix_from_host(dev, op_indices)?;
-                    any_tile_grads = true;
-                }
                 let phi_buf = phi.gpu_buffer_mut().expect("phi lives on GPU");
                 let lam_buf = lambda.gpu_buffer_mut().expect("lambda lives on GPU");
                 ak::launch_real_adjoint_reverse_tile(
@@ -812,6 +1019,7 @@ fn run_real_gpu_backward(
                     ops,
                     &mut d_grad_partials,
                     &d_op_indices,
+                    op_indices_offset,
                     &mut d_grad_out,
                 )?;
             }
@@ -861,6 +1069,36 @@ fn run_real_gpu_backward(
     Ok(())
 }
 
+struct TaperedMultiAdjoint {
+    circuit: Circuit,
+    observables: Vec<PauliObservable>,
+    params: Parameters,
+}
+
+fn try_taper_adjoint_observables(
+    circuit: &Circuit,
+    observables: &[PauliObservable],
+    params: &Parameters,
+    limits: &ResolvedLimits,
+) -> Option<TaperedMultiAdjoint> {
+    let (tapered, t_params) = crate::circuit::tapering::taper_circuit(
+        circuit,
+        Some(params),
+        None,
+        crate::circuit::tapering::TaperOptions::for_statevector(limits.statevector_qubits.value),
+    )?;
+    let t_params = t_params?;
+    let t_obs = observables
+        .iter()
+        .map(|obs| tapered.taper_observable(obs))
+        .collect();
+    Some(TaperedMultiAdjoint {
+        circuit: tapered.circuit,
+        observables: t_obs,
+        params: t_params,
+    })
+}
+
 /// GPU multi-observable VJP: one forward pass and one backward sweep on device.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn expectation_vjp_with_gpu(
@@ -888,6 +1126,16 @@ pub(crate) fn expectation_vjp_with_gpu(
             gradient: vec![0.0; params.num_slots()],
         });
     }
+
+    let tapered_owned = if initial_state.is_none() {
+        try_taper_adjoint_observables(circuit, observables, params, limits)
+    } else {
+        None
+    };
+    let (circuit, observables, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.observables.as_slice(), &t.params),
+        None => (circuit, observables, params),
+    };
 
     let n = circuit.num_qubits;
     if n < crate::gpu::min_qubits() {
@@ -1043,6 +1291,16 @@ pub(crate) fn expectation_jacobian_with_gpu(
             jacobian: Vec::new(),
         });
     }
+
+    let tapered_owned = if initial_state.is_none() {
+        try_taper_adjoint_observables(circuit, observables, params, limits)
+    } else {
+        None
+    };
+    let (circuit, observables, params) = match &tapered_owned {
+        Some(t) => (&t.circuit, t.observables.as_slice(), &t.params),
+        None => (circuit, observables, params),
+    };
 
     let n = circuit.num_qubits;
     if n < crate::gpu::min_qubits() {

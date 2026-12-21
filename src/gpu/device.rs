@@ -26,7 +26,7 @@ pub struct GpuDevice {
     census: PassCounters,
 }
 
-/// Running totals behind [`crate::gpu::GpuPassCensus`].
+/// Running totals behind [`crate::__bench::GpuPassCensus`].
 #[cfg(feature = "bench-internal")]
 #[derive(Debug, Default)]
 struct PassCounters {
@@ -44,6 +44,7 @@ enum DeviceInner {
         context: Arc<CudaContext>,
         stream: Arc<CudaStream>,
         capability: (i32, i32),
+        max_optin_smem: usize,
         _module: Arc<CudaModule>,
         functions: HashMap<&'static str, CudaFunction>,
         #[cfg(feature = "parallel")]
@@ -196,6 +197,15 @@ impl GpuDevice {
         let context = CudaContext::new(device_id).map_err(|e| driver_err("init", e))?;
         let stream = context.default_stream();
         let capability = detect_capability(&context)?;
+        let max_optin_smem = context
+            .attribute(cudarc::driver::sys::CUdevice_attribute_enum::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)
+            .or_else(|_| {
+                context.attribute(
+                    cudarc::driver::sys::CUdevice_attribute_enum::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
+                )
+            })
+            .unwrap_or(49_152)
+            .max(0) as usize;
         let module = load_kernel_module(&context, capability)?;
         // Pre-resolve every kernel once, to amortise driver lookups away from the gate
         // dispatch hot path.
@@ -213,12 +223,27 @@ impl GpuDevice {
                         | "qft_bit_reverse_tiled"
                         | "apply_multi_fused_tiled"
                         | "spectral_oz16_crt_recomb_chunk"
+                        | "spectral_real_oz16_crt_recomb_chunk"
                         | "adjoint_complex_tiled_operator"
+                        | "adjoint_real_tiled_operator"
                 )
             {
                 let _ = func.set_attribute(
                     cudarc::driver::sys::CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
                     100,
+                );
+            }
+            if name == "bp_smem_shot_relay_fp16" && capability.0 >= 7 {
+                let _ = func.set_attribute(
+                    cudarc::driver::sys::CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                    100,
+                );
+                let dyn_limit = max_optin_smem
+                    .saturating_sub(1024)
+                    .min(super::kernels::relay_bp::MAX_SMEM_BYTES);
+                let _ = func.set_attribute(
+                    cudarc::driver::sys::CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                    dyn_limit as i32,
                 );
             }
             functions.insert(name, func);
@@ -228,6 +253,7 @@ impl GpuDevice {
                 context,
                 stream,
                 capability,
+                max_optin_smem,
                 _module: module,
                 functions,
                 #[cfg(feature = "parallel")]
@@ -358,8 +384,8 @@ impl GpuDevice {
     }
 
     #[cfg(feature = "bench-internal")]
-    pub(crate) fn census(&self) -> crate::gpu::GpuPassCensus {
-        crate::gpu::GpuPassCensus {
+    pub(crate) fn census(&self) -> crate::__bench::GpuPassCensus {
+        crate::__bench::GpuPassCensus {
             launches: self.census.launches.load(Ordering::Relaxed),
             passes: self.census.passes.load(Ordering::Relaxed),
             drains: self.census.drains.load(Ordering::Relaxed),
@@ -439,6 +465,17 @@ impl GpuDevice {
             DeviceInner::Real { staged_chunks, .. } => {
                 staged_chunks.load(std::sync::atomic::Ordering::Acquire)
             }
+            DeviceInner::Stub => 0,
+        }
+    }
+
+    /// Maximum dynamic shared memory in bytes permitted for SMEM Relay-BP, capped at
+    /// 96 KiB and returning 0 on stub devices.
+    pub(crate) fn max_relay_bp_smem_bytes(&self) -> usize {
+        match self.inner {
+            DeviceInner::Real { max_optin_smem, .. } => max_optin_smem
+                .saturating_sub(1024)
+                .min(super::kernels::relay_bp::MAX_SMEM_BYTES),
             DeviceInner::Stub => 0,
         }
     }

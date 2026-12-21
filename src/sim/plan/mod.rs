@@ -2,6 +2,8 @@
 
 mod caps;
 mod inspect;
+#[cfg(any(kani, test))]
+mod plan_proofs;
 mod project;
 
 use super::*;
@@ -74,7 +76,7 @@ pub struct RejectReason {
 }
 
 /// A possible runtime fallback, including the accuracy contract after it fires.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlanFallback {
     pub backend: ResolvedBackend,
     pub rule: RouteRule,
@@ -85,7 +87,7 @@ pub struct PlanFallback {
 }
 
 /// Route inspection without execution; resource and capability failures remain inspectable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub backend: ResolvedBackend,
     pub engine: Option<Engine>,
@@ -142,6 +144,14 @@ impl<SeedState> Simulate<'_, SeedState> {
     /// ```
     pub fn plan(&self, query: Query<'_>) -> Result<Plan> {
         let limits = self.resolved_limits()?;
+        self.plan_with_limits(query, &limits)
+    }
+
+    pub(super) fn plan_with_limits(
+        &self,
+        query: Query<'_>,
+        limits: &ResolvedLimits,
+    ) -> Result<Plan> {
         validate_kind_parameters(&self.kind)?;
         match query {
             Query::Gradient {
@@ -188,7 +198,7 @@ impl<SeedState> Simulate<'_, SeedState> {
         {
             model.validate_for(self.circuit)?;
         }
-        let decision = inspect(self, query, &limits);
+        let decision = inspect(self, query, limits);
         let mut plan = match decision {
             Ok(plan) => plan,
             Err(
@@ -198,17 +208,17 @@ impl<SeedState> Simulate<'_, SeedState> {
             ) => return Err(error),
             Err(error) => {
                 let mut plan = execution_plan(
-                    &resolve(&self.kind, self.circuit, false, &limits),
+                    &resolve(&self.kind, self.circuit, false, limits),
                     &self.kind,
                     self.circuit,
-                    &limits,
+                    limits,
                 );
                 plan.would_fail = Some(error);
                 plan
             }
         };
         let saves = if matches!(query, Query::Run) {
-            check_run_saves(self.circuit, &plan, self.noise_model.is_some(), &limits)
+            check_run_saves(self.circuit, &plan, self.noise_model.is_some(), limits)
         } else {
             decline_saves(
                 self.circuit,
@@ -225,14 +235,14 @@ impl<SeedState> Simulate<'_, SeedState> {
                 reason: "require_exact declines a route that may approximate its result".into(),
             });
         }
-        for (kind, backend) in registry::explicit_plan_alternatives(&limits) {
-            if let Err(error) = validate_explicit_backend(&kind, self.circuit, &limits) {
+        for (kind, backend) in registry::explicit_plan_alternatives(limits) {
+            if let Err(error) = validate_explicit_backend(&kind, self.circuit, limits) {
                 plan.alternatives.push((backend, RejectReason { error }));
             }
         }
         if matches!(query, Query::Run) && plan.would_fail.is_none() {
             plan.would_fail =
-                check_probability_width(&plan, self.circuit.num_qubits, &limits, false).err();
+                check_probability_width(&plan, self.circuit.num_qubits, limits, false).err();
         }
         if !matches!(query, Query::ClassicalShadows { .. }) {
             plan.peak_memory =

@@ -9,6 +9,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 <!-- parity-table:start -->
 | Rust | Python |
 |------|--------|
+| `analyze` | `analyze` |
+| `analyze_detailed` | `analyze` |
 | `backend::stabilizer::random_clifford::random_clifford_circuit` | `circuits.random_clifford` |
 | `backend::stabilizer::random_clifford::random_clifford_tableau` | `StabilizerBackend.random_clifford` |
 | `circuit::guarded` | `CircuitBuilder.guarded` |
@@ -46,6 +48,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `engines::homological::noisy_marginals_analytical` | `noisy_marginals_analytical` |
 | `engines::spectral_dm::run_spectral_dm_gradient` | `run_spectral_dm_gradient` |
 | `engines::spectral_dm::run_spectral_dm_gradient_with_gpu` | `run_spectral_dm_gradient` |
+| `gpu::cublas_available` | `GpuContext.cublas_available` |
+| `gpu::cusolver_available` | `GpuContext.cusolver_available` |
 | `gpu::is_available` | `GpuContext.is_available` |
 | `parse_qec_program` | `QecProgram.from_text` |
 | `parse_stim_circuit` | `QecProgram.from_stim` |

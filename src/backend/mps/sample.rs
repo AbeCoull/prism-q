@@ -2,14 +2,47 @@
 //! native sampling draws from.
 
 use num_complex::Complex64;
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 #[cfg(feature = "parallel")]
 use crate::backend::SendMutPtr;
+use crate::backend::gemm::gemm_nn_seq;
+use crate::backend::{BasisSamples, NORM_CLAMP_MIN};
 
+#[cfg(feature = "parallel")]
+use super::MIN_SHOTS_FOR_PAR;
 use super::{MpsBackend, ONE, ZERO};
+
+/// Choose a deterministic shot batch size from `(num_shots, max_bond)`.
+///
+/// Uses `64..=256` shots per batch at high shot counts so `[B, 2 * chi]` working sets stay
+/// L2-resident and amortize BLAS-3 GEMM packing, while scaling down to `4..64` at smaller
+/// shot counts so parallel Rayon workers stay busy. Independent of thread count so batched
+/// sampling produces bit-identical outputs across any worker count.
+pub(crate) const fn sampling_batch_size(num_shots: usize, max_bond: usize) -> usize {
+    if num_shots < 64 {
+        return if num_shots == 0 { 1 } else { num_shots };
+    }
+    let cap = if num_shots < 2048 || max_bond >= 128 {
+        64
+    } else if num_shots >= 8192 && max_bond <= 32 {
+        256
+    } else {
+        128
+    };
+    let target = (num_shots / 16).next_power_of_two();
+    if target < 4 {
+        4
+    } else if target > cap {
+        cap
+    } else {
+        target
+    }
+}
 
 /// Leaves per Rayon task in the dense expansion, as a bit count. The split
 /// depth is chosen to leave at least `2^6` amplitudes under each prefix, so
@@ -57,64 +90,134 @@ impl MpsBackend {
         [p0, p1]
     }
 
-    /// Conditional outcome weights at `site` on a canonical chain with center at
-    /// site 0, folding a local Pauli measurement basis rotation (`H` for `X`,
-    /// `H Sdg` for `Y`, identity for `Z`) into `w` on the fly in `O(bl * br)`
-    /// without mutating or cloning the MPS tensors.
-    pub(crate) fn site_conditional_weights_canonical_rotated(
-        &self,
-        site: usize,
-        left: &[Complex64],
-        axis: crate::pauli::PauliAxis,
-        w: &mut [Complex64],
-    ) -> [f64; 2] {
-        let t = &self.sites[site];
-        let bl = t.bond_left;
-        let br = t.bond_right;
+    /// Site-outer, shot-batch inner BLAS-3 conditional Born sampler over a
+    /// right-canonical chain (`center == Some(0)`).
+    ///
+    /// Processes batches of `B in 64..=256` shots via contiguous `[B, bl] * [bl, 2*br]`
+    /// `gemm_nn_seq` products, parallelized across batches while assigning each shot
+    /// its own ChaCha8 substream `(seed, shot + 2)` so results are bit-exact across
+    /// thread counts.
+    pub(super) fn sample_basis_states_batched(&self, samples: &mut BasisSamples, seed: u64) {
+        let n = self.num_qubits;
+        let num_shots = samples.num_shots();
+        if n == 0 || num_shots == 0 {
+            return;
+        }
+        let max_bond = self
+            .sites
+            .iter()
+            .map(|site| site.bond_left.max(site.bond_right))
+            .max()
+            .unwrap_or(1);
+        let batch_size = sampling_batch_size(num_shots, max_bond);
+        let words_per_shot = samples.words_per_shot();
+        let batch_words_len = batch_size * words_per_shot;
 
-        let w = &mut w[..2 * br];
-        w.fill(ZERO);
-        for (alpha, &l) in left[..bl].iter().enumerate() {
-            if l == ZERO {
-                continue;
+        let sample_batch = |batch_idx: usize,
+                            batch_words: &mut [u64],
+                            left: &mut Vec<Complex64>,
+                            next_left: &mut Vec<Complex64>,
+                            w: &mut Vec<Complex64>,
+                            rngs: &mut Vec<ChaCha8Rng>| {
+            let b_len = batch_words.len() / words_per_shot;
+            let batch_start = batch_idx * batch_size;
+            rngs.clear();
+            for r in 0..b_len {
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                rng.set_stream((batch_start + r) as u64 + 2);
+                rngs.push(rng);
             }
-            let row = &t.data[alpha * (2 * br)..(alpha + 1) * (2 * br)];
-            for (dst, &src) in w.iter_mut().zip(row) {
-                *dst += l * src;
+
+            left.resize(b_len, ONE);
+            left[..b_len].fill(ONE);
+
+            for (site_idx, site) in self.sites.iter().enumerate() {
+                let bl = site.bond_left;
+                let br = site.bond_right;
+                let width = 2 * br;
+                w.resize(b_len * width, ZERO);
+                gemm_nn_seq(
+                    &mut w[..b_len * width],
+                    &left[..b_len * bl],
+                    &site.data,
+                    b_len,
+                    bl,
+                    width,
+                );
+                next_left.resize(b_len * br, ZERO);
+                let qubit = self.logical_for_site(site_idx);
+                let q_word = qubit / 64;
+                let q_mask = 1u64 << (qubit % 64);
+
+                for (r, rng) in rngs.iter_mut().enumerate().take(b_len) {
+                    let w_row = &w[r * width..(r + 1) * width];
+                    let p0: f64 = w_row[..br].iter().map(Complex64::norm_sqr).sum();
+                    let p1: f64 = w_row[br..width].iter().map(Complex64::norm_sqr).sum();
+                    let total = p0 + p1;
+                    let prob_one = if total > 0.0 {
+                        (p1 / total).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let outcome = usize::from(rng.random::<f64>() < prob_one);
+                    if outcome == 1 {
+                        batch_words[r * words_per_shot + q_word] |= q_mask;
+                    }
+                    let chosen_p = if outcome == 0 { p0 } else { p1 };
+                    let scale = 1.0 / chosen_p.max(NORM_CLAMP_MIN).sqrt();
+                    let src = &w_row[outcome * br..(outcome + 1) * br];
+                    let dst = &mut next_left[r * br..(r + 1) * br];
+                    for (d, &val) in dst.iter_mut().zip(src) {
+                        *d = val * scale;
+                    }
+                }
+                std::mem::swap(left, next_left);
             }
+        };
+
+        #[cfg(feature = "parallel")]
+        if num_shots >= MIN_SHOTS_FOR_PAR && num_shots > batch_size {
+            samples
+                .words_mut()
+                .par_chunks_mut(batch_words_len)
+                .enumerate()
+                .for_each_init(
+                    || {
+                        (
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * 2 * max_bond),
+                            Vec::with_capacity(batch_size),
+                        )
+                    },
+                    |(left, next_left, w, rngs), (batch_idx, batch_words)| {
+                        sample_batch(batch_idx, batch_words, left, next_left, w, rngs);
+                    },
+                );
+            return;
         }
 
-        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
-        match axis {
-            crate::pauli::PauliAxis::Z => {}
-            crate::pauli::PauliAxis::X => {
-                let (w0, w1) = w.split_at_mut(br);
-                for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
-                    let (a0, b0) = (*a, *b);
-                    *a = (a0 + b0) * inv_sqrt2;
-                    *b = (a0 - b0) * inv_sqrt2;
-                }
-            }
-            crate::pauli::PauliAxis::Y => {
-                let (w0, w1) = w.split_at_mut(br);
-                for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
-                    let (a0, b0) = (*a, *b);
-                    // H Sdg: |0> -> (a - i*b)/sqrt(2), |1> -> (a + i*b)/sqrt(2)
-                    let neg_i_b = Complex64::new(b0.im, -b0.re);
-                    *a = (a0 + neg_i_b) * inv_sqrt2;
-                    *b = (a0 - neg_i_b) * inv_sqrt2;
-                }
-            }
+        let mut left = Vec::with_capacity(batch_size * max_bond);
+        let mut next_left = Vec::with_capacity(batch_size * max_bond);
+        let mut w = Vec::with_capacity(batch_size * 2 * max_bond);
+        let mut rngs = Vec::with_capacity(batch_size);
+        for (batch_idx, batch_words) in samples.words_mut().chunks_mut(batch_words_len).enumerate()
+        {
+            sample_batch(
+                batch_idx,
+                batch_words,
+                &mut left,
+                &mut next_left,
+                &mut w,
+                &mut rngs,
+            );
         }
-
-        let p0 = w[..br].iter().map(|v| v.norm_sqr()).sum();
-        let p1 = w[br..2 * br].iter().map(|v| v.norm_sqr()).sum();
-        [p0, p1]
     }
 
     /// Sample local Pauli shadow outcomes directly from a prepared MPS without
     /// cloning the chain. Moves the orthogonality center to site 0 once, then
-    /// sweeps `0..n` per snapshot with per-site basis folding in `O(n * chi^2)`.
+    /// runs site-outer, shot-batch inner BLAS-3 `gemm_nn_seq` with per-snapshot
+    /// Pauli basis folding and per-shot ChaCha8 substream determinism.
     pub(crate) fn sample_local_pauli_shadows(
         &mut self,
         basis_x: &[u64],
@@ -122,10 +225,7 @@ impl MpsBackend {
         num_snapshots: usize,
         seed: u64,
     ) -> crate::error::Result<Vec<u64>> {
-        use crate::backend::NORM_CLAMP_MIN;
-        use crate::backend::sampling::sample_in_shot_blocks;
         use crate::pauli::PauliAxis;
-        use rand::RngExt;
 
         let n = self.num_qubits;
         let n_words = n.div_ceil(64);
@@ -149,61 +249,137 @@ impl MpsBackend {
             .max()
             .unwrap_or(1);
 
-        #[cfg(feature = "parallel")]
-        let parallel = num_snapshots >= crate::backend::sampling::MIN_SHOTS_FOR_PAR;
-        #[cfg(not(feature = "parallel"))]
-        let parallel = false;
+        let batch_size = sampling_batch_size(num_snapshots, max_bond);
+        let batch_words_len = batch_size * n_words;
+        let shadow_seed = seed ^ 0x5A17_0001_u64;
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
 
-        // Pass block index via slice offset into basis_x/basis_z so each block
-        // matches its exact snapshot range regardless of thread count.
-        let base_ptr = outcomes.as_ptr() as usize;
-        sample_in_shot_blocks(
-            &mut outcomes,
-            n_words,
-            seed ^ 0x5A17_0001_u64,
-            parallel,
-            |rng, chunk| {
-                let first_shot =
-                    ((chunk.as_ptr() as usize) - base_ptr) / (n_words * std::mem::size_of::<u64>());
-                let mut left = vec![ZERO; max_bond];
-                let mut w = vec![ZERO; 2 * max_bond];
-                for (local_idx, shot_words) in chunk.chunks_exact_mut(n_words).enumerate() {
-                    let snap = first_shot + local_idx;
-                    let bx = &basis_x[snap * n_words..(snap + 1) * n_words];
-                    let bz = &basis_z[snap * n_words..(snap + 1) * n_words];
-                    left[0] = ONE;
-                    left[1..].fill(ZERO);
-                    for site in 0..n {
-                        let qubit = self.logical_for_site(site);
-                        let word = qubit / 64;
-                        let mask = 1u64 << (qubit % 64);
-                        let axis = match ((bx[word] & mask) != 0, (bz[word] & mask) != 0) {
-                            (true, false) => PauliAxis::X,
-                            (true, true) => PauliAxis::Y,
-                            _ => PauliAxis::Z,
-                        };
-                        let br = self.sites[site].bond_right;
-                        let prob = self
-                            .site_conditional_weights_canonical_rotated(site, &left, axis, &mut w);
-                        let total = prob[0] + prob[1];
-                        let prob_one = if total > 0.0 {
-                            (prob[1] / total).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let outcome = usize::from(rng.random::<f64>() < prob_one);
-                        if outcome == 1 {
-                            shot_words[word] |= mask;
+        let sample_batch = |batch_idx: usize,
+                            batch_words: &mut [u64],
+                            left: &mut Vec<Complex64>,
+                            next_left: &mut Vec<Complex64>,
+                            w: &mut Vec<Complex64>,
+                            rngs: &mut Vec<ChaCha8Rng>| {
+            let b_len = batch_words.len() / n_words;
+            let batch_start = batch_idx * batch_size;
+            rngs.clear();
+            for r in 0..b_len {
+                let mut rng = ChaCha8Rng::seed_from_u64(shadow_seed);
+                rng.set_stream((batch_start + r) as u64 + 2);
+                rngs.push(rng);
+            }
+            left.resize(b_len, ONE);
+            left[..b_len].fill(ONE);
+
+            for (site_idx, site) in self.sites.iter().enumerate() {
+                let bl = site.bond_left;
+                let br = site.bond_right;
+                let width = 2 * br;
+                w.resize(b_len * width, ZERO);
+                gemm_nn_seq(
+                    &mut w[..b_len * width],
+                    &left[..b_len * bl],
+                    &site.data,
+                    b_len,
+                    bl,
+                    width,
+                );
+                next_left.resize(b_len * br, ZERO);
+                let qubit = self.logical_for_site(site_idx);
+                let q_word = qubit / 64;
+                let q_mask = 1u64 << (qubit % 64);
+
+                for (r, rng) in rngs.iter_mut().enumerate().take(b_len) {
+                    let snap = batch_start + r;
+                    let bx = (basis_x[snap * n_words + q_word] & q_mask) != 0;
+                    let bz = (basis_z[snap * n_words + q_word] & q_mask) != 0;
+                    let axis = match (bx, bz) {
+                        (true, false) => PauliAxis::X,
+                        (true, true) => PauliAxis::Y,
+                        _ => PauliAxis::Z,
+                    };
+
+                    let w_row = &mut w[r * width..(r + 1) * width];
+                    match axis {
+                        PauliAxis::Z => {}
+                        PauliAxis::X => {
+                            let (w0, w1) = w_row.split_at_mut(br);
+                            for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
+                                let (a0, b0) = (*a, *b);
+                                *a = (a0 + b0) * inv_sqrt2;
+                                *b = (a0 - b0) * inv_sqrt2;
+                            }
                         }
-                        let scale = 1.0 / prob[outcome].max(NORM_CLAMP_MIN).sqrt();
-                        left[..br].copy_from_slice(&w[outcome * br..(outcome + 1) * br]);
-                        for value in &mut left[..br] {
-                            *value *= scale;
+                        PauliAxis::Y => {
+                            let (w0, w1) = w_row.split_at_mut(br);
+                            for (a, b) in w0.iter_mut().zip(w1.iter_mut()) {
+                                let (a0, b0) = (*a, *b);
+                                let neg_i_b = Complex64::new(b0.im, -b0.re);
+                                *a = (a0 + neg_i_b) * inv_sqrt2;
+                                *b = (a0 - neg_i_b) * inv_sqrt2;
+                            }
                         }
                     }
+
+                    let p0: f64 = w_row[..br].iter().map(Complex64::norm_sqr).sum();
+                    let p1: f64 = w_row[br..width].iter().map(Complex64::norm_sqr).sum();
+                    let total = p0 + p1;
+                    let prob_one = if total > 0.0 {
+                        (p1 / total).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let outcome = usize::from(rng.random::<f64>() < prob_one);
+                    if outcome == 1 {
+                        batch_words[r * n_words + q_word] |= q_mask;
+                    }
+                    let chosen_p = if outcome == 0 { p0 } else { p1 };
+                    let scale = 1.0 / chosen_p.max(NORM_CLAMP_MIN).sqrt();
+                    let src = &w_row[outcome * br..(outcome + 1) * br];
+                    let dst = &mut next_left[r * br..(r + 1) * br];
+                    for (d, &val) in dst.iter_mut().zip(src) {
+                        *d = val * scale;
+                    }
                 }
-            },
-        );
+                std::mem::swap(left, next_left);
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        if num_snapshots >= MIN_SHOTS_FOR_PAR && num_snapshots > batch_size {
+            outcomes
+                .par_chunks_mut(batch_words_len)
+                .enumerate()
+                .for_each_init(
+                    || {
+                        (
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * max_bond),
+                            Vec::with_capacity(batch_size * 2 * max_bond),
+                            Vec::with_capacity(batch_size),
+                        )
+                    },
+                    |(left, next_left, w, rngs), (batch_idx, batch_words)| {
+                        sample_batch(batch_idx, batch_words, left, next_left, w, rngs);
+                    },
+                );
+            return Ok(outcomes);
+        }
+
+        let mut left = Vec::with_capacity(batch_size * max_bond);
+        let mut next_left = Vec::with_capacity(batch_size * max_bond);
+        let mut w = Vec::with_capacity(batch_size * 2 * max_bond);
+        let mut rngs = Vec::with_capacity(batch_size);
+        for (batch_idx, batch_words) in outcomes.chunks_mut(batch_words_len).enumerate() {
+            sample_batch(
+                batch_idx,
+                batch_words,
+                &mut left,
+                &mut next_left,
+                &mut w,
+                &mut rngs,
+            );
+        }
 
         Ok(outcomes)
     }

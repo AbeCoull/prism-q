@@ -15,6 +15,22 @@ pub(in crate::sim) fn validate_kind_parameters(kind: &BackendKind) -> Result<()>
                 ),
             });
         }
+        BackendKind::TensorNetworkTci {
+            max_bond_dim: 0, ..
+        } => {
+            return Err(PrismError::InvalidParameter {
+                message: "TN-TCI max_bond_dim must be at least 1, got 0".into(),
+            });
+        }
+        BackendKind::TensorNetworkTci { tolerance, .. }
+            if !(tolerance.is_finite() && *tolerance > 0.0 && *tolerance < 1.0) =>
+        {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "TN-TCI tolerance must be a finite fraction in (0, 1), got {tolerance}"
+                ),
+            });
+        }
         BackendKind::Mps { max_bond_dim: 0 } => {
             return Err(PrismError::InvalidParameter {
                 message: "MPS max_bond_dim must be at least 1, got 0".into(),
@@ -121,12 +137,35 @@ pub(in crate::sim) fn validate_tn_bp_noisy_circuit(circuit: &Circuit) -> Result<
     Ok(())
 }
 
+fn validate_instructions_parameters(instructions: &[Instruction]) -> Result<()> {
+    for inst in instructions {
+        match inst {
+            Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
+                gate.validate_parameters()?;
+            }
+            Instruction::Region(region) => {
+                validate_instructions_parameters(region.body())?;
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. }
+            | Instruction::Save { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::sim) fn validate_circuit_gates(circuit: &Circuit) -> Result<()> {
+    validate_instructions_parameters(&circuit.instructions)
+}
+
 /// Reject a circuit the explicitly selected `kind` cannot run; an `Auto` kind passes.
 pub(in crate::sim) fn validate_explicit_backend(
     kind: &BackendKind,
     circuit: &Circuit,
     limits: &ResolvedLimits,
 ) -> Result<()> {
+    validate_circuit_gates(circuit)?;
     if kind.is_auto() {
         return Ok(());
     }

@@ -72,19 +72,29 @@ use std::fmt::Write as _;
 use num_complex::Complex64;
 use prism_q::PauliTerm;
 use prism_q::backend::Backend;
+use prism_q::backend::camps::CampsBackend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
 use prism_q::backend::factored::FactoredBackend;
 use prism_q::backend::factored_stabilizer::FactoredStabilizerBackend;
+use prism_q::backend::mpo::MpoBackend;
 use prism_q::backend::mps::MpsBackend;
 use prism_q::backend::product::ProductStateBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
 use prism_q::backend::sparse::SparseBackend;
 use prism_q::backend::stabilizer::StabilizerBackend;
 use prism_q::backend::statevector::StatevectorBackend;
 use prism_q::backend::tensornetwork::TensorNetworkBackend;
+use prism_q::backend::tn_bp::TensorNetworkBpBackend;
+use prism_q::circuit::dynamic::{
+    ClassicalExpr, ClassicalValue, DynamicProgram, DynamicProgramBuilder,
+};
 use prism_q::circuit::{Circuit, ClassicalCondition, Instruction, SmallVec};
+use prism_q::engines::spectral_dm::{SpectralDmOptions, SpectralDmState};
 use prism_q::error::Result;
 use prism_q::gates::Gate;
+use prism_q::sim::noise::NoiseModel;
 use prism_q::sim::{self, BackendKind, RunOutcome};
+use prism_q::{Exactness, Limits, PauliAxis};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -113,12 +123,20 @@ pub const SAMPLED_MEAN_EPS: f64 = 0.13;
 /// amplitudes, and two seeds already catch a trajectory that moves.
 pub const DETERMINISM_SEEDS: [u64; 3] = [CONFORMANCE_SEED, CONFORMANCE_SEED + 1, 7];
 
-/// Bond dimension the harness gives the MPS participant.
+/// Bond dimension the harness gives the MPS, CAMPS, and TN-BP participants.
 pub const MPS_MAX_BOND: usize = 8;
 
-/// Discarded weight an untruncated MPS run may still report. Cutting a bond the
-/// state does not use drops singular values at the rounding floor; a genuine
-/// truncation discards many orders of magnitude more.
+/// Operator bond dimension the harness gives the MPO participant (exact up to
+/// 5-qubit connected blocks: `(2^2)^2 = 16`).
+pub const MPO_MAX_BOND: usize = 16;
+
+/// Dense contraction qubit guard for the TN-BP participant. Mirrors
+/// `MAX_DENSE_CONTRACTION_QUBITS` in `backend/tn_bp/readout.rs`.
+pub const TN_BP_MAX_DENSE_QUBITS: usize = 16;
+
+/// Discarded weight an untruncated MPS/CAMPS/MPO/TN-BP run may still report.
+/// Cutting a bond the state does not use drops singular values at the rounding
+/// floor; a genuine truncation discards many orders of magnitude more.
 pub const MPS_TRUNCATION_TOLERANCE: f64 = 1e-12;
 
 /// Dense-output guard for the tensor-network participant. The backend's own cap
@@ -126,9 +144,17 @@ pub const MPS_TRUNCATION_TOLERANCE: f64 = 1e-12;
 /// fixed bound so the matrix reads the same on every machine.
 pub const TN_MAX_OUTPUT_QUBITS: usize = 20;
 
-/// Qubit guard for the density-matrix participant, which stores `4^n`
-/// amplitudes. Well inside the backend's own memory-derived cap.
-pub const DM_MAX_QUBITS: usize = 12;
+/// Qubit guard for the density matrix and PTM participants, which store `4^n`
+/// amplitudes. Keeps 9-qubit decomposable cases covered while keeping 12-qubit
+/// real HEA cases fast.
+pub const DM_MAX_QUBITS: usize = 9;
+
+/// Minimum width at which CPU noisy `DensityMatrix` routes to the PTM engine.
+/// Mirrors `MIN_PTM_CPU_QUBITS` in `sim/thresholds.rs`.
+pub const PTM_MIN_QUBITS: usize = 8;
+
+/// Rank cap the harness gives the spectral density matrix participant.
+pub const SPECTRAL_DM_MAX_RANK: usize = 32;
 
 /// T-count above which the exact stabilizer-rank expansion costs `2^t` branches
 /// and the harness stops comparing it.
@@ -144,6 +170,8 @@ pub enum Family {
     CliffordUnitary,
     CliffordTUnitary,
     RotationUnitary,
+    RealRotationUnitary,
+    U1SubspaceUnitary,
     Separable,
     ForcedTrajectory,
     EntangledReset,
@@ -178,7 +206,7 @@ pub enum AnchorPolicy {
 }
 
 impl Family {
-    pub const ALL: [Family; 10] = [
+    pub const ALL: [Family; 12] = [
         Family::CliffordUnitary,
         Family::CliffordTUnitary,
         Family::RotationUnitary,
@@ -189,6 +217,8 @@ impl Family {
         Family::ConditionalBranch,
         Family::Decomposable,
         Family::WideEntangled,
+        Family::RealRotationUnitary,
+        Family::U1SubspaceUnitary,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -196,6 +226,8 @@ impl Family {
             Family::CliffordUnitary => "clifford_unitary",
             Family::CliffordTUnitary => "clifford_t_unitary",
             Family::RotationUnitary => "rotation_unitary",
+            Family::RealRotationUnitary => "real_rotation_unitary",
+            Family::U1SubspaceUnitary => "u1_subspace_unitary",
             Family::Separable => "separable",
             Family::ForcedTrajectory => "forced_trajectory",
             Family::EntangledReset => "entangled_reset",
@@ -234,6 +266,8 @@ impl Family {
             }
             Family::CliffordTUnitary => "t_tdg_cancel",
             Family::RotationUnitary | Family::WideEntangled => "rx_half_pi_creates_superposition",
+            Family::RealRotationUnitary => "ry_pi_is_y_up_to_phase",
+            Family::U1SubspaceUnitary => "pauli_rot_xx_on_zero",
             Family::Separable => "product_rotation_circuit",
             Family::ForcedTrajectory => "reset_from_one_preserves_a_spectator_superposition",
             Family::EntangledReset => "density_matrix_reset_of_an_entangled_partner_is_the_channel",
@@ -245,7 +279,7 @@ impl Family {
 
     const fn case_count(self) -> usize {
         match self {
-            Family::Decomposable => 3,
+            Family::Decomposable | Family::U1SubspaceUnitary => 3,
             Family::WideEntangled => 2,
             _ => 4,
         }
@@ -266,6 +300,9 @@ pub struct CaseProfile {
     pub clifford_only: bool,
     pub clifford_plus_t: bool,
     pub t_count: usize,
+    pub real_only: bool,
+    pub u1_conserving: bool,
+    pub has_interaction_cycle: bool,
     pub entangling: bool,
     pub has_measure: bool,
     pub has_reset: bool,
@@ -296,6 +333,9 @@ impl CaseProfile {
             clifford_only: circuit.is_clifford_only(),
             clifford_plus_t: circuit.is_clifford_plus_t(),
             t_count: circuit.t_count(),
+            real_only: instructions_are_real(&circuit.instructions),
+            u1_conserving: circuit_is_u1_subspace(circuit),
+            has_interaction_cycle: circuit_has_interaction_cycle(circuit),
             entangling: circuit.has_entangling_gates(),
             has_measure,
             has_reset,
@@ -314,6 +354,142 @@ impl CaseProfile {
     /// Bond dimension an exact MPS needs for the widest entangled block.
     pub fn required_bond_dim(&self) -> usize {
         1usize << (self.max_component / 2)
+    }
+
+    /// Operator bond dimension an exact MPO needs for the widest entangled block.
+    pub fn required_mpo_bond_dim(&self) -> usize {
+        let mps = self.required_bond_dim();
+        mps.saturating_mul(mps)
+    }
+}
+
+fn gate_is_real(gate: &Gate) -> bool {
+    match gate {
+        Gate::Id | Gate::H | Gate::X | Gate::Z | Gate::Cx | Gate::Cz | Gate::Swap => true,
+        Gate::Ry(theta) => theta.is_finite(),
+        Gate::PauliRot(data) => {
+            data.theta().is_finite()
+                && data
+                    .axes()
+                    .iter()
+                    .filter(|&&axis| axis == PauliAxis::Y)
+                    .count()
+                    % 2
+                    == 1
+        }
+        _ => false,
+    }
+}
+
+fn instructions_are_real(instructions: &[Instruction]) -> bool {
+    instructions.iter().all(|instr| match instr {
+        Instruction::Gate { gate, .. } | Instruction::Conditional { gate, .. } => {
+            gate_is_real(gate)
+        }
+        Instruction::Region(region) => instructions_are_real(region.body()),
+        Instruction::Measure { .. }
+        | Instruction::Reset { .. }
+        | Instruction::Barrier { .. }
+        | Instruction::Save { .. } => true,
+    })
+}
+
+/// True when `circuit` is a unitary `U(1)` conserving circuit with initial particle
+/// preparation (`X` gates) and hopping or phase gates (`Rz`, `Rzz`, `Z`, `Cz`, `Swap`,
+/// and paired `XX`/`YY` rotations) sized for the subspace route.
+fn circuit_is_u1_subspace(circuit: &Circuit) -> bool {
+    if circuit.num_qubits < 6 || circuit.instructions.is_empty() {
+        return false;
+    }
+    let mut in_prep = true;
+    let mut prep_ones = 0usize;
+    let mut has_hopping = false;
+    for instr in &circuit.instructions {
+        let Instruction::Gate { gate, targets } = instr else {
+            return false;
+        };
+        if in_prep && matches!(gate, Gate::X) {
+            prep_ones += 1;
+            continue;
+        }
+        in_prep = false;
+        match gate {
+            Gate::Id
+            | Gate::Z
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Cz
+            | Gate::Swap
+            | Gate::Rzz(_) => {}
+            Gate::PauliRot(data)
+                if targets.len() == 2
+                    && matches!(
+                        data.axes(),
+                        [PauliAxis::X, PauliAxis::X] | [PauliAxis::Y, PauliAxis::Y]
+                    ) =>
+            {
+                has_hopping = true;
+            }
+            _ => return false,
+        }
+    }
+    prep_ones > 0 && prep_ones < circuit.num_qubits && has_hopping
+}
+
+/// True when the undirected two-qubit interaction graph contains a cycle (or any
+/// gate acts on 3 or more qubits).
+fn circuit_has_interaction_cycle(circuit: &Circuit) -> bool {
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut has_wide_gate = false;
+    collect_interaction_edges(&circuit.instructions, &mut edges, &mut has_wide_gate);
+    if has_wide_gate {
+        return true;
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut parent: Vec<usize> = (0..circuit.num_qubits).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for (u, v) in edges {
+        let ru = find(&mut parent, u);
+        let rv = find(&mut parent, v);
+        if ru == rv {
+            return true;
+        }
+        parent[ru] = rv;
+    }
+    false
+}
+
+fn collect_interaction_edges(
+    instructions: &[Instruction],
+    edges: &mut Vec<(usize, usize)>,
+    has_wide_gate: &mut bool,
+) {
+    for instr in instructions {
+        match instr {
+            Instruction::Gate { targets, .. } | Instruction::Conditional { targets, .. } => {
+                if targets.len() == 2 {
+                    let (a, b) = (targets[0], targets[1]);
+                    edges.push(if a < b { (a, b) } else { (b, a) });
+                } else if targets.len() > 2 {
+                    *has_wide_gate = true;
+                }
+            }
+            Instruction::Region(region) => {
+                collect_interaction_edges(region.body(), edges, has_wide_gate);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -541,8 +717,8 @@ pub fn generated_cases() -> Vec<GeneratedCase> {
     let mut rng = CaseRng::new(CONFORMANCE_SEED);
     let mut cases = Vec::new();
     for family in Family::ALL {
-        for _ in 0..family.case_count() {
-            let circuit = build(&mut rng, family);
+        for case_in_family in 0..family.case_count() {
+            let circuit = build(&mut rng, family, case_in_family);
             let profile = CaseProfile::of(&circuit, family);
             cases.push(GeneratedCase {
                 index: cases.len(),
@@ -562,11 +738,13 @@ pub fn cases_in(family: Family) -> Vec<GeneratedCase> {
         .collect()
 }
 
-fn build(rng: &mut CaseRng, family: Family) -> Circuit {
+fn build(rng: &mut CaseRng, family: Family, case_in_family: usize) -> Circuit {
     match family {
         Family::CliffordUnitary => build_clifford_unitary(rng),
         Family::CliffordTUnitary => build_clifford_t_unitary(rng),
         Family::RotationUnitary => build_rotation_unitary(rng),
+        Family::RealRotationUnitary => build_real_rotation_unitary(rng, case_in_family),
+        Family::U1SubspaceUnitary => build_u1_subspace_unitary(rng, case_in_family),
         Family::Separable => build_separable(rng),
         Family::ForcedTrajectory => build_forced_trajectory(rng),
         Family::EntangledReset => build_entangled_reset(rng),
@@ -858,12 +1036,122 @@ fn build_wide_entangled(rng: &mut CaseRng) -> Circuit {
     circuit
 }
 
+/// Strictly real non-Clifford circuits (`Ry`, `H`, `X`, `Z`, `Cx`, `Cz`, `Swap`)
+/// spanning 4, 6, 8, and 12 qubits so `RealStatevectorBackend` exercises AVX2 `Ry`,
+/// 1q fusion, 2q fusion, and `Multi2q` kernels under both native and lowered thresholds.
+fn build_real_rotation_unitary(rng: &mut CaseRng, case_in_family: usize) -> Circuit {
+    const CONFIGS: [(usize, usize); 4] = [(4, 3), (6, 3), (8, 3), (12, 2)];
+    let (n, layers) = CONFIGS[case_in_family % CONFIGS.len()];
+    let qubits: Vec<usize> = (0..n).collect();
+    let mut circuit = Circuit::new(n, 0);
+    for layer in 0..layers {
+        for &q in &qubits {
+            circuit.add_gate(Gate::Ry(rng.angle()), &[q]);
+            if layer == 0 && rng.chance(0.35) {
+                let real_cliff = match rng.range(0, 2) {
+                    0 => Gate::H,
+                    1 => Gate::X,
+                    _ => Gate::Z,
+                };
+                circuit.add_gate(real_cliff, &[q]);
+            }
+        }
+        for pair in qubits[layer % 2..].as_chunks::<2>().0 {
+            let gate = if case_in_family == 1 && rng.chance(0.25) {
+                Gate::Swap
+            } else if rng.chance(0.5) {
+                Gate::Cx
+            } else {
+                Gate::Cz
+            };
+            circuit.add_gate(gate, &[pair[0], pair[1]]);
+        }
+        for &q in &qubits {
+            circuit.add_gate(Gate::Ry(rng.angle()), &[q]);
+        }
+        for pair in qubits[(layer + 1) % 2..].as_chunks::<2>().0 {
+            let gate = if rng.chance(0.5) { Gate::Cz } else { Gate::Cx };
+            circuit.add_gate(gate, &[pair[0], pair[1]]);
+        }
+    }
+    for &q in &qubits {
+        circuit.add_gate(Gate::Ry(rng.angle()), &[q]);
+    }
+    circuit
+}
+
+/// `U(1)` conserving circuits covering single sector (`SingleHalfSplit`) and
+/// bipartite (`Bipartite2Sector`) layouts with `X` preparation, `Rz`/`Rzz` phases,
+/// and paired `XX+YY` hopping rotations.
+fn build_u1_subspace_unitary(rng: &mut CaseRng, case_in_family: usize) -> Circuit {
+    match case_in_family {
+        0 => {
+            let n = 6;
+            let mut circuit = Circuit::new(n, 0);
+            circuit.add_gate(Gate::X, &[0]);
+            circuit.add_gate(Gate::X, &[3]);
+            for _ in 0..2 {
+                for q in 0..n {
+                    circuit.add_gate(Gate::Rz(rng.angle()), &[q]);
+                }
+                for q in 0..n - 1 {
+                    let t = rng.angle();
+                    circuit.add_pauli_rotation(t, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+                    circuit.add_pauli_rotation(t, &[PauliTerm::y(q), PauliTerm::y(q + 1)]);
+                    circuit.add_gate(Gate::Rzz(rng.angle()), &[q, q + 1]);
+                }
+            }
+            circuit
+        }
+        1 => {
+            let n = 8;
+            let mut circuit = Circuit::new(n, 0);
+            circuit.add_gate(Gate::X, &[0]);
+            circuit.add_gate(Gate::X, &[4]);
+            for _ in 0..2 {
+                for q in 0..n {
+                    circuit.add_gate(Gate::Rz(rng.angle()), &[q]);
+                }
+                for &(a, b) in &[(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 7)] {
+                    let t = rng.angle();
+                    circuit.add_pauli_rotation(t, &[PauliTerm::x(a), PauliTerm::x(b)]);
+                    circuit.add_pauli_rotation(t, &[PauliTerm::y(a), PauliTerm::y(b)]);
+                }
+                for site in 0..4 {
+                    circuit.add_gate(Gate::Rzz(rng.angle()), &[site, site + 4]);
+                }
+            }
+            circuit
+        }
+        _ => {
+            let n = 8;
+            let mut circuit = Circuit::new(n, 0);
+            circuit.add_gate(Gate::X, &[1]);
+            circuit.add_gate(Gate::X, &[6]);
+            for _ in 0..2 {
+                for q in 0..n {
+                    circuit.add_gate(Gate::Rz(rng.angle()), &[q]);
+                }
+                for q in 0..n - 1 {
+                    let t = rng.angle();
+                    circuit.add_pauli_rotation(t, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+                    circuit.add_pauli_rotation(t, &[PauliTerm::y(q), PauliTerm::y(q + 1)]);
+                    circuit.add_gate(Gate::Rzz(rng.angle()), &[q, q + 1]);
+                }
+            }
+            circuit
+        }
+    }
+}
+
 // ---- Capability matrix ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SkipReason {
     /// Stabilizer family: the circuit is not Clifford.
     NonClifford,
+    /// Real statevector: the circuit contains a complex gate.
+    NonRealGate,
     /// Product state: the circuit contains entangling gates.
     EntanglingGates,
     /// Explicit stabilizer rank rejects circuits with no T gates.
@@ -875,11 +1163,33 @@ pub enum SkipReason {
     /// A dense state on this block needs more bond dimension than the harness
     /// gives the MPS participant, so its output would be truncated.
     MpsTruncation,
+    /// A non-Clifford dense state on this block needs more MPS core bond dimension
+    /// than the harness gives the CAMPS participant.
+    CampsTruncation,
+    /// A dense state on this block needs more operator bond dimension than the
+    /// harness gives the MPO participant.
+    MpoTruncation,
+    /// The circuit interaction graph contains a cycle, where belief propagation is
+    /// approximate rather than exact.
+    TnBpCyclicGraph,
+    /// An acyclic state on this block needs more bond dimension than the harness
+    /// gives the TN-BP participant.
+    TnBpTruncation,
+    /// Dense contraction on TN-BP is capped at `TN_BP_MAX_DENSE_QUBITS`.
+    TnBpDenseOutputLimit,
     /// The tensor-network dense probability output is above the harness bound.
     TensorNetworkOutputLimit,
     /// The density matrix stores `4^n` amplitudes.
     DensityMatrixQubitCap,
-    /// On a branching case the density matrix holds the reset mixture rather
+    /// CPU PTM density matrix routing activates at `PTM_MIN_QUBITS`.
+    PtmBelowWidthFloor,
+    /// PTM density matrix evolution rejects mid-circuit measurements and conditionals.
+    PtmRequiresTerminalCircuit,
+    /// Spectral density matrix evolution rejects measurements and conditionals.
+    SpectralDmRejectsMeasurement,
+    /// Subspace routing requires conserved `U(1)` symmetry sectors.
+    NoU1Symmetry,
+    /// On a branching case the mixed-state engine holds the reset mixture rather
     /// than one trajectory of it, so its output is not a branch of the
     /// pure-state participants. It serves as the mixture oracle instead.
     DensityMatrixMixesBranches,
@@ -888,6 +1198,9 @@ pub enum SkipReason {
     /// Blocks of a decomposed run take independent seeds, so a branching
     /// trajectory is not comparable branch for branch.
     DecompositionPerBlockSeed,
+    /// The participant serves terminal queries (shots or expectations) rather than
+    /// a dense `2^n` probability vector.
+    NoDenseProbabilities,
     /// The participant is a route or a mixed state and exposes no amplitudes.
     NoAmplitudeExport,
     /// The factored stabilizer holds one tableau per independent block and has
@@ -895,11 +1208,13 @@ pub enum SkipReason {
     FactoredBlocksHaveNoJointState,
     /// Amplitudes are only defined once the trajectory is fixed.
     BranchingTrajectory,
-    /// Outside the query matrices. They cover the backends that answer shots
-    /// and observables from their own state (sparse, MPS, factored, product)
-    /// plus the statevector they have to agree with. Every other participant is
-    /// a route, or an engine whose query path is unchanged.
+    /// Outside the query matrices. They cover the backends and routes that answer
+    /// shots and observables directly plus the statevector they must agree with.
     OutsideQueryMatrix,
+    /// The participant exposes expectations but has no native shot sampler.
+    NoNativeSampling,
+    /// The participant exposes shot sampling but has no Pauli expectation path.
+    NoExpectationPath,
     /// The query matrices append terminal measurements and call the
     /// unitary-only expectation API, neither of which a circuit that already
     /// measures, resets, or conditions can carry.
@@ -907,42 +1222,68 @@ pub enum SkipReason {
 }
 
 impl SkipReason {
-    pub const ALL: [SkipReason; 16] = [
+    pub const ALL: [SkipReason; 29] = [
         SkipReason::NonClifford,
+        SkipReason::NonRealGate,
         SkipReason::EntanglingGates,
         SkipReason::StabilizerRankNoTGates,
         SkipReason::StabilizerRankNonUnitary,
         SkipReason::StabilizerRankExpansionCost,
         SkipReason::MpsTruncation,
+        SkipReason::CampsTruncation,
+        SkipReason::MpoTruncation,
+        SkipReason::TnBpCyclicGraph,
+        SkipReason::TnBpTruncation,
+        SkipReason::TnBpDenseOutputLimit,
         SkipReason::TensorNetworkOutputLimit,
         SkipReason::DensityMatrixQubitCap,
+        SkipReason::PtmBelowWidthFloor,
+        SkipReason::PtmRequiresTerminalCircuit,
+        SkipReason::SpectralDmRejectsMeasurement,
+        SkipReason::NoU1Symmetry,
         SkipReason::DensityMatrixMixesBranches,
         SkipReason::NotDecomposable,
         SkipReason::DecompositionPerBlockSeed,
+        SkipReason::NoDenseProbabilities,
         SkipReason::NoAmplitudeExport,
         SkipReason::FactoredBlocksHaveNoJointState,
         SkipReason::BranchingTrajectory,
         SkipReason::OutsideQueryMatrix,
+        SkipReason::NoNativeSampling,
+        SkipReason::NoExpectationPath,
         SkipReason::QueryNeedsUnitaryCircuit,
     ];
 
     pub const fn name(self) -> &'static str {
         match self {
             SkipReason::NonClifford => "non_clifford",
+            SkipReason::NonRealGate => "non_real_gate",
             SkipReason::EntanglingGates => "entangling_gates",
             SkipReason::StabilizerRankNoTGates => "stabilizer_rank_no_t_gates",
             SkipReason::StabilizerRankNonUnitary => "stabilizer_rank_non_unitary",
             SkipReason::StabilizerRankExpansionCost => "stabilizer_rank_expansion_cost",
             SkipReason::MpsTruncation => "mps_truncation",
+            SkipReason::CampsTruncation => "camps_truncation",
+            SkipReason::MpoTruncation => "mpo_truncation",
+            SkipReason::TnBpCyclicGraph => "tn_bp_cyclic_graph",
+            SkipReason::TnBpTruncation => "tn_bp_truncation",
+            SkipReason::TnBpDenseOutputLimit => "tn_bp_dense_output_limit",
             SkipReason::TensorNetworkOutputLimit => "tensor_network_output_limit",
             SkipReason::DensityMatrixQubitCap => "density_matrix_qubit_cap",
+            SkipReason::PtmBelowWidthFloor => "ptm_below_width_floor",
+            SkipReason::PtmRequiresTerminalCircuit => "ptm_requires_terminal_circuit",
+            SkipReason::SpectralDmRejectsMeasurement => "spectral_dm_rejects_measurement",
+            SkipReason::NoU1Symmetry => "no_u1_symmetry",
             SkipReason::DensityMatrixMixesBranches => "density_matrix_mixes_branches",
             SkipReason::NotDecomposable => "not_decomposable",
             SkipReason::DecompositionPerBlockSeed => "decomposition_per_block_seed",
+            SkipReason::NoDenseProbabilities => "no_dense_probabilities",
             SkipReason::NoAmplitudeExport => "no_amplitude_export",
             SkipReason::FactoredBlocksHaveNoJointState => "factored_blocks_have_no_joint_state",
             SkipReason::BranchingTrajectory => "branching_trajectory",
             SkipReason::OutsideQueryMatrix => "outside_query_matrix",
+            SkipReason::NoNativeSampling => "no_native_sampling",
+            SkipReason::NoExpectationPath => "no_expectation_path",
             SkipReason::QueryNeedsUnitaryCircuit => "query_needs_unitary_circuit",
         }
     }
@@ -966,9 +1307,43 @@ enum Executor {
     /// Constructed with a bond dimension and checked for truncation after the
     /// run, so the matrix's exactness claim is verified rather than asserted.
     Mps,
+    /// CAMPS backend checked for zero MPS truncation after the run.
+    Camps,
+    /// MPO backend checked for zero SVD truncation after the run.
+    Mpo,
+    /// TN-BP backend checked for exactness and zero truncation after the run.
+    TnBp,
+    /// Low-rank spectral density matrix checked for zero discarded trace.
+    SpectralDm,
     /// Driven through `sim::simulate`, exercising dispatch and the fusion
     /// pipeline rather than a fixed backend instance.
     Route(fn(&Circuit, u64) -> Result<RunOutcome>),
+    /// Terminal query route (shots or expectations) with no dense probability export.
+    QueryOnly,
+}
+
+enum QueryMode {
+    None,
+    BackendKind(BackendKind),
+    DirectBackend(fn(u64) -> Box<dyn Backend>),
+    PtmDensityMatrix,
+    SpectralDm,
+    Subspace,
+    HyperTableau,
+}
+
+impl QueryMode {
+    fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    fn supports_sampling(&self) -> bool {
+        !matches!(self, Self::None | Self::SpectralDm)
+    }
+
+    fn supports_expectation(&self) -> bool {
+        !matches!(self, Self::None | Self::HyperTableau)
+    }
 }
 
 pub struct Participant {
@@ -976,25 +1351,32 @@ pub struct Participant {
     exec: Executor,
     rules: fn(&CaseProfile) -> Eligibility,
     export_rules: fn(&CaseProfile) -> Eligibility,
-    /// Backend kind the shot and observable queries are driven through, for the
-    /// participants the query matrices cover. `None` keeps the participant out
-    /// of them.
-    query_kind: Option<BackendKind>,
+    query: QueryMode,
     pub anchor: Option<Anchor>,
 }
 
 impl Participant {
+    /// Probability eligibility. Terminal query participants skip here while
+    /// still entering the sampling or expectation matrices.
     pub fn eligibility(&self, profile: &CaseProfile) -> Eligibility {
-        (self.rules)(profile)
+        match (self.rules)(profile) {
+            Eligibility::Skip(reason) => Eligibility::Skip(reason),
+            Eligibility::Compare if matches!(self.exec, Executor::QueryOnly) => {
+                Eligibility::Skip(SkipReason::NoDenseProbabilities)
+            }
+            Eligibility::Compare => Eligibility::Compare,
+        }
     }
 
-    /// Query comparison narrows the probability rule: the participant has to be
-    /// in the matrix and the circuit has to be unitary.
-    pub fn query_eligibility(&self, profile: &CaseProfile) -> Eligibility {
-        match self.eligibility(profile) {
+    /// Sampling eligibility.
+    pub fn sampling_eligibility(&self, profile: &CaseProfile) -> Eligibility {
+        match (self.rules)(profile) {
             Eligibility::Skip(reason) => Eligibility::Skip(reason),
-            Eligibility::Compare if self.query_kind.is_none() => {
+            Eligibility::Compare if self.query.is_none() => {
                 Eligibility::Skip(SkipReason::OutsideQueryMatrix)
+            }
+            Eligibility::Compare if !self.query.supports_sampling() => {
+                Eligibility::Skip(SkipReason::NoNativeSampling)
             }
             Eligibility::Compare if !profile.unitary() => {
                 Eligibility::Skip(SkipReason::QueryNeedsUnitaryCircuit)
@@ -1003,10 +1385,27 @@ impl Participant {
         }
     }
 
-    /// Amplitude comparison narrows the probability rule: the trajectory has to
-    /// be fixed and the participant has to expose a joint state.
+    /// Expectation eligibility.
+    pub fn expectation_eligibility(&self, profile: &CaseProfile) -> Eligibility {
+        match (self.rules)(profile) {
+            Eligibility::Skip(reason) => Eligibility::Skip(reason),
+            Eligibility::Compare if self.query.is_none() => {
+                Eligibility::Skip(SkipReason::OutsideQueryMatrix)
+            }
+            Eligibility::Compare if !self.query.supports_expectation() => {
+                Eligibility::Skip(SkipReason::NoExpectationPath)
+            }
+            Eligibility::Compare if !profile.unitary() => {
+                Eligibility::Skip(SkipReason::QueryNeedsUnitaryCircuit)
+            }
+            Eligibility::Compare => Eligibility::Compare,
+        }
+    }
+
+    /// Amplitude comparison narrows the domain rule: the trajectory has to be
+    /// fixed and the participant has to expose a joint state.
     pub fn amplitude_eligibility(&self, profile: &CaseProfile) -> Eligibility {
-        match self.eligibility(profile) {
+        match (self.rules)(profile) {
             Eligibility::Skip(reason) => Eligibility::Skip(reason),
             Eligibility::Compare if profile.branching => {
                 Eligibility::Skip(SkipReason::BranchingTrajectory)
@@ -1031,9 +1430,46 @@ fn factored_stabilizer_export(profile: &CaseProfile) -> Eligibility {
     Eligibility::Compare
 }
 
+fn real_statevector_rules(profile: &CaseProfile) -> Eligibility {
+    if !profile.real_only {
+        return Eligibility::Skip(SkipReason::NonRealGate);
+    }
+    Eligibility::Compare
+}
+
 fn mps_rules(profile: &CaseProfile) -> Eligibility {
     if profile.required_bond_dim() > MPS_MAX_BOND {
         return Eligibility::Skip(SkipReason::MpsTruncation);
+    }
+    Eligibility::Compare
+}
+
+fn camps_rules(profile: &CaseProfile) -> Eligibility {
+    if !profile.clifford_only && profile.required_bond_dim() > MPS_MAX_BOND {
+        return Eligibility::Skip(SkipReason::CampsTruncation);
+    }
+    Eligibility::Compare
+}
+
+fn mpo_rules(profile: &CaseProfile) -> Eligibility {
+    if profile.required_mpo_bond_dim() > MPO_MAX_BOND {
+        return Eligibility::Skip(SkipReason::MpoTruncation);
+    }
+    if profile.branching && profile.has_reset {
+        return Eligibility::Skip(SkipReason::DensityMatrixMixesBranches);
+    }
+    Eligibility::Compare
+}
+
+fn tn_bp_rules(profile: &CaseProfile) -> Eligibility {
+    if profile.has_interaction_cycle {
+        return Eligibility::Skip(SkipReason::TnBpCyclicGraph);
+    }
+    if profile.required_bond_dim() > MPS_MAX_BOND {
+        return Eligibility::Skip(SkipReason::TnBpTruncation);
+    }
+    if profile.num_qubits > TN_BP_MAX_DENSE_QUBITS {
+        return Eligibility::Skip(SkipReason::TnBpDenseOutputLimit);
     }
     Eligibility::Compare
 }
@@ -1069,6 +1505,39 @@ fn density_matrix_rules(profile: &CaseProfile) -> Eligibility {
     Eligibility::Compare
 }
 
+fn ptm_density_matrix_rules(profile: &CaseProfile) -> Eligibility {
+    if profile.has_measure || profile.has_conditional {
+        return Eligibility::Skip(SkipReason::PtmRequiresTerminalCircuit);
+    }
+    if profile.branching && profile.has_reset {
+        return Eligibility::Skip(SkipReason::DensityMatrixMixesBranches);
+    }
+    if profile.num_qubits < PTM_MIN_QUBITS {
+        return Eligibility::Skip(SkipReason::PtmBelowWidthFloor);
+    }
+    if profile.num_qubits > DM_MAX_QUBITS {
+        return Eligibility::Skip(SkipReason::DensityMatrixQubitCap);
+    }
+    Eligibility::Compare
+}
+
+fn spectral_dm_rules(profile: &CaseProfile) -> Eligibility {
+    if profile.has_measure || profile.has_conditional {
+        return Eligibility::Skip(SkipReason::SpectralDmRejectsMeasurement);
+    }
+    if profile.branching && profile.has_reset {
+        return Eligibility::Skip(SkipReason::DensityMatrixMixesBranches);
+    }
+    Eligibility::Compare
+}
+
+fn subspace_rules(profile: &CaseProfile) -> Eligibility {
+    if !profile.u1_conserving {
+        return Eligibility::Skip(SkipReason::NoU1Symmetry);
+    }
+    Eligibility::Compare
+}
+
 fn decomposition_rules(profile: &CaseProfile) -> Eligibility {
     if !profile.decomposes {
         return Eligibility::Skip(SkipReason::NotDecomposable);
@@ -1092,6 +1561,20 @@ fn stabilizer_rank_rules(profile: &CaseProfile) -> Eligibility {
     Eligibility::Compare
 }
 
+pub fn spectral_dm_options() -> SpectralDmOptions {
+    SpectralDmOptions {
+        max_rank: SPECTRAL_DM_MAX_RANK,
+        eigen_cutoff: 0.0,
+        fuse_unitary_runs: true,
+    }
+}
+
+/// Cap placing `num_qubits` above the dense statevector ceiling so `Auto` routes
+/// `U(1)` conserving circuits directly through `SubspaceEngine`.
+pub fn subspace_limits(num_qubits: usize) -> Limits {
+    Limits::new().max_statevector_qubits(num_qubits.saturating_sub(2).max(1))
+}
+
 fn run_auto(circuit: &Circuit, seed: u64) -> Result<RunOutcome> {
     sim::simulate(circuit).seed(seed).run()
 }
@@ -1110,6 +1593,15 @@ fn run_stabilizer_rank(circuit: &Circuit, seed: u64) -> Result<RunOutcome> {
         .run()
 }
 
+fn run_ptm_density_matrix(circuit: &Circuit, seed: u64) -> Result<RunOutcome> {
+    let zero_noise = NoiseModel::uniform_depolarizing(circuit, 0.0);
+    sim::simulate(circuit)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&zero_noise)
+        .seed(seed)
+        .run()
+}
+
 pub fn participants() -> Vec<Participant> {
     vec![
         Participant {
@@ -1117,7 +1609,15 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(StatevectorBackend::new(s))),
             rules: always,
             export_rules: always,
-            query_kind: Some(BackendKind::Statevector),
+            query: QueryMode::BackendKind(BackendKind::Statevector),
+            anchor: None,
+        },
+        Participant {
+            name: "real_statevector",
+            exec: Executor::Direct(|s| Box::new(RealStatevectorBackend::new(s))),
+            rules: real_statevector_rules,
+            export_rules: always,
+            query: QueryMode::DirectBackend(|s| Box::new(RealStatevectorBackend::new(s))),
             anchor: None,
         },
         Participant {
@@ -1125,7 +1625,7 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(SparseBackend::new(s))),
             rules: always,
             export_rules: always,
-            query_kind: Some(BackendKind::Sparse),
+            query: QueryMode::BackendKind(BackendKind::Sparse),
             anchor: None,
         },
         Participant {
@@ -1133,7 +1633,37 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Mps,
             rules: mps_rules,
             export_rules: always,
-            query_kind: Some(BackendKind::Mps {
+            query: QueryMode::BackendKind(BackendKind::Mps {
+                max_bond_dim: MPS_MAX_BOND,
+            }),
+            anchor: None,
+        },
+        Participant {
+            name: "camps",
+            exec: Executor::Camps,
+            rules: camps_rules,
+            export_rules: always,
+            query: QueryMode::BackendKind(BackendKind::Camps {
+                max_bond_dim: MPS_MAX_BOND,
+            }),
+            anchor: None,
+        },
+        Participant {
+            name: "mpo",
+            exec: Executor::Mpo,
+            rules: mpo_rules,
+            export_rules: no_state_export,
+            query: QueryMode::BackendKind(BackendKind::Mpo {
+                max_bond_dim: MPO_MAX_BOND,
+            }),
+            anchor: None,
+        },
+        Participant {
+            name: "tn_bp",
+            exec: Executor::TnBp,
+            rules: tn_bp_rules,
+            export_rules: always,
+            query: QueryMode::BackendKind(BackendKind::TensorNetworkBp {
                 max_bond_dim: MPS_MAX_BOND,
             }),
             anchor: None,
@@ -1143,7 +1673,7 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(TensorNetworkBackend::new(s))),
             rules: tensor_network_rules,
             export_rules: always,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: None,
         },
         Participant {
@@ -1153,7 +1683,7 @@ pub fn participants() -> Vec<Participant> {
             // Blocks tensor back into a joint vector, so the export is exact at
             // any block count.
             export_rules: always,
-            query_kind: Some(BackendKind::Factored),
+            query: QueryMode::BackendKind(BackendKind::Factored),
             anchor: None,
         },
         Participant {
@@ -1161,7 +1691,7 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(StabilizerBackend::new(s))),
             rules: stabilizer_rules,
             export_rules: always,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: Some(Anchor::Tableau),
         },
         Participant {
@@ -1169,15 +1699,23 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(FactoredStabilizerBackend::new(s))),
             rules: stabilizer_rules,
             export_rules: factored_stabilizer_export,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: Some(Anchor::Tableau),
+        },
+        Participant {
+            name: "hyper_tableau",
+            exec: Executor::QueryOnly,
+            rules: stabilizer_rules,
+            export_rules: no_state_export,
+            query: QueryMode::HyperTableau,
+            anchor: None,
         },
         Participant {
             name: "product",
             exec: Executor::Direct(|s| Box::new(ProductStateBackend::new(s))),
             rules: product_rules,
             export_rules: always,
-            query_kind: Some(BackendKind::ProductState),
+            query: QueryMode::BackendKind(BackendKind::ProductState),
             anchor: None,
         },
         Participant {
@@ -1185,15 +1723,39 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Direct(|s| Box::new(DensityMatrixBackend::new(s))),
             rules: density_matrix_rules,
             export_rules: no_state_export,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: Some(Anchor::Channel),
+        },
+        Participant {
+            name: "ptm_density_matrix",
+            exec: Executor::Route(run_ptm_density_matrix),
+            rules: ptm_density_matrix_rules,
+            export_rules: no_state_export,
+            query: QueryMode::PtmDensityMatrix,
+            anchor: None,
+        },
+        Participant {
+            name: "spectral_dm",
+            exec: Executor::SpectralDm,
+            rules: spectral_dm_rules,
+            export_rules: no_state_export,
+            query: QueryMode::SpectralDm,
+            anchor: None,
+        },
+        Participant {
+            name: "subspace",
+            exec: Executor::QueryOnly,
+            rules: subspace_rules,
+            export_rules: no_state_export,
+            query: QueryMode::Subspace,
+            anchor: None,
         },
         Participant {
             name: "auto",
             exec: Executor::Route(run_auto),
             rules: always,
             export_rules: no_state_export,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: None,
         },
         Participant {
@@ -1201,7 +1763,7 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Route(run_decomposition),
             rules: decomposition_rules,
             export_rules: no_state_export,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: None,
         },
         Participant {
@@ -1209,14 +1771,14 @@ pub fn participants() -> Vec<Participant> {
             exec: Executor::Route(run_stabilizer_rank),
             rules: stabilizer_rank_rules,
             export_rules: no_state_export,
-            query_kind: None,
+            query: QueryMode::None,
             anchor: None,
         },
     ]
 }
 
-/// Which skip rules the corpus fires, over the probability, amplitude, and
-/// query matrices, with counts.
+/// Which skip rules the corpus fires, over the probability, amplitude, sampling,
+/// and expectation matrices, with counts.
 pub fn skip_ledger() -> BTreeMap<SkipReason, usize> {
     let mut ledger: BTreeMap<SkipReason, usize> = BTreeMap::new();
     let participants = participants();
@@ -1225,7 +1787,8 @@ pub fn skip_ledger() -> BTreeMap<SkipReason, usize> {
             for eligibility in [
                 participant.eligibility(&case.profile),
                 participant.amplitude_eligibility(&case.profile),
-                participant.query_eligibility(&case.profile),
+                participant.sampling_eligibility(&case.profile),
+                participant.expectation_eligibility(&case.profile),
             ] {
                 if let Eligibility::Skip(reason) = eligibility {
                     *ledger.entry(reason).or_default() += 1;
@@ -1244,21 +1807,17 @@ pub fn matrix_report() -> String {
     for case in generated_cases() {
         writeln!(out, "{}", case.name()).unwrap();
         for participant in &participants {
-            let probs = match participant.eligibility(&case.profile) {
+            let fmt = |e: Eligibility| match e {
                 Eligibility::Compare => "compare".to_string(),
                 Eligibility::Skip(reason) => format!("skip:{}", reason.name()),
             };
-            let amps = match participant.amplitude_eligibility(&case.profile) {
-                Eligibility::Compare => "compare".to_string(),
-                Eligibility::Skip(reason) => format!("skip:{}", reason.name()),
-            };
-            let query = match participant.query_eligibility(&case.profile) {
-                Eligibility::Compare => "compare".to_string(),
-                Eligibility::Skip(reason) => format!("skip:{}", reason.name()),
-            };
+            let probs = fmt(participant.eligibility(&case.profile));
+            let amps = fmt(participant.amplitude_eligibility(&case.profile));
+            let shots = fmt(participant.sampling_eligibility(&case.profile));
+            let exp = fmt(participant.expectation_eligibility(&case.profile));
             writeln!(
                 out,
-                "  {:<20} probs {:<34} amps {amps:<34} query {query}",
+                "  {:<20} probs {:<34} amps {amps:<34} shots {shots:<34} exp {exp}",
                 participant.name, probs
             )
             .unwrap();
@@ -1317,6 +1876,82 @@ fn run_participant(
                 amplitudes,
             })
         }
+        Executor::Camps => {
+            let mut backend = CampsBackend::new(seed, MPS_MAX_BOND);
+            sim::run_on(&mut backend, circuit)?;
+            let discarded = backend.truncation_discarded();
+            assert!(
+                discarded < MPS_TRUNCATION_TOLERANCE,
+                "camps discarded {discarded:.3e} of the state at bond {MPS_MAX_BOND}, but the \
+                 capability matrix declared this case exact"
+            );
+            let amplitudes = if want_amplitudes {
+                Some(backend.export_statevector()?)
+            } else {
+                None
+            };
+            Ok(RunResult {
+                classical_bits: backend.classical_results().to_vec(),
+                probs: backend.probabilities()?,
+                amplitudes,
+            })
+        }
+        Executor::Mpo => {
+            let mut backend = MpoBackend::new(seed, MPO_MAX_BOND);
+            sim::run_on(&mut backend, circuit)?;
+            let discarded = backend.truncation_discarded();
+            assert!(
+                discarded < MPS_TRUNCATION_TOLERANCE,
+                "mpo discarded {discarded:.3e} of the state at bond {MPO_MAX_BOND}, but the \
+                 capability matrix declared this case exact"
+            );
+            Ok(RunResult {
+                classical_bits: backend.classical_results().to_vec(),
+                probs: backend.probabilities()?,
+                amplitudes: None,
+            })
+        }
+        Executor::TnBp => {
+            let mut backend = TensorNetworkBpBackend::new(seed, MPS_MAX_BOND);
+            sim::run_on(&mut backend, circuit)?;
+            let discarded = backend.total_discarded();
+            assert!(
+                discarded < MPS_TRUNCATION_TOLERANCE,
+                "tn_bp discarded {discarded:.3e} of the state at bond {MPS_MAX_BOND}, but the \
+                 capability matrix declared this case exact"
+            );
+            assert_eq!(
+                backend.exactness(),
+                Exactness::Exact,
+                "tn_bp reported non-exactness on an acyclic untruncated case"
+            );
+            let amplitudes = if want_amplitudes {
+                Some(backend.export_statevector()?)
+            } else {
+                None
+            };
+            Ok(RunResult {
+                classical_bits: backend.classical_results().to_vec(),
+                probs: backend.probabilities()?,
+                amplitudes,
+            })
+        }
+        Executor::SpectralDm => {
+            let mut state = SpectralDmState::new(circuit.num_qubits, spectral_dm_options())?;
+            state.evolve(circuit, None)?;
+            let report = state.report();
+            assert!(
+                report.discarded_trace < MPS_TRUNCATION_TOLERANCE,
+                "spectral_dm discarded {:.3e} trace at max_rank {SPECTRAL_DM_MAX_RANK}, but the \
+                 capability matrix declared this case exact",
+                report.discarded_trace
+            );
+            Ok(RunResult {
+                classical_bits: vec![false; circuit.num_classical_bits],
+                probs: state.probabilities()?,
+                amplitudes: None,
+            })
+        }
         Executor::Route(run) => {
             let outcome = run(circuit, seed)?;
             let probs = outcome
@@ -1335,6 +1970,12 @@ fn run_participant(
                 probs,
                 amplitudes: None,
             })
+        }
+        Executor::QueryOnly => {
+            panic!(
+                "query-only participant `{}` cannot execute dense probability runs",
+                participant.name
+            )
         }
     }
 }
@@ -1671,35 +2312,153 @@ fn with_terminal_measurements(circuit: &Circuit) -> Circuit {
     measured
 }
 
-/// Shots from every participant in the query matrix, checked against that
-/// participant's own probability vector.
+/// Wrap a circuit in a branching dynamic program so `simulate_program` cannot
+/// shortcut through `static_circuit()` and instead dispatches to the 64-shot
+/// predicated tableau engine.
+pub fn hyper_tableau_program(circuit: &Circuit) -> Result<DynamicProgram> {
+    let mut builder = DynamicProgramBuilder::new(circuit.num_qubits, circuit.num_classical_bits);
+    builder.begin_if(ClassicalExpr::Const(ClassicalValue::Bool(true)));
+    builder.append(circuit);
+    builder.end()?;
+    let program = builder.build()?;
+    debug_assert!(program.static_circuit().is_none());
+    Ok(program)
+}
+
+fn sample_query_shots(
+    participant: &Participant,
+    case: &GeneratedCase,
+    measured: &Circuit,
+    seed: u64,
+) -> Result<Vec<Vec<bool>>> {
+    match &participant.query {
+        QueryMode::None | QueryMode::SpectralDm => unreachable!("filtered by sampling_eligibility"),
+        QueryMode::BackendKind(kind) => sim::simulate(measured)
+            .backend(kind.clone())
+            .seed(seed)
+            .shots(QUERY_SHOTS)
+            .map(|r| r.shots),
+        QueryMode::DirectBackend(construct) => {
+            let mut backend = construct(seed);
+            sim::run_on(backend.as_mut(), &case.circuit)?;
+            let samples = backend.sample_basis_states(QUERY_SHOTS, seed)?;
+            let n = case.circuit.num_qubits;
+            let shots = (0..samples.num_shots())
+                .map(|s| (0..n).map(|q| samples.bit(s, q)).collect())
+                .collect();
+            Ok(shots)
+        }
+        QueryMode::PtmDensityMatrix => {
+            let zero_noise = NoiseModel::uniform_depolarizing(measured, 0.0);
+            sim::simulate(measured)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&zero_noise)
+                .seed(seed)
+                .shots(QUERY_SHOTS)
+                .map(|r| r.shots)
+        }
+        QueryMode::Subspace => sim::simulate(measured)
+            .limits(subspace_limits(measured.num_qubits))
+            .require_exact()
+            .seed(seed)
+            .shots(QUERY_SHOTS)
+            .map(|r| r.shots),
+        QueryMode::HyperTableau => {
+            let program = hyper_tableau_program(measured)?;
+            sim::simulate_program(&program)
+                .backend(BackendKind::Stabilizer)
+                .seed(seed)
+                .shots(QUERY_SHOTS)
+                .map(|r| r.shots)
+        }
+    }
+}
+
+fn evaluate_query_expectations(
+    participant: &Participant,
+    case: &GeneratedCase,
+    observables: &[Vec<PauliTerm>],
+) -> Result<Vec<f64>> {
+    match &participant.query {
+        QueryMode::None | QueryMode::HyperTableau => {
+            unreachable!("filtered by expectation_eligibility")
+        }
+        QueryMode::BackendKind(kind) => sim::simulate(&case.circuit)
+            .backend(kind.clone())
+            .seed(CONFORMANCE_SEED)
+            .expectation_values(observables),
+        QueryMode::DirectBackend(construct) => {
+            let mut backend = construct(CONFORMANCE_SEED);
+            sim::run_on(backend.as_mut(), &case.circuit)?;
+            backend.pauli_expectations(observables)
+        }
+        QueryMode::PtmDensityMatrix => {
+            let zero_noise = NoiseModel::uniform_depolarizing(&case.circuit, 0.0);
+            sim::simulate(&case.circuit)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&zero_noise)
+                .seed(CONFORMANCE_SEED)
+                .expectation_values(observables)
+        }
+        QueryMode::SpectralDm => {
+            let mut state = SpectralDmState::new(case.circuit.num_qubits, spectral_dm_options())?;
+            state.evolve(&case.circuit, None)?;
+            let report = state.report();
+            assert!(
+                report.discarded_trace < MPS_TRUNCATION_TOLERANCE,
+                "spectral_dm discarded {:.3e} trace during expectation evaluation",
+                report.discarded_trace
+            );
+            state.pauli_expectations(observables)
+        }
+        QueryMode::Subspace => sim::simulate(&case.circuit)
+            .limits(subspace_limits(case.circuit.num_qubits))
+            .require_exact()
+            .seed(CONFORMANCE_SEED)
+            .expectation_values(observables),
+    }
+}
+
+/// Shots from every participant in the sampling matrix, checked against that
+/// participant's own probability vector (or the consensus statevector distribution
+/// for terminal query engines that expose no dense probability vector).
 ///
 /// Support is exact: an outcome the state cannot produce is a failure however
 /// rare. The frequency comparison is the one statistical check in the harness,
 /// and its band is stated rather than tuned until green.
 pub fn assert_native_sampling(case: &GeneratedCase, participants: &[Participant]) {
+    let mut sv_probs: Option<Vec<f64>> = None;
     for participant in participants {
-        if !participant.query_eligibility(&case.profile).is_compared() {
+        if !participant
+            .sampling_eligibility(&case.profile)
+            .is_compared()
+        {
             continue;
         }
-        let kind = participant.query_kind.clone().unwrap();
-        let reference = run_or_fail(participant, case, CONFORMANCE_SEED, false).probs;
+        let reference = if participant.eligibility(&case.profile).is_compared() {
+            run_or_fail(participant, case, CONFORMANCE_SEED, false).probs
+        } else {
+            sv_probs
+                .get_or_insert_with(|| {
+                    let mut sv = StatevectorBackend::new(CONFORMANCE_SEED);
+                    sim::run_on(&mut sv, &case.circuit).unwrap();
+                    sv.probabilities().unwrap()
+                })
+                .clone()
+        };
         let measured = with_terminal_measurements(&case.circuit);
 
-        let result = sim::simulate(&measured)
-            .backend(kind.clone())
-            .seed(CONFORMANCE_SEED)
-            .shots(QUERY_SHOTS)
+        let shots = sample_query_shots(participant, case, &measured, CONFORMANCE_SEED)
             .unwrap_or_else(|err| {
                 panic!(
-                    "{}participant `{}` is in the query matrix but shot sampling failed: {err}",
+                    "{}participant `{}` is in the sampling matrix but shot sampling failed: {err}",
                     case.context(),
                     participant.name
                 )
             });
 
         let mut counts = vec![0usize; reference.len()];
-        for shot in &result.shots {
+        for shot in &shots {
             let index: usize = shot
                 .iter()
                 .enumerate()
@@ -1715,7 +2474,7 @@ pub fn assert_native_sampling(case: &GeneratedCase, participants: &[Participant]
             }
             assert!(
                 reference[index] > SAMPLING_SUPPORT_FLOOR,
-                "{}`{}` sampled basis state {index} {count} times, but its own probability \
+                "{}`{}` sampled basis state {index} {count} times, but the reference probability \
                  vector puts {:.3e} there",
                 case.context(),
                 participant.name,
@@ -1725,7 +2484,7 @@ pub fn assert_native_sampling(case: &GeneratedCase, participants: &[Participant]
             let band = sampling_band(reference[index]);
             assert!(
                 (frequency - reference[index]).abs() < band,
-                "{}`{}` sampled basis state {index} at {frequency:.6} against its own \
+                "{}`{}` sampled basis state {index} at {frequency:.6} against the reference \
                  probability {:.6} (band {band:.6} at {QUERY_SHOTS} shots)",
                 case.context(),
                 participant.name,
@@ -1733,14 +2492,10 @@ pub fn assert_native_sampling(case: &GeneratedCase, participants: &[Participant]
             );
         }
 
-        let replay = sim::simulate(&measured)
-            .backend(kind)
-            .seed(CONFORMANCE_SEED)
-            .shots(QUERY_SHOTS)
-            .unwrap();
+        let replay = sample_query_shots(participant, case, &measured, CONFORMANCE_SEED).unwrap();
         assert_eq!(
-            result.shots,
-            replay.shots,
+            shots,
+            replay,
             "{}`{}` produced different shots from the same seed",
             case.context(),
             participant.name
@@ -1748,24 +2503,24 @@ pub fn assert_native_sampling(case: &GeneratedCase, participants: &[Participant]
     }
 }
 
-/// Expectation values from every participant in the query matrix, compared
+/// Expectation values from every participant in the expectation matrix, compared
 /// against each other at [`PROB_EPS`].
 pub fn assert_expectation_values(case: &GeneratedCase, participants: &[Participant]) {
     let observables = query_observables(case.circuit.num_qubits);
     let mut reference: Option<(&'static str, Vec<f64>)> = None;
 
     for participant in participants {
-        if !participant.query_eligibility(&case.profile).is_compared() {
+        if !participant
+            .expectation_eligibility(&case.profile)
+            .is_compared()
+        {
             continue;
         }
-        let values = sim::simulate(&case.circuit)
-            .backend(participant.query_kind.clone().unwrap())
-            .seed(CONFORMANCE_SEED)
-            .expectation_values(&observables)
-            .unwrap_or_else(|err| {
+        let values =
+            evaluate_query_expectations(participant, case, &observables).unwrap_or_else(|err| {
                 panic!(
-                    "{}participant `{}` is in the query matrix but expectation values failed: \
-                     {err}",
+                    "{}participant `{}` is in the expectation matrix but expectation values \
+                     failed: {err}",
                     case.context(),
                     participant.name
                 )

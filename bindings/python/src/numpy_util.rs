@@ -1,8 +1,10 @@
 //! NumPy conversion helpers.
 
+use std::ops::Deref;
+
 use num_complex::Complex64;
 use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
 use pyo3::prelude::*;
 
 use crate::error::{PyPrismResult, invalid};
@@ -125,4 +127,151 @@ pub fn bool_flags(value: &Bound<'_, PyAny>) -> PyPrismResult<Vec<bool>> {
     value
         .extract()
         .map_err(|e| invalid(format!("expected a bool array or a sequence of bools: {e}")))
+}
+
+/// Contiguous 1-D `float64` NumPy slice borrowed without copying, or an owned fallback
+/// vector for strided arrays, other dtypes, and Python sequences.
+pub enum F64Slice<'py> {
+    Contiguous(PyReadonlyArray1<'py, f64>),
+    Owned(Vec<f64>),
+}
+
+impl<'py> FromPyObject<'_, 'py> for F64Slice<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(array) = obj.extract::<PyReadonlyArray1<'py, f64>>() {
+            if array.as_slice().is_ok() {
+                return Ok(Self::Contiguous(array));
+            }
+            return Ok(Self::Owned(array.as_array().iter().copied().collect()));
+        }
+        obj.extract::<Vec<f64>>().map(Self::Owned)
+    }
+}
+
+impl F64Slice<'_> {
+    pub fn as_slice(&self) -> &[f64] {
+        match self {
+            Self::Contiguous(array) => array.as_slice().expect("checked contiguous at extraction"),
+            Self::Owned(values) => values.as_slice(),
+        }
+    }
+
+    pub fn into_vec(self) -> Vec<f64> {
+        match self {
+            Self::Contiguous(array) => array
+                .as_slice()
+                .expect("checked contiguous at extraction")
+                .to_vec(),
+            Self::Owned(values) => values,
+        }
+    }
+}
+
+impl Deref for F64Slice<'_> {
+    type Target = [f64];
+
+    fn deref(&self) -> &[f64] {
+        self.as_slice()
+    }
+}
+
+/// Owned `Vec<f64>` extracted through the contiguous `float64` NumPy fast path,
+/// safe to pass across `py.detach`.
+pub struct F64Vec(pub Vec<f64>);
+
+impl<'py> FromPyObject<'_, 'py> for F64Vec {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        F64Slice::extract(obj).map(|buf| Self(buf.into_vec()))
+    }
+}
+
+impl Deref for F64Vec {
+    type Target = [f64];
+
+    fn deref(&self) -> &[f64] {
+        &self.0
+    }
+}
+
+/// Contiguous 1-D `complex128` NumPy slice borrowed without copying, or an owned fallback
+/// vector for strided arrays, real arrays, other dtypes, and Python sequences.
+pub enum ComplexSlice<'py> {
+    Contiguous(PyReadonlyArray1<'py, Complex64>),
+    Owned(Vec<Complex64>),
+}
+
+impl<'py> FromPyObject<'_, 'py> for ComplexSlice<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(array) = obj.extract::<PyReadonlyArray1<'py, Complex64>>() {
+            if array.as_slice().is_ok() {
+                return Ok(Self::Contiguous(array));
+            }
+            return Ok(Self::Owned(array.as_array().iter().copied().collect()));
+        }
+        if let Ok(array) = obj.extract::<PyReadonlyArray1<'py, f64>>() {
+            let values = match array.as_slice() {
+                Ok(slice) => slice.iter().map(|&re| Complex64::new(re, 0.0)).collect(),
+                Err(_) => array
+                    .as_array()
+                    .iter()
+                    .map(|&re| Complex64::new(re, 0.0))
+                    .collect(),
+            };
+            return Ok(Self::Owned(values));
+        }
+        obj.extract::<Vec<Complex64>>().map(Self::Owned)
+    }
+}
+
+impl ComplexSlice<'_> {
+    pub fn as_slice(&self) -> &[Complex64] {
+        match self {
+            Self::Contiguous(array) => array.as_slice().expect("checked contiguous at extraction"),
+            Self::Owned(values) => values.as_slice(),
+        }
+    }
+
+    pub fn into_vec(self) -> Vec<Complex64> {
+        match self {
+            Self::Contiguous(array) => array
+                .as_slice()
+                .expect("checked contiguous at extraction")
+                .to_vec(),
+            Self::Owned(values) => values,
+        }
+    }
+}
+
+impl Deref for ComplexSlice<'_> {
+    type Target = [Complex64];
+
+    fn deref(&self) -> &[Complex64] {
+        self.as_slice()
+    }
+}
+
+/// Owned `Vec<Complex64>` extracted through the contiguous `complex128`/`float64` NumPy
+/// fast path, safe to store or pass across `py.detach`.
+pub struct ComplexVec(pub Vec<Complex64>);
+
+impl<'py> FromPyObject<'_, 'py> for ComplexVec {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        ComplexSlice::extract(obj).map(|buf| Self(buf.into_vec()))
+    }
+}
+
+impl Deref for ComplexVec {
+    type Target = [Complex64];
+
+    fn deref(&self) -> &[Complex64] {
+        &self.0
+    }
 }

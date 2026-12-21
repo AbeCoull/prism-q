@@ -65,6 +65,22 @@ struct Api {
         *mut c_void,
         c_int,
     ) -> Status,
+    dgemm: unsafe extern "C" fn(
+        HandleRaw,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        *const f64,
+        *const f64,
+        c_int,
+        *const f64,
+        c_int,
+        *const f64,
+        *mut f64,
+        c_int,
+    ) -> Status,
     gemm_strided_batched_ex: unsafe extern "C" fn(
         HandleRaw,
         c_int,
@@ -112,6 +128,7 @@ impl Api {
             destroy: symbol!(b"cublasDestroy_v2\0"),
             set_stream: symbol!(b"cublasSetStream_v2\0"),
             zgemm: symbol!(b"cublasZgemm_v2\0"),
+            dgemm: symbol!(b"cublasDgemm_v2\0"),
             gemm_strided_batched_ex: symbol!(b"cublasGemmStridedBatchedEx\0"),
             _library: library,
         })
@@ -302,5 +319,93 @@ impl CublasSession {
             )
         };
         Ok(status == SUCCESS)
+    }
+
+    /// Column-major real `C = alpha * op(A) * op(B) + beta * C` on device pointers.
+    ///
+    /// # Safety
+    /// `a_ptr`, `b_ptr`, and `c_ptr` must be valid device addresses in this session's
+    /// CUDA context covering the column-major `f64` matrices described by `(op_a, op_b,
+    /// m, n, k, lda, ldb, ldc)`, with `c_ptr` disjoint from `a_ptr` and `b_ptr`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn dgemm_device(
+        &self,
+        op_a: CublasOp,
+        op_b: CublasOp,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: f64,
+        a_ptr: u64,
+        lda: i32,
+        b_ptr: u64,
+        ldb: i32,
+        beta: f64,
+        c_ptr: u64,
+        ldc: i32,
+    ) -> Result<bool> {
+        self.handle
+            .ctx
+            .bind_to_thread()
+            .map_err(|e| driver_err("cublas bind", e))?;
+        // SAFETY: same contract as the enclosing unsafe fn.
+        let status = unsafe {
+            (self.handle.api.dgemm)(
+                self.handle.raw,
+                op_a as c_int,
+                op_b as c_int,
+                m as c_int,
+                n as c_int,
+                k as c_int,
+                &alpha,
+                a_ptr as *const f64,
+                lda as c_int,
+                b_ptr as *const f64,
+                ldb as c_int,
+                &beta,
+                c_ptr as *mut f64,
+                ldc as c_int,
+            )
+        };
+        Ok(status == SUCCESS)
+    }
+}
+
+impl super::GpuContext {
+    /// Run real double-precision GEMM on device pointers through cuBLAS when available.
+    ///
+    /// # Safety
+    /// Pointers and leading dimensions must satisfy [`CublasSession::dgemm_device`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn try_dgemm_device(
+        &self,
+        op_a: CublasOp,
+        op_b: CublasOp,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: f64,
+        a_ptr: u64,
+        lda: i32,
+        b_ptr: u64,
+        ldb: i32,
+        beta: f64,
+        c_ptr: u64,
+        ldc: i32,
+    ) -> Result<bool> {
+        let mut slot = self
+            .cublas_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = slot.get_or_insert_with(|| CublasSession::try_new(&self.device));
+        let Some(session) = session.as_ref() else {
+            return Ok(false);
+        };
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            session.dgemm_device(
+                op_a, op_b, m, n, k, alpha, a_ptr, lda, b_ptr, ldb, beta, c_ptr, ldc,
+            )
+        }
     }
 }

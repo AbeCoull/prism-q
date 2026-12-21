@@ -4,13 +4,14 @@ use super::*;
 use crate::sim::*;
 
 pub(in crate::sim) fn approximation_name(kind: &BackendKind, backend: ResolvedBackend) -> String {
-    if backend == ResolvedBackend::TensorNetwork
-        && matches!(kind, BackendKind::TensorNetworkBounded { .. })
-    {
-        "TensorNetworkBounded".into()
-    } else {
-        format!("{backend:?}")
+    if backend == ResolvedBackend::TensorNetwork {
+        match kind {
+            BackendKind::TensorNetworkBounded { .. } => return "TensorNetworkBounded".into(),
+            BackendKind::TensorNetworkTci { .. } => return "TensorNetworkTci".into(),
+            _ => {}
+        }
     }
+    format!("{backend:?}")
 }
 
 pub(in crate::sim) fn backend_planned_exactness(
@@ -46,7 +47,10 @@ pub(in crate::sim) fn backend_planned_exactness(
                 bound_reported: true,
             }
         }
-        BackendPlan::TensorNetwork { tolerance: Some(_) } => PlannedExactness::Approximate {
+        BackendPlan::TensorNetwork {
+            tolerance: Some(_), ..
+        }
+        | BackendPlan::TensorNetwork { tci: Some(_), .. } => PlannedExactness::Approximate {
             bound_reported: true,
         },
         BackendPlan::TensorNetworkBp { .. } if !circuit.is_sparse_friendly() => {

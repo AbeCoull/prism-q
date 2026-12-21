@@ -83,8 +83,13 @@ impl Api {
 }
 
 fn api() -> Option<&'static Api> {
-    static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(Api::discover).as_ref()
+    static API: OnceLock<Api> = OnceLock::new();
+    if let Some(api) = API.get() {
+        return Some(api);
+    }
+    let discovered = Api::discover()?;
+    let _ = API.set(discovered);
+    API.get()
 }
 
 /// The library names searched, in order, for error messages.

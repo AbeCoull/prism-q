@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The host-wide marker for a measurement in progress, shared by bench_queue.sh,
-# bench_ab.sh, and bench_interleave.sh. Sourced, not run.
+# The host-wide marker for a measurement in progress, shared by bench_ab.sh and
+# bench_interleave.sh. Sourced, not run.
 #
 # The marker is bench_results/MEASURING in the main checkout, whichever worktree
 # runs the measurement, so every session of this repository on the host sees
@@ -8,16 +8,16 @@
 # measured passes run, and its lines say who holds it:
 #
 #   pid: 1234
-#   by: bench_queue.sh
-#   task: PrismBenchQueue
-#   out: /c/work/prism-q/bench_results/queue-2026-10-17_101010
+#   by: bench_ab.sh
+#   task: ^statevector/random_d10/20$
+#   out: /c/work/prism-q/bench_results/ab-2026-10-17_101010
 #   started: 2026-10-17 10:10:10
 #
 # A session that sees the file must not run cargo, or anything else that loads
 # the host, until it is gone. A marker whose pid is no longer running is stale:
 # it is replaced and the log says so. PRISM_BENCH_LOCK_HELD=1 in the
 # environment means a parent process holds the marker already, so a child skips
-# it; the queue exports it for every step and bench_ab.sh for its nested runs.
+# it; bench_ab.sh exports it for its nested runs.
 
 BENCH_LOCK=""
 BENCH_LOCK_HELD=""

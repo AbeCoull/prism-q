@@ -22,9 +22,10 @@ use crate::gates::{Gate, adjoint_2x2, cu_matrix_4x4};
 use crate::pauli::PauliAxis;
 
 use ptm::{
-    IDENTITY_PTM_1Q, RESET_PTM_1Q, channel_ptm_1q, channel_ptm_2q, fold_1q_channel_into_1q_ptm,
-    fold_1q_channel_into_2q_ptm, fold_2q_channel_into_2q_ptm, identity_ptm_2q,
-    permute_ptm_2q_qubits, ptm_1q_from_unitary, ptm_2q_from_unitary, swap_ptm_2q_gate,
+    CX_PTM_2Q, IDENTITY_PTM_1Q, RESET_PTM_1Q, SWAP_PTM_2Q, channel_ptm_1q, channel_ptm_2q,
+    fold_1q_channel_into_1q_ptm, fold_1q_channel_into_2q_ptm, fold_2q_channel_into_2q_ptm,
+    identity_ptm_2q, permute_ptm_2q_qubits, ptm_1q_from_unitary, ptm_2q_for_gate,
+    ptm_2q_from_unitary, rzz_ptm_2q,
 };
 
 use super::*;
@@ -86,22 +87,15 @@ impl MpoBackend {
         }
         self.fresh_zero = false;
         with_narrow_pool(|| {
-            if let Some(model) = noise {
-                for (inst, events) in circuit.instructions.iter().zip(&model.after_gate) {
-                    self.apply_circuit_instruction_with_noise(inst, events)?;
-                }
-            } else {
-                for inst in &circuit.instructions {
-                    self.apply_circuit_instruction(inst)?;
-                }
-            }
-            Ok(())
+            let instructions = &circuit.instructions;
+            let noise_slices: Option<&[Vec<NoiseEvent>]> = noise.map(|m| m.after_gate.as_slice());
+            self.evolve_instructions_center_ordered(instructions, noise_slices)
         })
     }
 
     pub(super) fn apply_measure(&mut self, qubit: usize, classical_bit: usize) -> Result<()> {
         let site = self.site_for_logical(qubit);
-        let (p0, p1) = self.marginals()[qubit];
+        let (p0, p1) = self.single_site_marginal(site);
         let outcome = usize::from(self.rng.random::<f64>() < p1);
         self.classical_bits[classical_bit] = outcome == 1;
         let prob = if outcome == 0 { p0 } else { p1 };
@@ -185,12 +179,8 @@ impl MpoBackend {
             | Gate::Fused(_) => {
                 self.apply_1q_unitary_with_noise(targets[0], &gate.matrix_2x2(), events)
             }
-            Gate::Swap => {
-                let ptm = swap_ptm_2q_gate();
-                self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
-            }
-            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
-                let ptm = ptm_2q_from_unitary(&gate.matrix_4x4());
+            Gate::Swap | Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
+                let ptm = ptm_2q_for_gate(gate);
                 self.apply_2q_ptm_with_noise(ptm, targets[0], targets[1], events)
             }
             Gate::Mcu(data) => match targets.len() {
@@ -399,7 +389,7 @@ impl MpoBackend {
     }
 
     #[inline(always)]
-    pub(super) fn site_for_logical(&self, logical: usize) -> usize {
+    pub(crate) fn site_for_logical(&self, logical: usize) -> usize {
         self.logical_to_site[logical]
     }
 
@@ -429,20 +419,36 @@ impl MpoBackend {
         let t = &mut self.sites[site];
         let bl = t.bond_left;
         let br = t.bond_right;
-        for alpha in 0..bl {
-            let base = alpha * (4 * br);
-            for beta in 0..br {
-                let c0 = t.data[base + beta];
-                let c1 = t.data[base + br + beta];
-                let c2 = t.data[base + 2 * br + beta];
-                let c3 = t.data[base + 3 * br + beta];
-                t.data[base + beta] = r[0][0] * c0 + r[0][1] * c1 + r[0][2] * c2 + r[0][3] * c3;
-                t.data[base + br + beta] =
-                    r[1][0] * c0 + r[1][1] * c1 + r[1][2] * c2 + r[1][3] * c3;
-                t.data[base + 2 * br + beta] =
-                    r[2][0] * c0 + r[2][1] * c1 + r[2][2] * c2 + r[2][3] * c3;
-                t.data[base + 3 * br + beta] =
-                    r[3][0] * c0 + r[3][1] * c1 + r[3][2] * c2 + r[3][3] * c3;
+        let trace_preserving = r[0] == [1.0, 0.0, 0.0, 0.0];
+        let (r00, r01, r02, r03) = (r[0][0], r[0][1], r[0][2], r[0][3]);
+        let (r10, r11, r12, r13) = (r[1][0], r[1][1], r[1][2], r[1][3]);
+        let (r20, r21, r22, r23) = (r[2][0], r[2][1], r[2][2], r[2][3]);
+        let (r30, r31, r32, r33) = (r[3][0], r[3][1], r[3][2], r[3][3]);
+        for chunk in t.data[..bl * 4 * br].chunks_exact_mut(4 * br) {
+            let (s0, rest) = chunk.split_at_mut(br);
+            let (s1, rest) = rest.split_at_mut(br);
+            let (s2, s3) = rest.split_at_mut(br);
+            if trace_preserving {
+                for beta in 0..br {
+                    let c0 = s0[beta];
+                    let c1 = s1[beta];
+                    let c2 = s2[beta];
+                    let c3 = s3[beta];
+                    s1[beta] = r10 * c0 + r11 * c1 + r12 * c2 + r13 * c3;
+                    s2[beta] = r20 * c0 + r21 * c1 + r22 * c2 + r23 * c3;
+                    s3[beta] = r30 * c0 + r31 * c1 + r32 * c2 + r33 * c3;
+                }
+            } else {
+                for beta in 0..br {
+                    let c0 = s0[beta];
+                    let c1 = s1[beta];
+                    let c2 = s2[beta];
+                    let c3 = s3[beta];
+                    s0[beta] = r00 * c0 + r01 * c1 + r02 * c2 + r03 * c3;
+                    s1[beta] = r10 * c0 + r11 * c1 + r12 * c2 + r13 * c3;
+                    s2[beta] = r20 * c0 + r21 * c1 + r22 * c2 + r23 * c3;
+                    s3[beta] = r30 * c0 + r31 * c1 + r32 * c2 + r33 * c3;
+                }
             }
         }
     }
@@ -562,29 +568,96 @@ impl MpoBackend {
             4 * br,
         );
 
-        // Apply 16x16 real PTM and reshape into column-major M (rows = 4*bl, cols = 4*br).
+        // Apply 16x16 real PTM and reshape into column-major M (rows = 4*bl, cols = 4*br)
+        // using a sparse/structured row kernel and tiled 4-wide contiguous column writes.
         let rows = bl * 4;
         let cols = 4 * br;
         let theta = &self.scratch_theta[..bl * chunk_size];
         let mat = scratch_slice(&mut self.scratch_mat, rows * cols);
 
-        for alpha in 0..bl {
-            let base = alpha * chunk_size;
-            let r0 = alpha * 4;
-            for beta in 0..br {
-                let mut v = [0.0f64; 16];
-                for (p, dst) in v.iter_mut().enumerate() {
-                    *dst = theta[base + p * br + beta];
+        let mut row_len = [0usize; 16];
+        let mut row_cols = [[0usize; 16]; 16];
+        let mut row_vals = [[0.0f64; 16]; 16];
+        let mut all_monomial = true;
+        for (row_idx, r_row) in r.iter().enumerate() {
+            let mut count = 0usize;
+            for (col_idx, &val) in r_row.iter().enumerate() {
+                if val != 0.0 {
+                    row_cols[row_idx][count] = col_idx;
+                    row_vals[row_idx][count] = val;
+                    count += 1;
                 }
-                for p0p in 0..4 {
+            }
+            row_len[row_idx] = count;
+            if count != 1 {
+                all_monomial = false;
+            }
+        }
+
+        const TILE: usize = 16;
+        if all_monomial {
+            let src_p: [usize; 16] = std::array::from_fn(|i| row_cols[i][0]);
+            let scale: [f64; 16] = std::array::from_fn(|i| row_vals[i][0]);
+            for a0 in (0..bl).step_by(TILE) {
+                let a_end = (a0 + TILE).min(bl);
+                for b0 in (0..br).step_by(TILE) {
+                    let b_end = (b0 + TILE).min(br);
                     for p1p in 0..4 {
-                        let row_ptm = &r[p0p * 4 + p1p];
-                        let mut acc = 0.0;
-                        for p in 0..16 {
-                            acc += row_ptm[p] * v[p];
+                        let sp0 = src_p[p1p];
+                        let sp1 = src_p[4 + p1p];
+                        let sp2 = src_p[8 + p1p];
+                        let sp3 = src_p[12 + p1p];
+                        let sc0 = scale[p1p];
+                        let sc1 = scale[4 + p1p];
+                        let sc2 = scale[8 + p1p];
+                        let sc3 = scale[12 + p1p];
+                        let col_base = p1p * br;
+                        for alpha in a0..a_end {
+                            let base = alpha * chunk_size;
+                            let r0 = alpha * 4;
+                            let t0 = &theta[base + sp0 * br..base + (sp0 + 1) * br];
+                            let t1 = &theta[base + sp1 * br..base + (sp1 + 1) * br];
+                            let t2 = &theta[base + sp2 * br..base + (sp2 + 1) * br];
+                            let t3 = &theta[base + sp3 * br..base + (sp3 + 1) * br];
+                            for beta in b0..b_end {
+                                let off = (col_base + beta) * rows + r0;
+                                mat[off] = sc0 * t0[beta];
+                                mat[off + 1] = sc1 * t1[beta];
+                                mat[off + 2] = sc2 * t2[beta];
+                                mat[off + 3] = sc3 * t3[beta];
+                            }
                         }
-                        let col_idx = p1p * br + beta;
-                        mat[col_idx * rows + r0 + p0p] = acc;
+                    }
+                }
+            }
+        } else {
+            for a0 in (0..bl).step_by(TILE) {
+                let a_end = (a0 + TILE).min(bl);
+                for b0 in (0..br).step_by(TILE) {
+                    let b_end = (b0 + TILE).min(br);
+                    for alpha in a0..a_end {
+                        let base = alpha * chunk_size;
+                        let r0 = alpha * 4;
+                        for beta in b0..b_end {
+                            let mut v = [0.0f64; 16];
+                            for (p, dst) in v.iter_mut().enumerate() {
+                                *dst = theta[base + p * br + beta];
+                            }
+                            for p1p in 0..4 {
+                                let off = (p1p * br + beta) * rows + r0;
+                                for p0p in 0..4 {
+                                    let r_idx = p0p * 4 + p1p;
+                                    let len = row_len[r_idx];
+                                    let cols_r = &row_cols[r_idx][..len];
+                                    let vals_r = &row_vals[r_idx][..len];
+                                    let mut acc = 0.0;
+                                    for k in 0..len {
+                                        acc += vals_r[k] * v[cols_r[k]];
+                                    }
+                                    mat[off + p0p] = acc;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -723,12 +796,27 @@ impl MpoBackend {
         if m - k == 1 {
             self.apply_adjacent_2q_ptm(ptm, k, left_is_first, None)
         } else {
-            let swap_ptm = swap_ptm_2q_gate();
-            for s in (k + 1..m).rev() {
-                self.apply_adjacent_2q_ptm(&swap_ptm, s, true, Some(WeightSide::Left))?;
-                self.swap_layout_labels(s);
+            let (meet, run_left_first) = self.choose_swap_meeting(k, m);
+            if run_left_first {
+                for s in k..meet {
+                    self.apply_adjacent_2q_ptm(&SWAP_PTM_2Q, s, true, Some(WeightSide::Right))?;
+                    self.swap_layout_labels(s);
+                }
+                for s in (meet + 1..m).rev() {
+                    self.apply_adjacent_2q_ptm(&SWAP_PTM_2Q, s, true, Some(WeightSide::Left))?;
+                    self.swap_layout_labels(s);
+                }
+            } else {
+                for s in (meet + 1..m).rev() {
+                    self.apply_adjacent_2q_ptm(&SWAP_PTM_2Q, s, true, Some(WeightSide::Left))?;
+                    self.swap_layout_labels(s);
+                }
+                for s in k..meet {
+                    self.apply_adjacent_2q_ptm(&SWAP_PTM_2Q, s, true, Some(WeightSide::Right))?;
+                    self.swap_layout_labels(s);
+                }
             }
-            self.apply_adjacent_2q_ptm(ptm, k, left_is_first, None)
+            self.apply_adjacent_2q_ptm(ptm, meet, left_is_first, None)
         }
     }
 
@@ -761,11 +849,10 @@ impl MpoBackend {
         let v = unitary_2x2_sqrt(u);
         let cv = cu_matrix_4x4(&v);
         let cv_dag = cu_matrix_4x4(&adjoint_2x2(&v));
-        let cx = Gate::Cx.matrix_4x4();
         self.apply_2q_unitary(&cv, c1, target)?;
-        self.apply_2q_unitary(&cx, c0, c1)?;
+        self.apply_2q_ptm(&CX_PTM_2Q, c0, c1)?;
         self.apply_2q_unitary(&cv_dag, c1, target)?;
-        self.apply_2q_unitary(&cx, c0, c1)?;
+        self.apply_2q_ptm(&CX_PTM_2Q, c0, c1)?;
         self.apply_2q_unitary(&cv, c0, target)
     }
 
@@ -810,12 +897,9 @@ impl MpoBackend {
                 self.apply_1q_unitary(targets[0], &gate.matrix_2x2());
                 Ok(())
             }
-            Gate::Swap => {
-                let ptm = swap_ptm_2q_gate();
+            Gate::Swap | Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
+                let ptm = ptm_2q_for_gate(gate);
                 self.apply_2q_ptm(&ptm, targets[0], targets[1])
-            }
-            Gate::Cx | Gate::Cz | Gate::Rzz(_) | Gate::Cu(_) | Gate::Fused2q(_) => {
-                self.apply_2q_unitary(&gate.matrix_4x4(), targets[0], targets[1])
             }
             Gate::MultiFused(data) => {
                 for (q, mat) in &data.gates {
@@ -831,7 +915,8 @@ impl MpoBackend {
             }
             Gate::BatchRzz(data) => {
                 for &(q0, q1, theta) in &data.edges {
-                    self.apply_2q_unitary(&Gate::Rzz(theta).matrix_4x4(), q0, q1)?;
+                    let ptm = rzz_ptm_2q(theta);
+                    self.apply_2q_ptm(&ptm, q0, q1)?;
                 }
                 Ok(())
             }
@@ -896,8 +981,7 @@ impl MpoBackend {
                             self.apply_2q_unitary(&cu_matrix_4x4(&u), control, target)?;
                         }
                         QftTextbookStep::Swap(q0, q1) => {
-                            let ptm = swap_ptm_2q_gate();
-                            self.apply_2q_ptm(&ptm, q0, q1)?;
+                            self.apply_2q_ptm(&SWAP_PTM_2Q, q0, q1)?;
                         }
                     }
                 }
@@ -1053,6 +1137,108 @@ impl MpoBackend {
         }
         self.expand_probabilities_rec(site_idx + 1, &v0, bitmask, out);
         self.expand_probabilities_rec(site_idx + 1, &v1, bitmask | (1usize << qubit), out);
+    }
+
+    /// Evaluate `sum_k weight_k Tr(P_k rho) / Tr(rho)` for indexed by site Pauli terms.
+    pub(crate) fn contract_pauli_sum(&self, terms: &[crate::backend::mps::SitePauliTerm]) -> f64 {
+        if terms.is_empty() {
+            return 0.0;
+        }
+        if self.num_qubits == 0 {
+            return terms.iter().map(|t| t.weight).sum();
+        }
+        let (left, right) = self.trace_environments();
+        let tr = self.trace_from_right(&right);
+        let inv_tr = if tr.abs() > NORM_CLAMP_MIN {
+            1.0 / tr
+        } else {
+            return 0.0;
+        };
+
+        let eval_slice = |slice: &[crate::backend::mps::SitePauliTerm]| -> f64 {
+            let mut cur = Vec::new();
+            let mut next = Vec::new();
+            let mut total = 0.0;
+
+            for term in slice {
+                if term.weight == 0.0 {
+                    continue;
+                }
+                if term.first == usize::MAX {
+                    total += term.weight;
+                    continue;
+                }
+                let lo = term.first;
+                let hi = term.last;
+                if lo == hi {
+                    let p = usize::from(term.letters[lo]);
+                    let site = &self.sites[lo];
+                    let bl = site.bond_left;
+                    let br = site.bond_right;
+                    let l = &left[lo];
+                    let r = &right[lo];
+                    let mut val = 0.0;
+                    for (alpha, &lv) in l.iter().enumerate().take(bl) {
+                        if lv == 0.0 {
+                            continue;
+                        }
+                        let row =
+                            &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                        let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                        val += lv * dot;
+                    }
+                    total += term.weight * val * SQRT_2 * inv_tr;
+                    continue;
+                }
+
+                cur.clear();
+                cur.extend_from_slice(&left[lo]);
+                for k in lo..hi {
+                    let p = usize::from(term.letters[k]);
+                    let site = &self.sites[k];
+                    let bl = site.bond_left;
+                    let br = site.bond_right;
+                    next.clear();
+                    next.resize(br, 0.0);
+                    for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                        if va == 0.0 {
+                            continue;
+                        }
+                        let row =
+                            &site.data[alpha * (4 * br) + p * br..alpha * (4 * br) + (p + 1) * br];
+                        let scaled = va * SQRT_2;
+                        for (dst, &w) in next.iter_mut().zip(row) {
+                            *dst += scaled * w;
+                        }
+                    }
+                    std::mem::swap(&mut cur, &mut next);
+                }
+
+                let hi_site = &self.sites[hi];
+                let bl = hi_site.bond_left;
+                let br = hi_site.bond_right;
+                let p_hi = usize::from(term.letters[hi]);
+                let r = &right[hi];
+                let mut val = 0.0;
+                for (alpha, &va) in cur.iter().enumerate().take(bl) {
+                    if va == 0.0 {
+                        continue;
+                    }
+                    let row = &hi_site.data
+                        [alpha * (4 * br) + p_hi * br..alpha * (4 * br) + (p_hi + 1) * br];
+                    let dot: f64 = row.iter().zip(r).map(|(&w, &rv)| w * rv).sum();
+                    val += va * dot;
+                }
+                total += term.weight * val * SQRT_2 * inv_tr;
+            }
+            total
+        };
+
+        #[cfg(feature = "parallel")]
+        if terms.len() >= 128 {
+            return terms.par_chunks(64).map(eval_slice).sum();
+        }
+        eval_slice(terms)
     }
 }
 

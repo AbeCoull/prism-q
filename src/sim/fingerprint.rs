@@ -69,9 +69,9 @@ impl CircuitFingerprint {
                                     exact_mps_ok = false;
                                     non_adjacent_only = true;
                                 } else {
-                                    let cut_cap = 1usize
-                                        .checked_shl((lo + 1).min(n - lo - 1) as u32)
-                                        .unwrap_or(usize::MAX);
+                                    let cut_cap =
+                                        crate::limits::checked_pow2((lo + 1).min(n - lo - 1))
+                                            .unwrap_or(usize::MAX);
                                     let next = bonds[lo].saturating_mul(rank).min(cut_cap);
                                     if next > max_exact_bond {
                                         exact_mps_ok = false;
@@ -163,9 +163,8 @@ fn exact_1d_bond_under_map(
                     if hi != lo + 1 {
                         return None;
                     }
-                    let cut_cap = 1usize
-                        .checked_shl((lo + 1).min(n - lo - 1) as u32)
-                        .unwrap_or(usize::MAX);
+                    let cut_cap =
+                        crate::limits::checked_pow2((lo + 1).min(n - lo - 1)).unwrap_or(usize::MAX);
                     let next = bonds[lo].saturating_mul(rank).min(cut_cap);
                     if next > max_exact_bond {
                         return None;

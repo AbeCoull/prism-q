@@ -1437,10 +1437,7 @@ pub(crate) fn would_use_fastnorm(
 /// T gate, guarded ones included, may double them.
 fn reject_branch_overflow(circuit: &Circuit) -> Result<()> {
     let t = circuit.t_count();
-    if 1usize
-        .checked_shl(t as u32)
-        .is_some_and(|terms| terms <= MAX_TERMS)
-    {
+    if crate::limits::checked_pow2(t).is_some_and(|terms| terms <= MAX_TERMS) {
         return Ok(());
     }
     Err(PrismError::BackendUnsupported {
@@ -1502,16 +1499,13 @@ pub(crate) fn register_expectations(
     RegisterExpectations::plan(circuit, observables)
 }
 
-#[cfg(feature = "bench-internal")]
-pub use super::clifford_register::{
-    CliffordRegisterCensus, RegisterCut, RegisterPart, RegisterSplit,
-};
-
 /// Counts of the register [`crate::sim::stabilizer_rank::run_stabilizer_rank_shots`] builds for
 /// the terminal measurements of `circuit`, with the width cap lifted so a circuit past it still
 /// reports its width and rotation work.
 #[cfg(feature = "bench-internal")]
-pub fn clifford_register_census(circuit: &Circuit) -> Result<CliffordRegisterCensus> {
+pub(crate) fn clifford_register_census(
+    circuit: &Circuit,
+) -> Result<crate::__bench::CliffordRegisterCensus> {
     super::clifford_register::census(&*lower_clifford_t_circuit(circuit)?)
 }
 

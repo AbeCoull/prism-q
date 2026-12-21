@@ -1,0 +1,248 @@
+name: Validation
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src/**'
+      - 'bindings/python/**'
+      - 'validation/**'
+      - 'scripts/validate.py'
+      - 'tests/common/textbook_oracle.rs'
+      - 'tests/integration/textbook_oracle_validation.rs'
+      - '.github/actions/setup-rust/**'
+      - '.github/requirements/**'
+      - '.github/workflows/validation.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Validation profile (smoke, standard, extended, release)'
+        required: true
+        default: 'standard'
+        type: choice
+        options:
+          - smoke
+          - standard
+          - extended
+          - release
+      cases:
+        description: 'Optional random case count override'
+        required: false
+        default: ''
+        type: string
+      seed:
+        description: 'Deterministic master seed'
+        required: false
+        default: '42'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validation-self-tests:
+    name: Validation Framework Self-Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: $/.github/actions/setup-uv
+      - name: Run validation unit self-tests
+        run: |
+          uv venv "$RUNNER_TEMP/val-venv"
+          uv pip install --python "$RUNNER_TEMP/val-venv/bin/python" --quiet --require-hashes \
+            -r .github/requirements/test.txt
+          "$RUNNER_TEMP/val-venv/bin/python" -m unittest discover -s validation/tests -v
+      - name: Check Kani harness CI wiring
+        run: bash scripts/kani.sh --check
+
+  plan:
+    name: Plan Validation Matrix
+    if: github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          INPUT_PROFILE: ${{ inputs.profile }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          profile = os.environ.get("INPUT_PROFILE", "") or "standard"
+          total = 4 if profile in ("extended", "release") else 2
+
+          entries = [
+              {
+                  "profile": profile,
+                  "shard": f"{idx}/{total}",
+                  "shard_idx": idx,
+                  "shard_total": total,
+              }
+              for idx in range(1, total + 1)
+          ]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"matrix={json.dumps({'include': entries})}\n")
+          PY
+
+  validate-smoke:
+    name: Differential Validation (smoke)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.profile == 'smoke')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-shared-key: py-wheel-linux-x86_64
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: $/.github/actions/setup-uv
+      - name: Build prism-q wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          command: build
+          args: --locked --profile ci-release --manifest-path bindings/python/Cargo.toml --out dist
+          manylinux: off
+      - name: Run smoke validation profile
+        env:
+          INPUT_CASES: ${{ inputs.cases }}
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          uv venv "$RUNNER_TEMP/val-venv"
+          uv pip install --python "$RUNNER_TEMP/val-venv/bin/python" --quiet --require-hashes \
+            -r .github/requirements/test.txt
+          uv pip install --python "$RUNNER_TEMP/val-venv/bin/python" --quiet --no-index --no-deps \
+            --find-links dist prism-q
+          SEED="${INPUT_SEED:-42}"
+          ARGS=(--profile smoke --seed "$SEED" --output validation_results/smoke.json)
+          if [[ -n "$INPUT_CASES" ]]; then
+            ARGS+=(--cases "$INPUT_CASES")
+          fi
+          "$RUNNER_TEMP/val-venv/bin/python" scripts/validate.py "${ARGS[@]}"
+      - name: Upload smoke validation artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: validation-smoke
+          path: validation_results/
+
+  validate-dispatch:
+    name: Differential Validation (${{ matrix.profile }} shard ${{ matrix.shard }})
+    needs: [plan]
+    if: github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-shared-key: py-wheel-linux-x86_64
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: $/.github/actions/setup-uv
+      - name: Build prism-q wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          command: build
+          args: --locked --profile ci-release --manifest-path bindings/python/Cargo.toml --out dist
+          manylinux: off
+      - name: Run validation shard
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
+          MATRIX_SHARD: ${{ matrix.shard }}
+          MATRIX_SHARD_IDX: ${{ matrix.shard_idx }}
+          MATRIX_SHARD_TOTAL: ${{ matrix.shard_total }}
+          INPUT_CASES: ${{ inputs.cases }}
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          uv venv "$RUNNER_TEMP/val-venv"
+          uv pip install --python "$RUNNER_TEMP/val-venv/bin/python" --quiet --require-hashes \
+            -r .github/requirements/test.txt
+          uv pip install --python "$RUNNER_TEMP/val-venv/bin/python" --quiet --no-index --no-deps \
+            --find-links dist prism-q
+          SEED="${INPUT_SEED:-42}"
+          OUT="validation_results/${MATRIX_PROFILE}_shard_${MATRIX_SHARD_IDX}_of_${MATRIX_SHARD_TOTAL}.json"
+          ARGS=(--profile "$MATRIX_PROFILE" --seed "$SEED" --shard "$MATRIX_SHARD" --output "$OUT")
+          if [[ -n "$INPUT_CASES" ]]; then
+            ARGS+=(--cases "$INPUT_CASES")
+          fi
+          "$RUNNER_TEMP/val-venv/bin/python" scripts/validate.py "${ARGS[@]}"
+      - name: Upload validation shard artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: validation-${{ matrix.profile }}-shard-${{ matrix.shard_idx }}
+          path: validation_results/
+
+  validation-summary:
+    name: Validation Summary
+    needs: [validate-dispatch]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.profile != 'smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download validation shard artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: validation-*
+          path: downloaded_shards
+          merge-multiple: true
+      - name: Summarize validation shards
+        run: |
+          python3 - <<'PY'
+          import glob
+          import json
+          import os
+
+          files = sorted(glob.glob("downloaded_shards/*_shard_*.json"))
+          totals = {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "unsupported": 0, "inconclusive": 0}
+          lines = [
+              "## Validation Shard Summary",
+              "",
+              "| Shard | Passed | Failed | Skipped | Unsupported | Inconclusive |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for path in files:
+              with open(path, encoding="utf-8") as fh:
+                  data = json.load(fh)
+              s = data.get("summary", {})
+              for key in totals:
+                  totals[key] += int(s.get(key, 0))
+              lines.append(
+                  f"| `{os.path.basename(path)}` | {s.get('passed', 0)} | {s.get('failed', 0)} | "
+                  f"{s.get('skipped', 0)} | {s.get('unsupported', 0)} | {s.get('inconclusive', 0)} |"
+              )
+          lines.append(
+              f"| **Total** | **{totals['passed']}** | **{totals['failed']}** | "
+              f"**{totals['skipped']}** | **{totals['unsupported']}** | **{totals['inconclusive']}** |"
+          )
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY

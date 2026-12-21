@@ -273,7 +273,7 @@ fn above_the_cap_eight_layer_brickwork_switches_from_mps_at_64_to_tensor_at_128(
     let shallow_64 = brickwork_circuit(64, 4, SEED);
     assert_eq!(
         auto_backend(&shallow_64, &z_and_adjacent_zz(64)),
-        ResolvedBackend::Mps
+        ResolvedBackend::Statevector
     );
 
     for n in [64, 128] {

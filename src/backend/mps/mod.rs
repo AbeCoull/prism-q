@@ -55,12 +55,13 @@
 use std::sync::Arc;
 
 use num_complex::Complex64;
+#[cfg(test)]
 use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::backend::{
-    Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, dense_statevector_len, overlap,
+    Backend, BasisSamples, dense_probability_len, dense_statevector_len, overlap,
     reserve_dense_output, schmidt,
 };
 use crate::circuit::Instruction;
@@ -70,9 +71,6 @@ use crate::gates::Gate;
 use crate::gpu::GpuContext;
 use crate::limits::ResolvedLimits;
 use crate::pauli::PauliTerm;
-
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 mod canonical;
 mod depolarizing;
@@ -97,6 +95,7 @@ use measure::require_weight;
 #[cfg(test)]
 pub(crate) use mitm_contract::MitmContractKernel;
 pub(crate) use mitm_contract::{PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
+pub(crate) use sample::sampling_batch_size;
 
 // Benchmark-only surface: benches link the crate externally and cannot see
 // pub(crate), so the SVD entry points are pub; doc(hidden) keeps them out of
@@ -241,6 +240,9 @@ pub struct MpsBackend {
     /// True only immediately after [`Backend::init`] before any state mutation,
     /// guarding entry into the `U(1)` block-sparse prefix accelerator.
     fresh_zero: bool,
+    /// Cached block-sparse right-canonical chain from a `U(1)`/`MultiSym` prefix,
+    /// cleared on any subsequent state mutation.
+    sym_chain: Option<u1::SymRightChain>,
     #[cfg(feature = "gpu")]
     gpu: Option<Arc<GpuContext>>,
 }
@@ -276,6 +278,7 @@ impl Clone for MpsBackend {
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
             fresh_zero: self.fresh_zero,
+            sym_chain: None,
             #[cfg(feature = "gpu")]
             gpu: self.gpu.clone(),
         }
@@ -286,6 +289,12 @@ impl MpsBackend {
     /// Backend under the process default [`Limits`](crate::Limits).
     pub fn new(seed: u64, max_bond_dim: usize) -> Self {
         Self::with_limits(seed, max_bond_dim, &ResolvedLimits::process_default())
+    }
+
+    #[inline(always)]
+    pub(super) fn mark_mutated(&mut self) {
+        self.fresh_zero = false;
+        self.sym_chain = None;
     }
 
     pub(crate) fn max_bond_dim(&self) -> usize {
@@ -319,6 +328,7 @@ impl MpsBackend {
             scratch_absorb: Vec::new(),
             svd: SvdWorkspace::default(),
             fresh_zero: false,
+            sym_chain: None,
             #[cfg(feature = "gpu")]
             gpu: None,
         }
@@ -607,7 +617,7 @@ impl MpsBackend {
         gate: Option<&[[Complex64; 4]; 4]>,
         left_site: usize,
     ) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let right_site = left_site + 1;
         debug_assert!(
             self.center == Some(left_site) || self.center == Some(right_site),
@@ -639,7 +649,7 @@ impl MpsBackend {
     /// one-site SVDs (dropping only numerical-zero singular values, never clamping to
     /// `max_bond_dim`), moving the orthogonality center from `first` to `last`.
     pub(crate) fn compress_span_exact(&mut self, first: usize, last: usize) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         debug_assert_eq!(self.center, Some(first));
         debug_assert!(first < last);
         let eps = self.svd_epsilon.clamp(SVD_RESOLUTION, DEFAULT_SVD_EPSILON);
@@ -759,6 +769,7 @@ impl MpsBackend {
         self.center = src.center;
         self.bond_high_water = src.bond_high_water;
         self.fresh_zero = src.fresh_zero;
+        self.sym_chain = None;
     }
 
     /// Apply the exact bond-2 MPO `cos_half * I + neg_i_sin_half * prod P_s` across
@@ -770,7 +781,7 @@ impl MpsBackend {
         cos_half: f64,
         neg_i_sin_half: Complex64,
     ) -> Result<(usize, usize)> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         debug_assert!(site_paulis.len() >= 2);
         let first = site_paulis[0].0;
         let last = site_paulis[site_paulis.len() - 1].0;
@@ -909,7 +920,7 @@ impl MpsBackend {
     }
 
     fn swap_layout_labels(&mut self, left_site: usize) {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let left_logical = self.site_to_logical[left_site];
         let right_logical = self.site_to_logical[left_site + 1];
         self.site_to_logical.swap(left_site, left_site + 1);
@@ -1024,11 +1035,12 @@ impl Backend for MpsBackend {
         self.logical_to_site = (0..num_qubits).collect();
         self.site_to_logical = (0..num_qubits).collect();
         self.fresh_zero = true;
+        self.sym_chain = None;
         Ok(())
     }
 
     fn apply(&mut self, instruction: &Instruction) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         match instruction {
             Instruction::Gate { gate, targets } => {
                 let list = matches!(gate, Gate::Multi2q(_) | Gate::BatchRzz(_));
@@ -1083,7 +1095,7 @@ impl Backend for MpsBackend {
             self.logical_to_site = order.old_to_new;
             self.site_to_logical = order.new_to_old;
         }
-        self.fresh_zero = false;
+        self.mark_mutated();
         #[cfg(feature = "parallel")]
         return self.apply_instructions_dense(remaining);
         #[cfg(not(feature = "parallel"))]
@@ -1091,12 +1103,12 @@ impl Backend for MpsBackend {
     }
 
     fn reset(&mut self, qubit: usize) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         self.apply_reset(self.site_for_logical(qubit))
     }
 
     fn apply_1q_matrix(&mut self, qubit: usize, matrix: &[[Complex64; 2]; 2]) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         let site = self.site_for_logical(qubit);
         self.invalidate_center_unless(site);
         self.apply_single_qubit_gate(site, matrix);
@@ -1271,23 +1283,23 @@ impl Backend for MpsBackend {
         self.num_qubits
     }
 
-    /// Sequential conditional sampling over the chain: moves the orthogonality
-    /// center to site 0 so every right environment is the identity, then draws
-    /// each shot in `O(n·χ²)` work without allocating or contracting right
-    /// environment matrices.
+    /// Conditional Born sampling over the chain using site-outer, shot-batch inner
+    /// BLAS-3 `gemm_nn_seq` (or direct block-sparse batched sampling when a cached
+    /// `U(1)`/`MultiSym` chain is intact).
     ///
-    /// Each shot draws from its own ChaCha8 substream keyed on `(seed, shot)`
-    /// (streams 2 and up: 0 is the backend's own draw stream, 1 the
-    /// trajectory noise stream), so the sampled words are identical at any
-    /// thread count and the shot loop parallelizes at or above
-    /// `MIN_SHOTS_FOR_PAR`.
-    ///
-    /// Sites are visited left to right and each bit is recorded against the
-    /// logical qubit currently hosted there.
+    /// Each shot draws from its own ChaCha8 substream keyed on `(seed, shot + 2)`,
+    /// so sampled words are bit-identical at any thread count.
     fn sample_basis_states(&mut self, num_shots: usize, seed: u64) -> Result<BasisSamples> {
         let n = self.num_qubits;
         let mut samples = BasisSamples::new(num_shots, n);
-        if n == 0 {
+        if n == 0 || num_shots == 0 {
+            return Ok(samples);
+        }
+
+        if let Some(mut sym) = self.sym_chain.take() {
+            let res = sym.sample_basis_states(&mut samples, &self.site_to_logical, seed);
+            self.sym_chain = Some(sym);
+            res?;
             return Ok(samples);
         }
 
@@ -1299,68 +1311,7 @@ impl Backend for MpsBackend {
 
         let mut first = vec![ZERO; 2 * self.sites[0].bond_right];
         require_weight(self.site_conditional_weights_canonical(0, &[ONE], &mut first))?;
-        let max_bond = self
-            .sites
-            .iter()
-            .map(|site| site.bond_left.max(site.bond_right))
-            .max()
-            .unwrap_or(1);
-
-        let words_per_shot = samples.words_per_shot();
-        let sample_shot =
-            |shot: usize, shot_words: &mut [u64], left: &mut [Complex64], w: &mut [Complex64]| {
-                let mut rng = ChaCha8Rng::seed_from_u64(seed);
-                rng.set_stream(shot as u64 + 2);
-                left[0] = ONE;
-                left[1..].fill(ZERO);
-                for site in 0..n {
-                    let br = self.sites[site].bond_right;
-                    let prob = self.site_conditional_weights_canonical(site, left, w);
-
-                    let total = prob[0] + prob[1];
-                    let prob_one = if total > 0.0 {
-                        (prob[1] / total).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let outcome = usize::from(rng.random::<f64>() < prob_one);
-                    if outcome == 1 {
-                        let qubit = self.logical_for_site(site);
-                        shot_words[qubit / 64] |= 1u64 << (qubit % 64);
-                    }
-
-                    let scale = 1.0 / prob[outcome].max(NORM_CLAMP_MIN).sqrt();
-                    left[..br].copy_from_slice(&w[outcome * br..(outcome + 1) * br]);
-                    for value in &mut left[..br] {
-                        *value *= scale;
-                    }
-                }
-            };
-
-        #[cfg(feature = "parallel")]
-        if num_shots >= MIN_SHOTS_FOR_PAR {
-            samples
-                .words_mut()
-                .par_chunks_mut(words_per_shot)
-                .enumerate()
-                .for_each_init(
-                    || (vec![ZERO; max_bond], vec![ZERO; 2 * max_bond]),
-                    |(left, w), (shot, shot_words)| sample_shot(shot, shot_words, left, w),
-                );
-            return Ok(samples);
-        }
-
-        let mut left = vec![ZERO; max_bond];
-        let mut w = vec![ZERO; 2 * max_bond];
-        for shot in 0..num_shots {
-            let start = shot * words_per_shot;
-            sample_shot(
-                shot,
-                &mut samples.words_mut()[start..start + words_per_shot],
-                &mut left,
-                &mut w,
-            );
-        }
+        self.sample_basis_states_batched(&mut samples, seed);
         Ok(samples)
     }
 

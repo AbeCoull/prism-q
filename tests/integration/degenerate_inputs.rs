@@ -7,9 +7,23 @@
 use crate::common;
 
 use common::SEED;
+use prism_q::backend::Backend;
+use prism_q::backend::camps::CampsBackend;
+use prism_q::backend::mpo::MpoBackend;
+use prism_q::backend::real_statevector::RealStatevectorBackend;
+use prism_q::backend::stabilizer::StabilizerBackend;
+use prism_q::backend::tn_bp::TensorNetworkBpBackend;
+use prism_q::circuit::dynamic::{
+    ClassicalExpr, ClassicalValue, DynamicProgram, DynamicProgramBuilder,
+};
+use prism_q::circuit::{ClassicalCondition, Instruction, SmallVec, guarded};
+use prism_q::engines::spectral_dm::{SpectralDmOptions, SpectralDmState};
 use prism_q::engines::unified_pauli::SpdTruncation;
 use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
-use prism_q::{BackendKind, Circuit, Gate, PauliObservable, PauliTerm, Result, simulate};
+use prism_q::{
+    BackendKind, Circuit, Gate, Limits, PauliObservable, PauliTerm, PrismError, Result, sim,
+    simulate, simulate_program,
+};
 
 const EPS: f64 = 1e-10;
 
@@ -20,6 +34,9 @@ fn kinds() -> Vec<BackendKind> {
         BackendKind::Stabilizer,
         BackendKind::Sparse,
         BackendKind::Mps { max_bond_dim: 8 },
+        BackendKind::Camps { max_bond_dim: 8 },
+        BackendKind::Mpo { max_bond_dim: 8 },
+        BackendKind::TensorNetworkBp { max_bond_dim: 8 },
         BackendKind::ProductState,
         BackendKind::TensorNetwork,
         BackendKind::TensorNetworkBounded { tolerance: 1e-9 },
@@ -381,6 +398,9 @@ fn trajectory_kinds() -> Vec<BackendKind> {
         BackendKind::Statevector,
         BackendKind::Sparse,
         BackendKind::Mps { max_bond_dim: 8 },
+        BackendKind::Camps { max_bond_dim: 8 },
+        BackendKind::Mpo { max_bond_dim: 8 },
+        BackendKind::TensorNetworkBp { max_bond_dim: 8 },
         BackendKind::DensityMatrix,
     ]
 }
@@ -519,5 +539,697 @@ fn tiny_rates_leave_the_ideal_record_on_the_clifford_samplers() {
             1.0,
             &format!("{channel:?}"),
         );
+    }
+}
+
+#[test]
+fn zero_qubit_circuits_answer_or_decline_cleanly() {
+    let circuit = Circuit::new(0, 0);
+    let constant = PauliObservable::from_terms([(2.5, Vec::new())]).unwrap();
+    for kind in kinds() {
+        let label = format!("{kind:?} on 0 qubits");
+        if let Some(run) = answered(simulate(&circuit).backend(kind.clone()).seed(SEED).run())
+            && let Some(probs) = run.probabilities
+        {
+            let probs = probs.to_vec();
+            assert_eq!(probs.len(), 1, "{label}");
+            assert_near(&label, probs[0], 1.0, true);
+        }
+        if let Some(marginals) = answered(
+            simulate(&circuit)
+                .backend(kind.clone())
+                .seed(SEED)
+                .marginals(),
+        ) {
+            assert!(marginals.marginals.is_empty(), "{label}");
+        }
+        if let Some(values) = answered(
+            simulate(&circuit)
+                .backend(kind.clone())
+                .seed(SEED)
+                .expectation_values(&[]),
+        ) {
+            assert!(values.is_empty(), "{label}");
+        }
+        if let Some(values) = answered(
+            simulate(&circuit)
+                .backend(kind.clone())
+                .seed(SEED)
+                .expectation_values(&[Vec::new()]),
+        ) {
+            assert_eq!(values.len(), 1, "{label}");
+            assert_near(&label, values[0], 1.0, true);
+        }
+        if let Some(result) = answered(
+            simulate(&circuit)
+                .backend(kind.clone())
+                .seed(SEED)
+                .observable_expectation(&constant),
+        ) {
+            assert_near(&label, result.mean, 2.5, true);
+        }
+        if let Some(shots) = answered(simulate(&circuit).backend(kind.clone()).seed(SEED).shots(0))
+        {
+            assert!(shots.shots.is_empty(), "{label}");
+        }
+        if let Some(shots) = answered(simulate(&circuit).backend(kind.clone()).seed(SEED).shots(8))
+        {
+            assert_eq!(shots.shots.len(), 8, "{label}");
+            assert!(shots.shots.iter().all(Vec::is_empty), "{label}");
+        }
+    }
+
+    let direct: [Box<dyn Backend>; 4] = [
+        Box::new(RealStatevectorBackend::new(SEED)),
+        Box::new(CampsBackend::new(SEED, 8)),
+        Box::new(MpoBackend::new(SEED, 8)),
+        Box::new(TensorNetworkBpBackend::new(SEED, 8)),
+    ];
+    for mut backend in direct {
+        let name = backend.name().to_string();
+        if answered(sim::run_on(backend.as_mut(), &circuit)).is_some()
+            && let Some(probs) = answered(backend.probabilities())
+        {
+            assert_eq!(probs.len(), 1, "{name} on 0 qubits");
+            assert_near(&name, probs[0], 1.0, true);
+        }
+    }
+
+    let spectral_zero = SpectralDmState::new(0, SpectralDmOptions::default());
+    if let Ok(mut state) = spectral_zero {
+        state.evolve(&circuit, None).unwrap();
+        let probs = state.probabilities().unwrap();
+        assert_eq!(probs.len(), 1);
+        assert_near("spectral_dm on 0 qubits", probs[0], 1.0, true);
+    }
+}
+
+#[test]
+fn zero_angle_and_identity_noop_circuits_leave_the_zero_state() {
+    let mut general_noop = Circuit::new(3, 0);
+    general_noop.add_gate(Gate::Id, &[0]);
+    general_noop.add_gate(Gate::Rx(0.0), &[0]);
+    general_noop.add_gate(Gate::Ry(0.0), &[1]);
+    general_noop.add_gate(Gate::Rz(0.0), &[2]);
+    general_noop.add_gate(Gate::P(0.0), &[1]);
+    general_noop.add_gate(Gate::Rzz(0.0), &[0, 1]);
+
+    let mut real_noop = Circuit::new(3, 0);
+    real_noop.add_gate(Gate::Id, &[0]);
+    real_noop.add_gate(Gate::Ry(0.0), &[0]);
+    real_noop.add_gate(Gate::Ry(0.0), &[1]);
+    real_noop.add_gate(Gate::Ry(0.0), &[2]);
+    real_noop.add_gate(Gate::X, &[1]);
+    real_noop.add_gate(Gate::X, &[1]);
+    real_noop.add_gate(Gate::Cz, &[0, 1]);
+    real_noop.add_gate(Gate::Cz, &[0, 1]);
+
+    for (tag, circuit) in [("general_noop", &general_noop), ("real_noop", &real_noop)] {
+        for kind in kinds() {
+            let label = format!("{kind:?} on {tag}");
+            if let Some(run) = answered(simulate(circuit).backend(kind.clone()).seed(SEED).run())
+                && let Some(probs) = run.probabilities
+            {
+                let probs = probs.to_vec();
+                assert!(probs.iter().all(|p| p.is_finite()), "{label}");
+                assert_near(&label, probs[0], 1.0, true);
+            }
+            if let Some(values) = answered(
+                simulate(circuit)
+                    .backend(kind.clone())
+                    .seed(SEED)
+                    .expectation_values(&[vec![PauliTerm::z(0)], vec![PauliTerm::x(0)]]),
+            ) {
+                assert_near(&label, values[0], 1.0, is_exact(&kind));
+                assert_near(&label, values[1], 0.0, is_exact(&kind));
+            }
+        }
+    }
+
+    let mut real = RealStatevectorBackend::new(SEED);
+    sim::run_on(&mut real, &real_noop).unwrap();
+    let probs = real.probabilities().unwrap();
+    assert_near("real_statevector noop", probs[0], 1.0, true);
+    let exp = real
+        .pauli_expectations(&[vec![PauliTerm::z(0)], vec![PauliTerm::x(0)]])
+        .unwrap();
+    assert_near("real_statevector noop Z", exp[0], 1.0, true);
+    assert_near("real_statevector noop X", exp[1], 0.0, true);
+}
+
+#[test]
+fn real_statevector_degenerate_inputs_answer_or_decline_cleanly() {
+    for n in [1usize, 3] {
+        let circuit = empty(n);
+        let mut backend = RealStatevectorBackend::new(SEED);
+        sim::run_on(&mut backend, &circuit).unwrap();
+        let probs = backend.probabilities().unwrap();
+        assert_near("real_statevector empty", probs[0], 1.0, true);
+        let sv = backend.export_statevector().unwrap();
+        assert_near("real_statevector empty amp", sv[0].norm_sqr(), 1.0, true);
+        let rdm = backend.reduced_density_matrix_1q(0).unwrap();
+        assert_near("real_statevector empty rdm", rdm[0][0].re, 1.0, true);
+        assert!(backend.pauli_expectations(&[]).unwrap().is_empty());
+        let exp = backend
+            .pauli_expectations(&[Vec::new(), vec![PauliTerm::z(0)], vec![PauliTerm::y(0)]])
+            .unwrap();
+        assert_near("real_statevector empty I", exp[0], 1.0, true);
+        assert_near("real_statevector empty Z", exp[1], 1.0, true);
+        assert_near("real_statevector empty Y", exp[2], 0.0, true);
+        assert_eq!(backend.sample_basis_states(0, SEED).unwrap().num_shots(), 0);
+        let samples = backend.sample_basis_states(16, SEED).unwrap();
+        assert_eq!(samples.num_shots(), 16);
+        for shot in 0..16 {
+            for q in 0..n {
+                assert!(!samples.bit(shot, q));
+            }
+        }
+    }
+
+    // Single-qubit X and repeated measurement of one qubit.
+    let mut single_x = one_gate(1);
+    single_x.num_classical_bits = 1;
+    single_x.add_measure(0, 0);
+    let mut backend = RealStatevectorBackend::new(SEED);
+    sim::run_on(&mut backend, &single_x).unwrap();
+    assert_eq!(backend.classical_results(), &[true]);
+    assert_near(
+        "real_statevector 1q X",
+        backend.probabilities().unwrap()[1],
+        1.0,
+        true,
+    );
+
+    let mut repeated = Circuit::new(2, 3);
+    repeated.add_gate(Gate::Ry(0.7), &[0]);
+    repeated.add_gate(Gate::Cx, &[0, 1]);
+    for bit in 0..3 {
+        repeated.add_measure(0, bit);
+    }
+    for seed_offset in 0..16u64 {
+        let mut backend = RealStatevectorBackend::new(SEED + seed_offset);
+        sim::run_on(&mut backend, &repeated).unwrap();
+        let bits = backend.classical_results();
+        assert!(bits[0] == bits[1] && bits[1] == bits[2], "{bits:?}");
+    }
+
+    // Complex gates must decline cleanly with BackendUnsupported.
+    for gate in [Gate::S, Gate::Rx(0.3), Gate::Rz(0.5)] {
+        let mut complex = Circuit::new(1, 0);
+        complex.add_gate(gate, &[0]);
+        let mut backend = RealStatevectorBackend::new(SEED);
+        let err = sim::run_on(&mut backend, &complex).unwrap_err();
+        assert!(
+            matches!(err, PrismError::BackendUnsupported { .. }),
+            "unexpected error for complex gate on real_statevector: {err:?}"
+        );
+    }
+
+    // 4-qubit real no-op exercises Auto -> RealStatevector routing under lowered thresholds.
+    let mut auto_real_noop = Circuit::new(4, 0);
+    auto_real_noop.add_gate(Gate::Ry(0.0), &[0]);
+    auto_real_noop.add_gate(Gate::Cx, &[0, 1]);
+    auto_real_noop.add_gate(Gate::Cx, &[0, 1]);
+    let exp = simulate(&auto_real_noop)
+        .seed(SEED)
+        .expectation_values(&[Vec::new(), vec![PauliTerm::z(0)]])
+        .unwrap();
+    assert_near("auto real noop I", exp[0], 1.0, true);
+    assert_near("auto real noop Z", exp[1], 1.0, true);
+}
+
+#[test]
+fn spectral_dm_degenerate_inputs_answer_or_decline_cleanly() {
+    for bad in [
+        SpectralDmOptions {
+            max_rank: 0,
+            ..SpectralDmOptions::default()
+        },
+        SpectralDmOptions {
+            eigen_cutoff: -1e-6,
+            ..SpectralDmOptions::default()
+        },
+        SpectralDmOptions {
+            eigen_cutoff: f64::NAN,
+            ..SpectralDmOptions::default()
+        },
+        SpectralDmOptions {
+            eigen_cutoff: f64::INFINITY,
+            ..SpectralDmOptions::default()
+        },
+    ] {
+        let err = SpectralDmState::new(2, bad).err().unwrap();
+        assert!(
+            matches!(err, PrismError::InvalidParameter { .. }),
+            "expected InvalidParameter for {bad:?}, got {err:?}"
+        );
+    }
+
+    let constant = PauliObservable::from_terms([(2.5, Vec::new())]).unwrap();
+    let nothing = PauliObservable::from_terms(Vec::<(f64, Vec<PauliTerm>)>::new()).unwrap();
+    for n in [1usize, 3] {
+        let mut state = SpectralDmState::new(n, SpectralDmOptions::default()).unwrap();
+        state.evolve(&empty(n), None).unwrap();
+        assert_near("spectral_dm empty trace", state.trace(), 1.0, true);
+        assert_near("spectral_dm empty purity", state.purity(), 1.0, true);
+        let probs = state.probabilities().unwrap();
+        assert_near("spectral_dm empty prob0", probs[0], 1.0, true);
+        assert!(state.pauli_expectations(&[]).unwrap().is_empty());
+        let exp = state
+            .pauli_expectations(&[Vec::new(), vec![PauliTerm::z(n - 1)], vec![PauliTerm::x(0)]])
+            .unwrap();
+        assert_near("spectral_dm empty I", exp[0], 1.0, true);
+        assert_near("spectral_dm empty Z", exp[1], 1.0, true);
+        assert_near("spectral_dm empty X", exp[2], 0.0, true);
+        assert_near(
+            "spectral_dm constant",
+            state.observable_expectation(&constant).unwrap(),
+            2.5,
+            true,
+        );
+        assert_near(
+            "spectral_dm empty obs",
+            state.observable_expectation(&nothing).unwrap(),
+            0.0,
+            true,
+        );
+        let dm = state.export_density_matrix().unwrap();
+        assert!(dm.iter().all(|c| c.re.is_finite() && c.im.is_finite()));
+        assert_near("spectral_dm empty dm[0]", dm[0].re, 1.0, true);
+    }
+
+    // Zero, unit, and tiny noise rates on unmeasured flip circuit.
+    let mut flip = Circuit::new(2, 0);
+    flip.add_gate(Gate::X, &[0]);
+    flip.add_gate(Gate::Z, &[1]);
+    flip.add_gate(Gate::T, &[0]);
+    flip.add_gate(Gate::Cx, &[0, 1]);
+
+    for (expected_p11, channel) in [
+        (1.0, pauli_x(0.0)),
+        (1.0, NoiseChannel::Depolarizing { p: 0.0 }),
+        (1.0, NoiseChannel::AmplitudeDamping { gamma: 0.0 }),
+        (0.0, pauli_x(1.0)),
+        (0.0, NoiseChannel::AmplitudeDamping { gamma: 1.0 }),
+    ]
+    .into_iter()
+    .chain(tiny_channels().into_iter().map(|ch| (1.0, ch)))
+    {
+        let noise = on_every_gate(&flip, channel.clone());
+        let mut state = SpectralDmState::new(
+            2,
+            SpectralDmOptions {
+                max_rank: 16,
+                eigen_cutoff: 0.0,
+                fuse_unitary_runs: true,
+            },
+        )
+        .unwrap();
+        state.evolve(&flip, Some(&noise)).unwrap();
+        let probs = state.probabilities().unwrap();
+        assert!(probs.iter().all(|p| p.is_finite()), "{channel:?}");
+        assert_near(
+            &format!("spectral_dm {channel:?}"),
+            probs[0b11],
+            expected_p11,
+            true,
+        );
+    }
+
+    // Measurement and classical conditioning must decline cleanly.
+    let mut measured = Circuit::new(1, 1);
+    measured.add_gate(Gate::H, &[0]);
+    measured.add_measure(0, 0);
+    let mut state = SpectralDmState::new(1, SpectralDmOptions::default()).unwrap();
+    assert!(state.evolve(&measured, None).is_err());
+
+    let mut cond = Circuit::new(1, 1);
+    cond.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::X,
+        targets: SmallVec::from_slice(&[0]),
+    });
+    let mut state = SpectralDmState::new(1, SpectralDmOptions::default()).unwrap();
+    assert!(state.evolve(&cond, None).is_err());
+}
+
+#[test]
+fn ptm_density_matrix_degenerate_inputs_at_route_floor() {
+    let n = 8;
+    let constant = PauliObservable::from_terms([(2.5, Vec::new())]).unwrap();
+    let nothing = PauliObservable::from_terms(Vec::<(f64, Vec<PauliTerm>)>::new()).unwrap();
+
+    let mut noop = Circuit::new(n, 0);
+    noop.add_gate(Gate::Id, &[0]);
+    noop.add_gate(Gate::Ry(0.0), &[1]);
+    noop.add_gate(Gate::Rzz(0.0), &[2, 3]);
+
+    for (tag, circuit) in [("empty_8q", empty(n)), ("noop_8q", noop)] {
+        let zero_noise = NoiseModel::uniform_depolarizing(&circuit, 0.0);
+        let run = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .run()
+            .unwrap();
+        let probs = run.probabilities.unwrap().to_vec();
+        assert!(probs.iter().all(|p| p.is_finite()), "{tag}");
+        assert_near(tag, probs[0], 1.0, true);
+
+        let marginals = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .marginals()
+            .unwrap();
+        for &(p0, _) in &marginals.marginals {
+            assert_near(tag, p0, 1.0, true);
+        }
+
+        assert!(
+            simulate(&circuit)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&zero_noise)
+                .seed(SEED)
+                .expectation_values(&[])
+                .unwrap()
+                .is_empty()
+        );
+        let exp = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .expectation_values(&[Vec::new(), vec![PauliTerm::z(0)], vec![PauliTerm::x(7)]])
+            .unwrap();
+        assert_near(tag, exp[0], 1.0, true);
+        assert_near(tag, exp[1], 1.0, true);
+        assert_near(tag, exp[2], 0.0, true);
+
+        let c_res = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .observable_variance(&constant)
+            .unwrap();
+        assert_near(tag, c_res.mean, 2.5, true);
+        assert_near(tag, c_res.variance, 0.0, true);
+
+        let n_res = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .observable_expectation(&nothing)
+            .unwrap();
+        assert_near(tag, n_res.mean, 0.0, true);
+
+        let zero_shots = simulate(&circuit)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&zero_noise)
+            .seed(SEED)
+            .shots(0)
+            .unwrap();
+        assert!(zero_shots.shots.is_empty(), "{tag}");
+    }
+
+    // Zero, unit, and tiny noise rates on an 8-qubit flip circuit at the PTM floor.
+    let mut flip8 = Circuit::new(n, 2);
+    flip8.add_gate(Gate::X, &[0]);
+    flip8.add_gate(Gate::Z, &[1]);
+    flip8.add_gate(Gate::T, &[0]);
+    flip8.add_gate(Gate::Cx, &[0, 1]);
+    flip8.add_measure(0, 0);
+    flip8.add_measure(1, 1);
+
+    for (expected_p11, channel) in [
+        (1.0, pauli_x(0.0)),
+        (1.0, NoiseChannel::Depolarizing { p: 0.0 }),
+        (1.0, NoiseChannel::AmplitudeDamping { gamma: 0.0 }),
+        (0.0, pauli_x(1.0)),
+        (0.0, NoiseChannel::AmplitudeDamping { gamma: 1.0 }),
+    ]
+    .into_iter()
+    .chain(tiny_channels().into_iter().map(|ch| (1.0, ch)))
+    {
+        let noise = on_every_gate(&flip8, channel.clone());
+        let shots = simulate(&flip8)
+            .backend(BackendKind::DensityMatrix)
+            .noise(&noise)
+            .seed(SEED)
+            .shots(64)
+            .unwrap();
+        let hits = shots.shots.iter().filter(|s| s[0] && s[1]).count() as f64 / 64.0;
+        assert_eq!(hits, expected_p11, "ptm 8q {channel:?}: P(11)");
+    }
+
+    // Mid-circuit measurement + conditional must decline cleanly on noisy DensityMatrix / PTM.
+    let mut mid = Circuit::new(n, 1);
+    mid.add_gate(Gate::H, &[0]);
+    mid.add_measure(0, 0);
+    mid.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::BitIsOne(0),
+        gate: Gate::X,
+        targets: SmallVec::from_slice(&[1]),
+    });
+    let noise = NoiseModel::uniform_depolarizing(&mid, 0.01);
+    let err = simulate(&mid)
+        .backend(BackendKind::DensityMatrix)
+        .noise(&noise)
+        .seed(SEED)
+        .run()
+        .unwrap_err();
+    assert!(
+        matches!(err, PrismError::IncompatibleBackend { .. }),
+        "expected IncompatibleBackend on PTM mid-circuit conditional, got {err:?}"
+    );
+}
+
+#[test]
+fn subspace_degenerate_inputs_answer_or_decline_cleanly() {
+    let n = 6;
+    let limits = Limits::new().max_statevector_qubits(4);
+    let constant = PauliObservable::from_terms([(2.5, Vec::new())]).unwrap();
+    let nothing = PauliObservable::from_terms(Vec::<(f64, Vec<PauliTerm>)>::new()).unwrap();
+
+    // U(1) conserving zero angle no-op starting from |100100>.
+    let mut noop = Circuit::new(n, 0);
+    noop.add_gate(Gate::X, &[0]);
+    noop.add_gate(Gate::X, &[3]);
+    noop.add_gate(Gate::Id, &[1]);
+    noop.add_gate(Gate::Rz(0.0), &[0]);
+    noop.add_gate(Gate::Rzz(0.0), &[0, 1]);
+    noop.add_pauli_rotation(0.0, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    noop.add_pauli_rotation(0.0, &[PauliTerm::y(0), PauliTerm::y(1)]);
+
+    assert!(
+        simulate(&noop)
+            .limits(limits)
+            .require_exact()
+            .seed(SEED)
+            .expectation_values(&[])
+            .unwrap()
+            .is_empty()
+    );
+    let exp = simulate(&noop)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values(&[
+            Vec::new(),
+            vec![PauliTerm::z(0)],
+            vec![PauliTerm::z(1)],
+            vec![PauliTerm::x(0)],
+        ])
+        .unwrap();
+    assert_near("subspace noop I", exp[0], 1.0, true);
+    assert_near("subspace noop Z0", exp[1], -1.0, true);
+    assert_near("subspace noop Z1", exp[2], 1.0, true);
+    assert_near("subspace noop X0", exp[3], 0.0, true);
+
+    let marg = simulate(&noop)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    assert_near("subspace noop marg[0]", marg.marginals[0].1, 1.0, true);
+    assert_near("subspace noop marg[1]", marg.marginals[1].0, 1.0, true);
+    assert_near("subspace noop marg[3]", marg.marginals[3].1, 1.0, true);
+
+    let c_var = simulate(&noop)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .observable_variance(&constant)
+        .unwrap();
+    assert_near("subspace constant mean", c_var.mean, 2.5, true);
+    assert_near("subspace constant var", c_var.variance, 0.0, true);
+    let empty_obs = simulate(&noop)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .observable_expectation(&nothing)
+        .unwrap();
+    assert_near("subspace empty obs", empty_obs.mean, 0.0, true);
+
+    // Zero shots, unmeasured shots, terminal shots, and repeated measurements.
+    assert!(
+        simulate(&noop)
+            .limits(limits)
+            .require_exact()
+            .seed(SEED)
+            .shots(0)
+            .unwrap()
+            .shots
+            .is_empty()
+    );
+    assert!(
+        simulate(&noop)
+            .limits(limits)
+            .require_exact()
+            .seed(SEED)
+            .sample_counts(0)
+            .unwrap()
+            .counts
+            .is_empty()
+    );
+    let unmeasured = simulate(&noop)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(16)
+        .unwrap();
+    assert_eq!(unmeasured.shots.len(), 16);
+    assert!(unmeasured.shots.iter().all(Vec::is_empty));
+
+    let mut measured = Circuit::new(n, n);
+    measured.instructions = noop.instructions.clone();
+    for q in 0..n {
+        measured.add_measure(q, q);
+    }
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(16)
+        .unwrap();
+    assert_eq!(shots.shots.len(), 16);
+    for shot in &shots.shots {
+        assert_eq!(shot, &[true, false, false, true, false, false]);
+    }
+
+    let mut repeated = Circuit::new(n, 3);
+    repeated.add_gate(Gate::X, &[0]);
+    repeated.add_gate(Gate::X, &[3]);
+    repeated.add_pauli_rotation(0.4, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    repeated.add_pauli_rotation(0.4, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    for bit in 0..3 {
+        repeated.add_measure(0, bit);
+    }
+    if let Some(shots) = answered(
+        simulate(&repeated)
+            .limits(limits)
+            .require_exact()
+            .seed(SEED)
+            .shots(32),
+    ) {
+        for shot in &shots.shots {
+            assert!(shot[0] == shot[1] && shot[1] == shot[2], "{shot:?}");
+        }
+    }
+}
+
+fn non_static_program(circuit: &Circuit) -> DynamicProgram {
+    let mut builder = DynamicProgramBuilder::new(circuit.num_qubits, circuit.num_classical_bits);
+    builder.begin_if(ClassicalExpr::Const(ClassicalValue::Bool(true)));
+    builder.append(circuit);
+    builder.end().unwrap();
+    let program = builder.build().unwrap();
+    debug_assert!(program.static_circuit().is_none());
+    program
+}
+
+#[test]
+fn hyper_tableau_degenerate_inputs_match_stabilizer() {
+    // 1. Empty 1q and 3q unmeasured circuits.
+    for n in [1usize, 3] {
+        let program = non_static_program(&empty(n));
+        for num_shots in [0usize, 15, 16, 65] {
+            let res = simulate_program(&program)
+                .backend(BackendKind::Stabilizer)
+                .seed(SEED)
+                .shots(num_shots)
+                .unwrap();
+            assert_eq!(res.shots.len(), num_shots);
+            assert!(res.shots.iter().all(Vec::is_empty));
+        }
+    }
+
+    // 2. Single-qubit X + Id no-op measured deterministically.
+    let mut single_x = Circuit::new(1, 1);
+    single_x.add_gate(Gate::Id, &[0]);
+    single_x.add_gate(Gate::X, &[0]);
+    single_x.add_measure(0, 0);
+    let single_x_prog = non_static_program(&single_x);
+    for num_shots in [0usize, 16, 65] {
+        let res = simulate_program(&single_x_prog)
+            .backend(BackendKind::Stabilizer)
+            .seed(SEED)
+            .shots(num_shots)
+            .unwrap();
+        assert_eq!(res.shots.len(), num_shots);
+        assert!(res.shots.iter().all(|s| s == &[true]));
+    }
+
+    // 3. Repeated measurement of one entangled qubit across shot boundaries.
+    let mut repeated = Circuit::new(2, 3);
+    repeated.add_gate(Gate::H, &[0]);
+    repeated.add_gate(Gate::Cx, &[0, 1]);
+    for bit in 0..3 {
+        repeated.add_measure(0, bit);
+    }
+    let repeated_prog = non_static_program(&repeated);
+    for num_shots in [0usize, 15, 16, 64, 65] {
+        let res = simulate_program(&repeated_prog)
+            .backend(BackendKind::Stabilizer)
+            .seed(SEED)
+            .shots(num_shots)
+            .unwrap();
+        assert_eq!(res.shots.len(), num_shots);
+        for shot in &res.shots {
+            assert!(shot[0] == shot[1] && shot[1] == shot[2], "{shot:?}");
+        }
+        if num_shots >= 16 {
+            let mut expected = Vec::with_capacity(num_shots);
+            for shot in 0..num_shots {
+                let mut stab = StabilizerBackend::new(common::mix_seed(SEED, shot));
+                sim::run_on(&mut stab, &repeated).unwrap();
+                expected.push(stab.classical_results().to_vec());
+            }
+            assert_eq!(res.shots, expected, "repeated shots={num_shots}");
+        }
+    }
+
+    // 4. Guarded region no-op on static circuit PerShot route.
+    let mut guarded_noop = Circuit::new(2, 2);
+    guarded_noop.add_measure(0, 0);
+    guarded_noop.instructions.push(
+        guarded(
+            ClassicalCondition::BitIsOne(0),
+            vec![Instruction::Gate {
+                gate: Gate::Id,
+                targets: SmallVec::from_slice(&[1]),
+            }],
+        )
+        .unwrap(),
+    );
+    guarded_noop.add_measure(1, 1);
+    for num_shots in [0usize, 16, 65] {
+        let res = simulate(&guarded_noop)
+            .backend(BackendKind::Stabilizer)
+            .seed(SEED)
+            .shots(num_shots)
+            .unwrap();
+        assert_eq!(res.shots.len(), num_shots);
+        assert!(res.shots.iter().all(|s| s == &[false, false]));
     }
 }

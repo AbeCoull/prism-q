@@ -4,10 +4,12 @@
 use num_complex::Complex64;
 
 use super::detect_multi::{U1GateKind, U1MultiGate2q, Z2Gate2q};
+use super::sample::{right_canonicalize_blocks_generic, sample_blocks_batched_generic};
 use super::tebd::{
     BondLambda, ChargeBlock, ChargeStep, LayerReport, SectorSvdOut, SiteBlocks, TaskDesc,
     U1WorkerScratch, add_scaled_submatrix, apply_diag_1q_sites, execute_sector_tasks,
-    finish_sector_svd, recanonicalize_exact_generic, to_dense_sites_generic,
+    finish_sector_svd, recanonicalize_exact_generic, sector_lambda_pair_conditioned,
+    to_dense_sites_generic,
 };
 use crate::backend::gemm::gemm_nn_seq;
 use crate::backend::mps::svd::scratch_slice;
@@ -104,6 +106,7 @@ struct MultiSectorTask {
     gate: TaskGate,
     q_m: ChargeKey,
     q_l1: Option<ChargeKey>,
+    q_r1: ChargeKey,
     d_l0: usize,
     d_l1: usize,
     d_r0: usize,
@@ -309,17 +312,36 @@ fn build_two_site_z2(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_multi_sector_svd(
     n_sites: usize,
     left: &[SiteBlocks<ChargeKey>],
     right: &[SiteBlocks<ChargeKey>],
     lambda: &[BondLambda<ChargeKey>],
     task: MultiSectorTask,
+    svd_epsilon: f64,
+    max_bond_dim: usize,
     ws: &mut U1WorkerScratch,
 ) -> SectorSvdOut<ChargeKey> {
     let k = task.left_site;
-    let mut x_mat = Vec::new();
+    let m = task.d_l0 + task.d_l1;
+    let n = task.d_r0 + task.d_r1;
+    ws.x_row.clear();
+    ws.x_row.reserve(m * n);
+
+    let lam_r0 = if task.d_r0 > 0 {
+        lambda[k + 2].get(task.q_m)
+    } else {
+        None
+    };
+    let lam_r1 = if task.d_r1 > 0 {
+        lambda[k + 2].get(task.q_r1)
+    } else {
+        None
+    };
+    let need_y = k + 1 < n_sites - 1 && !sector_lambda_pair_conditioned(lam_r0, lam_r1);
     let mut y_mat = Vec::new();
+
     match task.gate {
         TaskGate::U1Multi { gate, c_in_l } => {
             build_two_site_u1_multi(
@@ -333,11 +355,11 @@ fn run_multi_sector_svd(
                 task.d_l1,
                 task.d_r0,
                 task.d_r1,
-                &mut x_mat,
+                &mut ws.x_row,
                 &mut ws.p01,
                 &mut ws.p10,
             );
-            if k + 1 < n_sites - 1 {
+            if need_y {
                 build_two_site_u1_multi(
                     &left[k],
                     &left[k + 1],
@@ -365,11 +387,11 @@ fn run_multi_sector_svd(
                 task.d_l1,
                 task.d_r0,
                 task.d_r1,
-                &mut x_mat,
+                &mut ws.x_row,
                 &mut ws.p01,
                 &mut ws.p10,
             );
-            if k + 1 < n_sites - 1 {
+            if need_y {
                 build_two_site_z2(
                     &left[k],
                     &left[k + 1],
@@ -388,8 +410,19 @@ fn run_multi_sector_svd(
     }
 
     finish_sector_svd(
-        k, &lambda[k], task.q_m, task.q_l1, task.d_l0, task.d_l1, task.d_r0, task.d_r1, x_mat,
-        y_mat, ws,
+        k,
+        &lambda[k],
+        task.q_m,
+        task.q_l1,
+        Some(task.q_r1),
+        task.d_l0,
+        task.d_l1,
+        task.d_r0,
+        task.d_r1,
+        y_mat,
+        svd_epsilon,
+        max_bond_dim,
+        ws,
     )
 }
 
@@ -581,8 +614,9 @@ impl MultiSymMps {
             left_qs.dedup();
 
             for &q_m in &left_qs {
+                let q_r1 = q_m.add_comp(c_out_r);
                 let d_r0 = self.lambda[left_site + 2].dim(q_m);
-                let d_r1 = self.lambda[left_site + 2].dim(q_m.add_comp(c_out_r));
+                let d_r1 = self.lambda[left_site + 2].dim(q_r1);
                 let n = d_r0 + d_r1;
                 if n == 0 {
                     continue;
@@ -601,6 +635,7 @@ impl MultiSymMps {
                     gate: TaskGate::U1Multi { gate, c_in_l },
                     q_m,
                     q_l1,
+                    q_r1,
                     d_l0,
                     d_l1,
                     d_r0,
@@ -630,7 +665,16 @@ impl MultiSymMps {
             limits,
             workspaces,
             |left, right, lambda, tid, ws| {
-                run_multi_sector_svd(n_sites, left, right, lambda, tasks[tid], ws)
+                run_multi_sector_svd(
+                    n_sites,
+                    left,
+                    right,
+                    lambda,
+                    tasks[tid],
+                    svd_epsilon,
+                    max_bond_dim,
+                    ws,
+                )
             },
         )?;
 
@@ -680,6 +724,7 @@ impl MultiSymMps {
                     gate: TaskGate::Z2 { gate },
                     q_m,
                     q_l1: Some(q_flip),
+                    q_r1: q_flip,
                     d_l0,
                     d_l1,
                     d_r0,
@@ -709,7 +754,16 @@ impl MultiSymMps {
             limits,
             workspaces,
             |left, right, lambda, tid, ws| {
-                run_multi_sector_svd(n_sites, left, right, lambda, tasks[tid], ws)
+                run_multi_sector_svd(
+                    n_sites,
+                    left,
+                    right,
+                    lambda,
+                    tasks[tid],
+                    svd_epsilon,
+                    max_bond_dim,
+                    ws,
+                )
             },
         )
     }
@@ -742,9 +796,13 @@ impl MultiSymMps {
         }
     }
 
-    /// Materialize the multi-symmetry block-sparse MPS into dense `SiteTensor`s, folding
-    /// `global_phase` into site 0 and applying any per-site trailing 1q unitary (such as
-    /// `H`-frame un-conjugation or Pauli-X frame restoration).
+    pub(super) fn two_sector_right(&self) -> bool {
+        self.two_sector_right
+    }
+
+    /// Materialize the multi-symmetry block-sparse MPS into dense `SiteTensor`s from
+    /// `self.right`, folding `global_phase` into site 0 and applying any per-site trailing
+    /// 1q unitary (such as `H`-frame un-conjugation or Pauli-X frame restoration).
     pub(super) fn to_dense_sites(
         &self,
         global_phase: Complex64,
@@ -755,7 +813,7 @@ impl MultiSymMps {
         if self.is_z2 {
             to_dense_sites_generic(
                 self.n,
-                &self.left,
+                &self.right,
                 &self.lambda,
                 self.two_sector_right,
                 &Z2ChargeStep,
@@ -769,7 +827,7 @@ impl MultiSymMps {
             let step = U1MultiChargeStep(&self.site_comp);
             to_dense_sites_generic(
                 self.n,
-                &self.left,
+                &self.right,
                 &self.lambda,
                 self.two_sector_right,
                 &step,
@@ -781,4 +839,40 @@ impl MultiSymMps {
             )
         }
     }
+
+    pub(super) fn into_right_parts(self) -> (Vec<SiteBlocks<ChargeKey>>, Vec<u8>) {
+        (self.right, self.site_comp)
+    }
+}
+
+pub(super) fn right_canonicalize_u1_multi_blocks(
+    right: &mut [SiteBlocks<ChargeKey>],
+    site_comp: &[u8],
+) {
+    let step = U1MultiChargeStep(site_comp);
+    right_canonicalize_blocks_generic(right, &step);
+}
+
+pub(super) fn sample_u1_multi_blocks_batched(
+    right: &[SiteBlocks<ChargeKey>],
+    site_comp: &[u8],
+    site_to_logical: &[usize],
+    samples: &mut crate::backend::BasisSamples,
+    seed: u64,
+) -> Result<()> {
+    let step = U1MultiChargeStep(site_comp);
+    sample_blocks_batched_generic(right, &step, site_to_logical, samples, seed)
+}
+
+pub(super) fn right_canonicalize_z2_blocks(right: &mut [SiteBlocks<ChargeKey>]) {
+    right_canonicalize_blocks_generic(right, &Z2ChargeStep);
+}
+
+pub(super) fn sample_z2_blocks_batched(
+    right: &[SiteBlocks<ChargeKey>],
+    site_to_logical: &[usize],
+    samples: &mut crate::backend::BasisSamples,
+    seed: u64,
+) -> Result<()> {
+    sample_blocks_batched_generic(right, &Z2ChargeStep, site_to_logical, samples, seed)
 }

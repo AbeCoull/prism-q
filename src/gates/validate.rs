@@ -38,7 +38,7 @@ pub(super) fn check_unitary_matrix(
             "a unitary needs between 1 and {MAX_UNITARY_QUBITS} qubits, got {num_qubits}"
         )));
     }
-    let dim = 1usize.checked_shl(num_qubits as u32).ok_or_else(|| {
+    let dim = crate::limits::checked_pow2(num_qubits).ok_or_else(|| {
         invalid(format!(
             "unitary width {num_qubits} overflows dimension arithmetic"
         ))
@@ -84,6 +84,115 @@ pub(super) fn check_unitary_matrix(
              above the {UNITARY_EPS:e} tolerance",
             worst.0, worst.1, worst.2
         )));
+    }
+    Ok(())
+}
+
+/// Reject a 2x2 matrix whose entries are non-finite or not unitary within `UNITARY_EPS`.
+pub(super) fn check_unitary_2x2(mat: &[[Complex64; 2]; 2]) -> crate::error::Result<()> {
+    let flat = [mat[0][0], mat[0][1], mat[1][0], mat[1][1]];
+    check_unitary_matrix(&flat, 1)
+}
+
+/// Reject any non-finite angle or matrix entry carried by `gate`.
+///
+/// Leaves unitarity unchecked on internal fused variants (`Gate::Fused`, `Gate::Fused2q`,
+/// `Gate::MultiFused`, `Gate::Multi2q`) so existing internal kernel tests can pass arbitrary
+/// finite matrices.
+pub(super) fn validate_gate_parameters(gate: &Gate) -> crate::error::Result<()> {
+    use crate::error::PrismError;
+
+    let bad_angle = |name: &str, angle: f64| PrismError::InvalidParameter {
+        message: format!("gate `{name}` angle must be finite, got {angle}"),
+    };
+    let bad_entry = |name: &str| PrismError::InvalidParameter {
+        message: format!("gate `{name}` contains a non-finite matrix or phase entry"),
+    };
+    let check_2x2 = |name: &str, mat: &[[Complex64; 2]; 2]| {
+        if mat.iter().flatten().all(|c| c.is_finite()) {
+            Ok(())
+        } else {
+            Err(bad_entry(name))
+        }
+    };
+    let check_4x4 = |name: &str, mat: &[[Complex64; 4]; 4]| {
+        if mat.iter().flatten().all(|c| c.is_finite()) {
+            Ok(())
+        } else {
+            Err(bad_entry(name))
+        }
+    };
+
+    match gate {
+        Gate::Rx(a) | Gate::Ry(a) | Gate::Rz(a) | Gate::P(a) | Gate::Rzz(a) => {
+            if !a.is_finite() {
+                return Err(bad_angle(gate.name(), *a));
+            }
+        }
+        Gate::Cu(mat) => check_2x2(gate.name(), mat)?,
+        Gate::Mcu(data) => check_2x2(gate.name(), &data.mat)?,
+        Gate::Fused(mat) => check_2x2(gate.name(), mat)?,
+        Gate::Fused2q(mat) => check_4x4(gate.name(), mat)?,
+        Gate::BatchPhase(data) => {
+            if !data.phases.iter().all(|(_, p)| p.is_finite()) {
+                return Err(bad_entry(gate.name()));
+            }
+        }
+        Gate::BatchRzz(data) => {
+            if let Some(&(_, _, a)) = data.edges.iter().find(|(_, _, a)| !a.is_finite()) {
+                return Err(bad_angle(gate.name(), a));
+            }
+        }
+        Gate::DiagonalBatch(data) => {
+            let finite = data.entries.iter().all(|entry| match *entry {
+                DiagEntry::Phase1q { d0, d1, .. } => d0.is_finite() && d1.is_finite(),
+                DiagEntry::Phase2q { phase, .. } => phase.is_finite(),
+                DiagEntry::Parity2q { same, diff, .. } => same.is_finite() && diff.is_finite(),
+            });
+            if !finite {
+                return Err(bad_entry(gate.name()));
+            }
+        }
+        Gate::MultiFused(data) => {
+            for (_, mat) in &data.gates {
+                check_2x2(gate.name(), mat)?;
+            }
+        }
+        Gate::Multi2q(data) => {
+            for (_, _, mat) in &data.gates {
+                check_4x4(gate.name(), mat)?;
+            }
+        }
+        Gate::PauliRot(data) => {
+            if !data.theta.is_finite() {
+                return Err(bad_angle(gate.name(), data.theta));
+            }
+        }
+        Gate::MultiPauliRot(data) => {
+            if let Some(&(_, _, a)) = data.rotations.iter().find(|(_, _, a)| !a.is_finite()) {
+                return Err(bad_angle(gate.name(), a));
+            }
+        }
+        Gate::Unitary(data) => {
+            if !data.mat.iter().all(|c| c.is_finite()) {
+                return Err(bad_entry(gate.name()));
+            }
+        }
+        Gate::Id
+        | Gate::X
+        | Gate::Y
+        | Gate::Z
+        | Gate::H
+        | Gate::S
+        | Gate::Sdg
+        | Gate::T
+        | Gate::Tdg
+        | Gate::SX
+        | Gate::SXdg
+        | Gate::Cx
+        | Gate::Cz
+        | Gate::Swap
+        | Gate::QftBlock { .. } => {}
     }
     Ok(())
 }

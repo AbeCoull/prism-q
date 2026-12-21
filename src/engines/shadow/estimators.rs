@@ -856,11 +856,9 @@ impl ClassicalShadow {
         validate_batches(self.num_snapshots, num_batches)?;
         let n = self.num_qubits;
         let expected_len =
-            1usize
-                .checked_shl(n as u32)
-                .ok_or_else(|| PrismError::InvalidParameter {
-                    message: format!("statevector target width {n} overflows addressable length"),
-                })?;
+            crate::limits::checked_pow2(n).ok_or_else(|| PrismError::InvalidParameter {
+                message: format!("statevector target width {n} overflows addressable length"),
+            })?;
         if target.len() != expected_len {
             return Err(PrismError::InvalidParameter {
                 message: format!(

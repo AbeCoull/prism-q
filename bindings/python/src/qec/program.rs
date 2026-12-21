@@ -46,12 +46,13 @@ impl PyQecProgram {
         })
     }
 
-    /// Parse a circuit in the Stim circuit file format.
+    /// Parse a circuit in the Stim circuit file format. Accepts a `str` or any object
+    /// defining `__str__`.
     #[staticmethod]
-    fn from_stim(text: &str) -> PyPrismResult<Self> {
-        Ok(Self {
-            inner: QecProgram::from_stim(text)?,
-        })
+    fn from_stim(text: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let text = extract_text_or_str(text, "QecProgram.from_stim")?;
+        let inner = QecProgram::from_stim(text.to_str()?).map_err(PyPrismError::from)?;
+        Ok(Self { inner })
     }
 
     /// Render the program in the native QEC text format that `from_text` reads.

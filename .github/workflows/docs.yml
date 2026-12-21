@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'tools/circuit-viewer/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs/**'
+      - 'tools/circuit-viewer/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -28,7 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # Held on 0.4 while mdbook-admonish 1.20.0 still requires mdbook ^0.4.40.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: mdbook@0.4.52
       - name: Cache mdBook preprocessors
@@ -59,13 +61,27 @@ jobs:
       - name: Build book
         run: |
           mdbook build docs
-          rm -rf docs/book/atlas
+          rm -rf docs/book/atlas docs/book/viewer
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: steps.scope.outputs.atlas == 'true'
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: docs/atlas/package-lock.json
+      - name: Test Lichen circuit viewer
+        run: node --test tools/circuit-viewer/viewer.test.mjs
+      - name: Include Lichen viewer in documentation deployment
+        run: |
+          mkdir -p docs/book/viewer
+          cp tools/circuit-viewer/index.html \
+             tools/circuit-viewer/viewer.css \
+             tools/circuit-viewer/circuit.mjs \
+             tools/circuit-viewer/gestures.mjs \
+             tools/circuit-viewer/renderer.mjs \
+             tools/circuit-viewer/seed.mjs \
+             tools/circuit-viewer/timeline.mjs \
+             tools/circuit-viewer/viewer.mjs \
+             tools/circuit-viewer/viewport.mjs \
+             docs/book/viewer/
       - name: Cache Playwright browsers
         id: playwright-cache
         if: steps.scope.outputs.atlas == 'true'

@@ -95,6 +95,57 @@ def test_from_stim_parses():
         QecProgram.from_stim("T 0")
 
 
+def test_from_stim_and_dem_from_text_accept_str_objects_and_reject_primitives():
+    import pytest
+
+    class StrWrapper:
+        def __init__(self, text):
+            self._text = text
+
+        def __str__(self):
+            return self._text
+
+    class TextSub(str):
+        pass
+
+    class NoCustomStr:
+        pass
+
+    stim_text = "R 0 1\nH 0\nCX 0 1\nM 0 1\nDETECTOR rec[-1] rec[-2]\n"
+    for source in (StrWrapper(stim_text), TextSub(stim_text)):
+        qp = QecProgram.from_stim(source)
+        assert qp.num_qubits == 2
+        assert qp.num_measurements == 2
+        assert qp.num_detectors == 1
+
+    dem_text = "error(0.05) D0 L0\ndetector(0, 1) D0\n"
+    for source in (StrWrapper(dem_text), TextSub(dem_text)):
+        dem = prism_q.DetectorErrorModel.from_text(source)
+        assert dem.num_mechanisms == 1
+        assert dem.num_detectors == 1
+        assert dem.num_observables == 1
+        assert dem.detector_coords() == [[0.0, 1.0]]
+
+    for bad in (
+        None,
+        42,
+        3.14,
+        True,
+        b"H 0\n",
+        bytearray(b"H 0\n"),
+        ["H 0"],
+        ("H 0",),
+        {"a": 1},
+        {1},
+        object(),
+        NoCustomStr(),
+    ):
+        with pytest.raises(TypeError):
+            QecProgram.from_stim(bad)
+        with pytest.raises(TypeError):
+            prism_q.DetectorErrorModel.from_text(bad)
+
+
 def test_lookback_zero_raises():
     import pytest
 

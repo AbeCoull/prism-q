@@ -791,3 +791,86 @@ fn spectral_dm_10q_scratch_reuse_1q_and_2q_kraus_matches_exact() {
         st.discarded_trace()
     );
 }
+
+#[cfg(feature = "gpu")]
+#[test]
+fn symmetric_jacobi_and_kraus_dephasing_helpers() {
+    use super::linalg_real::{dephase_kraus_1q, symmetric_jacobi_evd_descending};
+
+    let mat = [
+        4.0, 1.0, 0.5, // col 0
+        1.0, 3.0, -0.25, // col 1
+        0.5, -0.25, 2.0, // col 2
+    ];
+    let (evals, evecs) = symmetric_jacobi_evd_descending(&mat, 3).unwrap();
+    assert!(evals[0] >= evals[1] && evals[1] >= evals[2]);
+    let trace_sum: f64 = evals.iter().sum();
+    assert!((trace_sum - 9.0).abs() < 1e-12);
+    for col in 0..3 {
+        let mut norm2 = 0.0;
+        for row in 0..3 {
+            let v = evecs[col * 3 + row];
+            norm2 += v * v;
+        }
+        assert!((norm2 - 1.0).abs() < 1e-12);
+    }
+
+    // Pauli Y is real up to global factor i; relative phase (I + iX)/sqrt(2) is not.
+    let y_op = [
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, -1.0)],
+        [Complex64::new(0.0, 1.0), Complex64::new(0.0, 0.0)],
+    ];
+    assert!(dephase_kraus_1q(&[y_op]).is_some());
+    let s = 0.5_f64.sqrt();
+    let non_real = [
+        [Complex64::new(s, 0.0), Complex64::new(0.0, s)],
+        [Complex64::new(0.0, s), Complex64::new(s, 0.0)],
+    ];
+    assert!(dephase_kraus_1q(&[non_real]).is_none());
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn gpu_spectral_real_mode_retention_and_promotion() {
+    let Ok(ctx) = crate::gpu::GpuContext::new(0) else {
+        return;
+    };
+    let opts = SpectralDmOptions::default();
+    let mut st = SpectralDmState::new_with_gpu(4, opts, ctx.clone()).unwrap();
+    assert!(st.gpu.as_ref().unwrap().is_real());
+
+    // Real gates plus depolarizing and amplitude damping keep the state in 8 B/amp real mode.
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::Ry(0.42), &[0]);
+    c.add_gate(Gate::H, &[1]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Y, &[2]);
+    let mut noise = NoiseModel::uniform_depolarizing(&c, 0.01);
+    noise.after_gate[2].push(NoiseEvent {
+        channel: NoiseChannel::TwoQubitDepolarizing { p: 0.02 },
+        qubits: smallvec::smallvec![0, 1],
+    });
+    st.evolve(&c, Some(&noise)).unwrap();
+    assert!(st.gpu.as_ref().unwrap().is_real());
+
+    // A non-real gate promotes to complex mode in place.
+    st.apply_gate(&Gate::Rz(0.37), &[0]).unwrap();
+    assert!(!st.gpu.as_ref().unwrap().is_real());
+
+    // A Y-asymmetric custom Kraus channel also promotes cleanly from real mode.
+    let mut st2 = SpectralDmState::new_with_gpu(3, opts, ctx).unwrap();
+    st2.apply_gate(&Gate::Ry(0.5), &[0]).unwrap();
+    assert!(st2.gpu.as_ref().unwrap().is_real());
+    let s = 0.5_f64.sqrt();
+    let k0 = [
+        [Complex64::new(0.8_f64.sqrt(), 0.0), ZERO],
+        [ZERO, Complex64::new(0.8_f64.sqrt(), 0.0)],
+    ];
+    let a = 0.2_f64.sqrt() * s;
+    let k1 = [
+        [Complex64::new(a, 0.0), Complex64::new(0.0, a)],
+        [Complex64::new(0.0, a), Complex64::new(a, 0.0)],
+    ];
+    st2.apply_1q_kraus(0, &[k0, k1]).unwrap();
+    assert!(!st2.gpu.as_ref().unwrap().is_real());
+}

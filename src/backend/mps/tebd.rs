@@ -21,6 +21,8 @@ use super::svd::{
     fill_scaled_u_site_data, fill_scaled_vt_data, fill_vt_site_data, scratch_slice,
     svd_with_workspace_seq, truncated_svd_rank,
 };
+#[cfg(feature = "parallel")]
+use super::svd::{absorb_upper_right_seq, try_gram_evd_factor_seq};
 use super::{GAUGE_RANK, MpsBackend, ONE, SiteTensor, ZERO};
 use crate::backend::gemm::{gemm_col_adj_row_seq, gemm_nh_seq, gemm_nn_seq};
 use crate::circuit::Instruction;
@@ -54,6 +56,26 @@ const MIN_PAR_LAYER_FLOPS: usize = 32_768;
 const RECANON_DISCARD_THRESHOLD: f64 = 5e-3;
 /// Minimum bond norm floor below which Hastings TEBD recanonicalizes immediately.
 const RECANON_NORM_FLOOR: f64 = 1e-4;
+/// Minimum `lambda_min / lambda_max` ratio admitted by the `O(chi^2)` `Lambda^{-1}`
+/// update fast path before falling back to inversion-free Hastings GEMMs.
+const LAMBDA_INV_COND_FLOOR: f64 = 1e-4;
+
+#[inline]
+fn lambda_is_conditioned(lam: &[f64]) -> bool {
+    if lam.is_empty() {
+        return false;
+    }
+    let mut min_v = f64::INFINITY;
+    let mut max_v = 0.0f64;
+    for &v in lam {
+        if !v.is_finite() || v <= 0.0 {
+            return false;
+        }
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    max_v > 1e-100 && min_v >= LAMBDA_INV_COND_FLOOR * max_v
+}
 
 const ID_2X2: [[Complex64; 2]; 2] = [[ONE, ZERO], [ZERO, ONE]];
 
@@ -105,22 +127,39 @@ struct DenseWorkerScratch {
     x_row: Vec<Complex64>,
     y_row: Vec<Complex64>,
     theta_col: Vec<Complex64>,
+    inv_lam: Vec<f64>,
 }
 
-/// Per-bond output produced by one parallel Hastings two-site update.
-struct BondUpdateOut {
-    left_site: usize,
-    left_k: SiteTensor,
-    right_k: SiteTensor,
-    left_k1: SiteTensor,
-    right_k1: SiteTensor,
+/// Reusable per-bond output buffers swapped with `DenseHastingsMps` tensors after each
+/// layer so steady-state bond updates allocate nothing.
+#[derive(Default)]
+struct BondUpdateBuffers {
+    left_k: Vec<Complex64>,
+    right_k: Vec<Complex64>,
+    left_k1: Vec<Complex64>,
+    right_k1: Vec<Complex64>,
     lambda_mid: Vec<f64>,
+}
+
+/// Scalar metadata produced by one parallel Hastings two-site update.
+#[derive(Clone, Copy, Default)]
+struct BondUpdateMeta {
+    left_site: usize,
+    bl: usize,
+    br: usize,
     chi_new: usize,
     rel_d: f64,
     angle: f64,
     bond_norm: f64,
     zero_norm: bool,
     dropped_resolvable: bool,
+    used_gram_evd: bool,
+}
+
+#[derive(Default)]
+struct BondUpdateSlot {
+    bufs: BondUpdateBuffers,
+    meta: BondUpdateMeta,
 }
 
 /// Truncation and norm metrics returned by one TEBD layer.
@@ -130,6 +169,7 @@ struct DenseLayerReport {
     sum_angle: f64,
     min_bond_norm: f64,
     dropped_resolvable: bool,
+    used_gram_evd: bool,
 }
 
 /// Dense inversion-free Hastings canonical MPS (`0`-based bond indexing).
@@ -146,6 +186,9 @@ struct DenseHastingsMps {
     right: Vec<SiteTensor>,
     lambda: Vec<Vec<f64>>,
     norm_scale: f64,
+    slots: Vec<std::sync::Mutex<BondUpdateSlot>>,
+    bond_flops: Vec<(usize, usize)>,
+    bond_ws: Vec<u128>,
 }
 
 /// Apply 4x4 gate `g` to contracted row-major two-site tensor `theta` of shape
@@ -186,7 +229,7 @@ fn apply_gate_4x4_row_major(
 }
 
 /// Evaluate one two-site Hastings update on `(k, k + 1)` using only worker-local
-/// scratch and sequential BLAS/SVD kernels.
+/// scratch, reusable output buffers, and sequential BLAS/Gram-EVD/SVD kernels.
 #[allow(clippy::too_many_arguments)]
 fn run_dense_bond_update(
     n_sites: usize,
@@ -198,7 +241,8 @@ fn run_dense_bond_update(
     max_bond_dim: usize,
     svd_epsilon: f64,
     ws: &mut DenseWorkerScratch,
-) -> BondUpdateOut {
+    bufs: &mut BondUpdateBuffers,
+) -> BondUpdateMeta {
     let bl = left[k].bond_left;
     let bm = left[k].bond_right;
     let br = right[k + 1].bond_right;
@@ -214,7 +258,7 @@ fn run_dense_bond_update(
         apply_gate_4x4_row_major(x_row, &ws.theta_buf[..total], gate, bl, br);
     }
 
-    // 2. Theta = Lambda[k] * X in column-major `(rows, cols)` for thin SVD.
+    // 2. Theta = Lambda[k] * X in column-major `(rows, cols)` for thin factorization.
     {
         let lam_k = &lambda[k];
         let x_row = &ws.x_row[..total];
@@ -235,9 +279,33 @@ fn run_dense_bond_update(
         }
     }
 
-    // 3. Sequential thin SVD on the calling worker thread.
-    svd_with_workspace_seq(&mut ws.svd, &ws.theta_col[..total], rows, cols);
-    let chi_new = truncated_svd_rank(&ws.svd.result.s, svd_epsilon, max_bond_dim);
+    // 3. Sequential one-sided Gram EVD when conditioned, else thin SVD on the worker thread.
+    #[cfg(feature = "parallel")]
+    let (chi_new, used_gram_evd) = if let Some(chi) = try_gram_evd_factor_seq(
+        &mut ws.svd,
+        &ws.theta_col[..total],
+        rows,
+        cols,
+        svd_epsilon,
+        max_bond_dim,
+    ) {
+        (chi, true)
+    } else {
+        svd_with_workspace_seq(&mut ws.svd, &ws.theta_col[..total], rows, cols);
+        (
+            truncated_svd_rank(&ws.svd.result.s, svd_epsilon, max_bond_dim),
+            false,
+        )
+    };
+    #[cfg(not(feature = "parallel"))]
+    let (chi_new, used_gram_evd) = {
+        svd_with_workspace_seq(&mut ws.svd, &ws.theta_col[..total], rows, cols);
+        (
+            truncated_svd_rank(&ws.svd.result.s, svd_epsilon, max_bond_dim),
+            false,
+        )
+    };
+
     let s = &ws.svd.result.s;
     let kept_sq: f64 = s[..chi_new].iter().map(|&v| v * v).sum();
     let disc_sq: f64 = if chi_new < s.len() {
@@ -258,25 +326,39 @@ fn run_dense_bond_update(
         discards_resolvable_weight(s, chi_new) || (chi_new < s.len() && chi_new == max_bond_dim);
 
     // 4. Extract left[k] = U[:, 0..chi_new] and right[k + 1] = Vt[0..chi_new, :].
-    let mut left_k_data = Vec::with_capacity(rows * chi_new);
     fill_isometry_site_data(
-        &mut left_k_data,
+        &mut bufs.left_k,
         &ws.svd.result.u,
         ws.svd.result.u_rows,
         bl,
         chi_new,
     );
-    let mut right_k1_data = Vec::with_capacity(chi_new * cols);
-    fill_vt_site_data(&mut right_k1_data, &ws.svd.result, chi_new, 2, br);
+    fill_vt_site_data(&mut bufs.right_k1, &ws.svd.result, chi_new, 2, br);
 
-    // 5. Extract right[k]: U * S at left boundary, X * V in interior.
-    let mut right_k_data = Vec::with_capacity(rows * chi_new);
+    // 5. Extract right[k]: U * S at left boundary, Lambda[k]^{-1} * U * S when conditioned,
+    //    or exact Hastings X * V fallback.
     if k == 0 {
-        fill_scaled_u_site_data(&mut right_k_data, &ws.svd.result, bl, chi_new);
+        fill_scaled_u_site_data(&mut bufs.right_k, &ws.svd.result, bl, chi_new);
+    } else if lambda_is_conditioned(&lambda[k]) {
+        bufs.right_k.resize(rows * chi_new, ZERO);
+        let inv_lam = scratch_slice(&mut ws.inv_lam, bl);
+        for (dst, &v) in inv_lam.iter_mut().zip(&lambda[k]) {
+            *dst = 1.0 / v;
+        }
+        let u = &ws.svd.result.u;
+        let u_rows = ws.svd.result.u_rows;
+        let s = &ws.svd.result.s;
+        for r in 0..rows {
+            let inv = inv_lam[r >> 1];
+            let dst_row = &mut bufs.right_k[r * chi_new..(r + 1) * chi_new];
+            for (c, dst) in dst_row.iter_mut().enumerate() {
+                *dst = u[c * u_rows + r] * (s[c] * inv);
+            }
+        }
     } else {
-        right_k_data.resize(rows * chi_new, ZERO);
+        bufs.right_k.resize(rows * chi_new, ZERO);
         gemm_nh_seq(
-            &mut right_k_data,
+            &mut bufs.right_k[..rows * chi_new],
             &ws.x_row[..total],
             &ws.svd.result.vt[..chi_new * cols],
             rows,
@@ -285,18 +367,37 @@ fn run_dense_bond_update(
         );
     }
 
-    // 6. Extract left[k + 1]: S * Vt at right boundary, U^H * Y in interior.
-    let mut left_k1_data = Vec::with_capacity(chi_new * cols);
+    // 6. Extract left[k + 1]: S * Vt at right boundary, S * Vt * Lambda[k + 2]^{-1} when
+    //    conditioned, or exact Hastings U^H * Y fallback.
     if k + 1 == n_sites - 1 {
-        fill_scaled_vt_data(&mut left_k1_data, &ws.svd.result, chi_new, 2, br);
+        fill_scaled_vt_data(&mut bufs.left_k1, &ws.svd.result, chi_new, 2, br);
+    } else if lambda_is_conditioned(&lambda[k + 2]) {
+        bufs.left_k1.resize(chi_new * cols, ZERO);
+        let inv_lam = scratch_slice(&mut ws.inv_lam, br);
+        for (dst, &v) in inv_lam.iter_mut().zip(&lambda[k + 2]) {
+            *dst = 1.0 / v;
+        }
+        let vt = &ws.svd.result.vt;
+        let s = &ws.svd.result.s;
+        for c in 0..chi_new {
+            let sc = s[c];
+            let src_row = &vt[c * cols..(c + 1) * cols];
+            let dst_row = &mut bufs.left_k1[c * cols..(c + 1) * cols];
+            for phys in 0..2 {
+                let off = phys * br;
+                for beta in 0..br {
+                    dst_row[off + beta] = src_row[off + beta] * (sc * inv_lam[beta]);
+                }
+            }
+        }
     } else {
         let theta = scratch_slice(&mut ws.theta_buf, total);
         gemm_nn_seq(theta, &left[k].data, &left[k + 1].data, rows, bm, cols);
         let y_row = scratch_slice(&mut ws.y_row, total);
         apply_gate_4x4_row_major(y_row, &ws.theta_buf[..total], gate, bl, br);
-        left_k1_data.resize(chi_new * cols, ZERO);
+        bufs.left_k1.resize(chi_new * cols, ZERO);
         gemm_col_adj_row_seq(
-            &mut left_k1_data,
+            &mut bufs.left_k1[..chi_new * cols],
             &ws.svd.result.u[..chi_new * rows],
             &ws.y_row[..total],
             rows,
@@ -305,35 +406,21 @@ fn run_dense_bond_update(
         );
     }
 
-    BondUpdateOut {
+    bufs.lambda_mid.clear();
+    bufs.lambda_mid
+        .extend_from_slice(&ws.svd.result.s[..chi_new]);
+
+    BondUpdateMeta {
         left_site: k,
-        left_k: SiteTensor {
-            bond_left: bl,
-            bond_right: chi_new,
-            data: left_k_data,
-        },
-        right_k: SiteTensor {
-            bond_left: bl,
-            bond_right: chi_new,
-            data: right_k_data,
-        },
-        left_k1: SiteTensor {
-            bond_left: chi_new,
-            bond_right: br,
-            data: left_k1_data,
-        },
-        right_k1: SiteTensor {
-            bond_left: chi_new,
-            bond_right: br,
-            data: right_k1_data,
-        },
-        lambda_mid: ws.svd.result.s[..chi_new].to_vec(),
+        bl,
+        br,
         chi_new,
         rel_d,
         angle,
         bond_norm,
         zero_norm,
         dropped_resolvable,
+        used_gram_evd,
     }
 }
 
@@ -366,6 +453,9 @@ impl DenseHastingsMps {
                 right,
                 lambda,
                 norm_scale,
+                slots: Vec::new(),
+                bond_flops: Vec::new(),
+                bond_ws: Vec::new(),
             });
         }
 
@@ -375,6 +465,9 @@ impl DenseHastingsMps {
             right: Vec::new(),
             lambda: vec![vec![1.0]; n + 1],
             norm_scale: 1.0,
+            slots: Vec::new(),
+            bond_flops: Vec::new(),
+            bond_ws: Vec::new(),
         };
         mps.recanonicalize_exact(ws)?;
         Ok(mps)
@@ -397,42 +490,78 @@ impl DenseHastingsMps {
             let br = cur_left[k].bond_right;
             let rows = bl * 2;
             let cols = br;
-            let mat = scratch_slice(&mut ws.theta_col, rows * cols);
-            let src = &cur_left[k].data;
-            for r in 0..rows {
-                let row_off = r * cols;
-                for c in 0..cols {
-                    mat[c * rows + r] = src[row_off + c];
+            #[cfg(feature = "parallel")]
+            let used_chol = ws
+                .qr
+                .try_cholesky_qr_right_seq(&cur_left[k].data, rows, cols);
+            #[cfg(not(feature = "parallel"))]
+            let used_chol = false;
+
+            if used_chol {
+                #[cfg(feature = "parallel")]
+                {
+                    let mut q_data = Vec::with_capacity(rows * cols);
+                    q_data.extend_from_slice(&ws.qr.q[..rows * cols]);
+                    q_sites.push(SiteTensor {
+                        bond_left: bl,
+                        bond_right: cols,
+                        data: q_data,
+                    });
+
+                    let next_br = cur_left[k + 1].bond_right;
+                    let next_cols = 2 * next_br;
+                    let mut next_data = vec![ZERO; cols * next_cols];
+                    absorb_upper_right_seq(
+                        &mut next_data,
+                        &ws.qr.r[..cols * cols],
+                        &cur_left[k + 1].data,
+                        cols,
+                        next_cols,
+                    );
+                    cur_left[k + 1] = SiteTensor {
+                        bond_left: cols,
+                        bond_right: next_br,
+                        data: next_data,
+                    };
                 }
+            } else {
+                let mat = scratch_slice(&mut ws.theta_col, rows * cols);
+                let src = &cur_left[k].data;
+                for r in 0..rows {
+                    let row_off = r * cols;
+                    for c in 0..cols {
+                        mat[c * rows + r] = src[row_off + c];
+                    }
+                }
+                ws.qr
+                    .factorize_seq(&ws.theta_col[..rows * cols], rows, cols);
+                let rank = ws.qr.rank;
+
+                let mut q_data = Vec::with_capacity(rows * rank);
+                fill_isometry_site_data(&mut q_data, &ws.qr.q, rows, bl, rank);
+                q_sites.push(SiteTensor {
+                    bond_left: bl,
+                    bond_right: rank,
+                    data: q_data,
+                });
+
+                let next_br = cur_left[k + 1].bond_right;
+                let next_cols = 2 * next_br;
+                let mut next_data = vec![ZERO; rank * next_cols];
+                gemm_nn_seq(
+                    &mut next_data,
+                    &ws.qr.r[..rank * cols],
+                    &cur_left[k + 1].data,
+                    rank,
+                    cols,
+                    next_cols,
+                );
+                cur_left[k + 1] = SiteTensor {
+                    bond_left: rank,
+                    bond_right: next_br,
+                    data: next_data,
+                };
             }
-            ws.qr
-                .factorize_seq(&ws.theta_col[..rows * cols], rows, cols);
-            let rank = ws.qr.rank;
-
-            let mut q_data = Vec::with_capacity(rows * rank);
-            fill_isometry_site_data(&mut q_data, &ws.qr.q, rows, bl, rank);
-            q_sites.push(SiteTensor {
-                bond_left: bl,
-                bond_right: rank,
-                data: q_data,
-            });
-
-            let next_br = cur_left[k + 1].bond_right;
-            let next_cols = 2 * next_br;
-            let mut next_data = vec![ZERO; rank * next_cols];
-            gemm_nn_seq(
-                &mut next_data,
-                &ws.qr.r[..rank * cols],
-                &cur_left[k + 1].data,
-                rank,
-                cols,
-                next_cols,
-            );
-            cur_left[k + 1] = SiteTensor {
-                bond_left: rank,
-                bond_right: next_br,
-                data: next_data,
-            };
         }
 
         // Normalize center tensor at `n - 1` and record the scalar norm factor.
@@ -647,12 +776,13 @@ impl DenseHastingsMps {
                 sum_angle: 0.0,
                 min_bond_norm: f64::INFINITY,
                 dropped_resolvable: false,
+                used_gram_evd: false,
             });
         }
 
         // Check workspace budget and compute LPT scheduling weights.
-        let mut bond_flops: Vec<(usize, usize)> = Vec::with_capacity(num_pairs);
-        let mut bond_ws: Vec<u128> = Vec::with_capacity(num_pairs);
+        self.bond_flops.clear();
+        self.bond_ws.clear();
         let mut total_flops = 0usize;
         for (pair_idx, &(k, _)) in layer.bonds.iter().enumerate() {
             let bl = self.left[k].bond_left;
@@ -661,13 +791,14 @@ impl DenseHastingsMps {
             let cols = 2 * br;
             let flops = rows.saturating_mul(cols).saturating_mul(rows.min(cols));
             total_flops = total_flops.saturating_add(flops);
-            bond_flops.push((pair_idx, flops));
-            bond_ws.push(24u128 * (bl as u128) * (br as u128));
+            self.bond_flops.push((pair_idx, flops));
+            self.bond_ws.push(24u128 * (bl as u128) * (br as u128));
         }
 
         let active_workers = workspaces.len().min(num_pairs).max(1);
-        bond_ws.sort_unstable_by(|a, b| b.cmp(a));
-        let peak_ws: u128 = bond_ws
+        self.bond_ws.sort_unstable_by(|a, b| b.cmp(a));
+        let peak_ws: u128 = self
+            .bond_ws
             .iter()
             .take(active_workers)
             .copied()
@@ -681,112 +812,124 @@ impl DenseHastingsMps {
             ));
         }
 
+        if self.slots.len() < num_pairs {
+            self.slots.resize_with(num_pairs, || {
+                std::sync::Mutex::new(BondUpdateSlot::default())
+            });
+        }
+
         let n_sites = self.n;
 
         #[cfg(feature = "parallel")]
-        let outs: Vec<BondUpdateOut> =
-            if active_workers > 1 && num_pairs > 1 && total_flops >= MIN_PAR_LAYER_FLOPS {
-                bond_flops.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
-                let slots: Vec<std::sync::Mutex<Option<BondUpdateOut>>> = (0..num_pairs)
-                    .map(|_| std::sync::Mutex::new(None))
-                    .collect();
-                let next = AtomicUsize::new(0);
-                let left_ref: &[SiteTensor] = &self.left;
-                let right_ref: &[SiteTensor] = &self.right;
-                let lambda_ref: &[Vec<f64>] = &self.lambda;
-                workspaces[..active_workers].par_iter_mut().for_each(|ws| {
-                    loop {
-                        let pos = next.fetch_add(1, Ordering::Relaxed);
-                        if pos >= num_pairs {
-                            break;
-                        }
-                        let pair_idx = bond_flops[pos].0;
-                        let (k, ref gate) = layer.bonds[pair_idx];
-                        let res = run_dense_bond_update(
-                            n_sites,
-                            k,
-                            gate,
-                            left_ref,
-                            right_ref,
-                            lambda_ref,
-                            max_bond_dim,
-                            svd_epsilon,
-                            ws,
-                        );
-                        *slots[pair_idx].lock().unwrap() = Some(res);
+        if active_workers > 1 && num_pairs > 1 && total_flops >= MIN_PAR_LAYER_FLOPS {
+            self.bond_flops
+                .sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+            let next = AtomicUsize::new(0);
+            let left_ref: &[SiteTensor] = &self.left;
+            let right_ref: &[SiteTensor] = &self.right;
+            let lambda_ref: &[Vec<f64>] = &self.lambda;
+            let slots_ref: &[std::sync::Mutex<BondUpdateSlot>] = &self.slots[..num_pairs];
+            let bond_flops_ref: &[(usize, usize)] = &self.bond_flops;
+            workspaces[..active_workers].par_iter_mut().for_each(|ws| {
+                loop {
+                    let pos = next.fetch_add(1, Ordering::Relaxed);
+                    if pos >= num_pairs {
+                        break;
                     }
-                });
-                slots
-                    .into_iter()
-                    .map(|m| m.into_inner().unwrap().unwrap())
-                    .collect()
-            } else {
-                let ws = &mut workspaces[0];
-                layer
-                    .bonds
-                    .iter()
-                    .map(|&(k, ref gate)| {
-                        run_dense_bond_update(
-                            n_sites,
-                            k,
-                            gate,
-                            &self.left,
-                            &self.right,
-                            &self.lambda,
-                            max_bond_dim,
-                            svd_epsilon,
-                            ws,
-                        )
-                    })
-                    .collect()
-            };
-
-        #[cfg(not(feature = "parallel"))]
-        let outs: Vec<BondUpdateOut> = {
-            let _ = (total_flops, bond_flops);
-            let ws = &mut workspaces[0];
-            layer
-                .bonds
-                .iter()
-                .map(|&(k, ref gate)| {
-                    run_dense_bond_update(
+                    let pair_idx = bond_flops_ref[pos].0;
+                    let (k, ref gate) = layer.bonds[pair_idx];
+                    let mut slot = slots_ref[pair_idx].lock().unwrap();
+                    let meta = run_dense_bond_update(
                         n_sites,
                         k,
                         gate,
-                        &self.left,
-                        &self.right,
-                        &self.lambda,
+                        left_ref,
+                        right_ref,
+                        lambda_ref,
                         max_bond_dim,
                         svd_epsilon,
                         ws,
-                    )
-                })
-                .collect()
-        };
+                        &mut slot.bufs,
+                    );
+                    slot.meta = meta;
+                }
+            });
+        } else {
+            let ws = &mut workspaces[0];
+            for (pair_idx, &(k, ref gate)) in layer.bonds.iter().enumerate() {
+                let slot = self.slots[pair_idx].get_mut().unwrap();
+                slot.meta = run_dense_bond_update(
+                    n_sites,
+                    k,
+                    gate,
+                    &self.left,
+                    &self.right,
+                    &self.lambda,
+                    max_bond_dim,
+                    svd_epsilon,
+                    ws,
+                    &mut slot.bufs,
+                );
+            }
+        }
 
-        // Deterministic commit and reduction in layer index order.
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = total_flops;
+            let ws = &mut workspaces[0];
+            for (pair_idx, &(k, ref gate)) in layer.bonds.iter().enumerate() {
+                let slot = self.slots[pair_idx].get_mut().unwrap();
+                slot.meta = run_dense_bond_update(
+                    n_sites,
+                    k,
+                    gate,
+                    &self.left,
+                    &self.right,
+                    &self.lambda,
+                    max_bond_dim,
+                    svd_epsilon,
+                    ws,
+                    &mut slot.bufs,
+                );
+            }
+        }
+
+        // Deterministic commit and reduction in layer index order, swapping recycled buffers.
         let mut peak_bond = 1usize;
         let mut sum_rel_d = 0.0f64;
         let mut sum_angle = 0.0f64;
         let mut min_bond_norm = f64::INFINITY;
         let mut dropped_resolvable = false;
+        let mut used_gram_evd = false;
 
-        for out in outs {
-            if out.zero_norm {
+        for slot_mutex in &mut self.slots[..num_pairs] {
+            let slot = slot_mutex.get_mut().unwrap();
+            let meta = slot.meta;
+            if meta.zero_norm {
                 require_weight([0.0, 0.0])?;
             }
-            let k = out.left_site;
-            self.left[k] = out.left_k;
-            self.right[k] = out.right_k;
-            self.left[k + 1] = out.left_k1;
-            self.right[k + 1] = out.right_k1;
-            self.lambda[k + 1] = out.lambda_mid;
+            let k = meta.left_site;
+            let chi = meta.chi_new;
+            std::mem::swap(&mut self.left[k].data, &mut slot.bufs.left_k);
+            self.left[k].bond_left = meta.bl;
+            self.left[k].bond_right = chi;
+            std::mem::swap(&mut self.right[k].data, &mut slot.bufs.right_k);
+            self.right[k].bond_left = meta.bl;
+            self.right[k].bond_right = chi;
+            std::mem::swap(&mut self.left[k + 1].data, &mut slot.bufs.left_k1);
+            self.left[k + 1].bond_left = chi;
+            self.left[k + 1].bond_right = meta.br;
+            std::mem::swap(&mut self.right[k + 1].data, &mut slot.bufs.right_k1);
+            self.right[k + 1].bond_left = chi;
+            self.right[k + 1].bond_right = meta.br;
+            std::mem::swap(&mut self.lambda[k + 1], &mut slot.bufs.lambda_mid);
 
-            peak_bond = peak_bond.max(out.chi_new);
-            sum_rel_d += out.rel_d;
-            sum_angle += out.angle;
-            min_bond_norm = min_bond_norm.min(out.bond_norm);
-            dropped_resolvable |= out.dropped_resolvable;
+            peak_bond = peak_bond.max(chi);
+            sum_rel_d += meta.rel_d;
+            sum_angle += meta.angle;
+            min_bond_norm = min_bond_norm.min(meta.bond_norm);
+            dropped_resolvable |= meta.dropped_resolvable;
+            used_gram_evd |= meta.used_gram_evd;
         }
 
         Ok(DenseLayerReport {
@@ -795,6 +938,7 @@ impl DenseHastingsMps {
             sum_angle,
             min_bond_norm,
             dropped_resolvable,
+            used_gram_evd,
         })
     }
 }
@@ -1191,7 +1335,7 @@ impl MpsBackend {
 
     /// Execute an extracted `DenseTebdPlan` through inversion-free Hastings canonical TEBD.
     pub(super) fn execute_dense_tebd_plan(&mut self, plan: &DenseTebdPlan) -> Result<()> {
-        self.fresh_zero = false;
+        self.mark_mutated();
         if plan.layers.is_empty() {
             for &(site, ref mat) in &plan.trailing_1q {
                 self.apply_single_qubit_gate(site, mat);
@@ -1214,6 +1358,7 @@ impl MpsBackend {
         let num_layers = plan.layers.len();
         let mut cum_d_since_recanon = 0.0f64;
         let mut any_resolvable_drop = false;
+        let mut gram_evd_since_recanon = false;
 
         for (layer_idx, layer) in plan.layers.iter().enumerate() {
             let report = match mps.apply_layer(
@@ -1226,19 +1371,20 @@ impl MpsBackend {
             ) {
                 Ok(report) => report,
                 Err(err) => {
-                    self.sites = mps.left;
+                    self.sites = mps.right;
                     self.center = None;
                     return Err(err);
                 }
             };
             self.bond_high_water = self.bond_high_water.max(report.peak_bond);
             any_resolvable_drop |= report.dropped_resolvable;
+            gram_evd_since_recanon |= report.used_gram_evd;
             if report.sum_rel_d > 0.0 || report.sum_angle > 0.0 {
                 self.truncation_discarded += report.sum_rel_d;
                 self.truncation_angle += report.sum_angle;
                 cum_d_since_recanon += report.sum_rel_d;
                 if let Err(err) = self.check_min_fidelity() {
-                    self.sites = mps.left;
+                    self.sites = mps.right;
                     self.center = None;
                     return Err(err);
                 }
@@ -1248,11 +1394,12 @@ impl MpsBackend {
                 && layer_idx + 1 < num_layers
             {
                 if let Err(err) = mps.recanonicalize_exact(&mut workspaces[0]) {
-                    self.sites = mps.left;
+                    self.sites = mps.right;
                     self.center = None;
                     return Err(err);
                 }
                 cum_d_since_recanon = 0.0;
+                gram_evd_since_recanon = false;
             }
         }
 
@@ -1261,22 +1408,24 @@ impl MpsBackend {
                 && (any_resolvable_drop
                     || (self.svd_epsilon > 0.0 && self.bond_high_water >= GAUGE_RANK)));
 
-        if wants_center && cum_d_since_recanon > 0.0 {
-            mps.recanonicalize_exact(&mut workspaces[0])?;
-        }
-
         if (mps.norm_scale - 1.0).abs() > 1e-15 {
-            for z in &mut mps.left[mps.n - 1].data {
+            for z in &mut mps.right[0].data {
                 *z *= mps.norm_scale;
             }
         }
 
-        self.sites = mps.left;
-        self.center = if wants_center {
-            Some(self.num_qubits - 1)
+        self.sites = mps.right;
+        if wants_center {
+            if cum_d_since_recanon > 0.0 || gram_evd_since_recanon {
+                self.right_canonicalize_to_zero();
+            } else {
+                self.center = Some(0);
+            }
+        } else if cum_d_since_recanon == 0.0 && !gram_evd_since_recanon {
+            self.center = Some(0);
         } else {
-            None
-        };
+            self.center = None;
+        }
 
         for &(site, ref mat) in &plan.trailing_1q {
             self.apply_single_qubit_gate(site, mat);

@@ -1,0 +1,1635 @@
+{
+  "generated_utc": "2026-12-19T05:15:45Z",
+  "profile": "standard",
+  "seed": 42,
+  "shard": "1/1",
+  "alpha": 0.0001,
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+    "cpu_count": 24,
+    "python_version": "3.14.0",
+    "numpy_version": "2.5.5",
+    "prism_q_version": "0.40.0",
+    "git_commit": "e749c8b0c73c",
+    "git_dirty": true,
+    "gpu_available": false,
+    "gpu_devices": [],
+    "gpu_reason": "backend `gpu` is incompatible: this build was built without GPU support; rebuild the bindings with the `gpu` feature",
+    "mpi_runtime_verified": false,
+    "avx512_runtime_verified": false,
+    "neon_runtime_verified": false
+  },
+  "kani_formal_verification": {
+    "total_harnesses": 113,
+    "unique_files": 29,
+    "ci_matrix_legs": [
+      "words-tail",
+      "words-chunk",
+      "words-nt",
+      "xor-and-propagate",
+      "hyper-tableau-avx2",
+      "index",
+      "unitary-and-gpu-index",
+      "backend-and-engine-index",
+      "algebra-and-subspace",
+      "plan-limits-fusion-replay",
+      "words",
+      "xor-words",
+      "propagate",
+      "statevector"
+    ],
+    "by_module": {
+      "backend/density_matrix": 2,
+      "backend/mpo": 1,
+      "backend/mps": 1,
+      "backend/probability": 2,
+      "backend/proofs.rs": 12,
+      "backend/real_statevector": 1,
+      "backend/stabilizer": 14,
+      "backend/statevector": 12,
+      "backend/word_ops_proofs.rs": 8,
+      "circuit/fusion": 3,
+      "circuit/qft_recognition.rs": 1,
+      "circuit/replay": 4,
+      "engines/clifford_register": 3,
+      "engines/compiled": 20,
+      "engines/cubic_phase": 1,
+      "engines/hyper_tableau_proofs.rs": 7,
+      "engines/spectral_dm": 1,
+      "engines/subspace": 4,
+      "gates/tile.rs": 3,
+      "limits/limits_proofs.rs": 4,
+      "observable.rs": 3,
+      "qec/coherent_bmps": 1,
+      "sim/plan": 5
+    },
+    "harnesses": [
+      {
+        "file": "src/backend/density_matrix/index_proofs.rs",
+        "harness": "dm_block_layout_is_in_bounds_and_bijective"
+      },
+      {
+        "file": "src/backend/density_matrix/index_proofs.rs",
+        "harness": "dm_wide_sweep_contiguous_within_low_run"
+      },
+      {
+        "file": "src/backend/mpo/daoe.rs",
+        "harness": "daoe_weight_automaton_bounds_and_excess"
+      },
+      {
+        "file": "src/backend/mps/mitm_contract.rs",
+        "harness": "mitm_contract_indexing_and_chunking_in_bounds"
+      },
+      {
+        "file": "src/backend/probability/mod.rs",
+        "harness": "factored_len_does_not_overflow"
+      },
+      {
+        "file": "src/backend/probability/mod.rs",
+        "harness": "factored_iter_len_does_not_overflow"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "insert_zero_bit_clears_the_bit_and_removes_back"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "insert_zero_bit_is_strictly_monotone"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "basis_samples_bit_index_in_bounds_and_disjoint"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "basis_samples_set_bit_roundtrip"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_expand_2q_matches_chained_insert_zero_bit"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k1"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k2"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k3"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k4"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k5"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_insert_zero_bits_k5_ozaki_pad_and_offset"
+      },
+      {
+        "file": "src/backend/proofs.rs",
+        "harness": "gpu_tiled_1q_pair_partitions_tile"
+      },
+      {
+        "file": "src/backend/real_statevector/kernels.rs",
+        "harness": "real_subcube_offsets_in_bounds"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_1q_orders_and_relations"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_2q_orders_and_relations"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_1q_preserve_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_cx_preserves_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_cz_preserves_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowops_swap_preserves_symplectic_commutation"
+      },
+      {
+        "file": "src/backend/stabilizer/algebra_proofs.rs",
+        "harness": "stabilizer_rowmul_self_inverse_and_commutation_parity"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_avx2_nw0"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_avx2_nw3"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_avx2_nw5"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_avx2_nt_nw4"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_neon_nw0"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_neon_nw1"
+      },
+      {
+        "file": "src/backend/stabilizer/kernels/simd.rs",
+        "harness": "rowmul_words_neon_nw3"
+      },
+      {
+        "file": "src/backend/statevector/kernels/qft/bit_reverse.rs",
+        "harness": "bit_reverse_tile_pair_indices_are_disjoint_and_in_bounds"
+      },
+      {
+        "file": "src/backend/statevector/kernels/qft/radix4.rs",
+        "harness": "radix4_butterfly_neon_stays_in_bounds"
+      },
+      {
+        "file": "src/backend/statevector/kernels/tiling.rs",
+        "harness": "subcube_base_is_injective_and_in_bounds"
+      },
+      {
+        "file": "src/backend/statevector/kernels/tiling.rs",
+        "harness": "subcube_base_and_run_offset_are_disjoint_and_in_bounds"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_offsets_k1"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_offsets_k2"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_offsets_k3"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_offsets_k4"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_base_plus_offsets_k1"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_base_plus_offsets_k2"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_base_plus_offsets_k3"
+      },
+      {
+        "file": "src/backend/statevector/kernels/unitary_proofs.rs",
+        "harness": "unitary_base_plus_offsets_k4"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_avx2_nw0"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_avx2_nw3"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_avx2_nw5"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_avx2_prefix"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_neon_nw0"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_neon_nw1"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_neon_nw3"
+      },
+      {
+        "file": "src/backend/word_ops_proofs.rs",
+        "harness": "xor_words_neon_prefix"
+      },
+      {
+        "file": "src/circuit/fusion/fusion_proofs.rs",
+        "harness": "fusion_is_cancelling_pair_symmetric_and_exact"
+      },
+      {
+        "file": "src/circuit/fusion/fusion_proofs.rs",
+        "harness": "fusion_same_unordered_pair_equivalence"
+      },
+      {
+        "file": "src/circuit/fusion/fusion_proofs.rs",
+        "harness": "fusion_clear_pending_clears_both_endpoints"
+      },
+      {
+        "file": "src/circuit/qft_recognition.rs",
+        "harness": "qft_textbook_finest_phase_has_no_shift_overflow"
+      },
+      {
+        "file": "src/circuit/replay/replay_proofs.rs",
+        "harness": "replay_step_orient_and_place_algebra"
+      },
+      {
+        "file": "src/circuit/replay/replay_proofs.rs",
+        "harness": "replay_push_steps_range_roundtrip"
+      },
+      {
+        "file": "src/circuit/replay/replay_proofs.rs",
+        "harness": "replay_tracer_discard_restores_state"
+      },
+      {
+        "file": "src/circuit/replay/replay_proofs.rs",
+        "harness": "replay_write_angle_bounds_and_roundtrip"
+      },
+      {
+        "file": "src/engines/clifford_register/algebra_proofs.rs",
+        "harness": "clifford_register_compress_bounds_and_injective"
+      },
+      {
+        "file": "src/engines/clifford_register/algebra_proofs.rs",
+        "harness": "clifford_register_pauli_mul_group_laws"
+      },
+      {
+        "file": "src/engines/clifford_register/algebra_proofs.rs",
+        "harness": "clifford_register_conjugate_orders_and_homomorphism"
+      },
+      {
+        "file": "src/engines/compiled/packed.rs",
+        "harness": "packed_shots_shot_major_index_bounds_and_disjointness"
+      },
+      {
+        "file": "src/engines/compiled/packed.rs",
+        "harness": "packed_shots_meas_major_index_bounds_and_disjointness"
+      },
+      {
+        "file": "src/engines/compiled/packed.rs",
+        "harness": "packed_shots_shot_major_get_bit_roundtrip"
+      },
+      {
+        "file": "src/engines/compiled/packed.rs",
+        "harness": "packed_shots_meas_major_get_bit_roundtrip"
+      },
+      {
+        "file": "src/engines/compiled/propagation.rs",
+        "harness": "pair_mut_returns_disjoint_rows_in_bounds"
+      },
+      {
+        "file": "src/engines/compiled/propagation.rs",
+        "harness": "pair_rows_mut_returns_disjoint_rows_in_bounds"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_h"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_s"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_sign_xor2"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_sx"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_cx"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_cz"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_avx2_swap"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_h"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_s"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_sign_xor2"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_sx"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_cx"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_cz"
+      },
+      {
+        "file": "src/engines/compiled/propagation_proofs.rs",
+        "harness": "batch_propagate_neon_swap"
+      },
+      {
+        "file": "src/engines/cubic_phase/mod.rs",
+        "harness": "cubic_phase_bit_row_ops_in_bounds"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_avx2_apply_pauli"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_avx2_apply_1q_clifford"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_avx2_apply_2q_clifford"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_avx2_rowmul_qubit_sweep"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_two_slices_mut_disjoint_in_bounds"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_working_set_bytes_no_overflow"
+      },
+      {
+        "file": "src/engines/hyper_tableau_proofs.rs",
+        "harness": "hyper_tableau_eval_classical_condition_partitions_active"
+      },
+      {
+        "file": "src/engines/spectral_dm/linalg.rs",
+        "harness": "spectral_dm_pack_1q_2q_indices_in_bounds"
+      },
+      {
+        "file": "src/engines/subspace/index_proofs.rs",
+        "harness": "subspace_binom_u128_pascal_and_symmetry"
+      },
+      {
+        "file": "src/engines/subspace/index_proofs.rs",
+        "harness": "subspace_combinadic_rank_bijection_and_monotone"
+      },
+      {
+        "file": "src/engines/subspace/index_proofs.rs",
+        "harness": "subspace_build_pair_table_distinct_in_bounds"
+      },
+      {
+        "file": "src/engines/subspace/index_proofs.rs",
+        "harness": "subspace_insert_remove_pairs_distinct_and_inverse"
+      },
+      {
+        "file": "src/gates/tile.rs",
+        "harness": "multi_2q_tile_bits_for_with_stays_in_bounds"
+      },
+      {
+        "file": "src/gates/tile.rs",
+        "harness": "multi_2q_join_with_preserves_budget_and_distinctness"
+      },
+      {
+        "file": "src/gates/tile.rs",
+        "harness": "pauli_rot_join_with_preserves_budget_and_distinctness"
+      },
+      {
+        "file": "src/limits/limits_proofs.rs",
+        "harness": "limits_dense_qubits_for_budget_exact_bound"
+      },
+      {
+        "file": "src/limits/limits_proofs.rs",
+        "harness": "limits_stabilizer_cluster_qubits_respects_budget"
+      },
+      {
+        "file": "src/limits/limits_proofs.rs",
+        "harness": "limits_capped_output_len_no_shift_overflow"
+      },
+      {
+        "file": "src/limits/limits_proofs.rs",
+        "harness": "limits_layers_finish_invariants"
+      },
+      {
+        "file": "src/observable.rs",
+        "harness": "pauli_axis_multiplication_group_laws"
+      },
+      {
+        "file": "src/observable.rs",
+        "harness": "pauli_string_mul_sorted_self_inverse_and_commutation"
+      },
+      {
+        "file": "src/observable.rs",
+        "harness": "qwc_group_accepts_and_rotation_masks_sound"
+      },
+      {
+        "file": "src/qec/coherent_bmps/mod.rs",
+        "harness": "coherent_bmps_diag_index_in_bounds"
+      },
+      {
+        "file": "src/sim/plan/plan_proofs.rs",
+        "harness": "plan_reject_if_inexact_enforces_require_exact"
+      },
+      {
+        "file": "src/sim/plan/plan_proofs.rs",
+        "harness": "plan_same_plan_equivalence_and_resolved_agreement"
+      },
+      {
+        "file": "src/sim/plan/plan_proofs.rs",
+        "harness": "plan_initial_state_exclusivity"
+      },
+      {
+        "file": "src/sim/plan/plan_proofs.rs",
+        "harness": "plan_statevector_work_no_overflow"
+      },
+      {
+        "file": "src/sim/plan/plan_proofs.rs",
+        "harness": "plan_estimate_buffers_no_overflow_and_unknown_soundness"
+      }
+    ]
+  },
+  "totals": {
+    "unique_cases": 527,
+    "comparisons": 527,
+    "passed": 524,
+    "failed": 0,
+    "skipped": 3,
+    "unsupported": 0,
+    "inconclusive": 0
+  },
+  "error_summary": {
+    "exact": {
+      "median": 2.220446049250313e-16,
+      "p95": 1.4152090957453272e-15,
+      "p99": 3.581327942536738e-15,
+      "max": 5.016345954074464e-15
+    },
+    "certified_approximate": {
+      "median": 0.4999999999999999,
+      "p95": 0.4999999999999999,
+      "p99": 0.4999999999999999,
+      "max": 0.4999999999999999
+    },
+    "heuristic_approximate": {
+      "median": 3.213541357929145e-16,
+      "p95": 6.573087479042407e-16,
+      "p99": 7.01860512525472e-16,
+      "max": 7.129984536807799e-16
+    },
+    "statistical": {
+      "median": 0.005670532966962736,
+      "p95": 0.015026945373567977,
+      "p99": 0.01741576440040944,
+      "max": 0.01801296915711981
+    }
+  },
+  "backend_matrix": [
+    {
+      "backend": "auto",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 8.326672684688674e-17,
+        "p95": 6.106226635438361e-16,
+        "p99": 6.550315845288424e-16,
+        "max": 6.661338147750939e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "dispatch_contract",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1102230246251565e-16,
+        "p95": 3.2959746043559335e-16,
+        "p99": 3.5110803153770577e-16,
+        "max": 3.5648567431323386e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "dispatch_contract",
+      "exactness_class": "statistical",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.014500000000000013,
+        "p95": 0.014500000000000013,
+        "p99": 0.014500000000000013,
+        "max": 0.014500000000000013
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "graceful_rejection",
+      "exactness_class": "exact",
+      "cases": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "metamorphic_invariant",
+      "exactness_class": "exact",
+      "cases": 12,
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 1.7773297906157386e-16,
+        "p99": 1.7987558901358513e-16,
+        "max": 1.8041124150158794e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "textbook_density_matrix",
+      "exactness_class": "statistical",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.005499999999999977,
+        "p95": 0.005499999999999977,
+        "p99": 0.005499999999999977,
+        "max": 0.005499999999999977
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "textbook_dynamic_branches",
+      "exactness_class": "statistical",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0045516773367913176,
+        "p95": 0.0053856869399035,
+        "p99": 0.005459821126846806,
+        "max": 0.005478354673582632
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "auto",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 52,
+      "passed": 52,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.9093848463249512e-16,
+        "p95": 2.2426505097428086e-15,
+        "p99": 3.286160406290595e-15,
+        "max": 3.355388883408139e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "camps",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.6653345369377348e-16,
+        "p95": 2.1649348980190552e-16,
+        "p99": 2.2093438190040615e-16,
+        "max": 2.220446049250313e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "density_matrix",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1102230246251565e-16,
+        "p95": 6.160214305008053e-16,
+        "p99": 6.84831303222225e-16,
+        "max": 7.020337714025799e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "density_matrix",
+      "reference": "metamorphic_invariant",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "density_matrix",
+      "reference": "textbook_density_matrix",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 3.7903707950093235e-16,
+        "p95": 3.7903707950093235e-16,
+        "p99": 3.7903707950093235e-16,
+        "max": 3.7903707950093235e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "density_matrix",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 47,
+      "passed": 47,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.220446049250313e-16,
+        "p95": 2.0151415258684502e-15,
+        "p99": 3.350717056246899e-15,
+        "max": 3.391438605643282e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "density_matrix",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.008420532966962694,
+        "p95": 0.010854553296696184,
+        "p99": 0.011070910659339161,
+        "max": 0.011124999999999906
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "factored",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.942890293094024e-16,
+        "p95": 7.771561172376096e-16,
+        "p99": 8.659739592076222e-16,
+        "max": 8.881784197001252e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "factored",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 49,
+      "passed": 49,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.220446049250313e-16,
+        "p95": 2.2115989595228268e-15,
+        "p99": 3.589108177326494e-15,
+        "max": 3.598683850913886e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "factored",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.00522023189100639,
+        "p95": 0.007893440592910313,
+        "p99": 0.00813105914419066,
+        "max": 0.008190463782010748
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "factored_stabilizer",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "factored_stabilizer",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.6653345369377348e-16,
+        "p95": 5.051514762044461e-16,
+        "p99": 5.451195050909518e-16,
+        "max": 5.551115123125783e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mpo",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 1.2445364302851468e-16,
+        "p99": 1.5764128116945195e-16,
+        "max": 1.6593819070468624e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mpo",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 18,
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 3.864096542738338e-16,
+        "p95": 1.1059478799337727e-15,
+        "p99": 2.0256489356978274e-15,
+        "max": 2.2555741996388434e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mps",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1102230246251565e-16,
+        "p95": 2.1510571102112408e-16,
+        "p99": 2.42861286636753e-16,
+        "max": 2.498001805406602e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mps",
+      "reference": "dispatch_contract",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mps",
+      "reference": "textbook_numpy",
+      "exactness_class": "certified_approximate",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.4999999999999999,
+        "p95": 0.4999999999999999,
+        "p99": 0.4999999999999999,
+        "max": 0.4999999999999999
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mps",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 49,
+      "passed": 49,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.5175174445113413e-16,
+        "p95": 1.7606575919426565e-15,
+        "p99": 2.065621979019383e-15,
+        "max": 2.065621979019383e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "mps",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.005624999999999991,
+        "p95": 0.011249061762865688,
+        "p99": 0.011748978364009307,
+        "max": 0.011873957514295212
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "product_state",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 3.279711571768651e-16,
+        "p95": 3.279711571768651e-16,
+        "p99": 3.279711571768651e-16,
+        "max": 3.279711571768651e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "sparse",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.942890293094024e-16,
+        "p95": 7.771561172376096e-16,
+        "p99": 8.659739592076222e-16,
+        "max": 8.881784197001252e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "sparse",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 47,
+      "passed": 47,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.1304572689340162e-16,
+        "p95": 7.7000038289920515e-16,
+        "p99": 2.223048134464276e-15,
+        "max": 3.3601593729670753e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "sparse",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0028217871697127357,
+        "p95": 0.0061321787169712535,
+        "p99": 0.006426435743394233,
+        "max": 0.006499999999999978
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer",
+      "reference": "exact_qec_enumeration",
+      "exactness_class": "statistical",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.004323999999999998,
+        "p95": 0.004323999999999998,
+        "p99": 0.004323999999999998,
+        "max": 0.004323999999999998
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer",
+      "reference": "metamorphic_invariant",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 25,
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1102230246251565e-16,
+        "p95": 3.3306690738754696e-16,
+        "p99": 5.018208071305703e-16,
+        "max": 5.551115123125783e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.011874999999999997,
+        "p95": 0.011874999999999997,
+        "p99": 0.011874999999999997,
+        "max": 0.011874999999999997
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "stabilizer_rank",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1102230246251565e-16,
+        "p95": 1.1102230246251565e-16,
+        "p99": 1.1102230246251565e-16,
+        "max": 1.1102230246251565e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.942890293094024e-16,
+        "p95": 6.106226635438361e-16,
+        "p99": 6.550315845288424e-16,
+        "max": 6.661338147750939e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector",
+      "reference": "parity_reference",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 1,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector",
+      "reference": "textbook_density_matrix",
+      "exactness_class": "exact",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.1757450506243965e-16,
+        "p95": 1.2347148740237126e-16,
+        "p99": 1.2399566361036517e-16,
+        "max": 1.2412670766236366e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector",
+      "reference": "textbook_finite_diff",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 3.885780586188048e-16,
+        "p95": 3.6637359812630166e-15,
+        "p99": 3.930189507173055e-15,
+        "max": 3.9968028886505635e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 57,
+      "passed": 57,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.220446049250313e-16,
+        "p95": 9.992007221626385e-16,
+        "p99": 2.3467859600057e-15,
+        "max": 3.355388883408139e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "statevector_distributed",
+      "reference": "parity_reference",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "status": "SKIPPED"
+    },
+    {
+      "backend": "statevector_gpu",
+      "reference": "parity_reference",
+      "exactness_class": "exact",
+      "cases": 1,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "status": "SKIPPED"
+    },
+    {
+      "backend": "tensor_network",
+      "reference": "analytical",
+      "exactness_class": "exact",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 1.942890293094024e-16,
+        "p95": 6.106226635438361e-16,
+        "p99": 6.550315845288424e-16,
+        "max": 6.661338147750939e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "tensor_network",
+      "reference": "textbook_numpy",
+      "exactness_class": "exact",
+      "cases": 48,
+      "passed": 48,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 2.220446049250313e-16,
+        "p95": 3.513292087808927e-15,
+        "p99": 4.5750730948927045e-15,
+        "max": 5.016345954074464e-15
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "tensor_network",
+      "reference": "textbook_numpy",
+      "exactness_class": "statistical",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 0.015890097009358298,
+        "p95": 0.01780068194234366,
+        "p99": 0.01797051171416458,
+        "max": 0.01801296915711981
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "tensor_network_bounded",
+      "reference": "textbook_numpy",
+      "exactness_class": "heuristic_approximate",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 3.213541357929145e-16,
+        "p95": 3.396957872327591e-16,
+        "p99": 3.413261562496342e-16,
+        "max": 3.4173374850385296e-16
+      },
+      "status": "PASS"
+    },
+    {
+      "backend": "tensor_network_bp",
+      "reference": "textbook_numpy",
+      "exactness_class": "heuristic_approximate",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0,
+      "error_quantiles": {
+        "median": 4.897612263660145e-16,
+        "p95": 6.906747309493033e-16,
+        "p99": 7.085337091344845e-16,
+        "max": 7.129984536807799e-16
+      },
+      "status": "PASS"
+    }
+  ],
+  "terminal_matrix": [
+    {
+      "terminal": "counts",
+      "cases": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "entropy",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "expectation",
+      "cases": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "gradient",
+      "cases": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "gradient_shift",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "marginals",
+      "cases": 39,
+      "passed": 39,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "observable",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "qec",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "rdm",
+      "cases": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "run",
+      "cases": 411,
+      "passed": 408,
+      "failed": 0,
+      "skipped": 3,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "shots",
+      "cases": 12,
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "state_vector",
+      "cases": 39,
+      "passed": 39,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    },
+    {
+      "terminal": "variance",
+      "cases": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "unsupported": 0,
+      "inconclusive": 0
+    }
+  ],
+  "families_covered": [
+    "automatic_dispatch",
+    "bell",
+    "bernstein_vazirani",
+    "brickwork",
+    "deutsch_jozsa",
+    "disconnected",
+    "ghz",
+    "grover",
+    "hamiltonian_evolution",
+    "hardware_and_opt_parity",
+    "hea",
+    "highly_entangled",
+    "invalid_inputs",
+    "metamorphic",
+    "numerical_edge_cases",
+    "product_state",
+    "qaoa",
+    "qft_inverse",
+    "qpe",
+    "quantum_volume",
+    "random_clifford",
+    "random_clifford_t",
+    "random_universal",
+    "repetition_code",
+    "sparse_support",
+    "special_operations",
+    "surface_code",
+    "vqe",
+    "w_state",
+    "weakly_entangled"
+  ],
+  "gates_covered": [
+    "ccx",
+    "conditional",
+    "controlled_unitary",
+    "cp",
+    "crx",
+    "cry",
+    "crz",
+    "cx",
+    "cy",
+    "cz",
+    "detector",
+    "h",
+    "measure",
+    "measure_z",
+    "observable",
+    "p",
+    "pauli_rot",
+    "reset",
+    "rx",
+    "rxx",
+    "ry",
+    "ryy",
+    "rz",
+    "rzz",
+    "s",
+    "save",
+    "sdg",
+    "swap",
+    "sx",
+    "sxdg",
+    "t",
+    "tdg",
+    "u",
+    "unitary",
+    "x",
+    "x_error",
+    "y",
+    "z"
+  ],
+  "failure_artifacts": [],
+  "failures": [],
+  "skipped_cases": [
+    {
+      "case_id": "parity_gpu_vs_cpu_statevector",
+      "backend": "statevector_gpu",
+      "reason": "backend `gpu` is incompatible: this build was built without GPU support; rebuild the bindings with the `gpu` feature"
+    },
+    {
+      "case_id": "parity_neon_hardware",
+      "backend": "statevector",
+      "reason": "Host architecture is AMD64, not aarch64/NEON"
+    },
+    {
+      "case_id": "parity_mpi_multirank",
+      "backend": "statevector_distributed",
+      "reason": "Multi-rank MPI check runs via `scripts/test-mpi.{ps1,sh}` in an MPI environment"
+    }
+  ],
+  "unsupported_cases": []
+}

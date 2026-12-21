@@ -120,3 +120,79 @@ def test_pauli_path_matches_the_density_matrix_under_noise():
         .expectation(observables).values
     )
     assert np.allclose(path, exact, atol=1e-10)
+
+
+def test_tensor_network_tci_backend_sampling_and_needle_guard():
+    from prism_q import Limits
+
+    def _grid(measure: bool):
+        rng = np.random.default_rng(42)
+        b = CircuitBuilder(12)
+        for layer in range(2):
+            for q in range(12):
+                b.ry(float(rng.uniform(0.0, math.pi)), q)
+                b.rz(float(rng.uniform(0.0, 2.0 * math.pi)), q)
+            if layer % 2 == 0:
+                for r in range(3):
+                    for c in range(3):
+                        b.cz(r * 4 + c, r * 4 + c + 1)
+            else:
+                for r in range(2):
+                    for c in range(4):
+                        b.cz(r * 4 + c, (r + 1) * 4 + c)
+        for q in range(12):
+            b.ry(float(rng.uniform(0.0, math.pi)), q)
+        if measure:
+            b.measure_all()
+        return b.build()
+
+    unmeasured = _grid(False)
+    sv_probs = simulate(unmeasured).backend(BackendKind.statevector()).seed(42).run().probabilities
+    measured = _grid(True)
+
+    kind = BackendKind.tensor_network_tci(max_bond_dim=48, tolerance=1e-4)
+    assert "TensorNetworkTci" in repr(kind)
+    res = (
+        simulate(measured)
+        .backend(kind)
+        .limits(Limits(max_probability_qubits=8))
+        .seed(42)
+        .shots(4000)
+    )
+    assert res.metadata.backend == "TensorNetwork"
+    assert not res.metadata.is_exact
+    assert res.metadata.fidelity_lower_bound is not None
+    assert res.metadata.fidelity_lower_bound > 0.99
+
+    counts = res.counts()
+    total = sum(counts.values())
+    assert total == 4000
+    for q in range(12):
+        exact_p1 = sum(p for idx, p in enumerate(sv_probs) if (idx >> q) & 1)
+        emp_p1 = sum(cnt for bits, cnt in counts.items() if bits[q] == "1") / total
+        assert abs(emp_p1 - exact_p1) < 0.04
+
+    with pytest.raises(PrismError):
+        simulate(measured).backend(kind).require_exact().seed(42).shots(32)
+
+    with pytest.raises(PrismError):
+        simulate(measured).backend(BackendKind.tensor_network_tci(0, 1e-4)).seed(42).shots(32)
+
+    # Hidden computational-basis needle rejected by the norm guard.
+    nb = CircuitBuilder(16)
+    secret = 0b1011001001110100
+    for q in range(16):
+        if (secret >> q) & 1:
+            nb.x(q)
+    for q in range(15):
+        nb.cz(q, q + 1)
+    nb.measure_all()
+    with pytest.raises(PrismError):
+        (
+            simulate(nb.build())
+            .backend(BackendKind.tensor_network_tci(max_bond_dim=16, tolerance=1e-4))
+            .limits(Limits(max_probability_qubits=8))
+            .seed(42)
+            .shots(256)
+        )
+

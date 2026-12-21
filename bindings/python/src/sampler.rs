@@ -13,6 +13,7 @@ use pyo3::types::PyDict;
 
 use crate::circuit::PyCircuit;
 use crate::error::{PyPrismResult, invalid};
+use crate::gpu::PyGpuContext;
 use crate::noise::PyNoiseModel;
 use crate::numpy_util::f64_array;
 use crate::qec::{packed_to_2d, packed_to_bytes};
@@ -49,7 +50,8 @@ impl Engine {
 #[pyclass(name = "CompiledSampler", module = "prism_q")]
 pub struct PyCompiledSampler {
     // The samplers are `Send` but not `Sync`; the lock lets calls release the GIL.
-    inner: Mutex<Engine>,
+    // `Option` lets `with_gpu` take ownership of the inner sampler without cloning.
+    inner: Mutex<Option<Engine>>,
     num_measurements: usize,
     rank: Option<usize>,
 }
@@ -57,8 +59,13 @@ pub struct PyCompiledSampler {
 impl PyCompiledSampler {
     /// Never held across a call into Python, so poisoning means a panic already
     /// unwound through a method and the sampler state is not worth recovering.
-    fn locked(&self) -> std::sync::MutexGuard<'_, Engine> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, Option<Engine>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn with_engine<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
+        let mut guard = self.locked();
+        f(guard.as_mut().expect("sampler engine present"))
     }
 
     fn check_record(&self, record: usize) -> PyPrismResult<()> {
@@ -103,10 +110,40 @@ impl PyCompiledSampler {
             Engine::Noisy(_) => None,
         };
         Ok(Self {
-            inner: Mutex::new(engine),
+            inner: Mutex::new(Some(engine)),
             num_measurements,
             rank,
         })
+    }
+
+    /// Opt in to GPU-accelerated BTS shot sampling using `context`. Returns `self`
+    /// for chaining.
+    fn with_gpu<'py>(
+        slf: Bound<'py, Self>,
+        context: &PyGpuContext,
+    ) -> PyPrismResult<Bound<'py, Self>> {
+        #[cfg(feature = "gpu")]
+        {
+            let ctx = context.inner.clone();
+            {
+                let this = slf.borrow();
+                let mut guard = this.locked();
+                let current = guard.take().expect("sampler engine present");
+                let updated = match current {
+                    Engine::Noiseless(sampler) => {
+                        Engine::Noiseless(Box::new((*sampler).with_gpu(ctx)))
+                    }
+                    Engine::Noisy(sampler) => Engine::Noisy(Box::new((*sampler).with_gpu(ctx))),
+                };
+                *guard = Some(updated);
+            }
+            Ok(slf)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (slf, context);
+            Err(crate::gpu::unsupported())
+        }
     }
 
     #[getter]
@@ -127,7 +164,7 @@ impl PyCompiledSampler {
         py: Python<'py>,
         shots: usize,
     ) -> PyPrismResult<Bound<'py, PyArray2<bool>>> {
-        let packed = py.detach(|| self.locked().packed(shots))?;
+        let packed = py.detach(|| self.with_engine(|engine| engine.packed(shots)))?;
         packed_to_2d(py, &packed)
     }
 
@@ -139,7 +176,7 @@ impl PyCompiledSampler {
         py: Python<'py>,
         shots: usize,
     ) -> PyPrismResult<Bound<'py, PyArray2<u8>>> {
-        let packed = py.detach(|| self.locked().packed(shots))?;
+        let packed = py.detach(|| self.with_engine(|engine| engine.packed(shots)))?;
         packed_to_bytes(py, &packed)
     }
 
@@ -148,9 +185,11 @@ impl PyCompiledSampler {
     /// count draws the histogram in closed form, with no per-shot work.
     fn sample_counts<'py>(&self, py: Python<'py>, shots: usize) -> PyResult<Bound<'py, PyDict>> {
         let counts = py.detach(|| -> PyPrismResult<_> {
-            Ok(match &mut *self.locked() {
-                Engine::Noiseless(sampler) => sampler.try_sample_counts(shots)?,
-                Engine::Noisy(sampler) => sampler.try_sample_counts(shots)?,
+            self.with_engine(|engine| {
+                Ok(match engine {
+                    Engine::Noiseless(sampler) => sampler.try_sample_counts(shots)?,
+                    Engine::Noisy(sampler) => sampler.try_sample_counts(shots)?,
+                })
             })
         })?;
         counts_to_dict(py, &counts, self.num_measurements)
@@ -161,7 +200,7 @@ impl PyCompiledSampler {
     /// memory.
     fn marginals<'py>(&self, py: Python<'py>, shots: usize) -> Bound<'py, PyArray1<f64>> {
         let mut acc = MarginalsAccumulator::new(self.num_measurements);
-        py.detach(|| self.locked().stream(shots, &mut acc));
+        py.detach(|| self.with_engine(|engine| engine.stream(shots, &mut acc)));
         f64_array(py, acc.marginals())
     }
 
@@ -178,7 +217,7 @@ impl PyCompiledSampler {
             self.check_record(record)?;
         }
         let mut acc = PauliExpectationAccumulator::new(rows);
-        py.detach(|| self.locked().stream(shots, &mut acc));
+        py.detach(|| self.with_engine(|engine| engine.stream(shots, &mut acc)));
         Ok(f64_array(py, acc.expectations()))
     }
 
@@ -195,7 +234,7 @@ impl PyCompiledSampler {
             self.check_record(j)?;
         }
         let mut acc = CorrelatorAccumulator::new(pairs);
-        py.detach(|| self.locked().stream(shots, &mut acc));
+        py.detach(|| self.with_engine(|engine| engine.stream(shots, &mut acc)));
         Ok(f64_array(py, acc.correlators()))
     }
 
@@ -203,10 +242,10 @@ impl PyCompiledSampler {
     /// assignments, keyed as `sample_counts` keys. `None` for a noisy sampler or
     /// past rank 25.
     fn exact_counts<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let counts = match &*self.locked() {
+        let counts = self.with_engine(|engine| match engine {
             Engine::Noiseless(sampler) => sampler.exact_counts(),
             Engine::Noisy(_) => None,
-        };
+        });
         counts
             .map(|counts| counts_to_dict(py, &counts, self.num_measurements))
             .transpose()

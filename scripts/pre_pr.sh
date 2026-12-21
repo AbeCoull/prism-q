@@ -311,7 +311,7 @@ audit_bench_switch() {
     local hits
     hits="$(git grep -n --untracked -e bench_variant -- src benches \
         | grep -v -E '^(src/env_knobs\.rs|benches/README\.md):' \
-        | grep -v -E '^src/lib\.rs:[0-9]+:[[:space:]]*pub use ')"
+        | grep -v -E '^src/lib\.rs:[0-9]+:[[:space:]]*(pub (use|fn) |crate::env_knobs::)')"
     [[ -z "$hits" ]] && return 0
     echo "A bench_variant switch is still in the tree. A default build runs variant A,"
     echo "so the measured change never ships until the switch is gone:"
@@ -518,7 +518,7 @@ else
     add local-hook skip "no local pre-pr hook"
 fi
 PYTHON_STDLIB="$(find_python_stdlib)"
-ARCH_HIT="$(first_file '^src/.*\.rs$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$')"
+ARCH_HIT="$(first_file '^src/.*\.(rs|cu)$|^bindings/python/src/.*\.rs$|^scripts/arch_audit\.py$')"
 if [[ -z "$ARCH_HIT" ]]; then
     add audit-arch skip "no src/, bindings/python/src/, or arch audit change"
 elif [[ -z "$PYTHON_STDLIB" ]]; then
@@ -580,6 +580,7 @@ CROSS_UNBUILT="$(first_hit '^[+-]$' '^(examples|tools|tests|benches|bindings)/' 
 GPU_PATHS='^src/gpu/|^src/(.*/)?[^/]*gpu[^/]*\.rs$|^tests/(golden_gpu[^/]*\.rs|gpu_pass_census\.rs|gpu_device/)'
 GPU_PATHS+='|^src/gates/(mod|data)\.rs$|^src/circuit/fusion/(mod|phase|rzz|stage/mod)\.rs$'
 GPU_PATHS+='|^src/backend/statevector/kernels/batch_tables/mod\.rs$'
+GPU_PATHS+='|^src/engines/(spectral_dm|unified_pauli|adjoint_gradient)/|^src/backend/real_statevector/'
 DIST_PATHS='^src/(distributed|backend/distributed_statevector)/'
 GPU_DIST_HIT="$(first_file '^src/sim/dispatch(/|\.rs$)')"
 GPU_DIST_HIT="${GPU_DIST_HIT:-$(first_hit '^[+-]$' '\.rs$' 'cfg(_attr)?!?\(.*feature')}"

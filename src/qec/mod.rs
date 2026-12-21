@@ -37,6 +37,7 @@ mod noise;
 pub mod observable_reroute;
 mod parity_walk;
 mod parse;
+pub mod polymer_kraus;
 mod program;
 mod reference;
 mod reference_runner;
@@ -714,8 +715,5 @@ pub(super) fn ensure_lowered_record_count(
 }
 
 fn resolve_records(records: &[QecRecordRef], next_measurement: usize) -> Result<Vec<usize>> {
-    records
-        .iter()
-        .map(|record| record.resolve(next_measurement))
-        .collect()
+    Iterator::collect(records.iter().map(|r| r.resolve(next_measurement)))
 }

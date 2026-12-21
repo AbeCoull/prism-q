@@ -2634,6 +2634,267 @@ pub const prism_q::qec::observable_reroute::MAX_REROUTE_STABILIZERS: usize
 pub fn prism_q::qec::observable_reroute::cone_telemetry(&prism_q::circuit::Circuit, &[prism_q::PauliTerm]) -> prism_q::qec::observable_reroute::ConeTelemetry
 pub fn prism_q::qec::observable_reroute::min_cone_z_representative(&prism_q::circuit::Circuit, &[usize], &[alloc::vec::Vec<usize>]) -> prism_q::error::Result<prism_q::qec::observable_reroute::ObservableRerouteResult>
 pub fn prism_q::qec::observable_reroute::xor_z_support(&[usize], &[usize]) -> alloc::vec::Vec<usize>
+pub mod prism_q::qec::polymer_kraus
+pub enum prism_q::qec::polymer_kraus::FeedforwardMode
+pub prism_q::qec::polymer_kraus::FeedforwardMode::ActiveBpOsd
+pub prism_q::qec::polymer_kraus::FeedforwardMode::ActiveBpOsd::block_size: usize
+pub prism_q::qec::polymer_kraus::FeedforwardMode::SoftwareFrame
+pub struct prism_q::qec::polymer_kraus::BornMcmcConfig
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::burn_sweeps: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::feedforward: prism_q::qec::polymer_kraus::FeedforwardMode
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::leak_eta: f64
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::leak_varphi: f64
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::logical_t_inject_round: core::option::Option<usize>
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::max_leak_cluster_cap: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::moves_per_sweep: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::num_rounds: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::num_walkers: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::sample_sweeps: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::seed: u64
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::thin: usize
+pub prism_q::qec::polymer_kraus::BornMcmcConfig::ursell: prism_q::qec::polymer_kraus::UrsellConfig
+impl core::default::Default for prism_q::qec::polymer_kraus::BornMcmcConfig
+pub fn prism_q::qec::polymer_kraus::BornMcmcConfig::default() -> Self
+pub struct prism_q::qec::polymer_kraus::BornMcmcReport
+pub prism_q::qec::polymer_kraus::BornMcmcReport::diagnostics: prism_q::qec::polymer_kraus::DlogHpkDiagnostics
+pub prism_q::qec::polymer_kraus::BornMcmcReport::logical_error_rate: f64
+pub prism_q::qec::polymer_kraus::BornMcmcReport::mean_logical_obs: f64
+pub prism_q::qec::polymer_kraus::BornMcmcReport::mean_rho_q0: [[num_complex::Complex64; 2]; 2]
+pub prism_q::qec::polymer_kraus::BornMcmcReport::ms_per_walker_sweep: f64
+pub prism_q::qec::polymer_kraus::BornMcmcReport::num_shots: usize
+pub prism_q::qec::polymer_kraus::BornMcmcReport::standard_error: f64
+pub prism_q::qec::polymer_kraus::BornMcmcReport::total_sweeps: usize
+pub prism_q::qec::polymer_kraus::BornMcmcReport::wall_ms: f64
+pub struct prism_q::qec::polymer_kraus::CodeBpOsdDecoder
+impl prism_q::qec::polymer_kraus::CodeBpOsdDecoder
+pub fn prism_q::qec::polymer_kraus::CodeBpOsdDecoder::decode_batch(&self, &[alloc::vec::Vec<u8>]) -> prism_q::error::Result<alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>>
+pub fn prism_q::qec::polymer_kraus::CodeBpOsdDecoder::decode_syndrome(&self, &[u8]) -> prism_q::error::Result<prism_q::qec::polymer_kraus::PauliOp>
+pub fn prism_q::qec::polymer_kraus::CodeBpOsdDecoder::new(&prism_q::qec::polymer_kraus::StabilizerCode, f64, f64, f64, prism_q::BpOsdOptions) -> prism_q::error::Result<Self>
+pub struct prism_q::qec::polymer_kraus::CoherentRoundNoise
+pub prism_q::qec::polymer_kraus::CoherentRoundNoise::bonds: alloc::vec::Vec<prism_q::qec::polymer_kraus::CrosstalkBond>
+pub prism_q::qec::polymer_kraus::CoherentRoundNoise::u_pauli: alloc::vec::Vec<[num_complex::Complex64; 4]>
+impl prism_q::qec::polymer_kraus::CoherentRoundNoise
+pub fn prism_q::qec::polymer_kraus::CoherentRoundNoise::conjugated_by_pauli(&self, &[u8]) -> Self
+pub fn prism_q::qec::polymer_kraus::CoherentRoundNoise::from_matrices(&[[[num_complex::Complex64; 2]; 2]], alloc::vec::Vec<prism_q::qec::polymer_kraus::CrosstalkBond>) -> Self
+pub fn prism_q::qec::polymer_kraus::CoherentRoundNoise::matrix_2x2(&self, usize) -> [[num_complex::Complex64; 2]; 2]
+pub fn prism_q::qec::polymer_kraus::CoherentRoundNoise::uniform_3axis_zz(usize, f64, f64, f64, &[(usize, usize)], f64) -> Self
+pub struct prism_q::qec::polymer_kraus::CosetEvalOutput
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::active_core_frac: f64
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::amplitude: prism_q::qec::polymer_kraus::ScaledComplex
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::d_ly: f64
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::delta_pade: f64
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::kappa_kp: f64
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::pole_on_contour: bool
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::treewidth_exceeded: bool
+pub prism_q::qec::polymer_kraus::CosetEvalOutput::tw_core: usize
+pub struct prism_q::qec::polymer_kraus::CrosstalkBond
+pub prism_q::qec::polymer_kraus::CrosstalkBond::pauli_u: u8
+pub prism_q::qec::polymer_kraus::CrosstalkBond::pauli_v: u8
+pub prism_q::qec::polymer_kraus::CrosstalkBond::phi: f64
+pub prism_q::qec::polymer_kraus::CrosstalkBond::u: usize
+pub prism_q::qec::polymer_kraus::CrosstalkBond::v: usize
+impl prism_q::qec::polymer_kraus::CrosstalkBond
+pub fn prism_q::qec::polymer_kraus::CrosstalkBond::conjugated(&self, u8, u8) -> Self
+pub fn prism_q::qec::polymer_kraus::CrosstalkBond::new(usize, usize, u8, u8, f64) -> Self
+pub fn prism_q::qec::polymer_kraus::CrosstalkBond::zz(usize, usize, f64) -> Self
+pub struct prism_q::qec::polymer_kraus::DlogHpkDiagnostics
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::accept_rate: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::active_core_frac: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::breakdown_reasons: alloc::vec::Vec<alloc::string::String>
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::certified_breakdown: bool
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::d_ly: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::delta_pade: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::delta_pos: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::eps_log2_rel: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::gelman_rubin_rhat: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::kappa_kp: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::kish_ess: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::max_leak_cluster: usize
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::tau_int: f64
+pub prism_q::qec::polymer_kraus::DlogHpkDiagnostics::tw_core_peak: usize
+pub struct prism_q::qec::polymer_kraus::LeakageSectorBasis
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::fiber_dim: usize
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::lambda: alloc::vec::Vec<usize>
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::max_cluster_size: usize
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::r_c: usize
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::r_g: usize
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::touched_checks: alloc::vec::Vec<usize>
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::un_lambda: alloc::vec::Vec<usize>
+pub prism_q::qec::polymer_kraus::LeakageSectorBasis::untouched_checks: alloc::vec::Vec<usize>
+impl prism_q::qec::polymer_kraus::LeakageSectorBasis
+pub fn prism_q::qec::polymer_kraus::LeakageSectorBasis::build(&prism_q::qec::polymer_kraus::StabilizerCode, &[usize], &[prism_q::qec::polymer_kraus::CrosstalkBond], &prism_q::qec::polymer_kraus::UrsellConfig) -> prism_q::error::Result<Self>
+pub struct prism_q::qec::polymer_kraus::LeakageTransitionMatrix
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::cols: usize
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::data: alloc::vec::Vec<num_complex::Complex64>
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::log_scale: f64
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::max_delta_pade: f64
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::max_kappa_kp: f64
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::max_tw_core: usize
+pub prism_q::qec::polymer_kraus::LeakageTransitionMatrix::rows: usize
+impl prism_q::qec::polymer_kraus::LeakageTransitionMatrix
+pub fn prism_q::qec::polymer_kraus::LeakageTransitionMatrix::add_assign(&mut self, &Self)
+pub fn prism_q::qec::polymer_kraus::LeakageTransitionMatrix::mul(&self, &Self) -> Self
+pub fn prism_q::qec::polymer_kraus::LeakageTransitionMatrix::to_dense_unscaled(&self) -> alloc::vec::Vec<num_complex::Complex64>
+pub struct prism_q::qec::polymer_kraus::LogicalPauli
+pub prism_q::qec::polymer_kraus::LogicalPauli::x_bits: u64
+pub prism_q::qec::polymer_kraus::LogicalPauli::z_bits: u64
+impl prism_q::qec::polymer_kraus::LogicalPauli
+pub const prism_q::qec::polymer_kraus::LogicalPauli::IDENTITY: Self
+pub fn prism_q::qec::polymer_kraus::LogicalPauli::all_for_k(usize) -> alloc::vec::Vec<Self>
+pub const fn prism_q::qec::polymer_kraus::LogicalPauli::get(&self, usize) -> u8
+pub const fn prism_q::qec::polymer_kraus::LogicalPauli::mul_with_phase(self, Self) -> (Self, u8)
+pub const fn prism_q::qec::polymer_kraus::LogicalPauli::new(u64, u64) -> Self
+pub const fn prism_q::qec::polymer_kraus::LogicalPauli::single(usize, u8) -> Self
+pub struct prism_q::qec::polymer_kraus::PauliOp
+pub prism_q::qec::polymer_kraus::PauliOp::n: usize
+impl prism_q::qec::polymer_kraus::PauliOp
+pub fn prism_q::qec::polymer_kraus::PauliOp::commutes(&self, &Self) -> bool
+pub fn prism_q::qec::polymer_kraus::PauliOp::from_pauli_str(&str) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::PauliOp::from_terms(usize, &[(usize, u8)]) -> Self
+pub fn prism_q::qec::polymer_kraus::PauliOp::get(&self, usize) -> u8
+pub fn prism_q::qec::polymer_kraus::PauliOp::identity(usize) -> Self
+pub fn prism_q::qec::polymer_kraus::PauliOp::mul(&self, &Self) -> Self
+pub fn prism_q::qec::polymer_kraus::PauliOp::mul_assign(&mut self, &Self)
+pub fn prism_q::qec::polymer_kraus::PauliOp::phase_complex(&self) -> num_complex::Complex64
+pub fn prism_q::qec::polymer_kraus::PauliOp::set(&mut self, usize, u8)
+pub fn prism_q::qec::polymer_kraus::PauliOp::support(&self) -> alloc::vec::Vec<(usize, u8)>
+pub fn prism_q::qec::polymer_kraus::PauliOp::symplectic_inner(&self, &Self) -> u8
+pub fn prism_q::qec::polymer_kraus::PauliOp::weight(&self) -> usize
+pub fn prism_q::qec::polymer_kraus::PauliOp::without_phase(&self) -> Self
+pub struct prism_q::qec::polymer_kraus::PolymerTopology
+impl prism_q::qec::polymer_kraus::PolymerTopology
+pub fn prism_q::qec::polymer_kraus::PolymerTopology::build(&prism_q::qec::polymer_kraus::StabilizerCode, &[prism_q::qec::polymer_kraus::CrosstalkBond], usize, usize, usize) -> Self
+pub fn prism_q::qec::polymer_kraus::PolymerTopology::num_clusters(&self) -> usize
+pub struct prism_q::qec::polymer_kraus::QutritRoundNoise
+pub prism_q::qec::polymer_kraus::QutritRoundNoise::bonds: alloc::vec::Vec<prism_q::qec::polymer_kraus::CrosstalkBond>
+pub prism_q::qec::polymer_kraus::QutritRoundNoise::qutrit_unitaries: alloc::vec::Vec<prism_q::qec::polymer_kraus::QutritUnitary>
+pub prism_q::qec::polymer_kraus::QutritRoundNoise::schedule: alloc::vec::Vec<usize>
+impl prism_q::qec::polymer_kraus::QutritRoundNoise
+pub fn prism_q::qec::polymer_kraus::QutritRoundNoise::computational_noise(&self) -> prism_q::qec::polymer_kraus::CoherentRoundNoise
+pub fn prism_q::qec::polymer_kraus::QutritRoundNoise::from_coherent_drag(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::CoherentRoundNoise, f64, f64) -> Self
+pub fn prism_q::qec::polymer_kraus::QutritRoundNoise::uniform(&prism_q::qec::polymer_kraus::StabilizerCode, f64, f64, f64, f64, f64, f64, &[(usize, usize)], f64, f64) -> Self
+pub struct prism_q::qec::polymer_kraus::QutritStatevectorOracle
+pub prism_q::qec::polymer_kraus::QutritStatevectorOracle::dim: usize
+pub prism_q::qec::polymer_kraus::QutritStatevectorOracle::n: usize
+pub prism_q::qec::polymer_kraus::QutritStatevectorOracle::state: alloc::vec::Vec<num_complex::Complex64>
+impl prism_q::qec::polymer_kraus::QutritStatevectorOracle
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::apply_comp_crosstalk(&mut self, &prism_q::qec::polymer_kraus::CrosstalkBond)
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::apply_qutrit_1q(&mut self, usize, &prism_q::qec::polymer_kraus::QutritUnitary)
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::apply_qutrit_check_measurement(&mut self, &prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::QutritRoundNoise, usize, u8)
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::apply_round(&mut self, &prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::QutritRoundNoise, &[u8])
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::extract_sector(&self, &[usize]) -> alloc::vec::Vec<num_complex::Complex64>
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::from_qubit_state(usize, &[num_complex::Complex64]) -> Self
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::new(usize) -> Self
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::norm_sqr(&self) -> f64
+pub fn prism_q::qec::polymer_kraus::QutritStatevectorOracle::sector_norm_sqr(&self, &[usize]) -> f64
+pub struct prism_q::qec::polymer_kraus::QutritUnitary
+pub prism_q::qec::polymer_kraus::QutritUnitary::mat: [[num_complex::Complex64; 3]; 3]
+impl prism_q::qec::polymer_kraus::QutritUnitary
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::comp_block(&self) -> [[num_complex::Complex64; 2]; 2]
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::drag_3axis(f64, f64, f64, f64, f64, f64) -> Self
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::from_comp_and_drag([[num_complex::Complex64; 2]; 2], f64, f64, f64) -> Self
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::identity() -> Self
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::leak_row(&self) -> [num_complex::Complex64; 2]
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::seep_col(&self) -> [num_complex::Complex64; 2]
+pub fn prism_q::qec::polymer_kraus::QutritUnitary::stay_scalar(&self) -> num_complex::Complex64
+pub struct prism_q::qec::polymer_kraus::RoundEvalStats
+pub prism_q::qec::polymer_kraus::RoundEvalStats::active_core_frac: f64
+pub prism_q::qec::polymer_kraus::RoundEvalStats::d_ly: f64
+pub prism_q::qec::polymer_kraus::RoundEvalStats::delta_pade: f64
+pub prism_q::qec::polymer_kraus::RoundEvalStats::kappa_kp: f64
+pub prism_q::qec::polymer_kraus::RoundEvalStats::leading_amp: prism_q::qec::polymer_kraus::ScaledComplex
+pub prism_q::qec::polymer_kraus::RoundEvalStats::pole_on_contour: bool
+pub prism_q::qec::polymer_kraus::RoundEvalStats::treewidth_exceeded: bool
+pub prism_q::qec::polymer_kraus::RoundEvalStats::tw_core: usize
+impl core::default::Default for prism_q::qec::polymer_kraus::RoundEvalStats
+pub fn prism_q::qec::polymer_kraus::RoundEvalStats::default() -> Self
+pub struct prism_q::qec::polymer_kraus::ScaledComplex
+pub prism_q::qec::polymer_kraus::ScaledComplex::log_scale: f64
+pub prism_q::qec::polymer_kraus::ScaledComplex::val: num_complex::Complex64
+impl prism_q::qec::polymer_kraus::ScaledComplex
+pub const prism_q::qec::polymer_kraus::ScaledComplex::ONE: Self
+pub const prism_q::qec::polymer_kraus::ScaledComplex::ZERO: Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::div(self, Self) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::from_complex(num_complex::Complex64) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::from_val_and_log(num_complex::Complex64, f64) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::is_zero(self) -> bool
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::mul(self, Self) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::mul_complex(self, num_complex::Complex64) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::mul_exp(self, num_complex::Complex64) -> Self
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::to_complex(self) -> num_complex::Complex64
+impl core::default::Default for prism_q::qec::polymer_kraus::ScaledComplex
+pub fn prism_q::qec::polymer_kraus::ScaledComplex::default() -> Self
+pub struct prism_q::qec::polymer_kraus::SparseLogicalKraus
+pub prism_q::qec::polymer_kraus::SparseLogicalKraus::k: usize
+pub prism_q::qec::polymer_kraus::SparseLogicalKraus::log_scale: f64
+impl prism_q::qec::polymer_kraus::SparseLogicalKraus
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::apply_to_dense_ket(&self, &[num_complex::Complex64]) -> (alloc::vec::Vec<num_complex::Complex64>, f64)
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::from_scaled_terms(usize, &[(prism_q::qec::polymer_kraus::LogicalPauli, prism_q::qec::polymer_kraus::ScaledComplex)]) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::identity(usize) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::log_born_prob_sparse(&self, &[(usize, num_complex::Complex64)]) -> f64
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::logical_pauli(usize, prism_q::qec::polymer_kraus::LogicalPauli) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::logical_t_dag_gate(usize, usize) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::logical_t_gate(usize, usize) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::logical_t_in_pauli_frame(usize, usize, prism_q::qec::polymer_kraus::LogicalPauli) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::mul(&self, &Self) -> Self
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::to_mat2(&self) -> ([[num_complex::Complex64; 2]; 2], f64)
+pub fn prism_q::qec::polymer_kraus::SparseLogicalKraus::zero(usize) -> Self
+pub struct prism_q::qec::polymer_kraus::StabilizerCode
+pub prism_q::qec::polymer_kraus::StabilizerCode::checks: alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>
+pub prism_q::qec::polymer_kraus::StabilizerCode::d: usize
+pub prism_q::qec::polymer_kraus::StabilizerCode::destabs: alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>
+pub prism_q::qec::polymer_kraus::StabilizerCode::indep_indices: alloc::vec::Vec<usize>
+pub prism_q::qec::polymer_kraus::StabilizerCode::is_css: bool
+pub prism_q::qec::polymer_kraus::StabilizerCode::k: usize
+pub prism_q::qec::polymer_kraus::StabilizerCode::logical_x: alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>
+pub prism_q::qec::polymer_kraus::StabilizerCode::logical_z: alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>
+pub prism_q::qec::polymer_kraus::StabilizerCode::m: usize
+pub prism_q::qec::polymer_kraus::StabilizerCode::m_full: usize
+pub prism_q::qec::polymer_kraus::StabilizerCode::n: usize
+pub prism_q::qec::polymer_kraus::StabilizerCode::name: alloc::string::String
+pub prism_q::qec::polymer_kraus::StabilizerCode::r_over: usize
+impl prism_q::qec::polymer_kraus::StabilizerCode
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::bb_18_4_4() -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::bb_crosstalk_edges(usize, usize) -> alloc::vec::Vec<(usize, usize)>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::bivariate_bicycle(impl core::convert::Into<alloc::string::String>, usize, usize, &[(usize, usize)], &[(usize, usize)], usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::build_bposd_decoder(&self, f64, f64, f64, prism_q::BpOsdOptions) -> prism_q::error::Result<prism_q::qec::polymer_kraus::CodeBpOsdDecoder>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::build_surface_matching_decoder(&self, bool, f64) -> prism_q::error::Result<prism_q::MatchingDecoder>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::canonical_destabilizer(&self, &[u8]) -> prism_q::qec::polymer_kraus::PauliOp
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::five_qubit() -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::is_valid_syndrome(&self, &[u8]) -> bool
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::logical_pauli_op(&self, prism_q::qec::polymer_kraus::LogicalPauli) -> prism_q::qec::polymer_kraus::PauliOp
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::new(impl core::convert::Into<alloc::string::String>, usize, usize, alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>, core::option::Option<(alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>, alloc::vec::Vec<prism_q::qec::polymer_kraus::PauliOp>)>) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::rotated_surface(usize) -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::shor_9_1_3() -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::steane() -> prism_q::error::Result<Self>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::surface_crosstalk_edges(usize) -> alloc::vec::Vec<(usize, usize)>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::syndrome_from_slice(&self, &[u8]) -> alloc::vec::Vec<u8>
+pub fn prism_q::qec::polymer_kraus::StabilizerCode::syndrome_full(&self, &prism_q::qec::polymer_kraus::PauliOp) -> alloc::vec::Vec<u8>
+pub struct prism_q::qec::polymer_kraus::UrsellConfig
+pub prism_q::qec::polymer_kraus::UrsellConfig::force_exact_core: bool
+pub prism_q::qec::polymer_kraus::UrsellConfig::force_pade: bool
+pub prism_q::qec::polymer_kraus::UrsellConfig::k_max_bond: usize
+pub prism_q::qec::polymer_kraus::UrsellConfig::k_max_chk: usize
+pub prism_q::qec::polymer_kraus::UrsellConfig::r_max: usize
+pub prism_q::qec::polymer_kraus::UrsellConfig::rho_thresh: f64
+pub prism_q::qec::polymer_kraus::UrsellConfig::tw_max: usize
+impl core::default::Default for prism_q::qec::polymer_kraus::UrsellConfig
+pub fn prism_q::qec::polymer_kraus::UrsellConfig::default() -> Self
+pub struct prism_q::qec::polymer_kraus::UrsellScratch
+pub const prism_q::qec::polymer_kraus::MAX_CERTIFIED_LEAKAGE_QUBITS: usize
+pub const prism_q::qec::polymer_kraus::MAX_CERTIFIED_LOGICAL_QUBITS: usize
+pub const prism_q::qec::polymer_kraus::PAULI_I: u8
+pub const prism_q::qec::polymer_kraus::PAULI_X: u8
+pub const prism_q::qec::polymer_kraus::PAULI_Y: u8
+pub const prism_q::qec::polymer_kraus::PAULI_Z: u8
+pub fn prism_q::qec::polymer_kraus::build_code_logical_state(&prism_q::qec::polymer_kraus::StabilizerCode, usize) -> alloc::vec::Vec<num_complex::Complex64>
+pub fn prism_q::qec::polymer_kraus::build_code_zero_state(&prism_q::qec::polymer_kraus::StabilizerCode) -> alloc::vec::Vec<num_complex::Complex64>
+pub fn prism_q::qec::polymer_kraus::eval_coset_amplitude(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::CoherentRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &[u8], &[u8], u8, &prism_q::qec::polymer_kraus::UrsellConfig, &mut prism_q::qec::polymer_kraus::UrsellScratch) -> prism_q::qec::polymer_kraus::CosetEvalOutput
+pub fn prism_q::qec::polymer_kraus::eval_dense_logical_kraus(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::CoherentRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &[u8], &[u8], &prism_q::qec::polymer_kraus::UrsellConfig, &mut prism_q::qec::polymer_kraus::UrsellScratch) -> (alloc::vec::Vec<num_complex::Complex64>, f64, usize, f64, f64)
+pub fn prism_q::qec::polymer_kraus::eval_leakage_round_transition(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::QutritRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &mut std::collections::hash::map::HashMap<alloc::vec::Vec<usize>, prism_q::qec::polymer_kraus::LeakageSectorBasis>, &[u8], &[usize], &[u8], &[usize], &prism_q::qec::polymer_kraus::UrsellConfig, &mut prism_q::qec::polymer_kraus::UrsellScratch) -> prism_q::error::Result<prism_q::qec::polymer_kraus::LeakageTransitionMatrix>
+pub fn prism_q::qec::polymer_kraus::eval_multi_round_leakage_kraus(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::QutritRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &[alloc::vec::Vec<u8>], &[usize], usize, &prism_q::qec::polymer_kraus::UrsellConfig) -> prism_q::error::Result<prism_q::qec::polymer_kraus::LeakageTransitionMatrix>
+pub fn prism_q::qec::polymer_kraus::eval_round_sparse_kraus(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::CoherentRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &[u8], &[u8], &[prism_q::qec::polymer_kraus::LogicalPauli], &prism_q::qec::polymer_kraus::UrsellConfig, &mut prism_q::qec::polymer_kraus::UrsellScratch) -> (prism_q::qec::polymer_kraus::SparseLogicalKraus, prism_q::qec::polymer_kraus::RoundEvalStats)
+pub fn prism_q::qec::polymer_kraus::run_born_mcmc(&prism_q::qec::polymer_kraus::StabilizerCode, &prism_q::qec::polymer_kraus::CoherentRoundNoise, &prism_q::qec::polymer_kraus::PolymerTopology, &[(usize, num_complex::Complex64)], core::option::Option<&prism_q::qec::polymer_kraus::CodeBpOsdDecoder>, &prism_q::qec::polymer_kraus::BornMcmcConfig) -> prism_q::error::Result<prism_q::qec::polymer_kraus::BornMcmcReport>
 pub enum prism_q::qec::BpMethod
 pub prism_q::qec::BpMethod::MinSum
 pub prism_q::qec::BpMethod::MinSum::scaling: f64

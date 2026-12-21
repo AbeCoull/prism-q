@@ -45,6 +45,7 @@ types = [
 exclude = [
   "distributed::*",               # communicator plumbing under the distributed backend
   "qec::observable_reroute::*",   # SPD rerouting internals of the T-strategy runner
+  "qec::polymer_kraus::*",        # research QEC coherent Kraus-polymer engine
   "sim::compiled::*_chunk_size",  # sampler chunk tuning
   "engines::cubic_phase::*",
   "engines::cyclotomic::*",

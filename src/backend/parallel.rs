@@ -199,6 +199,7 @@ pub(crate) fn state_splits_across_workers(
         ResolvedBackend::CubicPhase
         | ResolvedBackend::OrbitQuotient
         | ResolvedBackend::StabilizerRank
+        | ResolvedBackend::FermionicGaussian
         | ResolvedBackend::StochasticPauli
         | ResolvedBackend::DeterministicPauli
         | ResolvedBackend::PauliPath

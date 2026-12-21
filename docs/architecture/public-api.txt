@@ -2118,6 +2118,81 @@ pub fn prism_q::engines::cyclotomic::check_clifford_t_equivalence(&prism_q::circ
 pub fn prism_q::engines::cyclotomic::check_clifford_t_equivalence_with_gpu(&prism_q::circuit::Circuit, &prism_q::circuit::Circuit, prism_q::engines::cyclotomic::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicEquivalenceReport>
 pub fn prism_q::engines::cyclotomic::check_clifford_t_zero_support(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::engines::cyclotomic::CyclotomicOptions) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicSupportReport>
 pub fn prism_q::engines::cyclotomic::check_clifford_t_zero_support_with_gpu(&prism_q::circuit::Circuit, &[u64], core::option::Option<(u64, u64)>, prism_q::engines::cyclotomic::CyclotomicOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<prism_q::engines::cyclotomic::CyclotomicSupportReport>
+pub mod prism_q::engines::fermionic_gaussian
+pub struct prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::f_lb: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::f_lb_euclidean: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::kappa_cancel: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::kappa_gram: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::max_abs_z: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::max_refresh_drift: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::num_compressions: usize
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::num_gaussian_ops: usize
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::num_quartic_ops: usize
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::peak_rank: usize
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::split_counts: [usize; 3]
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::sum_eps_step: f64
+pub prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::sum_theta: f64
+impl core::default::Default for prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics::default() -> Self
+pub struct prism_q::engines::fermionic_gaussian::AsSfgsOptions
+pub prism_q::engines::fermionic_gaussian::AsSfgsOptions::initial_state: core::option::Option<prism_q::engines::fermionic_gaussian::BitString>
+pub prism_q::engines::fermionic_gaussian::AsSfgsOptions::r_max: usize
+impl core::default::Default for prism_q::engines::fermionic_gaussian::AsSfgsOptions
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsOptions::default() -> Self
+pub struct prism_q::engines::fermionic_gaussian::AsSfgsState
+pub prism_q::engines::fermionic_gaussian::AsSfgsState::diagnostics: prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics
+pub prism_q::engines::fermionic_gaussian::AsSfgsState::n: usize
+impl prism_q::engines::fermionic_gaussian::AsSfgsState
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::amplitude(&self, &prism_q::engines::fermionic_gaussian::BitString) -> num_complex::Complex64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::diagnostics(&self) -> &prism_q::engines::fermionic_gaussian::AsSfgsDiagnostics
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::expectation_jw_string(&mut self, usize, usize, prism_q::PauliAxis, prism_q::PauliAxis) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::expectation_pauli(&mut self, &[prism_q::PauliTerm]) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::expectation_z(&mut self, usize) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::expectation_zz(&mut self, usize, usize) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::fidelity_lower_bound(&self) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::fidelity_with(&mut self, &mut prism_q::engines::fermionic_gaussian::AsSfgsState) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::from_bitstring(prism_q::engines::fermionic_gaussian::BitString) -> Self
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::is_exact(&self) -> bool
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::loschmidt_echo(&mut self, &prism_q::engines::fermionic_gaussian::BitString) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::new(usize) -> Self
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::norm_squared(&mut self) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::num_qubits(&self) -> usize
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::probabilities(&self) -> alloc::vec::Vec<f64>
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::rank(&self) -> usize
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::renyi2_purity(&mut self, &[usize]) -> f64
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::run_circuit(&mut self, &prism_q::circuit::Circuit, &prism_q::engines::fermionic_gaussian::AsSfgsOptions) -> prism_q::error::Result<()>
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::sample_bitstrings(&self, usize, u64) -> alloc::vec::Vec<prism_q::engines::fermionic_gaussian::BitString>
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::simulate(&prism_q::circuit::Circuit, &prism_q::engines::fermionic_gaussian::AsSfgsOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::fermionic_gaussian::AsSfgsState::to_statevector(&self) -> alloc::vec::Vec<num_complex::Complex64>
+pub struct prism_q::engines::fermionic_gaussian::BitString
+pub prism_q::engines::fermionic_gaussian::BitString::n: usize
+pub prism_q::engines::fermionic_gaussian::BitString::words: alloc::vec::Vec<u64>
+impl prism_q::engines::fermionic_gaussian::BitString
+pub fn prism_q::engines::fermionic_gaussian::BitString::flip(&mut self, usize)
+pub fn prism_q::engines::fermionic_gaussian::BitString::from_bools(&[bool]) -> Self
+pub fn prism_q::engines::fermionic_gaussian::BitString::from_usize(usize, usize) -> Self
+pub fn prism_q::engines::fermionic_gaussian::BitString::get(&self, usize) -> bool
+pub fn prism_q::engines::fermionic_gaussian::BitString::jw_pivot_sign(&self, &prism_q::engines::fermionic_gaussian::BitString) -> f64
+pub fn prism_q::engines::fermionic_gaussian::BitString::parity(&self) -> bool
+pub fn prism_q::engines::fermionic_gaussian::BitString::pivot_flip_jw_sign(&self, usize, usize) -> f64
+pub fn prism_q::engines::fermionic_gaussian::BitString::popcount(&self) -> usize
+pub fn prism_q::engines::fermionic_gaussian::BitString::set(&mut self, usize, bool)
+pub fn prism_q::engines::fermionic_gaussian::BitString::to_usize(&self) -> usize
+pub fn prism_q::engines::fermionic_gaussian::BitString::zeros(usize) -> Self
+pub struct prism_q::engines::fermionic_gaussian::FermionicCircuitProbe
+pub prism_q::engines::fermionic_gaussian::FermionicCircuitProbe::has_non_diagonal_2q: bool
+pub prism_q::engines::fermionic_gaussian::FermionicCircuitProbe::has_terminal_measurements: bool
+pub prism_q::engines::fermionic_gaussian::FermionicCircuitProbe::num_gaussian_ops: usize
+pub prism_q::engines::fermionic_gaussian::FermionicCircuitProbe::num_quartic_ops: usize
+pub fn prism_q::engines::fermionic_gaussian::add_bdg(&mut prism_q::circuit::Circuit, usize, f64)
+pub fn prism_q::engines::fermionic_gaussian::add_fsim(&mut prism_q::circuit::Circuit, usize, f64, f64)
+pub fn prism_q::engines::fermionic_gaussian::add_fswap(&mut prism_q::circuit::Circuit, usize)
+pub fn prism_q::engines::fermionic_gaussian::add_givens(&mut prism_q::circuit::Circuit, usize, f64)
+pub fn prism_q::engines::fermionic_gaussian::add_heisenberg(&mut prism_q::circuit::Circuit, usize, f64, f64)
+pub fn prism_q::engines::fermionic_gaussian::add_jw_hopping(&mut prism_q::circuit::Circuit, usize, usize, f64)
+pub fn prism_q::engines::fermionic_gaussian::add_jw_pairing(&mut prism_q::circuit::Circuit, usize, usize, f64)
+pub fn prism_q::engines::fermionic_gaussian::probe_circuit(&prism_q::circuit::Circuit) -> core::option::Option<prism_q::engines::fermionic_gaussian::FermionicCircuitProbe>
 pub mod prism_q::engines::homological
 pub struct prism_q::engines::homological::ErrorChainComplex
 impl prism_q::engines::homological::ErrorChainComplex
@@ -4073,6 +4148,8 @@ pub prism_q::sim::BackendKind::DeterministicPauli
 pub prism_q::sim::BackendKind::DeterministicPauli::truncation: prism_q::SpdTruncation
 pub prism_q::sim::BackendKind::Factored
 pub prism_q::sim::BackendKind::FactoredStabilizer
+pub prism_q::sim::BackendKind::FermionicGaussian
+pub prism_q::sim::BackendKind::FermionicGaussian::max_rank: usize
 pub prism_q::sim::BackendKind::Mpo
 pub prism_q::sim::BackendKind::Mpo::max_bond_dim: usize
 pub prism_q::sim::BackendKind::Mps
@@ -4260,6 +4337,7 @@ pub prism_q::sim::ResolvedBackend::DeterministicPauli
 pub prism_q::sim::ResolvedBackend::Distributed
 pub prism_q::sim::ResolvedBackend::Factored
 pub prism_q::sim::ResolvedBackend::FactoredStabilizer
+pub prism_q::sim::ResolvedBackend::FermionicGaussian
 pub prism_q::sim::ResolvedBackend::Mpo
 pub prism_q::sim::ResolvedBackend::Mps
 pub prism_q::sim::ResolvedBackend::OrbitQuotient
@@ -4292,6 +4370,7 @@ pub prism_q::sim::RouteRule::DeviceInitializationFallback
 pub prism_q::sim::RouteRule::DiagnosticReroute
 pub prism_q::sim::RouteRule::ExactMixture
 pub prism_q::sim::RouteRule::ExplicitBackend
+pub prism_q::sim::RouteRule::FermionicGaussian
 pub prism_q::sim::RouteRule::IndependentBlocks
 pub prism_q::sim::RouteRule::LargeCliffordBlocks
 pub prism_q::sim::RouteRule::NativeSampling
@@ -4737,6 +4816,8 @@ pub prism_q::BackendKind::DeterministicPauli
 pub prism_q::BackendKind::DeterministicPauli::truncation: prism_q::SpdTruncation
 pub prism_q::BackendKind::Factored
 pub prism_q::BackendKind::FactoredStabilizer
+pub prism_q::BackendKind::FermionicGaussian
+pub prism_q::BackendKind::FermionicGaussian::max_rank: usize
 pub prism_q::BackendKind::Mpo
 pub prism_q::BackendKind::Mpo::max_bond_dim: usize
 pub prism_q::BackendKind::Mps
@@ -5218,6 +5299,7 @@ pub prism_q::ResolvedBackend::DeterministicPauli
 pub prism_q::ResolvedBackend::Distributed
 pub prism_q::ResolvedBackend::Factored
 pub prism_q::ResolvedBackend::FactoredStabilizer
+pub prism_q::ResolvedBackend::FermionicGaussian
 pub prism_q::ResolvedBackend::Mpo
 pub prism_q::ResolvedBackend::Mps
 pub prism_q::ResolvedBackend::OrbitQuotient
@@ -5250,6 +5332,7 @@ pub prism_q::RouteRule::DeviceInitializationFallback
 pub prism_q::RouteRule::DiagnosticReroute
 pub prism_q::RouteRule::ExactMixture
 pub prism_q::RouteRule::ExplicitBackend
+pub prism_q::RouteRule::FermionicGaussian
 pub prism_q::RouteRule::IndependentBlocks
 pub prism_q::RouteRule::LargeCliffordBlocks
 pub prism_q::RouteRule::NativeSampling

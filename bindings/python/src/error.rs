@@ -73,6 +73,10 @@ const RUST_TO_PYTHON_REPLACEMENTS: &[(&str, &str)] = &[
         "BackendKind::StabilizerRank",
         "BackendKind.stabilizer_rank()",
     ),
+    (
+        "BackendKind::FermionicGaussian",
+        "BackendKind.fermionic_gaussian()",
+    ),
     ("BackendKind::Stabilizer", "BackendKind.stabilizer()"),
     (
         "BackendKind::FactoredStabilizer",

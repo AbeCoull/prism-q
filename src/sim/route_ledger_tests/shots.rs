@@ -175,6 +175,35 @@ fn explicit_stabilizer_rank_shots_follow_the_statevector() {
 }
 
 #[test]
+fn explicit_fermionic_gaussian_shots_follow_the_statevector() {
+    use crate::engines::fermionic_gaussian::{add_bdg, add_fsim, add_givens};
+    let mut base = Circuit::new(4, 0);
+    base.add_gate(Gate::X, &[0]);
+    add_givens(&mut base, 0, 0.55);
+    add_bdg(&mut base, 2, 0.42);
+    add_fsim(&mut base, 1, 0.37, 0.25);
+    let circuit = measure_all(&base);
+    let kind = BackendKind::FermionicGaussian { max_rank: 16 };
+    assert_eq!(
+        source_key(&kind, &circuit, 100),
+        "ShotSource::FermionicGaussian"
+    );
+    let shots = 4000;
+    let result = simulate(&circuit)
+        .backend(kind)
+        .seed(SEED)
+        .shots(shots)
+        .unwrap();
+    assert_eq!(result.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert_counts_follow(
+        "explicit fermionic gaussian",
+        &shot_counts(&result),
+        &unfused_probs(&circuit),
+        shots,
+    );
+}
+
+#[test]
 #[cfg_attr(
     not(prism_lowered_thresholds),
     ignore = "reaches its route only under --cfg prism_lowered_thresholds"

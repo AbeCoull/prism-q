@@ -1,0 +1,505 @@
+//! Golden integration tests for the production fermionic Gaussian engine (AS-SFGS).
+
+use crate::common::SEED;
+use prism_q::engines::fermionic_gaussian::{
+    add_bdg, add_fsim, add_fswap, add_givens, add_heisenberg, add_jw_hopping, add_jw_pairing,
+    probe_circuit,
+};
+use prism_q::{
+    BackendKind, Circuit, Exactness, Gate, Limits, NoiseModel, PauliObservable, PauliTerm,
+    PlannedExactness, PrismError, Query, ResolvedBackend, RouteRule, simulate,
+};
+
+const TOL: f64 = 1e-9;
+
+fn build_exact_interacting_circuit(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    c.add_gate(Gate::X, &[0]);
+    if n > 3 {
+        c.add_gate(Gate::X, &[3]);
+    }
+    add_givens(&mut c, 0, 0.52);
+    add_bdg(&mut c, 1, 0.38);
+    if n >= 4 {
+        add_fswap(&mut c, 2);
+        add_jw_hopping(&mut c, 0, n - 1, 0.41);
+        add_jw_pairing(&mut c, 1, n - 1, 0.29);
+    }
+    add_fsim(&mut c, 0, 0.44, 0.35);
+    if n >= 4 {
+        add_heisenberg(&mut c, 2, 0.31, 0.27);
+    }
+    c.add_gate(Gate::Rz(0.63), &[0]);
+    c.add_gate(Gate::Rzz(0.45), &[0, n - 1]);
+    c
+}
+
+fn build_free_fermion_circuit(n: usize, layers: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in (0..n).step_by(2) {
+        c.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..layers {
+        for q in (layer % 2..n.saturating_sub(1)).step_by(2) {
+            let theta = 0.25 + 0.03 * ((q + layer) % 7) as f64;
+            if (q + layer).is_multiple_of(3) {
+                add_bdg(&mut c, q, theta);
+            } else {
+                add_givens(&mut c, q, theta);
+            }
+        }
+        if n >= 4 {
+            let p = layer % (n / 2);
+            let q = n - 1 - p;
+            if p < q {
+                add_jw_hopping(&mut c, p, q, 0.22);
+            }
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rz(0.11 * ((q % 5) as f64 + 1.0)), &[q]);
+        }
+    }
+    c
+}
+
+#[test]
+fn explicit_terminals_match_statevector_oracle() {
+    let n = 6;
+    let circuit = build_exact_interacting_circuit(n);
+    let probe = probe_circuit(&circuit).expect("circuit lowers cleanly");
+    assert!(probe.has_non_diagonal_2q);
+    assert_eq!(probe.num_quartic_ops, 3);
+
+    let kind = BackendKind::FermionicGaussian { max_rank: 16 };
+
+    // 1. run() probabilities and metadata.
+    let sv_run = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .run()
+        .unwrap();
+    let fg_run = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .run()
+        .unwrap();
+    assert_eq!(fg_run.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(fg_run.metadata.reason, RouteRule::ExplicitBackend);
+    assert!(fg_run.metadata.is_exact());
+    let sv_probs = sv_run.probabilities.unwrap().to_vec();
+    let fg_probs = fg_run.probabilities.unwrap().to_vec();
+    for (i, (&a, &b)) in sv_probs.iter().zip(&fg_probs).enumerate() {
+        assert!((a - b).abs() < TOL, "prob[{i}]: sv={a} vs fg={b}");
+    }
+
+    // 2. marginals().
+    let sv_marg = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    let fg_marg = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    assert_eq!(fg_marg.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert!(fg_marg.metadata.is_exact());
+    for (q, (&(s0, s1), &(f0, f1))) in sv_marg.marginals.iter().zip(&fg_marg.marginals).enumerate()
+    {
+        assert!((s0 - f0).abs() < TOL && (s1 - f1).abs() < TOL, "q={q}");
+    }
+
+    // 3. expectation_values() across I, Z, ZZ, JW strings, weight-4 even parity,
+    //    weight-3 Z, and odd-parity strings (must be exact 0.0).
+    let observables = vec![
+        vec![],
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(1), PauliTerm::z(4)],
+        vec![
+            PauliTerm::x(0),
+            PauliTerm::z(1),
+            PauliTerm::z(2),
+            PauliTerm::y(3),
+        ],
+        vec![
+            PauliTerm::y(1),
+            PauliTerm::z(2),
+            PauliTerm::z(3),
+            PauliTerm::z(4),
+            PauliTerm::x(5),
+        ],
+        vec![PauliTerm::x(0), PauliTerm::x(2)],
+        vec![PauliTerm::y(0), PauliTerm::y(3)],
+        vec![
+            PauliTerm::x(0),
+            PauliTerm::y(1),
+            PauliTerm::x(4),
+            PauliTerm::y(5),
+        ],
+        vec![PauliTerm::z(0), PauliTerm::z(2), PauliTerm::z(5)],
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(2), PauliTerm::z(4)],
+        vec![PauliTerm::x(0), PauliTerm::y(1), PauliTerm::x(2)],
+    ];
+    let sv_exp = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_values(&observables)
+        .unwrap();
+    let fg_exp = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    assert_eq!(fg_exp.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert!(fg_exp.metadata.is_exact());
+    for (idx, (&want, &got)) in sv_exp.iter().zip(&fg_exp.values).enumerate() {
+        assert!(
+            (want - got).abs() < TOL,
+            "observable[{idx}]: sv={want} vs fg={got}"
+        );
+    }
+
+    // 4. observable_expectation() and observable_variance().
+    let ham = PauliObservable::from_terms([
+        (0.5, vec![PauliTerm::z(0)]),
+        (-0.3, vec![PauliTerm::z(1), PauliTerm::z(4)]),
+        (
+            0.4,
+            vec![
+                PauliTerm::x(0),
+                PauliTerm::z(1),
+                PauliTerm::z(2),
+                PauliTerm::x(3),
+            ],
+        ),
+        (0.2, vec![PauliTerm::x(0), PauliTerm::y(2)]),
+    ])
+    .unwrap();
+    let sv_obs = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .observable_expectation(&ham)
+        .unwrap();
+    let fg_obs = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .observable_expectation(&ham)
+        .unwrap();
+    assert_eq!(fg_obs.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert!((sv_obs.mean - fg_obs.mean).abs() < TOL);
+
+    let sv_var = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .observable_variance(&ham)
+        .unwrap();
+    let fg_var = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .observable_variance(&ham)
+        .unwrap();
+    assert_eq!(fg_var.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert!((sv_var.variance - fg_var.variance).abs() < TOL);
+
+    // 5. state_vector() and overlap() (native FG vs FG, and cross-backend FG vs SV).
+    let sv_vec = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .state_vector()
+        .unwrap();
+    let fg_vec = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .state_vector()
+        .unwrap();
+    assert_eq!(sv_vec.len(), fg_vec.len());
+    for (i, (&a, &b)) in sv_vec.iter().zip(&fg_vec).enumerate() {
+        assert!((a - b).norm() < TOL, "amp[{i}]: sv={a} vs fg={b}");
+    }
+
+    let mut circuit2 = circuit.clone();
+    add_givens(&mut circuit2, 1, 0.35);
+    let sv_ov = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .overlap(
+            simulate(&circuit2)
+                .backend(BackendKind::Statevector)
+                .seed(SEED),
+        )
+        .unwrap();
+    let fg_ov = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .overlap(simulate(&circuit2).backend(kind.clone()).seed(SEED))
+        .unwrap();
+    assert_eq!(fg_ov.left.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(fg_ov.right.backend, ResolvedBackend::FermionicGaussian);
+    assert!((sv_ov.fidelity - fg_ov.fidelity).abs() < TOL);
+
+    let mixed_ov = simulate(&circuit)
+        .backend(kind.clone())
+        .seed(SEED)
+        .overlap(
+            simulate(&circuit2)
+                .backend(BackendKind::Statevector)
+                .seed(SEED),
+        )
+        .unwrap();
+    assert_eq!(mixed_ov.left.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(mixed_ov.right.backend, ResolvedBackend::Statevector);
+    assert!((sv_ov.fidelity - mixed_ov.fidelity).abs() < TOL);
+
+    // 6. shots() and sample_counts() on terminal-measured circuit.
+    let mut measured = circuit.clone();
+    measured.measure_all();
+    let n_shots = 8_000;
+    let fg_shots = simulate(&measured)
+        .backend(kind.clone())
+        .seed(SEED)
+        .shots(n_shots)
+        .unwrap();
+    assert_eq!(
+        fg_shots.metadata.backend,
+        ResolvedBackend::FermionicGaussian
+    );
+    assert_eq!(fg_shots.shots.len(), n_shots);
+
+    let fg_counts = simulate(&measured)
+        .backend(kind)
+        .seed(SEED)
+        .sample_counts(n_shots)
+        .unwrap();
+    assert_eq!(
+        fg_counts.metadata.backend,
+        ResolvedBackend::FermionicGaussian
+    );
+    let mut emp = vec![0.0; 1 << n];
+    for (key, &cnt) in &fg_counts.counts {
+        emp[key[0] as usize] = cnt as f64 / n_shots as f64;
+    }
+    let tvd: f64 = 0.5
+        * emp
+            .iter()
+            .zip(&sv_probs)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>();
+    assert!(tvd < 0.03, "sampling TVD too large: {tvd}");
+}
+
+#[test]
+fn auto_routes_oversize_free_fermion_exact_and_honors_require_exact() {
+    let n = 40;
+    let circuit = build_free_fermion_circuit(n, 4);
+    let limits = Limits::new().max_statevector_qubits(16);
+
+    let plan = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .plan(Query::Marginals)
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(plan.rule, RouteRule::FermionicGaussian);
+    assert_eq!(plan.exactness, PlannedExactness::Exact);
+    assert!(plan.would_fail.is_none());
+
+    let marg = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    assert_eq!(marg.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(marg.metadata.reason, RouteRule::FermionicGaussian);
+    assert!(marg.metadata.is_exact());
+    assert_eq!(marg.marginals.len(), n);
+
+    // Wide native overlap at n = 40 (well past dense export cap) with zero 2^n allocation.
+    let mut shifted = circuit.clone();
+    add_givens(&mut shifted, 10, 0.2);
+    let ov = simulate(&circuit)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .overlap(simulate(&shifted).limits(limits).require_exact().seed(SEED))
+        .unwrap();
+    assert_eq!(ov.left.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(ov.right.backend, ResolvedBackend::FermionicGaussian);
+    assert!(ov.fidelity > 0.0 && ov.fidelity < 1.0);
+
+    // Wide shots & counts at n = 40.
+    let mut measured = circuit.clone();
+    measured.measure_all();
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(64)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert_eq!(shots.shots.len(), 64);
+}
+
+#[test]
+fn certified_fidelity_bound_and_min_fidelity_estimate_contract() {
+    let n = 8;
+    let mut c = build_free_fermion_circuit(n, 2);
+    for k in 0..10 {
+        let p = k % (n - 1);
+        c.add_gate(Gate::Rzz(0.45), &[p, p + 1]);
+    }
+    // Low rank forces compression with certified F_lb < 1.0.
+    let low_rank = BackendKind::FermionicGaussian { max_rank: 4 };
+    let plan = simulate(&c)
+        .backend(low_rank.clone())
+        .plan(Query::Run)
+        .unwrap();
+    assert_eq!(
+        plan.exactness,
+        PlannedExactness::Approximate {
+            bound_reported: true
+        }
+    );
+
+    let err = simulate(&c)
+        .backend(low_rank.clone())
+        .require_exact()
+        .seed(SEED)
+        .run()
+        .unwrap_err();
+    assert!(matches!(err, PrismError::IncompatibleBackend { .. }));
+
+    let approx = simulate(&c)
+        .backend(low_rank.clone())
+        .seed(SEED)
+        .run()
+        .unwrap();
+    assert!(matches!(
+        approx.metadata.exactness,
+        Exactness::Approximate {
+            fidelity_lower_bound: Some(f_lb)
+        } if f_lb < 1.0
+    ));
+    let f_lb = approx.metadata.fidelity_lower_bound().unwrap();
+
+    // True overlap against Statevector must satisfy F_exact >= F_lb - 1e-12.
+    let ov = simulate(&c)
+        .backend(low_rank.clone())
+        .seed(SEED)
+        .overlap(simulate(&c).backend(BackendKind::Statevector).seed(SEED))
+        .unwrap();
+    assert!(
+        ov.fidelity >= f_lb - 1e-12,
+        "F_exact={} < F_lb={f_lb}",
+        ov.fidelity
+    );
+
+    // Enforcing min_fidelity_estimate above f_lb aborts cleanly.
+    let floor = (f_lb + 0.05).min(0.999);
+    let aborted = simulate(&c)
+        .backend(low_rank)
+        .limits(Limits::new().min_fidelity_estimate(floor))
+        .seed(SEED)
+        .run()
+        .unwrap_err();
+    assert!(
+        matches!(
+            &aborted,
+            PrismError::IncompatibleBackend { backend, reason }
+                if backend == "FermionicGaussian" && reason.contains("min_fidelity_estimate")
+        ),
+        "{aborted:?}"
+    );
+}
+
+#[test]
+fn validation_and_unsupported_terminals_match_plan() {
+    let valid = build_free_fermion_circuit(4, 1);
+
+    // max_rank == 0 is InvalidParameter for both plan() and execution.
+    let zero_rank = BackendKind::FermionicGaussian { max_rank: 0 };
+    assert!(matches!(
+        simulate(&valid).backend(zero_rank.clone()).plan(Query::Run),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+    assert!(matches!(
+        simulate(&valid).backend(zero_rank).seed(SEED).run(),
+        Err(PrismError::InvalidParameter { .. })
+    ));
+
+    // Non-fermionic gate rejected in plan().would_fail and execution.
+    let mut non_fermionic = Circuit::new(3, 0);
+    non_fermionic.add_gate(Gate::H, &[0]);
+    non_fermionic.add_gate(Gate::Cx, &[0, 1]);
+    let kind = BackendKind::FermionicGaussian { max_rank: 16 };
+    let bad_plan = simulate(&non_fermionic)
+        .backend(kind.clone())
+        .plan(Query::Run)
+        .unwrap();
+    assert!(matches!(
+        bad_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert!(matches!(
+        simulate(&non_fermionic)
+            .backend(kind.clone())
+            .seed(SEED)
+            .run(),
+        Err(PrismError::BackendUnsupported { .. })
+    ));
+
+    // Noise rejected cleanly.
+    let noise = NoiseModel::uniform_depolarizing(&valid, 0.01);
+    let noisy_plan = simulate(&valid)
+        .backend(kind.clone())
+        .noise(&noise)
+        .plan(Query::Run)
+        .unwrap();
+    assert!(noisy_plan.would_fail.is_some());
+    assert!(
+        simulate(&valid)
+            .backend(kind.clone())
+            .noise(&noise)
+            .seed(SEED)
+            .run()
+            .is_err()
+    );
+
+    // RDM and entanglement_entropy report BackendUnsupported in plan and execution.
+    let rdm_plan = simulate(&valid)
+        .backend(kind.clone())
+        .plan(Query::ReducedDensityMatrix(&[0, 1]))
+        .unwrap();
+    assert!(matches!(
+        rdm_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert!(matches!(
+        simulate(&valid)
+            .backend(kind.clone())
+            .seed(SEED)
+            .reduced_density_matrix(&[0, 1]),
+        Err(PrismError::BackendUnsupported { .. })
+    ));
+    let ent_plan = simulate(&valid)
+        .backend(kind.clone())
+        .plan(Query::Entropy(&[0, 1]))
+        .unwrap();
+    assert!(matches!(
+        ent_plan.would_fail,
+        Some(PrismError::BackendUnsupported { .. })
+    ));
+    assert!(matches!(
+        simulate(&valid)
+            .backend(kind.clone())
+            .seed(SEED)
+            .entanglement_entropy(&[0, 1]),
+        Err(PrismError::BackendUnsupported { .. })
+    ));
+
+    // Below statevector cap, Auto keeps non-fermionic and small circuits off FermionicGaussian.
+    let auto_small = simulate(&valid).plan(Query::Run).unwrap();
+    assert_ne!(auto_small.backend, ResolvedBackend::FermionicGaussian);
+}

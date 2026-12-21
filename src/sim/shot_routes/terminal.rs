@@ -262,6 +262,9 @@ pub(in crate::sim) fn run_counts_for_route(
             let samples = engine.sample_basis_states(num_shots, seed);
             counts_from_basis_samples(&samples, &meas_map, bits)
         }
+        ShotSource::FermionicGaussian {
+            state, meas_map, ..
+        } => fermionic::sample_counts(&state, &meas_map, bits, num_shots, seed),
         ShotSource::StabilizerRank(rewritten) => {
             let target = rewritten.as_deref().unwrap_or(circuit);
             let reason = if rewritten.is_some() {
@@ -405,6 +408,12 @@ pub(in crate::sim) fn run_shots_for_route(
             let samples = engine.sample_basis_states(num_shots, seed);
             ShotsResult::from_shots(shots_from_basis_samples(&samples, &meas_map, bits), bits)
         }
+        ShotSource::FermionicGaussian {
+            state, meas_map, ..
+        } => ShotsResult::from_shots(
+            fermionic::sample_shots(&state, &meas_map, bits, num_shots, seed),
+            bits,
+        ),
         ShotSource::StabilizerRank(rewritten) => {
             let target = rewritten.as_deref().unwrap_or(circuit);
             let reason = if rewritten.is_some() {

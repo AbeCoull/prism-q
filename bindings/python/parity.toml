@@ -50,6 +50,7 @@ exclude = [
   "engines::causal_comb::*",
   "engines::cubic_phase::*",
   "engines::cyclotomic::*",
+  "engines::fermionic_gaussian::*",
   "engines::orbit::*",
   "engines::primal_dual::*",
   "engines::supersite::*",
@@ -310,6 +311,7 @@ exclude = [
 "BackendKind::DeterministicPauli" = "BackendKind.deterministic_pauli"
 "BackendKind::Factored" = "BackendKind.factored"
 "BackendKind::FactoredStabilizer" = "BackendKind.factored_stabilizer"
+"BackendKind::FermionicGaussian" = "BackendKind.fermionic_gaussian"
 "BackendKind::Mpo" = "BackendKind.mpo"
 "BackendKind::Mps" = "BackendKind.mps"
 "BackendKind::PauliPath" = "BackendKind.pauli_path"

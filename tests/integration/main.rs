@@ -32,6 +32,7 @@ mod expectation_gradient;
 mod expectation_gradient_noisy;
 mod expectation_values;
 mod factored_correctness;
+mod fermionic_gaussian;
 mod fusion_correctness;
 mod fuzz_replay;
 mod gate_matrix;

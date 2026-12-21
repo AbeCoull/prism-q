@@ -101,6 +101,9 @@ pub(super) fn execute_marginals(
                 specialized::execute_orbit_marginals(*probe)
             }
             CommonObservableRoute::Subspace(plan) => specialized::execute_subspace_marginals(&plan),
+            CommonObservableRoute::FermionicGaussian { max_rank, rule } => {
+                fermionic::execute_marginals(circuit, max_rank, rule, limits)
+            }
             CommonObservableRoute::SparseProbed(sparse) => {
                 let rule = backend_rule(kind, circuit, &BackendPlan::Sparse);
                 let mut result = marginals_from_pauli_expectations(&*sparse, circuit.num_qubits)?;
@@ -280,6 +283,9 @@ pub(super) fn execute_expectations(
             }
             CommonObservableRoute::Subspace(plan) => {
                 specialized::execute_subspace_expectations(&plan, observables)
+            }
+            CommonObservableRoute::FermionicGaussian { max_rank, rule } => {
+                fermionic::execute_expectations(circuit, observables, max_rank, rule, limits)
             }
             CommonObservableRoute::SparseProbed(sparse) => {
                 let values = sparse.pauli_expectations(observables)?;

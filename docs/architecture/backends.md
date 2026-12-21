@@ -381,6 +381,29 @@ weight above `l_star` through an exact bond `l_star + 1` zip-up weight automaton
 valid strictly for infinite-temperature autocorrelators and must not be applied to
 pure-state quenches `<0^n|O(t)|0^n>`.
 
+## Fermionic Gaussian
+
+`src/engines/fermionic_gaussian/` represents an `n`-qubit fixed-parity pure state as a
+weighted superposition of `R` log-scaled pivoted-Thouless fermionic Gaussian states.
+Rank-preserving single-qubit diagonal or antidiagonal gates, nearest-neighbor matchgates,
+and arbitrary-distance Jordan-Wigner quadratic Pauli rotations update every branch in
+`O(n^2)` with zero rank growth. Non-Gaussian quartic `Rzz` and diagonal two-qubit phases
+branch into adaptive bounded-condition Gaussian decompositions and compress back to
+`max_rank` through residual-pivoted Cholesky and OMP projection with incremental rank-4
+Woodbury Gram updates refreshed every 8 compressions.
+
+Free-fermion circuits (`M_int = 0`) stay at `R = 1` and run in polynomial `O(depth * n^2)`
+time and `O(n^2)` memory with exact results at any depth or entanglement volume. Interacting
+circuits report `Exact` when zero compressions occurred and `Approximate` with the certified
+Fubini-Study fidelity lower bound `F_lb = cos^2(min(pi/2, sum theta_t))` otherwise, honoring
+`Limits::min_fidelity_estimate`. `BackendKind::Auto` selects this engine past the
+statevector cap on noiseless unitary or terminal-measurement circuits that lower cleanly
+with at least one non-diagonal Gaussian entangling gate (exact when `2^{M_int} <= 32`,
+approximate up to 64 quartic gates otherwise). Explicit `BackendKind::FermionicGaussian {
+max_rank }` runs at any qubit count and answers `run`, `shots`, `sample_counts`,
+`marginals`, `expectation_values`, `observable_expectation`, `observable_variance`,
+`state_vector`, and `overlap`.
+
 ## Stabilizer Rank
 
 `src/engines/stabilizer_rank.rs` expands each T gate as `T = αI + βZ` over one shared
@@ -446,6 +469,7 @@ circuit keeps the factored backend and a Clifford circuit its tableau.
 | Tensor network | One doubled contraction with the named qubits' ket and bra legs open | Eigenvalues of the smaller side's reduced density matrix | Dense export |
 | TN-BP | Local BP environment (with optional 2x2 plaquette correction) for 1-2 qubits; dense contraction up to 16 qubits | Dense contraction up to 16 qubits; declines past that width | Dense export up to 16 qubits |
 | Stabilizer, factored-stabilizer | Projector onto the generators supported inside the subsystem | Rank of the generators restricted to the cut, less the subsystem size, in units of `ln 2`, with a flat spectrum | Rank of the two tableaux merged, at any width, across host, device, and factored tableaux |
+| Fermionic Gaussian | Declines (`BackendUnsupported`) | Declines (`BackendUnsupported`) | Exact `O(R_L R_R n^3)` reduced-Pfaffian inner product against another fermionic Gaussian state at any width; dense export against other backends |
 | Distributed statevector | Rank-local partial trace after relabeling the kept qubits local, summed across ranks; a subsystem wider than the slice reads the gathered state | Eigenvalues of the smaller side's reduced density matrix | Dense export |
 
 Entropy is von Neumann in nats (a Bell pair reads `ln 2`). Schmidt values come back

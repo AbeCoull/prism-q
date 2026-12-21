@@ -302,6 +302,10 @@ pub(in crate::sim) enum CommonObservableRoute {
     HypergraphC3(Box<crate::engines::cubic_phase::HypergraphC3>),
     OrbitQuotient(Box<crate::engines::orbit::OrbitProbe>),
     Subspace(Box<crate::engines::subspace::SubspacePlan>),
+    FermionicGaussian {
+        max_rank: usize,
+        rule: RouteRule,
+    },
     SparseProbed(Box<crate::backend::sparse::SparseBackend>),
     Tensor(
         crate::backend::tensornetwork::BoundedExpectations,
@@ -336,6 +340,15 @@ pub(in crate::sim) fn decide_expectations(
         BackendKind::DeterministicPauli { truncation } => Ok(ExpectationRoute::Common(
             CommonObservableRoute::Deterministic(*truncation),
         )),
+        BackendKind::FermionicGaussian { max_rank } => {
+            validate_explicit_backend(kind, circuit, limits)?;
+            Ok(ExpectationRoute::Common(
+                CommonObservableRoute::FermionicGaussian {
+                    max_rank: *max_rank,
+                    rule: RouteRule::ExplicitBackend,
+                },
+            ))
+        }
         _ if (kind.is_auto() || kind.is_stabilizer_family()) && circuit.is_clifford_only() => {
             Ok(ExpectationRoute::Common(
                 CommonObservableRoute::Deterministic(SpdTruncation::Threshold {
@@ -498,6 +511,12 @@ fn decide_auto_waterfall_expectations(
         AutoWaterfallOutcome::Tensor(planned, rule) => Ok(ExpectationRoute::Common(
             CommonObservableRoute::Tensor(planned, rule),
         )),
+        AutoWaterfallOutcome::FermionicGaussian { max_rank } => Ok(ExpectationRoute::Common(
+            CommonObservableRoute::FermionicGaussian {
+                max_rank,
+                rule: RouteRule::FermionicGaussian,
+            },
+        )),
         AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(ExpectationRoute::Common(
             CommonObservableRoute::SparseProbed(sparse),
         )),
@@ -538,6 +557,7 @@ pub(in crate::sim) fn expectation_rule(route: &ExpectationRoute, kind: &BackendK
             | CommonObservableRoute::TeleportedRegister(_) => RouteRule::ZxPhaseTeleport,
             CommonObservableRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
             CommonObservableRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
+            CommonObservableRoute::FermionicGaussian { rule, .. } => *rule,
             CommonObservableRoute::Native(BackendPlan::RealStatevector { .. })
                 if kind.is_auto() =>
             {
@@ -580,6 +600,15 @@ pub(in crate::sim) fn decide_marginals(
             return Ok(MarginalRoute::Common(CommonObservableRoute::Deterministic(
                 *truncation,
             )));
+        }
+        BackendKind::FermionicGaussian { max_rank } => {
+            validate_explicit_backend(kind, circuit, limits)?;
+            return Ok(MarginalRoute::Common(
+                CommonObservableRoute::FermionicGaussian {
+                    max_rank: *max_rank,
+                    rule: RouteRule::ExplicitBackend,
+                },
+            ));
         }
         _ => {}
     }
@@ -692,6 +721,12 @@ pub(in crate::sim) fn decide_marginals_after_spd(
             AutoWaterfallOutcome::Tensor(planned, rule) => Ok(MarginalRoute::Common(
                 CommonObservableRoute::Tensor(planned, rule),
             )),
+            AutoWaterfallOutcome::FermionicGaussian { max_rank } => Ok(MarginalRoute::Common(
+                CommonObservableRoute::FermionicGaussian {
+                    max_rank,
+                    rule: RouteRule::FermionicGaussian,
+                },
+            )),
             AutoWaterfallOutcome::Plan(_, Some(sparse)) => Ok(MarginalRoute::Common(
                 CommonObservableRoute::SparseProbed(sparse),
             )),
@@ -732,6 +767,12 @@ pub(in crate::sim) fn decide_diagnostic(
         ExecutionPlan::Backend(plan) => plan,
         ExecutionPlan::StabilizerRank => {
             return Err(stateless_route(kind, diagnostic, "stabilizer-rank"));
+        }
+        ExecutionPlan::FermionicGaussian { .. } => {
+            return Err(PrismError::BackendUnsupported {
+                backend: "fermionic_gaussian".into(),
+                operation: diagnostic.terminal().into(),
+            });
         }
         ExecutionPlan::StochasticPauli { .. } => {
             return Err(stateless_route(kind, diagnostic, "stochastic Pauli"));

@@ -112,6 +112,11 @@ pub(super) enum ShotSource {
         engine: Box<crate::engines::subspace::SubspaceEngine>,
         meas_map: Vec<(usize, usize)>,
     },
+    FermionicGaussian {
+        state: Box<crate::engines::fermionic_gaussian::AsSfgsState>,
+        meas_map: Vec<(usize, usize)>,
+        rule: RouteRule,
+    },
     TerminalStatevector {
         backend: Box<StatevectorBackend>,
         expected_device: bool,
@@ -165,6 +170,9 @@ impl ShotSource {
                 RunMetadata::exact(ResolvedBackend::Statevector)
                     .with_reason(RouteRule::TerminalStatevector),
             ),
+            ShotSource::FermionicGaussian { state, rule, .. } => {
+                Some(fermionic::state_metadata(state, *rule))
+            }
             ShotSource::TerminalStatevector {
                 backend,
                 expected_device,
@@ -269,6 +277,25 @@ pub(super) fn prepare_shot_source_for_route(
             Ok(ShotSource::Subspace {
                 engine: Box::new(engine),
                 meas_map: terminal.meas_map,
+            })
+        }
+        (
+            ShotRoute::FermionicGaussian {
+                max_rank,
+                terminal,
+                rule,
+            },
+            _,
+        ) => {
+            let state = crate::engines::fermionic_gaussian::AsSfgsState::simulate_for_sim(
+                &terminal.circuit,
+                max_rank,
+                limits.min_fidelity_estimate,
+            )?;
+            Ok(ShotSource::FermionicGaussian {
+                state: Box::new(state),
+                meas_map: terminal.meas_map,
+                rule,
             })
         }
         (ShotRoute::StabilizerRank, _) => Ok(ShotSource::StabilizerRank(None)),

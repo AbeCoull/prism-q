@@ -131,6 +131,10 @@ pub(in crate::sim) fn execution_planned_exactness(
             backend_planned_exactness(backend, kind, circuit, limits),
         ),
         ExecutionPlan::StabilizerRank => (ResolvedBackend::StabilizerRank, PlannedExactness::Exact),
+        ExecutionPlan::FermionicGaussian { max_rank } => (
+            ResolvedBackend::FermionicGaussian,
+            fermionic::planned_exactness(circuit, *max_rank),
+        ),
         ExecutionPlan::StochasticPauli { num_samples } => (
             ResolvedBackend::StochasticPauli,
             PlannedExactness::Estimated {
@@ -263,6 +267,10 @@ pub(in crate::sim) fn common_observable_route_exactness(
         CommonObservableRoute::Subspace(_) => {
             (ResolvedBackend::Statevector, PlannedExactness::Exact)
         }
+        CommonObservableRoute::FermionicGaussian { max_rank, .. } => (
+            ResolvedBackend::FermionicGaussian,
+            fermionic::planned_exactness(circuit, *max_rank),
+        ),
         CommonObservableRoute::SparseProbed(_) => {
             (ResolvedBackend::Sparse, PlannedExactness::Exact)
         }

@@ -297,12 +297,15 @@ pub(super) fn assess_feasibility(
         });
     }
 
-    // Bounded tensor states (MPS/MPO/CAMPS) have a known site tensor upper bound,
-    // so they are Feasible when their site tensors fit within budget, unless a known
+    // Bounded tensor and Gaussian superposition states have a known storage upper bound,
+    // so they are Feasible when their saturated storage fits within budget, unless a known
     // runtime budget exceedance is detected.
     if matches!(
         plan.backend,
-        ResolvedBackend::Mps | ResolvedBackend::Mpo | ResolvedBackend::Camps
+        ResolvedBackend::Mps
+            | ResolvedBackend::Mpo
+            | ResolvedBackend::Camps
+            | ResolvedBackend::FermionicGaussian
     ) && let Some(budget) = resources.limits.memory_budget_bytes
         && resources
             .selected_route

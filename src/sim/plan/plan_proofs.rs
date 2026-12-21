@@ -24,7 +24,7 @@ fn exactness_from_code(code: u8) -> PlannedExactness {
 }
 
 fn non_float_kind_from_code(code: u8) -> BackendKind {
-    match code % 10 {
+    match code % 11 {
         0 => BackendKind::Auto,
         1 => BackendKind::Statevector,
         2 => BackendKind::Stabilizer,
@@ -34,6 +34,7 @@ fn non_float_kind_from_code(code: u8) -> BackendKind {
         6 => BackendKind::Camps { max_bond_dim: 8 },
         7 => BackendKind::ProductState,
         8 => BackendKind::Factored,
+        9 => BackendKind::FermionicGaussian { max_rank: 8 },
         _ => BackendKind::DensityMatrix,
     }
 }
@@ -225,6 +226,7 @@ mod tests {
             | BackendKind::TensorNetworkBp { .. }
             | BackendKind::Factored
             | BackendKind::StabilizerRank
+            | BackendKind::FermionicGaussian { .. }
             | BackendKind::FactoredStabilizer
             | BackendKind::DensityMatrix
             | BackendKind::StochasticPauli { .. }
@@ -281,6 +283,7 @@ mod tests {
             | ResolvedBackend::DensityMatrix
             | ResolvedBackend::Distributed
             | ResolvedBackend::StabilizerRank
+            | ResolvedBackend::FermionicGaussian
             | ResolvedBackend::StochasticPauli
             | ResolvedBackend::DeterministicPauli
             | ResolvedBackend::PauliPath
@@ -310,6 +313,7 @@ mod tests {
             BackendKind::TensorNetworkBp { max_bond_dim: 8 },
             BackendKind::Factored,
             BackendKind::StabilizerRank,
+            BackendKind::FermionicGaussian { max_rank: 16 },
             BackendKind::FactoredStabilizer,
             BackendKind::DensityMatrix,
             BackendKind::StochasticPauli { num_samples: 64 },
@@ -342,6 +346,7 @@ mod tests {
             ResolvedBackend::DensityMatrix,
             ResolvedBackend::Distributed,
             ResolvedBackend::StabilizerRank,
+            ResolvedBackend::FermionicGaussian,
             ResolvedBackend::StochasticPauli,
             ResolvedBackend::DeterministicPauli,
             ResolvedBackend::PauliPath,
@@ -376,7 +381,7 @@ mod tests {
         }
 
         // Cover all non-float Kani helper codes as well.
-        for kc in 0..10u8 {
+        for kc in 0..11u8 {
             check_initial_state_exclusivity(&non_float_kind_from_code(kc), 4);
             let _ = exactness_from_code(kc);
             let _ = plan_from_code(kc);

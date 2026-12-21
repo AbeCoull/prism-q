@@ -19,6 +19,7 @@ mod diagnostic;
 mod dispatch;
 mod dynamic;
 mod expectation;
+mod fermionic;
 mod fingerprint;
 pub mod gradient;
 mod initial_state;

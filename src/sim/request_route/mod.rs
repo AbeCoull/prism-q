@@ -193,6 +193,12 @@ impl ShotDecision {
                     ShotRoute::Subspace(_, _) => {
                         (ResolvedBackend::Statevector, PlannedExactness::Exact)
                     }
+                    ShotRoute::FermionicGaussian {
+                        max_rank, terminal, ..
+                    } => (
+                        ResolvedBackend::FermionicGaussian,
+                        fermionic::planned_exactness(&terminal.circuit, *max_rank),
+                    ),
                     ShotRoute::TeleportedRegister(rewritten) => {
                         stabilizer_rank_shot_exactness(rewritten, req.limits)
                     }

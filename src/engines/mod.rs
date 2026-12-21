@@ -15,6 +15,7 @@ pub(crate) mod compiled;
 pub mod cubic_phase;
 pub mod cyclotomic;
 pub(crate) mod fastnorm;
+pub mod fermionic_gaussian;
 pub mod homological;
 pub(crate) mod hyper_tableau;
 #[cfg(any(kani, test))]

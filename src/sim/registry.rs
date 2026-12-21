@@ -129,6 +129,13 @@ pub(crate) const BACKEND_REGISTRY: &[BackendMeta] = &[
         "",
         true
     ),
+    backend_meta!(
+        ResolvedBackend::FermionicGaussian,
+        "Fermionic Gaussian",
+        true,
+        "",
+        true
+    ),
     backend_meta!(ResolvedBackend::CubicPhase, "CubicPhase", true, "", false),
     backend_meta!(ResolvedBackend::OrbitQuotient, "Orbit", true, "", false),
     backend_meta!(
@@ -188,6 +195,9 @@ pub(super) fn explicit_plan_alternatives(
                 max_terms: 0,
             },
             ResolvedBackend::StabilizerRank => BackendKind::StabilizerRank,
+            ResolvedBackend::FermionicGaussian => BackendKind::FermionicGaussian {
+                max_rank: super::fermionic::DEFAULT_FERMIONIC_MAX_RANK,
+            },
             _ => continue,
         };
         out.push((kind, meta.backend));
@@ -219,6 +229,7 @@ mod tests {
         ResolvedBackend::DensityMatrix,
         ResolvedBackend::Distributed,
         ResolvedBackend::StabilizerRank,
+        ResolvedBackend::FermionicGaussian,
         ResolvedBackend::StochasticPauli,
         ResolvedBackend::DeterministicPauli,
         ResolvedBackend::PauliPath,
@@ -248,6 +259,7 @@ mod tests {
                 | ResolvedBackend::DensityMatrix
                 | ResolvedBackend::Distributed
                 | ResolvedBackend::StabilizerRank
+                | ResolvedBackend::FermionicGaussian
                 | ResolvedBackend::StochasticPauli
                 | ResolvedBackend::DeterministicPauli
                 | ResolvedBackend::PauliPath

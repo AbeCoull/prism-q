@@ -341,7 +341,8 @@ fn query_output_and_sampling(
                 | ResolvedBackend::Camps
                 | ResolvedBackend::Factored
                 | ResolvedBackend::Decomposed
-                | ResolvedBackend::TensorNetworkBp => {
+                | ResolvedBackend::TensorNetworkBp
+                | ResolvedBackend::FermionicGaussian => {
                     // These backends omit dense probabilities past max_probability_qubits.
                     if num_qubits > limits.probability_qubits.value {
                         zero
@@ -722,6 +723,21 @@ pub(super) fn estimate_backend_resources(
             runtime_dependent = true;
             notes
                 .push("TN-BP memory scales with interaction-graph degree and max_bond_dim.".into());
+        }
+        ResolvedBackend::FermionicGaussian => {
+            let max_rank = match kind {
+                BackendKind::FermionicGaussian { max_rank } => *max_rank,
+                _ => crate::sim::fermionic::DEFAULT_FERMIONIC_MAX_RANK,
+            };
+            let branch_bytes = (n as u128)
+                .checked_mul(n as u128)
+                .and_then(|n2| n2.checked_mul(16))
+                .and_then(|b| b.checked_mul(max_rank as u128));
+            state_storage = SizedMemoryEstimate::upper_bound(checked_exact_bytes(branch_bytes));
+            runtime_dependent = true;
+            notes.push(format!(
+                "Superposition of up to {max_rank} pivoted Thouless branches (O(max_rank * n^2)); free-fermion circuits stay at rank 1."
+            ));
         }
         ResolvedBackend::StabilizerRank
         | ResolvedBackend::StochasticPauli

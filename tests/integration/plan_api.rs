@@ -750,6 +750,7 @@ fn all_cpu_kinds() -> Vec<BackendKind> {
         BackendKind::TensorNetworkBp { max_bond_dim: 16 },
         BackendKind::Factored,
         BackendKind::StabilizerRank,
+        BackendKind::FermionicGaussian { max_rank: 16 },
         BackendKind::FactoredStabilizer,
         BackendKind::DensityMatrix,
         BackendKind::StochasticPauli { num_samples: 64 },

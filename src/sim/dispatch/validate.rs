@@ -51,6 +51,11 @@ pub(in crate::sim) fn validate_kind_parameters(kind: &BackendKind) -> Result<()>
                 message: "CAMPS max_bond_dim must be at least 1, got 0".into(),
             });
         }
+        BackendKind::FermionicGaussian { max_rank: 0 } => {
+            return Err(PrismError::InvalidParameter {
+                message: "FermionicGaussian max_rank must be at least 1, got 0".into(),
+            });
+        }
         BackendKind::DeterministicPauli { truncation } => {
             truncation.validate()?;
         }
@@ -202,6 +207,9 @@ pub(in crate::sim) fn validate_explicit_backend(
         }
         BackendKind::TensorNetworkBp { .. } => {
             validate_tn_bp_circuit(circuit)?;
+        }
+        BackendKind::FermionicGaussian { .. } => {
+            crate::sim::fermionic::validate_circuit(circuit)?;
         }
         _ => {}
     }

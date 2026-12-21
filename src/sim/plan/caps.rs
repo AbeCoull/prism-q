@@ -59,7 +59,7 @@ pub(in crate::sim) fn check_run_saves(
     if noisy
         || matches!(
             plan.backend,
-            StabilizerRank | StochasticPauli | DeterministicPauli | PauliPath
+            StabilizerRank | FermionicGaussian | StochasticPauli | DeterministicPauli | PauliPath
         )
     {
         let terminal = if noisy {

@@ -109,6 +109,11 @@ pub(in crate::sim) enum ShotRoute {
     TeleportedRegister(Box<Circuit>),
     OrbitQuotient(TerminalCircuit, Box<crate::engines::orbit::OrbitProbe>),
     Subspace(TerminalCircuit, Box<crate::engines::subspace::SubspacePlan>),
+    FermionicGaussian {
+        max_rank: usize,
+        terminal: TerminalCircuit,
+        rule: RouteRule,
+    },
     TerminalStatevector(TerminalCircuit),
     Native(BackendPlan, TerminalCircuit),
     TerminalProbabilities(TerminalCircuit),
@@ -237,20 +242,43 @@ pub(in crate::sim) fn decide_shots_with_probe(
                 {
                     return Ok((ShotRoute::Subspace(terminal, Box::new(plan)), None));
                 }
-                let (plan, probe) = select_auto_backend_plan_with_probe(
+                match select_auto_waterfall(
                     kind,
                     &terminal.circuit,
-                    has_partial_independence,
-                    true,
                     limits,
-                );
-                if matches!(plan, BackendPlan::Statevector { .. }) {
-                    return Ok((ShotRoute::TerminalStatevector(terminal), None));
+                    AutoWaterfallOptions {
+                        has_partial_independence,
+                        decomposed: false,
+                        allow_below_cap_exact_mps: true,
+                        tensor_observables: None,
+                    },
+                )
+                .expect("tensor_observables is None so waterfall is infallible")
+                {
+                    AutoWaterfallOutcome::FermionicGaussian { max_rank } => {
+                        return Ok((
+                            ShotRoute::FermionicGaussian {
+                                max_rank,
+                                terminal,
+                                rule: RouteRule::FermionicGaussian,
+                            },
+                            None,
+                        ));
+                    }
+                    AutoWaterfallOutcome::Plan(plan, probe) => {
+                        if matches!(plan, BackendPlan::Statevector { .. }) {
+                            return Ok((ShotRoute::TerminalStatevector(terminal), None));
+                        }
+                        if plan.supports_native_sampling() {
+                            return Ok((ShotRoute::Native(plan, terminal), probe.map(|p| *p)));
+                        }
+                        return Ok((ShotRoute::TerminalProbabilities(terminal), None));
+                    }
+                    AutoWaterfallOutcome::Tensor(_, _)
+                    | AutoWaterfallOutcome::DecomposedFallback => {
+                        unreachable!("disabled in options")
+                    }
                 }
-                if plan.supports_native_sampling() {
-                    return Ok((ShotRoute::Native(plan, terminal), probe));
-                }
-                return Ok((ShotRoute::TerminalProbabilities(terminal), None));
             }
             ProbabilityRoute::Decomposed(_) if terminal.circuit.num_qubits > 64 => {
                 return Ok((ShotRoute::PerShot, None));
@@ -266,6 +294,21 @@ pub(in crate::sim) fn decide_shots_with_probe(
     };
     if matches!(kind, BackendKind::StabilizerRank) && circuit.has_t_gates() {
         return Ok((ShotRoute::StabilizerRank, None));
+    }
+    if let BackendKind::FermionicGaussian { max_rank } = *kind {
+        validate_explicit_backend(kind, circuit, limits)?;
+        let terminal = terminal.unwrap_or_else(|| TerminalCircuit {
+            circuit: circuit.without_measurements(),
+            meas_map: circuit.measurement_map(),
+        });
+        return Ok((
+            ShotRoute::FermionicGaussian {
+                max_rank,
+                terminal,
+                rule: RouteRule::ExplicitBackend,
+            },
+            None,
+        ));
     }
     if terminal_only
         || kind.is_density_matrix() && circuit.has_terminal_measurements_under_reset_channel()

@@ -83,6 +83,15 @@ impl PyBackendKind {
     fn stabilizer_rank() -> Self {
         Self(BackendKind::StabilizerRank)
     }
+
+    /// Pivoted-Thouless fermionic Gaussian superposition engine capped at `max_rank`
+    /// branches. Exact in polynomial time for free-fermion circuits; reports a certified
+    /// fidelity lower bound when quartic interactions compress.
+    #[staticmethod]
+    #[pyo3(signature = (max_rank = 32))]
+    fn fermionic_gaussian(max_rank: usize) -> Self {
+        Self(BackendKind::FermionicGaussian { max_rank })
+    }
     /// Exact mixed-state evolution over `4^n` amplitudes. Never selected by
     /// `auto()`; the qubit ceiling is roughly half the statevector cap.
     #[staticmethod]

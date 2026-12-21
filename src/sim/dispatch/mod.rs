@@ -173,6 +173,14 @@ pub enum BackendKind {
     Factored,
     /// Clifford+T decomposition into weighted stabilizer branches.
     StabilizerRank,
+    /// Superposition of pivoted-Thouless fermionic Gaussian states with rank cap `max_rank`.
+    ///
+    /// Exact in polynomial `O(depth * n^2)` time for free-fermion circuits (`M_int = 0`)
+    /// and when `2^{M_int} <= max_rank`; reports a certified Fubini-Study fidelity lower
+    /// bound when quartic interactions trigger rank compression.
+    FermionicGaussian {
+        max_rank: usize,
+    },
     /// Independent Clifford blocks, each on its own tableau.
     FactoredStabilizer,
     /// Exact density-matrix backend for mixed-state evolution.
@@ -381,6 +389,7 @@ impl BackendKind {
         !matches!(
             self,
             BackendKind::StabilizerRank
+                | BackendKind::FermionicGaussian { .. }
                 | BackendKind::StochasticPauli { .. }
                 | BackendKind::DeterministicPauli { .. }
                 | BackendKind::PauliPath { .. }

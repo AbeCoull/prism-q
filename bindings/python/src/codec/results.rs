@@ -240,6 +240,7 @@ pub(super) const BACKENDS: &[ResolvedBackend] = &[
     ResolvedBackend::DensityMatrix,
     ResolvedBackend::Distributed,
     ResolvedBackend::StabilizerRank,
+    ResolvedBackend::FermionicGaussian,
     ResolvedBackend::StochasticPauli,
     ResolvedBackend::DeterministicPauli,
     ResolvedBackend::PauliPath,
@@ -283,6 +284,7 @@ pub(super) const RULES: &[RouteRule] = &[
     RouteRule::CubicPhaseHypergraph,
     RouteRule::OrbitSymmetry,
     RouteRule::ZxPhaseTeleport,
+    RouteRule::FermionicGaussian,
     RouteRule::Default,
 ];
 

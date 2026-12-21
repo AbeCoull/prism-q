@@ -66,6 +66,7 @@ fn candidate_configuration(kind: &BackendKind) -> Option<String> {
         BackendKind::PauliPath { epsilon, max_terms } => {
             Some(format!("epsilon={epsilon}, max_terms={max_terms}"))
         }
+        BackendKind::FermionicGaussian { max_rank } => Some(format!("max_rank={max_rank}")),
         _ => None,
     }
 }
@@ -99,6 +100,9 @@ fn candidate_uncertainty(
             }
             ResolvedBackend::StochasticPauli => {
                 "Statistical error scales with the sample count and path variance."
+            }
+            ResolvedBackend::FermionicGaussian => {
+                "Superposition rank and compression fidelity depend on non-Gaussian quartic gate count."
             }
             _ => "Resource usage depends on runtime state evolution.",
         }

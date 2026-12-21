@@ -610,6 +610,14 @@ pub(super) fn run_direct(
                         .with_reason(RouteRule::ExplicitBackend),
                 ))
             }
+            ExecutionPlan::FermionicGaussian { max_rank } => {
+                let rule = if kind.is_auto() {
+                    RouteRule::FermionicGaussian
+                } else {
+                    RouteRule::ExplicitBackend
+                };
+                fermionic::run_fermionic_gaussian(circuit, max_rank, seed, &opts, rule, limits)
+            }
             ExecutionPlan::StochasticPauli { num_samples } => {
                 Err(crate::error::PrismError::IncompatibleBackend {
                     backend: format!(

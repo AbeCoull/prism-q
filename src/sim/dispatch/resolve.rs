@@ -82,6 +82,7 @@ pub(in crate::sim) fn auto_selects_cpu_statevector(
 pub(in crate::sim) enum ExecutionPlan {
     Backend(BackendPlan),
     StabilizerRank,
+    FermionicGaussian { max_rank: usize },
     StochasticPauli { num_samples: usize },
     DeterministicPauli { truncation: SpdTruncation },
     PauliPath,
@@ -161,14 +162,30 @@ pub(in crate::sim) fn resolve_with_probe(
     limits: &ResolvedLimits,
 ) -> (ExecutionPlan, Option<SparseBackend>) {
     if kind.is_auto() {
-        let (plan, sparse) = crate::sim::route::select_auto_backend_plan_with_probe(
+        return match crate::sim::route::select_auto_waterfall(
             kind,
             circuit,
-            has_partial_independence,
-            false,
             limits,
-        );
-        return (ExecutionPlan::Backend(plan), sparse);
+            crate::sim::route::AutoWaterfallOptions {
+                has_partial_independence,
+                decomposed: false,
+                allow_below_cap_exact_mps: false,
+                tensor_observables: None,
+            },
+        )
+        .expect("tensor_observables is None so waterfall is infallible")
+        {
+            crate::sim::route::AutoWaterfallOutcome::Plan(plan, sparse) => {
+                (ExecutionPlan::Backend(plan), sparse.map(|s| *s))
+            }
+            crate::sim::route::AutoWaterfallOutcome::FermionicGaussian { max_rank } => {
+                (ExecutionPlan::FermionicGaussian { max_rank }, None)
+            }
+            crate::sim::route::AutoWaterfallOutcome::Tensor(_, _)
+            | crate::sim::route::AutoWaterfallOutcome::DecomposedFallback => {
+                unreachable!("disabled in options")
+            }
+        };
     }
     let family = match kind {
         BackendKind::Auto => unreachable!("handled by is_auto"),
@@ -223,6 +240,14 @@ pub(in crate::sim) fn resolve_with_probe(
         BackendKind::FactoredStabilizer => Family::FactoredStabilizer,
         BackendKind::DensityMatrix => Family::DensityMatrix,
         BackendKind::StabilizerRank => return (ExecutionPlan::StabilizerRank, None),
+        BackendKind::FermionicGaussian { max_rank } => {
+            return (
+                ExecutionPlan::FermionicGaussian {
+                    max_rank: *max_rank,
+                },
+                None,
+            );
+        }
         BackendKind::StochasticPauli { num_samples } => {
             return (
                 ExecutionPlan::StochasticPauli {

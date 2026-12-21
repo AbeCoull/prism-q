@@ -14,6 +14,7 @@ mod density_matrix;
 mod dispatch_qasm;
 mod dynamic;
 mod factored;
+mod fermionic_gaussian;
 mod mps_mpo;
 mod sampling_noise;
 mod session_primitives;
@@ -47,6 +48,7 @@ criterion_group! {
         dispatch_qasm::register,
         variational::register,
         factored::register,
+        fermionic_gaussian::register,
         clifford_t::register,
         sampling_noise::register,
         density_matrix::register,

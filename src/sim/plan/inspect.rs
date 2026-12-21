@@ -301,6 +301,17 @@ pub(in crate::sim) fn execution_plan(
             p.would_fail = stabilizer_rank::validate_probability_circuit(circuit).err();
             p
         }
+        ExecutionPlan::FermionicGaussian { max_rank } => {
+            let rule = if kind.is_auto() {
+                RouteRule::FermionicGaussian
+            } else {
+                RouteRule::ExplicitBackend
+            };
+            let mut p = Plan::new(ResolvedBackend::FermionicGaussian, rule);
+            p.exactness = fermionic::planned_exactness(circuit, *max_rank);
+            p.would_fail = fermionic::validate_circuit(circuit).err();
+            p
+        }
         ExecutionPlan::StochasticPauli { num_samples } => {
             let mut p = Plan::new(ResolvedBackend::StochasticPauli, RouteRule::ExplicitBackend);
             p.exactness = PlannedExactness::Estimated {
@@ -518,6 +529,7 @@ pub(in crate::sim) fn marginal_common_rule(
         CommonObservableRoute::HypergraphC3(_) => RouteRule::CubicPhaseHypergraph,
         CommonObservableRoute::OrbitQuotient(_) => RouteRule::OrbitSymmetry,
         CommonObservableRoute::Subspace(_) => RouteRule::Default,
+        CommonObservableRoute::FermionicGaussian { rule, .. } => *rule,
         CommonObservableRoute::SparseProbed(_) => backend_rule(kind, circuit, &BackendPlan::Sparse),
         CommonObservableRoute::Tensor(_, rule) => *rule,
         CommonObservableRoute::Native(backend) => backend_rule(kind, circuit, backend),
@@ -545,6 +557,12 @@ pub(in crate::sim) fn inspect_common_observable(
         CommonObservableRoute::HypergraphC3(_) => Plan::new(ResolvedBackend::CubicPhase, rule),
         CommonObservableRoute::OrbitQuotient(_) => Plan::new(ResolvedBackend::OrbitQuotient, rule),
         CommonObservableRoute::Subspace(_) => Plan::new(ResolvedBackend::Statevector, rule),
+        CommonObservableRoute::FermionicGaussian { max_rank, .. } => {
+            let mut p = Plan::new(ResolvedBackend::FermionicGaussian, rule);
+            p.exactness = fermionic::planned_exactness(circuit, max_rank);
+            p.would_fail = fermionic::validate_circuit(circuit).err();
+            p
+        }
         CommonObservableRoute::SparseProbed(_) => {
             backend_plan(&BackendPlan::Sparse, kind, circuit, limits, rule)
         }

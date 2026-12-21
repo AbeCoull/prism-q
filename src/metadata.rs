@@ -34,6 +34,7 @@ pub enum RouteRule {
     CubicPhaseHypergraph,
     OrbitSymmetry,
     ZxPhaseTeleport,
+    FermionicGaussian,
     Default,
 }
 
@@ -90,6 +91,8 @@ pub enum ResolvedBackend {
     DensityMatrix,
     Distributed,
     StabilizerRank,
+    /// Superposition of pivoted-Thouless fermionic Gaussian states.
+    FermionicGaussian,
     StochasticPauli,
     DeterministicPauli,
     /// Heisenberg Pauli propagation through a noise model.

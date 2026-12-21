@@ -118,6 +118,9 @@ pub(super) enum AutoWaterfallOutcome {
         BackendPlan,
         Option<Box<crate::backend::sparse::SparseBackend>>,
     ),
+    FermionicGaussian {
+        max_rank: usize,
+    },
     Tensor(
         crate::backend::tensornetwork::BoundedExpectations,
         RouteRule,
@@ -200,6 +203,11 @@ pub(super) fn select_auto_waterfall(
                 },
                 None,
             ));
+        }
+        if !opts.decomposed
+            && let Some(max_rank) = fermionic::auto_fermionic_rank(circuit)
+        {
+            return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
         }
         if let Some(observables) = opts.tensor_observables
             && let Some(planned) =
@@ -343,6 +351,13 @@ pub(super) fn select_auto_backend_plan_with_probe(
     .expect("tensor_observables is None so waterfall is infallible")
     {
         AutoWaterfallOutcome::Plan(plan, probe) => (plan, probe.map(|p| *p)),
+        AutoWaterfallOutcome::FermionicGaussian { .. } => (
+            BackendPlan::Mps {
+                max_bond_dim: limits.auto_mps_bond_dim.value,
+                exact: false,
+            },
+            None,
+        ),
         AutoWaterfallOutcome::Tensor(_, _) | AutoWaterfallOutcome::DecomposedFallback => {
             unreachable!("disabled in options")
         }

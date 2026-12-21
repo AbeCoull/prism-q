@@ -261,6 +261,7 @@ pub(in crate::sim) fn decide_sampled_expectation_request<'c>(
 pub(in crate::sim) enum DiagnosticDecision {
     NoisyMpo { max_bond_dim: usize },
     ExactMixture,
+    FermionicGaussian { max_rank: usize, rule: RouteRule },
     Backend(BackendPlan, RouteRule),
 }
 
@@ -276,6 +277,10 @@ impl DiagnosticDecision {
             DiagnosticDecision::ExactMixture => {
                 (ResolvedBackend::DensityMatrix, PlannedExactness::Exact)
             }
+            DiagnosticDecision::FermionicGaussian { max_rank, .. } => (
+                ResolvedBackend::FermionicGaussian,
+                fermionic::planned_exactness(req.circuit, *max_rank),
+            ),
             DiagnosticDecision::Backend(backend, _) => (
                 backend.resolved(),
                 backend_planned_exactness(backend, req.kind, req.circuit, req.limits),
@@ -348,6 +353,32 @@ pub(in crate::sim) fn decide_diagnostic_request(
     if let Some(state) = req.initial_state {
         let plan = decide_initial_state(req.kind, req.circuit, state, req.limits, false)?;
         return Ok(DiagnosticDecision::Backend(plan, RouteRule::StartState));
+    }
+    validate_explicit_backend(req.kind, req.circuit, req.limits)?;
+    let (_, partial) = analyze_independence(req.circuit);
+    if let ExecutionPlan::FermionicGaussian { max_rank } =
+        resolve(req.kind, req.circuit, partial, req.limits)
+    {
+        return match diagnostic {
+            Diagnostic::StateVector | Diagnostic::Overlap => {
+                Ok(DiagnosticDecision::FermionicGaussian {
+                    max_rank,
+                    rule: if req.kind.is_auto() {
+                        RouteRule::FermionicGaussian
+                    } else {
+                        RouteRule::ExplicitBackend
+                    },
+                })
+            }
+            Diagnostic::ReducedDensityMatrix => Err(PrismError::BackendUnsupported {
+                backend: "fermionic_gaussian".into(),
+                operation: "reduced density matrix".into(),
+            }),
+            Diagnostic::Entropy => Err(PrismError::BackendUnsupported {
+                backend: "fermionic_gaussian".into(),
+                operation: "Schmidt values".into(),
+            }),
+        };
     }
     let (plan, rule) = decide_diagnostic(req.kind, req.circuit, None, diagnostic, req.limits)?;
     Ok(DiagnosticDecision::Backend(plan, rule))

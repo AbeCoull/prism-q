@@ -48,6 +48,7 @@ through their own routes or standalone APIs (see
 | Engine | x86-64 | AVX2/FMA/BMI2 | ARM64 | NEON | CUDA (NVIDIA) | ROCm (AMD) | Distributed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stabilizer Rank / FastNorm | Yes | SIMD | Yes | SIMD | No | No | No |
+| Fermionic Gaussian | Yes | Scalar | Yes | Scalar | No | No | No |
 | Stochastic Pauli (SPP) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Deterministic Pauli (SPD) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
@@ -101,6 +102,7 @@ covers that form alone.
 | Product State | Declines, it entangles its targets |
 | Stabilizer, Factored Stabilizer | Decline, not Clifford |
 | Stabilizer Rank, Stochastic Pauli, Deterministic Pauli, Pauli Path | Decline, no Clifford+T lowering |
+| Fermionic Gaussian | Declines, requires parity-preserving Gaussian or quartic gates |
 | Distributed statevector | Native once the targets are relabelled local; declines when they cannot be, since no exchange path carries a dense `k`-qubit gate |
 
 Every decline is a `BackendUnsupported` naming the backend and the gate. The gate has no
@@ -126,6 +128,7 @@ their own representation. Which engine `Auto` picks for each terminal is in
 | Statevector | Dense (streams from amplitudes, no probability vector) | Dense |
 | Real Statevector | Native, inverse-CDF walk over real amplitudes (CPU and CUDA) | Native, real amplitude Pauli sweeps (odd Y returns 0) |
 | Stabilizer, Factored Stabilizer | Compiled Clifford sampler | Sparse Pauli Dynamics, exact |
+| Fermionic Gaussian | Native, parallel autoregressive bitstring sampling | Native, O(R^2) for Z, ZZ, and Jordan-Wigner strings; exact overlap for general Pauli strings |
 | Stochastic, Deterministic Pauli, Pauli Path | Not applicable | Native Pauli propagation |
 | Tensor Network | Dense below `PRISM_MAX_PROB_QUBITS`, then native conditional sampling, one doubled-network contraction per qubit per shot | Native, one doubled-network contraction per observable over its backward light cone |
 | TN-BP | Native, BFS conditional Born sampling with one-hop collapse propagation | Native, local BP environments (with 2x2 plaquette 1-loop readout) and Steiner-tree contraction |

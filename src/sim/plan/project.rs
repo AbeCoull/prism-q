@@ -340,6 +340,16 @@ pub(in crate::sim) fn project_shots(
                     ResolvedBackend::Statevector,
                     RouteRule::TerminalStatevector,
                 )),
+                ShotRoute::FermionicGaussian {
+                    max_rank,
+                    terminal,
+                    rule,
+                } => {
+                    let mut p = Plan::new(ResolvedBackend::FermionicGaussian, rule);
+                    p.exactness = fermionic::planned_exactness(&terminal.circuit, max_rank);
+                    p.would_fail = fermionic::validate_circuit(&terminal.circuit).err();
+                    Ok(p)
+                }
                 ShotRoute::StabilizerRank => Ok(stabilizer_rank_shot_plan(
                     circuit,
                     RouteRule::CliffordRegister,
@@ -612,6 +622,23 @@ pub(in crate::sim) fn project_diagnostic(
                 RouteRule::ExactMixture,
             );
             check_diagnostic_plan_caps(&mut plan, &backend, query, n, req.limits);
+            Ok(plan)
+        }
+        DiagnosticDecision::FermionicGaussian { max_rank, rule } => {
+            let mut plan = Plan::new(ResolvedBackend::FermionicGaussian, rule);
+            plan.exactness = fermionic::planned_exactness(req.circuit, max_rank);
+            plan.would_fail = fermionic::validate_circuit(req.circuit).err();
+            if plan.would_fail.is_none()
+                && matches!(query, Query::StateVector)
+                && (n > req.limits.export_cap() || n > 20)
+            {
+                plan.would_fail = Some(crate::backend::schmidt::export_cap_exceeded(
+                    "fermionic_gaussian",
+                    "a dense statevector".into(),
+                    n,
+                    req.limits,
+                ));
+            }
             Ok(plan)
         }
         DiagnosticDecision::Backend(backend, rule) => {

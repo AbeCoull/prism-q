@@ -631,6 +631,10 @@ fn general_noise_backend_names_matches_supports_general_noise() {
         ("Factored", BackendKind::Factored),
         ("FactoredStabilizer", BackendKind::FactoredStabilizer),
         ("StabilizerRank", BackendKind::StabilizerRank),
+        (
+            "FermionicGaussian",
+            BackendKind::FermionicGaussian { max_rank: 16 },
+        ),
         ("DensityMatrix", BackendKind::DensityMatrix),
         (
             "StochasticPauli",

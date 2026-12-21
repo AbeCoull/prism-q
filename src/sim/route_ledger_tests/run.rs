@@ -179,6 +179,31 @@ fn run_stabilizer_rank_matches_the_unfused_statevector() {
 }
 
 #[test]
+fn run_fermionic_gaussian_matches_the_unfused_statevector() {
+    use crate::engines::fermionic_gaussian::{add_bdg, add_fsim, add_givens};
+    let mut circuit = Circuit::new(4, 0);
+    circuit.add_gate(Gate::X, &[0]);
+    add_givens(&mut circuit, 0, 0.55);
+    add_bdg(&mut circuit, 2, 0.42);
+    add_fsim(&mut circuit, 1, 0.37, 0.25);
+    let kind = BackendKind::FermionicGaussian { max_rank: 16 };
+    let (_, partial) = analyze_independence(&circuit);
+    assert_eq!(
+        execution_plan_key(&resolve(
+            &kind,
+            &circuit,
+            partial,
+            &ResolvedLimits::process_default()
+        )),
+        "ExecutionPlan::FermionicGaussian"
+    );
+    let (probs, metadata) = run_probs(&circuit, kind);
+    assert_eq!(metadata.backend, ResolvedBackend::FermionicGaussian);
+    assert!(metadata.is_exact());
+    assert_close("fermionic gaussian", &probs, &unfused_probs(&circuit), EPS);
+}
+
+#[test]
 #[cfg_attr(
     not(prism_lowered_thresholds),
     ignore = "past the full probability cap the branch fallback needs millions of terms"

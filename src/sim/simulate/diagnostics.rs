@@ -3,6 +3,15 @@
 
 use super::*;
 
+enum OverlapSide {
+    Backend(Box<dyn Backend>, RouteRule),
+    FermionicGaussian(
+        Box<crate::engines::fermionic_gaussian::AsSfgsState>,
+        RouteRule,
+        Box<ResolvedLimits>,
+    ),
+}
+
 impl<'c> Simulate<'c, Seeded> {
     /// Reduced density matrix of `qubits` on the circuit's output state,
     /// honoring the selected backend.
@@ -107,6 +116,11 @@ impl<'c> Simulate<'c, Seeded> {
                     metadata: exact_mixture_metadata(req.kind),
                 })
             }
+            DiagnosticDecision::FermionicGaussian { .. } => {
+                unreachable!(
+                    "ReducedDensityMatrix rejects FermionicGaussian in decide_diagnostic_request"
+                )
+            }
             DiagnosticDecision::Backend(plan, rule) => {
                 let (mut backend, reason) =
                     diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, qubits.len())?;
@@ -152,7 +166,9 @@ impl<'c> Simulate<'c, Seeded> {
         let decision = decide_diagnostic_request(req, diagnostic)?;
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
         let DiagnosticDecision::Backend(plan, rule) = decision else {
-            unreachable!("Entropy rejects noise in decide_diagnostic_request");
+            unreachable!(
+                "Entropy rejects noise and FermionicGaussian in decide_diagnostic_request"
+            );
         };
         let (mut backend, reason) =
             diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, subsystem.len())?;
@@ -209,15 +225,71 @@ impl<'c> Simulate<'c, Seeded> {
                 ),
             });
         }
-        let (left_backend, left_reason) = self.overlap_side(diagnostic)?;
-        let (right_backend, right_reason) = other.overlap_side(diagnostic)?;
-        let fidelity = left_backend.overlap_sq(&*right_backend)?;
-        // Metadata is read after the work it describes. No export is known to
-        // truncate today, but a bounded tensor network books its cuts there.
+        let left_side = self.overlap_side(diagnostic)?;
+        let right_side = other.overlap_side(diagnostic)?;
+        let (fidelity, left_meta, right_meta) = match (left_side, right_side) {
+            (OverlapSide::Backend(l, lr), OverlapSide::Backend(r, rr)) => {
+                let fidelity = l.overlap_sq(&*r)?;
+                (
+                    fidelity,
+                    backend_metadata(&*l).with_reason(lr),
+                    backend_metadata(&*r).with_reason(rr),
+                )
+            }
+            (
+                OverlapSide::FermionicGaussian(mut l, lr, _),
+                OverlapSide::FermionicGaussian(mut r, rr, _),
+            ) => {
+                let fidelity = l.fidelity_with(&mut r);
+                (
+                    fidelity,
+                    fermionic::state_metadata(&l, lr),
+                    fermionic::state_metadata(&r, rr),
+                )
+            }
+            (OverlapSide::FermionicGaussian(l, lr, l_lim), OverlapSide::Backend(r, rr)) => {
+                check_diagnostic_width("fermionic_gaussian", Diagnostic::StateVector, l.n, &l_lim)?;
+                if l.n > 20 {
+                    return Err(crate::backend::schmidt::export_cap_exceeded(
+                        "fermionic_gaussian",
+                        "a dense statevector".to_string(),
+                        l.n,
+                        &l_lim,
+                    ));
+                }
+                let la = l.to_statevector();
+                let ra = r.export_statevector()?;
+                let fidelity = fermionic::dense_overlap_sq(&la, &ra);
+                (
+                    fidelity,
+                    fermionic::state_metadata(&l, lr),
+                    backend_metadata(&*r).with_reason(rr),
+                )
+            }
+            (OverlapSide::Backend(l, lr), OverlapSide::FermionicGaussian(r, rr, r_lim)) => {
+                check_diagnostic_width("fermionic_gaussian", Diagnostic::StateVector, r.n, &r_lim)?;
+                if r.n > 20 {
+                    return Err(crate::backend::schmidt::export_cap_exceeded(
+                        "fermionic_gaussian",
+                        "a dense statevector".to_string(),
+                        r.n,
+                        &r_lim,
+                    ));
+                }
+                let la = l.export_statevector()?;
+                let ra = r.to_statevector();
+                let fidelity = fermionic::dense_overlap_sq(&la, &ra);
+                (
+                    fidelity,
+                    backend_metadata(&*l).with_reason(lr),
+                    fermionic::state_metadata(&r, rr),
+                )
+            }
+        };
         Ok(OverlapResult {
             fidelity,
-            left: backend_metadata(&*left_backend).with_reason(left_reason),
-            right: backend_metadata(&*right_backend).with_reason(right_reason),
+            left: left_meta,
+            right: right_meta,
         })
     }
 
@@ -248,21 +320,40 @@ impl<'c> Simulate<'c, Seeded> {
     /// One side of [`Simulate::overlap`]: the guards both sides answer to,
     /// then the backend this side's kind resolves to, run and handed back with
     /// the rule that chose it.
-    fn overlap_side(self, diagnostic: Diagnostic) -> Result<(Box<dyn Backend>, RouteRule)> {
+    fn overlap_side(self, diagnostic: Diagnostic) -> Result<OverlapSide> {
         let seed = self.seed_value();
-        let limits = &self.resolved_limits()?;
-        let req = self.route_request(limits);
+        let limits = self.resolved_limits()?;
+        let req = self.route_request(&limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
-        let DiagnosticDecision::Backend(plan, rule) = decision else {
-            unreachable!("Overlap rejects noise in decide_diagnostic_request");
-        };
-        let (backend, reason) = diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, 0)?;
-        ensure_exact_result(
-            self.require_exact,
-            &backend_metadata(&*backend).with_reason(reason),
-        )?;
-        Ok((backend, reason))
+        match decision {
+            DiagnosticDecision::FermionicGaussian { max_rank, rule } => {
+                let state = crate::engines::fermionic_gaussian::AsSfgsState::simulate_for_sim(
+                    self.circuit,
+                    max_rank,
+                    limits.min_fidelity_estimate,
+                )?;
+                let metadata = fermionic::state_metadata(&state, rule);
+                ensure_exact_result(self.require_exact, &metadata)?;
+                Ok(OverlapSide::FermionicGaussian(
+                    Box::new(state),
+                    rule,
+                    Box::new(limits),
+                ))
+            }
+            DiagnosticDecision::Backend(plan, rule) => {
+                let (backend, reason) =
+                    diagnostic_backend_for_plan(plan, rule, req, seed, diagnostic, 0)?;
+                ensure_exact_result(
+                    self.require_exact,
+                    &backend_metadata(&*backend).with_reason(reason),
+                )?;
+                Ok(OverlapSide::Backend(backend, reason))
+            }
+            DiagnosticDecision::NoisyMpo { .. } | DiagnosticDecision::ExactMixture => {
+                unreachable!("Overlap rejects noise in decide_diagnostic_request");
+            }
+        }
     }
 
     /// Compute `⟨H⟩` and its exact gradient with respect to the bound

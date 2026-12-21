@@ -430,18 +430,31 @@ impl<'c> Simulate<'c, Seeded> {
         let req = self.route_request(limits);
         let decision = decide_diagnostic_request(req, diagnostic)?;
         reject_if_inexact(self.require_exact, &self.kind, || decision.exactness(req))?;
-        let DiagnosticDecision::Backend(plan, rule) = decision else {
-            unreachable!("StateVector rejects noise in decide_diagnostic_request");
-        };
-        let (backend, _) = diagnostic_backend_for_plan(
-            plan,
-            rule,
-            req,
-            seed,
-            diagnostic,
-            self.circuit.num_qubits,
-        )?;
-        ensure_exact_result(self.require_exact, &backend_metadata(&*backend))?;
-        backend.export_statevector()
+        match decision {
+            DiagnosticDecision::FermionicGaussian { max_rank, rule } => {
+                fermionic::execute_state_vector(
+                    self.circuit,
+                    max_rank,
+                    rule,
+                    limits,
+                    self.require_exact,
+                )
+            }
+            DiagnosticDecision::Backend(plan, rule) => {
+                let (backend, _) = diagnostic_backend_for_plan(
+                    plan,
+                    rule,
+                    req,
+                    seed,
+                    diagnostic,
+                    self.circuit.num_qubits,
+                )?;
+                ensure_exact_result(self.require_exact, &backend_metadata(&*backend))?;
+                backend.export_statevector()
+            }
+            DiagnosticDecision::NoisyMpo { .. } | DiagnosticDecision::ExactMixture => {
+                unreachable!("StateVector rejects noise in decide_diagnostic_request");
+            }
+        }
     }
 }

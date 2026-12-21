@@ -1,4 +1,5 @@
 use super::*;
+use crate::NoiseChannel;
 use crate::gates::Gate;
 use crate::sim::prepared::PreparedCircuit;
 use std::cell::Cell;
@@ -1641,4 +1642,73 @@ fn observable_variance_native_real_subspace_and_ptm_match_references() {
         .sum();
     assert!((ptm_var.mean - (ref_centered + dm_off)).abs() < 1e-12);
     assert!((ptm_var.variance - (ref_second - ref_centered * ref_centered)).abs() < 1e-11);
+}
+
+#[test]
+fn auto_noisy_shots_take_low_bond_mps_by_channel_width_and_rate() {
+    let chain = |n: usize, layers: usize| {
+        let mut circuit = Circuit::new(n, n);
+        for layer in 0..layers {
+            for q in 0..n {
+                circuit.add_gate(Gate::Ry(0.3 + 0.1 * (q + layer) as f64), &[q]);
+            }
+            for q in 0..n - 1 {
+                circuit.add_gate(Gate::Cx, &[q, q + 1]);
+            }
+        }
+        circuit.measure_all();
+        circuit
+    };
+    let backend = |circuit: &Circuit, noise: &NoiseModel| {
+        let plan = simulate(circuit)
+            .noise(noise)
+            .plan(Query::Shots(16))
+            .unwrap();
+        let run = simulate(circuit).noise(noise).seed(42).shots(16).unwrap();
+        assert_eq!(run.metadata.backend, plan.backend);
+        plan.backend
+    };
+    let mps = ResolvedBackend::Mps;
+    let dense = ResolvedBackend::Statevector;
+
+    let (c15, c16, c17, c18) = (chain(15, 3), chain(16, 3), chain(17, 3), chain(18, 3));
+    let depolarizing = |c: &Circuit| NoiseModel::uniform_depolarizing(c, 1e-3);
+    assert_eq!(backend(&c15, &depolarizing(&c15)), dense);
+    assert_eq!(backend(&c16, &depolarizing(&c16)), mps);
+
+    let damping = NoiseModel::with_amplitude_damping;
+    assert_eq!(backend(&c17, &damping(&c17, 1e-3)), dense);
+    assert_eq!(backend(&c18, &damping(&c18, 1e-3)), mps);
+    assert_eq!(backend(&c18, &damping(&c18, 1e-5)), dense);
+
+    let with_channel = |c: &Circuit, channel: NoiseChannel| {
+        crate::sim::noise::NoiseBuilder::new()
+            .after_gates(crate::sim::noise::GateFilter::all(), channel)
+            .build(c)
+            .unwrap()
+    };
+    let thermal = with_channel(
+        &c18,
+        NoiseChannel::ThermalRelaxation {
+            t1: 100.0,
+            t2: 80.0,
+            gate_time: 0.1,
+            excited_population: 0.1,
+        },
+    );
+    assert_eq!(backend(&c18, &thermal), mps);
+    let identity = [
+        [num_complex::Complex64::ONE, num_complex::Complex64::ZERO],
+        [num_complex::Complex64::ZERO, num_complex::Complex64::ONE],
+    ];
+    let custom = with_channel(
+        &c18,
+        NoiseChannel::Custom {
+            kraus: vec![identity],
+        },
+    );
+    assert_eq!(backend(&c18, &custom), dense);
+
+    let deep = chain(18, 6);
+    assert_eq!(backend(&deep, &damping(&deep, 1e-3)), dense);
 }

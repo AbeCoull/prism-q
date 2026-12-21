@@ -145,6 +145,14 @@ far and finishes alone. The records match the per-shot path seed for seed. A wal
 reads `P(1)` past one by more than its headroom falls back to per-shot trajectories, as
 do leakage and quasi-static channels.
 
+Under `Auto`, a circuit the statevector would run moves to matrix product state
+trajectories when a gate count over each cut bounds its bond dimension at 16 or less.
+Product error operators cannot raise that bound, so the run stays exact. Pauli noise
+moves from 16 qubits. Amplitude damping, phase damping and thermal relaxation move from
+18 qubits when the event probabilities summed over one shot reach 0.05. Below that rate
+most shots finish on the shared no-jump walk, and the statevector is faster. Custom Kraus
+channels stay on the statevector.
+
 ## Two-qubit channels
 
 A two-qubit channel is one joint draw over its 15 non-identity Pauli products, never two

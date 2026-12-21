@@ -447,28 +447,41 @@ fn check_noisy_per_shot(
     Ok(())
 }
 
+/// Whether `width`-qubit trajectories under `noise` run faster on an exact MPS within
+/// [`dispatch::AUTO_NOISY_EXACT_MPS_MAX_BOND`] than on the host statevector.
+fn noise_favors_low_bond_mps(width: usize, noise: &NoiseModel) -> bool {
+    if noise.has_only_pauli_channels() {
+        return width >= dispatch::MIN_NOISY_EXACT_MPS_PAULI_QUBITS;
+    }
+    width >= dispatch::MIN_NOISY_EXACT_MPS_DAMPING_QUBITS
+        && noise
+            .damping_event_rate()
+            .is_some_and(|rate| rate >= dispatch::MIN_NOISY_EXACT_MPS_JUMP_RATE)
+}
+
 fn trajectory_plan(
     kind: &BackendKind,
     circuit: &Circuit,
     noise_model: &NoiseModel,
     limits: &ResolvedLimits,
 ) -> Result<BackendPlan> {
-    let plan = if kind.is_auto() && !noise_model.has_only_pauli_channels() {
+    let mut plan = if kind.is_auto() && !noise_model.has_only_pauli_channels() {
         general_noise_plan(kind, circuit, noise_model, limits)
     } else {
-        let mut plan = resolve_backend(kind, circuit, false, limits);
-        if kind.is_auto() && matches!(plan, BackendPlan::RealStatevector { .. }) {
-            plan = if circuit.num_qubits <= limits.statevector_qubits.value {
-                plan_for_family(kind, Family::Statevector, circuit.num_qubits, limits)
+        resolve_backend(kind, circuit, false, limits)
+    };
+    if kind.is_auto() {
+        if matches!(plan, BackendPlan::RealStatevector { .. }) {
+            let family = if circuit.num_qubits <= limits.statevector_qubits.value {
+                Family::Statevector
             } else {
-                plan_for_family(kind, Family::Mps, circuit.num_qubits, limits)
+                Family::Mps
             };
+            plan = plan_for_family(kind, family, circuit.num_qubits, limits);
         }
-        if kind.is_auto()
-            && noise_model.has_only_pauli_channels()
-            && matches!(plan, BackendPlan::Statevector { .. })
+        if matches!(plan, BackendPlan::Statevector { .. })
             && !plan.is_gpu()
-            && circuit.num_qubits >= super::trajectory::SPLIT_STATEVECTOR_QUBITS
+            && noise_favors_low_bond_mps(circuit.num_qubits, noise_model)
             && let Some(max_bond_dim) = dispatch::exact_mps_bond_bound(
                 circuit,
                 dispatch::AUTO_NOISY_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
@@ -479,8 +492,7 @@ fn trajectory_plan(
                 exact: false,
             };
         }
-        plan
-    };
+    }
     validate_trajectory_plan(plan, kind, circuit, noise_model, limits)
 }
 

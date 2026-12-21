@@ -75,12 +75,16 @@ jobs:
                   break
                 fi
               done
-              [[ "$existing" == false ]] && selected+=("$t")
+              if [[ "$existing" == false ]]; then
+                selected+=("$t")
+              fi
             done
           }
 
           while IFS= read -r file; do
-            [[ -z "$file" ]] && continue
+            if [[ -z "$file" ]]; then
+              continue
+            fi
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|build.rs|\
               scripts/bench_smoke.sh|.github/workflows/bench-smoke.yml|benches/common/*)

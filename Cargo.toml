@@ -204,6 +204,10 @@ name = "golden_gpu_spectral_dm"
 required-features = ["gpu"]
 
 [[test]]
+name = "golden_gpu_supersite"
+required-features = ["gpu"]
+
+[[test]]
 name = "gpu_pass_census"
 required-features = ["gpu", "bench-internal"]
 

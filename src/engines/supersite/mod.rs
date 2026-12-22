@@ -5,6 +5,12 @@
 //! [`StatevectorBackend`]; inter-patch two-qubit gates use exact operator Schmidt
 //! decomposition and canonical-gauge bond compression via tall-skinny Householder QR.
 
+#[cfg(feature = "gpu")]
+mod dd;
+#[cfg(feature = "gpu")]
+mod gpu;
+#[cfg(test)]
+mod triage;
 mod tsqr;
 
 use num_complex::Complex64;
@@ -81,11 +87,10 @@ pub struct SuperSiteReport {
 }
 
 struct PatchSite {
-    num_qubits: usize,
     dim: usize,
     chi_l: usize,
     chi_r: usize,
-    /// Row-major over `(l, r)`, each slice holding `2^num_qubits` amplitudes.
+    /// Row-major over `(l, r)`, each slice holding `dim` amplitudes.
     slices: Vec<Vec<Complex64>>,
 }
 
@@ -95,7 +100,6 @@ impl PatchSite {
         let mut amp = vec![ZERO; dim];
         amp[0] = ONE;
         Self {
-            num_qubits,
             dim,
             chi_l: 1,
             chi_r: 1,
@@ -123,6 +127,9 @@ pub struct SuperSiteState {
     svd_ws: SvdWorkspace,
     peak_bond_dim: usize,
     truncation_discarded: f64,
+    /// Device tensors standing in for `sites`, which stays empty while this is set.
+    #[cfg(feature = "gpu")]
+    gpu: Option<gpu::GpuSites>,
 }
 
 impl std::fmt::Debug for SuperSiteState {
@@ -140,6 +147,35 @@ impl SuperSiteState {
     /// Allocate a `|0...0>` super-site state partitioned into contiguous patches of
     /// `patch_sizes` qubits.
     pub fn new(patch_sizes: &[usize], options: SuperSiteOptions) -> Result<Self> {
+        let mut state = Self::layout(patch_sizes, options)?;
+        state.sites = patch_sizes
+            .iter()
+            .map(|&b| PatchSite::zero_state(b))
+            .collect();
+        Ok(state)
+    }
+
+    /// [`Self::new`] with the tensors on `ctx`'s device for the life of the state. Every patch
+    /// needs at least two qubits.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a device without INT8 tensor cores or when cuBLAS does not load, and later
+    /// from [`Self::apply_circuit`] when a gate needs more VRAM than is free. Nothing falls
+    /// back to the CPU.
+    #[cfg(feature = "gpu")]
+    pub fn new_with_gpu(
+        patch_sizes: &[usize],
+        options: SuperSiteOptions,
+        ctx: std::sync::Arc<crate::gpu::GpuContext>,
+    ) -> Result<Self> {
+        let mut state = Self::layout(patch_sizes, options)?;
+        state.gpu = Some(gpu::GpuSites::new(ctx, patch_sizes)?);
+        Ok(state)
+    }
+
+    /// Validate the partition and options and build a state without tensors.
+    fn layout(patch_sizes: &[usize], options: SuperSiteOptions) -> Result<Self> {
         if patch_sizes.is_empty() {
             return Err(PrismError::InvalidParameter {
                 message: "SuperSiteState requires at least one patch".into(),
@@ -183,21 +219,19 @@ impl SuperSiteState {
             "initial super-site state",
         )?;
 
-        let sites = patch_sizes
-            .iter()
-            .map(|&b| PatchSite::zero_state(b))
-            .collect();
         let pending = vec![Vec::new(); patch_sizes.len()];
 
         Ok(Self {
             options,
             patch_offsets: offsets,
             qubit_to_patch,
-            sites,
+            sites: Vec::new(),
             pending,
             svd_ws: SvdWorkspace::default(),
             peak_bond_dim: 1,
             truncation_discarded: 0.0,
+            #[cfg(feature = "gpu")]
+            gpu: None,
         })
     }
 
@@ -206,7 +240,7 @@ impl SuperSiteState {
     }
 
     pub fn num_patches(&self) -> usize {
-        self.sites.len()
+        self.patch_offsets.len()
     }
 
     pub fn truncation_discarded(&self) -> f64 {
@@ -229,7 +263,19 @@ impl SuperSiteState {
     }
 
     fn resting_bytes(&self) -> usize {
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &self.gpu {
+            return gpu.resting_bytes();
+        }
         self.sites.iter().map(PatchSite::resting_bytes).sum()
+    }
+
+    fn site_bytes(&self, p: usize) -> usize {
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &self.gpu {
+            return gpu.site_bytes(p);
+        }
+        self.sites[p].resting_bytes()
     }
 
     /// Execute a unitary circuit, fusing intra-patch runs and decomposing inter-patch
@@ -338,7 +384,7 @@ impl SuperSiteState {
     }
 
     fn flush_all(&mut self) -> Result<()> {
-        for p in 0..self.sites.len() {
+        for p in 0..self.num_patches() {
             self.flush_patch(p)?;
         }
         Ok(())
@@ -348,13 +394,18 @@ impl SuperSiteState {
         if self.pending[p].is_empty() {
             return Ok(());
         }
-        let b = self.sites[p].num_qubits;
+        let next = self.patch_offsets.get(p + 1).copied();
+        let b = next.unwrap_or(self.num_qubits()) - self.patch_offsets[p];
         let mut local_circuit = Circuit::new(b, 0);
         local_circuit.instructions = std::mem::take(&mut self.pending[p]);
         let fused = fuse_circuit(&local_circuit, true);
         let instrs = &fused.instructions;
         if instrs.is_empty() {
             return Ok(());
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &mut self.gpu {
+            return gpu.apply_patch(p, instrs);
         }
 
         let mut sv = StatevectorBackend::new(0);
@@ -390,14 +441,31 @@ impl SuperSiteState {
             } else {
                 rank.saturating_mul(rank).saturating_sub(1)
             };
-            projected = projected
-                .saturating_add(self.sites[p].resting_bytes().saturating_mul(extra_factor));
+            projected = projected.saturating_add(self.site_bytes(p).saturating_mul(extra_factor));
         }
         check_memory_cap(
             self.options.max_memory_bytes,
             projected,
             "cross-patch two-qubit operator expansion",
         )?;
+
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &mut self.gpu {
+            let (keep, discarded) = gpu.apply_cross(
+                (p_lo, q_lo),
+                (p_hi, q_hi),
+                &terms,
+                &self.options,
+                &mut self.svd_ws,
+            )?;
+            self.peak_bond_dim = self.peak_bond_dim.max(keep);
+            self.truncation_discarded += discarded;
+            return check_memory_cap(
+                self.options.max_memory_bytes,
+                self.resting_bytes(),
+                "post-compression super-site state",
+            );
+        }
 
         // Expand left endpoint site p_lo: chi_r -> chi_r * rank.
         {
@@ -551,30 +619,11 @@ impl SuperSiteState {
 
         svd_with_workspace(&mut self.svd_ws, &center, chi_mid, rank_r);
         let s = &self.svd_ws.result.s;
-        let total_weight: f64 = s.iter().map(|&v| v * v).sum();
-        if total_weight == 0.0 {
+        let Some((keep, discarded)) = truncate_spectrum(s, s.len(), &self.options) else {
             return;
-        }
+        };
 
-        let eps_sq = self.options.svd_epsilon * self.options.svd_epsilon;
-        let mut tail_sq = 0.0f64;
-        let mut keep = s.len().min(self.options.max_bond_dim).max(1);
-        for &sv in &s[keep..] {
-            tail_sq += sv * sv;
-        }
-        if eps_sq > 0.0 {
-            while keep > 1 {
-                let cand = s[keep - 1] * s[keep - 1];
-                if (tail_sq + cand) / total_weight <= eps_sq {
-                    tail_sq += cand;
-                    keep -= 1;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        self.truncation_discarded += tail_sq / total_weight;
+        self.truncation_discarded += discarded;
         self.peak_bond_dim = self.peak_bond_dim.max(keep);
 
         // Left update: absorb U[:, :keep] * diag(S[:keep]) (`chi_mid x keep`) into right bond of `cut`.
@@ -688,7 +737,7 @@ impl SuperSiteState {
     /// matrix contraction, without materializing the global statevector.
     pub fn pauli_expectation(&mut self, terms: &[PauliTerm]) -> Result<f64> {
         self.flush_all()?;
-        let mut per_patch: Vec<Vec<(usize, PauliAxis)>> = vec![Vec::new(); self.sites.len()];
+        let mut per_patch: Vec<Vec<(usize, PauliAxis)>> = vec![Vec::new(); self.num_patches()];
         for &term in terms {
             if term.qubit >= self.num_qubits() {
                 return Err(PrismError::InvalidParameter {
@@ -701,6 +750,11 @@ impl SuperSiteState {
             }
             let (p, local) = self.qubit_to_patch[term.qubit];
             per_patch[p].push((local, term.axis));
+        }
+
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = &mut self.gpu {
+            return gpu.expectation(&per_patch);
         }
 
         // Transfer matrix E[la, lb] (`chi_l x chi_l`), starting from [1].
@@ -770,15 +824,22 @@ impl SuperSiteState {
             "exporting full super-site statevector",
         )?;
 
+        #[cfg(feature = "gpu")]
+        let on_host = self.gpu.as_ref().map(gpu::GpuSites::to_host).transpose()?;
+        #[cfg(feature = "gpu")]
+        let sites = on_host.as_deref().unwrap_or(&self.sites);
+        #[cfg(not(feature = "gpu"))]
+        let sites = &self.sites;
+
         // Contract left-to-right; qubit 0 is bit 0 (little-endian convention matching StatevectorBackend).
-        let mut acc_dim = self.sites[0].dim;
-        let mut acc_chi = self.sites[0].chi_r;
+        let mut acc_dim = sites[0].dim;
+        let mut acc_chi = sites[0].chi_r;
         let mut acc: Vec<Vec<Complex64>> = (0..acc_chi)
-            .map(|r| self.sites[0].slices[self.sites[0].idx(0, r)].clone())
+            .map(|r| sites[0].slices[sites[0].idx(0, r)].clone())
             .collect();
 
-        for p in 1..self.sites.len() {
-            let site = &self.sites[p];
+        for p in 1..sites.len() {
+            let site = &sites[p];
             let next_dim = acc_dim * site.dim;
             let next_chi = site.chi_r;
             let mut next = vec![vec![ZERO; next_dim]; next_chi];
@@ -804,6 +865,37 @@ impl SuperSiteState {
         debug_assert_eq!(acc.len(), 1);
         Ok(acc.pop().unwrap_or_default())
     }
+}
+
+/// Retained rank and discarded relative weight for descending singular values `s`, of which
+/// at most the first `resolved` may be kept. `None` when the bond carries no weight.
+fn truncate_spectrum(
+    s: &[f64],
+    resolved: usize,
+    options: &SuperSiteOptions,
+) -> Option<(usize, f64)> {
+    let total_weight: f64 = s.iter().map(|&v| v * v).sum();
+    if total_weight == 0.0 {
+        return None;
+    }
+    let eps_sq = options.svd_epsilon * options.svd_epsilon;
+    let mut keep = resolved.min(options.max_bond_dim).max(1);
+    let mut tail_sq = 0.0f64;
+    for &sv in &s[keep..] {
+        tail_sq += sv * sv;
+    }
+    if eps_sq > 0.0 {
+        while keep > 1 {
+            let cand = s[keep - 1] * s[keep - 1];
+            if (tail_sq + cand) / total_weight <= eps_sq {
+                tail_sq += cand;
+                keep -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    Some((keep, tail_sq / total_weight))
 }
 
 fn check_memory_cap(cap: Option<usize>, required: usize, operation: &str) -> Result<()> {
@@ -923,12 +1015,12 @@ fn inner_product(bra: &[Complex64], ket: &[Complex64]) -> Complex64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;
 
-    fn build_clustered_circuit(
+    pub(super) fn build_clustered_circuit(
         patch_sizes: &[usize],
         intra_depth: usize,
         cross_edges: &[(usize, usize)],

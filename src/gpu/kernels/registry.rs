@@ -165,6 +165,10 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "spectral_pauli_partials",
     "spectral_build_lambda_and_value",
     "spectral_accum_gen_grad",
+    // Super-site bond compression kernels.
+    "supersite_gram_crt_dd",
+    "supersite_scale_cols",
+    "supersite_expand",
     // Real-symmetric spectral density-matrix kernels.
     "spectral_real_set_initial_state",
     "spectral_real_to_complex",

@@ -827,26 +827,28 @@ pub(crate) fn gram_hermitian_device(
     Ok(())
 }
 
-fn try_gram_g16_2slice(
+/// Rows per INT8 Gram chunk for `cols` columns; the exact CRT range covers any of them.
+fn gram_g16_chunk_rows(cols: usize) -> usize {
+    match cols.next_multiple_of(4) {
+        257.. => 8192,
+        129..=256 => 16384,
+        _ => 32768,
+    }
+}
+
+/// Size the INT8 Gram scratch for chunks of `rows` rows, clear `bad_flag`, and return the
+/// longest chunk a caller may pass to [`gram_g16_chunk_residues`].
+pub(super) fn reserve_gram_g16(
     ctx: &GpuContext,
-    s_buf: &GpuBuffer<f64>,
     rows: usize,
     cols: usize,
     scratch: &mut SpectralScratch,
-) -> Result<bool> {
+) -> Result<usize> {
     let device = ctx.device();
     let cols_pad = cols.next_multiple_of(4);
-    let k_chunk_max = if cols_pad > 256 {
-        8192usize
-    } else if cols_pad > 128 {
-        16384usize
-    } else {
-        32768usize
-    };
-    let k_max = rows.min(k_chunk_max);
-    let slice_s_max = k_max * cols_pad;
+    let k_chunk_max = gram_g16_chunk_rows(cols);
+    let slice_s_max = rows.min(k_chunk_max) * cols_pad;
     let slice_c = cols_pad * cols_pad;
-
     let _ = ensure_capacity(
         &mut scratch.g16_s_int8,
         device,
@@ -858,128 +860,172 @@ fn try_gram_g16_2slice(
         3 * OZAKI_16_MOD_COUNT * slice_c,
     )?;
     let _ = ensure_capacity(&mut scratch.g16_exps_a, device, cols_pad)?;
-    let bad_flag = ensure_capacity(&mut scratch.bad_flag, device, 1)?;
-    bad_flag.zero_prefix(device, 1)?;
+    ensure_capacity(&mut scratch.bad_flag, device, 1)?.zero_prefix(device, 1)?;
+    Ok(k_chunk_max)
+}
 
+/// Leave the `R^T R`, `I^T I`, and `R^T I` residues of rows `row_off..row_off + k_chunk` in
+/// `scratch.g16_out_s32` and their block exponents in `scratch.g16_exps_a`. Returns
+/// `Ok(false)` when cuBLAS declines the batch.
+///
+/// # Safety
+///
+/// `s_buf_ptr` must address `rows x cols` column-major `Complex64` values live on this
+/// context's stream, `row_off + k_chunk <= rows`, `k_chunk` must be a multiple of 4, and
+/// [`reserve_gram_g16`] must have sized `scratch` for at least `k_chunk` rows of `cols`.
+pub(super) unsafe fn gram_g16_chunk_residues(
+    ctx: &GpuContext,
+    s_buf_ptr: u64,
+    rows: usize,
+    row_off: usize,
+    k_chunk: usize,
+    cols: usize,
+    scratch: &mut SpectralScratch,
+) -> Result<bool> {
+    let device = ctx.device();
+    let cols_pad = cols.next_multiple_of(4);
     let cols_i = require_i32("g16_gram", "cols", cols)?;
     let cols_pad_i = require_i32("g16_gram", "cols_pad", cols_pad)?;
     let cols_pad_u32 = require_u32("g16_gram", "cols_pad", cols_pad)?;
     let rows_u64 = rows as u64;
+    let row_off_u64 = row_off as u64;
+    let k_chunk_u64 = k_chunk as u64;
+    let k_chunk_i = require_i32("g16_gram", "k_chunk", k_chunk)?;
 
-    let mut row_off = 0usize;
-    let mut chunk_idx = 0usize;
-    while row_off < rows {
-        let k_chunk = (rows - row_off).min(k_chunk_max);
-        let row_off_u64 = row_off as u64;
-        let k_chunk_u64 = k_chunk as u64;
-        let k_chunk_i = require_i32("g16_gram", "k_chunk", k_chunk)?;
+    {
+        let (stream, func) = stream_and_fn(ctx, "spectral_g16_col_exps")?;
+        let cfg = linear_cfg(BLOCK_SIZE, cols_pad_u32);
+        let exps = scratch.g16_exps_a.as_mut().unwrap();
+        let bad = scratch.bad_flag.as_mut().unwrap();
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(&s_buf_ptr)
+            .arg(&rows_u64)
+            .arg(&row_off_u64)
+            .arg(&k_chunk_u64)
+            .arg(&cols_i)
+            .arg(&cols_pad_i)
+            .arg(exps.raw_mut())
+            .arg(bad.raw_mut());
+        // SAFETY: `exps` holds `cols_pad` ints and `bad` holds 1 u32; `row_off + k_chunk <= rows`.
+        unsafe { launch_counted(builder, cfg, "spectral_g16_col_exps", device, 1) }?;
+    }
 
-        {
-            let (stream, func) = stream_and_fn(ctx, "spectral_g16_col_exps")?;
-            let cfg = linear_cfg(BLOCK_SIZE, cols_pad_u32);
-            let exps = scratch.g16_exps_a.as_mut().unwrap();
-            let bad = scratch.bad_flag.as_mut().unwrap();
+    {
+        let (stream, func) = stream_and_fn(ctx, "spectral_g16_pack_ri")?;
+        let gx = grid_for(k_chunk_u64, BLOCK_SIZE);
+        let exps = scratch.g16_exps_a.as_ref().unwrap();
+        let s_int8 = scratch.g16_s_int8.as_mut().unwrap();
+        for (y_off, y_cnt) in grid_y_tiles(cols_pad_u32) {
+            let cfg = LaunchConfig {
+                grid_dim: (gx, y_cnt, 1),
+                block_dim: (BLOCK_SIZE, 1, 1),
+                shared_mem_bytes: 0,
+            };
             let mut builder = stream.launch_builder(&func);
             builder
-                .arg(s_buf.raw())
+                .arg(&s_buf_ptr)
                 .arg(&rows_u64)
                 .arg(&row_off_u64)
                 .arg(&k_chunk_u64)
                 .arg(&cols_i)
                 .arg(&cols_pad_i)
-                .arg(exps.raw_mut())
-                .arg(bad.raw_mut());
-            // SAFETY: `exps` holds `cols_pad` ints and `bad` holds 1 u32; `row_off + k_chunk <= rows`.
-            unsafe { launch_counted(builder, cfg, "spectral_g16_col_exps", device, 1) }?;
+                .arg(exps.raw())
+                .arg(s_int8.raw_mut())
+                .arg(&y_off);
+            // SAFETY: `s_int8` holds `32 * k_chunk * cols_pad` signed bytes.
+            unsafe { launch_counted(builder, cfg, "spectral_g16_pack_ri", device, 1) }?;
         }
+    }
 
-        {
-            let (stream, func) = stream_and_fn(ctx, "spectral_g16_pack_ri")?;
-            let gx = grid_for(k_chunk_u64, BLOCK_SIZE);
-            let exps = scratch.g16_exps_a.as_ref().unwrap();
-            let s_int8 = scratch.g16_s_int8.as_mut().unwrap();
-            for (y_off, y_cnt) in grid_y_tiles(cols_pad_u32) {
-                let cfg = LaunchConfig {
-                    grid_dim: (gx, y_cnt, 1),
-                    block_dim: (BLOCK_SIZE, 1, 1),
-                    shared_mem_bytes: 0,
-                };
-                let mut builder = stream.launch_builder(&func);
-                builder
-                    .arg(s_buf.raw())
-                    .arg(&rows_u64)
-                    .arg(&row_off_u64)
-                    .arg(&k_chunk_u64)
-                    .arg(&cols_i)
-                    .arg(&cols_pad_i)
-                    .arg(exps.raw())
-                    .arg(s_int8.raw_mut())
-                    .arg(&y_off);
-                // SAFETY: `s_int8` holds `32 * k_chunk * cols_pad` signed bytes.
-                unsafe { launch_counted(builder, cfg, "spectral_g16_pack_ri", device, 1) }?;
-            }
+    let slice_s = (k_chunk * cols_pad) as i64;
+    let slice_c = cols_pad * cols_pad;
+    let slice_c_i64 = slice_c as i64;
+    {
+        let stream = device.stream()?;
+        let s_int8 = scratch.g16_s_int8.as_ref().unwrap();
+        let out_s32 = scratch.g16_out_s32.as_mut().unwrap();
+        let (s_ptr, _g1) = s_int8.raw().device_ptr(stream);
+        let (o_ptr, _g2) = out_s32.raw_mut().device_ptr_mut(stream);
+
+        // Batch 0..16 = R^T R, batch 16..32 = I^T I.
+        // SAFETY: `s_int8` covers 32 slices of `(k_chunk x cols_pad)` i8s, `out_s32` covers
+        // 48 slices of `(cols_pad x cols_pad)` i32s, disjoint allocations.
+        let ok1 = unsafe {
+            ctx.try_igemm_strided_batched(
+                CublasOp::Transpose,
+                CublasOp::None,
+                cols_pad_i,
+                cols_pad_i,
+                k_chunk_i,
+                s_ptr,
+                k_chunk_i,
+                slice_s,
+                s_ptr,
+                k_chunk_i,
+                slice_s,
+                o_ptr,
+                cols_pad_i,
+                slice_c_i64,
+                (2 * OZAKI_16_MOD_COUNT) as i32,
+            )?
+        };
+        if !ok1 {
+            return Ok(false);
         }
+        // Batch 32..48 = R^T I.
+        let i_ptr = s_ptr + (OZAKI_16_MOD_COUNT as u64) * (slice_s as u64);
+        let o_ri_ptr = o_ptr + ((2 * OZAKI_16_MOD_COUNT) as u64) * (slice_c as u64) * 4;
+        // SAFETY: offsets lie strictly inside `s_int8` (`16..32`) and `out_s32` (`32..48`).
+        let ok2 = unsafe {
+            ctx.try_igemm_strided_batched(
+                CublasOp::Transpose,
+                CublasOp::None,
+                cols_pad_i,
+                cols_pad_i,
+                k_chunk_i,
+                s_ptr,
+                k_chunk_i,
+                slice_s,
+                i_ptr,
+                k_chunk_i,
+                slice_s,
+                o_ri_ptr,
+                cols_pad_i,
+                slice_c_i64,
+                OZAKI_16_MOD_COUNT as i32,
+            )?
+        };
+        if !ok2 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
-        let slice_s = (k_chunk * cols_pad) as i64;
-        let slice_c_i64 = slice_c as i64;
-        {
-            let stream = device.stream()?;
-            let s_int8 = scratch.g16_s_int8.as_ref().unwrap();
-            let out_s32 = scratch.g16_out_s32.as_mut().unwrap();
-            let (s_ptr, _g1) = s_int8.raw().device_ptr(stream);
-            let (o_ptr, _g2) = out_s32.raw_mut().device_ptr_mut(stream);
+fn try_gram_g16_2slice(
+    ctx: &GpuContext,
+    s_buf: &GpuBuffer<f64>,
+    rows: usize,
+    cols: usize,
+    scratch: &mut SpectralScratch,
+) -> Result<bool> {
+    let device = ctx.device();
+    let cols_pad = cols.next_multiple_of(4);
+    let slice_c = cols_pad * cols_pad;
+    let k_chunk_max = reserve_gram_g16(ctx, rows, cols, scratch)?;
+    let cols_i = require_i32("g16_gram", "cols", cols)?;
+    let cols_pad_i = require_i32("g16_gram", "cols_pad", cols_pad)?;
 
-            // Batch 0..16 = R^T R, batch 16..32 = I^T I.
-            // SAFETY: `s_int8` covers 32 slices of `(k_chunk x cols_pad)` i8s, `out_s32` covers
-            // 48 slices of `(cols_pad x cols_pad)` i32s, disjoint allocations.
-            let ok1 = unsafe {
-                ctx.try_igemm_strided_batched(
-                    CublasOp::Transpose,
-                    CublasOp::None,
-                    cols_pad_i,
-                    cols_pad_i,
-                    k_chunk_i,
-                    s_ptr,
-                    k_chunk_i,
-                    slice_s,
-                    s_ptr,
-                    k_chunk_i,
-                    slice_s,
-                    o_ptr,
-                    cols_pad_i,
-                    slice_c_i64,
-                    (2 * OZAKI_16_MOD_COUNT) as i32,
-                )?
-            };
-            if !ok1 {
-                return Ok(false);
-            }
-            // Batch 32..48 = R^T I.
-            let i_ptr = s_ptr + (OZAKI_16_MOD_COUNT as u64) * (slice_s as u64);
-            let o_ri_ptr = o_ptr + ((2 * OZAKI_16_MOD_COUNT) as u64) * (slice_c as u64) * 4;
-            // SAFETY: offsets lie strictly inside `s_int8` (`16..32`) and `out_s32` (`32..48`).
-            let ok2 = unsafe {
-                ctx.try_igemm_strided_batched(
-                    CublasOp::Transpose,
-                    CublasOp::None,
-                    cols_pad_i,
-                    cols_pad_i,
-                    k_chunk_i,
-                    s_ptr,
-                    k_chunk_i,
-                    slice_s,
-                    i_ptr,
-                    k_chunk_i,
-                    slice_s,
-                    o_ri_ptr,
-                    cols_pad_i,
-                    slice_c_i64,
-                    OZAKI_16_MOD_COUNT as i32,
-                )?
-            };
-            if !ok2 {
-                return Ok(false);
-            }
+    let (s_ptr, _s_guard) = s_buf.raw().device_ptr(device.stream()?);
+    let mut row_off = 0usize;
+    let mut chunk_idx = 0usize;
+    while row_off < rows {
+        let k_chunk = (rows - row_off).min(k_chunk_max);
+        // SAFETY: `s_ptr` covers `rows x cols` `Complex64` held live by `_s_guard`, and
+        // `row_off + k_chunk <= rows`; `reserve_gram_g16` sized the scratch for `k_chunk_max`.
+        if !unsafe { gram_g16_chunk_residues(ctx, s_ptr, rows, row_off, k_chunk, cols, scratch) }? {
+            return Ok(false);
         }
 
         {
@@ -1145,13 +1191,34 @@ fn try_recomb_oz15(
     n: usize,
     scratch: &mut SpectralScratch,
 ) -> Result<bool> {
+    pack_recomb_oz15(ctx, k, n, scratch)?;
+    let stream = ctx.device().stream()?;
+    let mut out_buf = scratch.out_buf.take().expect("out_buf allocated by caller");
+    let res = {
+        let (s_ptr, _g1) = s_buf.raw().device_ptr(stream);
+        let (o_ptr, _g2) = out_buf.raw_mut().device_ptr_mut(stream);
+        // SAFETY: `s_buf` holds `2*m*k` f64s, `out_buf` holds `2*m*n`, and
+        // `pack_recomb_oz15` packed this `k x n` matrix.
+        unsafe { launch_recomb_oz15(ctx, s_ptr, o_ptr, m, k, n, scratch) }
+    };
+    scratch.out_buf = Some(out_buf);
+    res?;
+    Ok(true)
+}
+
+/// Pack the `k x n` matrix in `scratch.c_buf` into the residue tables that
+/// [`launch_recomb_oz15`] reads; `k` must not exceed 128.
+pub(super) fn pack_recomb_oz15(
+    ctx: &GpuContext,
+    k: usize,
+    n: usize,
+    scratch: &mut SpectralScratch,
+) -> Result<()> {
     let device = ctx.device();
     let k_pad = k.next_multiple_of(32);
     let n_pad = n.next_multiple_of(16);
     debug_assert!(k_pad <= 128);
-    let k_blocks = k_pad / 32;
-    let n_tiles = n_pad / 16;
-    let table_words = OZAKI_15_MOD_COUNT * n_tiles * k_blocks * 3 * 4 * 32;
+    let table_words = OZAKI_15_MOD_COUNT * (n_pad / 16) * (k_pad / 32) * 3 * 4 * 32;
 
     let _ = ensure_capacity(&mut scratch.oz15_a_u32, device, table_words)?;
     let _ = ensure_capacity(&mut scratch.oz15_exp, device, n_pad)?;
@@ -1161,54 +1228,67 @@ fn try_recomb_oz15(
     let k_pad_i = require_i32("spectral_oz15", "k_pad", k_pad)?;
     let n_pad_i = require_i32("spectral_oz15", "n_pad", n_pad)?;
 
-    {
-        let (stream, func) = stream_and_fn(ctx, "spectral_oz15_pack_c_3m")?;
-        let c_buf = scratch.c_buf.as_ref().unwrap();
-        let a_u32 = scratch.oz15_a_u32.as_mut().unwrap();
-        let exp_c = scratch.oz15_exp.as_mut().unwrap();
-        // Single CTA computes `exp_c` once in shared phase before packing all `A` tiles.
-        let cfg = linear_cfg(BLOCK_SIZE, 1);
-        let mut builder = stream.launch_builder(&func);
-        builder
-            .arg(c_buf.raw())
-            .arg(&k_i)
-            .arg(&n_i)
-            .arg(&k_pad_i)
-            .arg(&n_pad_i)
-            .arg(a_u32.raw_mut())
-            .arg(exp_c.raw_mut());
-        // SAFETY: `a_u32` holds `table_words` u32s and `exp_c` holds `n_pad` i32s.
-        unsafe { launch_counted(builder, cfg, "spectral_oz15_pack_c_3m", device, 0) }?;
-    }
+    let (stream, func) = stream_and_fn(ctx, "spectral_oz15_pack_c_3m")?;
+    let c_buf = scratch.c_buf.as_ref().unwrap();
+    let a_u32 = scratch.oz15_a_u32.as_mut().unwrap();
+    let exp_c = scratch.oz15_exp.as_mut().unwrap();
+    // Single CTA computes `exp_c` once in shared phase before packing all `A` tiles.
+    let cfg = linear_cfg(BLOCK_SIZE, 1);
+    let mut builder = stream.launch_builder(&func);
+    builder
+        .arg(c_buf.raw())
+        .arg(&k_i)
+        .arg(&n_i)
+        .arg(&k_pad_i)
+        .arg(&n_pad_i)
+        .arg(a_u32.raw_mut())
+        .arg(exp_c.raw_mut());
+    // SAFETY: `a_u32` holds `table_words` u32s and `exp_c` holds `n_pad` i32s.
+    unsafe { launch_counted(builder, cfg, "spectral_oz15_pack_c_3m", device, 0) }
+}
 
-    {
-        let (stream, func) = stream_and_fn(ctx, "spectral_oz15_recomb_3m")?;
-        let c_buf = scratch.c_buf.as_ref().unwrap();
-        let a_u32 = scratch.oz15_a_u32.as_ref().unwrap();
-        let exp_c = scratch.oz15_exp.as_ref().unwrap();
-        let out_buf = scratch.out_buf.as_mut().unwrap();
-        let m_u64 = m as u64;
-        // 4 warps = 128 threads per CTA, 8 rows per warp = 32 rows per CTA.
-        let blocks = m_u64.div_ceil(32).clamp(1, 4096) as u32;
-        let cfg = linear_cfg(128, blocks);
-        let mut builder = stream.launch_builder(&func);
-        builder
-            .arg(s_buf.raw())
-            .arg(out_buf.raw_mut())
-            .arg(&m_u64)
-            .arg(&k_i)
-            .arg(&n_i)
-            .arg(&k_pad_i)
-            .arg(&n_pad_i)
-            .arg(a_u32.raw())
-            .arg(exp_c.raw())
-            .arg(c_buf.raw());
-        // SAFETY: `k_pad <= 128`, `s_buf` holds `2*m*k`, `out_buf` holds `2*m*n`, `a_u32` and
-        // `exp_c` match `k_pad` and `n_pad`.
-        unsafe { launch_counted(builder, cfg, "spectral_oz15_recomb_3m", device, 1) }?;
-    }
-
-    Ok(true)
+/// Launch `S_out (m x n) = S (m x k) * C` against the tables from [`pack_recomb_oz15`].
+///
+/// # Safety
+///
+/// `s_ptr` and `o_ptr` must address `m x k` and `m x n` column-major `Complex64` values,
+/// disjoint and live on this context's stream, and [`pack_recomb_oz15`] must have packed
+/// the same `k x n` matrix into `scratch`.
+pub(super) unsafe fn launch_recomb_oz15(
+    ctx: &GpuContext,
+    s_ptr: u64,
+    o_ptr: u64,
+    m: usize,
+    k: usize,
+    n: usize,
+    scratch: &SpectralScratch,
+) -> Result<()> {
+    let (stream, func) = stream_and_fn(ctx, "spectral_oz15_recomb_3m")?;
+    let c_buf = scratch.c_buf.as_ref().unwrap();
+    let a_u32 = scratch.oz15_a_u32.as_ref().unwrap();
+    let exp_c = scratch.oz15_exp.as_ref().unwrap();
+    let m_u64 = m as u64;
+    let k_i = require_i32("spectral_oz15", "k", k)?;
+    let n_i = require_i32("spectral_oz15", "n", n)?;
+    let k_pad_i = require_i32("spectral_oz15", "k_pad", k.next_multiple_of(32))?;
+    let n_pad_i = require_i32("spectral_oz15", "n_pad", n.next_multiple_of(16))?;
+    // 4 warps = 128 threads per CTA, 8 rows per warp = 32 rows per CTA.
+    let blocks = m_u64.div_ceil(32).clamp(1, 4096) as u32;
+    let cfg = linear_cfg(128, blocks);
+    let mut builder = stream.launch_builder(&func);
+    builder
+        .arg(&s_ptr)
+        .arg(&o_ptr)
+        .arg(&m_u64)
+        .arg(&k_i)
+        .arg(&n_i)
+        .arg(&k_pad_i)
+        .arg(&n_pad_i)
+        .arg(a_u32.raw())
+        .arg(exp_c.raw())
+        .arg(c_buf.raw());
+    // SAFETY: same contract as the enclosing unsafe fn.
+    unsafe { launch_counted(builder, cfg, "spectral_oz15_recomb_3m", ctx.device(), 1) }
 }
 
 fn try_recomb_oz16_tiled(

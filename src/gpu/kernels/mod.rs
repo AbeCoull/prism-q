@@ -17,6 +17,7 @@ pub(crate) mod spectral;
 pub(crate) mod spectral_real;
 mod spectral_real_readout;
 pub(crate) mod stabilizer;
+pub(crate) mod supersite;
 
 pub(crate) use registry::KERNEL_NAMES;
 
@@ -367,6 +368,8 @@ pub(crate) fn kernel_source() -> String {
     src.push_str(&real_dense::kernel_source());
     src.push('\n');
     src.push_str(spectral::KERNEL_SOURCE);
+    src.push('\n');
+    src.push_str(supersite::KERNEL_SOURCE);
     src.push('\n');
     src.push_str(spectral_real::KERNEL_SOURCE);
     src.push('\n');

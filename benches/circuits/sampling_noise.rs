@@ -408,8 +408,7 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         );
     }
 
-    // Either side of the width where host statevector trajectories stop splitting one
-    // shot per worker.
+    // Low-bond circuits `Auto` runs as MPS trajectories.
     for n in [16usize, 18, 20] {
         let circuit = non_clifford_noise_circuit(n, 4);
         let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
@@ -591,6 +590,36 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         256,
         SEED,
     );
+
+    // Around the floors of the low-bond MPS trajectory route: 16 qubits for Pauli
+    // noise, 18 for damping whose summed event rate is high enough. The last arm sits
+    // under that rate, where the shared no-jump walk keeps the statevector.
+    let depol16 = prism_q::NoiseModel::uniform_depolarizing(&hea16, 1e-5);
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("trajectory_pauli", "hea_16q_p1e-5_1000"),
+        BackendKind::Auto,
+        &hea16,
+        &depol16,
+        1000,
+        SEED,
+    );
+    let hea18 = with_terminal_measurements(circuits::hardware_efficient_ansatz(18, 3, SEED));
+    for (tag, gamma) in [("g1e-3", 1e-3), ("g1e-5", 1e-5)] {
+        let damping = prism_q::NoiseModel::with_amplitude_damping(&hea18, gamma);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new(
+                "trajectory_amplitude_damping",
+                format!("hea_18q_{tag}_1000"),
+            ),
+            BackendKind::Auto,
+            &hea18,
+            &damping,
+            1000,
+            SEED,
+        );
+    }
 
     group.finish();
 }

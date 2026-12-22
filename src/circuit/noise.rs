@@ -651,6 +651,38 @@ impl NoiseModel {
             .all(|e| e.channel.is_pauli_frame())
     }
 
+    /// Event probabilities summed over one shot, reading each damping event at
+    /// `P(1) = 1`. `None` when any channel is neither a Pauli draw nor single-qubit
+    /// damping or thermal relaxation.
+    pub(crate) fn damping_event_rate(&self) -> Option<f64> {
+        self.after_gate
+            .iter()
+            .flatten()
+            .map(|event| match &event.channel {
+                NoiseChannel::Pauli { px, py, pz } => Some(px + py + pz),
+                NoiseChannel::Depolarizing { p } | NoiseChannel::TwoQubitDepolarizing { p } => {
+                    Some(*p)
+                }
+                NoiseChannel::AmplitudeDamping { gamma } | NoiseChannel::PhaseDamping { gamma } => {
+                    Some(*gamma)
+                }
+                NoiseChannel::ThermalRelaxation {
+                    t1, t2, gate_time, ..
+                } => {
+                    let (relax, dephase) = thermal_relaxation_rates(*t1, *t2, *gate_time);
+                    Some(relax + (1.0 - relax) * dephase)
+                }
+                NoiseChannel::Custom { .. }
+                | NoiseChannel::Kraus2q { .. }
+                | NoiseChannel::Kraus { .. }
+                | NoiseChannel::Leakage { .. }
+                | NoiseChannel::Seepage { .. }
+                | NoiseChannel::LeakageTransport { .. }
+                | NoiseChannel::QuasiStatic { .. } => None,
+            })
+            .sum()
+    }
+
     /// True when any event carries a [`NoiseChannel::Kraus2q`], the one channel
     /// needing a two-qubit reduction from the backend running the trajectory.
     pub(crate) fn has_two_qubit_kraus(&self) -> bool {

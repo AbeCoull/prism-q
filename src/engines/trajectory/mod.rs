@@ -516,10 +516,10 @@ fn with_leak_record(
 /// Width below which trajectory runs on the host statevector split across workers, each
 /// shot or group with its kernels serial: on an 8P+16E host, 512 shots split one task per
 /// worker took 17% of the unsplit time at 16 qubits, 78% at 18 and 159% at 20.
-/// Bracketed by `noisy_sampling/trajectory_pauli/non_clifford_{16,18,20}q_512`.
-#[cfg(not(miri))]
+/// No bench row brackets this.
+#[cfg(all(feature = "parallel", not(miri)))]
 pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
-#[cfg(miri)]
+#[cfg(all(feature = "parallel", miri))]
 pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
 
 /// Whether trajectory runs of `width` qubits on `route` split across workers: below

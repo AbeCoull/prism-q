@@ -93,8 +93,9 @@ pub(in crate::sim) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64
     (cost, block_cuts)
 }
 
-/// Exact upper bound on the MPS bond dimension reached by `circuit` (and by any Pauli
-/// trajectory of it, since local Pauli errors never increase Schmidt rank), returning
+/// Exact upper bound on the MPS bond dimension reached by `circuit` (and by any trajectory
+/// of it under single-qubit channels or Pauli pairs, whose operators are products and
+/// never increase Schmidt rank), returning
 /// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
 /// `max_bond`.
 pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {

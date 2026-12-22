@@ -14,6 +14,9 @@ pub(crate) struct RouteThresholds {
     pub(crate) min_factored_stabilizer_qubits: usize,
     pub(crate) min_block_for_factored_stab: usize,
     pub(crate) auto_noisy_exact_mps_max_bond: usize,
+    pub(crate) min_noisy_exact_mps_pauli_qubits: usize,
+    pub(crate) min_noisy_exact_mps_damping_qubits: usize,
+    pub(crate) min_noisy_exact_mps_jump_rate: f64,
     pub(crate) auto_sparse_max_support: usize,
     pub(crate) auto_sparse_high_mps_cost: f64,
     pub(crate) auto_sparse_max_scaled_support: usize,
@@ -79,6 +82,9 @@ impl RouteThresholds {
         min_factored_stabilizer_qubits: 16,
         min_block_for_factored_stab: 2,
         auto_noisy_exact_mps_max_bond: 16,
+        min_noisy_exact_mps_pauli_qubits: 16,
+        min_noisy_exact_mps_damping_qubits: 18,
+        min_noisy_exact_mps_jump_rate: 0.05,
         auto_sparse_max_support: 128,
         auto_sparse_high_mps_cost: 5e4,
         auto_sparse_max_scaled_support: 16_384,
@@ -196,9 +202,19 @@ pub(crate) const MIN_FACTORED_STABILIZER_QUBITS: usize = DEFAULT.min_factored_st
 /// No bench row brackets this yet.
 pub(crate) const MIN_BLOCK_FOR_FACTORED_STAB: usize = DEFAULT.min_block_for_factored_stab;
 
-/// Maximum exact MPS bond dimension for automatic Pauli noise trajectory routing at
-/// widths where host statevector trajectories stop splitting across workers.
+/// Maximum exact MPS bond dimension for automatic noisy trajectory routing.
 pub(crate) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = DEFAULT.auto_noisy_exact_mps_max_bond;
+
+/// Minimum width for low-bond MPS trajectories under Pauli noise.
+pub(crate) const MIN_NOISY_EXACT_MPS_PAULI_QUBITS: usize = DEFAULT.min_noisy_exact_mps_pauli_qubits;
+
+/// Minimum width for low-bond MPS trajectories under damping noise.
+pub(crate) const MIN_NOISY_EXACT_MPS_DAMPING_QUBITS: usize =
+    DEFAULT.min_noisy_exact_mps_damping_qubits;
+
+/// Summed event probability per shot below which damping noise stays on the host
+/// statevector, whose shots share one no-jump walk until their first jump.
+pub(crate) const MIN_NOISY_EXACT_MPS_JUMP_RATE: f64 = DEFAULT.min_noisy_exact_mps_jump_rate;
 
 /// Entry bound under which `Auto` takes the sparse map over the MPS past the
 /// statevector cap.

@@ -1470,3 +1470,71 @@ fn mps_projective_depolarizing_edge_cases() {
         );
     }
 }
+
+#[test]
+fn low_bond_mps_damping_matches_density_matrix() {
+    let n = 6;
+    let mut unitary = Circuit::new(n, n);
+    for layer in 0..3 {
+        for q in 0..n {
+            unitary.add_gate(Gate::Ry(0.7 + 0.3 * (q + layer) as f64), &[q]);
+            unitary.add_gate(Gate::Rz(0.4 + 0.2 * q as f64), &[q]);
+        }
+        for q in 0..n - 1 {
+            unitary.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+    }
+    let sampled = measured(unitary.clone());
+    let shots = 40_000;
+    // Every subset parity, so correlations are checked along with marginals.
+    let parities: Vec<Vec<PauliTerm>> = (1usize..1 << n)
+        .map(|mask| {
+            (0..n)
+                .filter(|q| mask >> q & 1 == 1)
+                .map(PauliTerm::z)
+                .collect()
+        })
+        .collect();
+    for channel in [
+        NoiseChannel::AmplitudeDamping { gamma: 0.08 },
+        NoiseChannel::PhaseDamping { gamma: 0.08 },
+        NoiseChannel::ThermalRelaxation {
+            t1: 10.0,
+            t2: 12.0,
+            gate_time: 0.8,
+            excited_population: 0.2,
+        },
+    ] {
+        let model = |c: &Circuit| {
+            NoiseBuilder::new()
+                .after_gates(GateFilter::all(), channel.clone())
+                .build(c)
+                .unwrap()
+        };
+        let exact =
+            density_matrix_expectation_values(&unitary, &parities, Some(&model(&unitary)), 42)
+                .unwrap();
+        let result = run_shots_with_noise(
+            BackendKind::Mps { max_bond_dim: 8 },
+            &sampled,
+            &model(&sampled),
+            shots,
+            42,
+        )
+        .unwrap();
+        for (mask, z) in (1usize..1 << n).zip(&exact) {
+            let p = (1.0 - z) / 2.0;
+            let hits = result
+                .shots
+                .iter()
+                .filter(|shot| (0..n).filter(|&q| mask >> q & 1 == 1 && shot[q]).count() % 2 == 1)
+                .count();
+            let sigma = (p * (1.0 - p) / shots as f64).sqrt();
+            let observed = hits as f64 / shots as f64;
+            assert!(
+                (observed - p).abs() < 5.0 * sigma + 1e-9,
+                "{channel:?} parity {mask:#b}: {observed} against {p}"
+            );
+        }
+    }
+}

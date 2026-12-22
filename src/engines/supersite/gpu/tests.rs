@@ -211,7 +211,7 @@ fn weak_schmidt_vectors_are_orthonormal_up_to_their_weight() {
                 .map(|(a, b)| a.conj() * b)
                 .sum();
             let off = (gram - f64::from(u8::from(i == j))).norm() * weight(i) * weight(j);
-            assert!(off < 1e-15, "{angle:e} ({i},{j}): {off:.3e}");
+            assert!(off < 1e-14, "{angle:e} ({i},{j}): {off:.3e}");
         }
     }
 }

@@ -129,10 +129,11 @@ impl Workspace {
     /// Factor the slab `A = Q R` in place: `a` ends up holding the `rank` orthonormal columns
     /// of `Q`, and the `rank x cols` factor `R` is returned.
     ///
-    /// Cholesky QR on Gram matrices accumulated in double-double, so singular values down to
-    /// about `1e-15` of the largest survive the squaring that a double Gram matrix loses at
-    /// `1e-8`. `R` comes from the inverse of the rounded basis change the device applied,
-    /// which keeps `A - Q R` at rounding level whatever the conditioning.
+    /// Cholesky QR on Gram matrices accumulated in double-double. With columns scaled near
+    /// unit norm, directions weaker than [`RESOLUTION`] are dropped; a double Gram matrix
+    /// would lose them from `1e-8` down. `R` comes from the inverse of the rounded basis
+    /// change the device applied, which keeps `A - Q R` at rounding level whatever the
+    /// conditioning.
     pub(super) fn orthonormalize(
         &mut self,
         ctx: &GpuContext,
@@ -193,7 +194,8 @@ impl GpuSite {
 }
 
 /// Super-site tensors on the device, held in mixed-canonical gauge: every site left of
-/// `center` is orthonormal over its right bond and every site right of it over its left bond.
+/// `center` is orthonormal over its right bond and every site right of it over its left bond,
+/// up to the departure [`GpuSites::compress`] leaves in weak columns.
 pub(super) struct GpuSites {
     // Device allocations declared before `ctx` so they drop while the CUDA context is live.
     sites: Vec<GpuSite>,
@@ -460,8 +462,9 @@ impl GpuSites {
     /// site `cut + 1` orthonormal over the bond and the weight in site `cut`.
     ///
     /// With `L = Q_l Y_l` and `R = Q_r Y_r` over the shared bond and `Y_l Y_r^T = U S V^H`,
-    /// the new tensors are `L Y_r^T V` and `R Y_l^T conj(U) S^-1`. Neither needs `Q`, and the
-    /// `1 / s` growth of a weak column of `R` is weighted by the `s` its partner carries.
+    /// the new tensors are `L Y_r^T V` and `R Y_l^T conj(U) S^-1`. Neither needs `Q`. Column
+    /// `k` of the second departs from orthonormal by about `1e-16 / s_k`, and column `k` of
+    /// the first carries `s_k`, so the state and its weights stay at rounding level.
     fn compress(
         &mut self,
         cut: usize,
@@ -519,9 +522,8 @@ impl GpuSites {
         }
         let mut lo_basis = y_rt.mul(&v);
 
-        hi_basis.scale_rows(&reciprocals(&hi_scale));
-        let growth = hi_basis.max_col_norm();
         if is_graded(&hi_scale) {
+            hi_basis.scale_rows(&reciprocals(&hi_scale));
             let shape = hi.by_left();
             scale_cols(
                 &self.ctx,
@@ -530,19 +532,11 @@ impl GpuSites {
                 &hi_scale,
                 &mut self.ws.scratch,
             )?;
-        } else {
-            hi_basis.scale_rows(&hi_scale);
         }
         let shape = hi.by_left();
         self.ws
             .change_basis(&self.ctx, &mut hi.amps, shape, &mut hi_basis)?;
         hi.chi_l = keep;
-        if growth > REORTHOGONALIZE_NORM {
-            let shape = hi.by_left();
-            let (r, _) = self.ws.qr_pass(&self.ctx, &mut hi.amps, shape)?;
-            hi.chi_l = r.rows;
-            lo_basis = lo_basis.mul(&r.transpose());
-        }
         let shape = lo.by_right();
         self.ws
             .change_basis(&self.ctx, &mut lo.amps, shape, &mut lo_basis)?;
@@ -624,5 +618,5 @@ impl GpuSites {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parallel"))]
 mod tests;

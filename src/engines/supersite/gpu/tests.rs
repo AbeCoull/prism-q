@@ -1,10 +1,12 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use super::*;
+use crate::circuit::Circuit;
+use crate::engines::supersite::SuperSiteState;
 use crate::engines::supersite::dd::Cdd;
 use crate::engines::supersite::tsqr::tsqr_tall_skinny;
 use crate::gpu::complex_as_interleaved;
@@ -31,11 +33,12 @@ fn matmul(a: &[Complex64], b: &[Complex64], m: usize, k: usize) -> Vec<Complex64
     out
 }
 
-/// `U diag(10^-1 .. 10^-n) V^H` with dense `V`, or `V = I` when `graded`.
+/// `U S V^H` with `n` singular values spaced evenly in exponent over `1e-1..1e-14` and dense
+/// `V`, or `V = I` when `graded`.
 fn ill_conditioned(rows: usize, n: usize, graded: bool) -> Vec<Complex64> {
     let mut u = tsqr_tall_skinny(&random_tall(rows, n, 42), rows, n).q;
     for (c, col) in u.chunks_exact_mut(rows).enumerate() {
-        let s = 10f64.powi(-(c as i32 + 1));
+        let s = 10f64.powf(-1.0 - 13.0 * c as f64 / (n - 1) as f64);
         col.iter_mut().for_each(|z| *z *= s);
     }
     if graded {
@@ -150,29 +153,104 @@ fn device_qr_drops_dependent_columns() {
 }
 
 #[test]
+fn gram_covers_every_row_and_column_count() {
+    let ctx = GpuContext::new(0).unwrap();
+    let mut ws = Workspace::default();
+    let mut shapes = vec![(1, 32772, 36), (3, 20, 68)];
+    for rows in [4, 8, 12, 40, 100] {
+        shapes.extend([5, 36, 48, 130, 260].map(|cols| (1, rows, cols)));
+    }
+    for (blocks, rows, cols) in shapes {
+        let shape = Blocks { blocks, rows, cols };
+        let a = random_tall(rows, blocks * cols, 42);
+        let buf = GpuBuffer::from_host(ctx.device(), complex_as_interleaved(&a)).unwrap();
+        let got = ws.gram(&ctx, &buf, shape).unwrap().to_c64();
+        let mut want = vec![ZERO; cols * cols];
+        for block in a.chunks_exact(rows * cols) {
+            let adjoint: Vec<Complex64> = (0..rows * cols)
+                .map(|i| block[(i % cols) * rows + i / cols].conj())
+                .collect();
+            for (w, z) in want.iter_mut().zip(matmul(&adjoint, block, cols, rows)) {
+                *w += z;
+            }
+        }
+        for (g, w) in got.iter().zip(&want) {
+            let tol = 1e-14 * (blocks * rows) as f64;
+            assert!((g - w).norm() < tol, "{shape:?}: {g} vs {w}");
+        }
+    }
+}
+
+#[test]
+fn weak_schmidt_vectors_are_orthonormal_up_to_their_weight() {
+    let ctx = GpuContext::new(0).unwrap();
+    let options = SuperSiteOptions::default().with_svd_epsilon(0.0);
+    for angle in [1e-2, 1e-6, 1e-12] {
+        let mut state = SuperSiteState::new_with_gpu(&[6, 6], options, ctx.clone()).unwrap();
+        let mut circuit = Circuit::new(12, 0);
+        for q in 0..12 {
+            circuit.add_gate(Gate::Ry(if q < 6 { 1.0 } else { angle }), &[q]);
+        }
+        circuit.add_gate(Gate::Cz, &[2, 8]);
+        state.apply_circuit(&circuit).unwrap();
+        let sites = state.gpu.as_ref().unwrap().to_host().unwrap();
+        let [lo, hi] = &sites[..] else { unreachable!() };
+        assert_eq!(hi.chi_l, 2);
+        let weight = |k: usize| {
+            lo.slices[k]
+                .iter()
+                .map(|z| z.norm_sqr())
+                .sum::<f64>()
+                .sqrt()
+        };
+        assert!(weight(1) < angle, "{angle:e}: {:e}", weight(1));
+        for (i, j) in [(0, 0), (0, 1), (1, 1)] {
+            let gram: Complex64 = hi.slices[i]
+                .iter()
+                .zip(&hi.slices[j])
+                .map(|(a, b)| a.conj() * b)
+                .sum();
+            let off = (gram - f64::from(u8::from(i == j))).norm() * weight(i) * weight(j);
+            assert!(off < 1e-15, "{angle:e} ({i},{j}): {off:.3e}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "times the device QR against the host path; needs an idle machine"]
 fn device_qr_timing() {
     let mut qr = DeviceQr::new();
-    let (rows, n) = (1 << 20, 32);
-    let a = random_tall(rows, n, 42);
+    let rows = 1 << 20;
     let summary = |name: &str, mut ms: Vec<f64>| {
         println!("{name} ms in order: {ms:.1?}");
         ms.sort_by(f64::total_cmp);
         let (lo, mid, hi) = (ms[0], ms[ms.len() / 2], ms[ms.len() - 1]);
         println!("{name}: min {lo:.2} median {mid:.2} max {hi:.2} ms");
     };
-    let host = tsqr_tall_skinny(&a, rows, n);
-    let host_ms = (0..9).map(|_| {
-        let start = Instant::now();
-        std::hint::black_box(tsqr_tall_skinny(&a, rows, n));
-        start.elapsed().as_secs_f64() * 1e3
-    });
-    summary("host", host_ms.collect());
-    let (q, _, rank, _) = qr.run(&a, rows);
-    summary("device", (0..40).map(|_| qr.run(&a, rows).3).collect());
+    for (name, n, a) in [
+        ("random", 32, random_tall(rows, 32, 42)),
+        ("1e-1..1e-14 dense", 32, ill_conditioned(rows, 32, false)),
+        ("1e-1..1e-14 dense", 14, ill_conditioned(rows, 14, false)),
+    ] {
+        let host = tsqr_tall_skinny(&a, rows, n);
+        let host_ms = (0..9).map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(tsqr_tall_skinny(&a, rows, n));
+            start.elapsed().as_secs_f64() * 1e3
+        });
+        summary(&format!("{name} x{n} host"), host_ms.collect());
+        let (q, _, rank, _) = qr.run(&a, rows);
+        let device_ms = (0..40).map(|_| qr.run(&a, rows).3).collect();
+        summary(&format!("{name} x{n} device"), device_ms);
+        for idle in [5, 10, 20] {
+            std::thread::sleep(Duration::from_secs(idle));
+            let ms: Vec<f64> = (0..5).map(|_| qr.run(&a, rows).3).collect();
+            println!("{name} x{n} device after {idle} s idle: {ms:.1?} ms");
+        }
 
-    assert_eq!((host.rank, rank), (n, n));
-    let (h, d) = (orthogonality(&host.q, rows), orthogonality(&q, rows));
-    println!("||Q^H Q - I||_F: host {h:.3e}, device {d:.3e}");
-    assert!(d < 1e-13);
+        let (h, d) = (orthogonality(&host.q, rows), orthogonality(&q, rows));
+        println!("{name} x{n} ||Q^H Q - I||_F: host {h:.3e}, device {d:.3e}");
+        assert_eq!((host.rank, rank), (n, n));
+        assert!(d < 1e-13);
+    }
 }

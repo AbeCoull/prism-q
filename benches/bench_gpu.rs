@@ -1739,14 +1739,13 @@ fn bench_gpu_supersite(c: &mut Criterion) {
     group.sampling_mode(SamplingMode::Flat);
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(4));
-    let observable = [PauliTerm::z(0), PauliTerm::z(16)];
 
     let circuit = supersite_circuit(4, 16, 12);
     group.bench_function("host/64q_4x16_12cx", |b| {
         b.iter(|| {
             let mut st = SuperSiteState::new(&[16; 4], SuperSiteOptions::default()).unwrap();
             st.apply_circuit(black_box(&circuit)).unwrap();
-            black_box(st.pauli_expectation(&observable).unwrap())
+            black_box(st.truncation_discarded())
         });
     });
     for patches in [4, 5] {
@@ -1762,7 +1761,8 @@ fn bench_gpu_supersite(c: &mut Criterion) {
                 let options = SuperSiteOptions::default();
                 let mut st = SuperSiteState::new_with_gpu(&sizes, options, ctx.clone()).unwrap();
                 st.apply_circuit(black_box(&circuit)).unwrap();
-                black_box(st.pauli_expectation(&observable).unwrap())
+                ctx.synchronize().unwrap();
+                black_box(st.truncation_discarded())
             });
         });
     }

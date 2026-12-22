@@ -48,7 +48,7 @@ fn reversible(n: usize, length: usize, branches: usize) -> Circuit {
     circuit
 }
 
-/// All-to-all `Rzz`, an `Rx` mixer on `mixed` qubits, then all-to-all `Rzz` again.
+/// `Rzz` on every pair, an `Rx` mixer on `mixed` qubits, then `Rzz` on every pair again.
 fn sparse_mixer_qaoa(n: usize, mixed: usize) -> Circuit {
     let mut rng = ChaCha8Rng::seed_from_u64(SEED);
     let mut circuit = hadamard_layer(n);

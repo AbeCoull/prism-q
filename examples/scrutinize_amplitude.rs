@@ -218,7 +218,7 @@ fn sparse_mixer_qaoa(n: usize, mixed: usize) -> Case {
         body.add_gate(Gate::Rx(0.3 + 0.1 * q as f64), &[q * (n / mixed)]);
     }
     layer(&mut body);
-    Case::new(format!("qaoa n={n} all-to-all b={mixed}"), n, body)
+    Case::new(format!("qaoa n={n} every pair b={mixed}"), n, body)
 }
 
 /// Ripple-carry adder over superposed addends, phased and uncomputed, with `branches`
@@ -422,7 +422,7 @@ fn main() {
         .extend(prism_q::circuits::qft_circuit(100).instructions);
     run_refusal("product state then qft n=100", &qft);
     let full = sparse_mixer_qaoa(100, 100).circuit;
-    run_refusal("qaoa n=100 all-to-all, full mixer", &full);
+    run_refusal("qaoa n=100 every pair, full mixer", &full);
     run_refusal(
         "the same circuit fused",
         &prism_q::circuit::fusion::fuse_circuit(&full, true),

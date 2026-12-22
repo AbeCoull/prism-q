@@ -35,11 +35,12 @@ mod schedule;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "parallel")]
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use num_complex::Complex64;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-#[cfg(feature = "parallel")]
-use std::sync::Mutex;
 
 use crate::circuit::Circuit;
 use crate::error::{PrismError, Result};
@@ -53,10 +54,8 @@ use rays::Rays;
 const MAX_PAR_LOG2_LANES: usize = 18;
 
 #[cfg(feature = "parallel")]
-fn lock(scratch: &Mutex<Vec<Rays>>) -> std::sync::MutexGuard<'_, Vec<Rays>> {
-    scratch
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn lock(scratch: &Mutex<Vec<Rays>>) -> MutexGuard<'_, Vec<Rays>> {
+    scratch.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Exact amplitude evaluator for one circuit, compiled once and queried by bitstring.

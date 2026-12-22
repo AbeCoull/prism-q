@@ -91,7 +91,7 @@ impl Split {
 pub(super) struct Dense {
     pub(super) targets: Wires,
     pub(super) matrix: Vec<Complex64>,
-    /// Row-to-column index differences any nonzero entry uses.
+    /// Differences between row and column index that any nonzero entry uses.
     pub(super) hops: Vec<usize>,
     /// Most nonzero entries in one row.
     pub(super) row_width: usize,

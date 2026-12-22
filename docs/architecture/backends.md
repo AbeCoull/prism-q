@@ -58,7 +58,7 @@ Each cap resolves through four layers, highest first: the request's `Limits`
 detection. A layer that sets `memory_budget_bytes` re-derives every cap from that budget
 and discards the per-cap values below it, so a wide `PRISM_MAX_SV_QUBITS` cannot lift a
 cap past a tenant budget. Other controls (`max_tn_slices`, `auto_mps_bond_dim`,
-`max_qec_reference_qubits`, and `min_fidelity_estimate`) survive a budget. Caps resolve
+`max_qec_reference_qubits`, `max_amplitude_branches`, and `min_fidelity_estimate`) survive a budget. Caps resolve
 once per request and travel with the backend. No gate kernel reads them.
 
 The five growth caps (sparse, factored, MPS, tensor network, factored stabilizer) are
@@ -380,6 +380,35 @@ adds opt-in Dissipation Assisted Operator Evolution (DAOE), damping Pauli string
 weight above `l_star` through an exact bond `l_star + 1` zip-up weight automaton. DAOE is
 valid strictly for infinite-temperature autocorrelators and must not be applied to
 pure-state quenches `<0^n|O(t)|0^n>`.
+
+## Amplitude evaluator
+
+`src/engines/amplitude/` answers `<x|U|0^n>` for chosen bitstrings and holds no state.
+`AmplitudeEvaluator::new` compiles the circuit once and `amplitudes` walks each bitstring
+back from the output.
+
+- **Rays.** A permutation or diagonal gate carries one bitstring to one bitstring. A gate
+  that superposes basis states splits it, a Pauli rotation of any weight into two. Rays
+  that meet at one bitstring are summed.
+- **Schedule.** A split runs only when a gate that does not commute with it is next, so
+  diagonal gates meet few rays and an ancilla that must return to zero discards rays
+  before the next split. A qubit past its first gate leaves the comparison between rays.
+- **Free prefix.** A gate on qubits still in a product state updates that state instead of
+  the walk, so a leading Hadamard layer adds no rays at any width.
+- **Representation.** One word holds one wire of 64 rays. Phases that are multiples of
+  `pi / 4` go to a three-bit counter for each ray; other angles are batched eight at a time
+  through a 256-entry table.
+- **Budget.** The planner bounds the ray count by the number of splits and by the GF(2)
+  rank of the wires that vary between rays, less those computed from others. It stops at the first gate that passes
+  `Limits::max_amplitude_branches` (default `2^20` rays) with a `ResourceLimit` error and
+  has allocated no ray by then. The bound can overstate a circuit whose rays collapse for
+  reasons rank does not see; raising the limit admits it.
+- **Scope.** Results are exact to rounding, and nothing is pruned. Measurement, reset,
+  classical control and save points are rejected. `simulate` does not route here.
+
+A circuit whose interaction graph has low treewidth, such as a ripple-carry adder, is
+served as well by the tensor network. A circuit with few nonzero amplitudes throughout is
+served by the sparse backend, which returns all of them.
 
 ## Fermionic Gaussian
 

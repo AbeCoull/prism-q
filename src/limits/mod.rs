@@ -22,8 +22,8 @@ pub use crate::metadata::{LimitKnob, LimitSource};
 /// to detection, and the highest layer that sets a value wins. A layer that sets
 /// `memory_budget_bytes` re-derives every memory cap from its budget and discards the
 /// per-cap values of the layers below it; its own per-cap values still apply. The slice
-/// budget, the bond dimension, the QEC reference width and the fidelity floor are not
-/// memory caps and survive a budget.
+/// budget, the bond dimension, the QEC reference width, the amplitude branching budget
+/// and the fidelity floor are not memory caps and survive a budget.
 ///
 /// Each field names the environment variable it overrides.
 ///
@@ -68,6 +68,11 @@ pub struct Limits {
     /// The default is fixed rather than derived from memory because that runner costs
     /// time, shots times `2^n`, before it costs memory.
     pub max_qec_reference_qubits: Option<usize>,
+    /// Rays one bitstring may hold in an
+    /// [`AmplitudeEvaluator`](crate::engines::amplitude::AmplitudeEvaluator)
+    /// (`PRISM_MAX_AMPLITUDE_BRANCHES`, default 20): at most `2^b`. Fixed rather than
+    /// derived from memory because the walk costs time, rays times gates, first.
+    pub max_amplitude_branches: Option<usize>,
     /// Minimum certified Fubini-Study truncation fidelity lower bound
     /// ([`MpsBackend::fidelity_lower_bound`]) an MPS run must maintain before aborting
     /// mid-circuit. Opt-in with no default (`None`). Not a memory cap, so
@@ -92,6 +97,7 @@ impl Limits {
         max_tn_slices: None,
         auto_mps_bond_dim: None,
         max_qec_reference_qubits: None,
+        max_amplitude_branches: None,
         min_fidelity_estimate: None,
     };
 
@@ -165,6 +171,11 @@ impl Limits {
         self
     }
 
+    pub fn max_amplitude_branches(mut self, branches: usize) -> Self {
+        self.max_amplitude_branches = Some(branches);
+        self
+    }
+
     /// Set the minimum truncation fidelity estimate an MPS run must maintain.
     ///
     /// # Panics
@@ -232,6 +243,7 @@ pub struct ResolvedLimits {
     pub(crate) tn_slices: Limit,
     pub(crate) auto_mps_bond_dim: Limit,
     pub(crate) qec_reference_qubits: Limit,
+    pub(crate) amplitude_branches: Limit,
     pub(crate) min_fidelity_estimate: Option<f64>,
 }
 
@@ -240,6 +252,7 @@ pub struct ResolvedLimits {
 const DEFAULT_TN_SLICES: usize = 1 << 10;
 const DEFAULT_AUTO_MPS_BOND_DIM: usize = 256;
 const DEFAULT_QEC_REFERENCE_QUBITS: usize = 20;
+const DEFAULT_AMPLITUDE_BRANCHES: usize = 20;
 
 /// Bytes per stored sparse entry: the worst-case peak across the double-buffered
 /// maps (24 payload bytes, table slot overhead, and load-factor headroom on both).
@@ -410,6 +423,7 @@ impl Layers {
                 tn_slices: detected(DEFAULT_TN_SLICES),
                 auto_mps_bond_dim: detected(DEFAULT_AUTO_MPS_BOND_DIM),
                 qec_reference_qubits: detected(DEFAULT_QEC_REFERENCE_QUBITS),
+                amplitude_branches: detected(DEFAULT_AMPLITUDE_BRANCHES),
                 min_fidelity_estimate: None,
             },
             density_matrix_override: None,
@@ -484,6 +498,7 @@ impl Layers {
             &mut caps.qec_reference_qubits,
             limits.max_qec_reference_qubits,
         );
+        set(&mut caps.amplitude_branches, limits.max_amplitude_branches);
         if let Some(value) = limits.max_density_matrix_qubits {
             self.density_matrix_override = Some(Limit { value, source });
         }

@@ -500,11 +500,13 @@ extern "C" __global__ void spectral_g16_col_exps(
     }
 }
 
+// Rows `k_chunk..k_pad` and columns `cols..cols_pad` of every slice are written as zeros.
 extern "C" __global__ void spectral_g16_pack_ri(
     const double2 * __restrict__ S,
     unsigned long long rows,
     unsigned long long row_offset,
     unsigned long long k_chunk,
+    unsigned long long k_pad,
     int cols,
     int cols_pad,
     const int * __restrict__ col_exps,
@@ -512,14 +514,14 @@ extern "C" __global__ void spectral_g16_pack_ri(
     unsigned int y_off)
 {
     unsigned long long row = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= k_chunk) return;
+    if (row >= k_pad) return;
     int col = (int)(blockIdx.y + y_off);
     if (col >= cols_pad) return;
 
-    unsigned long long slice_stride = k_chunk * (unsigned long long)cols_pad;
-    unsigned long long elem_off = (unsigned long long)col * k_chunk + row;
+    unsigned long long slice_stride = k_pad * (unsigned long long)cols_pad;
+    unsigned long long elem_off = (unsigned long long)col * k_pad + row;
 
-    if (col >= cols) {
+    if (col >= cols || row >= k_chunk) {
         #pragma unroll
         for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
             S_int8[(unsigned long long)s * slice_stride + elem_off] = 0;

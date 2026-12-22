@@ -65,7 +65,7 @@ pub(crate) fn gram_dd(
     let cols = shape.cols;
     let cols_pad = cols.next_multiple_of(4);
     let g_len = 4 * cols * cols;
-    assert!(s.len() >= 2 * shape.amps() && shape.rows.is_multiple_of(4));
+    assert!(s.len() >= 2 * shape.amps());
     ensure_capacity(&mut scratch.a_buf, device, g_len)?.zero_prefix(device, g_len)?;
     let chunk_max = reserve_gram_g16(ctx, shape.rows, cols, scratch)?;
     let cols_i = require_i32("supersite_gram", "cols", cols)?;
@@ -78,8 +78,8 @@ pub(crate) fn gram_dd(
         let block_ptr = s_ptr + b as u64 * shape.block_bytes();
         for row_off in (0..shape.rows).step_by(chunk_max) {
             let k_chunk = (shape.rows - row_off).min(chunk_max);
-            // SAFETY: block `b` lies inside `s`, held live by `_s_guard`; both `rows` and
-            // `chunk_max` are multiples of 4, so `k_chunk` is; the scratch is reserved above.
+            // SAFETY: block `b` lies inside `s`, held live by `_s_guard`, and the scratch is
+            // reserved above.
             let ok = unsafe {
                 gram_g16_chunk_residues(ctx, block_ptr, shape.rows, row_off, k_chunk, cols, scratch)
             }?;

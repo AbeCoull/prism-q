@@ -827,6 +827,10 @@ pub(crate) fn gram_hermitian_device(
     Ok(())
 }
 
+/// Row granularity of the INT8 Gram slices. cuBLAS answers `NOT_SUPPORTED` for some column
+/// counts above 32 when the shared dimension is not a multiple of 16.
+const G16_ROW_ALIGN: usize = 16;
+
 /// Rows per INT8 Gram chunk for `cols` columns; the exact CRT range covers any of them.
 fn gram_g16_chunk_rows(cols: usize) -> usize {
     match cols.next_multiple_of(4) {
@@ -847,7 +851,7 @@ pub(super) fn reserve_gram_g16(
     let device = ctx.device();
     let cols_pad = cols.next_multiple_of(4);
     let k_chunk_max = gram_g16_chunk_rows(cols);
-    let slice_s_max = rows.min(k_chunk_max) * cols_pad;
+    let slice_s_max = rows.min(k_chunk_max).next_multiple_of(G16_ROW_ALIGN) * cols_pad;
     let slice_c = cols_pad * cols_pad;
     let _ = ensure_capacity(
         &mut scratch.g16_s_int8,
@@ -871,8 +875,8 @@ pub(super) fn reserve_gram_g16(
 /// # Safety
 ///
 /// `s_buf_ptr` must address `rows x cols` column-major `Complex64` values live on this
-/// context's stream, `row_off + k_chunk <= rows`, `k_chunk` must be a multiple of 4, and
-/// [`reserve_gram_g16`] must have sized `scratch` for at least `k_chunk` rows of `cols`.
+/// context's stream, `row_off + k_chunk <= rows`, and [`reserve_gram_g16`] must have sized
+/// `scratch` for at least `k_chunk` rows of `cols`.
 pub(super) unsafe fn gram_g16_chunk_residues(
     ctx: &GpuContext,
     s_buf_ptr: u64,
@@ -890,7 +894,9 @@ pub(super) unsafe fn gram_g16_chunk_residues(
     let rows_u64 = rows as u64;
     let row_off_u64 = row_off as u64;
     let k_chunk_u64 = k_chunk as u64;
-    let k_chunk_i = require_i32("g16_gram", "k_chunk", k_chunk)?;
+    let k_pad = k_chunk.next_multiple_of(G16_ROW_ALIGN);
+    let k_pad_u64 = k_pad as u64;
+    let k_pad_i = require_i32("g16_gram", "k_pad", k_pad)?;
 
     {
         let (stream, func) = stream_and_fn(ctx, "spectral_g16_col_exps")?;
@@ -913,7 +919,7 @@ pub(super) unsafe fn gram_g16_chunk_residues(
 
     {
         let (stream, func) = stream_and_fn(ctx, "spectral_g16_pack_ri")?;
-        let gx = grid_for(k_chunk_u64, BLOCK_SIZE);
+        let gx = grid_for(k_pad_u64, BLOCK_SIZE);
         let exps = scratch.g16_exps_a.as_ref().unwrap();
         let s_int8 = scratch.g16_s_int8.as_mut().unwrap();
         for (y_off, y_cnt) in grid_y_tiles(cols_pad_u32) {
@@ -928,17 +934,18 @@ pub(super) unsafe fn gram_g16_chunk_residues(
                 .arg(&rows_u64)
                 .arg(&row_off_u64)
                 .arg(&k_chunk_u64)
+                .arg(&k_pad_u64)
                 .arg(&cols_i)
                 .arg(&cols_pad_i)
                 .arg(exps.raw())
                 .arg(s_int8.raw_mut())
                 .arg(&y_off);
-            // SAFETY: `s_int8` holds `32 * k_chunk * cols_pad` signed bytes.
+            // SAFETY: `s_int8` holds `32 * k_pad * cols_pad` signed bytes.
             unsafe { launch_counted(builder, cfg, "spectral_g16_pack_ri", device, 1) }?;
         }
     }
 
-    let slice_s = (k_chunk * cols_pad) as i64;
+    let slice_s = (k_pad * cols_pad) as i64;
     let slice_c = cols_pad * cols_pad;
     let slice_c_i64 = slice_c as i64;
     {
@@ -949,7 +956,7 @@ pub(super) unsafe fn gram_g16_chunk_residues(
         let (o_ptr, _g2) = out_s32.raw_mut().device_ptr_mut(stream);
 
         // Batch 0..16 = R^T R, batch 16..32 = I^T I.
-        // SAFETY: `s_int8` covers 32 slices of `(k_chunk x cols_pad)` i8s, `out_s32` covers
+        // SAFETY: `s_int8` covers 32 slices of `(k_pad x cols_pad)` i8s, `out_s32` covers
         // 48 slices of `(cols_pad x cols_pad)` i32s, disjoint allocations.
         let ok1 = unsafe {
             ctx.try_igemm_strided_batched(
@@ -957,12 +964,12 @@ pub(super) unsafe fn gram_g16_chunk_residues(
                 CublasOp::None,
                 cols_pad_i,
                 cols_pad_i,
-                k_chunk_i,
+                k_pad_i,
                 s_ptr,
-                k_chunk_i,
+                k_pad_i,
                 slice_s,
                 s_ptr,
-                k_chunk_i,
+                k_pad_i,
                 slice_s,
                 o_ptr,
                 cols_pad_i,
@@ -983,12 +990,12 @@ pub(super) unsafe fn gram_g16_chunk_residues(
                 CublasOp::None,
                 cols_pad_i,
                 cols_pad_i,
-                k_chunk_i,
+                k_pad_i,
                 s_ptr,
-                k_chunk_i,
+                k_pad_i,
                 slice_s,
                 i_ptr,
-                k_chunk_i,
+                k_pad_i,
                 slice_s,
                 o_ri_ptr,
                 cols_pad_i,

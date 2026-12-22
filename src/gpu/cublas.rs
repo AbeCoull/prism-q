@@ -29,6 +29,11 @@ pub(crate) enum CublasOp {
     ConjTranspose = 2,
 }
 
+/// `cuDoubleComplex` scalar argument. cuBLAS reads it with aligned loads, so passing a
+/// pointer to 8-byte aligned data crashes on some stack layouts.
+#[repr(C, align(16))]
+struct CublasComplex([f64; 2]);
+
 const CUDA_R_8I: c_int = 3;
 const CUDA_R_32I: c_int = 10;
 const CUBLAS_COMPUTE_32I: c_int = 72;
@@ -234,8 +239,8 @@ impl CublasSession {
             .ctx
             .bind_to_thread()
             .map_err(|e| driver_err("cublas bind", e))?;
-        let alpha_val = [alpha.re, alpha.im];
-        let beta_val = [beta.re, beta.im];
+        let alpha_val = CublasComplex([alpha.re, alpha.im]);
+        let beta_val = CublasComplex([beta.re, beta.im]);
         // SAFETY: same contract as the enclosing unsafe fn.
         let status = unsafe {
             (self.handle.api.zgemm)(
@@ -245,12 +250,12 @@ impl CublasSession {
                 m as c_int,
                 n as c_int,
                 k as c_int,
-                alpha_val.as_ptr().cast(),
+                (&raw const alpha_val).cast(),
                 a_ptr as *const c_void,
                 lda as c_int,
                 b_ptr as *const c_void,
                 ldb as c_int,
-                beta_val.as_ptr().cast(),
+                (&raw const beta_val).cast(),
                 c_ptr as *mut c_void,
                 ldc as c_int,
             )

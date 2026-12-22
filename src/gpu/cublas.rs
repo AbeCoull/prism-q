@@ -31,7 +31,7 @@ pub(crate) enum CublasOp {
 
 const CUDA_R_8I: c_int = 3;
 const CUDA_R_32I: c_int = 10;
-const CUBLAS_COMPUTE_32I: c_int = 70;
+const CUBLAS_COMPUTE_32I: c_int = 72;
 const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
 
 #[cfg(windows)]

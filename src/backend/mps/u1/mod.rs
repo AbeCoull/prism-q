@@ -10,7 +10,7 @@ mod tebd_multi;
 
 pub(super) use sample::SymRightChain;
 
-use super::MpsBackend;
+use super::{EXACT_DISCARD_BOUND, MpsBackend};
 use crate::circuit::Instruction;
 use crate::error::Result;
 use detect::SiteMap;
@@ -27,6 +27,15 @@ const MIN_GLOBAL_POOL_U1_QUBITS: usize = 16;
 /// Norm floor below which unnormalized Hastings TEBD recanonicalizes to prevent
 /// floating-point underflow on deeply truncated chains.
 const RECANON_NORM_FLOOR: f64 = 1e-4;
+
+/// Dense chain and layout a symmetry-conserving prefix leaves behind.
+struct SymRun {
+    sites: Vec<super::SiteTensor>,
+    exact_right_canon: bool,
+    sym_chain: Option<SymRightChain>,
+    logical_to_site: Vec<usize>,
+    site_to_logical: Vec<usize>,
+}
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +101,9 @@ impl MpsBackend {
     /// Returns `Ok(Some(consumed))` when the symmetry path executed
     /// `instructions[..consumed]` (leaving `instructions[consumed..]` for the dense MPS
     /// path), or `Ok(None)` when the circuit does not qualify (leaving `self` untouched).
+    /// The block-sparse state can need a wider bond than the dense chain (both parities of
+    /// an input without definite parity take a sector each), so a prefix that truncated
+    /// where the dense path would not is dropped as well.
     pub(super) fn try_apply_u1_prefix(
         &mut self,
         instructions: &[Instruction],
@@ -113,51 +125,73 @@ impl MpsBackend {
         );
         self.fresh_zero = false;
 
+        let consumed = match &plan {
+            SymPlan::U1Single(p) => p.consumed,
+            SymPlan::Multi(p) => p.consumed,
+        };
+        let before = (
+            self.truncation_discarded,
+            self.truncation_angle,
+            self.bond_high_water,
+        );
+        let run = self.execute_sym_plan(plan);
+        if (run.is_err() || self.truncation_discarded > EXACT_DISCARD_BOUND)
+            && self.dense_path_fits_cap(&instructions[..consumed])
+        {
+            (
+                self.truncation_discarded,
+                self.truncation_angle,
+                self.bond_high_water,
+            ) = before;
+            return Ok(None);
+        }
+        let run = run?;
+        self.sites = run.sites;
+        self.logical_to_site = run.logical_to_site;
+        self.site_to_logical = run.site_to_logical;
+        self.center = run.exact_right_canon.then_some(0);
+        self.sym_chain = run.sym_chain;
+        Ok(Some(consumed))
+    }
+
+    fn execute_sym_plan(&mut self, plan: SymPlan) -> Result<SymRun> {
         #[cfg(feature = "parallel")]
         let use_narrow = self.num_qubits < MIN_GLOBAL_POOL_U1_QUBITS;
 
-        let (sites, consumed, exact_right_canon, sym_chain, final_l2s, final_s2l) = match plan {
+        Ok(match plan {
             SymPlan::U1Single(u1_plan) => {
                 #[cfg(feature = "parallel")]
-                let (sites, consumed, exact, sym) =
+                let (sites, _, exact, sym) =
                     crate::backend::hybrid::on_narrow_pool(use_narrow, || {
                         self.execute_u1_plan(&u1_plan)
                     })?;
                 #[cfg(not(feature = "parallel"))]
-                let (sites, consumed, exact, sym) = self.execute_u1_plan(&u1_plan)?;
-                (
+                let (sites, _, exact, sym) = self.execute_u1_plan(&u1_plan)?;
+                SymRun {
                     sites,
-                    consumed,
-                    exact,
-                    Some(sym),
-                    u1_plan.final_logical_to_site,
-                    u1_plan.final_site_to_logical,
-                )
+                    exact_right_canon: exact,
+                    sym_chain: Some(sym),
+                    logical_to_site: u1_plan.final_logical_to_site,
+                    site_to_logical: u1_plan.final_site_to_logical,
+                }
             }
             SymPlan::Multi(multi_plan) => {
                 #[cfg(feature = "parallel")]
-                let (sites, consumed, exact, sym) =
+                let (sites, _, exact, sym) =
                     crate::backend::hybrid::on_narrow_pool(use_narrow, || {
                         self.execute_multi_plan(&multi_plan)
                     })?;
                 #[cfg(not(feature = "parallel"))]
-                let (sites, consumed, exact, sym) = self.execute_multi_plan(&multi_plan)?;
-                (
+                let (sites, _, exact, sym) = self.execute_multi_plan(&multi_plan)?;
+                SymRun {
                     sites,
-                    consumed,
-                    exact,
-                    sym,
-                    multi_plan.final_logical_to_site,
-                    multi_plan.final_site_to_logical,
-                )
+                    exact_right_canon: exact,
+                    sym_chain: sym,
+                    logical_to_site: multi_plan.final_logical_to_site,
+                    site_to_logical: multi_plan.final_site_to_logical,
+                }
             }
-        };
-        self.sites = sites;
-        self.logical_to_site = final_l2s;
-        self.site_to_logical = final_s2l;
-        self.center = exact_right_canon.then_some(0);
-        self.sym_chain = sym_chain;
-        Ok(Some(consumed))
+        })
     }
 
     fn alloc_symmetry_workspaces() -> Vec<U1WorkerScratch> {

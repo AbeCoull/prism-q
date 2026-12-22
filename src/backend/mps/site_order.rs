@@ -2,9 +2,55 @@
 
 use std::sync::Arc;
 
-use super::MpsBackend;
+use num_complex::Complex64;
+
+use super::{MpsBackend, ONE, ZERO};
 use crate::circuit::Instruction;
 use crate::circuit::reorder::{LinearOrder1d, recover_1d_order};
+use crate::gates::{Gate, cu_matrix_4x4};
+
+/// Pivot magnitude, relative to the largest entry, below which an operator Schmidt value
+/// counts as zero.
+const SCHMIDT_REL_EPS: f64 = 1e-12;
+
+/// Operator Schmidt rank of `mat`, by elimination on its realigned form.
+fn operator_schmidt_rank(mat: &[[Complex64; 4]; 4]) -> usize {
+    let mut m = [[ZERO; 4]; 4];
+    for (r, row) in mat.iter().enumerate() {
+        for (c, &value) in row.iter().enumerate() {
+            m[(r & 2) | (c >> 1)][((r & 1) << 1) | (c & 1)] = value;
+        }
+    }
+    let mut floor = 0.0;
+    for step in 0..4 {
+        let (mut row, mut col, mut best) = (step, step, 0.0);
+        for (r, entries) in m.iter().enumerate().skip(step) {
+            for (c, value) in entries.iter().enumerate().skip(step) {
+                if value.norm() > best {
+                    (row, col, best) = (r, c, value.norm());
+                }
+            }
+        }
+        if step == 0 {
+            floor = best * SCHMIDT_REL_EPS;
+        }
+        if best <= floor {
+            return step;
+        }
+        m.swap(step, row);
+        for entries in &mut m {
+            entries.swap(step, col);
+        }
+        let pivot = m[step];
+        for entries in m.iter_mut().skip(step + 1) {
+            let factor = entries[step] / pivot[step];
+            for (value, &p) in entries.iter_mut().zip(&pivot).skip(step) {
+                *value -= factor * p;
+            }
+        }
+    }
+    4
+}
 
 impl MpsBackend {
     /// Start every run in `order`, for a caller that applies its circuit in pieces
@@ -33,5 +79,77 @@ impl MpsBackend {
             self.logical_to_site = order.old_to_new;
             self.site_to_logical = order.new_to_old;
         }
+    }
+
+    /// Whether applying `instructions` gate by gate to a product state in the current
+    /// layout stays within the bond cap. `false` when a gate would be routed or is wider
+    /// than two qubits.
+    pub(super) fn dense_path_fits_cap(&self, instructions: &[Instruction]) -> bool {
+        let n = self.num_qubits;
+        let mut bonds = vec![1usize; n.saturating_sub(1)];
+        let mut push = |q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]| {
+            let (s0, s1) = (self.site_for_logical(q0), self.site_for_logical(q1));
+            if s0.abs_diff(s1) != 1 {
+                return false;
+            }
+            let cut = s0.min(s1);
+            let full = crate::limits::checked_pow2((cut + 1).min(n - cut - 1));
+            bonds[cut] = bonds[cut]
+                .saturating_mul(operator_schmidt_rank(mat))
+                .min(full.unwrap_or(usize::MAX));
+            bonds[cut] <= self.max_bond_dim
+        };
+        instructions.iter().all(|instruction| {
+            let Instruction::Gate { gate, targets } = instruction else {
+                return matches!(instruction, Instruction::Barrier { .. });
+            };
+            match gate {
+                Gate::BatchPhase(data) => data.phases.iter().all(|&(q, phase)| {
+                    push(targets[0], q, &cu_matrix_4x4(&[[ONE, ZERO], [ZERO, phase]]))
+                }),
+                Gate::BatchRzz(data) => data
+                    .edges
+                    .iter()
+                    .all(|&(q0, q1, theta)| push(q0, q1, &Gate::Rzz(theta).matrix_4x4())),
+                Gate::DiagonalBatch(data) => data.entries.iter().all(|entry| {
+                    entry
+                        .as_2q_matrix()
+                        .is_none_or(|(q0, q1, mat)| push(q0, q1, &mat))
+                }),
+                Gate::Multi2q(data) => data.gates.iter().all(|(q0, q1, mat)| push(*q0, *q1, mat)),
+                Gate::Cx
+                | Gate::Cz
+                | Gate::Swap
+                | Gate::Rzz(_)
+                | Gate::Cu(_)
+                | Gate::Fused2q(_) => push(targets[0], targets[1], &gate.matrix_4x4()),
+                Gate::PauliRot(_) => match targets[..] {
+                    [_] => true,
+                    [q0, q1] => push(q0, q1, &gate.matrix_4x4()),
+                    _ => false,
+                },
+                Gate::Id
+                | Gate::X
+                | Gate::Y
+                | Gate::Z
+                | Gate::H
+                | Gate::S
+                | Gate::Sdg
+                | Gate::T
+                | Gate::Tdg
+                | Gate::SX
+                | Gate::SXdg
+                | Gate::Rx(_)
+                | Gate::Ry(_)
+                | Gate::Rz(_)
+                | Gate::P(_)
+                | Gate::Fused(_)
+                | Gate::MultiFused(_) => true,
+                Gate::Mcu(_)
+                | Gate::QftBlock { .. }
+                | Gate::MultiPauliRot(_)
+                | Gate::Unitary(_) => false,
+            }
+        })
     }
 }

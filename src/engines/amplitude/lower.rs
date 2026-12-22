@@ -296,6 +296,25 @@ impl Backward {
     }
 }
 
+/// Whether `gate` is of a kind that lowers to phases alone.
+pub(super) fn only_phases(gate: &Gate) -> bool {
+    matches!(
+        gate,
+        Gate::Z
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Cz
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+    )
+}
+
 /// Append the operations of `gate` in circuit order.
 pub(super) fn lower_gate(gate: &Gate, targets: &[usize], out: &mut Vec<Op>) {
     match gate {
@@ -452,6 +471,14 @@ impl Prefix {
             .iter()
             .all(|&q| matches!(self.locals[q], Local::Live))
         {
+            self.items.push(Item::Whole { index, done: 0 });
+            return;
+        }
+        let superposed = |&q: &usize| !matches!(self.locals[q], Local::Basis(_));
+        if targets.len() > 1 && only_phases(gate) && targets.iter().all(superposed) {
+            for &q in targets {
+                self.enliven(q);
+            }
             self.items.push(Item::Whole { index, done: 0 });
             return;
         }

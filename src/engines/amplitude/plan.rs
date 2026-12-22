@@ -6,7 +6,9 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use num_complex::Complex64;
 use smallvec::SmallVec;
 
-use super::lower::{Backward, Dense, Item, Ket, Op, Prefix, Read, Split, Wires, lower_gate};
+use super::lower::{
+    Backward, Dense, Item, Ket, Op, Prefix, Read, Split, Wires, lower_gate, only_phases,
+};
 use super::schedule::{Scheduler, Task, schedule};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, ResourceKind, Result};
@@ -473,7 +475,7 @@ impl Compiler {
         for (at, index) in std::mem::take(&mut self.deferred) {
             self.steps.extend(steps.by_ref().take(at - moved));
             moved = at;
-            if let Instruction::Gate { gate, targets } = &circuit.instructions[index] {
+            if let Some((gate, targets)) = gate_at(circuit, index)? {
                 lower_gate(gate, targets, &mut ops);
             }
             for op in ops.drain(..) {
@@ -548,25 +550,6 @@ fn gate_at(circuit: &Circuit, index: usize) -> Result<Option<(&Gate, &[usize])>>
     }
 }
 
-/// Whether `gate` is of a kind that lowers to phases alone.
-fn only_phases(gate: &Gate) -> bool {
-    matches!(
-        gate,
-        Gate::Z
-            | Gate::S
-            | Gate::Sdg
-            | Gate::T
-            | Gate::Tdg
-            | Gate::Rz(_)
-            | Gate::P(_)
-            | Gate::Rzz(_)
-            | Gate::Cz
-            | Gate::BatchPhase(_)
-            | Gate::BatchRzz(_)
-            | Gate::DiagonalBatch(_)
-    )
-}
-
 /// Yields the tasks of a circuit last first, with wires renamed so that no swap is left.
 struct Walk<'a> {
     circuit: &'a Circuit,
@@ -583,10 +566,14 @@ impl Walk<'_> {
     /// Queue the instruction at `index` without the first `done` steps of a QFT block, or
     /// return it whole when it can run now as a phase.
     fn enter(&mut self, index: usize, done: usize, held: &Scheduler) -> Result<Option<Task>> {
+        if let Instruction::Gate { gate, targets } = &self.circuit.instructions[index]
+            && !self.renamed
+            && only_phases(gate)
+            && targets.iter().all(|&q| held.is_open(q))
+        {
+            return Ok(Some(Task::Phases(index)));
+        }
         if let Some((gate, targets)) = gate_at(self.circuit, index)? {
-            if !self.renamed && only_phases(gate) && targets.iter().all(|&q| held.is_open(q)) {
-                return Ok(Some(Task::Phases(index)));
-            }
             self.gate.load(gate, targets, done);
         }
         Ok(None)

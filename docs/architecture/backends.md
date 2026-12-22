@@ -58,8 +58,9 @@ Each cap resolves through four layers, highest first: the request's `Limits`
 detection. A layer that sets `memory_budget_bytes` re-derives every cap from that budget
 and discards the per-cap values below it, so a wide `PRISM_MAX_SV_QUBITS` cannot lift a
 cap past a tenant budget. Other controls (`max_tn_slices`, `auto_mps_bond_dim`,
-`max_qec_reference_qubits`, `max_amplitude_branches`, and `min_fidelity_estimate`) survive a budget. Caps resolve
-once per request and travel with the backend. No gate kernel reads them.
+`max_qec_reference_qubits`, `max_amplitude_branches`, and `min_fidelity_estimate`)
+survive a budget. Caps resolve once per request and travel with the backend. No gate
+kernel reads them.
 
 The five growth caps (sparse, factored, MPS, tensor network, factored stabilizer) are
 independent of `PRISM_MAX_SV_QUBITS`. Those backends exist to run above the statevector
@@ -399,16 +400,16 @@ back from the output.
   `pi / 4` go to a three-bit counter for each ray; other angles are batched eight at a time
   through a 256-entry table.
 - **Budget.** The planner bounds the ray count by the number of splits and by the GF(2)
-  rank of the wires that vary between rays, less those computed from others. It stops at the first gate that passes
-  `Limits::max_amplitude_branches` (default `2^20` rays) with a `ResourceLimit` error and
-  has allocated no ray by then. The bound can overstate a circuit whose rays collapse for
+  rank of the wires that vary between rays, less those computed from others. It stops at
+  the first gate that passes `Limits::max_amplitude_branches` (default `2^20` rays) with a
+  `ResourceLimit` error and has allocated no ray by then. The bound can overstate a circuit whose rays collapse for
   reasons rank does not see; raising the limit admits it.
 - **Scope.** Results are exact to rounding, and nothing is pruned. Measurement, reset,
   classical control and save points are rejected. `simulate` does not route here.
 
-A circuit whose interaction graph has low treewidth, such as a ripple-carry adder, is
-served as well by the tensor network. A circuit with few nonzero amplitudes throughout is
-served by the sparse backend, which returns all of them.
+The tensor network serves circuits that mix every qubit but keep a small cut, such as
+shallow nearest-neighbor layers. The sparse backend serves circuits with few nonzero
+amplitudes throughout and returns all of them.
 
 ## Fermionic Gaussian
 

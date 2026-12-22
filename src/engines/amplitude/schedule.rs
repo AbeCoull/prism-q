@@ -15,7 +15,7 @@ const NONE: u32 = u32::MAX;
 #[derive(Debug)]
 pub(super) enum Task {
     /// A gate that only multiplies phases on wires nothing held back changes, named by
-    /// instruction index and not lowered yet.
+    /// instruction index and neither validated nor lowered yet.
     Phases(usize),
     Op(Op),
     Ket(Ket),
@@ -77,10 +77,11 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
-    /// Whether a phase on `q` can run now.
+    /// Whether a phase on `q` can run now; `false` past the end of the register.
     pub(super) fn is_open(&self, q: usize) -> bool {
-        let barrier = self.wires[q].barrier;
-        barrier == NONE || self.nodes[barrier as usize].task.is_none()
+        self.wires.get(q).is_some_and(|wire| {
+            wire.barrier == NONE || self.nodes[wire.barrier as usize].task.is_none()
+        })
     }
 
     /// Hold `task` back, or return it when it can run now.

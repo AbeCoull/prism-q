@@ -4,8 +4,8 @@ use rand::{RngExt, SeedableRng};
 
 use prism_q::circuit::dynamic::{BinaryOp, ClassicalExpr, ClassicalType, DynamicProgramBuilder};
 use prism_q::{
-    BackendKind, Circuit, Gate, GateFilter, NoiseBuilder, NoiseChannel, NoiseModel, PauliTerm,
-    Query, ResolvedBackend, simulate, simulate_program,
+    BackendKind, Circuit, Gate, GateFilter, Limits, NoiseBuilder, NoiseChannel, NoiseModel,
+    PauliTerm, Query, ResolvedBackend, simulate, simulate_program,
 };
 
 const SEED: u64 = 42;
@@ -505,4 +505,149 @@ fn noisy_loop_on_a_low_bond_chain_matches_the_statevector() {
         .shots(64)
         .unwrap();
     assert_eq!(auto.shots, sv.shots);
+}
+
+// `Rx` inputs mix both X parities while every later gate conserves it.
+fn mixed_parity_chain(perm: &[usize], layers: usize) -> Circuit {
+    let mut circuit = Circuit::new(perm.len(), 0);
+    for (i, &q) in perm.iter().enumerate() {
+        circuit.add_gate(Gate::Rx(0.6 + 0.05 * i as f64), &[q]);
+    }
+    for first in 0..layers {
+        for pair in perm[first % 2..].as_chunks::<2>().0 {
+            circuit.add_gate(Gate::Rzz(0.9), pair);
+        }
+        for &q in perm {
+            circuit.add_gate(Gate::Rx(0.4), &[q]);
+        }
+    }
+    circuit
+}
+
+#[test]
+fn auto_exact_shots_on_a_mixed_parity_chain_match_the_statevector() {
+    const SHOTS: usize = 4096;
+    let n = 20;
+    for perm_seed in [0, 1] {
+        let perm = match perm_seed {
+            0 => (0..n).collect(),
+            seed => shuffled_brickwork(n, 0, seed).2,
+        };
+        for layers in [2, 4] {
+            let circuit = mixed_parity_chain(&perm, layers);
+            let exact = simulate(&circuit)
+                .backend(BackendKind::Statevector)
+                .seed(SEED)
+                .expectation_values(&chain_observables(&perm)[..n])
+                .unwrap();
+            let mut measured = circuit;
+            measured.num_classical_bits = n;
+            for (bit, &q) in perm.iter().enumerate() {
+                measured.add_measure(q, bit);
+            }
+            let shots = simulate(&measured).seed(SEED).shots(SHOTS).unwrap();
+            assert_eq!(shots.metadata.backend, ResolvedBackend::Mps);
+            assert_eq!(shots.metadata.exactness, prism_q::Exactness::Exact);
+            let seen: Vec<f64> = (0..n)
+                .map(|bit| {
+                    let ones = shots.shots.iter().filter(|shot| shot[bit]).count();
+                    1.0 - 2.0 * ones as f64 / SHOTS as f64
+                })
+                .collect();
+            let error = max_error(&seen, &exact);
+            assert!(
+                error < 5.0 / (SHOTS as f64).sqrt(),
+                "permutation {perm_seed} layers {layers}: error {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
+    let n = 16;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::Ry(1.0 + 0.03 * q as f64), &[q]);
+    }
+    // Site 4 has three neighbours, so no chain order makes every pair adjacent.
+    for (a, b) in [
+        (6, 7),
+        (10, 11),
+        (7, 8),
+        (9, 10),
+        (3, 4),
+        (8, 9),
+        (4, 9),
+        (9, 10),
+        (4, 5),
+    ] {
+        circuit.add_gate(Gate::Cx, &[a, b]);
+        circuit.add_gate(Gate::Ry(0.9), &[a]);
+        circuit.add_gate(Gate::Rx(1.0), &[b]);
+    }
+    let noise = with_channel(
+        &circuit,
+        &NoiseChannel::Pauli {
+            px: 0.0005,
+            py: 0.0005,
+            pz: 0.0,
+        },
+    );
+    let mut obs = Vec::new();
+    for q in 0..n {
+        for r in q + 1..n {
+            obs.push(vec![PauliTerm::z(q), PauliTerm::z(r)]);
+            obs.push(vec![PauliTerm::z(q), PauliTerm::x(r)]);
+        }
+    }
+    let mut measured = circuit.clone();
+    measured.num_classical_bits = n;
+    for q in 0..n {
+        measured.add_measure(q, q);
+    }
+    let shot_noise = with_channel(
+        &measured,
+        &NoiseChannel::Pauli {
+            px: 0.0005,
+            py: 0.0005,
+            pz: 0.0,
+        },
+    );
+    let expectations = |kind, limits| {
+        simulate(&circuit)
+            .backend(kind)
+            .limits(limits)
+            .noise(&noise)
+            .seed(SEED)
+            .expectation_values_sampled(&obs, 64)
+            .unwrap()
+    };
+    let shots = |kind, limits| {
+        simulate(&measured)
+            .backend(kind)
+            .limits(limits)
+            .noise(&shot_noise)
+            .seed(SEED)
+            .shots(256)
+            .unwrap()
+    };
+    let exact = expectations(BackendKind::Statevector, Limits::new());
+    // A cap of 4 is the bound on the starting order, and routing needs more than that.
+    for (limits, backend) in [
+        (Limits::new(), ResolvedBackend::Mps),
+        (
+            Limits::new().auto_mps_bond_dim(4),
+            ResolvedBackend::Statevector,
+        ),
+    ] {
+        let auto = expectations(BackendKind::Auto, limits);
+        assert_eq!(auto.metadata.backend, backend);
+        let error = max_error(&auto.values, &exact.values);
+        assert!(error < 1e-10, "{backend:?}: error {error}");
+
+        let auto = shots(BackendKind::Auto, limits);
+        assert_eq!(auto.metadata.backend, backend);
+        assert_eq!(auto.metadata.exactness, prism_q::Exactness::Exact);
+    }
 }

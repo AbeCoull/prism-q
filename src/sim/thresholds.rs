@@ -205,6 +205,14 @@ pub(crate) const MIN_BLOCK_FOR_FACTORED_STAB: usize = DEFAULT.min_block_for_fact
 /// Maximum exact MPS bond dimension for automatic noisy trajectory routing.
 pub(crate) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = DEFAULT.auto_noisy_exact_mps_max_bond;
 
+/// Cap of a low-bond noisy MPS run over its bond bound. Swap routing moves sites off the
+/// layout the bound was read on, and an intermediate cut can need more.
+pub(crate) const AUTO_NOISY_MPS_CAP_HEADROOM: usize = 4;
+
+/// Fidelity below which a low-bond noisy MPS run stops and repeats on the statevector,
+/// one minus the rounding a run without truncation accumulates.
+pub(crate) const AUTO_NOISY_MPS_FIDELITY_FLOOR: f64 = 1.0 - 1e-14;
+
 /// Minimum width for low-bond MPS trajectories under Pauli noise.
 pub(crate) const MIN_NOISY_EXACT_MPS_PAULI_QUBITS: usize = DEFAULT.min_noisy_exact_mps_pauli_qubits;
 

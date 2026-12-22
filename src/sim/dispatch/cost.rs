@@ -97,8 +97,9 @@ pub(in crate::sim) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64
 /// of it under single-qubit channels or Pauli pairs, whose operators are products and
 /// never increase Schmidt rank), returning
 /// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
-/// `max_bond`. Holds on the chain order [`BackendPlan::trajectory_site_order`] recovers,
-/// which a run capped at this bound has to start in.
+/// `max_bond`. Holds on the chain order [`BackendPlan::trajectory_site_order`] recovers
+/// while every gate is adjacent on it. Swap routing reorders the sites, so a circuit with
+/// other gates needs [`low_bond_trial_limits`] around its run.
 pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {
     let n = circuit.num_qubits;
     if n < 2 || max_bond == 0 {
@@ -140,6 +141,36 @@ pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -
         }
     }
     Some(max_seen)
+}
+
+/// Limits for trajectories `Auto` sends to an MPS below the statevector cap: the run fails
+/// at its first truncation, and the caller repeats it on [`low_bond_fallback`]. `None` for
+/// any other plan.
+pub(in crate::sim) fn low_bond_trial_limits(
+    kind: &BackendKind,
+    plan: &BackendPlan,
+    num_qubits: usize,
+    limits: &ResolvedLimits,
+) -> Option<ResolvedLimits> {
+    let low_bond = kind.is_auto()
+        && matches!(plan, BackendPlan::Mps { .. })
+        && num_qubits <= limits.statevector_qubits.value;
+    low_bond.then(|| {
+        let mut strict = *limits;
+        strict.min_fidelity_estimate = Some(
+            limits
+                .min_fidelity_estimate
+                .map_or(AUTO_NOISY_MPS_FIDELITY_FLOOR, |floor| {
+                    floor.max(AUTO_NOISY_MPS_FIDELITY_FLOOR)
+                }),
+        );
+        strict
+    })
+}
+
+/// Where a run under [`low_bond_trial_limits`] is repeated.
+pub(in crate::sim) fn low_bond_fallback() -> BackendPlan {
+    BackendPlan::Statevector { accel: Accel::Cpu }
 }
 
 pub(in crate::sim) fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {

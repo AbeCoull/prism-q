@@ -522,10 +522,30 @@ pub(in crate::sim) fn execute_noisy_shots(
         }
         NoisyRoute::Trajectory(plan) => plan,
     };
+    if let Some(strict) = dispatch::low_bond_trial_limits(&kind, &plan, circuit.num_qubits, limits)
+    {
+        let trial = run_noisy_plan(&plan, circuit, noise_model, num_shots, seed, &strict);
+        if trial.is_ok() {
+            return trial;
+        }
+        let dense = dispatch::low_bond_fallback();
+        return run_noisy_plan(&dense, circuit, noise_model, num_shots, seed, limits);
+    }
+    run_noisy_plan(&plan, circuit, noise_model, num_shots, seed, limits)
+}
+
+fn run_noisy_plan(
+    plan: &BackendPlan,
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotsResult> {
     #[cfg(feature = "gpu")]
     if let BackendPlan::Statevector {
         accel: dispatch::Accel::Gpu { context, soft },
-    } = &plan
+    } = plan
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
         return trajectory::run_gpu_statevector_groups(trajectory::GpuGroupRun {

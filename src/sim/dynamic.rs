@@ -162,7 +162,25 @@ impl SimulateProgram<'_, Seeded> {
             limits,
             self.noise,
         )?;
-        prepared.run(&self.kind, num_shots, seed)
+        let strict = prepared.noise.as_ref().and_then(|_| {
+            super::dispatch::low_bond_trial_limits(
+                &self.kind,
+                &prepared.plan,
+                self.program.num_qubits(),
+                limits,
+            )
+        });
+        let Some(strict) = strict else {
+            return prepared.run(&self.kind, num_shots, seed);
+        };
+        let mut prepared = prepared;
+        prepared.limits = strict;
+        prepared.run(&self.kind, num_shots, seed).or_else(|_| {
+            prepared.limits = *limits;
+            prepared.plan = super::dispatch::low_bond_fallback();
+            prepared.site_order = None;
+            prepared.run(&self.kind, num_shots, seed)
+        })
     }
 
     /// Run `num_shots` shots and count each distinct outcome.

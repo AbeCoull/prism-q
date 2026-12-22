@@ -328,25 +328,24 @@ fn oversized_state_is_refused_before_it_changes() {
     let err = SuperSiteState::new_with_gpu(&too_many, uncapped, ctx.clone()).unwrap_err();
     assert!(device_limit(err));
 
-    let mut state = SuperSiteState::new_with_gpu(&[24, 24], uncapped, ctx).unwrap();
-    let mut bell = Circuit::new(48, 0);
+    // A gate between the end patches grows every middle patch fourfold, so a state at a
+    // quarter of the card is refused without crowding other processes off the device.
+    let patches = vec![24; ctx.vram_available().unwrap() / (20 << 24) + 1];
+    let last = 24 * (patches.len() - 1);
+    let mut state = SuperSiteState::new_with_gpu(&patches, uncapped, ctx).unwrap();
+    let mut bell = Circuit::new(last + 24, 0);
     bell.add_gate(Gate::H, &[0]);
-    bell.add_gate(Gate::Cx, &[0, 24]);
+    bell.add_gate(Gate::Cx, &[0, 1]);
     state.apply_circuit(&bell).unwrap();
-    let mut refused = false;
-    for q in 1..12 {
-        let mut link = Circuit::new(48, 0);
-        link.add_gate(Gate::H, &[q]);
-        link.add_gate(Gate::Cx, &[q, 24 + q]);
-        if let Err(err) = state.apply_circuit(&link) {
-            assert!(device_limit(err));
-            refused = true;
-            break;
-        }
+    let mut link = Circuit::new(last + 24, 0);
+    link.add_gate(Gate::Cx, &[0, last]);
+    assert!(device_limit(state.apply_circuit(&link).unwrap_err()));
+    assert_eq!(state.report().peak_bond_dim, 1);
+    for (a, b) in [(0, 1), (24, last)] {
+        let zz = [PauliTerm::z(a), PauliTerm::z(b)];
+        assert!((state.pauli_expectation(&zz).unwrap() - 1.0).abs() < EPS);
     }
-    assert!(refused, "a 24-qubit pair at bond 4096 cannot fit");
-    let zz = [PauliTerm::z(0), PauliTerm::z(24)];
-    assert!((state.pauli_expectation(&zz).unwrap() - 1.0).abs() < EPS);
+    assert!(state.pauli_expectation(&[PauliTerm::z(0)]).unwrap().abs() < EPS);
 }
 
 #[test]

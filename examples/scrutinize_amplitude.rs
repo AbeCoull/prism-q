@@ -15,6 +15,7 @@ use num_complex::Complex64;
 use prism_q::backend::Backend;
 use prism_q::circuit::braket::ResultSpec;
 use prism_q::engines::amplitude::AmplitudeEvaluator;
+use prism_q::sim::ResultValue;
 use prism_q::{BackendKind, Circuit, Gate, Instruction, Limits, SparseBackend, simulate};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -22,6 +23,8 @@ use rand_chacha::ChaCha8Rng;
 const SEED: u64 = 0xDEAD_BEEF;
 const STATES: usize = 100;
 const REPS: usize = 31;
+/// Branching gates past which the routes that hold every ray are left out.
+const MAX_REFERENCE_BRANCHES: usize = 16;
 
 struct Counting;
 
@@ -281,33 +284,12 @@ fn timed<T>(reps: usize, mut f: impl FnMut() -> T) -> Vec<Duration> {
         .collect()
 }
 
-fn run_case(case: &Case) {
-    println!("\n{} ({} gates)", case.name, case.circuit.gate_count());
-    let evaluator = AmplitudeEvaluator::new(&case.circuit).unwrap();
-    let got = evaluator.amplitudes(&case.states).unwrap();
-    println!("  ray bound 2^{}", evaluator.log2_ray_bound());
-
-    let batch = timed(REPS, || {
-        AmplitudeEvaluator::new(&case.circuit)
-            .unwrap()
-            .amplitudes(&case.states)
-            .unwrap()
-    });
-    println!(
-        "  evaluator, compile + {STATES} amplitudes: {}",
-        summary(batch)
-    );
-    let compile = timed(REPS, || AmplitudeEvaluator::new(&case.circuit).unwrap());
-    println!("  evaluator, compile alone: {}", summary(compile));
-    let one = timed(REPS, || evaluator.amplitude(&case.states[0]).unwrap());
-    println!("  evaluator, 1 amplitude, 1 thread: {}", summary(one));
-
-    let scale = 2f64.powf(-0.5 * case.inputs as f64);
+fn run_references(case: &Case, got: &[Complex64], scale: f64) {
     let checked = 4;
     let start = Instant::now();
     let worst = case.states[..checked]
         .iter()
-        .zip(&got)
+        .zip(got)
         .map(|(bits, a)| (reference_amplitude(case, bits) - a).norm() / scale)
         .fold(0.0, f64::max);
     let nonzero = got.iter().filter(|a| a.norm() > 0.0).count();
@@ -338,6 +320,38 @@ fn run_case(case: &Case) {
         "  SparseBackend on the inverse circuit, 1 state: {}",
         summary(backward)
     );
+}
+
+fn run_case(case: &Case) {
+    println!("\n{} ({} gates)", case.name, case.circuit.gate_count());
+    let evaluator = AmplitudeEvaluator::new(&case.circuit).unwrap();
+    let got = evaluator.amplitudes(&case.states).unwrap();
+    println!("  ray bound 2^{}", evaluator.log2_ray_bound());
+
+    let batch = timed(REPS, || {
+        AmplitudeEvaluator::new(&case.circuit)
+            .unwrap()
+            .amplitudes(&case.states)
+            .unwrap()
+    });
+    println!(
+        "  evaluator, compile + {STATES} amplitudes: {}",
+        summary(batch)
+    );
+    let compile = timed(REPS, || AmplitudeEvaluator::new(&case.circuit).unwrap());
+    println!("  evaluator, compile alone: {}", summary(compile));
+    let one = timed(REPS, || evaluator.amplitude(&case.states[0]).unwrap());
+    println!("  evaluator, 1 amplitude, 1 thread: {}", summary(one));
+
+    let scale = 2f64.powf(-0.5 * case.inputs as f64);
+    let branching = |gate: &Gate| matches!(gate, Gate::H | Gate::Rx(_));
+    if gates(&case.body)
+        .filter(|(gate, _)| branching(gate))
+        .count()
+        <= MAX_REFERENCE_BRANCHES
+    {
+        run_references(case, &got, scale);
+    }
 
     let labels = case
         .states
@@ -353,7 +367,20 @@ fn run_case(case: &Case) {
         .braket_results(&[ResultSpec::Amplitude(labels)]);
     let elapsed = 1e3 * start.elapsed().as_secs_f64();
     match network {
-        Ok(_) => println!("  TensorNetwork, {STATES} amplitudes: {elapsed:.3} ms"),
+        Ok(values) => {
+            let ResultValue::Amplitude(values) = &values[0] else {
+                panic!("one amplitude request was made");
+            };
+            let worst = values
+                .iter()
+                .zip(&got)
+                .map(|((_, a), b)| (a - b).norm() / scale);
+            println!(
+                "  TensorNetwork, {STATES} amplitudes: {elapsed:.3} ms; worst difference / \
+                 2^(-inputs/2) from the evaluator: {:.2e}",
+                worst.fold(0.0, f64::max)
+            );
+        }
         Err(e) => println!("  TensorNetwork refused after {elapsed:.3} ms: {e}"),
     }
 }

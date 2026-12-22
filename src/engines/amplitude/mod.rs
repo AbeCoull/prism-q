@@ -38,6 +38,8 @@ mod tests;
 use num_complex::Complex64;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+#[cfg(feature = "parallel")]
+use std::sync::Mutex;
 
 use crate::circuit::Circuit;
 use crate::error::{PrismError, Result};
@@ -49,6 +51,13 @@ use rays::Rays;
 /// do not multiply the peak memory by the thread count.
 #[cfg(feature = "parallel")]
 const MAX_PAR_LOG2_LANES: usize = 18;
+
+#[cfg(feature = "parallel")]
+fn lock(scratch: &Mutex<Vec<Rays>>) -> std::sync::MutexGuard<'_, Vec<Rays>> {
+    scratch
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Exact amplitude evaluator for one circuit, compiled once and queried by bitstring.
 ///
@@ -115,13 +124,22 @@ impl AmplitudeEvaluator {
         for bits in states {
             self.check_width(bits.as_ref())?;
         }
-        let trace = |rays: &mut Rays, bits: &B| rays.trace(&self.program, bits.as_ref());
         #[cfg(feature = "parallel")]
         if self.program.log2_lanes <= MAX_PAR_LOG2_LANES {
-            return Ok(states.par_iter().map_init(Rays::default, trace).collect());
+            // Rayon splits the batch into many more jobs than threads, so scratch owned by
+            // a job would be allocated again for almost every bitstring.
+            let scratch = Mutex::new(Vec::new());
+            let walk = |bits: &B| {
+                let mut rays: Rays = lock(&scratch).pop().unwrap_or_default();
+                let amplitude = rays.trace(&self.program, bits.as_ref());
+                lock(&scratch).push(rays);
+                amplitude
+            };
+            return Ok(states.par_iter().map(walk).collect());
         }
         let mut rays = Rays::default();
-        Ok(states.iter().map(|bits| trace(&mut rays, bits)).collect())
+        let walk = |bits: &B| rays.trace(&self.program, bits.as_ref());
+        Ok(states.iter().map(walk).collect())
     }
 
     fn check_width(&self, bits: &[bool]) -> Result<()> {

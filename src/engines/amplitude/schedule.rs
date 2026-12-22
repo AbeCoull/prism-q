@@ -8,12 +8,15 @@ use crate::error::Result;
 
 /// Blocked operations held back before a split is forced. It bounds the work spent on a
 /// circuit that ends in a refusal.
-const WINDOW: usize = 1024;
+const WINDOW: usize = 256;
 
 const NONE: u32 = u32::MAX;
 
 #[derive(Debug)]
 pub(super) enum Task {
+    /// A gate that only multiplies phases on wires nothing held back changes, named by
+    /// instruction index and not lowered yet.
+    Phases(usize),
     Op(Op),
     Ket(Ket),
 }
@@ -26,6 +29,7 @@ impl Task {
     /// Visit each wire once, with whether the task commutes with a phase on it.
     fn for_each_wire(&self, mut visit: impl FnMut(usize, bool)) {
         match self {
+            Task::Phases(_) => {}
             Task::Op(Op::Flip { target, controls }) => {
                 controls.iter().for_each(|&q| visit(q, true));
                 visit(*target, false);
@@ -64,7 +68,7 @@ struct Wire {
     readers: SmallVec<[u32; 4]>,
 }
 
-struct Scheduler {
+pub(super) struct Scheduler {
     nodes: Vec<Node>,
     wires: Vec<Wire>,
     /// Splits that wait for nothing.
@@ -73,6 +77,12 @@ struct Scheduler {
 }
 
 impl Scheduler {
+    /// Whether a phase on `q` can run now.
+    pub(super) fn is_open(&self, q: usize) -> bool {
+        let barrier = self.wires[q].barrier;
+        barrier == NONE || self.nodes[barrier as usize].task.is_none()
+    }
+
     /// Hold `task` back, or return it when it can run now.
     fn admit(&mut self, task: Task) -> Option<Task> {
         let id = self.nodes.len() as u32;
@@ -152,7 +162,7 @@ impl Scheduler {
 /// Feed every task `next` yields to `run`, in an order equivalent to the given one.
 pub(super) fn schedule(
     num_qubits: usize,
-    mut next: impl FnMut() -> Result<Option<Task>>,
+    mut next: impl FnMut(&Scheduler) -> Result<Option<Task>>,
     mut run: impl FnMut(Task) -> Result<()>,
 ) -> Result<()> {
     let idle = Wire {
@@ -160,14 +170,14 @@ pub(super) fn schedule(
         readers: SmallVec::new(),
     };
     let mut scheduler = Scheduler {
-        nodes: Vec::new(),
+        nodes: Vec::with_capacity(2 * WINDOW),
         wires: vec![idle; num_qubits],
         ready: Vec::new(),
         held: 0,
     };
     loop {
         while scheduler.held < WINDOW
-            && let Some(task) = next()?
+            && let Some(task) = next(&scheduler)?
         {
             if let Some(task) = scheduler.admit(task) {
                 run(task)?;

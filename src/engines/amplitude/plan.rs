@@ -6,8 +6,8 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use num_complex::Complex64;
 use smallvec::SmallVec;
 
-use super::lower::{Backward, Dense, Item, Ket, Op, Prefix, Read, Split, Wires};
-use super::schedule::{Task, schedule};
+use super::lower::{Backward, Dense, Item, Ket, Op, Prefix, Read, Split, Wires, lower_gate};
+use super::schedule::{Scheduler, Task, schedule};
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, ResourceKind, Result};
 use crate::gates::Gate;
@@ -330,6 +330,9 @@ struct Compiler {
     cap: Limit,
     /// One entry for each split in `steps`.
     growth: Vec<Growth>,
+    /// Phase gates by instruction index, each after the first number of `steps`. They
+    /// are lowered once the ray bound has passed, so a refusal does not pay for them.
+    deferred: Vec<(usize, usize)>,
 }
 
 impl Compiler {
@@ -444,6 +447,7 @@ impl Compiler {
 
     fn push_task(&mut self, task: Task) -> Result<()> {
         match task {
+            Task::Phases(index) => self.deferred.push((self.steps.len(), index)),
             Task::Op(op) => return self.push_op(op),
             Task::Ket(Ket::Pin(qubit, bit)) => {
                 self.bound.pin(qubit, bit);
@@ -459,6 +463,24 @@ impl Compiler {
                 self.steps.push(Step::Retire(q));
             }
         }
+        Ok(())
+    }
+
+    fn lower_deferred(&mut self, circuit: &Circuit) -> Result<()> {
+        let mut steps = std::mem::take(&mut self.steps).into_iter();
+        let mut moved = 0;
+        let mut ops = Vec::new();
+        for (at, index) in std::mem::take(&mut self.deferred) {
+            self.steps.extend(steps.by_ref().take(at - moved));
+            moved = at;
+            if let Instruction::Gate { gate, targets } = &circuit.instructions[index] {
+                lower_gate(gate, targets, &mut ops);
+            }
+            for op in ops.drain(..) {
+                self.push_op(op)?;
+            }
+        }
+        self.steps.extend(steps);
         Ok(())
     }
 
@@ -526,6 +548,25 @@ fn gate_at(circuit: &Circuit, index: usize) -> Result<Option<(&Gate, &[usize])>>
     }
 }
 
+/// Whether `gate` is of a kind that lowers to phases alone.
+fn only_phases(gate: &Gate) -> bool {
+    matches!(
+        gate,
+        Gate::Z
+            | Gate::S
+            | Gate::Sdg
+            | Gate::T
+            | Gate::Tdg
+            | Gate::Rz(_)
+            | Gate::P(_)
+            | Gate::Rzz(_)
+            | Gate::Cz
+            | Gate::BatchPhase(_)
+            | Gate::BatchRzz(_)
+            | Gate::DiagonalBatch(_)
+    )
+}
+
 /// Yields the tasks of a circuit last first, with wires renamed so that no swap is left.
 struct Walk<'a> {
     circuit: &'a Circuit,
@@ -539,22 +580,34 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn next(&mut self) -> Result<Option<Task>> {
+    /// Queue the instruction at `index` without the first `done` steps of a QFT block, or
+    /// return it whole when it can run now as a phase.
+    fn enter(&mut self, index: usize, done: usize, held: &Scheduler) -> Result<Option<Task>> {
+        if let Some((gate, targets)) = gate_at(self.circuit, index)? {
+            if !self.renamed && only_phases(gate) && targets.iter().all(|&q| held.is_open(q)) {
+                return Ok(Some(Task::Phases(index)));
+            }
+            self.gate.load(gate, targets, done);
+        }
+        Ok(None)
+    }
+
+    fn next(&mut self, held: &Scheduler) -> Result<Option<Task>> {
         loop {
             let mut op = match self.gate.next() {
                 Some(op) => op,
                 None if self.next > self.rest => {
                     self.next -= 1;
-                    if let Some((gate, targets)) = gate_at(self.circuit, self.next)? {
-                        self.gate.load(gate, targets, 0);
+                    if let Some(task) = self.enter(self.next, 0, held)? {
+                        return Ok(Some(task));
                     }
                     continue;
                 }
                 None => match self.items.pop() {
                     None => return Ok(None),
                     Some(Item::Whole { index, done }) => {
-                        if let Some((gate, targets)) = gate_at(self.circuit, index)? {
-                            self.gate.load(gate, targets, done);
+                        if let Some(task) = self.enter(index, done, held)? {
+                            return Ok(Some(task));
                         }
                         continue;
                     }
@@ -601,6 +654,7 @@ pub(super) fn compile(circuit: &Circuit, cap: Limit) -> Result<Program> {
         peak: 0,
         cap,
         growth: Vec::new(),
+        deferred: Vec::new(),
     };
     let mut walk = Walk {
         circuit,
@@ -611,7 +665,12 @@ pub(super) fn compile(circuit: &Circuit, cap: Limit) -> Result<Program> {
         wires: (0..num_qubits).collect(),
         renamed: false,
     };
-    schedule(num_qubits, || walk.next(), |task| compiler.push_task(task))?;
+    schedule(
+        num_qubits,
+        |held| walk.next(held),
+        |task| compiler.push_task(task),
+    )?;
+    compiler.lower_deferred(circuit)?;
     let log2_lanes = compiler.place_merges();
     Ok(Program {
         num_qubits,

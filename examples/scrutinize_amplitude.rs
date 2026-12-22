@@ -2,8 +2,9 @@
 //! (`prism_q::engines::amplitude`) against the other routes to a single amplitude.
 //!
 //! Run with:
-//! `cargo run --release --features parallel --example scrutinize_amplitude`, with
-//! `refusals` as an argument for the refusal rows alone.
+//! `cargo run --release --features parallel --example scrutinize_amplitude -- <mode>`, with
+//! `cases` for the gate cases against the other routes, `length` for how the time grows
+//! with angles and gate count, or `refusals`. No mode runs all three.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use prism_q::backend::Backend;
 use prism_q::circuit::braket::ResultSpec;
 use prism_q::engines::amplitude::AmplitudeEvaluator;
 use prism_q::sim::ResultValue;
-use prism_q::{BackendKind, Circuit, Gate, Instruction, Limits, SparseBackend, simulate};
+use prism_q::{BackendKind, Circuit, Gate, Instruction, SparseBackend, simulate};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -202,6 +203,29 @@ fn reversible(n: usize, inputs: usize, length: usize, branches: usize) -> Case {
     Case::new(name, inputs, body)
 }
 
+/// [`reversible`] with random `Rzz` angles for its phase gates and its branches, `Rx` by
+/// random angles, just ahead of the last 20 gates, where the walk meets them first.
+fn late_rotations(n: usize, length: usize, branches: usize, seed: u64) -> Case {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut body = Circuit::new(n, 0);
+    let first = length - 20 - branches;
+    for i in 0..length {
+        if (first..first + branches).contains(&i) {
+            let q = rng.random_range(0..n);
+            body.add_gate(Gate::Rx(rng.random::<f64>() * PI), &[q]);
+        }
+        let q = distinct(&mut rng, n);
+        match rng.random_range(0..10) {
+            0..4 => body.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &q),
+            4..7 => body.add_gate(Gate::Cx, &q[..2]),
+            7 => body.add_gate(Gate::X, &q[..1]),
+            _ => body.add_gate(Gate::Rzz(rng.random::<f64>() * PI), &q[..2]),
+        }
+    }
+    let name = format!("late rotations n={n} gates={length} b={branches} seed={seed}");
+    Case::new(name, n, body)
+}
+
 /// One QAOA round with every pair coupled, whose mixer acts on `mixed` qubits.
 fn sparse_mixer_qaoa(n: usize, mixed: usize) -> Case {
     let mut rng = ChaCha8Rng::seed_from_u64(SEED);
@@ -323,13 +347,13 @@ fn run_references(case: &Case, got: &[Complex64], scale: f64) {
     );
 }
 
-fn run_case(case: &Case) {
+fn run_evaluator(case: &Case, reps: usize) -> (AmplitudeEvaluator, Vec<Complex64>) {
     println!("\n{} ({} gates)", case.name, case.circuit.gate_count());
     let evaluator = AmplitudeEvaluator::new(&case.circuit).unwrap();
     let got = evaluator.amplitudes(&case.states).unwrap();
     println!("  ray bound 2^{}", evaluator.log2_ray_bound());
 
-    let batch = timed(REPS, || {
+    let batch = timed(reps, || {
         AmplitudeEvaluator::new(&case.circuit)
             .unwrap()
             .amplitudes(&case.states)
@@ -339,6 +363,11 @@ fn run_case(case: &Case) {
         "  evaluator, compile + {STATES} amplitudes: {}",
         summary(batch)
     );
+    (evaluator, got)
+}
+
+fn run_case(case: &Case) {
+    let (evaluator, got) = run_evaluator(case, REPS);
     let compile = timed(REPS, || AmplitudeEvaluator::new(&case.circuit).unwrap());
     println!("  evaluator, compile alone: {}", summary(compile));
     let one = timed(REPS, || evaluator.amplitude(&case.states[0]).unwrap());
@@ -359,11 +388,9 @@ fn run_case(case: &Case) {
         .iter()
         .map(|bits| bits.iter().map(|&b| if b { '1' } else { '0' }).collect())
         .collect();
-    let limits = Limits::new().max_tn_peak_qubits(26).max_tn_slices(1);
     let start = Instant::now();
     let network = simulate(&case.circuit)
         .backend(BackendKind::TensorNetwork)
-        .limits(limits)
         .seed(42)
         .braket_results(&[ResultSpec::Amplitude(labels)]);
     let elapsed = 1e3 * start.elapsed().as_secs_f64();
@@ -397,8 +424,17 @@ fn run_refusal(name: &str, circuit: &Circuit) {
     println!("  {error}");
 }
 
+/// `circuit` in a register of one more qubit.
+fn widened(circuit: &Circuit) -> Circuit {
+    let mut wide = Circuit::new(circuit.num_qubits + 1, 0);
+    wide.instructions = circuit.instructions.clone();
+    wide
+}
+
 fn main() {
-    if std::env::args().nth(1).as_deref() != Some("refusals") {
+    let mode = std::env::args().nth(1);
+    let wants = |name: &str| mode.as_deref().is_none_or(|mode| mode == name);
+    if wants("cases") {
         for (n, inputs) in [(64, 64), (100, 100), (64, 32), (100, 40)] {
             run_case(&reversible(n, inputs, 1000, 16));
         }
@@ -406,10 +442,40 @@ fn main() {
         run_case(&adder(33, 33));
         run_case(&sparse_mixer_qaoa(64, 16));
     }
+    if wants("length") {
+        for n in [64, 100] {
+            for seed in 0..4 {
+                run_evaluator(&late_rotations(n, 1000, 16, seed), 7);
+            }
+            run_evaluator(&late_rotations(n, 3000, 16, 0), 7);
+            run_evaluator(&late_rotations(n, 10_000, 16, 0), 7);
+        }
+    }
+    if !wants("refusals") {
+        return;
+    }
 
     run_refusal("mixer n=64 depth=20", &mixer(64, 20));
     run_refusal("mixer n=100 depth=20", &mixer(100, 20));
     run_refusal("mixer n=100 depth=100", &mixer(100, 100));
+    let idle = widened(&mixer(99, 100));
+    run_refusal("mixer n=99 depth=100 beside an idle qubit", &idle);
+    let mut late = idle;
+    late.add_gate(Gate::Cx, &[0, 99]);
+    run_refusal("the same, that qubit entangled by the last gate", &late);
+    let mut product = widened(&mixer(99, 100));
+    let layer = product.instructions.len() / 100;
+    for at in (0..100).rev() {
+        let rotation = Instruction::Gate {
+            gate: Gate::Ry(0.3 + 0.01 * at as f64),
+            targets: [99].into_iter().collect(),
+        };
+        product.instructions.insert(at * layer, rotation);
+    }
+    run_refusal(
+        "the same, that qubit rotated in every layer instead",
+        &product,
+    );
     let mut qft = mixer(100, 1);
     qft.instructions
         .extend(prism_q::circuits::qft_circuit(100).instructions);

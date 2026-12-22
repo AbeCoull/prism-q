@@ -1,7 +1,7 @@
 use super::common::{SEED, configure_group};
 use criterion::{BenchmarkId, Criterion};
 use prism_q::engines::amplitude::AmplitudeEvaluator;
-use prism_q::{Circuit, Gate, circuits};
+use prism_q::{Circuit, Gate, Instruction, circuits};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::f64::consts::PI;
@@ -17,11 +17,29 @@ fn hadamard_layer(n: usize) -> Circuit {
     circuit
 }
 
-fn random_states(n: usize) -> Vec<Vec<bool>> {
+/// Ends of random paths through `circuit`. Uniform bitstrings would contradict the
+/// ancillas of the adder, whose walk then stops early at an amplitude of zero.
+fn reachable_states(circuit: &Circuit) -> Vec<Vec<bool>> {
     let mut rng = ChaCha8Rng::seed_from_u64(SEED);
-    (0..STATES)
-        .map(|_| (0..n).map(|_| rng.random()).collect())
-        .collect()
+    let mut path = || {
+        let mut bits = vec![false; circuit.num_qubits];
+        for instruction in &circuit.instructions {
+            let Instruction::Gate { gate, targets } = instruction else {
+                continue;
+            };
+            match (gate, &targets[..]) {
+                (Gate::H | Gate::Rx(_), &[q]) => bits[q] = rng.random(),
+                (Gate::X, &[q]) => bits[q] = !bits[q],
+                (Gate::Cx, &[c, t]) => bits[t] ^= bits[c],
+                (Gate::Mcu(data), &[c0, c1, t]) if *data.mat() == Gate::X.matrix_2x2() => {
+                    bits[t] ^= bits[c0] && bits[c1];
+                }
+                _ => {}
+            }
+        }
+        bits
+    };
+    (0..STATES).map(|_| path()).collect()
 }
 
 /// Random Toffoli, CNOT, X, T and CCZ gates behind a Hadamard layer, with a further
@@ -107,7 +125,7 @@ pub fn register(c: &mut Criterion) {
         ("sparse_mixer_qaoa_b12", 64, sparse_mixer_qaoa(64, 12)),
     ];
     for (name, n, circuit) in rows {
-        let states = random_states(n);
+        let states = reachable_states(&circuit);
         group.bench_function(BenchmarkId::new(name, n), |b| {
             b.iter(|| {
                 let evaluator = AmplitudeEvaluator::new(black_box(&circuit)).unwrap();
@@ -116,9 +134,15 @@ pub fn register(c: &mut Criterion) {
         });
     }
 
-    let mixing = circuits::random_circuit(100, 20, SEED);
-    group.bench_function(BenchmarkId::new("refusal", 100), |b| {
-        b.iter(|| black_box(AmplitudeEvaluator::new(black_box(&mixing)).unwrap_err()));
-    });
+    let mut idle_qubit = Circuit::new(100, 0);
+    idle_qubit.instructions = circuits::random_circuit(99, 100, SEED).instructions;
+    for (name, circuit) in [
+        ("refusal", circuits::random_circuit(100, 20, SEED)),
+        ("refusal_idle_qubit", idle_qubit),
+    ] {
+        group.bench_function(BenchmarkId::new(name, 100), |b| {
+            b.iter(|| black_box(AmplitudeEvaluator::new(black_box(&circuit)).unwrap_err()));
+        });
+    }
     group.finish();
 }

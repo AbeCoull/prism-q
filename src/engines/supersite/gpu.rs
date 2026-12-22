@@ -559,8 +559,10 @@ impl GpuSites {
         let last = (0..per_patch.len()).rfind(acted).unwrap_or(self.center);
         let mut env: Option<Vec<Complex64>> = None;
         let mut trace = ZERO;
-        for p in first.min(self.center)..=last.max(self.center) {
-            let site = &self.sites[p];
+        let start = first.min(self.center);
+        let len = last.max(self.center) + 1 - start;
+        let acted_sites = self.sites.iter().zip(per_patch).skip(start).take(len);
+        for (site, paulis) in acted_sites {
             let len = site.slabs() * site.dim();
             let mut ket = self.ws.acquire(&self.ctx, len)?;
             let scratch = &mut self.ws.scratch;
@@ -575,7 +577,7 @@ impl GpuSites {
                     recombine(&self.ctx, &site.amps, shape, &coeff, chi, &mut ket, scratch)?;
                 }
             }
-            for &(q, axis) in &per_patch[p] {
+            for &(q, axis) in paulis {
                 let gate = match axis {
                     PauliAxis::X => Gate::X,
                     PauliAxis::Y => Gate::Y,

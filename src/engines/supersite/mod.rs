@@ -838,8 +838,7 @@ impl SuperSiteState {
             .map(|r| sites[0].slices[sites[0].idx(0, r)].clone())
             .collect();
 
-        for p in 1..sites.len() {
-            let site = &sites[p];
+        for site in &sites[1..] {
             let next_dim = acc_dim * site.dim;
             let next_chi = site.chi_r;
             let mut next = vec![vec![ZERO; next_dim]; next_chi];

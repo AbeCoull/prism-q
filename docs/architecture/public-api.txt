@@ -2366,6 +2366,7 @@ pub fn prism_q::engines::supersite::SuperSiteState::apply_circuit(&mut self, &pr
 pub fn prism_q::engines::supersite::SuperSiteState::export_statevector(&mut self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::engines::supersite::SuperSiteState::fidelity_lower_bound(&self) -> f64
 pub fn prism_q::engines::supersite::SuperSiteState::new(&[usize], prism_q::engines::supersite::SuperSiteOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::supersite::SuperSiteState::new_with_gpu(&[usize], prism_q::engines::supersite::SuperSiteOptions, alloc::sync::Arc<prism_q::gpu::GpuContext>) -> prism_q::error::Result<Self>
 pub fn prism_q::engines::supersite::SuperSiteState::num_patches(&self) -> usize
 pub fn prism_q::engines::supersite::SuperSiteState::num_qubits(&self) -> usize
 pub fn prism_q::engines::supersite::SuperSiteState::pauli_expectation(&mut self, &[prism_q::PauliTerm]) -> prism_q::error::Result<f64>

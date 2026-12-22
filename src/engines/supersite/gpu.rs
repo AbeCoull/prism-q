@@ -199,6 +199,9 @@ pub(super) struct GpuSites {
     sites: Vec<GpuSite>,
     ws: Workspace,
     center: usize,
+    /// Set while a gate is rewriting tensors, and left set when it fails partway: the
+    /// gauge that [`Self::expectation`] relies on no longer holds.
+    broken: bool,
     ctx: Arc<GpuContext>,
 }
 
@@ -237,8 +240,19 @@ impl GpuSites {
             sites,
             ws: Workspace::default(),
             center: 0,
+            broken: false,
             ctx,
         })
+    }
+
+    fn require_intact(&self) -> Result<()> {
+        if self.broken {
+            return Err(PrismError::BackendUnsupported {
+                backend: BACKEND.into(),
+                operation: "using a state after a device failure inside a gate".into(),
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn resting_bytes(&self) -> usize {
@@ -250,6 +264,8 @@ impl GpuSites {
     }
 
     pub(super) fn apply_patch(&mut self, p: usize, instructions: &[Instruction]) -> Result<()> {
+        self.require_intact()?;
+        self.broken = true;
         let site = &mut self.sites[p];
         let slabs = site.slabs();
         for inst in instructions {
@@ -265,6 +281,7 @@ impl GpuSites {
                 )?;
             }
         }
+        self.broken = false;
         Ok(())
     }
 
@@ -278,7 +295,9 @@ impl GpuSites {
         options: &SuperSiteOptions,
         svd_ws: &mut SvdWorkspace,
     ) -> Result<(usize, f64)> {
+        self.require_intact()?;
         self.require_expansion(lo, hi, terms.len())?;
+        self.broken = true;
         while self.center < lo {
             self.move_center_right()?;
         }
@@ -335,6 +354,7 @@ impl GpuSites {
             discarded += dropped;
         }
         self.center = lo;
+        self.broken = false;
         Ok((peak, discarded))
     }
 
@@ -533,6 +553,7 @@ impl GpuSites {
     /// `<psi|P|psi>` for one Pauli factor list per patch, contracting only from the leftmost
     /// to the rightmost of the acted patches and the gauge center.
     pub(super) fn expectation(&mut self, per_patch: &[Vec<(usize, PauliAxis)>]) -> Result<f64> {
+        self.require_intact()?;
         let acted = |p: &usize| !per_patch[*p].is_empty();
         let first = (0..per_patch.len()).find(acted).unwrap_or(self.center);
         let last = (0..per_patch.len()).rfind(acted).unwrap_or(self.center);
@@ -580,6 +601,7 @@ impl GpuSites {
 
     /// Copy every tensor to host slices in the CPU engine's layout.
     pub(super) fn to_host(&self) -> Result<Vec<PatchSite>> {
+        self.require_intact()?;
         self.sites
             .iter()
             .map(|site| {
@@ -599,3 +621,6 @@ impl GpuSites {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

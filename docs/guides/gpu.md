@@ -13,7 +13,7 @@ compile for cards older than Turing. A missing driver or NVRTC surfaces as a
 
 ```bash
 cargo build --release --features "parallel gpu"
-cargo nextest run --features "parallel gpu" --test golden_gpu --test golden_gpu_real --test golden_gpu_density_matrix --test golden_gpu_spectral_dm
+cargo nextest run --features "parallel gpu" --test golden_gpu --test golden_gpu_real --test golden_gpu_density_matrix --test golden_gpu_spectral_dm --test golden_gpu_supersite
 ```
 
 Constructing a `GpuContext` compiles the CUDA kernels through NVRTC (typically one to
@@ -96,6 +96,10 @@ samplers below opt in directly:
 - `SpectralDmState::new_with_gpu` and `run_spectral_dm_gradient_with_gpu`. Keep spectral
   eigenkets, adjoint states, and Kraus recombination on the device, spilling checkpoints
   to host memory when free VRAM falls below headroom.
+- `SuperSiteState::new_with_gpu`. Keeps every patch tensor on the device and compresses
+  bonds there. It needs INT8 tensor cores and cuBLAS, and returns an error without them. A
+  cross-patch gate that would not fit the free VRAM returns a device memory limit before
+  any tensor changes. Nothing falls back to the CPU engine.
 
 On the hard statevector path (`StatevectorGpu`, `with_gpu`), a state that does not fit
 the free VRAM is rejected at `init` with an error naming the requested and free device
@@ -178,7 +182,7 @@ one value; the tile width `{{TILE_Q}}` comes from the GPU tile constants.
 
 ## Correctness
 
-Four golden suites compare device execution against host references across every gate,
+Five golden suites compare device execution against host references across every gate,
 channel, and fusion shape:
 
 - `tests/golden_gpu.rs`: complex statevector, stabilizer, BTS sampling, fusion paths, and
@@ -188,6 +192,9 @@ channel, and fusion shape:
   device inverse-CDF sampling walk.
 - `tests/golden_gpu_density_matrix.rs`: full density-matrix buffer, channels, and readout.
 - `tests/golden_gpu_spectral_dm.rs`: GPU spectral density-matrix adjoint gradients.
+- `tests/golden_gpu_supersite.rs`: patch tensors and bond compression against the
+  statevector and CPU engines, and an 80-qubit Clifford circuit against the stabilizer
+  backend.
 
 `tests/gpu_pass_census.rs` verifies launch, sweep, and copy counters behind
 `bench-internal`. Every suite fails when no device opens, unless `PRISM_ALLOW_NO_GPU=1`

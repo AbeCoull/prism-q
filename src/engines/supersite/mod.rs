@@ -4,13 +4,13 @@
 //! are dense `b`-qubit statevector patches. Intra-patch gates fuse and run through
 //! [`StatevectorBackend`]; inter-patch two-qubit gates use exact operator Schmidt
 //! decomposition and canonical-gauge bond compression via tall-skinny Householder QR.
+//! [`SuperSiteState::new_with_gpu`] keeps the patches on a device and compresses bonds by
+//! Cholesky QR on Gram matrices accumulated in double-double arithmetic.
 
 #[cfg(feature = "gpu")]
 mod dd;
 #[cfg(feature = "gpu")]
 mod gpu;
-#[cfg(test)]
-mod triage;
 mod tsqr;
 
 use num_complex::Complex64;
@@ -1015,12 +1015,12 @@ fn inner_product(bra: &[Complex64], ket: &[Complex64]) -> Complex64 {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;
 
-    pub(super) fn build_clustered_circuit(
+    fn build_clustered_circuit(
         patch_sizes: &[usize],
         intra_depth: usize,
         cross_edges: &[(usize, usize)],

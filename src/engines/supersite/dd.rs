@@ -468,3 +468,71 @@ pub(super) fn solve_upper(t: &Mat, b: &Mat) -> Mat {
     }
     z
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hilbert Gram matrix, whose smallest pivot is far below what a double factorization
+    /// resolves at this size.
+    fn hilbert(n: usize) -> Mat {
+        let mut g = Mat::zeros(n, n);
+        for r in 0..n {
+            for c in 0..n {
+                let d = Dd::from((r + c + 1) as f64);
+                let root = d.recip_sqrt();
+                g.set(
+                    r,
+                    c,
+                    Cdd {
+                        re: root * root,
+                        im: Dd::default(),
+                    },
+                );
+            }
+        }
+        g
+    }
+
+    fn max_gap(a: &Mat, b: &Mat) -> f64 {
+        a.data
+            .iter()
+            .zip(&b.data)
+            .map(|(&x, &y)| (x - y).to_c64().norm())
+            .fold(0.0, f64::max)
+    }
+
+    fn identity(n: usize) -> Mat {
+        let mut m = Mat::zeros(n, n);
+        for i in 0..n {
+            m.set(i, i, Complex64::new(1.0, 0.0).into());
+        }
+        m
+    }
+
+    #[test]
+    fn cholesky_reaches_past_double_precision() {
+        let n = 14;
+        let mut g = hilbert(n);
+        let scale = equilibrate(&mut g);
+        assert!(scale.iter().all(|s| s.log2().fract() == 0.0));
+        let factor = GramFactor::new(g.clone());
+        assert_eq!(factor.rank(), n);
+
+        let mut yh = factor.y.transpose();
+        yh.data.iter_mut().for_each(|z| *z = z.conj());
+        assert!(max_gap(&yh.mul(&factor.y), &g) < 1e-30);
+        assert!(max_gap(&factor.y.mul(&factor.inverse()), &identity(n)) < 1e-20);
+    }
+
+    #[test]
+    fn upper_solve_inverts_a_rounded_factor() {
+        let mut g = hilbert(8);
+        equilibrate(&mut g);
+        let factor = GramFactor::new(g);
+        let mut x = factor.inverse();
+        snap_to_grid(&mut x);
+        let t = x.select_rows(&factor.pivots);
+        assert!(max_gap(&t.mul(&solve_upper(&t, &identity(8))), &identity(8)) < 1e-20);
+    }
+}

@@ -744,7 +744,6 @@ pub(super) fn ensure_sector_buf(
 }
 
 /// Exhaustive gate dispatch on a contiguous device ket slab (`r` kets of stride `2^n`).
-/// Apply a unitary gate to `rank` consecutive kets of `num_qubits` qubits.
 pub(crate) fn apply_gate_to_buffer(
     ctx: &GpuContext,
     kets: &mut GpuBuffer<f64>,

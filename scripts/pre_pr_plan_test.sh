@@ -63,6 +63,8 @@ check gpu-noise-cache src/engines/noise/gpu_cache.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-spectral-dm src/engines/spectral_dm/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
+check gpu-supersite src/engines/supersite/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
 check gpu-unified-pauli src/engines/unified_pauli/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-adjoint-gradient src/engines/adjoint_gradient/mod.rs \

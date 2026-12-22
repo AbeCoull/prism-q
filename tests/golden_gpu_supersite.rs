@@ -178,10 +178,10 @@ fn truncation_respects_certified_fidelity() {
         .seed(SEED)
         .state_vector()
         .unwrap();
-    let mut state = SuperSiteState::new_with_gpu(&patches, options(12), ctx).unwrap();
+    let mut state = SuperSiteState::new_with_gpu(&patches, options(6), ctx).unwrap();
     state.apply_circuit(&circuit).unwrap();
     let report = state.report();
-    assert!(report.peak_bond_dim <= 12 && report.truncation_discarded > 0.0);
+    assert!(report.peak_bond_dim <= 6 && report.truncation_discarded > 0.0);
     let approx = state.export_statevector().unwrap();
     let norm: f64 = approx.iter().map(|z| z.norm_sqr()).sum();
     let overlap: Complex64 = exact.iter().zip(&approx).map(|(a, b)| a.conj() * b).sum();
@@ -282,7 +282,8 @@ fn eighty_qubit_clifford_matches_stabilizer() {
         let cut = round % 4;
         let a = cut * 16 + rng.random_range(0..16);
         let b = (cut + 1) * 16 + rng.random_range(0..16);
-        add(Gate::Cx, if round % 8 < 4 { &[a, b] } else { &[b, a] });
+        let targets = if round % 8 < 4 { [a, b] } else { [b, a] };
+        add(Gate::Cx, &targets);
     }
 
     let mut state = SuperSiteState::new_with_gpu(&patches, options(16), ctx).unwrap();

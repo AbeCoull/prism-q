@@ -51,7 +51,6 @@
 //! - Circuits with high entanglement across the chain (many Hadamards + random CX).
 //! - Small qubit counts where statevector is faster and exact.
 
-#[cfg(feature = "gpu")]
 use std::sync::Arc;
 
 use num_complex::Complex64;
@@ -65,6 +64,7 @@ use crate::backend::{
     reserve_dense_output, schmidt,
 };
 use crate::circuit::Instruction;
+use crate::circuit::reorder::LinearOrder1d;
 use crate::error::Result;
 use crate::gates::Gate;
 #[cfg(feature = "gpu")]
@@ -82,6 +82,7 @@ mod mitm_contract;
 mod nsite;
 mod routing;
 mod sample;
+mod site_order;
 pub(crate) mod stab_overlap;
 mod svd;
 #[cfg(any(feature = "parallel", test))]
@@ -193,6 +194,8 @@ pub struct MpsBackend {
     sites: Vec<SiteTensor>,
     logical_to_site: Vec<usize>,
     site_to_logical: Vec<usize>,
+    /// Layout every [`Backend::init`] starts from, in place of the native order.
+    site_order: Option<Arc<LinearOrder1d>>,
     classical_bits: Vec<bool>,
     rng: ChaCha8Rng,
     truncation_discarded: f64,
@@ -259,6 +262,7 @@ impl Clone for MpsBackend {
             sites: self.sites.clone(),
             logical_to_site: self.logical_to_site.clone(),
             site_to_logical: self.site_to_logical.clone(),
+            site_order: self.site_order.clone(),
             classical_bits: self.classical_bits.clone(),
             rng: self.rng.clone(),
             truncation_discarded: self.truncation_discarded,
@@ -309,6 +313,7 @@ impl MpsBackend {
             sites: Vec::new(),
             logical_to_site: Vec::new(),
             site_to_logical: Vec::new(),
+            site_order: None,
             classical_bits: Vec::new(),
             rng: ChaCha8Rng::seed_from_u64(seed),
             truncation_discarded: 0.0,
@@ -1032,8 +1037,7 @@ impl Backend for MpsBackend {
         self.sites = (0..num_qubits)
             .map(|_| SiteTensor::new_zero_state())
             .collect();
-        self.logical_to_site = (0..num_qubits).collect();
-        self.site_to_logical = (0..num_qubits).collect();
+        self.reset_layout();
         self.fresh_zero = true;
         self.sym_chain = None;
         Ok(())
@@ -1081,19 +1085,13 @@ impl Backend for MpsBackend {
         if instructions.is_empty() {
             return Ok(());
         }
+        self.recover_layout(instructions);
         let mut remaining = instructions;
         if let Some(consumed) = self.try_apply_u1_prefix(instructions)? {
             remaining = &instructions[consumed..];
             if remaining.is_empty() {
                 return Ok(());
             }
-        }
-        if self.fresh_zero
-            && let Some(order) =
-                crate::circuit::reorder::recover_1d_order(self.num_qubits, remaining, None)
-        {
-            self.logical_to_site = order.old_to_new;
-            self.site_to_logical = order.new_to_old;
         }
         self.mark_mutated();
         #[cfg(feature = "parallel")]

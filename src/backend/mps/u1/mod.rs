@@ -13,6 +13,7 @@ pub(super) use sample::SymRightChain;
 use super::MpsBackend;
 use crate::circuit::Instruction;
 use crate::error::Result;
+use detect::SiteMap;
 use detect_multi::{MultiLayers, MultiSymPlan, SymPlan, detect_sym_prefix};
 use tebd::U1WorkerScratch;
 use tebd_multi::MultiSymMps;
@@ -49,7 +50,12 @@ pub(super) fn detect_symmetry_summary(
     num_qubits: usize,
     instructions: &[Instruction],
 ) -> Option<SymmetrySummary> {
-    let plan = detect_sym_prefix(num_qubits, instructions)?;
+    let native: Vec<usize> = (0..num_qubits).collect();
+    let layout = SiteMap {
+        logical_to_site: &native,
+        site_to_logical: &native,
+    };
+    let plan = detect_sym_prefix(layout, instructions)?;
     Some(match plan {
         SymPlan::U1Single(p) => SymmetrySummary::U1Single {
             consumed: p.consumed,
@@ -93,7 +99,11 @@ impl MpsBackend {
         if !self.fresh_zero {
             return Ok(None);
         }
-        let Some(plan) = detect_sym_prefix(self.num_qubits, instructions) else {
+        let layout = SiteMap {
+            logical_to_site: &self.logical_to_site,
+            site_to_logical: &self.site_to_logical,
+        };
+        let Some(plan) = detect_sym_prefix(layout, instructions) else {
             return Ok(None);
         };
         #[cfg(debug_assertions)]
@@ -254,16 +264,6 @@ impl MpsBackend {
     #[cfg(debug_assertions)]
     fn is_exact_zero_state(&self) -> bool {
         self.sites.len() == self.num_qubits
-            && self
-                .logical_to_site
-                .iter()
-                .enumerate()
-                .all(|(i, &s)| i == s)
-            && self
-                .site_to_logical
-                .iter()
-                .enumerate()
-                .all(|(i, &q)| i == q)
             && self.sites.iter().all(|s| {
                 s.bond_left == 1
                     && s.bond_right == 1

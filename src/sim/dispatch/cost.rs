@@ -97,7 +97,8 @@ pub(in crate::sim) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64
 /// of it under single-qubit channels or Pauli pairs, whose operators are products and
 /// never increase Schmidt rank), returning
 /// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
-/// `max_bond`.
+/// `max_bond`. Holds on the chain order [`BackendPlan::trajectory_site_order`] recovers,
+/// which a run capped at this bound has to start in.
 pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {
     let n = circuit.num_qubits;
     if n < 2 || max_bond == 0 {

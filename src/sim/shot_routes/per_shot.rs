@@ -552,10 +552,11 @@ pub(in crate::sim) fn execute_noisy_shots(
         && crate::backend::tensor_probability_len("tensor network", circuit.num_qubits, limits)
             .is_ok();
     let mps_pauli_groups = matches!(plan, BackendPlan::Mps { .. });
+    let site_order = plan.trajectory_site_order(circuit);
+    let build = |s| plan.build_in_order(s, limits, site_order.as_ref());
     if (host_statevector || dense_tensor_network || mps_pauli_groups)
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
-        let build = |s| plan.build(s, limits);
         return trajectory::run_pauli_groups(
             &groups,
             circuit,
@@ -606,7 +607,7 @@ pub(in crate::sim) fn execute_noisy_shots(
     }
     let route = plan.resolved();
     trajectory::run_trajectories(
-        |s| plan.build(s, limits),
+        |s| build(s),
         circuit,
         noise_model,
         num_shots,

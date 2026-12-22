@@ -1,5 +1,7 @@
 //! Per-shot execution of a [`DynamicProgram`].
 
+use std::sync::Arc;
+
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -18,6 +20,7 @@ use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::dynamic::{
     Action, BasicBlock, ClassicalValue, DynamicProgram, RotationKind, Terminator,
 };
+use crate::circuit::reorder::LinearOrder1d;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
@@ -204,6 +207,8 @@ pub(super) struct Prepared<'p> {
     max_steps: u64,
     pub(super) limits: ResolvedLimits,
     noise: Option<ProgramNoise>,
+    /// Chain order of a noisy MPS run over every block, which no single block shows.
+    site_order: Option<Arc<LinearOrder1d>>,
 }
 
 /// A program's noise rules compiled block by block for its trajectories.
@@ -319,6 +324,10 @@ impl<'p> Prepared<'p> {
                 (plan, Some(noise))
             }
         };
+        let site_order = noise
+            .is_some()
+            .then(|| plan.trajectory_site_order(&summary))
+            .flatten();
         let blocks = if noise.is_some() {
             program
                 .blocks()
@@ -355,6 +364,7 @@ impl<'p> Prepared<'p> {
             max_steps,
             limits: *limits,
             noise,
+            site_order,
         })
     }
 
@@ -494,7 +504,9 @@ impl<'p> Prepared<'p> {
                 let (bits, leaked) = self.run_shot(backend, &mut state.vars, shot_seed)?;
                 return Ok((bits, leaked, backend_metadata(backend)));
             }
-            let mut backend = self.plan.build(shot_seed, &self.limits);
+            let mut backend =
+                self.plan
+                    .build_in_order(shot_seed, &self.limits, self.site_order.as_ref());
             let (bits, leaked) = self.run_shot(&mut *backend, &mut state.vars, shot_seed)?;
             Ok((bits, leaked, backend_metadata(&*backend)))
         };

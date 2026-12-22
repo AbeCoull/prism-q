@@ -13,6 +13,12 @@
 //! and Toffoli circuits are a three-bit counter per ray, so those amplitudes are integer
 //! counts until the last step; other angles add one complex weight per ray.
 //!
+//! # Accuracy
+//!
+//! Nothing is pruned and results are exact to rounding. A gate matrix entry of modulus
+//! below 1e-15 is read as the zero it rounds, such as `cos(pi / 2)`, so an amplitude that
+//! rests on a rotation by a smaller angle comes out as zero.
+//!
 //! # Gate support
 //!
 //! Every [`Gate`](crate::Gate) variant. Measurement, reset, classical control and save
@@ -107,7 +113,7 @@ impl AmplitudeEvaluator {
         self.program.num_qubits
     }
 
-    /// Bound on the rays one bitstring holds at once, as a power of two.
+    /// Smallest [`Limits::max_amplitude_branches`] that admits this circuit.
     pub fn log2_ray_bound(&self) -> usize {
         self.program.log2_rays
     }

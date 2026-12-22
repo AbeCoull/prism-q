@@ -402,10 +402,14 @@ back from the output.
 - **Budget.** The planner bounds the ray count by the number of splits and by the GF(2)
   rank of the wires that vary between rays, less those computed from others. It stops at
   the first gate that passes `Limits::max_amplitude_branches` (default `2^20` rays) with a
-  `ResourceLimit` error and has allocated no ray by then. The bound can overstate a circuit whose rays collapse for
-  reasons rank does not see; raising the limit admits it.
-- **Scope.** Results are exact to rounding, and nothing is pruned. Measurement, reset,
-  classical control and save points are rejected. `simulate` does not route here.
+  `ResourceLimit` error and has allocated no ray by then. A dense unitary on many qubits
+  also counts the copies it makes of each ray, less a factor of four. The bound can
+  overstate a circuit whose rays collapse for reasons rank does not see; raising the
+  limit admits it. The rank is taken over 64-bit hashes of the wires, so it saturates at
+  `2^64`, and a collision could understate it. Amplitudes do not depend on it.
+- **Scope.** Results are exact to rounding, and nothing is pruned. Gate matrix entries of
+  modulus below `1e-15` are read as zero. Measurement, reset, classical control and save
+  points are rejected. `simulate` does not route here.
 
 The tensor network serves circuits that mix every qubit but keep a small cut, such as
 shallow nearest-neighbor layers. The sparse backend serves circuits with few nonzero

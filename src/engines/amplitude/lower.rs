@@ -1,9 +1,11 @@
 //! Gate lowering into the few operations a ray understands.
 
+use std::ops::Range;
+
 use num_complex::Complex64;
 use smallvec::{SmallVec, smallvec};
 
-use crate::circuit::{QftTextbookStep, qft_textbook_steps};
+use crate::circuit::{Instruction, QftTextbookStep, qft_textbook_steps};
 use crate::gates::{DiagEntry, Gate, is_diagonal_4x4};
 use crate::pauli::PauliAxis;
 
@@ -431,12 +433,14 @@ pub(super) enum Ket {
     Weight(usize, [Complex64; 2]),
 }
 
-/// Forward item: a gate left whole because every target is live, an operation simplified
-/// against known qubits, or the point where a qubit goes live.
+/// Forward item: instructions left whole because every target is live, an operation
+/// simplified against known qubits, or the point where a qubit goes live.
 #[derive(Debug)]
 pub(super) enum Item {
-    /// The gate at `index`, without the first `done` steps of a QFT block.
-    Whole {
+    /// Instructions by index, not validated yet.
+    Run(Range<usize>),
+    /// The QFT block at `index` without its first `done` steps.
+    Tail {
         index: usize,
         done: usize,
     },
@@ -467,19 +471,12 @@ impl Prefix {
     }
 
     pub(super) fn push_gate(&mut self, index: usize, gate: &Gate, targets: &[usize]) {
-        if targets
-            .iter()
-            .all(|&q| matches!(self.locals[q], Local::Live))
-        {
-            self.items.push(Item::Whole { index, done: 0 });
-            return;
-        }
         let superposed = |&q: &usize| !matches!(self.locals[q], Local::Basis(_));
         if targets.len() > 1 && only_phases(gate) && targets.iter().all(superposed) {
             for &q in targets {
                 self.enliven(q);
             }
-            self.items.push(Item::Whole { index, done: 0 });
+            self.push_run(index..index + 1);
             return;
         }
         let mut ops = std::mem::take(&mut self.scratch);
@@ -495,7 +492,7 @@ impl Prefix {
             let steps = qft_textbook_steps(start, num, inverse, swaps, big_endian);
             for (done, step) in steps.enumerate() {
                 if self.all_live() {
-                    self.items.push(Item::Whole { index, done });
+                    self.items.push(Item::Tail { index, done });
                     break;
                 }
                 lower_qft_step(step, &mut ops);
@@ -508,6 +505,23 @@ impl Prefix {
             self.push_op(op);
         }
         self.scratch = ops;
+    }
+
+    pub(super) fn push_run(&mut self, run: Range<usize>) {
+        if !run.is_empty() {
+            self.items.push(Item::Run(run));
+        }
+    }
+
+    /// Whether `instruction` is a barrier or a gate on live qubits alone, which nothing
+    /// known about the other qubits can simplify.
+    pub(super) fn leaves_whole(&self, instruction: &Instruction) -> bool {
+        let live = |&q: &usize| matches!(self.locals.get(q), Some(Local::Live));
+        match instruction {
+            Instruction::Gate { targets, .. } => targets.iter().all(live),
+            Instruction::Barrier { .. } => true,
+            _ => false,
+        }
     }
 
     /// True once no later gate can be simplified.

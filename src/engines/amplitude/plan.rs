@@ -1,6 +1,7 @@
 //! Backward program and the ray bound that decides, before any ray exists, whether the
 //! walk fits its budget.
 
+use std::cell::Cell;
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::ops::Range;
 
@@ -38,6 +39,48 @@ const SPLIT_COST: f64 = 32.0;
 const PHASE_COST: f64 = 25.0;
 const MERGE_COST: f64 = 4000.0;
 const COMPACT_COST: f64 = 2000.0;
+
+/// Gates in a row on live qubits after which the forward scan stops to let the walk try
+/// for a refusal.
+const QUIET_GATES: usize = 512;
+
+const LIFT_LOG2: i32 = 100;
+/// `2^LIFT_LOG2`. Moduli and weights are rescaled by it when they pass it.
+pub(super) const LIFT: f64 = (1u128 << LIFT_LOG2) as f64;
+
+/// `value * LIFT^lifts`, for a product whose modulus can leave the range of an `f64`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Scaled {
+    value: Complex64,
+    lifts: i32,
+}
+
+impl Scaled {
+    fn new(value: Complex64) -> Self {
+        Self { value, lifts: 0 }
+    }
+
+    /// Multiply by a factor of modulus at most one that is not close to zero.
+    fn shrink(&mut self, factor: Complex64) {
+        self.value *= factor;
+        if self.value.norm_sqr() * LIFT * LIFT < 1.0 {
+            self.value *= LIFT;
+            self.lifts -= 1;
+        }
+    }
+
+    /// `self * other * LIFT^lifts`.
+    pub(super) fn times(self, other: Complex64, lifts: i32) -> Complex64 {
+        let log2 = LIFT_LOG2 * (self.lifts + lifts);
+        // One factor would underflow before the product does.
+        let half = log2 / 2;
+        self.value * other * 2f64.powi(half) * 2f64.powi(log2 - half)
+    }
+}
+
+/// How far, as a power of two, the copies one gate makes may pass the limit before they
+/// are merged. A gate on one or two qubits never needs more.
+const COPY_MARGIN: usize = 2;
 
 fn octant(z: Complex64) -> Option<u8> {
     OCTANTS
@@ -105,8 +148,8 @@ pub(super) enum Step {
 pub(super) struct Program {
     pub(super) num_qubits: usize,
     pub(super) steps: Vec<Step>,
-    pub(super) scalar: Complex64,
-    /// Bound on the distinct bitstrings held at once.
+    pub(super) scalar: Scaled,
+    /// Smallest limit that admits the program.
     pub(super) log2_rays: usize,
     /// Bound on the lanes, which also counts rays waiting to be merged.
     pub(super) log2_lanes: usize,
@@ -168,11 +211,15 @@ impl Form {
     }
 }
 
-/// Upper bound on the distinct live bitstrings at each point of the walk. Each split at
+/// Bound on the distinct live bitstrings at each point of the walk. Each split at
 /// most doubles the count, and it never passes two to the rank of the varying forms of
 /// the wires still in play, leaving out wires computed from the others. The rank bound is
 /// what lets a compute and uncompute pair, or a diffusion layer over the same qubits,
 /// stay flat.
+///
+/// Forms are 64-bit hashes, so the rank saturates at 64 and could come out low if two
+/// independent sets of forms collided. Only the budget would be off: rays are merged by
+/// their full bitstrings.
 struct RayBound {
     forms: Vec<Form>,
     /// Varying parts that decide the wire, for a wire built by flips from a bit every ray
@@ -328,7 +375,7 @@ impl RayBound {
 struct Compiler {
     bound: RayBound,
     steps: Vec<Step>,
-    scalar: Complex64,
+    scalar: Scaled,
     peak: usize,
     cap: Limit,
     /// One entry for each split in `steps`.
@@ -339,9 +386,14 @@ struct Compiler {
 }
 
 impl Compiler {
-    fn check_budget(&mut self) -> Result<()> {
-        self.peak = self.peak.max(self.bound.log2);
-        if self.bound.log2 <= self.cap.value {
+    /// Check the rays a split leaves, and the copies it makes of the `growth.distinct`
+    /// that go in, against the limit.
+    fn admit(&mut self, growth: Growth) -> Result<()> {
+        let copied = (growth.distinct + growth.copies).saturating_sub(COPY_MARGIN);
+        let needed = self.bound.log2.max(copied);
+        self.peak = self.peak.max(needed);
+        self.growth.push(growth);
+        if needed <= self.cap.value {
             return Ok(());
         }
         let count = |log2: usize| 1u128 << log2.min(127);
@@ -349,7 +401,7 @@ impl Compiler {
             BACKEND,
             "walking one bitstring back through the branching gates",
             ResourceKind::Entries,
-            count(self.bound.log2),
+            count(needed),
             count(self.cap.value),
             LimitKnob::AmplitudeBranches,
             self.cap.source,
@@ -358,13 +410,13 @@ impl Compiler {
 
     fn push_phase(&mut self, wires: Wires, read: Read, factors: [Complex64; 2]) {
         if wires.is_empty() {
-            self.scalar *= factors[usize::from(read == Read::And)];
+            self.scalar.shrink(factors[usize::from(read == Read::And)]);
             return;
         }
         if factors[0].norm_sqr() >= 0.25
             && let Some(power) = octant(factors[1] / factors[0])
         {
-            self.scalar *= factors[0];
+            self.scalar.shrink(factors[0]);
             if power != 0 {
                 self.steps.push(Step::Octant { wires, read, power });
             }
@@ -388,7 +440,7 @@ impl Compiler {
                 read(split.hop[1]),
             )
         {
-            self.scalar *= modulus;
+            self.scalar.shrink(modulus.into());
             return Weights::Octant {
                 stay: [s0, s1],
                 hop: [h0, h1],
@@ -414,11 +466,10 @@ impl Compiler {
             } => self.push_phase(wires, read, factors),
             Op::Split(split) => {
                 let distinct = self.bound.branch(&split.flips, false, 1);
-                self.check_budget()?;
-                self.growth.push(Growth {
+                self.admit(Growth {
                     distinct,
                     copies: 1,
-                });
+                })?;
                 let weights = self.split_weights(&split);
                 let Split {
                     controls,
@@ -437,11 +488,10 @@ impl Compiler {
             Op::Dense(dense) => {
                 let log2_width = dense.row_width.next_power_of_two().trailing_zeros() as usize;
                 let distinct = self.bound.branch(&dense.targets, true, log2_width);
-                self.check_budget()?;
-                self.growth.push(Growth {
+                self.admit(Growth {
                     distinct,
                     copies: dense.hops.len().next_power_of_two().trailing_zeros() as usize,
-                });
+                })?;
                 self.steps.push(Step::Dense { dense, merge: None });
             }
         }
@@ -556,13 +606,15 @@ fn gate_at(circuit: &Circuit, index: usize) -> Result<Option<(&Gate, &[usize])>>
 /// Yields the tasks of a circuit last first, with wires renamed so that no swap is left.
 struct Walk<'a> {
     circuit: &'a Circuit,
-    /// Instructions before `rest` are held by `items` instead.
-    rest: usize,
-    next: usize,
     items: Vec<Item>,
+    /// Instructions of the current item that are still to walk.
+    run: Range<usize>,
     gate: Backward,
     wires: Vec<usize>,
     renamed: bool,
+    /// Set while some qubits are not resolved. The walk stops ahead of a gate on one.
+    resolved: Option<&'a Prefix>,
+    stopped: bool,
 }
 
 impl Walk<'_> {
@@ -575,30 +627,47 @@ impl Walk<'_> {
         )
     }
 
+    fn is_unresolved(&self, index: usize) -> bool {
+        self.resolved
+            .is_some_and(|prefix| !prefix.leaves_whole(&self.circuit.instructions[index]))
+    }
+
     fn next(&mut self, held: &Scheduler) -> Result<Option<Task>> {
         loop {
             let mut op = match self.gate.next() {
                 Some(op) => op,
-                None if self.next > self.rest => {
-                    let end = self.next;
-                    while self.next > self.rest && self.is_open_phase(self.next - 1, held) {
-                        self.next -= 1;
+                None if !self.run.is_empty() => {
+                    let end = self.run.end;
+                    while !self.run.is_empty()
+                        && self.is_open_phase(self.run.end - 1, held)
+                        && !self.is_unresolved(self.run.end - 1)
+                    {
+                        self.run.end -= 1;
                     }
-                    if self.next < end {
-                        return Ok(Some(Task::Phases(self.next..end)));
+                    if self.run.end < end {
+                        return Ok(Some(Task::Phases(self.run.end..end)));
                     }
-                    self.next -= 1;
-                    if let Some((gate, targets)) = gate_at(self.circuit, self.next)? {
+                    let index = end - 1;
+                    if self.is_unresolved(index) {
+                        self.stopped = true;
+                        return Ok(None);
+                    }
+                    self.run.end = index;
+                    if let Some((gate, targets)) = gate_at(self.circuit, index)? {
                         self.gate.load(gate, targets, 0);
                     }
                     continue;
                 }
                 None => match self.items.pop() {
-                    None => return Ok(None),
-                    Some(Item::Whole { index, done }) => {
-                        if self.is_open_phase(index, held) {
-                            return Ok(Some(Task::Phases(index..index + 1)));
-                        }
+                    None => {
+                        self.stopped = self.resolved.is_some();
+                        return Ok(None);
+                    }
+                    Some(Item::Run(run)) => {
+                        self.run = run;
+                        continue;
+                    }
+                    Some(Item::Tail { index, done }) => {
                         if let Some((gate, targets)) = gate_at(self.circuit, index)? {
                             self.gate.load(gate, targets, done);
                         }
@@ -626,24 +695,45 @@ impl Walk<'_> {
     }
 }
 
-/// Lower `circuit` into a backward program, stopping at the first split that takes the
-/// ray bound past `cap`.
-pub(super) fn compile(circuit: &Circuit, cap: Limit) -> Result<Program> {
-    let num_qubits = circuit.num_qubits;
-    let mut prefix = Prefix::new(num_qubits);
-    let mut rest = 0;
-    while rest < circuit.instructions.len() && !prefix.all_live() {
-        if let Some((gate, targets)) = gate_at(circuit, rest)? {
-            prefix.push_gate(rest, gate, targets);
+/// Resolve the instructions from `next` on until none is left, every qubit is live, or
+/// `quiet` gates in a row had nothing to resolve; returns where it stopped.
+fn scan(circuit: &Circuit, prefix: &mut Prefix, mut next: usize, quiet: usize) -> Result<usize> {
+    let instructions = &circuit.instructions;
+    while next < instructions.len() && !prefix.all_live() {
+        let run = instructions[next..]
+            .iter()
+            .take(quiet)
+            .take_while(|instruction| prefix.leaves_whole(instruction))
+            .count();
+        prefix.push_run(next..next + run);
+        next += run;
+        if run == quiet || next == instructions.len() {
+            break;
         }
-        rest += 1;
+        if let Some((gate, targets)) = gate_at(circuit, next)? {
+            prefix.push_gate(next, gate, targets);
+        }
+        next += 1;
     }
-    prefix.finish();
+    Ok(next)
+}
 
+/// Walk `items` backward into steps. With `resolved` set the result is worth only its
+/// refusal: the walk ends ahead of the first gate on a qubit that is not live there, and
+/// up to that point it takes the tasks a full walk would, so it refuses nothing that a
+/// full walk admits.
+fn walk(
+    circuit: &Circuit,
+    items: Vec<Item>,
+    resolved: Option<&Prefix>,
+    scalar: Complex64,
+    cap: Limit,
+) -> Result<Compiler> {
+    let num_qubits = circuit.num_qubits;
     let mut compiler = Compiler {
         bound: RayBound::new(num_qubits),
         steps: Vec::new(),
-        scalar: prefix.scalar,
+        scalar: Scaled::new(scalar),
         peak: 0,
         cap,
         growth: Vec::new(),
@@ -651,18 +741,53 @@ pub(super) fn compile(circuit: &Circuit, cap: Limit) -> Result<Program> {
     };
     let mut walk = Walk {
         circuit,
-        rest,
-        next: circuit.instructions.len(),
-        items: prefix.items,
+        items,
+        run: 0..0,
         gate: Backward::default(),
         wires: (0..num_qubits).collect(),
         renamed: false,
+        resolved,
+        stopped: false,
     };
+    let stopped = Cell::new(false);
     schedule(
         num_qubits,
-        |held| walk.next(held),
-        |task| compiler.push_task(task),
+        |held| {
+            let task = walk.next(held)?;
+            stopped.set(walk.stopped);
+            Ok(task)
+        },
+        |task| {
+            if stopped.get() {
+                return Ok(());
+            }
+            compiler.push_task(task)
+        },
     )?;
+    Ok(compiler)
+}
+
+/// Lower `circuit` into a backward program, stopping at the first split that takes the
+/// ray bound past `cap`.
+pub(super) fn compile(circuit: &Circuit, cap: Limit) -> Result<Program> {
+    let num_qubits = circuit.num_qubits;
+    let end = circuit.instructions.len();
+    let mut prefix = Prefix::new(num_qubits);
+    let mut rest = scan(circuit, &mut prefix, 0, QUIET_GATES)?;
+    if rest < end && !prefix.all_live() {
+        walk(
+            circuit,
+            vec![Item::Run(rest..end)],
+            Some(&prefix),
+            prefix.scalar,
+            cap,
+        )?;
+        rest = scan(circuit, &mut prefix, rest, usize::MAX)?;
+    }
+    prefix.push_run(rest..end);
+    prefix.finish();
+
+    let mut compiler = walk(circuit, prefix.items, None, prefix.scalar, cap)?;
     compiler.lower_deferred(circuit)?;
     let log2_lanes = compiler.place_merges();
     Ok(Program {

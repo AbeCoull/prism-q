@@ -5,7 +5,7 @@ use num_complex::Complex64;
 use smallvec::SmallVec;
 
 use super::lower::{Dense, Read, is_zero};
-use super::plan::{OCTANTS, Program, SplitStep, Step, Weights};
+use super::plan::{LIFT, OCTANTS, Program, SplitStep, Step, Weights};
 use crate::backend::word_ops::xor_words;
 use crate::engines::compiled::transpose_64x64_dispatch;
 
@@ -30,7 +30,7 @@ enum Reading {
 /// power of two, above it a multiple of 64, so doubling is a shift or an append. A wire
 /// every ray agrees on lives in `fixed` and has no row.
 ///
-/// The weight of a lane is the product of `scalar`, its octant phase in `octants` (a
+/// The weight of a lane is the product of `LIFT^lifts`, `scalar`, its octant phase in `octants` (a
 /// three-bit counter, one row per bit), `local[q][bit]` over its wires, the `table` entry
 /// its `pending` rows select, and its entry of `weights`.
 #[derive(Default)]
@@ -40,6 +40,7 @@ pub(super) struct Rays {
     rows: Vec<Row>,
     alive: Row,
     scalar: Complex64,
+    lifts: i32,
     octants: [Row; 3],
     local: Vec<[Complex64; 2]>,
     pending: Vec<Row>,
@@ -110,7 +111,7 @@ impl Rays {
             }
         }
         debug_assert!(self.live() <= 1 << program.log2_lanes.min(63));
-        program.scalar * self.total()
+        program.scalar.times(self.total(), self.lifts)
     }
 
     fn words(&self) -> usize {
@@ -127,6 +128,7 @@ impl Rays {
         self.alive.clear();
         self.alive.push(1);
         self.scalar = ONE;
+        self.lifts = 0;
         for row in &mut self.octants {
             fill(row, 1, false);
         }
@@ -636,7 +638,7 @@ impl Rays {
         };
         let words = self.lanes.div_ceil(64);
         fill(&mut self.alive, words, true);
-        if !count.is_multiple_of(64) {
+        if count == 0 || !count.is_multiple_of(64) {
             self.alive[words - 1] = (1 << (count % 64)) - 1;
         }
         for row in &mut packed {
@@ -701,10 +703,14 @@ impl Rays {
     }
 
     /// Remove merged rays whose weights summed to exactly zero; returns how many stay.
+    /// The moduli of the splits are held in [`Program::scalar`], so the sums keep growing
+    /// and are brought back into range here.
     fn drop_cancelled(&mut self, key_words: usize) -> usize {
         let mut count = 0;
+        let mut largest = 0.0f64;
         for at in 0..self.kept.len() {
             if self.kept[at] != Complex64::default() {
+                largest = largest.max(self.kept[at].l1_norm());
                 self.kept[count] = self.kept[at];
                 self.keys
                     .copy_within(at * key_words..(at + 1) * key_words, count * key_words);
@@ -712,6 +718,10 @@ impl Rays {
             }
         }
         self.kept.truncate(count);
+        if largest > LIFT {
+            self.kept.iter_mut().for_each(|w| *w /= LIFT);
+            self.lifts += 1;
+        }
         count
     }
 

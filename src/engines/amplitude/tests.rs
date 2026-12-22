@@ -453,6 +453,18 @@ fn a_circuit_that_is_not_unitary_is_rejected_by_name() {
 }
 
 #[test]
+fn a_trailing_phase_gate_off_the_register_is_rejected() {
+    let mut circuit = Circuit::new(2, 0);
+    circuit.add_gate(Gate::H, &[0]);
+    circuit.add_gate(Gate::Cx, &[0, 1]);
+    circuit.instructions.push(Instruction::Gate {
+        gate: Gate::Rz(0.3),
+        targets: smallvec::smallvec![2],
+    });
+    assert!(AmplitudeEvaluator::new(&circuit).is_err());
+}
+
+#[test]
 fn a_bitstring_of_the_wrong_width_is_rejected() {
     let evaluator = AmplitudeEvaluator::new(&Circuit::new(3, 0)).unwrap();
     assert!(evaluator.amplitude(&[false; 2]).is_err());

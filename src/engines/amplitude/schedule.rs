@@ -1,6 +1,8 @@
 //! List scheduling of the backward walk: everything a pending split does not block runs
 //! before the next split, so phases are applied to few rays and pins prune early.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use super::lower::{Ket, Op};
@@ -8,15 +10,15 @@ use crate::error::Result;
 
 /// Blocked operations held back before a split is forced. It bounds the work spent on a
 /// circuit that ends in a refusal.
-const WINDOW: usize = 256;
+const WINDOW: usize = 128;
 
 const NONE: u32 = u32::MAX;
 
 #[derive(Debug)]
 pub(super) enum Task {
-    /// A gate that only multiplies phases on wires nothing held back changes, named by
+    /// Gates that only multiply phases on wires nothing held back changes, named by
     /// instruction index and neither validated nor lowered yet.
-    Phases(usize),
+    Phases(Range<usize>),
     Op(Op),
     Ket(Ket),
 }
@@ -77,11 +79,15 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
-    /// Whether a phase on `q` can run now; `false` past the end of the register.
-    pub(super) fn is_open(&self, q: usize) -> bool {
-        self.wires.get(q).is_some_and(|wire| {
-            wire.barrier == NONE || self.nodes[wire.barrier as usize].task.is_none()
-        })
+    /// Whether phases on `wires` can run now. The wires are not checked against the
+    /// register.
+    pub(super) fn is_open(&self, wires: &[usize]) -> bool {
+        self.held == 0
+            || wires.iter().all(|&q| {
+                self.wires.get(q).is_some_and(|wire| {
+                    wire.barrier == NONE || self.nodes[wire.barrier as usize].task.is_none()
+                })
+            })
     }
 
     /// Hold `task` back, or return it when it can run now.

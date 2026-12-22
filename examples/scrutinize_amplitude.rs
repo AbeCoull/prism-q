@@ -2,7 +2,8 @@
 //! (`prism_q::engines::amplitude`) against the other routes to a single amplitude.
 //!
 //! Run with:
-//! `cargo run --release --features parallel --example scrutinize_amplitude`
+//! `cargo run --release --features parallel --example scrutinize_amplitude`, with
+//! `refusals` as an argument for the refusal rows alone.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
@@ -397,12 +398,14 @@ fn run_refusal(name: &str, circuit: &Circuit) {
 }
 
 fn main() {
-    for (n, inputs) in [(64, 64), (100, 100), (64, 32), (100, 40)] {
-        run_case(&reversible(n, inputs, 1000, 16));
+    if std::env::args().nth(1).as_deref() != Some("refusals") {
+        for (n, inputs) in [(64, 64), (100, 100), (64, 32), (100, 40)] {
+            run_case(&reversible(n, inputs, 1000, 16));
+        }
+        run_case(&adder(33, 16));
+        run_case(&adder(33, 33));
+        run_case(&sparse_mixer_qaoa(64, 16));
     }
-    run_case(&adder(33, 16));
-    run_case(&adder(33, 33));
-    run_case(&sparse_mixer_qaoa(64, 16));
 
     run_refusal("mixer n=64 depth=20", &mixer(64, 20));
     run_refusal("mixer n=100 depth=20", &mixer(100, 20));

@@ -2,6 +2,7 @@
 //! walk fits its budget.
 
 use std::f64::consts::FRAC_1_SQRT_2;
+use std::ops::Range;
 
 use num_complex::Complex64;
 use smallvec::SmallVec;
@@ -332,9 +333,9 @@ struct Compiler {
     cap: Limit,
     /// One entry for each split in `steps`.
     growth: Vec<Growth>,
-    /// Phase gates by instruction index, each after the first number of `steps`. They
-    /// are lowered once the ray bound has passed, so a refusal does not pay for them.
-    deferred: Vec<(usize, usize)>,
+    /// Runs of phase gates by instruction index, each after the first number of `steps`.
+    /// They are lowered once the ray bound has passed, so a refusal does not pay for them.
+    deferred: Vec<(usize, Range<usize>)>,
 }
 
 impl Compiler {
@@ -449,7 +450,7 @@ impl Compiler {
 
     fn push_task(&mut self, task: Task) -> Result<()> {
         match task {
-            Task::Phases(index) => self.deferred.push((self.steps.len(), index)),
+            Task::Phases(run) => self.deferred.push((self.steps.len(), run)),
             Task::Op(op) => return self.push_op(op),
             Task::Ket(Ket::Pin(qubit, bit)) => {
                 self.bound.pin(qubit, bit);
@@ -472,11 +473,13 @@ impl Compiler {
         let mut steps = std::mem::take(&mut self.steps).into_iter();
         let mut moved = 0;
         let mut ops = Vec::new();
-        for (at, index) in std::mem::take(&mut self.deferred) {
+        for (at, run) in std::mem::take(&mut self.deferred) {
             self.steps.extend(steps.by_ref().take(at - moved));
             moved = at;
-            if let Some((gate, targets)) = gate_at(circuit, index)? {
-                lower_gate(gate, targets, &mut ops);
+            for index in run {
+                if let Some((gate, targets)) = gate_at(circuit, index)? {
+                    lower_gate(gate, targets, &mut ops);
+                }
             }
             for op in ops.drain(..) {
                 self.push_op(op)?;
@@ -563,20 +566,13 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Queue the instruction at `index` without the first `done` steps of a QFT block, or
-    /// return it whole when it can run now as a phase.
-    fn enter(&mut self, index: usize, done: usize, held: &Scheduler) -> Result<Option<Task>> {
-        if let Instruction::Gate { gate, targets } = &self.circuit.instructions[index]
-            && !self.renamed
-            && only_phases(gate)
-            && targets.iter().all(|&q| held.is_open(q))
-        {
-            return Ok(Some(Task::Phases(index)));
-        }
-        if let Some((gate, targets)) = gate_at(self.circuit, index)? {
-            self.gate.load(gate, targets, done);
-        }
-        Ok(None)
+    /// Whether the instruction at `index` only multiplies phases and can run now.
+    fn is_open_phase(&self, index: usize, held: &Scheduler) -> bool {
+        matches!(
+            &self.circuit.instructions[index],
+            Instruction::Gate { gate, targets }
+                if !self.renamed && only_phases(gate) && held.is_open(targets)
+        )
     }
 
     fn next(&mut self, held: &Scheduler) -> Result<Option<Task>> {
@@ -584,17 +580,27 @@ impl Walk<'_> {
             let mut op = match self.gate.next() {
                 Some(op) => op,
                 None if self.next > self.rest => {
+                    let end = self.next;
+                    while self.next > self.rest && self.is_open_phase(self.next - 1, held) {
+                        self.next -= 1;
+                    }
+                    if self.next < end {
+                        return Ok(Some(Task::Phases(self.next..end)));
+                    }
                     self.next -= 1;
-                    if let Some(task) = self.enter(self.next, 0, held)? {
-                        return Ok(Some(task));
+                    if let Some((gate, targets)) = gate_at(self.circuit, self.next)? {
+                        self.gate.load(gate, targets, 0);
                     }
                     continue;
                 }
                 None => match self.items.pop() {
                     None => return Ok(None),
                     Some(Item::Whole { index, done }) => {
-                        if let Some(task) = self.enter(index, done, held)? {
-                            return Ok(Some(task));
+                        if self.is_open_phase(index, held) {
+                            return Ok(Some(Task::Phases(index..index + 1)));
+                        }
+                        if let Some((gate, targets)) = gate_at(self.circuit, index)? {
+                            self.gate.load(gate, targets, done);
                         }
                         continue;
                     }

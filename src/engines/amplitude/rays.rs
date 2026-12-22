@@ -109,6 +109,7 @@ impl Rays {
                 return Complex64::default();
             }
         }
+        debug_assert!(self.live() <= 1 << program.log2_lanes.min(63));
         program.scalar * self.total()
     }
 

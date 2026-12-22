@@ -320,6 +320,20 @@ impl DynamicProgram {
         }
     }
 
+    /// Whether some block can run more than once in a shot.
+    pub(crate) fn has_loop(&self) -> bool {
+        self.blocks
+            .iter()
+            .enumerate()
+            .any(|(at, block)| match &block.terminator {
+                Terminator::Jump(next) => next.index() <= at,
+                Terminator::Branch {
+                    then, otherwise, ..
+                } => then.index() <= at || otherwise.index() <= at,
+                Terminator::End => false,
+            })
+    }
+
     /// Every block's instructions in one circuit, with each runtime rotation
     /// standing in at a generic angle, for the routing decisions that read a
     /// circuit's gate set.

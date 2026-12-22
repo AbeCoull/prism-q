@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
-use prism_q::circuit::dynamic::{ClassicalExpr, DynamicProgramBuilder};
+use prism_q::circuit::dynamic::{BinaryOp, ClassicalExpr, ClassicalType, DynamicProgramBuilder};
 use prism_q::{
     BackendKind, Circuit, Gate, GateFilter, NoiseBuilder, NoiseChannel, NoiseModel, PauliTerm,
     Query, ResolvedBackend, simulate, simulate_program,
@@ -468,4 +468,41 @@ fn auto_exact_shots_on_a_permuted_charge_conserving_chain_match_the_statevector(
             "permutation {perm_seed}: error {error}"
         );
     }
+}
+
+#[test]
+fn noisy_loop_on_a_low_bond_chain_matches_the_statevector() {
+    let n = 16;
+    let (native, _, _) = shuffled_brickwork(n, 2, SEED);
+    let mut builder = DynamicProgramBuilder::new(n, n);
+    let pass = builder.declare("pass", ClassicalType::Uint { width: 4 }, 0i64.into());
+    builder.begin_while(
+        "layers",
+        ClassicalExpr::binary(BinaryOp::Lt, pass.into(), 3i64.into()),
+    );
+    for instruction in &native.instructions {
+        builder.add_instruction(instruction.clone());
+    }
+    builder.assign(
+        pass,
+        ClassicalExpr::binary(BinaryOp::Add, pass.into(), 1i64.into()),
+    );
+    builder.end().unwrap();
+    for q in 0..n {
+        builder.add_measure(q, q);
+    }
+    let program = builder.build().unwrap();
+    let rules = NoiseBuilder::new().after_gates(GateFilter::all(), low_bond_noise()[0].1.clone());
+    let auto = simulate_program(&program)
+        .noise(&rules)
+        .seed(SEED)
+        .shots(64)
+        .unwrap();
+    let sv = simulate_program(&program)
+        .backend(BackendKind::Statevector)
+        .noise(&rules)
+        .seed(SEED)
+        .shots(64)
+        .unwrap();
+    assert_eq!(auto.shots, sv.shots);
 }

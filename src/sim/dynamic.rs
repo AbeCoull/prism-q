@@ -420,7 +420,21 @@ impl<'p> Prepared<'p> {
             ));
         }
         let (noise, channels) = ProgramNoise::compile(program, rules)?;
-        let plan = decide_noisy_program(kind, summary, &channels, limits)?;
+        let mut plan = decide_noisy_program(kind, summary, &channels, limits)?;
+        // The summary holds a loop body once, so a bond bound read off it does not cover
+        // the passes that follow.
+        if kind.is_auto()
+            && matches!(plan, BackendPlan::Mps { .. })
+            && summary.num_qubits <= limits.statevector_qubits.value
+            && program.has_loop()
+        {
+            plan = super::plan_for_family(
+                kind,
+                super::Family::Statevector,
+                summary.num_qubits,
+                limits,
+            );
+        }
         #[cfg(feature = "distributed")]
         if matches!(plan, BackendPlan::Distributed(_)) {
             return Err(decline(kind, DISTRIBUTED_LOCKSTEP));

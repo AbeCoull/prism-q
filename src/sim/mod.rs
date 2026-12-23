@@ -78,8 +78,8 @@ pub(crate) use dispatch::auto_spd_work_budget;
 use dispatch::{
     BackendPlan, ExecutionPlan, Family, accel_for, auto_selects_cpu_statevector, build_statevector,
     has_temporal_clifford_opportunity, initial_state_plan, mps_apply_cost, plan_for_family,
-    plan_temporal_clifford, resolve, resolve_backend, resolve_with_probe, run_temporal_clifford,
-    statevector_work, validate_explicit_backend, validate_kind_parameters,
+    plan_temporal_clifford, resolve, resolve_backend, resolve_held, resolve_with_probe,
+    run_temporal_clifford, statevector_work, validate_explicit_backend, validate_kind_parameters,
 };
 pub use dynamic::{SimulateProgram, simulate_program};
 #[cfg(test)]

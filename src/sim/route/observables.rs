@@ -505,6 +505,7 @@ fn decide_auto_waterfall_expectations(
             has_partial_independence,
             decomposed: false,
             allow_below_cap_exact_mps: true,
+            allow_fermionic: true,
             tensor_observables: Some(observables),
         },
     )? {
@@ -715,6 +716,7 @@ pub(in crate::sim) fn decide_marginals_after_spd(
                 has_partial_independence,
                 decomposed,
                 allow_below_cap_exact_mps: true,
+                allow_fermionic: true,
                 tensor_observables: Some(&observables),
             },
         )? {
@@ -763,7 +765,7 @@ pub(in crate::sim) fn decide_diagnostic(
     }
     validate_explicit_backend(kind, circuit, limits)?;
     let (_, partial) = analyze_independence(circuit);
-    let mut plan = match resolve(kind, circuit, partial, limits) {
+    let mut plan = match resolve_held(kind, circuit, partial, limits) {
         ExecutionPlan::Backend(plan) => plan,
         ExecutionPlan::StabilizerRank => {
             return Err(stateless_route(kind, diagnostic, "stabilizer-rank"));

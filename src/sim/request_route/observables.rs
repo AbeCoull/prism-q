@@ -356,8 +356,12 @@ pub(in crate::sim) fn decide_diagnostic_request(
     }
     validate_explicit_backend(req.kind, req.circuit, req.limits)?;
     let (_, partial) = analyze_independence(req.circuit);
-    if let ExecutionPlan::FermionicGaussian { max_rank } =
-        resolve(req.kind, req.circuit, partial, req.limits)
+    // The engine holds no reduced density matrix or Schmidt spectrum, so `Auto` reads
+    // those from a backend below; only the explicit kind declines them.
+    let engine_answers = matches!(diagnostic, Diagnostic::StateVector | Diagnostic::Overlap);
+    if (engine_answers || !req.kind.is_auto())
+        && let ExecutionPlan::FermionicGaussian { max_rank } =
+            resolve(req.kind, req.circuit, partial, req.limits)
     {
         return match diagnostic {
             Diagnostic::StateVector | Diagnostic::Overlap => {

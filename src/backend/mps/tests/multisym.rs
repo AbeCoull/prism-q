@@ -593,3 +593,60 @@ fn symmetric_prefixes_stay_exact_at_the_dense_path_bond() {
     }
     assert!(capped > 100, "{capped} circuits below full rank");
 }
+
+#[test]
+fn symmetric_prefix_fallback_leaves_no_trace_of_the_abandoned_run() {
+    let mut fell_back = 0;
+    for seed in 0..200u64 {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let n = 8;
+        let mut c = Circuit::new(n, 0);
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rng.random_range(0.2..2.8)), &[q]);
+        }
+        for _ in 0..7 {
+            let q = rng.random_range(0..n - 1);
+            c.add_gate(Gate::Rzz(rng.random_range(0.2..2.5)), &[q, q + 1]);
+        }
+        let mut dense = MpsBackend::new(1, 64);
+        dense.init(n, 0).unwrap();
+        while dense.max_bond_dim > 1 {
+            dense.max_bond_dim /= 2;
+            if !dense.dense_path_fits_cap(&c.instructions) {
+                dense.max_bond_dim *= 2;
+                break;
+            }
+        }
+        let cap = dense.max_bond_dim;
+        dense.fresh_zero = false;
+        dense.apply_instructions(&c.instructions).unwrap();
+
+        for floor in [None, Some(1.0)] {
+            let mut mps = MpsBackend::new(1, cap);
+            mps.min_fidelity_estimate = floor;
+            mps.init(n, 0).unwrap();
+            let kept = mps.try_apply_u1_prefix(&c.instructions).unwrap().is_some();
+            if kept {
+                continue;
+            }
+            fell_back += 1;
+            assert_eq!(mps.truncation_discarded, 0.0, "seed {seed}");
+            assert_eq!(mps.truncation_angle, 0.0, "seed {seed}");
+            assert_eq!(mps.bond_high_water, 1, "seed {seed}");
+            mps.apply_instructions(&c.instructions).unwrap();
+            assert_eq!(mps.bond_high_water, dense.bond_high_water, "seed {seed}");
+        }
+    }
+    assert!(fell_back > 20, "{fell_back} fallbacks");
+}
+
+#[test]
+fn dense_path_bound_rejects_routed_gates() {
+    let mut mps = MpsBackend::new(1, 64);
+    mps.init(4, 0).unwrap();
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::Rzz(0.4), &[0, 1]);
+    assert!(mps.dense_path_fits_cap(&c.instructions));
+    c.add_gate(Gate::Rzz(0.4), &[0, 2]);
+    assert!(!mps.dense_path_fits_cap(&c.instructions));
+}

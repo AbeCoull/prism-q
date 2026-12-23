@@ -135,9 +135,9 @@ impl MpsBackend {
             self.bond_high_water,
         );
         let run = self.execute_sym_plan(plan);
-        if (run.is_err() || self.truncation_discarded > EXACT_DISCARD_BOUND)
-            && self.dense_path_fits_cap(&instructions[..consumed])
-        {
+        let hit_cap = self.truncation_discarded > EXACT_DISCARD_BOUND
+            && self.bond_high_water >= self.max_bond_dim;
+        if (run.is_err() || hit_cap) && self.dense_path_fits_cap(&instructions[..consumed]) {
             (
                 self.truncation_discarded,
                 self.truncation_angle,

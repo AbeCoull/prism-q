@@ -1979,3 +1979,112 @@ fn gphase_power_overflow_is_rejected_without_nan() {
         assert!(matches!(err, PrismError::Parse { .. }), "{source}: {err:?}");
     }
 }
+
+/// Every built-in name that takes no parameter, with the qubits a call needs.
+const PARAMETERLESS_GATES: &[(&str, usize)] = &[
+    ("id", 1),
+    ("i", 1),
+    ("x", 1),
+    ("y", 1),
+    ("z", 1),
+    ("h", 1),
+    ("s", 1),
+    ("sdg", 1),
+    ("si", 1),
+    ("t", 1),
+    ("tdg", 1),
+    ("ti", 1),
+    ("sx", 1),
+    ("v", 1),
+    ("sxdg", 1),
+    ("vi", 1),
+    ("cx", 2),
+    ("CX", 2),
+    ("cnot", 2),
+    ("cy", 2),
+    ("cs", 2),
+    ("csdg", 2),
+    ("ch", 2),
+    ("csx", 2),
+    ("cv", 2),
+    ("cz", 2),
+    ("swap", 2),
+    ("ecr", 2),
+    ("syc", 2),
+    ("sqrt_iswap", 2),
+    ("sqrt_iswap_inv", 2),
+    ("iswap", 2),
+    ("dcx", 2),
+    ("ccx", 3),
+    ("toffoli", 3),
+    ("ccnot", 3),
+    ("ccz", 3),
+    ("mcx", 3),
+    ("rccx", 3),
+    ("cswap", 3),
+    ("fredkin", 3),
+    ("c3x", 4),
+    ("c3sqrtx", 4),
+    ("rc3x", 4),
+    ("rcccx", 4),
+    ("c4x", 5),
+];
+
+#[test]
+fn a_parameterless_gate_rejects_an_angle() {
+    for &(name, width) in PARAMETERLESS_GATES {
+        let qubits: Vec<String> = (0..width).map(|q| format!("q[{q}]")).collect();
+        let qubits = qubits.join(", ");
+        let program = |call: &str| format!("OPENQASM 3.0;\nqubit[6] q;\n{call} {qubits};");
+
+        parse(&program(name)).unwrap_or_else(|e| panic!("`{name}` without an angle: {e}"));
+        for params in ["(0.3)", "(0.3, 0.4)"] {
+            match parse(&program(&format!("{name}{params}"))) {
+                Err(PrismError::InvalidParameter { message }) => assert!(
+                    message.contains(&format!("`{name}` at line 3")),
+                    "`{name}{params}`: {message}"
+                ),
+                other => panic!("`{name}{params}`: expected InvalidParameter, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_parameterless_gate_rejects_an_angle_wherever_it_is_called() {
+    for body in [
+        "ctrl @ x(0.3) q[0], q[1];",
+        "inv @ s(0.3) q[0];",
+        "pow(2) @ iswap(0.3) q[0], q[1];",
+        "h(0.3) q;",
+        "gate g a { h(0.3) a; }\ng q[0];",
+        "input float theta;\nh(theta) q[0];",
+        "input float theta;\niswap(theta) q[0], q[1];",
+    ] {
+        let source = format!("OPENQASM 3.0;\nqubit[2] q;\n{body}");
+        match parse(&source) {
+            Err(PrismError::InvalidParameter { .. }) => {}
+            other => panic!("`{body}`: expected InvalidParameter, got {other:?}"),
+        }
+    }
+}
+
+// A program may define its own gate under a built-in name, and that
+// definition decides how many angles the name takes.
+#[test]
+fn a_user_gate_named_like_a_parameterless_gate_keeps_its_own_angles() {
+    let circuit =
+        parse("OPENQASM 3.0;\nqubit[1] q;\ngate h(a) t { rx(a) t; }\nh(0.3) q[0];").unwrap();
+    assert!(matches!(
+        circuit.instructions.as_slice(),
+        [Instruction::Gate { gate: Gate::Rx(angle), .. }] if *angle == 0.3
+    ));
+}
+
+#[test]
+fn an_unknown_gate_with_an_angle_is_still_unsupported() {
+    assert!(matches!(
+        parse("OPENQASM 3.0;\nqubit[1] q;\nnosuchgate(0.3) q[0];"),
+        Err(PrismError::UnsupportedConstruct { .. })
+    ));
+}

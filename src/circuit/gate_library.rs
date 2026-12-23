@@ -7,22 +7,54 @@ use crate::circuit::{Instruction, SmallVec};
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 
+/// The gates that take no parameter, so `resolve_gate` rejects an angle on any
+/// name listed here.
+fn parameterless_gate(name: &str) -> Option<Gate> {
+    let gate = match name {
+        "id" | "i" => Gate::Id,
+        "x" => Gate::X,
+        "y" => Gate::Y,
+        "z" => Gate::Z,
+        "h" => Gate::H,
+        "s" => Gate::S,
+        "sdg" | "si" => Gate::Sdg,
+        "t" => Gate::T,
+        "tdg" | "ti" => Gate::Tdg,
+        "sx" | "v" => Gate::SX,
+        "sxdg" | "vi" => Gate::SXdg,
+        "cx" | "CX" | "cnot" => Gate::Cx,
+        "cy" => Gate::cu(Gate::Y.matrix_2x2()),
+        "cs" => Gate::cu(Gate::S.matrix_2x2()),
+        "csdg" => Gate::cu(Gate::Sdg.matrix_2x2()),
+        "ch" => Gate::cu(Gate::H.matrix_2x2()),
+        "csx" | "cv" => Gate::cu(Gate::SX.matrix_2x2()),
+        "cz" => Gate::Cz,
+        "swap" => Gate::Swap,
+        "ccx" | "toffoli" | "ccnot" => Gate::mcu(Gate::X.matrix_2x2(), 2),
+        "ccz" => Gate::mcu(Gate::Z.matrix_2x2(), 2),
+        "c3x" => Gate::mcu(Gate::X.matrix_2x2(), 3),
+        "c3sqrtx" => Gate::mcu(Gate::SX.matrix_2x2(), 3),
+        "c4x" => Gate::mcu(Gate::X.matrix_2x2(), 4),
+        "ecr" => Gate::Fused2q(Box::new(ecr_matrix())),
+        "syc" => Gate::Fused2q(Box::new(syc_matrix())),
+        "sqrt_iswap" => Gate::Fused2q(Box::new(sqrt_iswap_matrix(1.0))),
+        "sqrt_iswap_inv" => Gate::Fused2q(Box::new(sqrt_iswap_matrix(-1.0))),
+        _ => return None,
+    };
+    Some(gate)
+}
+
 pub(crate) fn resolve_gate(
     name: &str,
     params: &[f64],
     dialect: Dialect,
     line_num: usize,
 ) -> Result<Gate> {
+    if let Some(gate) = parameterless_gate(name) {
+        expect_param_count(name, params, 0, line_num)?;
+        return Ok(gate);
+    }
     match name {
-        "id" | "i" => Ok(Gate::Id),
-        "x" => Ok(Gate::X),
-        "y" => Ok(Gate::Y),
-        "z" => Ok(Gate::Z),
-        "h" => Ok(Gate::H),
-        "s" => Ok(Gate::S),
-        "sdg" | "si" => Ok(Gate::Sdg),
-        "t" => Ok(Gate::T),
-        "tdg" | "ti" => Ok(Gate::Tdg),
         "rx" => {
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::Rx(params[0]))
@@ -43,8 +75,6 @@ pub(crate) fn resolve_gate(
             expect_param_count(name, params, 2, line_num)?;
             Ok(Gate::Fused(Box::new(r_matrix(params[0], params[1]))))
         }
-        "sx" | "v" => Ok(Gate::SX),
-        "sxdg" | "vi" => Ok(Gate::SXdg),
         "u0" => {
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::Id)
@@ -57,11 +87,6 @@ pub(crate) fn resolve_gate(
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::cphase(params[0]))
         }
-        "cx" | "CX" | "cnot" => Ok(Gate::Cx),
-        "cy" => Ok(Gate::cu(Gate::Y.matrix_2x2())),
-        "cs" => Ok(Gate::cu(Gate::S.matrix_2x2())),
-        "csdg" => Ok(Gate::cu(Gate::Sdg.matrix_2x2())),
-        "ch" => Ok(Gate::cu(Gate::H.matrix_2x2())),
         "cu" => {
             expect_param_count(name, params, 4, line_num)?;
             Ok(Gate::cu(cu_target_matrix(
@@ -84,14 +109,6 @@ pub(crate) fn resolve_gate(
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::cu(Gate::Rz(params[0]).matrix_2x2()))
         }
-        "csx" | "cv" => Ok(Gate::cu(Gate::SX.matrix_2x2())),
-        "cz" => Ok(Gate::Cz),
-        "swap" => Ok(Gate::Swap),
-        "ccx" | "toffoli" | "ccnot" => Ok(Gate::mcu(Gate::X.matrix_2x2(), 2)),
-        "ccz" => Ok(Gate::mcu(Gate::Z.matrix_2x2(), 2)),
-        "c3x" => Ok(Gate::mcu(Gate::X.matrix_2x2(), 3)),
-        "c3sqrtx" => Ok(Gate::mcu(Gate::SX.matrix_2x2(), 3)),
-        "c4x" => Ok(Gate::mcu(Gate::X.matrix_2x2(), 4)),
         "xx_plus_yy" => {
             expect_param_count(name, params, 2, line_num)?;
             Ok(Gate::Fused2q(Box::new(xx_plus_yy_matrix(
@@ -135,7 +152,6 @@ pub(crate) fn resolve_gate(
                 theta,
             ))))
         }
-        "ecr" => Ok(Gate::Fused2q(Box::new(ecr_matrix()))),
         "xy" => {
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::Fused2q(Box::new(xy_matrix(params[0]))))
@@ -156,9 +172,6 @@ pub(crate) fn resolve_gate(
             expect_param_count(name, params, 1, line_num)?;
             Ok(Gate::Fused2q(Box::new(cphaseshift_matrix(2, params[0]))))
         }
-        "syc" => Ok(Gate::Fused2q(Box::new(syc_matrix()))),
-        "sqrt_iswap" => Ok(Gate::Fused2q(Box::new(sqrt_iswap_matrix(1.0)))),
-        "sqrt_iswap_inv" => Ok(Gate::Fused2q(Box::new(sqrt_iswap_matrix(-1.0)))),
         _ => Err(unsupported(line_num, name)),
     }
 }
@@ -181,6 +194,7 @@ pub(crate) fn resolve_decomposed_gate(
 ) -> Result<Option<Vec<Instruction>>> {
     match name {
         "mcx" => {
+            expect_param_count(name, params, 0, line_num)?;
             if qubits.len() < 2 {
                 return Err(PrismError::GateArity {
                     gate: name.to_string(),
@@ -203,6 +217,7 @@ pub(crate) fn resolve_decomposed_gate(
             )]))
         }
         "rccx" => {
+            expect_param_count(name, params, 0, line_num)?;
             check_arity(name, qubits, 3)?;
             let c0 = qubits[0];
             let c1 = qubits[1];
@@ -220,6 +235,7 @@ pub(crate) fn resolve_decomposed_gate(
             ]))
         }
         "rc3x" | "rcccx" => {
+            expect_param_count(name, params, 0, line_num)?;
             check_arity(name, qubits, 4)?;
             let c0 = qubits[0];
             let c1 = qubits[1];
@@ -247,16 +263,19 @@ pub(crate) fn resolve_decomposed_gate(
             ]))
         }
         "cswap" | "fredkin" => {
+            expect_param_count(name, params, 0, line_num)?;
             check_arity(name, qubits, 3)?;
             Ok(Some(
                 cswap_expansion(qubits[0], qubits[1], qubits[2]).into(),
             ))
         }
         "iswap" => {
+            expect_param_count(name, params, 0, line_num)?;
             check_arity(name, qubits, 2)?;
             Ok(Some(iswap_expansion(qubits[0], qubits[1]).into()))
         }
         "dcx" => {
+            expect_param_count(name, params, 0, line_num)?;
             check_arity(name, qubits, 2)?;
             let q0 = qubits[0];
             let q1 = qubits[1];

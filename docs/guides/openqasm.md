@@ -788,6 +788,7 @@ the specific mistake: `UndefinedRegister`, `InvalidQubit`, `InvalidClassicalBit`
 | `#pragma braket ...`, `pragma braket ...` | Parses under `Dialect::Braket` | Any other dialect, a `braket` pragma inside a braced body, or one this crate does not read: `UnsupportedConstruct` naming it |
 | Any other pragma, and annotations (`@ns.tag ...`) | Ignored, as the language asks of a pass that does not read them | |
 | A gate name the crate does not implement | Declines | `UnsupportedConstruct` naming it |
+| A gate call with the wrong number of angles, `rx q[0];` or `h(0.3) q[0];` | Declines | `InvalidParameter` naming a built-in gate, the count it takes, and what it got; `Parse` for a user `gate` |
 | A gate call at the wrong width | Declines | `GateArity` naming the gate, the arity it wanted, and what it got |
 | A gate call naming one qubit twice, as written (`cx q[1], q[1];`) or after register broadcast (`cx q, q;`) | Declines | `Parse` naming the gate and the qubit |
 

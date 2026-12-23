@@ -112,8 +112,9 @@ the layer below): `memory_budget_bytes`, the per-cap qubit limits (`max_statevec
 `max_density_matrix_qubits`, `max_probability_qubits`, `max_export_qubits`,
 `max_sparse_qubits`, `max_factored_merge_qubits`, `max_stabilizer_cluster_qubits`,
 `max_mps_workspace_qubits`, `max_tn_peak_qubits`), plus `max_tn_slices`,
-`auto_mps_bond_dim`, `max_qec_reference_qubits`, and `min_fidelity_estimate` (optional
-MPS fidelity floor in `[0.0, 1.0]`). [Performance and SIMD](performance.md#limits-also-settable-in-code)
+`auto_mps_bond_dim`, `max_qec_reference_qubits`, `max_amplitude_branches` (read only by
+the Rust amplitude evaluator), and `min_fidelity_estimate` (optional MPS fidelity floor in
+`[0.0, 1.0]`). [Performance and SIMD](performance.md#limits-also-settable-in-code)
 lists every default and environment variable. `default_limits()` returns the process
 default.
 

@@ -383,7 +383,7 @@ pub fn qft_textbook_steps(
 }
 
 impl QftTextbookStep {
-    fn adjoint(self) -> Self {
+    pub(crate) fn adjoint(self) -> Self {
         match self {
             QftTextbookStep::CPhase {
                 control,

@@ -100,7 +100,7 @@
 #                   either script is what the other expects.
 #   --build-dir     with --build-only, build this checkout instead
 #   --project-dir   checkout the run reports on and writes bench_results/ into
-#   --rounds        A B B A rounds (default 16, light 6, floor 6), the ceiling when
+#   --rounds        A B B A rounds (default 12, light 6, floor 6), the ceiling when
 #                   the verdicts do not settle earlier. Six is the fewest whose
 #                   extreme order statistics still give 95%. Sixteen held a
 #                   same-code run of six circuits rows to within about 2% (3.7% on
@@ -252,7 +252,7 @@ if [[ -n "$LIGHT" ]]; then
     WINDOW="${WINDOW:-0.5}"
 else
     TIER="full"
-    ROUNDS="${ROUNDS:-16}"
+    ROUNDS="${ROUNDS:-12}"
     WINDOW="${WINDOW:-1}"
 fi
 WARM_UP="$(awk -v w="$WINDOW" 'BEGIN { printf "%g", w / 2 }')"

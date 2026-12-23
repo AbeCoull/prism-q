@@ -220,10 +220,13 @@ version promises, which feature flags are part of the surface, and the MSRV pin 
 ## CI
 
 PRs run formatting, clippy, nextest, doctests, doc build, coverage, the release
-bump-level check, aarch64 cross-compile, macOS ARM64 tests, and `cargo-deny`
-(security advisories and license audit). The GPU job compiles the `gpu` feature without
-a CUDA toolkit and runs the kernel name registry test, which needs no device. The device
-suites run only through `scripts/test-gpu.ps1` on a host with a card.
+bump-level check, aarch64 cross-compile, and `cargo-deny` (security advisories and
+license audit). The macOS ARM64 tests run on pushes to `main` instead, because hosted
+macOS runners are often unavailable. To run them on a branch first, dispatch the `CI`
+workflow on it. `CI result` fails when a job never gets a runner; rerun that job to clear
+it. The GPU job compiles the `gpu` feature without a CUDA toolkit and runs the kernel name
+registry test, which needs no device. The device suites run only through
+`scripts/test-gpu.ps1` on a host with a card.
 
 ## Hot-path rules
 

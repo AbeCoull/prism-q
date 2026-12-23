@@ -1313,10 +1313,13 @@ jobs:
           | test(/^qec::cut_selection::/) | test(/^bench_fixture_routing::register_split_/)
           | test(=qec_noisy_validation::qec_profiled_sampler_stages_match_public_runner_result)'
 
+  # Not on pull requests: hosted macOS runners are often unavailable, and a job that
+  # never gets one holds up the merge. `test-linux-arm` runs the NEON suite there, and
+  # a manual dispatch of this workflow runs this job on any branch.
   test-macos-arm:
     name: Test macOS ARM64
     needs: changes
-    if: needs.changes.outputs.cross_platform == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.cross_platform == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1328,17 +1331,8 @@ jobs:
           nextest: true
       - name: Clippy
         run: cargo clippy --locked --all-targets --features "$CI_FEATURES" -- -D warnings -D clippy::undocumented_unsafe_blocks
-      # `test-linux-arm` already runs the full NEON suite on pull requests. Here pull
-      # requests check OS glue, memory probes, and core equivalence; pushes to main
-      # run the full suite.
       - name: Tests
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            cargo nextest run --locked --features "$CI_FEATURES" \
-              --lib --test backend_equivalence --test limits --test thread_pool
-          else
-            cargo nextest run --locked --features "$CI_FEATURES"
-          fi
+        run: cargo nextest run --locked --features "$CI_FEATURES"
       - name: Doc tests
         run: cargo test --locked --doc --features "$CI_FEATURES"
 
@@ -1639,7 +1633,31 @@ jobs:
       - public-api
       - instruction-counts
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       - name: Fail when a required job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
+      # A job that never gets a runner ends cancelled, yet the expression above does not
+      # match it, so read the conclusions from the API. Rerunning that job clears this.
+      - name: Fail when a required job never ran
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[]
+              | select(.status == "completed")
+              | select(.name | startswith("Benchmark ") | not)
+              | "\(.conclusion)\t\(.name)"')"
+          if [[ -z "$jobs" ]]; then
+            echo "::error::the API listed no completed jobs for this run"
+            exit 1
+          fi
+          bad="$(grep -vE $'^(success|skipped)\t' <<< "$jobs" || true)"
+          if [[ -n "$bad" ]]; then
+            echo "::error::required jobs did not finish successfully"
+            echo "$bad"
+            exit 1
+          fi

@@ -951,6 +951,7 @@ exclude = [
 
 # Limits
 "Limits::auto_mps_bond_dim" = "Limits.auto_mps_bond_dim"
+"Limits::max_amplitude_branches" = "Limits.max_amplitude_branches"
 "Limits::max_density_matrix_qubits" = "Limits.max_density_matrix_qubits"
 "Limits::max_export_qubits" = "Limits.max_export_qubits"
 "Limits::max_factored_merge_qubits" = "Limits.max_factored_merge_qubits"

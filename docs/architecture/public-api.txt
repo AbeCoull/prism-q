@@ -1972,6 +1972,15 @@ pub fn prism_q::distributed::exchange_chunk() -> usize
 pub fn prism_q::distributed::min_local_qubits() -> usize
 pub fn prism_q::distributed::relabel_enabled() -> bool
 pub mod prism_q::engines
+pub mod prism_q::engines::amplitude
+pub struct prism_q::engines::amplitude::AmplitudeEvaluator
+impl prism_q::engines::amplitude::AmplitudeEvaluator
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::amplitude(&self, &[bool]) -> prism_q::error::Result<num_complex::Complex64>
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::amplitudes<B: core::convert::AsRef<[bool]> + core::marker::Sync>(&self, &[B]) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::log2_ray_bound(&self) -> usize
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::new(&prism_q::circuit::Circuit) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::num_qubits(&self) -> usize
+pub fn prism_q::engines::amplitude::AmplitudeEvaluator::with_limits(&prism_q::circuit::Circuit, &prism_q::Limits) -> prism_q::error::Result<Self>
 pub mod prism_q::engines::causal_comb
 pub struct prism_q::engines::causal_comb::CausalCombBlochResult
 pub prism_q::engines::causal_comb::CausalCombBlochResult::bloch: [f64; 3]
@@ -5019,6 +5028,7 @@ pub prism_q::Instruction::Save::label: alloc::string::String
 pub prism_q::Instruction::Save::qubits: smallvec::SmallVec<[usize; 4]>
 pub prism_q::Instruction::Save::spec: prism_q::circuit::SaveSpec
 #[non_exhaustive] pub enum prism_q::LimitKnob
+pub prism_q::LimitKnob::AmplitudeBranches
 pub prism_q::LimitKnob::DensityMatrixQubits
 pub prism_q::LimitKnob::ExportQubits
 pub prism_q::LimitKnob::FactoredMergeQubits
@@ -6141,6 +6151,7 @@ impl prism_q::LeadingAsymptote
 pub fn prism_q::LeadingAsymptote::evaluate(&self, f64) -> f64
 #[non_exhaustive] pub struct prism_q::Limits
 pub prism_q::Limits::auto_mps_bond_dim: core::option::Option<usize>
+pub prism_q::Limits::max_amplitude_branches: core::option::Option<usize>
 pub prism_q::Limits::max_density_matrix_qubits: core::option::Option<usize>
 pub prism_q::Limits::max_export_qubits: core::option::Option<usize>
 pub prism_q::Limits::max_factored_merge_qubits: core::option::Option<usize>
@@ -6156,6 +6167,7 @@ pub prism_q::Limits::memory_budget_bytes: core::option::Option<u64>
 pub prism_q::Limits::min_fidelity_estimate: core::option::Option<f64>
 impl prism_q::Limits
 pub fn prism_q::Limits::auto_mps_bond_dim(self, usize) -> Self
+pub fn prism_q::Limits::max_amplitude_branches(self, usize) -> Self
 pub fn prism_q::Limits::max_density_matrix_qubits(self, usize) -> Self
 pub fn prism_q::Limits::max_export_qubits(self, usize) -> Self
 pub fn prism_q::Limits::max_factored_merge_qubits(self, usize) -> Self

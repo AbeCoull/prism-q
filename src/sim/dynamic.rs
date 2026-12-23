@@ -1,10 +1,12 @@
 //! Per-shot execution of a [`DynamicProgram`].
 
+use std::sync::Arc;
+
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use super::branching::{self, BranchLimits};
-use super::dispatch::{BackendPlan, ExecutionPlan};
+use super::dispatch::{BackendPlan, ExecutionPlan, is_low_bond_trial, with_low_bond_fallback};
 use super::noise::{NoiseBuilder, NoiseEvent, NoiseModel, ReadoutError};
 use super::trajectory::{self, MemorySpec, PreparedNoise, ShotMemory};
 use super::{
@@ -18,6 +20,7 @@ use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::dynamic::{
     Action, BasicBlock, ClassicalValue, DynamicProgram, RotationKind, Terminator,
 };
+use crate::circuit::reorder::LinearOrder1d;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
@@ -151,7 +154,7 @@ impl SimulateProgram<'_, Seeded> {
                 None => run_shots_with(self.kind, circuit, num_shots, seed, limits),
             };
         }
-        let prepared = Prepared::new(
+        let mut prepared = Prepared::new(
             self.program,
             &self.kind,
             seed,
@@ -159,7 +162,15 @@ impl SimulateProgram<'_, Seeded> {
             limits,
             self.noise,
         )?;
-        prepared.run(&self.kind, num_shots, seed)
+        if prepared.noise.is_none() {
+            return prepared.run(&self.kind, num_shots, seed);
+        }
+        let (plan, width) = (prepared.plan.clone(), self.program.num_qubits());
+        with_low_bond_fallback(&self.kind, &plan, width, limits, |plan, limits| {
+            prepared.plan = plan.clone();
+            prepared.limits = *limits;
+            prepared.run(&self.kind, num_shots, seed)
+        })
     }
 
     /// Run `num_shots` shots and count each distinct outcome.
@@ -204,6 +215,8 @@ pub(super) struct Prepared<'p> {
     max_steps: u64,
     pub(super) limits: ResolvedLimits,
     noise: Option<ProgramNoise>,
+    /// Chain order of a noisy MPS run over every block, which no single block shows.
+    site_order: Option<Arc<LinearOrder1d>>,
 }
 
 /// A program's noise rules compiled block by block for its trajectories.
@@ -319,6 +332,10 @@ impl<'p> Prepared<'p> {
                 (plan, Some(noise))
             }
         };
+        let site_order = noise
+            .is_some()
+            .then(|| plan.trajectory_site_order(&summary))
+            .flatten();
         let blocks = if noise.is_some() {
             program
                 .blocks()
@@ -355,6 +372,7 @@ impl<'p> Prepared<'p> {
             max_steps,
             limits: *limits,
             noise,
+            site_order,
         })
     }
 
@@ -410,7 +428,17 @@ impl<'p> Prepared<'p> {
             ));
         }
         let (noise, channels) = ProgramNoise::compile(program, rules)?;
-        let plan = decide_noisy_program(kind, summary, &channels, limits)?;
+        let mut plan = decide_noisy_program(kind, summary, &channels, limits)?;
+        // The summary holds a loop body once, so a bond bound read off it does not cover
+        // the passes that follow.
+        if is_low_bond_trial(kind, &plan, summary.num_qubits, limits) && program.has_loop() {
+            plan = super::plan_for_family(
+                kind,
+                super::Family::Statevector,
+                summary.num_qubits,
+                limits,
+            );
+        }
         #[cfg(feature = "distributed")]
         if matches!(plan, BackendPlan::Distributed(_)) {
             return Err(decline(kind, DISTRIBUTED_LOCKSTEP));
@@ -494,7 +522,9 @@ impl<'p> Prepared<'p> {
                 let (bits, leaked) = self.run_shot(backend, &mut state.vars, shot_seed)?;
                 return Ok((bits, leaked, backend_metadata(backend)));
             }
-            let mut backend = self.plan.build(shot_seed, &self.limits);
+            let mut backend =
+                self.plan
+                    .build_in_order(shot_seed, &self.limits, self.site_order.as_ref());
             let (bits, leaked) = self.run_shot(&mut *backend, &mut state.vars, shot_seed)?;
             Ok((bits, leaked, backend_metadata(&*backend)))
         };

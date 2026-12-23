@@ -7,7 +7,7 @@ use crate::gates::{
     mat_mul_4x4,
 };
 use crate::pauli::PauliAxis;
-use crate::test_support::assert_mat_close;
+use crate::test_support::{assert_mat_close, statevector};
 use num_complex::Complex64;
 use smallvec::smallvec;
 const EPS: f64 = 1e-12;
@@ -1190,19 +1190,8 @@ fn same_pair_2q_block_leaves_diagonal_runs() {
     assert_eq!(after, 2, "all-diagonal Fused2q runs should stay split");
 }
 
-fn final_state(circuit: &Circuit) -> Vec<Complex64> {
-    use crate::backend::statevector::StatevectorBackend;
-    let mut b = StatevectorBackend::new(42);
-    b.init(circuit.num_qubits, circuit.num_classical_bits)
-        .unwrap();
-    for inst in &circuit.instructions {
-        b.apply(inst).unwrap();
-    }
-    b.export_statevector().unwrap()
-}
-
 fn assert_same_state(a: &Circuit, b: &Circuit) {
-    for (i, (x, y)) in final_state(a).iter().zip(&final_state(b)).enumerate() {
+    for (i, (x, y)) in statevector(a).iter().zip(&statevector(b)).enumerate() {
         assert!((x - y).norm() < 1e-12, "amp[{i}]: {x} vs {y}");
     }
 }
@@ -1815,8 +1804,8 @@ fn device_profile_keeps_lone_cx_bare_and_batches_nothing() {
         names.iter().all(|&n| n == "cx" || n == "fused"),
         "unexpected gates {names:?}"
     );
-    let want = final_state(&circuit);
-    for (g, w) in final_state(&fused).iter().zip(&want) {
+    let want = statevector(&circuit);
+    for (g, w) in statevector(&fused).iter().zip(&want) {
         assert!((g - w).norm() < 1e-10);
     }
 }
@@ -1833,8 +1822,8 @@ fn device_profile_fuses_same_pair_runs_with_their_leading_1q_gates() {
         "every quantum volume gate folds into its pair block: {names:?}"
     );
     assert!(names.len() <= depth * n / 2);
-    let want = final_state(&circuit);
-    for (g, w) in final_state(&fused).iter().zip(&want) {
+    let want = statevector(&circuit);
+    for (g, w) in statevector(&fused).iter().zip(&want) {
         assert!((g - w).norm() < 1e-10);
     }
 }
@@ -1861,8 +1850,8 @@ fn device_profile_plan_replays_like_independent_fusion() {
             assert!(plan.replay(&bound, &mut replayed));
             let expected = device_fuse(&bound);
             assert_eq!(gate_names(&replayed), gate_names(&expected));
-            let want = final_state(&expected);
-            for (g, w) in final_state(&replayed).iter().zip(&want) {
+            let want = statevector(&expected);
+            for (g, w) in statevector(&replayed).iter().zip(&want) {
                 assert!((g - w).norm() < 1e-10);
             }
         }

@@ -8,6 +8,7 @@ pub(crate) mod adjoint_cotile;
 pub(crate) mod adjoint_gradient;
 #[cfg(feature = "gpu")]
 pub(crate) mod adjoint_gradient_gpu;
+pub mod amplitude;
 pub(crate) mod calibration;
 pub mod causal_comb;
 pub(crate) mod clifford_register;

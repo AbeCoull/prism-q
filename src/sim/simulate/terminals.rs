@@ -124,15 +124,26 @@ impl<'c> Simulate<'c, Seeded> {
                     limits,
                 )
             }
-            ShotDecision::Noisy(route) => execute_noisy_shots(
-                self.kind,
-                self.circuit,
-                self.noise_model.expect("Noisy requires noise"),
-                route,
-                num_shots,
-                seed,
-                limits,
-            ),
+            ShotDecision::Noisy(route) => {
+                let mut limits = *limits;
+                // The low-bond trial repeats on the statevector below its floor, so a floor
+                // of one keeps the result exact.
+                if self.require_exact
+                    && self.kind.is_auto()
+                    && self.circuit.num_qubits <= limits.statevector_qubits.value
+                {
+                    limits.min_fidelity_estimate = Some(1.0);
+                }
+                execute_noisy_shots(
+                    self.kind,
+                    self.circuit,
+                    self.noise_model.expect("Noisy requires noise"),
+                    route,
+                    num_shots,
+                    seed,
+                    &limits,
+                )
+            }
             ShotDecision::InitialState(_) => shots_from_initial_state(
                 &self.kind,
                 self.circuit,

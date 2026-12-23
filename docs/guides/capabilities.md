@@ -53,6 +53,7 @@ through their own routes or standalone APIs (see
 | Deterministic Pauli (SPD) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
 | Spectral DM | Yes | SIMD | Yes | SIMD | Yes (adjoint) | No | No |
+| Amplitude evaluator | Yes | SIMD (word kernels) | Yes | SIMD (word kernels) | No | No | No |
 | SuperSite | Yes | Scalar | Yes | Scalar | Yes | No | No |
 | Orbit / CubicPhase / HyperTableau / Coherent bMPS / Majorana | Yes | Scalar | Yes | Scalar | No | No | No |
 

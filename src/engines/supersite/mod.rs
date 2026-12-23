@@ -127,6 +127,8 @@ pub struct SuperSiteState {
     svd_ws: SvdWorkspace,
     peak_bond_dim: usize,
     truncation_discarded: f64,
+    /// Sites left of this one are left-isometric and sites right of it right-isometric.
+    center: usize,
     /// Device tensors standing in for `sites`, which stays empty while this is set.
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::GpuSites>,
@@ -230,6 +232,7 @@ impl SuperSiteState {
             svd_ws: SvdWorkspace::default(),
             peak_bond_dim: 1,
             truncation_discarded: 0.0,
+            center: 0,
             #[cfg(feature = "gpu")]
             gpu: None,
         })
@@ -463,6 +466,10 @@ impl SuperSiteState {
             );
         }
 
+        for cut in (p_hi..self.center).rev() {
+            self.compress_cut_from_right(cut);
+        }
+
         // Expand left endpoint site p_lo: chi_r -> chi_r * rank.
         {
             let site = &mut self.sites[p_lo];
@@ -523,13 +530,14 @@ impl SuperSiteState {
             site.slices = new_slices;
         }
 
-        // Canonical sweep left-to-right across 0..p_hi, then compress right-to-left on p_lo..p_hi.
-        for cut in 0..p_hi {
+        // Canonical sweep left-to-right up to p_hi, then compress right-to-left on p_lo..p_hi.
+        for cut in self.center.min(p_lo)..p_hi {
             self.canonicalize_left(cut);
         }
         for cut in (p_lo..p_hi).rev() {
             self.compress_cut_from_right(cut);
         }
+        self.center = p_lo;
 
         check_memory_cap(
             self.options.max_memory_bytes,
@@ -574,7 +582,8 @@ impl SuperSiteState {
         self.absorb_left_matrix(cut + 1, &qr.r, rank, cols);
     }
 
-    /// Compress bond `(cut, cut + 1)` assuming sites `0..cut` are left-isometric:
+    /// Compress bond `(cut, cut + 1)` assuming sites `0..cut` are left-isometric and
+    /// sites past `cut + 1` right-isometric:
     /// right-QR site `cut + 1`, SVD the tiny `chi_raw x rank_r` center matrix, and truncate.
     fn compress_cut_from_right(&mut self, cut: usize) {
         let right_idx = cut + 1;
@@ -661,7 +670,7 @@ impl SuperSiteState {
         let old = &site.slices;
         let mut next = vec![vec![ZERO; dim]; new_l * chi_r];
 
-        let fill_slice = |idx: usize, dst: &mut Vec<Complex64>| {
+        let fill_slice = |(idx, dst): (usize, &mut Vec<Complex64>)| {
             let k = idx / chi_r;
             let r = idx % chi_r;
             for m in 0..old_l {
@@ -672,20 +681,7 @@ impl SuperSiteState {
             }
         };
 
-        #[cfg(feature = "parallel")]
-        if new_l * chi_r >= 4 && dim >= 4096 {
-            next.par_iter_mut()
-                .enumerate()
-                .for_each(|(idx, dst)| fill_slice(idx, dst));
-        } else {
-            for (idx, dst) in next.iter_mut().enumerate() {
-                fill_slice(idx, dst);
-            }
-        }
-        #[cfg(not(feature = "parallel"))]
-        for (idx, dst) in next.iter_mut().enumerate() {
-            fill_slice(idx, dst);
-        }
+        fill_slices(&mut next, fill_slice);
 
         site.chi_l = new_l;
         site.slices = next;
@@ -699,7 +695,7 @@ impl SuperSiteState {
         let old = &site.slices;
         let mut next = vec![vec![ZERO; dim]; chi_l * new_r];
 
-        let fill_slice = |idx: usize, dst: &mut Vec<Complex64>| {
+        let fill_slice = |(idx, dst): (usize, &mut Vec<Complex64>)| {
             let l = idx / new_r;
             let k = idx % new_r;
             for m in 0..old_r {
@@ -710,20 +706,7 @@ impl SuperSiteState {
             }
         };
 
-        #[cfg(feature = "parallel")]
-        if chi_l * new_r >= 4 && dim >= 4096 {
-            next.par_iter_mut()
-                .enumerate()
-                .for_each(|(idx, dst)| fill_slice(idx, dst));
-        } else {
-            for (idx, dst) in next.iter_mut().enumerate() {
-                fill_slice(idx, dst);
-            }
-        }
-        #[cfg(not(feature = "parallel"))]
-        for (idx, dst) in next.iter_mut().enumerate() {
-            fill_slice(idx, dst);
-        }
+        fill_slices(&mut next, fill_slice);
 
         site.chi_r = new_r;
         site.slices = next;
@@ -891,6 +874,18 @@ fn truncate_spectrum(
         }
     }
     Some((keep, tail_sq / total_weight))
+}
+
+fn fill_slices(
+    slices: &mut [Vec<Complex64>],
+    fill: impl Fn((usize, &mut Vec<Complex64>)) + Sync + Send,
+) {
+    #[cfg(feature = "parallel")]
+    if slices.len() >= 4 && slices[0].len() >= 4096 {
+        slices.par_iter_mut().enumerate().for_each(fill);
+        return;
+    }
+    slices.iter_mut().enumerate().for_each(fill);
 }
 
 fn check_memory_cap(cap: Option<usize>, required: usize, operation: &str) -> Result<()> {

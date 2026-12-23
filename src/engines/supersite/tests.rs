@@ -206,3 +206,45 @@ fn supersite_truncation_bound_and_memory_cap() {
     let err = SuperSiteState::new(&[10, 10], tight).unwrap_err();
     assert!(matches!(err, PrismError::ResourceLimit(_)));
 }
+
+#[test]
+fn supersite_gate_left_of_the_previous_one_discards_only_the_schmidt_tail() {
+    let patches = [3, 3, 3, 3];
+    let edges = [(0, 1), (1, 2), (2, 3), (0, 1), (1, 2), (2, 3)];
+    let opts = SuperSiteOptions::default()
+        .with_max_bond_dim(5)
+        .with_svd_epsilon(0.0);
+    let mut ss = SuperSiteState::new(&patches, opts).unwrap();
+    ss.apply_circuit(&build_clustered_circuit(&patches, 4, &edges, 42))
+        .unwrap();
+
+    let mut exact = StatevectorBackend::new(42);
+    exact.init(12, 0).unwrap();
+    exact.state = ss.export_statevector().unwrap();
+    let before = ss.truncation_discarded();
+
+    let mut gate = Circuit::new(12, 0);
+    gate.add_gate(Gate::Rzz(0.7), &[1, 4]);
+    exact.apply_instructions(&gate.instructions).unwrap();
+    ss.apply_circuit(&gate).unwrap();
+    let discarded = ss.truncation_discarded() - before;
+
+    // Rows are the 512 states of patches 1 to 3, columns the 8 states of patch 0.
+    let mut mat = vec![ZERO; 4096];
+    for (i, &amp) in exact.state.iter().enumerate() {
+        mat[(i & 7) * 512 + (i >> 3)] = amp;
+    }
+    let mut ws = SvdWorkspace::default();
+    svd_with_workspace(&mut ws, &mat, 512, 8);
+    let weights: Vec<f64> = ws.result.s.iter().map(|s| s * s).collect();
+    let tail = weights[5..].iter().sum::<f64>() / weights.iter().sum::<f64>();
+    assert!(tail > 1e-3, "the step must truncate, tail {tail:.3e}");
+
+    let approx = ss.export_statevector().unwrap();
+    let norms = inner_product(&exact.state, &exact.state).re * inner_product(&approx, &approx).re;
+    let lost = 1.0 - inner_product(&exact.state, &approx).norm_sqr() / norms;
+    assert!(
+        (discarded - tail).abs() < 1e-12 && (lost - tail).abs() < 1e-12,
+        "discarded {discarded:.6e}, fidelity lost {lost:.6e}, Schmidt tail {tail:.6e}"
+    );
+}

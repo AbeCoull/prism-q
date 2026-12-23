@@ -651,3 +651,91 @@ fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
         assert_eq!(auto.metadata.exactness, prism_q::Exactness::Exact);
     }
 }
+
+// Weak coupling leaves singular values below the MPS threshold, which cuts them.
+#[test]
+fn auto_noisy_shots_answer_require_exact_when_the_chain_cuts_small_values() {
+    let n = 16;
+    let mut circuit = Circuit::new(n, n);
+    for layer in 0..6 {
+        for q in 0..n {
+            circuit.add_gate(Gate::Ry(0.7 + 0.05 * q as f64), &[q]);
+        }
+        for q in (layer % 2..n - 1).step_by(2) {
+            circuit.add_gate(Gate::Rzz(1e-3), &[q, q + 1]);
+        }
+    }
+    for q in 0..n {
+        circuit.add_measure(q, q);
+    }
+    let noise = with_channel(
+        &circuit,
+        &NoiseChannel::Pauli {
+            px: 0.0005,
+            py: 0.0005,
+            pz: 0.0,
+        },
+    );
+    let run = || simulate(&circuit).noise(&noise).seed(SEED);
+    let plain = run().shots(64).unwrap();
+    assert_eq!(plain.metadata.backend, ResolvedBackend::Mps);
+    assert!(!plain.metadata.is_exact());
+
+    let exact = run().require_exact().shots(64).unwrap();
+    assert_eq!(exact.metadata.backend, ResolvedBackend::Statevector);
+    assert!(exact.metadata.is_exact());
+    let counts = run().require_exact().sample_counts(64).unwrap();
+    assert!(counts.metadata.is_exact());
+}
+
+#[test]
+fn noisy_dynamic_program_repeats_on_the_statevector_when_the_chain_truncates() {
+    let n = 16;
+    let mut builder = DynamicProgramBuilder::new(n, n);
+    for q in 0..n {
+        builder.add_gate(Gate::Ry(1.0 + 0.03 * q as f64), &[q]);
+    }
+    for (a, b) in [
+        (6, 7),
+        (10, 11),
+        (7, 8),
+        (9, 10),
+        (3, 4),
+        (8, 9),
+        (4, 9),
+        (9, 10),
+        (4, 5),
+    ] {
+        builder.add_gate(Gate::Cx, &[a, b]);
+        builder.add_gate(Gate::Ry(0.9), &[a]);
+        builder.add_gate(Gate::Rx(1.0), &[b]);
+    }
+    builder.add_measure(3, 0);
+    builder.begin_if(ClassicalExpr::Bit(0));
+    builder.add_gate(Gate::X, &[4]);
+    builder.begin_else().unwrap();
+    builder.add_gate(Gate::Ry(0.3), &[9]);
+    builder.end().unwrap();
+    for q in 0..n {
+        builder.add_measure(q, q);
+    }
+    let program = builder.build().unwrap();
+    let rules = NoiseBuilder::new().after_gates(GateFilter::all(), low_bond_noise()[0].1.clone());
+    let run = |kind, limits| {
+        simulate_program(&program)
+            .backend(kind)
+            .limits(limits)
+            .noise(&rules)
+            .seed(SEED)
+            .shots(128)
+            .unwrap()
+    };
+    assert_eq!(
+        run(BackendKind::Auto, Limits::new()).metadata.backend,
+        ResolvedBackend::Mps
+    );
+    let auto = run(BackendKind::Auto, Limits::new().auto_mps_bond_dim(4));
+    let sv = run(BackendKind::Statevector, Limits::new());
+    assert_eq!(auto.metadata.backend, ResolvedBackend::Statevector);
+    assert_eq!(auto.shots, sv.shots);
+}
